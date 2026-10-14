@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.419",
+        "headline": "Good wallets is the curated roster, with a 30D / 60D / 90D win rate",
+        "changed": [
+            "<b>Good wallets</b> lists only wallets that pass the quality rules. "
+            "Promising ones are on their own <b>Worth watching</b> page under "
+            "Wallets → More, beside Dormant, Freshies and Whales.",
+            "<b>Win rate 30D / 60D / 90D</b>: the switch recalculates each wallet's "
+            "win rate from its completed trades in that period. A thin record says "
+            "\"insufficient data\" and a quiet period says \"not measured\" — never 0%.",
+            "<b>The table</b> opens on what decides a track: wallet, chain, why it "
+            "qualified, win rate, completed trades and tokens, realised P&amp;L, "
+            "consistency, behaviour, characteristics, data confidence, recent "
+            "activity and Track. The rest is under Columns; the wallet column stays "
+            "pinned while the table scrolls sideways.",
+        ],
+    },
+    {
         "version": "2026.09.25.418",
         "headline": "Dashboard: Live Tokens removed",
         "removed": [

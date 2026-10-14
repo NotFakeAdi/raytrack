@@ -234,24 +234,44 @@ pins it.
 
 **The Wallets workspace is four tabs.** All wallets (`wallets`) | Good
 wallets (`good-wallets`) | Top traders (`top-traders`, the top 30 traders of
-every scanned token) | Tracked; More holds the P&L leaderboard
-(`top-wallets`, renamed so "top traders" means only a play's top 30) and
-Candidates. The 2026-10-09 brief cut it to three and HID Top traders as
-"From Plays"; the owner then asked "I can't even see top traders list?
-where is it" (2026-10-10) -- a page the owner reads is never hidden to
-simplify. Every other wallet page is `hidden: true` -- off the strip AND
-the More menu, still in `WORKSPACES.wallets.pages` (ops/qa.py reads it),
-still routed and in Ctrl+K, because Compare `?w=`, `?run=` and the
-Operators links still land there.
-- **Good has ONE meaning: the roster** (`members("GOOD")`, total =
-  `wallet_roster.good_count()`, the only set announced). The same report
-  ("out of 2.4k wallets ... it shows only one? earlier it was showing 50
-  ish") added **Worth watching** beside it (`members("WATCH")`), and the
-  page's Show filter is All (`GOOD_OR_WATCH`, the default) / Good / Worth
-  watching, URL key `tier`. The chips count from the LIST's own payload
-  (`tiers`, `not_tracked`, via WalletSetTable's `controls` render prop), so
-  a chip never promises rows its list cannot show; every row has a Tier
-  cell (`tier`, `tier_why`).
+every scanned token) | Tracked. More holds the RESEARCH views -- Dormant,
+Freshies, Whales (with its Rich tab), Worth watching (`worth-watching`) --
+then the P&L leaderboard (`top-wallets`, renamed so "top traders" means only
+a play's top 30) and Candidates (the 2026-10-11 spec: "More: Dormant,
+Freshies, Whales, Rich and other research views"). The 2026-10-09 brief cut
+the strip to three and HID Top traders as "From Plays"; the owner then asked
+"I can't even see top traders list? where is it" (2026-10-10) -- a page the
+owner reads is never hidden to simplify. Operators, Cleanup and Sources
+(`discovery-effectiveness`) stay `hidden: true` with Watchers, Compare,
+Rankings and Behaviour -- off the strip AND the More menu (the spec: not
+primary navigation), still in `WORKSPACES.wallets.pages` (ops/qa.py reads
+it; the More menu is that order's `secondary` pages), still routed and in
+Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
+- **Good wallets is the roster and NOTHING else** (`members("GOOD")`, total
+  = `wallet_roster.good_count()`, the only set announced; the 2026-10-11
+  spec: "Do NOT mix unqualified candidates or merely promising wallets").
+  The 2026-10-10 Show filter (All = `GOOD_OR_WATCH` / Good / Worth
+  watching) is gone and `GOOD_OR_WATCH` is a 400; **Worth watching** is its
+  own page (`WorthWatching.tsx`, `members("WATCH")`), linked from the
+  header. Its rows still carry `tier`/`tier_why`, so the shared list draws
+  the Tier cell there.
+- **The Good table is the owner's twelve columns** (`WalletSetTable`
+  `layout="good"`): wallet, chain, quality (`good_label` + `good_why`), win
+  rate for the window, completed · tokens, realised, consistency,
+  behaviour, characteristics, confidence, recent activity, Track. Every
+  other column is `secondary` (DataTable: hidden by default, in COLUMNS;
+  the chooser's baseline is `!c.secondary`). It passes `box` so the
+  scrollbar and the jump arrows show on a short roster, and its own
+  `tableId` (`good-wallets`) so an old saved choice cannot hide a new
+  column. A reason cell clamps (`.set-why`).
+- **The 30D / 60D / 90D win-rate selector** is URL state `horizon` (in
+  KEEPS_PAGE), offered from the payload's `horizons` (the TSX fallback is
+  held to `wallet_overview.WIN_HORIZONS` by a test), sent to the list AND
+  the export through WalletSetTable's `scope`. The server recalculates
+  (`window_records`, see `services.md`); a record that is not measured
+  draws its DataState and why (`NoRecord`) -- never a 0%, never `?? 0`.
+  The controls count from the LIST's own payload (`not_tracked`,
+  `horizons`, via the `controls` render prop).
 - **ONE roster clock.** The header, "recent changes" and "How wallets get
   checked" (`WalletCheck.tsx`) all draw `/wallets/roster`, which carries
   `check` = `wallet_check.status()`. A panel that wants data rides that read.

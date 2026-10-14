@@ -29,9 +29,24 @@ The 2026-10-09 brief took the tiles and "Who is good" off the Wallets page
 `members("GOOD")` lists exactly its rows for the Good wallets tab, with
 `tracked="no"` as the owner's shortlist of good wallets nobody tracks yet.
 The 2026-10-10 report ("it shows only one? earlier it was showing 50 ish")
-added the second tier beside it, WORTH WATCHING (`members("WATCH")`,
-`wallet_roster.watch_sql`): measured, profitable, not vetoed, not good yet
--- never announced and never counted as good.
+added WORTH WATCHING (`members("WATCH")`, `wallet_roster.watch_sql`):
+measured, profitable, not vetoed, not good yet -- never announced and never
+counted as good. The 2026-10-11 spec ("Good Wallets must contain ONLY
+wallets that pass the canonical quality rules") took it OFF the Good page:
+it is its own research list (More -> Worth watching), and the mixed
+GOOD_OR_WATCH view is gone.
+
+THE WINDOW RECORDS (the same spec's "Quick 30D / 60D / 90D win-rate
+selector"). `members(..., horizon="60d")` attaches each listed wallet's
+record for that window from `window_records`: ONE batched ledger read per
+chain for the page (`wallet_ledger.ledgers` + `wallet_quality.coverage_for`
++ `wallet_ledger.horizons`), cached `RECORD_TTL` per wallet with a per-chain
+build lock, so switching 30D -> 60D -> 90D re-reads nothing. The win rate is
+the ledger's POSITION win rate (graded completed positions closed inside
+the window at a profit), never the sell-based `win_rate`; a window the
+ledger refuses (coverage, truncation) is INSUFFICIENT with its reason, and
+fewer than `WIN_RATE_MIN_GRADED` graded positions is INSUFFICIENT too --
+never a 0%.
 
 No provider is called. Cached per chain for `TTL` seconds: the evidence half
 replays ledgers (through the Top Traders cache) and neither half moves by
@@ -45,6 +60,7 @@ import time
 from data import engine
 from data.models import norm_address
 from data.repo import safe
+from services import wallet_quality as _wq
 
 TTL = 600
 #: Wallets in the "Who is good" table.
@@ -70,6 +86,197 @@ LIST_ARGS = {"min_sample": 3, "measured_only": True, "evidence_gate": True,
 
 #: The orders a characteristic list offers. Unknown sorts last in each.
 MEMBER_ORDERS = ("evidence", "worth", "realised", "recent")
+
+#: The Good wallets page's win-rate windows (the 2026-10-11 spec). Each is a
+#: LEDGER horizon, never a second clock, so a window the ledger refuses is
+#: refused here with the ledger's own reason (60D is never answered with
+#: 30D). `test_the_win_rate_selector_...` holds the page's fallback to it.
+WIN_HORIZONS = ("30d", "60d", "90d")
+#: A win rate needs a sample before it is a finding: fewer graded completed
+#: positions in the window than this is INSUFFICIENT, never a percentage --
+#: two lucky round trips are not a "100% win rate". The floor a concern
+#: needs (`wallet_quality.CONCERN_MIN_POSITIONS`), one number for both.
+WIN_RATE_MIN_GRADED = _wq.CONCERN_MIN_POSITIONS
+#: How long a wallet's window records are reused. A page that switches
+#: 30D -> 60D -> 90D, or re-polls, reads no trades inside it.
+RECORD_TTL = 600
+#: Wallets per ledger batch (`wallet_ledger.ledgers` caps one at 500; 100
+#: is one trades read, the size `wallet_quality.iter_wallets` uses).
+RECORD_BATCH = 100
+
+_rec_cache: dict = {}
+#: One build at a time PER CHAIN (the top_wallets lesson): five cold
+#: requests for one page were five replays of every wallet on it.
+_rec_builds: dict = {}
+_rec_guard = threading.Lock()
+
+
+def _rec_lock(chain: str) -> threading.Lock:
+    with _rec_guard:
+        return _rec_builds.setdefault(chain, threading.Lock())
+
+
+def _win_record(h: dict | None, horizon: str) -> dict:
+    """One wallet's win rate over one window, copied from the ledger's
+    horizon row -- no arithmetic of its own. A WIN is a graded (fully
+    priced) completed position that closed inside the window with realised
+    > 0 (`position_win_rate`)."""
+    hu = horizon.upper()
+    base = {"horizon": horizon, "state": "not_measured", "why": "",
+            "win_rate": None, "closed": None, "graded": None,
+            "ungraded": None, "winning": None, "losing": None,
+            "tokens": None, "realised_usd": None,
+            "days_covered": (h or {}).get("days_covered")}
+    if not h:
+        return {**base, "why": "no recorded trade"}
+    if h.get("state") == "insufficient":
+        # Coverage or truncation: the ledger REFUSED the window. Its figures
+        # cover a shorter span, so none is copied -- shown under a 60D label
+        # they would be 60D answered with 41D.
+        # The ledger's sentence ends "The figures shown cover those N
+        # days." for pages that show them; this one shows none, so that
+        # sentence would be a claim about figures nobody sees.
+        why = (h.get("why") or f"{hu} unavailable").split(
+            " The figures shown cover", 1)[0]
+        return {**base, "state": "insufficient", "why": why}
+    if h.get("state") == "not_measured":
+        return {**base, "why": h.get("why") or f"no recorded trade in {hu}"}
+    counts = {"closed": h.get("closed_positions"),
+              "graded": h.get("graded_positions"),
+              "ungraded": h.get("ungraded_positions"),
+              "winning": h.get("winning_positions"),
+              "losing": h.get("losing_positions"),
+              "tokens": h.get("graded_tokens"),
+              "realised_usd": h.get("realised_positions_usd")}
+    closed, graded = counts["closed"] or 0, counts["graded"] or 0
+    if not closed:
+        return {**base, **counts,
+                "why": f"no completed position closed in {hu}"}
+    if not graded:
+        return {**base, **counts, "state": "insufficient",
+                "why": (f"{closed} completed position{'' if closed == 1 else 's'} "
+                        f"closed in {hu}, none with a fully priced result")}
+    if graded < WIN_RATE_MIN_GRADED:
+        return {**base, **counts, "state": "insufficient",
+                "why": (f"{graded} graded completed position"
+                        f"{'' if graded == 1 else 's'} in {hu}; a win rate "
+                        f"needs {WIN_RATE_MIN_GRADED}")}
+    extra = h.get("why") or ""
+    return {**base, **counts, "state": "measured",
+            "win_rate": h.get("position_win_rate"),
+            "why": (f"{counts['winning']} of {graded} graded completed "
+                    f"positions closed in {hu} at a profit"
+                    + (f" ({extra})" if extra else ""))}
+
+
+def _life_record(h: dict | None) -> dict:
+    """Consistency over the wallet's whole RECORDED history (the ledger
+    now): profit factor and how much of the profit one trade or one token
+    carries. Under `CONCERN_MIN_POSITIONS` graded positions the ratios are
+    withheld -- a profit factor over three trades is not a finding."""
+    from services import wallet_quality as wq
+    keys = ("profit_factor", "profit_factor_note", "outlier_share_pct",
+            "best_token_share_pct", "pnl_excl_best_usd")
+    out = {"state": "not_measured", "why": "no recorded trade",
+           "graded": None, "tokens": None, **{k: None for k in keys}}
+    if not h:
+        return out
+    if h.get("state") in ("insufficient", "not_measured"):
+        return {**out, "state": h["state"], "why": h.get("why") or out["why"]}
+    graded = h.get("graded_positions") or 0
+    out.update(graded=graded, tokens=h.get("graded_tokens"))
+    if graded < wq.CONCERN_MIN_POSITIONS:
+        return {**out, "state": "insufficient",
+                "why": (f"{graded} graded completed position"
+                        f"{'' if graded == 1 else 's'} recorded; consistency "
+                        f"needs {wq.CONCERN_MIN_POSITIONS}")}
+    return {**out, **{k: h.get(k) for k in keys}, "state": "measured",
+            "why": ""}
+
+
+def _build_records(chain: str, addrs: list) -> dict:
+    """The window records for `addrs`, a ledger batch at a time. Store
+    reads only (`ledgers`, `coverage_for`); raises on a failed read so the
+    caller says "could not be read" rather than "no trades"."""
+    from services import wallet_ledger as wl
+    from services import wallet_quality as wq
+    out: dict = {}
+    for i in range(0, len(addrs), RECORD_BATCH):
+        part = addrs[i:i + RECORD_BATCH]
+        books = wl.ledgers(chain, part)
+        if books is None:
+            raise RuntimeError("the ledger batch could not be read")
+        cov = wq.coverage_for(chain, part, books) or {}
+        for a in part:
+            book = books.get(a)
+            if not book:
+                # `ledger` is @safe({}): an EMPTY book is a replay that
+                # failed, never "no trades" (a wallet with none still gets a
+                # book, and its windows say "no recorded trade").
+                gone = {"state": "unavailable",
+                        "why": "its ledger could not be read"}
+                out[a] = {**{h: {**_win_record(None, h), **gone}
+                             for h in WIN_HORIZONS},
+                          "lifetime": {**_life_record(None), **gone},
+                          "last_trade_ts": None}
+                continue
+            c = cov.get(a) or {}
+            hz = wl.horizons(book, wanted=(*WIN_HORIZONS, "all"),
+                             observed_from=c.get("observed_from"),
+                             history_complete=bool(c.get("history_complete")))
+            out[a] = {**{h: _win_record(hz.get(h), h) for h in WIN_HORIZONS},
+                      "lifetime": _life_record(hz.get("all")),
+                      "last_trade_ts": (book.get("totals") or {}).get(
+                          "last_trade_ts")}
+    return out
+
+
+def window_records(chain: str, wallets: list) -> dict | None:
+    """{address: {"30d": rec, "60d": rec, "90d": rec, "lifetime": rec,
+    "last_trade_ts": ts}} for one chain's wallets -- the visible page, not
+    the store. Cached per wallet for `RECORD_TTL`; the misses are ONE ledger
+    batch under a per-chain build lock. None when the read failed: a failed
+    read is never a finding, so the caller must not read it as "no trades"."""
+    try:
+        ch = (chain or "").strip().lower()
+        addrs = list(dict.fromkeys(norm_address(ch, w) for w in wallets or [] if w))
+        out: dict = {}
+
+        def take(keys: list) -> list:
+            t = time.time()
+            miss = []
+            with _lock:
+                for a in keys:
+                    hit = _rec_cache.get((ch, a))
+                    if hit and t - hit[0] < RECORD_TTL:
+                        out[a] = hit[1]
+                    else:
+                        miss.append(a)
+            return miss
+
+        miss = take(addrs)
+        if not miss:
+            return out
+        with _rec_lock(ch):
+            # SECOND LOOK, INSIDE THE LOCK: whoever was ahead of us may have
+            # built these wallets while we waited.
+            miss = take(miss)
+            if miss:
+                built = _build_records(ch, miss)
+                t = time.time()
+                with _lock:
+                    # Bounded by what pages showed: expired entries go.
+                    for k in [k for k, v in _rec_cache.items()
+                              if t - v[0] >= RECORD_TTL]:
+                        del _rec_cache[k]
+                    for a, e in built.items():
+                        _rec_cache[(ch, a)] = (t, e)
+                out.update(built)
+        return out
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet_overview] window records failed", type(e).__name__,
+              str(e)[:120])
+        return None
 
 
 def _registry_total(chain: str | None) -> int:
@@ -187,13 +394,15 @@ def _like(label: str) -> str:
 GOOD = "GOOD"
 #: WORTH WATCHING (the 2026-10-10 report, "it shows only one? earlier it was
 #: showing 50 ish"): MEASURED+ evidence, a positive realised P&L, not vetoed,
-#: not on the roster -- `wallet_roster.watch_sql`, the rule's one home. And
-#: both tiers together, the Good wallets page's default ("All").
+#: not on the roster -- `wallet_roster.watch_sql`, the rule's one home. Its
+#: own research list since the 2026-10-11 spec ("Do NOT mix unqualified
+#: candidates or merely promising wallets into the Good Wallets roster
+#: view"): the GOOD_OR_WATCH mix that was the Good page's default is gone,
+#: and asking for it is a 400.
 WATCH = "WATCH"
-GOOD_OR_WATCH = "GOOD_OR_WATCH"
-#: The labels that list the two tiers: each row says which tier and why,
-#: and carries whether somebody already tracks it (the Track button).
-TIERED = (GOOD, WATCH, GOOD_OR_WATCH)
+#: The labels that list a tier: each row says which tier and why, and
+#: carries whether somebody already tracks it (the Track button).
+TIERED = (GOOD, WATCH)
 
 #: The Tracked filter: every member, or only those nobody tracks yet (the
 #: owner's shortlist of wallets to add).
@@ -235,9 +444,6 @@ def _members_where(label: str, chain: str | None,
     elif label == WATCH:
         sql, args = _wr.watch_sql()
         where = [f"({sql})"]
-    elif label == GOOD_OR_WATCH:
-        sql, args = _wr.watch_sql()
-        where = [f"({_wr.ON_ROSTER_SQL} OR ({sql}))"]
     else:
         where, args = ["CAST(v.characteristics AS TEXT) LIKE ?"], [_like(label)]
     if chain:
@@ -289,15 +495,18 @@ def _characteristics(chain: str | None, total: int) -> dict:
 @safe({"rows": [], "total": 0, "error": "the list could not be read"})
 def members(label: str, chain: str | None = None, *, limit: int = 50,
             offset: int = 0, order: str = "evidence",
-            tracked: str = "all") -> dict:
+            tracked: str = "all", horizon: str | None = None) -> dict:
     """The wallets whose STORED verdict carries `label` (DORMANT, FRESHIE,
     WHALE, RICH): the list behind the overview's tile, read from the same
     rows the tile counts. GOOD is the good-wallet roster (`wallet_roster`),
-    so its total is `wallet_roster.good_count()`; WATCH is worth watching
-    and GOOD_OR_WATCH both (`tiers` counts each, `tier`/`tier_why` on every
-    row). `tracked="no"` leaves out every wallet somebody already tracks.
-    Stored reads only, a few COUNTs plus one page read and the nickname
-    map, whatever the page size."""
+    so its total is `wallet_roster.good_count()`, and every row carries the
+    roster's quality word (`good_label`) and reason; WATCH is worth watching
+    (`tiers` counts each, `tier`/`tier_why` on every row). `tracked="no"`
+    leaves out every wallet somebody already tracks. Stored reads only, a
+    few COUNTs plus one page read and the nickname map, whatever the page
+    size -- unless `horizon` (one of `WIN_HORIZONS`) asks for the PAGE's
+    window records, which are one batched, cached ledger read per chain
+    (`window_records`)."""
     from services import wallet_quality as wq
     from services import wallet_roster as _wr
     lab = _label(label)
@@ -327,12 +536,10 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     total = count(lab, skip)
     tiers = not_tracked = None
     if good:
-        # The segmented filter's numbers, from THIS reader under the SAME
-        # chain and Tracked filter as the list: a chip that says 41 opens a
-        # list of 41. The tiers never overlap, so All is their sum (a test
-        # holds it to the union's own count).
-        g, wv = count(GOOD, skip), count(WATCH, skip)
-        tiers = {"good": g, "watch": wv, "all": g + wv}
+        # Each tier's count, from THIS reader under the SAME chain and
+        # Tracked filter as the list: a number that says 41 opens a list of
+        # 41. The tiers never overlap and are never summed into one "good".
+        tiers = {"good": count(GOOD, skip), "watch": count(WATCH, skip)}
         # "Not tracked yet · N" for THIS tier; None when who is tracked
         # could not be read -- never 0.
         not_tracked = None if mine is None else (
@@ -343,14 +550,12 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
           "worth": "w.worth_usd IS NULL, w.worth_usd DESC",
           "realised": "v.realised_usd IS NULL, v.realised_usd DESC",
           "recent": "w.last_seen IS NULL, w.last_seen DESC"}[order]
-    if lab == GOOD_OR_WATCH and order == "evidence":
-        # Both tiers on one page: the good ones first, then by evidence.
-        by = f"r.wallet IS NULL, {by}"
     lim = max(1, min(int(limit or 50), 5000))
-    # A good wallet carries when it entered the roster and the roster's own
-    # reason -- the words the Home-group card printed, not a re-derivation.
+    # A good wallet carries when it entered the roster, the roster's quality
+    # word and its own reason -- the words the Home-group card printed, not
+    # a re-derivation.
     rcols = (", r.entered_at AS good_since, r.reason AS good_why, "
-             "r.wallet AS roster_wallet") if good else ""
+             "r.label AS good_label, r.wallet AS roster_wallet") if good else ""
     rjoin = (" LEFT JOIN wallet_roster r ON r.chain = v.chain "
              "AND r.wallet = v.wallet") if good else ""
     rows = engine.query(
@@ -391,18 +596,41 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
             x["tier_why"] = ((x.get("good_why") or "on the good-wallet roster")
                              if on_roster else _wr.watch_why(x))
         out.append(x)
+    win = horizon if horizon in WIN_HORIZONS else None
+    record_error = None
+    if win and out:
+        # The PAGE's window records, one batch per chain (chain is part of
+        # identity). A failed batch leaves every row's record None and says
+        # so once: the list still lists, and no cell reads "no trades".
+        by_chain: dict = {}
+        for x in out:
+            by_chain.setdefault(x.get("chain") or "", []).append(x["wallet"])
+        recs: dict = {}
+        for ch, addrs in by_chain.items():
+            got = window_records(ch, addrs)
+            if got is None:
+                record_error = "the window figures could not be read"
+                continue
+            recs.update({(ch, a): e for a, e in got.items()})
+        for x in out:
+            e = recs.get((x.get("chain") or "", x["wallet"]))
+            x["record"] = e.get(win) if e else None
+            x["lifetime"] = e.get("lifetime") if e else None
+            x["last_trade_ts"] = e.get("last_trade_ts") if e else None
     if good:
-        source = ("good-wallet roster (wallet_roster) and the worth-watching "
-                  "rule (wallet_roster.watch_sql) over the stored verdicts")
+        source = ("good-wallet roster (wallet_roster)" if lab == GOOD else
+                  "worth-watching rule (wallet_roster.watch_sql) over the "
+                  "stored verdicts")
         rule_good = ("Good: on the good-wallet roster -- trader quality "
                      "CONSISTENT or better, or a PROVEN lifetime, and not "
                      "marked poor, do not follow or not a trader. The count "
-                     "is the roster's own, and only these are announced.")
+                     "is the roster's own, only these are announced, and how "
+                     "a wallet was found never decides it.")
         rule_watch = ("Worth watching: MEASURED or better evidence and a "
                       "positive realised P&L, not marked poor, do not follow "
-                      "or not a trader, and not good yet. Never announced.")
-        note = {GOOD: rule_good, WATCH: rule_watch,
-                GOOD_OR_WATCH: f"{rule_good} {rule_watch}"}[lab] + (
+                      "or not a trader, and not good yet. A research list: "
+                      "never on Good wallets, never announced.")
+        note = {GOOD: rule_good, WATCH: rule_watch}[lab] + (
             " A wallet whose history is not read yet has no verdict, so it "
             "is not here yet: unknown, never not good.")
     else:
@@ -412,11 +640,27 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
                 "wallet with no recorded trade has no verdict yet, and "
                 "a characteristic says what a wallet is, never how good "
                 "it is.")
+    try:
+        from services import metric_methods as _mm
+        method = _mm.METHODS.get("position_win_rate") or ""
+    except Exception:                                        # noqa: BLE001
+        method = ""
     return {"rows": out, "total": total, "label": lab, "chain": chain,
             "order": order, "orders": list(MEMBER_ORDERS), "tracked": tracked,
             "tiers": tiers, "not_tracked": not_tracked,
             "limit": lim, "offset": max(0, int(offset or 0)),
-            "source": source, "note": note}
+            "source": source, "note": note,
+            # The win-rate selector's vocabulary, served so the page's
+            # buttons are the server's (a test holds its fallback to it).
+            "horizon": win, "horizons": list(WIN_HORIZONS),
+            "win_rate_min": WIN_RATE_MIN_GRADED,
+            "record_method": (
+                f"{method} Only positions that CLOSED inside the window; a "
+                f"win is realised > 0 on a fully priced completed position. "
+                f"Fewer than {WIN_RATE_MIN_GRADED} graded positions is "
+                f"insufficient, never a percentage. From the RayTrack ledger "
+                f"now; the quality verdict is the stored one.").strip(),
+            "record_error": record_error}
 
 
 @safe({"ok": False, "reason": "the wallet overview could not be read"})
@@ -451,3 +695,4 @@ def overview(chain: str | None = None) -> dict:
 def clear_cache() -> None:
     with _lock:
         _cache.clear()
+        _rec_cache.clear()

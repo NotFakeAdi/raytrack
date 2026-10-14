@@ -112,20 +112,23 @@ CONTRACTS: dict = {
     "wallets": {"purpose": "every wallet a scan found, each good, not good "
                            "or not judged yet and why",
                 "primary": ["main table, main .empty"]},
-    # Empty is legitimate until the roster's first wallet passes. Two tiers
-    # since the 2026-10-10 report (Good, Worth watching; All is the
-    # default), with Run check now and "how wallets get checked".
-    "good-wallets": {"purpose": "the good-wallet roster and the wallets "
-                                "worth watching, with Track on every wallet "
+    # Empty is legitimate until the roster's first wallet passes. Roster
+    # ONLY since the 2026-10-11 spec (worth watching is its own page), with
+    # a 30/60/90D win rate, Run check now and "how wallets get checked".
+    "good-wallets": {"purpose": "the good-wallet roster only, with a "
+                                "30/60/90D win rate, Track on every wallet "
                                 "nobody tracks yet, Run check now and how "
                                 "wallets get checked",
                      "primary": ["main table, main .empty"],
                      "empty_ok": ["No wallet is on the good-wallet roster yet",
-                                  "Every good wallet is already tracked",
-                                  "No wallet is worth watching yet",
-                                  "No wallet is good or worth watching yet",
-                                  "Every good or worth-watching wallet is "
-                                  "already tracked"]},
+                                  "Every good wallet is already tracked"]},
+    # The research list the 2026-10-11 spec took off Good wallets: measured,
+    # profitable, not vetoed, not good yet. Empty until one qualifies.
+    "worth-watching": {"purpose": "measured, profitable wallets that are not "
+                                  "good yet -- a research list, never "
+                                  "announced, never counted as good",
+                       "primary": ["main table, main .empty"],
+                       "empty_ok": ["No wallet is worth watching yet"]},
     # Back on the Wallets strip (owner, 2026-10-10: "I can't even see top
     # traders list? where is it"). The walk form is always drawn.
     "top-traders": {"purpose": "the top 30 traders of every scanned token, "

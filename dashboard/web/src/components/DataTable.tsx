@@ -48,7 +48,18 @@ export interface Column<T> {
    * asks the server to order the whole set instead.
    */
   orderKey?: string;
+  /**
+   * Hidden by default, listed in the COLUMNS chooser (needs `tableId`). For
+   * the detail a wide table keeps reachable without drawing it on every row
+   * (the 2026-10-11 Good wallets spec: twelve columns first, the rest one
+   * tick away instead of a sideways scroll nobody finds).
+   */
+  secondary?: boolean;
 }
+
+/** The chooser's baseline: every column but a `secondary` one. Module
+ *  level, so the choice hook's memo does not change every render. */
+const shownByDefault = (c: { secondary?: boolean }) => !c.secondary;
 
 /**
  * Ordering done by the database rather than by this component.
@@ -207,7 +218,7 @@ export function DataTable<T>({
   const [page, setPage] = useState(0);
   // Always called (a hook), used only when the table has an id.
   const choice = useColumnChoice<Column<T>>(
-    tableId ?? "", given, () => true,
+    tableId ?? "", given, shownByDefault,
     (c) => !!c.sticky || c.key === "actions",
   );
   const columns = tableId ? choice.visible : given;

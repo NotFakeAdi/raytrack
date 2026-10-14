@@ -100,16 +100,21 @@ export const WORKSPACES: WorkspaceDef[] = [
   { key: "tokens", home: "tokens", title: "Tokens",
     pages: ["tokens", "live", "watches"] },
   // Four tabs -- All wallets, Good wallets, Top traders, Tracked -- and a
-  // More menu of the P&L leaderboard and Candidates. The 2026-10-09 brief
-  // cut the strip to three; the owner then asked (2026-10-10) "I can't even
-  // see top traders list? where is it", so the top 30 traders of every
-  // scanned token are back on it. Everything else here is `hidden` (still
-  // routed, still in Ctrl+K), and every page stays in this list: ops/qa.py
-  // reads `pages:` to find a page's workspace.
+  // More menu of the RESEARCH views: Dormant, Freshies, Whales (with Rich),
+  // Worth watching, the P&L leaderboard and Candidates (the 2026-10-11
+  // spec: "More: Dormant, Freshies, Whales, Rich and other research views";
+  // Worth watching left Good wallets for its own page). The 2026-10-09
+  // brief cut the strip to three; the owner then asked (2026-10-10) "I
+  // can't even see top traders list? where is it", so the top 30 traders of
+  // every scanned token are back on it. Operators, Cleanup and Sources stay
+  // `hidden` with the rest (still routed, still in Ctrl+K; the spec: not
+  // primary navigation), and every page stays in this list: ops/qa.py
+  // reads `pages:` to find a page's workspace. The More menu is this
+  // order's `secondary` pages.
   { key: "wallets", home: "wallets", title: "Wallets",
-    pages: ["wallets", "good-wallets", "top-wallets", "top-traders",
-            "dormant", "freshies", "whales", "watchers",
-            "compare", "tracked", "candidates",
+    pages: ["wallets", "good-wallets", "top-traders",
+            "dormant", "freshies", "whales", "worth-watching", "top-wallets",
+            "watchers", "compare", "tracked", "candidates",
             "rankings", "intelligence", "operators", "wallet-cleanup",
             "discovery-effectiveness"] },
   { key: "scans", home: "scans", title: "Scans",
@@ -156,8 +161,8 @@ export const PAGES: PageDef[] = [
                "traders", "verdict", "not judged"] },
   // GOOD WALLETS: the good-wallet roster, the ONE meaning of good -- a
   // consistent or proven trader not marked poor, do-not-follow or not a
-  // trader -- with Track on every row and "not tracked yet" as the
-  // shortlist of wallets to add.
+  // trader -- and nothing else (the 2026-10-11 spec), with a 30/60/90D win
+  // rate, Track on every row and "not tracked yet" as the shortlist.
   { path: "good-wallets", title: "Good Wallets", icon: "trophy",
     group: "Monitor", workspace: "wallets", tabLabel: "Good wallets",
     keywords: ["good", "good wallets", "roster", "shortlist", "not tracked",
@@ -183,19 +188,30 @@ export const PAGES: PageDef[] = [
     keywords: ["toptraders", "top traders", "best traders", "historical",
                "pnl", "token", "sold", "early buyers", "winners", "plays",
                "from plays", "top 30"] },
+  // RESEARCH VIEWS, in More (the 2026-10-11 spec). Hidden by .406; a list
+  // the owner reads is never hidden to simplify.
   { path: "dormant", title: "Dormant", icon: "moon", group: "Monitor",
-    workspace: "wallets", hidden: true,
+    workspace: "wallets", secondary: true,
     keywords: ["woke", "sleeper", "gap", "re-entry"] },
   // Section 69: each a real list of the stored verdicts carrying the label.
   // All wallets' Type filter now answers the same question for scan finds.
   { path: "freshies", title: "Freshies", icon: "sparkles", group: "Monitor",
-    workspace: "wallets", hidden: true,
+    workspace: "wallets", secondary: true,
     keywords: ["fresh", "freshie", "new wallet", "first transaction",
                "young"] },
   { path: "whales", title: "Whales", icon: "wallet", group: "Monitor",
-    workspace: "wallets", hidden: true,
+    workspace: "wallets", secondary: true,
     keywords: ["whale", "rich", "big", "worth", "100k", "20k", "size"],
     tabs: { whale: "Whales", rich: "Rich" } },
+  // WORTH WATCHING: measured, profitable, not vetoed, not good yet
+  // (`wallet_roster.watch_sql`). Off Good wallets since the 2026-10-11
+  // spec ("Do NOT mix ... merely promising wallets ... into the Good
+  // Wallets roster view"); a research list, never announced.
+  { path: "worth-watching", title: "Worth Watching", icon: "eye",
+    group: "Monitor", workspace: "wallets", tabLabel: "Worth watching",
+    secondary: true,
+    keywords: ["worth watching", "measured", "profitable", "research",
+               "promising", "watch tier", "not good yet"] },
   // "Watchers" was two different pages in two different groups, which Part 4
   // names explicitly. This one is the wallets we monitor; the engine's is
   // now "Pool Watchers", after what it actually watches.

@@ -2254,6 +2254,12 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
   max-width: 420px; font-size: 12px; font-weight: 400; color: var(--dim); }
 .why-list > li { margin: 1px 0; }
 .set-blurb { margin: 0 0 10px; }
+/* Good wallets (the 2026-10-11 spec): a reason in a cell is two lines at
+   most, full text on hover, so one long "why" never widens the table into
+   a sideways scroll. The win rate stays on one line. */
+.set-why { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden; max-width: 32ch; white-space: normal; }
+.wr-cell { white-space: nowrap; align-items: flex-end; }
 .compact-selects > select { max-width: 170px; }
 .compact-selects > label { color: var(--muted); font-size: 12px; }
 /* ---- platform ---- */

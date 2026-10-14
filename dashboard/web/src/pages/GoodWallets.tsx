@@ -15,16 +15,22 @@
 // reads quoted paths as calls.) The "recent changes" panel moved here from the old
 // Wallets overview, with the page's one read of the roster.
 //
-// TWO TIERS (the 2026-10-10 report: "out of 2.4k wallets from discovery it
-// shows only one? earlier it was showing 50 ish"). The roster is strict, and
-// .406 had taken away the measured "Who is good" table, so the page fell to
-// one row. "Worth watching" (measured, profitable, not vetoed, not good yet;
-// never announced) sits beside Good, and All -- both -- is the default. The
-// chips count from the LIST's own payload (`tiers`), so a chip and the list
-// it opens never disagree; every row says which tier and why. Run check now
-// and "How wallets get checked" (WalletCheck.tsx) answer the rest of that
-// report; the panel rides the roster read, so the page keeps its one clock.
+// ROSTER ONLY (the 2026-10-11 spec: "Good Wallets must contain ONLY wallets
+// that pass the canonical quality rules ... Do NOT mix unqualified
+// candidates or merely promising wallets"). The 2026-10-10 report had put
+// "Worth watching" beside Good, with both as the default view; it is now its
+// own research page (More -> Worth watching, WorthWatching.tsx), linked from
+// the header, and this list is the roster and nothing else. Run check now and
+// "How wallets get checked" (WalletCheck.tsx) ride the roster read, so the
+// page keeps its one clock.
+//
+// THE WIN-RATE SELECTOR (same spec): 30D / 60D / 90D, URL key `horizon`
+// (in KEEPS_PAGE: switching windows keeps the page). It goes to the list and
+// the export; the server recalculates each row's position win rate from the
+// ledger for that window, and says insufficient / not measured with the
+// reason where there is no finding -- never a 0%.
 
+import { Link } from "react-router-dom";
 import { Column, DataTable } from "../components/DataTable";
 import { Segmented } from "../components/Segmented";
 import { CheckNowButton, type CheckStatus, HowWalletsGetChecked } from "../components/WalletCheck";
@@ -65,20 +71,15 @@ interface Roster {
   check?: CheckStatus | null;
 }
 
-/** The Show filter's tiers -> the list's label (`wallet_overview.members`). */
-const TIER_LABEL: Record<string, string> = {
-  all: "GOOD_OR_WATCH", good: "GOOD", watch: "WATCH",
-};
-const TIER_TITLE: Record<string, string> = {
-  all: "Good and worth watching", good: "Good wallets", watch: "Worth watching",
-};
+/** The win-rate windows before the first answer (the selector then draws
+ *  the server's `horizons`). A test holds this to `wallet_overview.
+ *  WIN_HORIZONS`, so the buttons never offer a window the route refuses. */
+const WIN_HORIZONS = ["30d", "60d", "90d"] as const;
 
 const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 /** The rule, once, in the words `wallet_roster.judge` decides it by. */
-const RULE = "Good means a consistent or proven trader that is not marked poor, do-not-follow or not a trader.";
-/** The second tier, in the words `wallet_roster.watch_sql` decides it by. */
-const WATCH_RULE = "Worth watching means a measured record with a positive realised P&L, not vetoed, not good yet — never announced.";
+const RULE = "Good means a consistent or proven trader that is not marked poor, do-not-follow or not a trader — however it was found.";
 
 /**
  * GOOD WALLETS — RECENT CHANGES (.399). The latest wallets that entered or
@@ -154,13 +155,12 @@ function Header({ d }: { d: Roster | null }) {
     : `${num(d.good)} good wallet${d.good === 1 ? "" : "s"}`;
   const open = d.not_tracked == null ? (d.good == null ? "" : ", not-tracked count could not be read")
     : `, ${num(d.not_tracked)} not tracked yet`;
-  const watch = d.check?.counts?.worth_watching;
   return (
     <div className="gap-note">
-      {/* All chains: the tier chips below follow the chain tab (review). */}
-      <b>{good}{open}</b> <span className="muted">(all chains).</span> {RULE}
+      <b>{good}{open}</b> {RULE}
       <div className="small">
-        <b>{watch == null ? "Worth watching could not be counted" : `${num(watch)} worth watching`}</b> <span className="muted">(all chains).</span> {WATCH_RULE}
+        Measured, profitable wallets that are not good yet are a research list, never mixed in
+        here: <Link to="/admin/worth-watching">More → Worth watching</Link>.
       </div>
       {d.baseline && d.baseline !== "LIVE" && (
         <div className="small">
@@ -177,9 +177,9 @@ export default function GoodWallets() {
   // The chain WalletSetTable's ChainTabs writes, so the header and the
   // changes panel count the chain the list is showing.
   const [chain] = useUrlState<string>("chain", "");
-  // The Show filter: All (both tiers, the default), Good, Worth watching.
-  // One URL write each; `useUrlState` drops the list's `offset` itself.
-  const [tier, setTier] = useUrlState<string>("tier", "all", ["all", "good", "watch"]);
+  // The win-rate window. `horizon` is in KEEPS_PAGE: a window is a view of
+  // the same rows, so the list keeps its page.
+  const [horizon, setHorizon] = useUrlState<string>("horizon", "30d", WIN_HORIZONS);
   // The Tracked filter: the owner's shortlist is "not tracked yet". One
   // URL write; `useUrlState` drops the list's `offset` itself.
   const [tracked, setTracked] = useUrlState<string>("tracked", "all", ["all", "no"]);
@@ -187,24 +187,18 @@ export default function GoodWallets() {
   // ONE read of the roster for the header, the changes panel and the
   // "how wallets get checked" panel.
   const roster = useLive<Roster>(`/wallets/roster${q}`, { interval: REFRESH.slow });
-  const empty = tier === "good"
-    ? (tracked === "no" && roster.data?.good
-      ? "Every good wallet is already tracked."
-      : "No wallet is on the good-wallet roster yet. Wallets are judged as their history is read; the roster fills as they pass.")
-    : tier === "watch"
-      ? "No wallet is worth watching yet: none has a measured record with a positive realised P&L that is not already good."
-      : (tracked === "no"
-        ? "Every good or worth-watching wallet is already tracked."
-        : "No wallet is good or worth watching yet. Wallets are judged as their history is read; Run check now queues the ones never read.");
+  const empty = tracked === "no" && roster.data?.good
+    ? "Every good wallet is already tracked."
+    : "No wallet is on the good-wallet roster yet. Wallets are judged as their history is read; the roster fills as they pass (Run check now queues the ones never read).";
   return (
     <>
       <div className="page-head">
         <h1>Good wallets</h1>
         <span className="sub">
-          Wallets whose read history passes the one rule (Good), and the measured, profitable ones
-          that have not yet (Worth watching), with Track on every row. A wallet whose history is
-          not read yet is not here yet — that is unknown, never not good (All wallets says why each
-          one is waiting).
+          Only wallets on the good-wallet roster: their read history passes the one quality rule.
+          Each row says why it qualified, its win rate over the window you pick and over its whole
+          record, and offers Track. A wallet whose history is not read yet is not here yet — that is
+          unknown, never not good (All wallets says why each one is waiting).
         </span>
         <span className="spacer" />
         <CheckNowButton nextAllowedAt={roster.data?.check?.check?.next_allowed_at ?? null} />
@@ -212,23 +206,23 @@ export default function GoodWallets() {
       <StaleNote reads={[{ what: "the good-wallet roster", ...roster }]} />
       <Header d={roster.data ?? null} />
       <WalletSetTable
-        label={TIER_LABEL[tier] ?? "GOOD_OR_WATCH"}
-        title={TIER_TITLE[tier] ?? "Good wallets"}
+        label="GOOD"
+        title="Good wallets"
+        layout="good"
+        horizon={horizon}
         from="Good wallets"
         tracked={tracked}
         track
-        blurb="Good first, then best evidence. Each row says its tier and why. Track opens the tracking form (nickname, alerts, room); the export is this list under the same filters."
+        blurb="Best evidence first. Quality says why each wallet qualified; win rate, completed positions and realised P&L are for the window you pick, with the lifetime beside them. COLUMNS shows the rest (evidence, trader quality, worth, follow, first transaction, last sighting). Track opens the tracking form; the export is this list under the same filters and window."
         empty={empty}
-        tableNote="From the good-wallet roster and the worth-watching rule, joined to each wallet's stored verdict. A dash is unknown, never zero."
+        tableNote="Only wallets on the good-wallet roster, joined to each wallet's stored verdict; the window figures are the ledger's now. A dash or a reason is unknown, never zero."
         controls={(d) => (
           <>
-            {/* The counts are the LIST's own, under its chain and Tracked
-                filter: a chip never promises rows its list cannot show. */}
-            <Segmented label="Show" value={tier} onChange={setTier}
-                       title="Good: on the roster, announced. Worth watching: measured and profitable, not good yet, never announced."
-                       options={[["all", d?.tiers ? `All · ${num(d.tiers.all)}` : "All"],
-                                 ["good", d?.tiers ? `Good · ${num(d.tiers.good)}` : "Good"],
-                                 ["watch", d?.tiers ? `Worth watching · ${num(d.tiers.watch)}` : "Worth watching"]]} />
+            {/* The window: the server recalculates each row from the
+                ledger. Its options are the server's once it has answered. */}
+            <Segmented label="Win rate" value={horizon} onChange={setHorizon}
+                       title="Completed positions closed in the window; recalculated on the server from the ledger. A win is a completed position closed at a profit."
+                       options={(d?.horizons ?? WIN_HORIZONS).map((h) => [h, h.toUpperCase()] as [string, string])} />
             <Segmented label="Tracked" value={tracked} onChange={setTracked}
                        title="Not tracked yet: the wallets here nobody tracks — the shortlist to add."
                        options={[["all", "All"],

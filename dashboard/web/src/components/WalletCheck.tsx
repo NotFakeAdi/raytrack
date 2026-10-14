@@ -179,7 +179,7 @@ export function HowWalletsGetChecked({ check }: { check: CheckStatus | null | un
         <Stat label="Good" value={num(c.good)} tone={c.good ? "ok" : undefined}
               hint="on the roster; announced" />
         <Stat label="Worth watching" value={num(c.worth_watching)}
-              hint="measured, profitable, not good yet; never announced" />
+              hint="measured, profitable, not good yet: a research list under More, never on Good, never announced" />
       </div>
       <div className="gap-note">
         <ul>
@@ -205,7 +205,8 @@ export function HowWalletsGetChecked({ check }: { check: CheckStatus | null | un
           <li>
             <b>Good</b> means trader quality CONSISTENT or better, or a PROVEN lifetime, and not marked
             poor, do-not-follow or not a trader. <b>Worth watching</b> means {r.watch_floor} or better
-            evidence with a positive realised P&amp;L, not vetoed, and not good yet.
+            evidence with a positive realised P&amp;L, not vetoed, and not good yet: its own research
+            list (More → Worth watching), never mixed into Good wallets.
           </li>
           <li>
             <b>The Home group hears</b> about wallets entering or leaving Good at most once every

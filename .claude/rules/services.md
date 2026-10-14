@@ -363,13 +363,37 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
 - One card per `ROSTER_DIGEST_MIN`, netted (added and removed inside the
   window is nothing), ten rows a section, the two sections sharing the
   card's room so neither is pushed off.
-- **Worth watching is the second tier, never a second "good"** (owner,
-  2026-10-10: "it shows only one? earlier it was showing 50 ish").
+- **Worth watching is a research list, never a second "good"** (owner,
+  2026-10-10: "it shows only one? earlier it was showing 50 ish"; off the
+  Good wallets page since the 2026-10-11 spec -- its own page, More ->
+  Worth watching, and the mixed `GOOD_OR_WATCH` label is gone).
   `wallet_roster.watch_sql()`: evidence >= `WATCH_FLOOR` (MEASURED), stored
   `realised_usd > 0` (unknown is not a profit), `VETO_SQL` (judge's vetoes,
-  NULL-safe) and NOT on the roster -- the tiers never overlap. Never
+  NULL-safe) and NOT on the roster -- the two lists never overlap. Never
   announced, never counted as good. A veto added to `judge` goes in
   `VETO_SQL` too; the tier test holds them together.
+- **How a wallet was found never decides good** (same spec). `judge` /
+  `is_good` / `watch_sql` read stored verdict columns only -- no
+  `found_as`, `found_reason`, play, candidate or registry source; a test
+  judges a scan holder and a rejected /toptraders candidate with the same
+  trades and holds them to one word. A REJECTED candidate keeps its row
+  (provenance) and is on Good only if its verdict passes `is_good`; adding
+  a rejection veto would make triage, not quality, decide -- ask the owner
+  first, and it would go in `judge` AND `VETO_SQL`.
+- **The Good list's win rate is `wallet_overview.window_records`** (the
+  30D/60D/90D selector): the page's wallets in ONE `wallet_ledger.ledgers`
+  batch per chain (+ `wallet_quality.coverage_for` + `horizons`), cached
+  `RECORD_TTL` (600s) per (chain, wallet) with every window in the entry,
+  under a per-chain build lock (the top_wallets lesson). It is the POSITION
+  win rate (graded completed positions closed in the window, realised > 0;
+  never the sell-based `win_rate`), copied, no arithmetic of its own. A
+  window the ledger refuses is INSUFFICIENT with its why; fewer than
+  `WIN_RATE_MIN_GRADED` (= `CONCERN_MIN_POSITIONS`) graded is INSUFFICIENT;
+  no trade is NOT MEASURED; an empty book (`ledger` is @safe({})) is
+  UNAVAILABLE; a failed batch is `record=None` + `record_error`. Only with
+  `horizon=`: `/wallets/roster` and a list without one replay nothing. The
+  export flattens the same records (`gather_characteristic(horizon=)`).
+  Sorting by win rate is page-only; a server sort would replay the roster.
 - **Run check now** (`services/wallet_check.py`, POST `/wallets/check`):
   never-read observed SOLANA wallets, newest sighting first, up to
   `QUEUE_MAX` and only into the scan line's FREE room (never via

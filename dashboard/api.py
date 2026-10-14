@@ -2774,17 +2774,33 @@ def _walletui_tracked(tracked: str | None) -> str:
     return v
 
 
+def _walletui_horizon(horizon: str | None) -> str | None:
+    """The Good wallets win-rate window: none, or one of WIN_HORIZONS. An
+    unknown value is a 400 -- read as "no window" a typo would quietly
+    serve the list with no win rate (the 2026-10-11 spec)."""
+    from services import wallet_overview as _wo
+    v = (horizon or "").strip().lower()
+    if not v:
+        return None
+    if v not in _wo.WIN_HORIZONS:
+        raise HTTPException(
+            400, f"horizon must be one of {list(_wo.WIN_HORIZONS)}")
+    return v
+
+
 @router.get("/intel/characteristic/{label}")
 def intel_characteristic(label: str, chain: str | None = None,
                          order: str = "evidence",
                          limit: int = Query(50, ge=1, le=200),
                          offset: int = Query(0, ge=0),
                          tracked: str = Query("all"),
+                         horizon: str | None = Query(None),
                          authorization: str | None = Header(default=None)):
     """Freshies, Whales, Rich or classified Dormant wallets: the stored
     verdicts carrying the label -- the rows the overview tile counts. GOOD
     is the good-wallet roster (the Good wallets tab); `tracked=no` leaves
-    out the wallets somebody already tracks."""
+    out the wallets somebody already tracks; `horizon` (30d/60d/90d) adds
+    each listed wallet's win rate for that window from the ledger."""
     _auth(authorization)
     from services import wallet_overview as _wo
     lab = _walletui_label(label)
@@ -2792,7 +2808,8 @@ def intel_characteristic(label: str, chain: str | None = None,
         raise HTTPException(400, f"order must be one of {list(_wo.MEMBER_ORDERS)}")
     return {"ok": True, **_wo.members(lab, chain or None, limit=limit,
                                       offset=offset, order=order,
-                                      tracked=_walletui_tracked(tracked))}
+                                      tracked=_walletui_tracked(tracked),
+                                      horizon=_walletui_horizon(horizon))}
 
 
 @router.get("/intel/characteristic/{label}/export")
@@ -2801,9 +2818,11 @@ def intel_characteristic_export(label: str, fmt: str = Query("xlsx"),
                                 order: str = "evidence",
                                 limit: int = Query(5000, ge=1, le=5000),
                                 tracked: str = Query("all"),
+                                horizon: str | None = Query(None),
                                 authorization: str | None = Header(default=None)):
     """The whole list the page shows, in its order and under its Tracked
-    filter, with the verdicts."""
+    filter, with the verdicts -- and the selected window's win rate when
+    the page asked for one."""
     _auth(authorization)
     from services import wallet_overview as _wo
     lab = _walletui_label(label)
@@ -2811,7 +2830,8 @@ def intel_characteristic_export(label: str, fmt: str = Query("xlsx"),
         raise HTTPException(400, f"order must be one of {list(_wo.MEMBER_ORDERS)}")
     return _walletui_file("characteristic", fmt, wallet_export.gather_characteristic(
         label=lab, chain=chain or None, order=order, limit=limit,
-        tracked=_walletui_tracked(tracked)))
+        tracked=_walletui_tracked(tracked),
+        horizon=_walletui_horizon(horizon)))
 
 
 @router.get("/candidates/export")

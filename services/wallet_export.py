@@ -2149,9 +2149,25 @@ def gather_inbox(*, view: str = "qualified", chain=None,
 
 CHARACTERISTIC_COLUMNS = [
     ("chain", "chain"), ("wallet", "address"), ("nickname", "nickname"),
-    # Good wallets' two tiers (the 2026-10-10 report): good or worth
-    # watching, and why. Blank on a characteristic list, which has no tier.
+    # Good wallets / Worth watching (the 2026-10-10 report): which tier and
+    # why, and the roster's quality word. Blank on a characteristic list.
     ("tier", "tier"), ("tier_why", "why this tier"),
+    ("good_label", "roster quality"),
+    # The page's win-rate window (the 2026-10-11 spec), from the same
+    # `window_records` the page draws: blank unless the page asked for a
+    # window, and a state + reason where the window has no finding --
+    # never a 0%.
+    ("win_rate_horizon", "win rate window"),
+    ("win_rate_pct", "win rate % (completed positions in window)"),
+    ("win_rate_state", "win rate state"), ("win_rate_why", "win rate why"),
+    ("graded_in_window", "graded completed positions in window"),
+    ("closed_in_window", "completed positions in window"),
+    ("tokens_in_window", "graded tokens in window"),
+    ("realised_in_window_usd", "realised $ in window (completed positions)"),
+    ("lifetime_profit_factor", "profit factor (ledger now)"),
+    ("lifetime_best_trade_share_pct", "best trade % of profit (ledger now)"),
+    ("lifetime_best_token_share_pct", "best token % of profit (ledger now)"),
+    ("last_trade_ts", "last recorded trade"),
     ("characteristics", "category"), ("evidence_state", "evidence"),
     ("trader_quality", "trader quality"), ("behaviour", "behaviour"),
     ("signal_quality", "signal quality"), ("data_confidence", "confidence"),
@@ -2170,19 +2186,40 @@ CHARACTERISTIC_COLUMNS = [
 @safe({"rows": [], "meta": {}})
 def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
                           limit: int = MAX_ROWS, tracked: str = "all",
-                          **_ignored) -> dict:
-    """One characteristic list (FRESHIE, WHALE, RICH, DORMANT, or GOOD --
-    the good-wallet roster -- WATCH or GOOD_OR_WATCH, its two tiers),
-    through `wallet_overview.members` -- the rows
-    the page lists -- in the page's order and Tracked filter, with the
-    verdicts beside each."""
+                          horizon: str | None = None, **_ignored) -> dict:
+    """One characteristic list (FRESHIE, WHALE, RICH, DORMANT, GOOD -- the
+    good-wallet roster -- or WATCH, the worth-watching research list),
+    through `wallet_overview.members` -- the rows the page lists -- in the
+    page's order and Tracked filter, with the verdicts beside each.
+    `horizon` is named (not left to `**_ignored`, which would swallow it):
+    the Good wallets page's win-rate window, so the file carries the
+    figures the screen shows."""
     from services import wallet_overview as _wo
     cap = max(1, min(int(limit), MAX_ROWS))
     got = _wo.members(label, chain or None, limit=cap, offset=0,
-                      order=order, tracked=tracked or "all") or {}
+                      order=order, tracked=tracked or "all",
+                      horizon=horizon) or {}
     rows = []
     for r in got.get("rows") or []:
         x = dict(r)
+        rec = x.pop("record", None)
+        life = x.pop("lifetime", None)
+        if got.get("horizon"):
+            rec = rec or {}
+            life = life or {}
+            x["win_rate_horizon"] = got.get("horizon")
+            x["win_rate_pct"] = rec.get("win_rate")
+            x["win_rate_state"] = rec.get("state") or (
+                "unavailable" if got.get("record_error") else None)
+            x["win_rate_why"] = rec.get("why") or got.get("record_error")
+            x["graded_in_window"] = rec.get("graded")
+            x["closed_in_window"] = rec.get("closed")
+            x["tokens_in_window"] = rec.get("tokens")
+            x["realised_in_window_usd"] = rec.get("realised_usd")
+            x["lifetime_profit_factor"] = life.get("profit_factor")
+            x["lifetime_best_trade_share_pct"] = life.get("outlier_share_pct")
+            x["lifetime_best_token_share_pct"] = life.get(
+                "best_token_share_pct")
         x["characteristics"] = _joined(r.get("characteristics"))
         x["concerns"] = _joined(r.get("concerns"))
         x["why_stored"] = _joined(r.get("why"))
@@ -2194,6 +2231,8 @@ def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
         "kind": "characteristic", "label": got.get("label") or label,
         "chain": chain, "order": got.get("order") or order,
         "tracked": got.get("tracked") or tracked,
+        "horizon": got.get("horizon"),
+        "record_method": got.get("record_method") if got.get("horizon") else None,
         **_capped(rows, got.get("total"), cap), "error": got.get("error"),
         "source": got.get("source"), "generated_at": int(time.time())}}
 

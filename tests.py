@@ -53153,17 +53153,20 @@ def _wui_seed():
     return W
 
 
-def test_the_wallet_strip_is_four_tabs_with_top_traders_back_and_the_rest_hidden():
-    """Rewritten on purpose twice. The 2026-10-09 brief ("dont make the
-    system look too complex") cut section 35's eight-tab strip to three;
-    then the owner (2026-10-10): "Like I can't even see top traders list?
-    where is it". The Wallets strip is ALL WALLETS, GOOD WALLETS, TOP
-    TRADERS (the top 30 traders of every scanned token, the page .406 hid
-    as "From Plays"), TRACKED; More holds the P&L leaderboard (was "Top
-    Traders" -- "top traders" means only a play's top 30) and Candidates.
-    Every other wallet page is `hidden`: off the strip and the More menu,
-    still in the workspace (ops/qa.py reads it), still routed and still in
-    Ctrl+K, so Compare `?w=`, `?run=` and the Operators links keep working."""
+def test_the_wallet_more_menu_holds_the_research_views_and_operators_sources_cleanup_stay_hidden():
+    """Rewritten on purpose three times. The 2026-10-09 brief ("dont make
+    the system look too complex") cut section 35's eight-tab strip to
+    three; then the owner (2026-10-10): "Like I can't even see top traders
+    list? where is it". The Wallets strip is ALL WALLETS, GOOD WALLETS, TOP
+    TRADERS (the top 30 traders of every scanned token), TRACKED. The
+    2026-10-11 spec: "More: Dormant, Freshies, Whales, Rich and other
+    research views (Worth watching belongs in a research view ...) ... do
+    NOT expose Operators, Sources (discovery-effectiveness) or Cleanup as
+    primary navigation". So More is Dormant, Freshies, Whales (with its
+    Rich tab), Worth watching, the P&L leaderboard and Candidates; the rest
+    stay `hidden`: off the strip and the More menu, still in the workspace
+    (ops/qa.py reads it), still routed and still in Ctrl+K, so Compare
+    `?w=`, `?run=` and the Operators links keep working."""
     import io
     from ops import qa, routes as R
     R.reset_for_tests()
@@ -53173,10 +53176,11 @@ def test_the_wallet_strip_is_four_tabs_with_top_traders_back_and_the_rest_hidden
     check("the strip is the four tabs, in order",
           [p for p in shown if not nav[p]["secondary"]],
           ["wallets", "good-wallets", "top-traders", "tracked"])
-    check("More is the P&L leaderboard and Candidates",
-          [p for p in shown if nav[p]["secondary"]], ["top-wallets", "candidates"])
-    hidden = ["dormant", "freshies", "whales", "watchers",
-              "compare", "rankings", "intelligence", "operators",
+    check("More is the research views, the P&L leaderboard and Candidates",
+          [p for p in shown if nav[p]["secondary"]],
+          ["dormant", "freshies", "whales", "worth-watching", "top-wallets",
+           "candidates"])
+    hidden = ["watchers", "compare", "rankings", "intelligence", "operators",
               "wallet-cleanup", "discovery-effectiveness"]
     check("everything else is hidden, and still in the workspace",
           [p for p in wallets if nav[p]["hidden"]], hidden)
@@ -53214,10 +53218,16 @@ def test_the_wallet_strip_is_four_tabs_with_top_traders_back_and_the_rest_hidden
     bar = tabs.split('className="ws-bar"', 1)[1].split("</div>", 1)[0]
     check("More is a sibling of the scrolling strip, so it is never clipped",
           ("<Strip" in bar, "<More" in bar, "<details" in tabs), (True, True, True))
-    for page in ("Freshies", "Whales"):
+    for page in ("Freshies", "Whales", "WorthWatching"):
         body = io.open(f"dashboard/web/src/pages/{page}.tsx", encoding="utf-8").read()
         check(f"{page} is still a real page over the one shared list",
               "<WalletSetTable" in body, True)
+    check("Worth watching is a lazy route of its own, titled as itself",
+          ('const WorthWatching = lazy(() => import("./pages/WorthWatching"));'
+           in io.open("dashboard/web/src/main.tsx", encoding="utf-8").read(),
+           nav["worth-watching"]["title"],
+           'tabLabel: "Worth watching"' in entry("worth-watching")),
+          (True, "Worth Watching", True))
 
 
 @_restores_admin_env
@@ -53282,9 +53292,9 @@ def test_the_wallets_overview_names_who_is_good_and_each_tile_opens_what_it_coun
                        "awaiting your call", '"/intel/counts"', 'title="Top discovery"')
            if x in page], [])
     good = io.open("dashboard/web/src/pages/GoodWallets.tsx", encoding="utf-8").read()
-    # The 2026-10-10 report added Worth watching beside it: the list's label
-    # comes from the tier map, GOOD still meaning the roster.
-    check("good is the roster, listed on Good wallets", 'good: "GOOD"' in good, True)
+    # The 2026-10-11 spec took Worth watching off it again: the list's label
+    # is GOOD, the roster, and nothing else.
+    check("good is the roster, listed on Good wallets", 'label="GOOD"' in good, True)
     dormant = io.open("dashboard/web/src/pages/Dormant.tsx", encoding="utf-8").read()
     check("the Dormant tile's view is the same stored-verdict list",
           '"classified"' in dormant and 'label="DORMANT"' in dormant, True)
@@ -56034,6 +56044,394 @@ def test_the_good_wallet_roster_route_reads_the_store_and_calls_no_provider():
                                      encoding="utf-8").read(), False)
 
 
+# ------------------------------------------------- the 2026-10-11 spec --
+#
+# Owner: "Make Good Wallets a genuinely curated database -- the MAIN product
+# objective. Good Wallets must contain ONLY wallets that pass the canonical
+# quality rules ... A wallet's discovery source must never determine its
+# quality label." And the table: wallet, chain, quality verdict, win rate
+# for the selected window, completed trades and tokens, realised P&L,
+# consistency, behaviour, characteristics, data confidence, recent
+# activity, Track -- with a "Quick 30D / 60D / 90D win-rate selector;
+# changing it must actually change the win-rate column AND its underlying
+# calculation ... insufficient evidence shown when the sample is too small
+# -- never 0%".
+
+def _win_trades(W, rows, tag):
+    """Round trips through the real trade writer, one token each:
+    (cost_usd, proceeds_usd | None, opened_days_ago, closed_days_ago |
+    None). A row with no close is a bag still open."""
+    import time as _t
+    from types import SimpleNamespace as NS
+    from data import repo
+    now = int(_t.time())
+    for n, (cost, proceeds, opened, closed) in enumerate(rows):
+        tok = f"Win{tag}{n:02d}" + "w" * 30
+        repo.record_trade(NS(chain="solana", tx_hash=f"{tag}-b{n}", wallet=W,
+                             token=tok, side="buy", qty=10, usd=cost,
+                             price_usd=cost / 10, quote_symbol="SOL",
+                             ts=now - int(opened * 86400), venue="pump",
+                             source="test"))
+        if closed is not None:
+            repo.record_trade(NS(chain="solana", tx_hash=f"{tag}-s{n}",
+                                 wallet=W, token=tok, side="sell", qty=10,
+                                 usd=proceeds, price_usd=proceeds / 10,
+                                 quote_symbol="SOL",
+                                 ts=now - int(closed * 86400), venue="pump",
+                                 source="test"))
+
+
+_WIN, _LOSS = (100.0, 160.0), (100.0, 50.0)
+
+
+@_restores_admin_env
+def test_good_wallets_win_rate_follows_the_30_60_90_selector_from_completed_positions():
+    """The 2026-10-11 spec's selector. `members("GOOD", horizon=...)` (the
+    route the page reads) attaches each roster wallet's POSITION win rate
+    for that window -- graded completed positions that CLOSED inside it,
+    a win being realised > 0 -- copied from the ONE ledger
+    (`wallet_ledger.horizons`), so 30D, 60D and 90D are three different
+    answers, each the ledger's own. A thin window (fewer graded positions
+    than WIN_RATE_MIN_GRADED) is INSUFFICIENT with the floor named; a
+    window the wallet's coverage cannot reach is INSUFFICIENT with the
+    days it covers, never answered with the 30D figure; a window with no
+    trade is NOT MEASURED. None of them is ever a 0%. The route and the
+    export carry the same records; an unknown window is a 400."""
+    import time as _t
+    from services import (wallet_ledger as wl, wallet_overview as WO,
+                          wallet_roster as R)
+    client, h = _admin_client("win-rate.db")
+    WO.clear_cache()
+    now = int(_t.time())
+    A, B, C, D = (_roster_wallet("Win", k) for k in (1, 2, 3, 4))
+    # A: first trade 100 days ago (a bag still open), 3 wins closed 61-90
+    # days ago, 4 losses closed 31-60 days ago, 4 wins + 1 loss in 30.
+    _win_trades(A, [(100.0, None, 100, None),
+                    (*_WIN, 86, 85), (*_WIN, 76, 75), (*_WIN, 66, 65),
+                    (*_LOSS, 56, 55), (*_LOSS, 49, 48), (*_LOSS, 43, 42),
+                    (*_LOSS, 36, 35),
+                    (*_WIN, 26, 25), (*_WIN, 21, 20), (*_WIN, 16, 15),
+                    (*_WIN, 11, 10), (*_LOSS, 6, 5)], "WA")
+    # B: seen 40 days, three graded round trips in 30 -- under the floor.
+    _win_trades(B, [(100.0, None, 40, None), (*_WIN, 21, 20),
+                    (*_WIN, 16, 15), (*_WIN, 11, 10)], "WB")
+    # C: first seen 41 days ago -- no 60D or 90D exists for it.
+    _win_trades(C, [(100.0, None, 41, None), (*_WIN, 26, 25), (*_WIN, 21, 20),
+                    (*_WIN, 16, 15), (*_WIN, 11, 10), (*_WIN, 6, 5)], "WC")
+    # D: one round trip, closed 95 days ago -- nothing in any window.
+    _win_trades(D, [(*_WIN, 100, 95)], "WD")
+    R.build(now=now - 10)
+    for w in (A, B, C, D):
+        R.observe("solana", w, _roster_put(w, _roster_q("PROVEN")))
+    ledger = wl.horizons(wl.ledger("solana", A))
+    got = {hz: WO.members("GOOD", horizon=hz) for hz in WO.WIN_HORIZONS}
+    rec = {hz: {r["wallet"]: r["record"] for r in g["rows"]}
+           for hz, g in got.items()}
+    check("the windows are ledger horizons",
+          set(WO.WIN_HORIZONS) <= set(wl.HORIZONS), True)
+    check("A's win rate follows the window: 4/5, 4/9, 7/12",
+          [rec[hz][A]["win_rate"] for hz in WO.WIN_HORIZONS], [80.0, 44.4, 58.3])
+    check("each the ledger's own position win rate for that window",
+          [rec[hz][A]["win_rate"] for hz in WO.WIN_HORIZONS],
+          [ledger[hz]["position_win_rate"] for hz in WO.WIN_HORIZONS])
+    check("with the sample behind it: wins, losses, tokens, realised",
+          [(rec[hz][A]["state"], rec[hz][A]["winning"], rec[hz][A]["losing"],
+            rec[hz][A]["graded"], rec[hz][A]["tokens"],
+            rec[hz][A]["realised_usd"]) for hz in WO.WIN_HORIZONS],
+          [("measured", 4, 1, 5, 5, 190.0), ("measured", 4, 5, 9, 9, -10.0),
+           ("measured", 7, 5, 12, 12, 170.0)])
+    b = rec["30d"][B]
+    check("three graded positions is insufficient, the floor named, never a %",
+          (b["state"], b["win_rate"], b["graded"],
+           f"needs {WO.WIN_RATE_MIN_GRADED}" in b["why"]),
+          ("insufficient", None, 3, True))
+    check("C has a 30D figure", (rec["30d"][C]["state"], rec["30d"][C]["win_rate"]),
+          ("measured", 100.0))
+    check("and no 60D or 90D: refused with the days it covers, not the 30D",
+          [(rec[hz][C]["state"], rec[hz][C]["win_rate"], rec[hz][C]["closed"],
+            "41 days" in rec[hz][C]["why"]) for hz in ("60d", "90d")],
+          [("insufficient", None, None, True)] * 2)
+    check("a window with no trade is not measured, never 0%",
+          [(rec[hz][D]["state"], rec[hz][D]["win_rate"]) for hz in WO.WIN_HORIZONS],
+          [("not_measured", None)] * 3)
+    life = {r["wallet"]: r for r in got["30d"]["rows"]}
+    check("every row carries its lifetime consistency and newest trade",
+          (life[A]["lifetime"]["state"], life[A]["lifetime"]["profit_factor"],
+           life[A]["lifetime"]["graded"], life[A]["last_trade_ts"]),
+          ("measured", ledger["all"]["profit_factor"], 12, now - 5 * 86400))
+    check("the payload names its window, the windows and the floor",
+          (got["60d"]["horizon"], got["60d"]["horizons"], got["60d"]["win_rate_min"],
+           "realised > 0" in got["60d"]["record_method"], got["60d"]["record_error"]),
+          ("60d", ["30d", "60d", "90d"], WO.WIN_RATE_MIN_GRADED, True, None))
+    plain = WO.members("GOOD")
+    check("no window asked, no window figures and no window named",
+          (plain["horizon"], any("record" in r for r in plain["rows"])), (None, False))
+    r = client.get("/admin/api/intel/characteristic/GOOD?horizon=60d",
+                   headers=h).json()
+    check("the route serves the same records",
+          {x["wallet"]: x["record"] for x in r["rows"]}, rec["60d"])
+    check("an unknown window is refused, never read as no window",
+          (client.get("/admin/api/intel/characteristic/GOOD?horizon=7d",
+                      headers=h).status_code,
+           client.get("/admin/api/intel/characteristic/GOOD/export?fmt=csv"
+                      "&horizon=7d", headers=h).status_code), (400, 400))
+    f = client.get("/admin/api/intel/characteristic/GOOD/export?fmt=csv"
+                   "&horizon=90d", headers=h)
+    check("the export carries the window's win rate, A's included",
+          (f.status_code, f.headers.get("X-RayTrack-Rows"),
+           "win rate % (completed positions in window)" in f.text, "58.3" in f.text,
+           "insufficient" in f.text), (200, "4", True, True, True))
+
+
+@_restores_admin_env
+def test_good_wallet_win_rates_are_one_batched_cached_read_per_page():
+    """The spec: "Batch per-window win rates for the visible page (no
+    per-row provider calls; stored ledger reads, cached)". The page's
+    wallets are ONE ledger batch -- one trades read whether the page holds
+    two wallets or six -- cached RECORD_TTL per wallet with every window in
+    it, so switching 30D -> 60D reads no trades. The list without a window
+    and the roster header read no trades at all, and an expired entry is
+    read again."""
+    import time as _t
+    from data import engine
+    from services import (wallet_ledger as wl, wallet_overview as WO,
+                          wallet_roster as R)
+    client, h = _admin_client("win-batch.db")
+    WO.clear_cache()
+    now = int(_t.time())
+    ws = [_roster_wallet("Batch", k) for k in range(1, 7)]
+    R.build(now=now - 10)
+    for k, w in enumerate(ws):
+        _win_trades(w, [(*_WIN, 20, 19), (*_LOSS, 12, 11)], f"Bt{k}")
+        R.observe("solana", w, _roster_put(w, _roster_q("PROVEN")))
+    seen = {"trades": 0}
+    batches: list = []
+    real_query, real_ledgers = engine.query, wl.ledgers
+
+    def counting(sql, *a, **k):
+        if "FROM trades" in str(sql):
+            seen["trades"] += 1
+        return real_query(sql, *a, **k)
+
+    def counting_ledgers(chain, wallets, **k):
+        batches.append(len(wallets))
+        return real_ledgers(chain, wallets, **k)
+
+    def reads(**kw):
+        seen["trades"] = 0
+        return seen, WO.members("GOOD", **kw)
+
+    engine.query, wl.ledgers = counting, counting_ledgers
+    try:
+        _, two = reads(limit=2, horizon="30d")
+        n_two = seen["trades"]
+        WO.clear_cache()
+        _, six = reads(limit=6, horizon="30d")
+        n_six = seen["trades"]
+        check("two wallets or six: one trades read for the page",
+              (n_two, n_six, len(two["rows"]), len(six["rows"])), (1, 1, 2, 6))
+        check("in one ledger batch per page", batches, [2, 6])
+        _, sixty = reads(limit=6, horizon="60d")
+        check("switching to 60D inside the TTL reads no trades, and answers",
+              (seen["trades"], batches,
+               all(r["record"] and r["record"]["horizon"] == "60d"
+                   for r in sixty["rows"])), (0, [2, 6], True))
+        _, plain = reads(limit=6)
+        check("no window: the list reads no trades",
+              (seen["trades"], any("record" in r for r in plain["rows"])), (0, False))
+        WO.clear_cache()
+        before = list(batches)
+        roster = client.get("/admin/api/wallets/roster", headers=h).json()
+        # (Its check panel COUNTS wallets with trades; it replays none.)
+        check("and the roster header replays no ledger",
+              (roster["good"], batches), (6, before))
+        reads(limit=6, horizon="30d")
+        for key, (_ts, entry) in list(WO._rec_cache.items()):
+            WO._rec_cache[key] = (_ts - WO.RECORD_TTL - 1, entry)
+        reads(limit=6, horizon="30d")
+        check("an expired entry is read again, once", seen["trades"], 1)
+    finally:
+        engine.query, wl.ledgers = real_query, real_ledgers
+        WO.clear_cache()
+
+
+@_restores_admin_env
+def test_a_wallets_discovery_source_never_decides_its_quality_label():
+    """The 2026-10-11 spec: "A wallet's discovery source must never
+    determine its quality label. Rejected candidates stay in the ledger for
+    provenance but never appear as Good." Two wallets with the SAME trades,
+    one found as a scan holder (registry source WALLET_DISCOVERY), the
+    other as a /toptraders play whose candidate row the owner REJECTED,
+    are judged through the real path (`refresh_verdicts` -> the quality
+    engine -> `wallet_roster.observe`): the same verdict, the same roster
+    word, both on the roster or both off. A rejected candidate whose record
+    is not good is absent from Good wallets while its candidate row stays."""
+    import inspect
+    import time as _t
+    from data import engine, plays, registry, universe as U
+    from data import wallet_verdicts as V
+    from services import (wallet_evaluator as WE, wallet_import as WI,
+                          wallet_overview as WO, wallet_roster as R)
+    client, h = _admin_client("source-blind.db")
+    WO.clear_cache()
+    now = int(_t.time())
+    S, T, X = (_roster_wallet("Source", k) for k in (1, 2, 3))
+    tok = "SrcTok" + "s" * 38
+    for w in (S, T):
+        _q_consistent(w, now)
+    _verdict_wallet_trades(X, now)
+    R.build(now=now - 10)
+    registry.observe("solana", S, source="WALLET_DISCOVERY", token=tok,
+                     observed_at=now - 100)
+    plays.record("solana", tok, plays.TOP_TRADERS,
+                 [{"wallet": T, "rank": 1, "realised_usd": 200.0,
+                   "strong": True}], role=plays.TRADER)
+    for w in (T, X):
+        U.put_candidate("solana", w, found_via_token=tok,
+                        found_reason="TOP_TRADERS: #1 on SRC (+$200)")
+        WI.reject(WI.candidate_by_address(w), "tester")
+    WE.refresh_verdicts([("solana", w) for w in (S, T, X)], now=now)
+    got = V.for_alert("solana", [S, T, X])
+    cols = ("evidence_state", "trader_quality", "lifetime_quality",
+            "follow_state", "concerns")
+    check("the same trades, found two ways: the same verdict",
+          [got[S].get(c) for c in cols], [got[T].get(c) for c in cols])
+    on = lambda w: bool(engine.scalar(
+        "SELECT COUNT(*) FROM wallet_roster WHERE chain='solana' AND wallet=?",
+        (w,), default=0))
+    check("the same roster word, and both on the roster",
+          ((R.judge(got[S])["state"], R.judge(got[S])["label"]), on(S), on(T)),
+          ((R.judge(got[T])["state"], R.judge(got[T])["label"]), True, True))
+    listed = {r["wallet"] for r in WO.members("GOOD")["rows"]}
+    check("so Good wallets lists both, whatever found them", {S, T} <= listed, True)
+    check("a rejected candidate whose record is not good is never Good",
+          (R.is_good(got[X])[0], X in listed), (False, False))
+    check("and its candidate row stays in the ledger, rejected",
+          [c["state"] for c in engine.query(
+              "SELECT state FROM wallet_candidates WHERE address=? "
+              "ORDER BY address", (X,))], ["REJECTED"])
+    blind = "".join(inspect.getsource(f) for f in (R.judge, R.is_good,
+                                                    R.watch_sql))
+    check("the one rule reads no discovery field",
+          [k for k in ("found_", "universe_source", "wallet_plays",
+                       "wallet_candidates", "registry") if k in blind], [])
+
+
+def test_the_good_wallets_table_leads_with_the_owners_twelve_columns_and_hides_the_rest():
+    """The 2026-10-11 spec's table, in the owner's order: 1 wallet and
+    nickname, 2 chain, 3 quality verdict, 4 win rate for the selected
+    window, 5 completed trades and distinct tokens, 6 realised P&L, 7
+    consistency / outlier dependence, 8 behaviour, 9 characteristics, 10
+    data confidence, 11 recent activity, 12 Track -- and every other column
+    `secondary`: in COLUMNS, hidden by default, so the table stops
+    overflowing sideways. The wallet column is pinned and the table scrolls
+    in its own box (a visible scrollbar and the jump arrows even on a short
+    roster), under its own chooser id so an old saved choice cannot hide a
+    new column. The reason cells clamp to two lines, with classes the
+    stylesheet defines."""
+    import io
+    import re
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    table = src("components/WalletSetTable.tsx")
+    block = table.split("const goodColumns: Column<SetRow>[] = [", 1)[1].split(
+        "\n  ];\n", 1)[0]
+    consts = dict(re.findall(r'const (\w+): Column<SetRow> = \{ key: "(\w+)"', table))
+    starts = list(re.finditer(r'^    (?:\{ key: "(\w+)"|\{ \.\.\.(\w+)|(\w+),)',
+                              block, re.M))
+    entries = []
+    for i, m in enumerate(starts):
+        text = block[m.start():starts[i + 1].start() if i + 1 < len(starts) else None]
+        entries.append((m.group(1) or consts.get(m.group(2) or m.group(3)),
+                        "secondary: true" in text))
+    check("the owner's twelve, in the owner's order",
+          [k for k, sec in entries if not sec],
+          ["wallet", "chain", "verdict", "win_rate", "sample", "realised",
+           "consistency", "behaviour", "category", "confidence", "activity",
+           "actions"])
+    check("every other column is secondary: one tick away, never drawn",
+          sorted(k for k, sec in entries if sec),
+          sorted(["evidence", "quality", "why", "worth", "follow", "first_tx",
+                  "seen", "observations"]))
+    wallet = block.split('key: "wallet"', 1)[1].split("\n    {", 1)[0]
+    check("the wallet column is pinned, and the chain is its own column",
+          (bool(re.match(r', label: "Wallet", sticky: true', wallet)),
+           "<Chain" in wallet), (True, False))
+    dt = src("components/DataTable.tsx")
+    check("the chooser's baseline hides a secondary column",
+          ("secondary?: boolean" in dt,
+           "const shownByDefault = (c: { secondary?: boolean }) => !c.secondary;" in dt,
+           'tableId ?? "", given, shownByDefault,' in dt), (True, True, True))
+    check("the good layout scrolls in its own box under its own chooser id",
+          ("box={good ? true : undefined}" in table,
+           'tableId={good ? "good-wallets" : `set-${label.toLowerCase()}`}' in table),
+          (True, True))
+    css = src("styles.css").split("/* ---- walletui ---- */", 1)[1]
+    check("the classes the cells use are defined",
+          (".set-why {" in css, "-webkit-line-clamp: 2" in css, ".wr-cell {" in css),
+          (True, True, True))
+    check("and the other lists keep their own columns",
+          ("const setColumns: Column<SetRow>[] = [" in table,
+           "columns={good ? goodColumns : setColumns}" in table), (True, True))
+
+
+def test_the_win_rate_selector_is_url_state_and_reaches_the_list_and_the_export():
+    """The spec: a "Quick 30D / 60D / 90D win-rate selector; changing it
+    must actually change the win-rate column AND its underlying
+    calculation". The window is URL state (`horizon`, which keeps the
+    page), offered from the server's own windows (the page's fallback is
+    held to `wallet_overview.WIN_HORIZONS`), sent to the list AND the
+    export, and the cell draws the reason -- never a 0% -- when the record
+    is not measured."""
+    import inspect
+    import io
+    import re
+    from dashboard import api as dapi
+    from services import wallet_export as WX, wallet_overview as WO
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    page = src("pages/GoodWallets.tsx")
+    check("the window is URL state, 30D by default",
+          'useUrlState<string>("horizon", "30d", WIN_HORIZONS)' in page, True)
+    fallback = re.search(r"const WIN_HORIZONS = \[([^\]]*)\] as const", page)
+    check("the page's fallback windows are the server's",
+          re.findall(r'"(\w+)"', fallback.group(1)) if fallback else None,
+          list(WO.WIN_HORIZONS))
+    check("the selector offers the server's windows once it has answered",
+          ('<Segmented label="Win rate" value={horizon} onChange={setHorizon}' in page,
+           "(d?.horizons ?? WIN_HORIZONS).map(" in page,
+           'layout="good"' in page, "horizon={horizon}" in page),
+          (True, True, True, True))
+    check("a window change keeps the page (horizon is in KEEPS_PAGE)",
+          '"horizon"' in src("lib/urlstate.ts").split("KEEPS_PAGE", 1)[1].split("\n", 1)[0],
+          True)
+    table = src("components/WalletSetTable.tsx")
+    check("the window goes to the list and the export",
+          ("...(horizon ? { horizon } : {})," in table,
+           "filterParams({ ...f, ...scope, limit: PAGE, offset })" in table,
+           "filterParams({ ...f, ...scope, fmt })" in table), (True, True, True))
+    good = table.split("const goodColumns: Column<SetRow>[] = [", 1)[1].split(
+        "\n  ];\n", 1)[0]
+    cell = good.split('key: "win_rate"', 1)[1].split('{ key: "sample"', 1)[0]
+    check("a measured window shows its rate, anything else its reason",
+          ('r.record?.state === "measured" && r.record.win_rate != null' in cell,
+           "<NoRecord rec={r.record} error={d?.record_error} />" in cell,
+           "label: H ? `Win rate · ${H}` : \"Win rate\"" in cell),
+          (True, True, True))
+    check("and nothing in the good columns falls back to zero",
+          ("?? 0" in good, '"0%"' in table, "|| 0" in good), (False, False, False))
+    norec = table.split("function NoRecord", 1)[1].split("\n}\n", 1)[0]
+    check("the reason is a DataState with its why",
+          ("<DataState state={state} note={rec.why || undefined} />" in norec,
+           '<DataState state="unavailable"' in norec), (True, True))
+    check("the route and the export accept exactly the server's windows",
+          ("_wo.WIN_HORIZONS" in inspect.getsource(dapi._walletui_horizon),
+           "horizon=_walletui_horizon(horizon)" in inspect.getsource(
+               dapi.intel_characteristic),
+           "horizon=_walletui_horizon(horizon)" in inspect.getsource(
+               dapi.intel_characteristic_export),
+           "horizon" in inspect.signature(WX.gather_characteristic).parameters),
+          (True, True, True, True))
+
+
 @_restores_admin_env
 def test_the_good_wallet_list_is_the_roster_and_counts_the_same():
     """The 2026-10-09 brief: "good" has ONE meaning, the good-wallet roster.
@@ -56127,7 +56525,7 @@ def test_the_good_wallets_page_reads_the_roster_and_offers_track():
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     page = src("pages/GoodWallets.tsx")
     check("the list is the roster, through the one shared list",
-          ('<WalletSetTable' in page, 'good: "GOOD"' in page,
+          ('<WalletSetTable' in page, 'label="GOOD"' in page,
            "tracked={tracked}" in page, "\n        track\n" in page),
           (True, True, True, True))
     check("with the recent-changes panel moved here", "<RosterChanges" in page, True)
@@ -56270,20 +56668,26 @@ def _tier_q(evidence, tq="PROMISING", **k):
 
 
 @_restores_admin_env
-def test_good_wallets_lists_worth_watching_beside_the_one_good_wallet():
-    """"out of 2.4k wallets from discovery it shows only one? earlier it was
-    showing 50 ish". The roster is strict (production: 1 good wallet of
-    2,649 judged), and .406 had removed the MEASURED-based table the owner
-    read. Good wallets now has two tiers from ONE reader: Good (the roster,
-    unchanged) and Worth watching -- MEASURED+ evidence, a POSITIVE realised
-    P&L, not vetoed by DO_NOT_FOLLOW / POOR / not-a-trader (the SAME vetoes
-    `judge` applies), not on the roster -- and All, both. Each tier's count
-    is its list's total, every row says which tier and why, and the routes
-    and the export serve the same sets. Verdicts written by the real writer."""
+def test_good_wallets_lists_only_the_roster_and_worth_watching_is_its_own_research_view():
+    """The 2026-10-11 spec: "Good Wallets must contain ONLY wallets that
+    pass the canonical quality rules ... Do NOT mix unqualified candidates
+    or merely promising wallets ('Worth watching') into the Good Wallets
+    roster view." Replaces the 2026-10-10 two-tier test ("out of 2.4k
+    wallets from discovery it shows only one? earlier it was showing 50
+    ish"), keeping its rule checks: Worth watching -- MEASURED+ evidence, a
+    POSITIVE realised P&L, not vetoed by DO_NOT_FOLLOW / POOR /
+    not-a-trader (the SAME vetoes `judge` applies), not on the roster -- is
+    still listed, by `members("WATCH")`, on its own research page. The mixed
+    GOOD_OR_WATCH list is gone (a 400 on the route), GOOD is exactly the
+    roster with the roster's own quality word on every row, and a wallet
+    that turns good moves from one list to the other, never in both.
+    Verdicts written by the real writer."""
     import personal
     import time as _t
+    from data import engine
     from services import wallet_overview as WO, wallet_roster as R
     client, h = _admin_client("tiers.db")
+    WO.clear_cache()
     now = int(_t.time())
     W = lambda k: _roster_wallet("Tier", k)
     R.build(now=now - 10)
@@ -56304,83 +56708,102 @@ def test_good_wallets_lists_worth_watching_beside_the_one_good_wallet():
     real_tracked = personal.tracked_addresses
     personal.tracked_addresses = lambda chain="solana": {W(2)}
     try:
+        check("the mixed list is gone: GOOD_OR_WATCH is not a label",
+              ("GOOD_OR_WATCH" in WO.labels(), hasattr(WO, "GOOD_OR_WATCH"),
+               WO.TIERED), (False, False, ("GOOD", "WATCH")))
         good, watch = WO.members("GOOD", limit=50), WO.members("WATCH", limit=50)
-        both = WO.members("GOOD_OR_WATCH", limit=50)
-        check("Good is still exactly the roster",
-              ([r["wallet"] for r in good["rows"]], good["total"], R.good_count()),
-              ([W(1)], 1, 1))
+        check("Good is exactly the roster, nothing worth watching in it",
+              ([r["wallet"] for r in good["rows"]], good["total"], R.good_count(),
+               [r["tier"] for r in good["rows"]]),
+              ([W(1)], 1, 1, ["good"]))
+        check("each good row carries the roster's own quality word",
+              [r["good_label"] for r in good["rows"]],
+              [engine.scalar("SELECT label FROM wallet_roster WHERE wallet=?",
+                             (W(1),))])
         check("worth watching: measured or better, profitable, not good",
               sorted(r["wallet"] for r in watch["rows"]), sorted([W(2), W(3)]))
-        check("a loss, an unknown realised and thin evidence are not in it",
-              {W(4), W(5), W(6)} & {r["wallet"] for r in both["rows"]}, set())
-        check("the vetoed are not in it -- and `judge` vetoes the same rows",
-              ({W(k) for k in vetoed} & {r["wallet"] for r in both["rows"]},
+        listed = {r["wallet"] for r in good["rows"] + watch["rows"]}
+        check("a loss, an unknown realised and thin evidence are in neither",
+              {W(4), W(5), W(6)} & listed, set())
+        check("the vetoed are in neither -- and `judge` vetoes the same rows",
+              ({W(k) for k in vetoed} & listed,
                [(R.judge(rows[k])["state"], R.judge(rows[k])["label"])
                 for k in sorted(vetoed)]),
               (set(), [(R.NOT_GOOD, "POOR"), (R.NOT_GOOD, "NOT YET"),
                        (R.NOT_GOOD, "NOT A TRADER")]))
-        check("All is both tiers, good first",
-              [r["wallet"] for r in both["rows"]][:1] + sorted(
-                  r["wallet"] for r in both["rows"][1:]),
-              [W(1)] + sorted([W(2), W(3)]))
-        check("each tier's count is its own list's total, on every list",
-              [x["tiers"] for x in (good, watch, both)]
-              + [(good["total"], watch["total"], both["total"])],
-              [{"good": 1, "watch": 2, "all": 3}] * 3 + [(1, 2, 3)])
-        tier = {r["wallet"]: (r["tier"], r["tier_why"]) for r in both["rows"]}
+        check("each tier's count is its own list's total, never summed",
+              [x["tiers"] for x in (good, watch)]
+              + [(good["total"], watch["total"])],
+              [{"good": 1, "watch": 2}] * 2 + [(1, 2)])
+        tier = {r["wallet"]: (r["tier"], r["tier_why"])
+                for r in good["rows"] + watch["rows"]}
         check("every row says which tier and why",
               (tier[W(1)], tier[W(2)]),
               (("good", "44 closed positions; profit factor 2.1"),
                ("watch", "MEASURED evidence · +$2.3K realised · trader PROMISING")))
-        check("and whether somebody tracks it; not-tracked counts per tier",
+        check("and whether somebody tracks it; not-tracked counts per list",
               ({r["wallet"]: r["tracked"] for r in watch["rows"]},
-               watch["not_tracked"], both["not_tracked"]),
-              ({W(2): True, W(3): False}, 1, 2))
+               watch["not_tracked"], good["not_tracked"]),
+              ({W(2): True, W(3): False}, 1, 1))
         mine = WO.members("WATCH", tracked="no")
-        check("Not tracked yet filters the tier and its chips alike",
+        check("Not tracked yet filters the research list and its counts alike",
               ([r["wallet"] for r in mine["rows"]], mine["tiers"]),
-              ([W(3)], {"good": 1, "watch": 1, "all": 2}))
-        r = client.get("/admin/api/intel/characteristic/GOOD_OR_WATCH",
-                       headers=h).json()
-        check("the route serves both tiers with their counts",
-              (r["total"], r["tiers"], [x["tier"] for x in r["rows"]]),
-              (3, {"good": 1, "watch": 2, "all": 3}, ["good", "watch", "watch"]))
+              ([W(3)], {"good": 1, "watch": 1}))
+        check("asking for the mixed list is refused, never read as Good",
+              client.get("/admin/api/intel/characteristic/GOOD_OR_WATCH",
+                         headers=h).status_code, 400)
+        r = client.get("/admin/api/intel/characteristic/GOOD", headers=h).json()
+        check("the Good route serves the roster only",
+              (r["total"], [x["wallet"] for x in r["rows"]],
+               [x["tier"] for x in r["rows"]]), (1, [W(1)], ["good"]))
         f = client.get("/admin/api/intel/characteristic/WATCH/export?fmt=csv",
                        headers=h)
         check("the export is the worth-watching list, with its tier and why",
               (f.status_code, f.headers.get("X-RayTrack-Rows"), W(2) in f.text,
                W(1) in f.text, "why this tier" in f.text,
                "MEASURED evidence" in f.text), (200, "2", True, False, True, True))
-        # A wallet that turns good leaves the second tier: never in both.
+        g = client.get("/admin/api/intel/characteristic/GOOD/export?fmt=csv",
+                       headers=h)
+        check("and the Good export is the roster only",
+              (g.status_code, g.headers.get("X-RayTrack-Rows"), W(1) in g.text,
+               W(2) in g.text), (200, "1", True, False))
+        # A wallet that turns good leaves the research list: never in both.
         R.observe("solana", W(2), _roster_put(W(2), _roster_q("PROVEN")))
-        check("a wallet that turns good moves tier, it is never in both",
+        check("a wallet that turns good moves list, it is never in both",
               (sorted(x["wallet"] for x in WO.members("WATCH")["rows"]),
-               WO.members("GOOD_OR_WATCH")["tiers"]),
-              ([W(3)], {"good": 2, "watch": 1, "all": 3}))
+               sorted(x["wallet"] for x in WO.members("GOOD")["rows"]),
+               WO.members("GOOD")["tiers"]),
+              ([W(3)], sorted([W(1), W(2)]), {"good": 2, "watch": 1}))
     finally:
         personal.tracked_addresses = real_tracked
 
 
 def test_the_good_wallets_page_answers_the_owners_asks_on_screen():
-    """The page half of the 2026-10-10 report. Good wallets: a Show filter
-    All / Good / Worth watching (URL state, All by default) whose counts
-    come from the LIST's own payload; a Tier column; Run check now; the
-    "how wallets get checked" panel, drawn from the roster read (the page
-    keeps its one roster clock) with every number from the server's real
-    constants. All wallets has the same Run check now."""
+    """The page half of the 2026-10-10 report: Run check now; the "how
+    wallets get checked" panel, drawn from the roster read (the page keeps
+    its one roster clock) with every number from the server's real
+    constants; All wallets has the same Run check now.
+
+    Changed deliberately (the 2026-10-11 spec, "Good Wallets must contain
+    ONLY wallets that pass the canonical quality rules"): the Show filter
+    All / Good / Worth watching and its GOOD_OR_WATCH default are gone from
+    the page -- worth watching is its own research page -- and the
+    controls drawn from the list's own payload are the Win rate window and
+    Tracked. The shared list still draws a Tier cell for the lists whose
+    rows carry one (Worth watching)."""
     import io
     import re
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     page = src("pages/GoodWallets.tsx")
-    check("All / Good / Worth watching, bound to the URL, All by default",
-          ('useUrlState<string>("tier", "all", ["all", "good", "watch"])' in page,
-           'all: "GOOD_OR_WATCH", good: "GOOD", watch: "WATCH"' in page,
-           'label={TIER_LABEL[tier] ?? "GOOD_OR_WATCH"}' in page),
-          (True, True, True))
-    check("the chips count from the list's own payload",
-          ("controls={(d) =>" in page, "d.tiers.all" in page,
-           "d.tiers.watch" in page, "d?.not_tracked != null" in page),
-          (True, True, True, True))
+    check("no tier filter and no mixed list on the Good wallets page",
+          ('"GOOD_OR_WATCH"' in page, 'label="WATCH"' in page,
+           'useUrlState<string>("tier"' in page, "TIER_LABEL" in page,
+           "d.tiers" in page), (False, False, False, False, False))
+    check("the controls still count from the list's own payload",
+          ("controls={(d) =>" in page, "d?.not_tracked != null" in page,
+           "d?.horizons ?? WIN_HORIZONS" in page), (True, True, True))
+    check("and worth watching is one link away, in its research view",
+          'to="/admin/worth-watching"' in page, True)
     check("one roster clock still: the panel rides that read",
           (page.count("useLive<"), "<HowWalletsGetChecked check={roster.data?.check} />" in page,
            "<CheckNowButton nextAllowedAt=" in page), (1, True, True))

@@ -42,6 +42,7 @@ const Alpha = lazy(() => import("./pages/Alpha"));
 const Dormant = lazy(() => import("./pages/Dormant"));
 const Freshies = lazy(() => import("./pages/Freshies"));
 const Whales = lazy(() => import("./pages/Whales"));
+const WorthWatching = lazy(() => import("./pages/WorthWatching"));
 const Coverage = lazy(() => import("./pages/Coverage"));
 const ApiUsage = lazy(() => import("./pages/ApiUsage"));
 const Health = lazy(() => import("./pages/Health"));
@@ -131,6 +132,7 @@ const router = createBrowserRouter([
       { path: "dormant", element: <Dormant /> },
       { path: "freshies", element: <Freshies /> },
       { path: "whales", element: <Whales /> },
+      { path: "worth-watching", element: <WorthWatching /> },
       { path: "coverage", element: <Coverage /> },
       { path: "api", element: <ApiUsage /> },
       { path: "health", element: <Health /> },

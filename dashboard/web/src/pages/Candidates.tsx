@@ -27,7 +27,7 @@ import { TrackWalletModal } from "../components/TrackWalletModal";
 import type { TrackBody, TrackResult } from "../lib/tracked";
 import { toast } from "../lib/toast";
 import {
-  Badge, Body, Chain, Freshly, Panel, WalletLink, ago, num, short, usd,
+  Badge, Body, Chain, Freshly, NoteTip, Panel, WalletLink, ago, num, short, usd,
 } from "../lib/ui";
 
 // ------------------------------------------------- the candidate inbox --
@@ -288,7 +288,7 @@ export default function Candidates() {
       <div className="page-head">
         <h1>Candidates</h1>
         <span className="sub">
-          recommended, never promoted — the system suggests and you approve
+          Recommended, never promoted: the system suggests and you approve.
         </span>
         <span className="spacer" />
         {/* §11: this tab had no export at all. It takes the TAB and
@@ -302,9 +302,9 @@ export default function Candidates() {
 
       <CandidateInbox />
 
-      <Lifecycle here={tab === "suggested" ? "SUGGESTED" : tab === "approved" ? "REVIEWED"
-                       : tab === "watcher" ? "WATCHER" : tab === "tracked" ? "TRACKED" : "CANDIDATE"}
-                 suggested={counts?.suggested ?? null} />
+      {/* The path only: the stage tabs below carry every count. */}
+      <Lifecycle bare here={tab === "suggested" ? "SUGGESTED" : tab === "approved" ? "REVIEWED"
+                       : tab === "watcher" ? "WATCHER" : tab === "tracked" ? "TRACKED" : "CANDIDATE"} />
 
       <div className="filters">
        <div className="filter-row">
@@ -319,6 +319,12 @@ export default function Candidates() {
         <span className="tabs-note muted small">
           Tracked is the bot's own webhook list, not a registry stage.
         </span>
+        {/* The bar, one hover away beside the stages it decides, rather than
+            a line of parameters in the band. */}
+        {th && (
+          <NoteTip text={`Bar: discovery ≥ ${th.min_value} · ≥ ${th.min_observations} sightings · ` +
+            `≥ ${th.min_tokens} tokens · automation ≤ ${th.max_bot}`} />
+        )}
        </div>
        <div className="filter-row">
         {/* "quality": this lifecycle lists SCORED wallets, and scores are
@@ -330,12 +336,6 @@ export default function Candidates() {
         {counts?.[tab] != null && live.data?.rows && counts[tab] > live.data.rows.length && (
           <span className="note warn">
             showing {live.data.rows.length} of {counts[tab]} — highest discovery value first
-          </span>
-        )}
-        {th && (
-          <span className="note">
-            Bar: discovery ≥ {th.min_value} · ≥ {th.min_observations} sightings ·
-            ≥ {th.min_tokens} tokens · automation ≤ {th.max_bot}
           </span>
         )}
        </div>

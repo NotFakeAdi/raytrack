@@ -531,6 +531,9 @@ export default function TokenDetail() {
                              : label])} />
             </div>
 
+            {/* Keyed by the tab ONLY, so the body fades in on a tab change
+                and a poll (same tab, new data) never replays it. */}
+            <div className="tab-view" key={tab}>
             {tab === "overview" && (
               <>
                 <div className="stats">
@@ -898,6 +901,7 @@ export default function TokenDetail() {
                 {d.watch && <Missing signals={d.watch.missing_signals} />}
               </>
             )}
+            </div>
           </>
         );
       }}

@@ -9,10 +9,11 @@
 //
 // The Activity page is still the firehose. This is the opposite of it.
 
+import { useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Signal, TokenLink, WalletLink,
+  Body, Chain, Freshly, Panel, Signal, TokenLink, WalletLink,
   ago, stamp, usd,
 } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
@@ -46,13 +47,12 @@ interface Event {
   confidence?: string;
 }
 
-const TONE: Record<string, "ok" | "warn" | "info" | "muted"> = {
-  HIGH_SCORE_SIGNAL: "ok",
-  LARGE_POSITION: "warn",
-  WHALE_EVENT: "warn",
-  NEW_CANDIDATE: "ok",
-  PROMOTION: "info",
-  RELATIONSHIP: "muted",
+// An event's KIND is a category, so it is a tag, not a status badge: the
+// old map painted "high-score signal" green and "whale event" amber, and
+// green/amber/red mean ok/degraded/failed and money, nothing else. The one
+// kind with a category hue of its own is the whale.
+const KIND_CLASS: Record<string, string> = {
+  WHALE_EVENT: "cat-whale",
 };
 
 const LABEL: Record<string, string> = {
@@ -89,6 +89,14 @@ export default function Alpha() {
     "sort", "recent", ["recent", "signal", "buy"]);
   const { paused, setPaused } = useRefresh();
   const reviewed = useReviewed("alpha");
+  // The fold opens itself whenever a floor or the order is set, and never
+  // closes itself: resetting the last one must not snap it shut under the
+  // pointer that just pressed it.
+  const more = useRef<HTMLDetailsElement>(null);
+  const folded = !!(minSignal || minWorth || sort !== "recent");
+  useLayoutEffect(() => {
+    if (folded && more.current) more.current.open = true;
+  }, [folded]);
 
   // Quantised to five minutes, and that is the whole point.
   //
@@ -168,30 +176,34 @@ export default function Alpha() {
                    options={[["", "All"], ...Object.entries(LABEL)
                      .map(([k, l]) =>
                        [k, l, excluded[k]] as [string, string, string | undefined])]} />
-       </div>
-       <div className="filter-row">
-        <Segmented label="Min signal" value={minSignal} onChange={setMinSignal}
-                   options={[["", "Feed bar"], ["75", "75+"], ["80", "80+"], ["85", "85+"], ["90", "90+"]]} />
-        <Segmented label="Wallet wealth" value={minWorth} onChange={setMinWorth}
-                   options={[["", "Any"], ["100000", "$100k+"], ["500000", "$500k+"],
-                             ["1000000", "$1m+"], ["10000000", "$10m+"]]} />
-        <Segmented label="Sort" value={sort}
-                   onChange={(v) => setSort(v as typeof sort)}
-                   options={[["recent", "Newest"], ["signal", "Strongest"], ["buy", "Biggest buy"]]} />
+        <span className="spacer" />
+        {/* Outside the fold, so a floor set inside it still shows as a chip. */}
         <ClearFilters keys={FILTER_KEYS}
                       labels={{ min_signal: "signal ≥", min_worth: "worth ≥" }} />
        </div>
-        {th && (
-          <div className="filter-row">
-            <span className="note">
-              Bar: signal ≥ {th.min_signal} · buy ≥ {usd(th.min_buy_usd)} · wallet
-              worth ≥ {usd(th.min_worth_usd)}. Anything quieter is on Activity.
-            </span>
-          </div>
-        )}
+       {/* The floors and the order, folded: open whenever one is set, so a
+           filter that is narrowing the feed is never out of sight. */}
+       <details className="filter-more" ref={more}>
+        <summary>Floors and order</summary>
+        <div className="filter-row">
+         <Segmented label="Min signal" value={minSignal} onChange={setMinSignal}
+                    options={[["", "Feed bar"], ["75", "75+"], ["80", "80+"], ["85", "85+"], ["90", "90+"]]} />
+         <Segmented label="Wallet wealth" value={minWorth} onChange={setMinWorth}
+                    options={[["", "Any"], ["100000", "$100k+"], ["500000", "$500k+"],
+                              ["1000000", "$1m+"], ["10000000", "$10m+"]]} />
+         <Segmented label="Sort" value={sort}
+                    onChange={(v) => setSort(v as typeof sort)}
+                    options={[["recent", "Newest"], ["signal", "Strongest"], ["buy", "Biggest buy"]]} />
+        </div>
+       </details>
       </div>
 
-      <Panel title="Feed">
+      {/* The bar is the feed's own definition, so it sits on the feed as
+          its info tip rather than as a fourth row of the filter band. */}
+      <Panel title="Feed"
+             note={th ? `Bar: signal ≥ ${th.min_signal} · buy ≥ ${usd(th.min_buy_usd)} · ` +
+               `wallet worth ≥ ${usd(th.min_worth_usd)}. Anything quieter is on Activity.`
+               : undefined}>
         <Body
           live={live}
           empty="Nothing has cleared the bar in this window. That is a quiet market or a quiet watchlist — the Activity page shows whether anything else is moving."
@@ -265,9 +277,9 @@ function FeedList({ rows, sort, reviewed, peek }: {
                     <span className="f-when" title={stamp(e.ts)}>
                       {ago(e.ts)} ago
                     </span>
-                    <Badge tone={TONE[e.kind] ?? "muted"}>
+                    <span className={`chip ${KIND_CLASS[e.kind] ?? ""}`}>
                       {LABEL[e.kind] ?? e.kind}
-                    </Badge>
+                    </span>
                     {e.chain && <Chain chain={e.chain} />}
                     {e.wallet && e.chain && (
                       <WalletLink chain={e.chain} address={e.wallet}
@@ -278,7 +290,9 @@ function FeedList({ rows, sort, reviewed, peek }: {
                     )}
                     {e.alert_type && <Signal kind={e.alert_type} />}
                     {e.signal_score != null && (
-                      <b className={e.signal_score >= 70 ? "ok" : ""} title="signal at the alert">
+                      // A number, not a verdict: every row here already cleared
+                      // the bar, so a green cut at a typed 70 said nothing.
+                      <b className="f-score" title="signal at the alert">
                         {e.signal_score.toFixed(0)}
                       </b>
                     )}

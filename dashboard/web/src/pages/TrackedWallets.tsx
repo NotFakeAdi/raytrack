@@ -361,8 +361,11 @@ export default function TrackedWallets() {
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
       </div>
       <StaleNote reads={[{ what: "the tracked wallets", ...live }]} />
+      {/* The count is the panel's title, so the strip below is money first:
+          a "Wallets" tile led the performance page with a headcount. */}
       <Panel
-        title="Tracked Wallet Performance"
+        title={s?.wallets != null ? `${num(s.wallets)} tracked wallets` : "Tracked wallets"}
+        note={s ? `${num(s.streamed)} streamed · ${num(s.alerting)} alerting` : undefined}
         live={live}
         actions={
           <>
@@ -375,8 +378,6 @@ export default function TrackedWallets() {
         }
       >
         <div className="stats">
-          <Stat label="Wallets" value={num(s?.wallets ?? null)}
-                hint={s ? `${num(s.streamed)} streamed · ${num(s.alerting)} alerting` : undefined} />
           <Stat label="Realised P&L" value={<Money v={s?.realised_usd} />}
                 hint={s ? `over the ${num(s.with_pnl)} with a measured P&L` : undefined} />
           {/* Both are sums over the PRICED open positions: with any open

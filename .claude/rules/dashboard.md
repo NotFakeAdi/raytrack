@@ -186,6 +186,26 @@ toggle chip = control; workspace tabs are underline NAVIGATION, `.tabs` is a
 filter. Anything that can open inside a scrolling table is FIXED (`Tip`,
 `useAnchorPopover`, portalled), never `position: absolute`.
 
+**Two themes, one token set (the 2026-10-14 brief, section 11;
+`test_the_dashboard_has_two_themes_from_one_token_set`).** The dark `:root`
+and `:root[data-theme="light"]` (written that way, never a second bare
+`:root {` -- the tests read the first one) declare the same names; every
+literal colour, gradient and shadow token is re-declared in light, `var()`
+aliases are not. The attribute sits on `<html>`, set before first paint by
+`index.html`'s inline script, so the `:root` aliases (`--up`, `--chart-*`)
+re-resolve -- on a descendant they would stay dark. `--bg` is the canvas
+ONLY: `--field` fills inputs, `--well` the segmented track, meter/hbar
+tracks and code. Text on a solid fill is `--on-accent`/`--on-status`/
+`--on-warn`, never `#fff` and never `var(--bg)`. No component gets a
+`[data-theme] .x` override, no rule outside the token blocks writes a
+colour (the `[data-fade]` alpha masks and the RayMark tile are the
+exceptions), and a chart's strength is a token (`--chart-area-alpha`). The
+choice is `raytrack.theme` (system|light|dark) in ONE store, `lib/theme.ts`
+(`useSyncExternalStore`), read by the top-bar toggle, the admin menu and
+Settings; it follows the OS live only while "system", and another tab's
+change through `storage`. A switch sets `data-theme-switching` for two
+frames so every 120ms colour transition does not play at once.
+
 **A width rule on `input` hits checkboxes too.** `.track-col input { width:
 100% }` made every checkbox fill its column and pushed the labels to the far
 edge, so the tracking form read as two unrelated lists side by side. Use

@@ -7,6 +7,7 @@
 // window prints nothing rather than "+100%", which is what a comparison
 // against a failed read would say.
 
+import { useId } from "react";
 import { Link } from "react-router-dom";
 import type { Freshness } from "../lib/refresh";
 import { useAgeSeconds } from "../lib/refresh";
@@ -42,6 +43,9 @@ export function TrendChip({ trend, label = "vs prev", invert = false }: {
 
 /** A small area chart of a bucketed count. Nothing drawn for no data. */
 export function Spark({ values }: { values: number[] | null | undefined }) {
+  // Each instance its own gradient id: five instruments all declared
+  // `kpi-fill`, and `url(#kpi-fill)` could resolve to one not rendered.
+  const id = `kpi-fill-${useId().replace(/:/g, "")}`;
   if (!values || values.length < 2 || values.every((v) => v === 0)) return null;
   const w = 200;
   const h = 34;
@@ -54,14 +58,14 @@ export function Spark({ values }: { values: number[] | null | undefined }) {
     <svg className="kpi-spark" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none"
          role="img" aria-label="trend over the window">
       <defs>
-        <linearGradient id="kpi-fill" x1="0" y1="0" x2="0" y2="1">
-          {/* The colour is the stylesheet's (`.kpi-spark stop`), so the
-              fill follows the accent token instead of a teal of its own. */}
-          <stop offset="0" stopOpacity="0.28" />
+        <linearGradient id={id} x1="0" y1="0" x2="0" y2="1">
+          {/* Colour AND strength are the stylesheet's (`.kpi-spark stop`,
+              --chart-area-alpha), so the fill follows the theme. */}
+          <stop offset="0" />
           <stop offset="1" stopOpacity="0" />
         </linearGradient>
       </defs>
-      <path className="area" d={area} />
+      <path className="area" d={area} fill={`url(#${id})`} />
       <path className="line" d={line} />
     </svg>
   );

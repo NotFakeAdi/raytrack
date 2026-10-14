@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.437",
+        "headline": "The dashboard has a Light theme",
+        "added": [
+            "A <b>Light / Dark</b> toggle in the top bar. Your choice is remembered; "
+            "until you pick one, the dashboard follows your system setting.",
+            "Both themes use the same colours for the same meaning (green is profit, "
+            "red is loss), checked for readable contrast, and animations stay off "
+            "when your system asks for reduced motion.",
+        ],
+    },
+    {
         "version": "2026.09.25.436",
         "headline": "Tracked wallets go back on the webhook as soon as Helius works again",
         "fixed": [

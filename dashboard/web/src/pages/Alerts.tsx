@@ -4,7 +4,7 @@ import { SavedViews } from "../components/Workspace";
 import { useLive } from "../lib/refresh";
 import {
   Body, Chain, Freshly, Metric, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink,
-  WalletLink, ago, pct, usd,
+  WalletLink, ago, num, pct, usd,
 } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
@@ -153,11 +153,13 @@ export default function Alerts() {
                 : "every wallet alert"} />
         <Stat label="Today" big value={<Metric value={sm?.today} />}
               to={`/admin/alerts?${keep({ range: "24h" })}`} hint="last 24 hours" />
-        <Stat label="Measured" big value={<Metric value={sm?.measured} />}
-              hint="an outcome was sampled" />
+        {/* No "Measured" tile: it is Total minus Unmeasured, and Positive
+            already names it as its denominator. One counter per fact. */}
         <Stat label="Positive" big tone="ok" value={<Metric value={sm?.positive} />}
               to={`/admin/alerts?${keep({ outcome: "positive" })}`}
-              hint={sm && sm.measured ? `${Math.round(100 * sm.positive / sm.measured)}% of measured` : "of measured"} />
+              hint={!sm ? "of measured"
+                : sm.measured ? `${Math.round(100 * sm.positive / sm.measured)}% of ${num(sm.measured)} measured`
+                : "none measured yet"} />
         <Stat label="Unmeasured" big tone="muted" value={<Metric value={sm?.unmeasured} />}
               to={`/admin/alerts?${keep({ outcome: "unmeasured" })}`}
               hint="not a loss — nothing sampled yet" />

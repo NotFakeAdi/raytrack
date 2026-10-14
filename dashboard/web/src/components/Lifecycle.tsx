@@ -36,10 +36,16 @@ const STAGES: { key: string; label: string; to: string; what: string }[] = [
  * with its tab counts). It is not on `/intel/counts` because working it out
  * decodes every scored wallet's recommendation, and that endpoint is read by
  * the Command Centre every fifteen seconds. Without it the stage is a link.
+ *
+ * `bare` draws the path without its counts, for a page whose own tabs
+ * already count every stage (Candidates): two counters for one fact read as
+ * two facts, and the stepper's are a different read that can disagree.
  */
-export default function Lifecycle({ here, suggested }: { here: string; suggested?: number | null }) {
-  const live = useLive<Counts>("/intel/counts", { interval: REFRESH.slow });
-  const c = live.data;
+export default function Lifecycle({ here, suggested, bare = false }: {
+  here: string; suggested?: number | null; bare?: boolean;
+}) {
+  const live = useLive<Counts>("/intel/counts", { interval: REFRESH.slow, skip: bare });
+  const c = bare ? undefined : live.data;
   const value = (k: string) =>
     // A status nobody holds is absent from the counts: a real zero once they
     // have loaded. The dash is kept for "not loaded" and an unreadable store.
@@ -55,8 +61,10 @@ export default function Lifecycle({ here, suggested }: { here: string; suggested
           {i > 0 && <span className="lifecycle-arrow" aria-hidden>→</span>}
           <Link to={s.to} title={s.what}
                 className={s.key === here ? "lifecycle-step on" : "lifecycle-step"}>
-            <b>{s.key === "SUGGESTED" && suggested === undefined ? "→"
-              : value(s.key) == null ? "—" : num(value(s.key) as number)}</b>
+            {!bare && (
+              <b>{s.key === "SUGGESTED" && suggested === undefined ? "→"
+                : value(s.key) == null ? "—" : num(value(s.key) as number)}</b>
+            )}
             <span>{s.label}</span>
           </Link>
         </span>

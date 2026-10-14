@@ -11,6 +11,8 @@
 
 import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Panel, Stat, Table } from "../lib/ui";
+import { Segmented } from "../components/Segmented";
+import { useTheme, type ThemePref } from "../lib/theme";
 import { API, State, words } from "./OpsCommon";
 
 interface Doc {
@@ -54,18 +56,53 @@ const MEANS: Record<string, string> = {
   OPS_INCIDENT_COOLDOWN_S: "how often one ongoing incident may be reported",
 };
 
+const THEMES: [ThemePref, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
+
+/** One host-settings table: variable, value, what it does. */
+function SwitchTable({ rows }: { rows: [string, boolean | number][] }) {
+  return (
+    <Table
+      head={["Variable", "Value", "What it does"]}
+      rows={rows.map(([k, v]) => [
+        <code>{k}</code>,
+        typeof v === "boolean"
+          ? <Badge tone={v ? "ok" : "muted"}>{v ? "on" : "off"}</Badge>
+          : <span>{String(v)}</span>,
+        <span className="muted">{MEANS[k] ?? "—"}</span>,
+      ])}
+    />
+  );
+}
+
 export default function Settings() {
   const live = useLive<Doc>(`${API}/overview`, { interval: REFRESH.slow });
+  // The SAME store as the top-bar toggle and the admin menu (lib/theme.ts):
+  // three controls, one choice.
+  const { pref, theme, setPref } = useTheme();
 
   return (
     <div className="page">
       <header className="page-head">
         <h1>Settings</h1>
         <p className="sub">
-          What is switched on. Names and booleans only — no value from the
-          environment is rendered here, and nothing on this page writes one.
+          This browser's display, then what is switched on for the host. Host
+          settings are names and booleans only, and nothing here writes one.
         </p>
       </header>
+
+      {/* Grouped by purpose: this browser first (the one thing here a
+          click changes), then operations, the host's switches, and what no
+          setting can do. */}
+      <Panel title="Display" note="This browser only">
+        <div className="filter-row">
+          <Segmented label="Theme" value={pref}
+                     onChange={(v) => setPref(v as ThemePref)} options={THEMES} />
+          <span className="muted small">
+            {pref === "system" ? `Following this device: ${theme} now.` : `Always ${theme}.`}
+            {" "}Row density is in the admin menu (top right).
+          </span>
+        </div>
+      </Panel>
 
       <Panel title="Modes" live={live}>
         <Body live={live}>
@@ -116,20 +153,23 @@ export default function Settings() {
         </Body>
       </Panel>
 
-      <Panel title="Switches"
+      {/* Split by KIND of value, read off the payload (typeof), so a new
+          switch lands in the right table without a list here. */}
+      <Panel title="On / off"
              note="Set on the host. This page reads them and cannot change one">
         <Body live={live}>
           {(d) => (
-            <Table
-              head={["Variable", "Value", "What it does"]}
-              rows={Object.entries(d.switches ?? {}).map(([k, v]) => [
-                <code>{k}</code>,
-                typeof v === "boolean"
-                  ? <Badge tone={v ? "ok" : "muted"}>{v ? "on" : "off"}</Badge>
-                  : <span>{String(v)}</span>,
-                <span className="muted">{MEANS[k] ?? "—"}</span>,
-              ])}
-            />
+            <SwitchTable rows={Object.entries(d.switches ?? {})
+              .filter(([, v]) => typeof v === "boolean")} />
+          )}
+        </Body>
+      </Panel>
+
+      <Panel title="Limits" note="Ceilings and intervals, set on the host">
+        <Body live={live}>
+          {(d) => (
+            <SwitchTable rows={Object.entries(d.switches ?? {})
+              .filter(([, v]) => typeof v !== "boolean")} />
           )}
         </Body>
       </Panel>

@@ -31,8 +31,10 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import EventCentre from "./components/EventCentre";
 import SearchBox from "./components/SearchBox";
 import StatusBar from "./components/StatusBar";
+import ThemeToggle from "./components/ThemeToggle";
 import WorkspaceTabs from "./components/WorkspaceTabs";
 import { beginNav } from "./lib/perf";
+import { useTheme, type ThemePref } from "./lib/theme";
 
 type Density = "compact" | "normal" | "dense";
 const DENSITY_KEY = "raytrack.density";
@@ -59,11 +61,12 @@ function useStored<T extends string>(key: string, fallback: T,
   return [v, update];
 }
 
-/** Sign out and row density, behind one button rather than in the sidebar foot. */
+/** Sign out, row density and theme, behind one button rather than in the sidebar foot. */
 function AdminMenu({ density, setDensity, onSignOut }: {
   density: Density; setDensity: (d: Density) => void; onSignOut: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const { pref, setPref } = useTheme();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -101,6 +104,17 @@ function AdminMenu({ density, setDensity, onSignOut }: {
               <option value="normal">Comfortable</option>
               <option value="compact">Compact</option>
               <option value="dense">Dense</option>
+            </select>
+          </label>
+          {/* The only way back to "follow the system" from the top bar
+              (the toggle flips light and dark). */}
+          <label className="density" title="Light, dark, or whatever this device uses">
+            <span>Theme</span>
+            <select value={pref} aria-label="Theme"
+                    onChange={(e) => setPref(e.target.value as ThemePref)}>
+              <option value="system">System</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
             </select>
           </label>
           <Link to="/admin/health" role="menuitem" onClick={() => setOpen(false)}>
@@ -223,6 +237,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
           <SearchBox />
           <StatusBar />
           <EventCentre />
+          <ThemeToggle />
           <AdminMenu density={density} setDensity={setDensity} onSignOut={onSignOut} />
         </header>
         <main>

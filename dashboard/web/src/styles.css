@@ -25,12 +25,18 @@
 :root {
   color-scheme: dark;
 
-  /* SURFACES: solid, darkest at the back. */
-  --bg: #070b14;            /* page field; also the inset well for inputs, tracks, code */
-  --bg-1: #0a0f1a;          /* shell chrome: sidebar, top bar */
-  --panel: #0d1320;         /* surface 1: panels, cards, table head, sticky cells */
-  --panel-2: #121a2a;       /* surface 2: tiles inside a panel, secondary buttons, drawer head */
+  /* SURFACES: solid, darkest at the back. Near-black navy canvas, layered
+     charcoal/navy surfaces, no glow (the 2026-10-14 brief, section 11). */
+  --bg: #05080f;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
+  --bg-1: #090d17;          /* shell chrome: sidebar, top bar */
+  --panel: #0c121e;         /* surface 1: panels, cards, table head, sticky cells */
+  --panel-2: #121a29;       /* surface 2: tiles inside a panel, secondary buttons, drawer head */
   --raise: #182235;         /* surface 3: popovers, menus, tooltips, palette, toasts */
+  --field: var(--bg);       /* input / select / textarea / search fill */
+  --well: var(--bg);        /* inset: segmented track, meter and hbar tracks, code, pre */
+  --btn-hover: var(--raise);                /* the button family's hover fill */
+  --topbar-bg: rgba(9, 13, 23, 0.96);       /* the sticky top bar: --bg-1 at 0.96 */
+  --canvas-grid: none;                      /* dark has no canvas decoration */
   --hover: rgba(122, 150, 220, 0.07);
   --selected: rgba(91, 140, 255, 0.10);   /* hovered/selected clickable row */
   --scrim: rgba(3, 6, 12, 0.62);          /* every overlay veil */
@@ -40,29 +46,35 @@
   --line-strong: #2c3a56;   /* hover borders, popover and modal edges */
 
   /* TEXT: contrast measured on --panel */
-  --text: #e6ebf5;          /* 15.5:1  primary */
-  --dim: #aab4c8;           /*  8.9:1  secondary */
-  --muted: #7e8aa3;         /*  5.3:1  labels, meta (4.6:1 on --raise) */
+  --text: #e6ebf5;          /* 15.7:1  primary */
+  --dim: #aab4c8;           /*  9.0:1  secondary */
+  --muted: #8591aa;         /*  5.9:1  labels, meta (5.0:1 on --raise: menus, toasts, palette) */
   --faint: #566179;         /*  3.0:1  disabled + decoration ONLY, never words someone must read */
 
   /* THE ONE ACCENT: selection, focus, links, primary action. Nothing else. */
   --accent: #6b9bff;          /* links, indicators, sorted header, focus outline (6.7:1) */
   --accent-strong: #3366e6;   /* fills under white text (5.0:1) */
+  --accent-strong-hover: #2a5bd8;   /* hover goes DEEPER: white on the old #4174ee was 4.2:1 */
   --accent-soft: rgba(91, 140, 255, 0.14);   /* lit segment, active nav, chip on */
   --accent-line: rgba(91, 140, 255, 0.45);   /* lit borders */
   --ring: 0 0 0 3px rgba(91, 140, 255, 0.28);
+  --selection: rgba(91, 140, 255, 0.35);
+  /* TEXT ON A SOLID FILL: never #fff and never var(--bg) (the canvas is not "text on amber") */
+  --on-accent: #ffffff;       /* on --accent-strong */
+  --on-status: #05080f;       /* on a solid --bad (the bell count): 6.7:1; white was 3.0:1 */
+  --on-warn: #05080f;         /* on a solid --warn: 11:1 */
 
   /* SEMANTIC: healthy/degraded/failed AND money up/down. No decoration uses these. */
   --ok: #3ccf8e;   --ok-soft: rgba(60, 207, 142, 0.13);   --ok-line: rgba(60, 207, 142, 0.38);
   --warn: #f2b84b; --warn-soft: rgba(242, 184, 75, 0.12); --warn-line: rgba(242, 184, 75, 0.40);
-  --bad: #f2696b;  --bad-soft: rgba(242, 105, 107, 0.13); --bad-line: rgba(242, 105, 107, 0.40);
+  --bad: #f47476;  --bad-soft: rgba(244, 116, 118, 0.13); --bad-line: rgba(244, 116, 118, 0.40);
   --info: #4fb3f0; --info-soft: rgba(79, 179, 240, 0.13); --info-line: rgba(79, 179, 240, 0.38);
   --up: var(--ok);
   --down: var(--bad);
 
   /* CATEGORIES: what a wallet IS. Hues kept off the green/amber/red axis, so FRESH never reads
      as profit and RICH never as a warning. Text + outline only, never a fill. */
-  --whale: #7c9cff;
+  --whale: #9b9cff;         /* periwinkle, NOT a twin of --accent #6b9bff (it was #7c9cff) */
   --dormant: #b794f6;
   --fresh: #5eead4;
   --smart: #d4b483;         /* rich / smart money */
@@ -73,7 +85,9 @@
   --chart-1: var(--accent); --chart-2: var(--dormant); --chart-3: var(--fresh);
   --chart-4: var(--smart);  --chart-grid: var(--line);
 
-  /* IDENTITY: the RayTrack mark and wordmark only (.brand-text em, .brand:hover .ray-mark) */
+  /* IDENTITY: the RayTrack wordmark only (.brand-text em). The mark itself is
+     a self-contained dark tile (lib/icons.tsx RayMark) and reads as the app
+     icon in both themes. */
   --identity: #2fe0c8;
   --beam: linear-gradient(135deg, #3d7bff 0%, #2fe0c8 100%);
 
@@ -138,6 +152,7 @@
   --box-max-h: min(72vh, 880px);
   --pick-w: 34px;
   --scroll-thumb: rgba(130, 150, 190, 0.45);
+  --chart-area-alpha: 0.28;   /* the KPI sparkline's area fill (.kpi-spark stop) */
 
   /* RETIRED names, aliased until the last reference is migrated */
   --fg: var(--text);
@@ -147,6 +162,91 @@
   --chip: var(--panel-2);
   --radius: var(--r-lg);
   --radius-sm: var(--r-md);
+}
+
+/* LIGHT: the same components, re-coloured by tokens alone (the 2026-10-14
+   brief, section 11: "first-class Light and Dark modes on ONE component
+   architecture"). Every colour, gradient and shadow token above is declared
+   again here; the `var()` aliases (--up, --chart-*, --fg, --brand, --chip)
+   are NOT, because `data-theme` sits on <html> -- the element that declares
+   them -- so they re-resolve against these values. On a descendant they
+   would stay dark. Type, space, radii, motion and layers are shared.
+   Never a `:root[data-theme] .component` override: tokens only.
+   (Written `:root[data-theme="light"] {` and never as a bare root block:
+   the tests read the FIRST bare one as the token set.)
+   Contrast is WCAG 2.1 on --panel #ffffff unless noted: AA is 4.5:1 for
+   text, 3:1 for graphics. */
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  /* SURFACES: a light, subtly gridded canvas; white panels; tiles one step down */
+  --bg: #f3f5f9;
+  --bg-1: #ffffff;
+  --panel: #ffffff;
+  --panel-2: #f2f5f9;
+  --raise: #ffffff;         /* popovers and toasts stand off by --line-strong + --shadow-pop */
+  --field: #ffffff;         /* an input is white, not the grey canvas */
+  --well: #eceff4;
+  --btn-hover: #e9edf3;     /* --raise is white here, so a hover on it would go LIGHTER */
+  --topbar-bg: rgba(255, 255, 255, 0.96);
+  /* Scrolls with the page (never `fixed`), so nothing repaints on scroll. */
+  --canvas-grid: linear-gradient(rgba(15, 23, 42, 0.035) 1px, transparent 1px),
+                 linear-gradient(90deg, rgba(15, 23, 42, 0.035) 1px, transparent 1px);
+  --hover: rgba(15, 23, 42, 0.045);
+  --selected: rgba(36, 86, 211, 0.08);
+  --scrim: rgba(15, 23, 42, 0.32);
+
+  --line-soft: #e8ecf2;
+  --line: #dde3ec;          /* subtle: the text carries the meaning */
+  --line-strong: #c5cedb;
+
+  /* TEXT */
+  --text: #0f172a;          /* 17.9:1 (16.4:1 on --bg) */
+  --dim: #3b4760;           /*  9.3:1 */
+  --muted: #56637c;         /*  6.0:1 (5.4:1 on --panel-2) */
+  --faint: #8b96ab;         /*  3.0:1  disabled + decoration ONLY, as in dark */
+
+  /* THE ONE ACCENT: a restrained blue */
+  --accent: #2456d3;                 /* 6.3:1 */
+  --accent-strong: #1f4fc7;          /* white on it 7.0:1 */
+  --accent-strong-hover: #1a43ab;    /* white on it 8.6:1 */
+  --accent-soft: rgba(36, 86, 211, 0.10);
+  --accent-line: rgba(36, 86, 211, 0.40);
+  --ring: 0 0 0 3px rgba(36, 86, 211, 0.22);
+  --selection: rgba(36, 86, 211, 0.18);
+  --on-accent: #ffffff;
+  --on-status: #ffffff;
+  --on-warn: #ffffff;                /* on --warn #8f5400: 6.1:1 */
+
+  /* SEMANTIC: status and trading state only, darkened so each stays AA on
+     its own soft fill, even over a --panel-2 tile. */
+  --ok: #0a7350;   --ok-soft: rgba(10, 115, 80, 0.10);   --ok-line: rgba(10, 115, 80, 0.35);
+  --warn: #8f5400; --warn-soft: rgba(143, 84, 0, 0.12);  --warn-line: rgba(143, 84, 0, 0.38);
+  --bad: #b92c33;  --bad-soft: rgba(185, 44, 51, 0.10);  --bad-line: rgba(185, 44, 51, 0.38);
+  --info: #09679f; --info-soft: rgba(9, 103, 159, 0.10); --info-line: rgba(9, 103, 159, 0.35);
+
+  /* CATEGORIES: text + outline, off the green/amber/red axis AND off the accent */
+  --whale: #4338ca;         /* indigo 7.9:1 */
+  --dormant: #7a3fd6;       /* violet 6.0:1 */
+  --fresh: #096a5f;         /* teal 6.5:1 (5.1 on accent-soft over a tile), never read as --ok */
+  --smart: #7a5b24;         /* tan 6.3:1 (5.0 on accent-soft over a tile), never read as --warn */
+  /* CHAINS: the 6px dot only (graphics, 3:1) */
+  --chain-solana: #8a3ffc; --chain-ethereum: #62708c; --chain-base: #2a62f0;
+  --chain-bnb: #9c7400;    --chain-robinhood: #0f9a63;
+
+  /* IDENTITY: the wordmark's beam must stay legible on white (#2fe0c8 is 1.6:1) */
+  --identity: #0a7a6e;
+  --beam: linear-gradient(135deg, #2456d3 0%, #0a7a6e 100%);
+
+  /* ELEVATION: subtle and slate-tinted, never black */
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px -1px rgba(15, 23, 42, 0.04);
+  --shadow-pop: 0 2px 6px rgba(15, 23, 42, 0.06), 0 12px 28px -8px rgba(15, 23, 42, 0.18);
+  --shadow-overlay: 0 24px 64px -12px rgba(15, 23, 42, 0.28);
+  --edge-shadow: rgba(15, 23, 42, 0.10);
+
+  /* TABLES / CHARTS */
+  --scroll-thumb: rgba(71, 85, 105, 0.35);
+  --chart-area-alpha: 0.16;   /* 0.28 of blue on white is heavy */
 }
 
 /* DENSITY: variables only. The shell class comes from App.tsx (admin menu):
@@ -167,15 +267,18 @@
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
 /* Flat: two fixed radial gradients repainted under every scroll of a long
-   table, for a glow nobody read as information. */
+   table, for a glow nobody read as information. The light canvas's faint
+   grid is a token (`none` in dark) and scrolls with the page, never fixed. */
 body {
   margin: 0;
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: var(--canvas-grid);
+  background-size: 32px 32px;
   color: var(--text);
   font: var(--fw-regular) var(--fs-base)/var(--lh-base) var(--font);
   -webkit-font-smoothing: antialiased;
 }
-::selection { background: rgba(91, 140, 255, 0.35); }
+::selection { background: var(--selection); }
 /* The size on `.mono` only: `.mono *` used to shrink every element nested
    inside a mono span AGAIN, 0.94 of 0.94 of 0.94. */
 .mono { font-family: var(--font-mono); font-size: 0.94em; }
@@ -252,9 +355,8 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
 .brand { display: flex; align-items: center; gap: 11px; color: var(--text);
   border-radius: var(--r-lg); padding: 2px; min-width: 0; }
 .brand:hover { text-decoration: none; }
-/* The identity glow, the one place the teal still lights up. Instant: a
-   filter is not something to animate. */
-.brand:hover .ray-mark { filter: drop-shadow(0 0 8px rgba(47, 224, 200, 0.45)); }
+/* No hover glow on the mark: the brief says no glow, and on a white
+   sidebar a teal drop-shadow reads as a smudge. */
 .brand-text { display: flex; flex-direction: column; font-weight: var(--fw-bold); font-size: 17px;
   letter-spacing: var(--ls-tight); line-height: 1.1; white-space: nowrap; }
 .brand-text em { font-style: normal; font-size: 9.5px; letter-spacing: 0.18em;
@@ -295,7 +397,7 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
    table for an effect a 0.96 alpha already gives. */
 .topbar { display: flex; align-items: center; gap: 12px; padding: 8px var(--page-pad-x);
   min-height: 56px;
-  background: rgba(10, 15, 26, 0.96);
+  background: var(--topbar-bg);
   border-bottom: 1px solid var(--line);
   position: sticky; top: 0; z-index: var(--z-topbar); }
 .topbar-brand { display: none; }
@@ -324,12 +426,15 @@ main { padding: var(--sp-5) var(--page-pad-x) 64px; min-width: 0; width: 100%; m
 /* ----------------------------------------------------------------- search */
 
 .search { position: relative; flex: 1 1 420px; max-width: 560px; }
-.search input { width: 100%; height: 36px; background: var(--bg); border: 1px solid var(--line);
+.search input { width: 100%; height: 36px; background: var(--field); border: 1px solid var(--line);
   border-radius: var(--r-md); color: var(--text); padding: 0 74px 0 36px;
   font: var(--fw-regular) var(--fs-base)/1 var(--font); }
+/* The magnifier is a MASK painted in --muted, so it follows the theme; a
+   data-URI stroke colour was the dark --dim baked into the icon. */
 .search::before { content: ""; position: absolute; left: 12px; top: 50%; width: 15px; height: 15px;
-  transform: translateY(-50%); opacity: 0.55; pointer-events: none;
-  background: no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23aab4c8' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m21 21-5-5'/%3E%3C/svg%3E"); }
+  transform: translateY(-50%); opacity: 0.8; pointer-events: none; background: var(--muted);
+  -webkit-mask: no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m21 21-5-5'/%3E%3C/svg%3E");
+  mask: no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m21 21-5-5'/%3E%3C/svg%3E"); }
 .search input:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
 .search-kbd { position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
   display: inline-flex; gap: 3px; padding: 0; height: auto; background: none; border: 0; cursor: pointer; }
@@ -367,7 +472,7 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .status-sep { width: 1px; height: 20px; background: var(--line); }
 .clock { display: inline-flex; flex-direction: column; line-height: 1.15; align-items: flex-end; }
 .clock b { font-family: var(--font-mono); font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--text); }
-.clock span { font-size: 10px; color: var(--muted); letter-spacing: 0.04em; }
+.clock span { font-size: var(--fs-tag); color: var(--muted); letter-spacing: 0.04em; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block;
   background: var(--muted); flex: none; }
 .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
@@ -599,6 +704,9 @@ a.entity:hover { color: var(--accent); border-bottom-color: var(--accent);
 .chip.chain-ethereum { --chain-dot: var(--chain-ethereum); }
 .chip.chain-bnb { --chain-dot: var(--chain-bnb); }
 .chip.chain-robinhood { --chain-dot: var(--chain-robinhood); }
+/* A category tag in its category's hue: text only, the outline stays the
+   tag's (Alpha's "whale event" kind). */
+.chip.cat-whale { color: var(--whale); }
 
 /* BADGE: status. */
 .badge { font-size: var(--fs-xs); min-height: 20px; padding: 0 7px; border-radius: var(--r-sm);
@@ -637,7 +745,7 @@ button, .button-link, .btn, .back-btn, .col-chooser > .chip, .ws-menu > .chip {
 button .icon, .button-link .icon { flex: none; }
 button:hover, .button-link:hover, .btn:hover, .back-btn:hover,
 .col-chooser > .chip:hover, .ws-menu > .chip:hover {
-  color: var(--text); border-color: var(--line-strong); background-color: var(--raise);
+  color: var(--text); border-color: var(--line-strong); background-color: var(--btn-hover);
   text-decoration: none; }
 /* Press feedback: one pixel down while held. `translate`, the individual
    property, never `transform` -- the search box's ⌘K button is centred
@@ -646,10 +754,12 @@ button:hover, .button-link:hover, .btn:hover, .back-btn:hover,
 button:active:not(:disabled) { translate: 0 1px; }
 button:disabled { opacity: 0.45; cursor: default; }
 /* Primary: a solid accent with white text. The gradient that used to fill
-   it was the identity beam, and identity is not an action. */
+   it was the identity beam, and identity is not an action. Hover goes
+   DEEPER, never lighter: white on the old lighter hover was 4.2:1. */
 button.primary, .button-link.primary { background: var(--accent-strong); border-color: var(--accent-strong);
-  color: #fff; }
-button.primary:hover, .button-link.primary:hover { background: #4174ee; border-color: #4174ee; color: #fff; }
+  color: var(--on-accent); }
+button.primary:hover, .button-link.primary:hover { background: var(--accent-strong-hover);
+  border-color: var(--accent-strong-hover); color: var(--on-accent); }
 button.ghost, .button-link.ghost { background: transparent; border-color: transparent; color: var(--dim); }
 button.ghost:hover, .button-link.ghost:hover { color: var(--text); background: var(--hover);
   border-color: transparent; }
@@ -670,8 +780,8 @@ button.tiny.icon-only { width: var(--control-h-xs); padding: 0; }
 button.tiny.active, .col-chooser > .chip.on { border-color: var(--accent-line);
   background: var(--accent-soft); color: var(--text); }
 .avatar { width: 34px; height: 34px; padding: 0; border-radius: 50%; justify-content: center;
-  background: var(--accent-strong); border: 0; color: #fff; font-weight: var(--fw-bold); }
-.avatar:hover { background: #4174ee; color: #fff; }
+  background: var(--accent-strong); border: 0; color: var(--on-accent); font-weight: var(--fw-bold); }
+.avatar:hover { background: var(--accent-strong-hover); color: var(--on-accent); }
 
 /* -------------------------------------------------------- form controls
    ONE baseline, at zero specificity: an input outside every scoped rule
@@ -680,7 +790,7 @@ button.tiny.active, .col-chooser > .chip.on { border-color: var(--accent-line);
    only its width or height. No width here -- a width rule on `input`
    hits checkboxes too (dashboard.md). */
 :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea) {
-  background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-md);
   height: var(--control-h); padding: 0 10px; font: var(--fw-medium) var(--fs-sm)/1.2 var(--font);
   min-width: 0;
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
@@ -707,7 +817,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .tabs { display: inline-flex; gap: 2px; flex-wrap: nowrap; padding: 3px;
   max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none;
   overscroll-behavior-x: contain;
-  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-lg); }
+  background: var(--well); border: 1px solid var(--line); border-radius: var(--r-lg); }
 .tabs::-webkit-scrollbar { display: none; }
 .tabs button { flex: none; background: none; border: 1px solid transparent; height: 28px;
   padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: var(--fw-semibold);
@@ -771,24 +881,26 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
   align-items: center; font-size: 12.5px; }
 .hbar-label { color: var(--dim); overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; }
-.hbar-track { background: var(--bg); height: 14px; border-radius: var(--r-xs);
+.hbar-track { background: var(--well); height: 14px; border-radius: var(--r-xs);
   position: relative; display: block; overflow: hidden; border: 1px solid var(--line-soft); }
 .hbar-fill { display: block; height: 100%; border-radius: 3px; }
 .hbar-fill.pos { background: var(--up); }
 .hbar-fill.neg { background: var(--down); }
 /* --muted, not --faint: "unknown" is a word somebody reads. */
-.hbar-unknown { font-size: 10.5px; color: var(--muted); padding-left: 5px;
+.hbar-unknown { font-size: var(--fs-tag); color: var(--muted); padding-left: 5px;
   line-height: 14px; }
 .hbar-value { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 
 .meter { display: grid; grid-template-columns: 110px 1fr 38px; gap: 10px;
   align-items: center; font-size: 12.5px; padding: 3px 0; }
 .meter-label { color: var(--dim); text-transform: capitalize; }
-.meter-track { background: var(--bg); height: 7px; border-radius: var(--r-xs);
+.meter-track { background: var(--well); height: 7px; border-radius: var(--r-xs);
   overflow: hidden; }
 .meter-fill { display: block; height: 100%; border-radius: var(--r-xs); }
-.meter-fill.high { background: var(--ok); }
-.meter-fill.mid { background: var(--warn); }
+/* A quality score is a measure, not a trading state: green/amber/red stay
+   for ok/degraded/failed and money, so the meter is one hue in two weights. */
+.meter-fill.high { background: var(--chart-1); }
+.meter-fill.mid { background: color-mix(in srgb, var(--chart-1) 55%, var(--well)); }
 .meter-fill.low { background: var(--faint); }
 .meter-value { text-align: right; color: var(--text);
   font-variant-numeric: tabular-nums; }
@@ -818,6 +930,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .f-when { color: var(--muted); min-width: 62px; font-size: 11.5px;
   font-variant-numeric: tabular-nums; }
 .f-why { color: var(--dim); min-width: 0; }
+/* Alpha's signal score: a figure in the text colour, never a green verdict. */
+.f-score { color: var(--text); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .f-link { margin-left: auto; font-size: var(--fs-sm); }
 .feed.compact .feed-row { padding: 6px 4px; min-height: 32px; }
 /* An alpha row the reader has not marked as seen (§20). A left edge rather
@@ -1030,7 +1144,7 @@ details.run-more[open] > summary { margin-bottom: 10px; color: var(--text); }
  */
 .chip-hover { position: relative; display: inline-block; cursor: help; }
 /* The band word beside a score. */
-.band { font-style: normal; font-size: 10px; color: var(--muted);
+.band { font-style: normal; font-size: var(--fs-tag); color: var(--muted);
   text-transform: uppercase; letter-spacing: var(--ls-tag); }
 .hover-card { display: none; position: absolute; right: 0; top: 100%; z-index: var(--z-popover);
   min-width: 260px; max-width: 360px; padding: 8px 10px; margin-top: 4px;
@@ -1299,7 +1413,7 @@ table.compare tr.group td { padding-top: 14px; }
   .stat-hint { font-size: var(--fs-xs); }
 }
 
-kbd { font-family: var(--font-mono); font-size: 10.5px;
+kbd { font-family: var(--font-mono); font-size: var(--fs-tag);
   color: var(--dim); background: var(--panel-2); border: 1px solid var(--line);
   border-bottom-width: 2px; border-radius: 5px; padding: 1px 5px; }
 .health-pill { font-weight: var(--fw-bold); letter-spacing: 0.03em; font-size: var(--fs-sm); }
@@ -1320,7 +1434,7 @@ kbd { font-family: var(--font-mono); font-size: 10.5px;
 details.tech { margin: 12px 0 0 40px; }
 details.tech summary { cursor: pointer; color: var(--muted); font-size: var(--fs-sm); }
 details.tech pre { white-space: pre-wrap; word-break: break-word; font-size: 11.5px;
-  color: var(--dim); background: var(--bg); border: 1px solid var(--line-soft);
+  color: var(--dim); background: var(--well); border: 1px solid var(--line-soft);
   border-radius: var(--r-md); padding: 9px; }
 
 /* command palette. No backdrop blur: the scrim alone does the job. */
@@ -1356,10 +1470,14 @@ details.tech pre { white-space: pre-wrap; word-break: break-word; font-size: 11.
 .bell { position: relative; width: 34px; height: 34px; padding: 0; justify-content: center; }
 .bell.warn { color: var(--warn); border-color: var(--warn-line); }
 .bell.bad { color: var(--bad); border-color: var(--bad-line); }
+/* The light/dark switch (ThemeToggle.tsx): the bell's size and surface, so
+   the top bar's icon buttons read as one row. */
+.theme-toggle { width: 34px; height: 34px; padding: 0; justify-content: center; color: var(--muted); }
+.theme-toggle:hover { color: var(--text); }
 .bell-count { position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px;
-  border-radius: 9px; background: var(--bad); color: #fff; font-size: 10px;
+  border-radius: 9px; background: var(--bad); color: var(--on-status); font-size: var(--fs-tag);
   font-weight: var(--fw-bold); display: grid; place-items: center; padding: 0 4px; }
-.bell.warn .bell-count { background: var(--warn); color: var(--bg); }
+.bell.warn .bell-count { background: var(--warn); color: var(--on-warn); }
 .events-drop { position: absolute; right: 0; top: 44px; width: min(400px, 92vw);
   z-index: var(--z-menu); overflow: hidden; }
 .events-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px;
@@ -1457,7 +1575,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
   padding: 0 10px; border-radius: var(--r-md); cursor: pointer; font-size: var(--fs-md); color: var(--dim); }
 .col-row:hover { background: var(--hover); color: var(--text); }
 .col-row.locked { opacity: 0.55; cursor: default; }
-.col-row i { margin-left: auto; font-style: normal; font-size: 10.5px; color: var(--muted); }
+.col-row i { margin-left: auto; font-style: normal; font-size: var(--fs-tag); color: var(--muted); }
 /* Width belongs to the label, never to the box. A blanket `input { width:100% }`
    here is what turned the tracking form into two unrelated lists. */
 .col-row input[type="checkbox"] { width: auto; flex: none; margin: 0; }
@@ -1522,7 +1640,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .hit-group { display: flex; align-items: center; gap: 6px; padding: 8px 10px 4px;
   border-top: 1px solid var(--line-soft); }
 .search-drop > div:first-child .hit-group { border-top: none; }
-.hit-group i { font-style: normal; font-size: 10px; padding: 0 6px;
+.hit-group i { font-style: normal; font-size: var(--fs-tag); padding: 0 6px;
   border: 1px solid var(--line); border-radius: var(--r-pill); }
 
 /* ---- loading, empty and error states (§34, §35) ----------------------
@@ -1534,7 +1652,8 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .skel-row { height: 12px; border-radius: var(--r-xs);
   background: linear-gradient(90deg, var(--line-soft) 25%, var(--raise) 37%, var(--line-soft) 63%);
   background-size: 400% 100%; animation: skel-shimmer 1.4s ease-in-out infinite; }
-@keyframes skel-shimmer { 0% { background-position: 100% 50%; } 100% { background-position: 0 50%; } }
+/* Opacity only (the motion rule): it animated background-position. */
+@keyframes skel-shimmer { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 /* Respect a viewer who asked for no motion; the shape still reserves height. */
 @media (prefers-reduced-motion: reduce) {
   .skel-row { animation: none; background: var(--line); }
@@ -1548,7 +1667,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .load-error details { flex-basis: 100%; }
 .load-error summary { cursor: pointer; color: var(--dim); font-size: var(--fs-sm); list-style: revert; }
 .load-error code { display: block; margin-top: 4px; padding: 7px 9px; font-size: 11.5px;
-  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--well); border: 1px solid var(--line); border-radius: var(--r-sm);
   color: var(--dim); overflow-x: auto; white-space: pre-wrap; word-break: break-word; }
 
 /* ---- chain tabs, filter chips ------------------------------------------- */
@@ -1674,9 +1793,13 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   margin-top: 2px; }
 .kpi-spark { height: 34px; width: 100%; display: block; }
 .kpi-spark path.line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
-.kpi-spark path.area { fill: url(#kpi-fill); stroke: none; }
-/* The fill's colour, which Kpi.tsx used to hard-code as a teal hex. */
+/* The area's fill is the instance's own gradient (Kpi.tsx, `useId`): one
+   shared id let `url(#...)` resolve to an instance that was not rendered. */
+.kpi-spark path.area { stroke: none; }
+/* The fill's colour, which Kpi.tsx used to hard-code as a teal hex, and its
+   strength, which it hard-coded as 0.28 -- heavy on a white panel. */
 .kpi-spark stop { stop-color: var(--accent); }
+.kpi-spark stop:first-child { stop-opacity: var(--chart-area-alpha); }
 
 /* quick actions: linked CARDS (a Link or a button). The surface is set
    here because the button rule would outrank the zero-specificity card
@@ -1997,7 +2120,7 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
  * copied. */
 .packet > pre { white-space: pre-wrap; overflow-wrap: anywhere;
   max-width: 100%; margin: 0; padding: 10px 12px; border-radius: var(--r-md);
-  background: var(--bg); border: 1px solid var(--line);
+  background: var(--well); border: 1px solid var(--line);
   font-size: var(--fs-sm); line-height: 1.5; color: var(--text); }
 .packet > summary { cursor: pointer; font-size: 12.5px; color: var(--muted);
   padding: 4px 0; }
@@ -2097,7 +2220,7 @@ details[open] > :not(summary) { animation: veil-in var(--dur-base) var(--ease-ou
 .stale-note details { flex-basis: 100%; }
 .stale-note summary { cursor: pointer; color: var(--dim); font-size: var(--fs-sm); }
 .stale-note code { display: block; margin-top: 4px; padding: 7px 9px; font-size: 11.5px;
-  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm);
+  background: var(--well); border: 1px solid var(--line); border-radius: var(--r-sm);
   color: var(--dim); white-space: pre-wrap; word-break: break-word; }
 
 /* §40 interaction. One short ease for every interactive family; the focus
@@ -2207,11 +2330,11 @@ tbody tr:focus-within { background: var(--hover); }
 .histo { display: flex; align-items: flex-end; gap: 4px; height: 140px; padding-top: 14px; }
 .histo-col { flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column;
   justify-content: flex-end; align-items: center; gap: 3px; }
-.histo-n { font-size: 10.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.histo-n { font-size: var(--fs-tag); color: var(--dim); font-variant-numeric: tabular-nums; }
 .histo-bar { width: 100%; min-height: 0; border-radius: 3px 3px 0 0; background: var(--chart-1); }
 .histo-bar.pos { background: var(--up); }
 .histo-bar.neg { background: var(--down); }
-.histo-label { font-size: 10px; color: var(--muted); white-space: nowrap; overflow: hidden;
+.histo-label { font-size: var(--fs-tag); color: var(--muted); white-space: nowrap; overflow: hidden;
   text-overflow: ellipsis; max-width: 100%; }
 .split-rule { margin-bottom: 8px; }
 .split-rule p { margin: 2px 0; }
@@ -2220,7 +2343,7 @@ tbody tr:focus-within { background: var(--hover); }
 @media (max-width: 520px) {
   .q-axes { grid-template-columns: minmax(0, 1fr); }
   .q-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .histo-label { font-size: 9px; }
+  .histo-label { font-size: 10px; }
 }
 
 /* ---- nicknames ---- */
@@ -2541,6 +2664,50 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .ff-rank { color: var(--muted); font-variant-numeric: tabular-nums; }
 .ff-more { font-size: var(--fs-xs); color: var(--muted); align-self: center; }
 
+/* ---- two themes, and the motion gaps (the 2026-10-14 brief) ---- */
+/* A THEME SWITCH IS ONE REPAINT. lib/theme.ts holds this attribute for two
+   frames around the flip; without it every button, row and border played
+   its own 120ms colour transition, a staggered fade across the page. The
+   theme change itself is never animated. */
+html[data-theme-switching] *, html[data-theme-switching] *::before,
+html[data-theme-switching] *::after { transition: none !important; }
+
+/* TAB CONTENT arrives with the same short fade as a folded section. The
+   wrapper is keyed by the tab value only, so a poll never replays it (the
+   rule `.route-view` follows for the path). Opacity only: a transform
+   would make it the containing block for fixed popovers inside. */
+.tab-view { min-width: 0; animation: veil-in var(--dur-base) var(--ease-out); }
+
+/* CHARTS draw in once, on mount. A live refresh keeps the same nodes, so
+   nothing replays on a poll. Transform and opacity only. Not the per-card
+   `.spark`: a board of cards would be forty of them at once. */
+.chart svg, .kpi-spark { animation: veil-in var(--dur-base) var(--ease-out); }
+.bar-col, .histo-bar { transform-origin: bottom;
+  animation: grow-y var(--dur-reveal) var(--ease-out) backwards; }
+.hbar-fill.pos, .meter-fill { transform-origin: left;
+  animation: grow-x var(--dur-reveal) var(--ease-out) backwards; }
+.hbar-fill.neg { transform-origin: right;
+  animation: grow-x var(--dur-reveal) var(--ease-out) backwards; }
+@keyframes grow-y { from { transform: scaleY(0); } }
+@keyframes grow-x { from { transform: scaleX(0); } }
+
+/* "MORE FILTERS": the secondary thresholds folded under one summary, open
+   when any of them is set, so the band is the filters people use and not
+   a wall of parameters. ClearFilters stays outside it, so a hidden active
+   filter still shows as a chip. */
+.filter-more { width: 100%; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.filter-row + .filter-more { margin-top: 10px; }
+.filter-more > summary { display: inline-flex; align-items: center; gap: 6px;
+  height: var(--control-h-xs); padding: 0 8px; border-radius: var(--r-sm); cursor: pointer;
+  color: var(--dim); font-size: var(--fs-sm); font-weight: var(--fw-semibold); list-style: none;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
+.filter-more > summary::-webkit-details-marker { display: none; }
+.filter-more > summary::before { content: "▸"; color: var(--muted);
+  transition: transform var(--dur-fast) var(--ease-out); }
+.filter-more[open] > summary::before { transform: rotate(90deg); }
+.filter-more > summary:hover { color: var(--text); background: var(--hover); }
+.filter-more > .filter-row { padding-top: 8px; }
+
 /* §44 REDUCED MOTION: the global guard, LAST so nothing above outranks it.
    The audit found three leaks, each a place that decided for itself: the
    loading pulse (gone; `.skel-row` already stopped), the linked stat's
@@ -2558,6 +2725,8 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
     scroll-behavior: auto !important;
   }
   [data-reveal] { opacity: 1 !important; animation: none !important; }
+  /* A chart that grows in must still be drawn at its full size. */
+  .bar-col, .histo-bar, .hbar-fill, .meter-fill { animation: none !important; }
   .stat.linked:hover, .kpi:hover, .quick-act:hover { transform: none; }
   button:active:not(:disabled), .button-link:active, .back-btn:active,
   .quick-act:active { translate: none; }

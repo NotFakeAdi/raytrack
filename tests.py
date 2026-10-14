@@ -46053,7 +46053,7 @@ def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
     # The exits and the toast (owner §53) are on the same budget.
     for name in ("route-in", "reveal-in", "pop-in", "veil-in", "palette-in",
                  "peek-out", "veil-out", "palette-out", "toast-in",
-                 "toast-out"):
+                 "toast-out", "grow-x", "grow-y"):
         body = re.search(r"@keyframes " + name + r"\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css)
         props = set(re.findall(r"([a-z-]+)\s*:", body.group(1))) if body else {"missing"}
         check(f"@keyframes {name} moves only opacity/transform ({sorted(props)})",
@@ -46092,6 +46092,20 @@ def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
           and "scroll-behavior: auto !important" in guard, True)
     check("and holds the linked stat still on hover (leak 2)",
           ".stat.linked:hover" in guard and "transform: none" in guard, True)
+    # The 2026-10-14 brief's motion gaps: charts draw in once, a tab body
+    # fades in, a theme switch is one repaint -- all inside the same budget.
+    check("a chart that grows in is drawn at full size under reduced motion",
+          bool(re.search(r"\.bar-col, \.histo-bar, \.hbar-fill, \.meter-fill \{ "
+                         r"animation: none !important; \}", guard)), True)
+    switching = css.find("html[data-theme-switching] *")
+    check("a theme switch kills transitions, and that rule comes before the guard",
+          0 < switching < last.start(), True)
+    token = _tsx_code("dashboard/web/src/pages/TokenDetail.tsx")
+    check("the token page's tab body fades in, keyed by the tab only",
+          '<div className="tab-view" key={tab}>' in token, True)
+    tv = re.search(r"^\.tab-view \{([^}]*)\}", css, re.M)
+    check("with the opacity-only veil (a transform would trap fixed popovers)",
+          bool(tv and "animation: veil-in" in tv.group(1)), True)
     check("the pulsing Loading placeholder is gone (leak 1)",
           ".empty.skeleton" in css, False)
     import os
@@ -46462,6 +46476,182 @@ def test_the_dashboard_is_one_visual_system():
     for f in ("Scans.tsx", "Discovery.tsx"):
         check(f"{f} draws category tags, not emoji",
               bool(emoji.search(_tsx_code(f"dashboard/web/src/pages/{f}"))), False)
+
+
+def test_the_dashboard_has_two_themes_from_one_token_set():
+    """The owner's brief, 2026-10-14, section 11: "first-class Light and
+    Dark modes on ONE component architecture with semantic theme tokens
+    (never a duplicated frontend)", a toggle that is "persisted ... system
+    preference initially, applied before first paint (no flash), never reset
+    across navigation/reload". What would quietly break it:
+
+      * a colour token declared only in the dark `:root` keeps its dark
+        value in light mode -- the top bar was a literal near-black rgba and
+        would have stayed one on a white page;
+      * a literal colour in a rule (`#fff` text on a button, the search
+        icon's stroke baked into a data URI) cannot follow either theme;
+      * `--bg` did two jobs, canvas AND input well, so light inputs would
+        have been grey boxes on a grey page;
+      * a theme attribute on a descendant leaves every `:root` alias
+        (`--up`, `--chart-*`) resolved dark: it must sit on <html>;
+      * a theme decided by React paints dark for a frame and then flashes;
+      * three controls (top bar, admin menu, Settings) each holding their
+        own copy of the choice disagree after the first click.
+    """
+    import io
+    import re
+    css = _css_code()
+    dark_m = re.search(r"^:root \{(.*?)^\}", css, re.M | re.S)
+    light_m = re.search(r'^:root\[data-theme="light"\] \{(.*?)^\}', css, re.M | re.S)
+    check("there is a light token block", bool(dark_m and light_m), True)
+    if not (dark_m and light_m):
+        return
+    check("it says it is light", "color-scheme: light" in light_m.group(1), True)
+    check("and sits directly after the dark token set",
+          css[dark_m.end():light_m.start()].strip(), "")
+    pair = re.compile(r"(--[\w-]+):\s*([^;]+);")
+    dark = {k: " ".join(v.split()) for k, v in pair.findall(dark_m.group(1))}
+    light = {k: " ".join(v.split()) for k, v in pair.findall(light_m.group(1))}
+    colour = re.compile(r"#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(|gradient\(")
+    # Every literal colour, gradient or shadow token is re-declared; a var()
+    # alias is exempt because it re-resolves on <html>.
+    literal = sorted(k for k, v in dark.items()
+                     if colour.search(v) and not v.startswith("var("))
+    check("the dark set has colour tokens to theme", len(literal) > 40, True)
+    check("light re-declares every one of them",
+          [k for k in literal if k not in light], [])
+    check("and declares nothing the dark set lacks (one set of names)",
+          sorted(k for k in light if k not in dark), [])
+    for t in ("--bg", "--bg-1", "--panel", "--panel-2", "--raise", "--field", "--well",
+              "--btn-hover", "--topbar-bg", "--canvas-grid", "--hover", "--selected",
+              "--scrim", "--line-soft", "--line", "--line-strong", "--text", "--dim",
+              "--muted", "--faint", "--accent", "--accent-strong", "--accent-strong-hover",
+              "--accent-soft", "--accent-line", "--ring", "--selection", "--on-accent",
+              "--on-status", "--on-warn", "--ok", "--ok-soft", "--ok-line", "--warn",
+              "--warn-soft", "--warn-line", "--bad", "--bad-soft", "--bad-line", "--info",
+              "--info-soft", "--info-line", "--whale", "--dormant", "--fresh", "--smart",
+              "--identity", "--beam", "--shadow", "--shadow-pop", "--shadow-overlay",
+              "--edge-shadow", "--scroll-thumb", "--chart-area-alpha"):
+        check(f"both themes declare {t}", (t in dark, t in light), (True, True))
+    check("light is actually light: a pale canvas and dark text",
+          (light.get("--bg", "").lower(), light.get("--text", "").lower()),
+          ("#f3f5f9", "#0f172a"))
+    check("the canvas is the canvas only: inputs and wells have their own tokens",
+          (dark.get("--field"), dark.get("--well"), light.get("--field") != light.get("--bg")),
+          ("var(--bg)", "var(--bg)", True))
+
+    def rgb(h):
+        h = h.strip().lstrip("#")
+        return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+    for name, side in (("dark", dark), ("light", light)):
+        w, a = rgb(side["--whale"]), rgb(side["--accent"])
+        far = sum((x - y) ** 2 for x, y in zip(w, a)) ** 0.5
+        check(f"{name}: the whale hue is not a near twin of the accent ({far:.0f})",
+              far >= 40, True)
+
+    # LITERALS: outside the two token blocks, no colour is written by hand.
+    # The [data-fade] masks read alpha only (#000 is "opaque"), so they stay.
+    rest = css[:dark_m.start()] + css[light_m.end():]
+    rest = re.sub(r"mask(?:-image)?:[^;]*;", "", rest)
+    check("no hex colour outside the token blocks",
+          re.findall(r"(?<![\w-])#[0-9a-fA-F]{3,8}\b", rest), [])
+    check("no rgb/hsl colour outside the token blocks",
+          re.findall(r"\b(?:rgba?|hsla?)\([^)]*\)", rest), [])
+    check("no colour baked into a data URI", "%23" in css, False)
+    check("no white/black keyword standing in for a token",
+          re.findall(r":\s*(?:white|black|#fff)\b", rest), [])
+    check("text on a solid fill names its intent, never the canvas colour",
+          re.findall(r"(?<![\w-])color:\s*var\(--bg\)", rest), [])
+    check("no component overrides a theme: tokens only",
+          [" ".join(s.split()) for s in re.findall(r"([^{}]*\[data-theme[^{}]*)\{", css)],
+          [':root[data-theme="light"]',
+           "html[data-theme-switching] *, html[data-theme-switching] *::before, "
+           "html[data-theme-switching] *::after"])
+    check("no glow on the mark", "drop-shadow" in css, False)
+    import os
+    hexes = []
+    for base, _d, files in os.walk("dashboard/web/src"):
+        for f in files:
+            if not f.endswith((".ts", ".tsx")):
+                continue
+            path = os.path.join(base, f).replace("\\", "/")
+            code = _tsx_code(path)
+            if path.endswith("lib/icons.tsx"):
+                # The RayMark is identity: a self-contained dark tile that
+                # reads as the app icon in both themes.
+                code = code[:code.index("export function RayMark")]
+            hexes += [f"{path}: {h}" for h in
+                      re.findall(r"""["'`]#[0-9a-fA-F]{3,8}["'`]""", code)]
+    check("no hex colour in a component (the RayMark aside)", hexes, [])
+    kpi = _tsx_code("dashboard/web/src/components/Kpi.tsx")
+    check("the KPI area strength is the theme's, not a literal",
+          ('stopOpacity="0.28"' in kpi, "--chart-area-alpha" in css), (False, True))
+    check("each KPI sparkline has its own gradient id",
+          ("useId()" in kpi, 'id="kpi-fill"' in kpi), (True, False))
+
+    # FIRST PAINT: index.html decides before React mounts, on <html>.
+    html = io.open("dashboard/web/index.html", encoding="utf-8").read()
+    inline = re.search(r"<script>(.*?)</script>", html, re.S)
+    check("index.html has a classic inline theme script", bool(inline), True)
+    if inline:
+        body = inline.group(1)
+        check("which reads raytrack.theme and falls back to the system preference",
+              ('localStorage.getItem("raytrack.theme")' in body,
+               "prefers-color-scheme: light" in body), (True, True))
+        check("and sets data-theme on <html>",
+              ("document.documentElement" in body,
+               'setAttribute("data-theme", t)' in body), (True, True))
+        check("before the app's module script",
+              inline.start() < html.index('src="/src/main.tsx"'), True)
+        check("inside <head>", inline.start() < html.index("</head>"), True)
+
+    # ONE STORE, and the CALL from every control.
+    theme = _tsx_code("dashboard/web/src/lib/theme.ts")
+    check("the store persists under raytrack.theme with the localStorage convention",
+          ('THEME_KEY = "raytrack.theme"' in theme,
+           "localStorage.setItem(THEME_KEY" in theme,
+           "useSyncExternalStore" in theme), (True, True, True))
+    check("system is the default, followed live, and a second tab is followed",
+          ('return raw && PREFS.includes(raw) ? raw : "system"' in theme,
+           'addEventListener("change"' in theme and 'if (pref === "system")' in theme,
+           'addEventListener("storage"' in theme), (True, True, True))
+    check("the attribute goes on <html>", "document.documentElement" in theme, True)
+    app = _tsx_code("dashboard/web/src/App.tsx")
+    check("the top bar mounts the toggle beside the bell",
+          bool(re.search(r"<EventCentre />\s*<ThemeToggle />\s*<AdminMenu", app)), True)
+    toggle = _tsx_code("dashboard/web/src/components/ThemeToggle.tsx")
+    settings = _tsx_code("dashboard/web/src/pages/Settings.tsx")
+    for name, code in (("ThemeToggle", toggle), ("App.tsx (admin menu)", app),
+                       ("Settings", settings)):
+        check(f"{name} reads the one store",
+              bool(re.search(r'import \{[^}]*\buseTheme\b[^}]*\} from "\.\.?/lib/theme"', code))
+              and "useTheme()" in code, True)
+    check("the toggle is a labelled button that states its action",
+          ('type="button"' in toggle, "aria-label={label}" in toggle,
+           '"Switch to light theme"' in toggle), (True, True, True))
+    check("the admin menu and Settings offer System, Light and Dark",
+          all(all(v in code for v in ('"system"', '"light"', '"dark"'))
+              for code in (app, settings)), True)
+    check("React never writes the theme on navigation: no theme code in the route view",
+          "data-theme" in app, False)
+    # Review fixes: the phone's address-bar colour is the canvas token, and a
+    # storage read that throws still follows the system (no dark-then-light
+    # flash); the bell count is AA in dark (white on --bad was 3.0:1).
+    page = io.open("dashboard/web/index.html", encoding="utf-8").read()
+    css_all = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    dark_bg = re.search(r"^  --bg: (#[0-9a-fA-F]{6});", css_all, re.M).group(1)
+    light_blk = css_all.split(':root[data-theme="light"] {', 1)[1]
+    light_bg = re.search(r"^  --bg: (#[0-9a-fA-F]{6});", light_blk, re.M).group(1)
+    check("theme-color in index.html is each theme's --bg",
+          (f'content="{dark_bg}"' in page, f'"content", "{light_bg}"' in page),
+          (True, True))
+    check("a failed storage read still checks the system preference",
+          'try { p = localStorage.getItem("raytrack.theme"); } catch (e) {}' in page,
+          True)
+    check("the dark bell count is not white on light red",
+          "--on-status: #ffffff;" in css_all.split(':root[data-theme="light"] {', 1)[0],
+          False)
 
 
 def test_the_retired_engines_tables_go_and_the_wallet_cursors_stay():

@@ -2330,47 +2330,48 @@ async def followup_worker() -> None:
             except Exception as e:
                 print("[funding]", type(e).__name__, str(e)[:90])
 
-            # The shared-funder edges, which had no writer at all.
+            # THE LINKS: the shared-funder relationships, the funding
+            # clusters and the operator groups, under the funder rule
+            # (`services/funder_rebuild.links_pass`).
             #
-            # `wallet_relationships` read ZERO on production against 50,460
-            # funding edges and 119 clusters: co-trading is a high bar (the
-            # same two wallets on three quiet tokens inside six hours) and
-            # was the only writer, while `derive_clusters` builds clusters
-            # straight from funding without ever recording the pairs. So the
-            # cluster pipeline had been running on a graph with no edges.
-            # Incremental -- only funders with a new edge since the cursor.
+            # The shared-funder edges had no writer at all: `wallet_
+            # relationships` read ZERO on production against 50,460 funding
+            # edges and 119 clusters, because co-trading was the only writer
+            # and `derive_clusters` builds clusters straight from funding.
+            # The funding clusters (.198) had no caller although
+            # `funding_edges` has been written since `.150`. OPERATORS come
+            # right after the clusters they read: twenty wallets one operator
+            # funded are one opinion, not twenty. Incremental, and cheap when
+            # nothing changed (a cursor and a fingerprint).
+            #
+            # THE FUNDER RULE (owner, 2026-10-14: a 25-wallet "operator"
+            # drawn through airdrop-like funders -- "apply these changes
+            # globally to all existing wallets and for future"): only a
+            # WALLET funder links. The one-off rebuild of links already
+            # stored runs in its OWN thread, once per `funder_kind.
+            # RULE_VERSION`; until it has run (or tried) the derivations
+            # wait, so its before/after counts on /health are honest.
+            #
+            # In a THREAD: the operator pass alone measured 1.32 s of
+            # synchronous store time with the kind reads (the review), on
+            # the loop that answers webhooks.
             try:
-                if (n := wallet_intel.derive_funding_relationships()):
-                    print(f"[relations] {n} shared-funder pair(s)")
-            except Exception as e:
-                print("[relations]", type(e).__name__, str(e)[:90])
-
-            # And the funding clusters (.198). The note that used to stand
-            # here said funding-based inference had nothing to read because
-            # `funding_edges` had no writer -- true when it was written, and
-            # false since `.150`: the webhook, the history backfill and
-            # `intel/funding.py` all write it now. So `cluster_from_funder`
-            # and `save_cluster`, both tested since the engine landed, sat
-            # with no caller and `wallet_clusters` stayed empty. Refusals are
-            # the ones that module already makes: an exchange is not a
-            # cluster, and neither is a funder with a crowd behind it.
-            try:
-                if (n := wallet_intel.derive_clusters()):
-                    print(f"[relations] {n} funding cluster(s)")
-            except Exception as e:
-                print("[clusters]", type(e).__name__, str(e)[:90])
-
-            # OPERATORS, right after the clusters they read. Twenty wallets one
-            # operator funded are one opinion, not twenty, and Top Wallets
-            # collapses a linked group only if something assigns it. Cheap
-            # when nothing changed: derive() checks a fingerprint first.
-            try:
-                from services import operators as _ops_groups
-                og = _ops_groups.derive()
-                if not og.get("skipped"):
+                from services import funder_rebuild as _fr
+                lp = await asyncio.to_thread(_fr.links_pass)
+                if lp.get("rebuild_started"):
+                    print("[relations] funder-rule rebuild started")
+                if lp.get("relationships"):
+                    print(f"[relations] {lp['relationships']} shared-funder "
+                          f"pair(s)")
+                if lp.get("clusters"):
+                    print(f"[relations] {lp['clusters']} funding cluster(s)")
+                og = lp.get("operators") or {}
+                if og and not og.get("skipped"):
                     print("[operators]", og)
+                for step, err in (lp.get("errors") or {}).items():
+                    print(f"[relations] {step}", err)
             except Exception as e:                           # noqa: BLE001
-                print("[operators]", type(e).__name__, str(e)[:90])
+                print("[relations]", type(e).__name__, str(e)[:90])
 
             # And what the WALLET did, which is the half a chart cannot show.
             # Reads rows the bot already wrote -- no chain call, no extra API
@@ -3878,6 +3879,11 @@ def _health_doc():
         # thread daily; "not measured yet in this process" before the first
         # pass, never zeros (`services/roster_funnel.py`).
         "roster_funnel": _timed(_t, "roster_funnel", _roster_funnel),
+        # LINKED WALLETS under the funder rule (2026-10-14): the one-off
+        # rebuild's operator groups and shared-funder links before / after,
+        # and every classified funder by kind (WALLET / DISTRIBUTOR /
+        # EXCHANGE / PROGRAM). Counts only -- never an address.
+        "linked_funders": _timed(_t, "linked_funders", _linked_funders),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -4080,6 +4086,16 @@ def _roster_funnel() -> dict:
     try:
         from services import roster_funnel as _rf
         return _rf.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
+def _linked_funders() -> dict:
+    """The funder-rule rebuild and the latest operator pass, for /health:
+    counts only (`services/funder_rebuild.health`)."""
+    try:
+        from services import funder_rebuild as _fr
+        return _fr.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

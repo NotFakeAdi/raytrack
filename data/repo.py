@@ -1184,6 +1184,31 @@ def signal_performance(horizon: str = "24h", min_alerts: int = 1) -> list[dict]:
         (horizon, min_alerts))
 
 
+# ---------------------------------------------------------- funder kinds ---
+
+@safe(0)
+def save_funder_kinds(chain: str, verdicts: dict, rule_version: int,
+                      ts: int) -> int:
+    """One `funder_kinds` row per classified funder (`intel/funder_kind.
+    Memo`, the worker's passes). A whole verdict replaces the last one --
+    `classify_many` raises on a failed read, so a partial verdict never
+    reaches here. Kind None (not classified) is never stored."""
+    rows = [(chain, norm_address(chain, a), v["kind"], v.get("rule"),
+             v.get("fan_out"), (str(v.get("why"))[:300]
+                                if v.get("why") else None),
+             int(rule_version), int(ts))
+            for a, v in (verdicts or {}).items() if a and v and v.get("kind")]
+    for i in range(0, len(rows), 200):
+        engine.executemany(
+            "INSERT INTO funder_kinds(chain,address,kind,rule,fan_out,why,"
+            "rule_version,computed_at) VALUES(?,?,?,?,?,?,?,?) "
+            "ON CONFLICT (chain, address) DO UPDATE SET kind=excluded.kind, "
+            "rule=excluded.rule, fan_out=excluded.fan_out, why=excluded.why, "
+            "rule_version=excluded.rule_version, "
+            "computed_at=excluded.computed_at", rows[i:i + 200])
+    return len(rows)
+
+
 # ------------------------------------------------------ the good roster ---
 
 @safe(None)

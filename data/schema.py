@@ -1227,6 +1227,28 @@ CREATE TABLE IF NOT EXISTS funding_edges (
   UNIQUE (chain, src, dst, tx_hash)
 )"""
 
+# What KIND of address each funder is (`intel/funder_kind.py`): WALLET,
+# DISTRIBUTOR, EXCHANGE, PROGRAM, CROWD or UNREAD, as the worker's passes
+# last classified it (`funder_kind.Memo`; `data/repo.py` writes). Only a
+# WALLET links wallets. The escalated alert path (`intel.connections`) READS
+# this row beside the live fan-out and never classifies: classifying there
+# doubled its round trips (the 2026-10-14 review measured 24 against 12). A
+# row from an older `rule_version` is "not classified yet", never trusted.
+# `fan_out` is the floor it was classified at. One row per funder, so it is
+# bounded by the funder population.
+TABLES["funder_kinds"] = """
+CREATE TABLE IF NOT EXISTS funder_kinds (
+  chain        TEXT_ NOT NULL,
+  address      TEXT_ NOT NULL,
+  kind         TEXT_ NOT NULL,
+  rule         TEXT_,
+  fan_out      INT_,
+  why          TEXT_,
+  rule_version INT_ NOT NULL,
+  computed_at  INT_ NOT NULL,
+  PRIMARY KEY (chain, address)
+)"""
+
 # A relationship between two wallets, always with the reason that produced it.
 #
 # Stored as an ordered pair (a < b) so one relationship is one row rather than

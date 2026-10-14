@@ -26,7 +26,7 @@ two wallets have the same owner, because nothing available can establish that.
 """
 from __future__ import annotations
 
-from . import funding
+from . import funder_kind, funding
 
 try:
     from data import engine
@@ -36,8 +36,9 @@ except Exception:                                   # pragma: no cover
 
 # A funder that has paid this many addresses is behaving like an exchange
 # whether or not it is on the list. The list can only ever hold the hot wallets
-# somebody has bothered to identify; this catches the rest.
-MAX_FANOUT = 200
+# somebody has bothered to identify; this catches the rest. ONE number with
+# the funder classifier's EXCHANGE threshold, so the two cannot drift.
+MAX_FANOUT = funder_kind.EXCHANGE_FAN_OUT
 
 # Two wallets entering the same token inside this window is the co-trading
 # signal. Wide enough to survive block timing, narrow enough that it is not
@@ -102,25 +103,75 @@ def _listed_exchange(chain: str, address: str) -> bool:
     return bool(address) and funding.is_exchange(chain, address)
 
 
-def _excluded(chain: str, address: str) -> str | None:
+_READ = object()     # "read it yourself" -- distinct from a caller's None
+
+
+def _excluded(chain: str, address: str, info=_READ) -> str | None:
     """Why this address cannot carry a relationship, or None if it can.
 
-    The fan-out half is a DATABASE QUERY, so it runs only on addresses that
-    have already survived the free check and are about to be printed. Calling
-    it per candidate turned a two-query alert path into a twelve-query one --
-    measured, and exactly the N+1 the escalation rule exists to prevent.
+    `info` is the address's STORED funder verdict (`funder_kind.stored`:
+    live fan-out + the kind the worker's passes wrote). `for_wallet` reads
+    it for every address it may print in ONE batched round trip; calling a
+    query per candidate turned a two-query alert path into a twelve-query
+    one -- measured, and exactly the N+1 the escalation rule exists to
+    prevent. And it is READ, never classified: classifying here doubled the
+    escalated path's round trips (the funder-rule review: 24 against 12).
     """
     if not address:
         return "no address"
     if _listed_exchange(chain, address):
         return "known exchange"
-    try:
-        n = funding.fan_out(chain, address)
-    except Exception:                               # pragma: no cover
-        return None
-    if n and n > MAX_FANOUT:
-        return f"funded {n:,} addresses — behaves like an exchange"
+    if info is _READ:
+        from data.models import norm_address
+        addr = norm_address(chain, address)
+        info = funder_kind.stored(chain, [addr]).get(addr)
+    v = info or {}
+    n = int(v.get("fan_out") or 0)
+    if n > MAX_FANOUT:
+        return f"funded at least {n:,} addresses — behaves like an exchange"
+    # An airdrop distributor, a program, a labelled or flagged service, a
+    # crowd: not a person, so neither its children nor its payments relate
+    # anybody (`funder_kind`, the 2026-10-14 report). A funder of two or
+    # more with no kind stored under this rule is "not classified yet" --
+    # could not tell never draws a link.
+    k = v.get("kind")
+    if k != funder_kind.WALLET and (n >= 2 or k is not None):
+        return funder_kind.not_counted(k)
     return None
+
+
+def _first_with_kind(chain: str, me: str) -> dict | None:
+    """`funding.first_funder` and that funder's stored verdict in ONE round
+    trip (the alert path's budget): the earliest edge into `me`, its
+    source's live fan-out and its `funder_kinds` row."""
+    r = engine.one(
+        "SELECT e.src AS src, e.usd AS usd, e.ts AS ts, "
+        "e.confidence AS confidence, e.is_exchange AS is_exchange, "
+        "(SELECT COUNT(DISTINCT x.dst) FROM funding_edges x WHERE "
+        "x.chain=e.chain AND x.src=e.src) AS n, k.kind AS kind, "
+        "k.rule AS rule, k.why AS why, k.fan_out AS fan_out, "
+        "k.rule_version AS rule_version, k.computed_at AS computed_at "
+        "FROM funding_edges e LEFT JOIN funder_kinds k ON k.chain=e.chain "
+        "AND k.address=e.src WHERE e.chain=? AND e.dst=? "
+        "ORDER BY e.ts ASC LIMIT 1", (chain, me))
+    return r
+
+
+def _siblings_with_kind(chain: str, src: str) -> list[dict]:
+    """The other wallets one funder paid, each with ITS live fan-out and
+    stored kind, in ONE round trip -- so the exclusion check on them costs
+    nothing more."""
+    return engine.query(
+        "SELECT s.dst AS dst, COALESCE(a.n, 0) AS n, k.kind AS kind, "
+        "k.rule AS rule, k.why AS why, k.fan_out AS fan_out, "
+        "k.rule_version AS rule_version, k.computed_at AS computed_at "
+        "FROM (SELECT DISTINCT dst FROM funding_edges WHERE chain=? AND "
+        "src=? AND is_exchange=0 LIMIT 60) s "
+        "LEFT JOIN (SELECT src, COUNT(DISTINCT dst) AS n FROM funding_edges "
+        "WHERE chain=? AND src IN (SELECT dst FROM funding_edges WHERE "
+        "chain=? AND src=?) GROUP BY src) a ON a.src = s.dst "
+        "LEFT JOIN funder_kinds k ON k.chain=? AND k.address=s.dst",
+        (chain, src, chain, chain, src, chain)) or []
 
 
 @_safe(lambda: {"available": False, "related": [], "reason": "unavailable"})
@@ -138,6 +189,18 @@ def for_wallet(chain: str, wallet: str, *, limit: int = 5) -> dict:
     me = norm_address(chain, wallet)
 
     found: dict[str, dict] = {}
+    # Every address this view may print or lean on, with its STORED funder
+    # verdict -- filled by the reads that already happen (the first funder,
+    # its siblings) and ONE batched read for the rest. Never classified
+    # here (`funder_kind.stored` / `from_stored`).
+    info: dict[str, dict] = {}
+
+    def remember(addr: str, row: dict | None) -> None:
+        if addr and addr not in info:
+            flagged = funder_kind.flag_labels(chain, [addr])
+            info[addr] = funder_kind.from_stored(
+                chain, addr, (row or {}).get("n") or 0, row,
+                flagged.get(addr, ()))
 
     def add(other: str, kind: str, points: float, why: str, **extra):
         if not other or other == me:
@@ -165,13 +228,18 @@ def for_wallet(chain: str, wallet: str, *, limit: int = 5) -> dict:
             + (f" ({_usd(edge.get('usd'))})" if edge.get("usd") else ""))
 
     # --- a shared non-exchange funder -------------------------------------
-    first = funding.first_funder(chain, me)
+    # The first funder and its stored KIND in one round trip: an airdrop
+    # distributor's recipients are strangers, not siblings (the 2026-10-14
+    # report), and the alert path reads the kind the worker stored.
+    first = _first_with_kind(chain, me)
     src = (first or {}).get("src")
-    why_not = _excluded(chain, src) if src else "no funder recorded"
+    if src:
+        remember(src, first)
+    why_not = _excluded(chain, src, info.get(src)) if src \
+        else "no funder recorded"
     if src and not why_not and not (first or {}).get("is_exchange"):
-        for sib in engine.query(
-                "SELECT DISTINCT dst FROM funding_edges WHERE chain=? AND "
-                "src=? AND is_exchange=0 LIMIT 60", (chain, src)):
+        for sib in _siblings_with_kind(chain, src):
+            remember(sib["dst"], sib)
             add(sib["dst"], "shared_funder", WEIGHTS["shared_funder"],
                 f"funded by the same wallet ({_short(src)})", funder=src)
 
@@ -184,13 +252,34 @@ def for_wallet(chain: str, wallet: str, *, limit: int = 5) -> dict:
             f"{CO_WINDOW // 60} minutes")
 
     # --- relationships the engine already derived -------------------------
-    for r in engine.query(
-            "SELECT wallet_a, wallet_b, kind, score, confidence FROM "
-            "wallet_relationships WHERE chain=? AND (wallet_a=? OR wallet_b=?)",
-            (chain, me, me)):
+    rels = engine.query(
+        "SELECT wallet_a, wallet_b, kind, score, confidence, evidence FROM "
+        "wallet_relationships WHERE chain=? AND (wallet_a=? OR wallet_b=?)",
+        (chain, me, me)) or []
+    rel_funder = {}
+    for r in rels:
+        if r.get("kind") == "shared_funder":
+            rel_funder[id(r)] = (engine.decode(r.get("evidence")) or {}).get(
+                "funder")
+
+    # ONE batched read for every address not already known: the candidates
+    # about to be ranked and the funders stored relationship rows name.
+    need = [a for a in list(found) + [
+        r["wallet_b"] if r["wallet_a"] == me else r["wallet_a"] for r in rels
+    ] + [f for f in rel_funder.values() if f] if a and a not in info]
+    if need:
+        info.update(funder_kind.stored(chain, need))
+
+    for r in rels:
         other = r["wallet_b"] if r["wallet_a"] == me else r["wallet_a"]
         if _listed_exchange(chain, other):
             continue
+        if r.get("kind") == "shared_funder":
+            # A row an older rule drew, through a funder that is now a
+            # distributor (or flagged, or unclassified), draws nothing.
+            f = rel_funder.get(id(r))
+            if not f or _excluded(chain, f, info.get(f)):
+                continue
         add(other, r["kind"], WEIGHTS.get(r["kind"], 15.0),
             f"{r['kind'].replace('_', ' ')} (recorded, {r['confidence']})")
 
@@ -210,14 +299,15 @@ def for_wallet(chain: str, wallet: str, *, limit: int = 5) -> dict:
         out.append(row)
     out.sort(key=lambda r: -r["score"])
 
-    # The fan-out check, now, on the handful about to be shown rather than on
-    # every candidate. An unlisted hot wallet that has funded four thousand
-    # addresses is an exchange whether or not anybody has named it.
+    # The fan-out and kind check on the ranked rows, from what was read
+    # above in batches -- no query per row. An unlisted hot wallet that has
+    # funded four thousand addresses is an exchange whether or not anybody
+    # has named it.
     kept = []
     for row in out:
         if len(kept) >= limit:
             break
-        why_not = _excluded(chain, row["wallet"])
+        why_not = _excluded(chain, row["wallet"], info.get(row["wallet"]))
         if why_not:
             continue
         kept.append(row)
@@ -299,7 +389,9 @@ def freshness(chain: str, wallet: str, *, first_tx_ts: int | None = None,
 
     from data.models import norm_address
     me = norm_address(chain, wallet)
-    first = funding.first_funder(chain, me)
+    # The first funder with its live fan-out and STORED kind, one round trip
+    # (it was first_funder + fan_out: two).
+    first = _first_with_kind(chain, me)
     score = 40.0
 
     def say(text, sign="·"):
@@ -325,15 +417,30 @@ def freshness(chain: str, wallet: str, *, first_tx_ts: int | None = None,
     else:
         score = 65.0
         say(f"funded by a non-exchange wallet ({_short(src)})", "+")
-        fan = funding.fan_out(chain, src) or 0
-        if 1 < fan <= 25:
-            score += 15.0
-            say(f"that funder has backed {fan} addresses — a small set rather "
-                f"than a crowd", "+")
-        elif fan > MAX_FANOUT:
+        fan = int(first.get("n") or 0)
+        v = funder_kind.from_stored(
+            chain, src, fan, first,
+            funder_kind.flag_labels(chain, [src]).get(src, ()))
+        kind = v.get("kind")
+        if fan > MAX_FANOUT:
             score -= 25.0
-            say(f"that funder has backed {fan:,} addresses, so it behaves "
-                f"like an exchange", "−")
+            say(f"that funder has backed at least {fan:,} addresses, so it "
+                f"behaves like an exchange", "−")
+        elif kind not in (funder_kind.WALLET, None):
+            # The sibling of the linked-wallets rule (2026-10-14): a small
+            # fan-out from an airdrop distributor is not "a small set", it
+            # is strangers it paid.
+            score -= 10.0
+            say(f"that funder is {funder_kind.WORDS.get(kind)} "
+                f"({v.get('why')}), so its other recipients are not a group",
+                "−")
+        elif 1 < fan <= 25 and kind == funder_kind.WALLET:
+            score += 15.0
+            say(f"that funder has backed at least {fan} stored addresses — "
+                f"a small set rather than a crowd", "+")
+        elif 1 < fan <= 25:
+            say(f"that funder has backed at least {fan} stored addresses; "
+                f"what kind of funder it is is not classified yet", "·")
 
     if first.get("usd"):
         usd = float(first["usd"])

@@ -1655,7 +1655,7 @@ def derive_clusters(limit_funders: int = 60) -> int:
     rather than by constraint -- `save_cluster` inserts a new row per call, so
     a funder whose cluster is unchanged is skipped by `_cluster_seen`.
     """
-    from intel import funding, relations
+    from intel import funder_kind, funding, relations
 
     candidates = engine.query(
         "SELECT chain, src, COUNT(DISTINCT dst) AS n FROM funding_edges "
@@ -1664,12 +1664,22 @@ def derive_clusters(limit_funders: int = 60) -> int:
         "ORDER BY COUNT(DISTINCT dst) DESC LIMIT ?",
         (relations.FUNDER_FAN_OUT_MAX, limit_funders)) or []
 
+    # The funder's KIND, read once per pass in batches: a distributor's
+    # recipients are not a cluster (`intel/funder_kind.py`).
+    memo = funder_kind.Memo()
+    by_chain: dict = {}
+    for row in candidates:
+        by_chain.setdefault(row["chain"], []).append(row["src"])
+    for chain, srcs in by_chain.items():
+        memo.kinds(chain, srcs)
+
     written = 0
     for row in candidates:
         chain, src = row["chain"], row["src"]
         if funding.is_exchange(chain, src):
             continue
-        cluster = relations.cluster_from_funder(chain, src)
+        cluster = relations.cluster_from_funder(
+            chain, src, kind=memo.kind(chain, src))
         if not cluster:
             continue
         if _cluster_seen(chain, src, cluster):
@@ -1748,8 +1758,15 @@ def derive_funding_relationships(limit_funders: int = RELATION_FUNDERS_PER_PASS,
     recomputed, so a pass costs one aggregate plus the affected funders
     rather than the whole graph. `full=True` rebuilds from the beginning,
     which is what the admin repair route asks for.
+
+    ONLY A WALLET FUNDER RELATES ANYBODY (the 2026-10-14 report: a 25-wallet
+    "operator" drawn through fan-out-16 funders). Each candidate's kind is
+    read in one batch (`intel/funder_kind.py`); a candidate that is now a
+    distributor, an exchange-like hub or a program has the rows it drew
+    earlier removed (`relations.forget_funder`), so the same rule holds for
+    links already stored, not only for new ones.
     """
-    from intel import funding, relations
+    from intel import funder_kind, funding, relations
     from data import cursors as _cur
 
     after = 0 if full else int(
@@ -1767,6 +1784,14 @@ def derive_funding_relationships(limit_funders: int = RELATION_FUNDERS_PER_PASS,
         "GROUP BY chain, src ORDER BY MAX(id) DESC LIMIT ?",
         (after, max(1, int(limit_funders)))) or []
 
+    memo = funder_kind.Memo()
+    by_chain: dict = {}
+    for row in candidates:
+        if not funding.is_exchange(row["chain"], row["src"]):
+            by_chain.setdefault(row["chain"], []).append(row["src"])
+    for chain, srcs in by_chain.items():
+        memo.kinds(chain, srcs)
+
     written = 0
     for row in candidates:
         chain, src = row["chain"], row["src"]
@@ -1774,26 +1799,89 @@ def derive_funding_relationships(limit_funders: int = RELATION_FUNDERS_PER_PASS,
             break
         if funding.is_exchange(chain, src):
             continue
-        children = [r["dst"] for r in engine.query(
-            "SELECT DISTINCT dst FROM funding_edges WHERE chain=? AND src=? "
-            "AND dst IS NOT NULL ORDER BY dst LIMIT ?",
-            (chain, src, relations.FUNDER_FAN_OUT_MAX + 1)) or []]
-        got = relations.funder_strength(chain, src, len(children))
-        if not got:
-            # Too few to be a coincidence worth naming, too many to mean
-            # anything, or a named service. All three are "no relationship".
+        kind = memo.kind(chain, src)
+        if kind != funder_kind.WALLET:
+            # Refused -- and whatever it related while it still looked like
+            # a wallet goes too. A pair has ONE shared-funder row, so a pair
+            # a real wallet also funded lost its row with it: redraw the
+            # WALLET funders of those wallets (the funder-rule review).
+            gone = relations.forget_funder(chain, src)
+            if gone:
+                written += redraw_funders_of(
+                    chain, [w for p in gone for w in p], memo,
+                    room=limit_pairs - written)
             continue
-        for i, a in enumerate(children):
-            for b in children[i + 1:]:
-                if written >= limit_pairs:
-                    break
-                relations.record(chain, a, b, got["kind"], got["score"],
-                                 confidence=got["confidence"],
-                                 evidence=dict(got["evidence"]))
-                written += 1
+        written += _relate_funder(chain, src, kind, limit_pairs - written)
 
     if not full and top:
         _cur.advance(RELATION_JOB, ts=int(time.time()), row_id=top)
+    return written
+
+
+def _relate_funder(chain: str, src: str, kind: str | None, room: int) -> int:
+    """Record the shared-funder pairs ONE funder draws, at most `room` rows;
+    nothing unless `relations.funder_strength` (kind WALLET, fan-out
+    2..FUNDER_FAN_OUT_MAX, not a service) says it relates anybody."""
+    from intel import relations
+    if room <= 0:
+        return 0
+    children = [r["dst"] for r in engine.query(
+        "SELECT DISTINCT dst FROM funding_edges WHERE chain=? AND src=? "
+        "AND dst IS NOT NULL ORDER BY dst LIMIT ?",
+        (chain, src, relations.FUNDER_FAN_OUT_MAX + 1)) or []]
+    got = relations.funder_strength(chain, src, len(children), kind=kind)
+    if not got:
+        # Too few to be a coincidence worth naming, too many to mean
+        # anything, a named service, or not a WALLET. All "no relationship".
+        return 0
+    written = 0
+    for i, a in enumerate(children):
+        for b in children[i + 1:]:
+            if written >= room:
+                return written
+            relations.record(chain, a, b, got["kind"], got["score"],
+                             confidence=got["confidence"],
+                             evidence=dict(got["evidence"]))
+            written += 1
+    return written
+
+
+def redraw_funders_of(chain: str, wallets, memo, *,
+                      room: int = RELATION_PAIRS_PER_PASS) -> int:
+    """Relate again through every WALLET funder of `wallets` -- the wallets
+    whose shared-funder row was just removed for naming a refused funder.
+
+    THE REVIEW (funder rule, 2026-10-14): a pair has ONE `shared_funder`
+    row, and it may name the distributor even though a real wallet funded
+    both. Deleting it lost the real link, and nothing redrew it: the
+    incremental pass revisits only funders with NEW edges. Returns rows
+    written; kinds come from the pass's own `memo`."""
+    from intel import funder_kind, funding, relations
+    ws = sorted({w for w in wallets or () if w})
+    srcs: set = set()
+    for i in range(0, len(ws), 200):
+        part = ws[i:i + 200]
+        marks = ",".join("?" for _ in part)
+        # Only funders that COULD relate anybody (fan-out 2..MAX): a wallet's
+        # own one-child root needs no kind, and a crowd relates nobody.
+        for r in engine.query(
+                f"SELECT src FROM funding_edges WHERE chain=? AND src IN "
+                f"(SELECT DISTINCT src FROM funding_edges WHERE chain=? AND "
+                f"dst IN ({marks})) GROUP BY src "
+                f"HAVING COUNT(DISTINCT dst) BETWEEN 2 AND ?",
+                (chain, chain, *part, relations.FUNDER_FAN_OUT_MAX)) or []:
+            if r.get("src") and not funding.is_exchange(chain, r["src"]):
+                srcs.add(r["src"])
+    if not srcs:
+        return 0
+    kinds = memo.kinds(chain, sorted(srcs))
+    written = 0
+    for s in sorted(srcs):
+        if written >= room:
+            break
+        if (kinds.get(s) or {}).get("kind") == funder_kind.WALLET:
+            written += _relate_funder(chain, s, funder_kind.WALLET,
+                                      room - written)
     return written
 
 

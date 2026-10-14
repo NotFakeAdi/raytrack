@@ -69,7 +69,7 @@ backticks exists.
 | `personal.py` | Manual wallet tracking per (chat, user): the webhook set and the alert audience (`.154`) |
 | `transfer_feed.py` | Is the tracked wallets' own webhook (every type, `TYPES`) live (SYNCED / UNSUPPORTED / OFF / ERROR), and which webhook carries them? `commands.sync_transfers_webhook` writes it; the Track vocabulary, `app` and /health read it |
 | `alerts.deliver`, `db.notifications`, `data/tracked_alerts.py` | The gate every wallet alert goes through, the ledger of what was sent or suppressed and why, and the per-room record (message id, the thread a follow-up replies to) |
-| `audit/coordination.py`, `audit/known_services.py` | Bundle-like groups and funding clusters on /scan, /bundle, /cluster; the one known-service list |
+| `audit/coordination.py`, `audit/known_services.py` | Bundle-like groups and funding clusters on /scan, /bundle, /cluster; the one known-service list (and `KNOWN_PROGRAMS`) |
 | `changelog.py` | Release entries (newest first); `VERSION` is the release string |
 | `dcord/`, `discord_app.py` | Discord mirror (Telegram HTML → embeds) |
 
@@ -98,6 +98,7 @@ backticks exists.
 | `services/query_service.py` | Read-only questions both front ends ask |
 | `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set; one row per operator group |
 | `services/operators.py` | Wallets that are probably one operator (shared private funder, recurring funding, relationships, repeated coordinated buys): POSSIBLE / LIKELY, `wallet_operators` |
+| `intel/funder_kind.py`, `services/funder_rebuild.py` | What a shared funder IS (WALLET / DISTRIBUTOR / EXCHANGE / PROGRAM / CROWD / UNREAD, from stored edges, labels and `/flag`); only a WALLET links. Passes store kinds in `funder_kinds`, which the alert path READS. The resumable once-per-rule-version rebuild of stored links and `links_pass` (the worker's link derivations, in a thread); counts on /health `linked_funders` |
 | `services/wallet_cleanup.py` | The population classification (preview; `scheduled_preview` daily from the wallet-alpha loop, never over a person's pending preview) and the ACTIVE/EXCLUDED ranking flag (apply). Never deletes; never changes a dormant wallet |
 | `services/discovery_effectiveness.py` | Per discovery source (incl. PLAYS) and period, how many wallets later proved out, from the stored classification; first-sighting and any-sighting views |
 | `services/wallet_dna.py` | Wallet DNA and behaviour change vs its own baseline (descriptive, no score) |

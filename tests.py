@@ -18643,8 +18643,14 @@ def test_a_funding_cluster_is_written_now_that_funding_edges_have_writers():
           wallet_intel.derive_clusters(), 0)
 
     src = inspect.getsource(__import__("app"))
+    # The worker reaches it through the links pass (in a thread, behind the
+    # funder-rule rebuild): `funder_rebuild.links_pass`, behaviour-tested in
+    # test_review_the_worker_holds_its_link_passes_and_runs_them_in_a_thread.
+    from services import funder_rebuild
     check("and the worker calls it",
-          "wallet_intel.derive_clusters()" in src, True)
+          ("asyncio.to_thread(_fr.links_pass)" in src,
+           "wallet_intel.derive_clusters" in inspect.getsource(
+               funder_rebuild.links_pass)), (True, True))
     check("the stale 'no writer' note is gone from the coverage page",
           "save_cluster` has no caller"
           in io.open("services/coverage.py", encoding="utf-8").read(), False)
@@ -21024,6 +21030,49 @@ def test_the_alert_path_does_not_go_and_read_a_blockchain():
     check(f"an ordinary alert does not pay for relationship analysis "
           f"(measured {cheap} round trips)", cheap <= 3, True)
     check("and the escalated one genuinely did more work", n > cheap, True)
+
+    # THE FUNDER RULE'S REVIEW: `connections.for_wallet` classified the
+    # wallet's funder and every related row on the escalated path -- 24
+    # round trips against 12 -- and the budget above held only because this
+    # store had no funder at all. Now a funder of NINE (past the distributor
+    # tests' size), written through the production writer, its kind STORED
+    # by the worker's own pass; the alert path reads that row and never
+    # classifies.
+    from data import repo as _repo
+    from intel import funder_kind as _FK
+    from services import wallet_intel as _wi
+    owner = _hit()["owner"]
+    funder = "0x" + "f1" * 20
+    kin = [owner] + [f"0x{0xabc000 + i:040x}" for i in range(8)]
+    for i, k in enumerate(kin):
+        _repo.record_funding("base", {
+            "src": funder, "dst": k, "sig": f"0xfund{i:04d}",
+            "ts": int(time.time()) - 86400 * (i + 1), "asset": "ETH",
+            "amount": 0.5 + i, "usd": None})
+    _wi.derive_funding_relationships()
+    check("the worker's pass stored the funder's kind",
+          (engine.one("SELECT kind, fan_out FROM funder_kinds WHERE "
+                      "chain='base' AND address=?", (funder,)) or {}),
+          {"kind": "WALLET", "fan_out": 9})
+    asked = {"n": 0}
+    real_cm = _FK.classify_many
+
+    def counted_cm(*a, **kw):
+        asked["n"] += 1
+        return real_cm(*a, **kw)
+    _FK.classify_many = counted_cm
+    try:
+        got = e2.for_alert(_hit())
+        n9 = _round_trips(_hit())
+    finally:
+        _FK.classify_many = real_cm
+    related = {r["wallet"] for r in
+               ((got.get("connections") or {}).get("related") or [])}
+    check(f"with a funder of nine, the escalated alert stays bounded "
+          f"(measured {n9} round trips)", n9 <= 10, True)
+    check("and it genuinely read the funder's group (its other recipients "
+          "are related)", len(related & set(kin[1:])), 5)
+    check("without classifying anything on the alert path", asked["n"], 0)
 
     # The funnel itself, asserted -- if one() ever stopped going through
     # query(), the measurement above would silently start under-counting.
@@ -47941,6 +47990,684 @@ def _op_fund(src, dst, sig, ts, chain="solana"):
     from data import repo
     repo.record_funding(chain, {"src": src, "dst": dst, "sig": sig, "ts": ts,
                                 "usd": 150.0})
+
+
+def _fk_fund(src, dst, sig, ts, amount=None, asset="SOL", usd=None,
+             chain="solana"):
+    """One funding edge through the production writer, with the amount and
+    asset the funder classifier reads (SOL edges carry no USD)."""
+    from data import repo
+    repo.record_funding(chain, {"src": src, "dst": dst, "sig": sig, "ts": ts,
+                                "asset": asset, "amount": amount, "usd": usd})
+
+
+def _fk_seed(now):
+    """The report's shape: a distributor sending uniform dust to twenty
+    EXISTING wallets (each first funded by its own root -- strangers, not a
+    fleet it created) inside an hour, a real wallet funding three with
+    varied amounts, and a named exchange funding two."""
+    D = "DustDistributor" + "d" * 29
+    R = "RealOperator" + "r" * 32
+    dust = [f"DustKid{i:02d}" + "k" * 35 for i in range(20)]
+    real = [f"RealKid{i}" + "q" * 36 for i in range(3)]
+    cex = ["CexKidOne" + "x" * 35, "CexKidTwo" + "y" * 35]
+    for i, k in enumerate(dust):
+        _fk_fund(f"DustRoot{i:02d}" + "o" * 34, k, f"dr{i}",
+                 now - 900_000 - i, amount=3.0 + i)
+        # 0.0100..0.0101 SOL, one every three minutes: uniform, small, a burst.
+        _fk_fund(D, k, f"dd{i}", now - 7200 + i * 180, amount=0.01 + i * 1e-5)
+    for i, (k, amt) in enumerate(zip(real, (1.2, 3.5, 0.4))):
+        _fk_fund(R, k, f"rr{i}", now - 86400 * (i + 1), amount=amt)
+    for i, k in enumerate(cex):
+        _fk_fund(_BINANCE_SOL, k, f"cx{i}", now - 5000 + i, amount=2.0)
+    return D, R, dust, real, cex
+
+
+def test_review_a_heavy_funder_cannot_starve_a_distributor_into_a_wallet():
+    """The funder-rule review, defect 1, reproduced: `_first_edges` put ONE
+    `LIMIT 20*400` across a batch of funders ordered by address. A funder of
+    150 wallets with 60 top-ups each spent it, every funder sorted after it
+    read nothing, and `judge` took "recipients not read" for WALLET -- the
+    dust distributor alone was a DISTRIBUTOR, batched it linked 20 wallets,
+    and its links came and went with the batch it landed in. Now the first
+    edge per (funder, recipient) is read with no shared limit, and a funder
+    big enough for the tests whose recipients were not ALL read is UNREAD,
+    which links nobody."""
+    import time as _t
+    from intel import funder_kind as FK, relations
+    _fresh_store()
+    now = int(_t.time())
+    D, _R, _dust, _real, _cex = _fk_seed(now)
+    heavy = "AAAHeavyFunder" + "a" * 30          # sorts before D
+    for i in range(100):
+        kid = f"HeavyKid{i:03d}" + "h" * 33
+        for j in range(12):
+            _fk_fund(heavy, kid, f"hv{i}-{j}", now - 50_000 - i * 100 - j,
+                     amount=1.0 + i + j / 10)
+    alone = FK.classify_many("solana", [D])[D]
+    both = FK.classify_many("solana", [heavy, D])
+    check("alone, the dust distributor is a DISTRIBUTOR", alone["kind"],
+          "DISTRIBUTOR")
+    check("batched after a funder of 1,200 edges it still is -- every "
+          "recipient was read", (both[D]["kind"], both[D]["rule"]),
+          ("DISTRIBUTOR", "uniform_dust_bursts"))
+    check("and the heavy funder's 100 recipients were read too: a CROWD "
+          "(it created them; nothing else is known)",
+          (both[heavy]["kind"], both[heavy]["fan_out"]), ("CROWD", 100))
+    firsts = FK._first_edges("solana", [heavy, D])
+    check("one first edge per recipient, for every funder in the batch",
+          (len(firsts[heavy]), len(firsts[D])), (100, 20))
+    part = FK.judge("solana", D, fan_out=20, recipients=firsts[D][:5],
+                    roots={})
+    unread = FK.judge("solana", D, fan_out=20, recipients=None)
+    check("a funder of 8+ whose recipients were not all read is UNREAD, "
+          "never WALLET",
+          (part["kind"], part["counted"], unread["kind"]),
+          ("UNREAD", False, "UNREAD"))
+    check("and it says how much was read", "only 5 could be read" in
+          part["why"], True)
+    check("an UNREAD funder links nobody",
+          relations.funder_strength("solana", D, 20, kind=FK.UNREAD), None)
+
+
+def test_review_a_funder_that_created_its_wallets_is_one_operator():
+    """The funder-rule review, defects 3 and 4. (3) The dust rule never
+    asked who CREATED the recipients: twelve fresh wallets whose first money
+    was one funder's identical dust is a bundler's fleet -- one operator --
+    and was called an airdrop distributor, so its group was lost and the
+    confluence de-duplication counted the wallets as independent. Dust
+    decides DISTRIBUTOR only when most recipients had another first funder.
+    (4) The many-unrelated-groups rule counted any unlisted first funder as
+    a stranger's group: an operator who withdrew his fleet from six hot
+    wallets and topped it up from his main wallet was a DISTRIBUTOR. Only
+    person-like first funders count now."""
+    import time as _t
+    from intel import funder_kind as FK
+    from services import operators as ops, wallet_intel
+    _fresh_store()
+    now = int(_t.time())
+    B = "BundlerFleet" + "b" * 32
+    fleet = [f"FreshFleet{i:02d}" + "f" * 34 for i in range(12)]
+    for i, k in enumerate(fleet):
+        _fk_fund(B, k, f"bf{i}", now - 3600 + i * 60, amount=0.01 + i * 1e-5)
+    v = FK.classify("solana", B)
+    check("identical dust that CREATED twelve wallets is one operator's "
+          "fleet: a WALLET", (v["kind"], v["counted"]), ("WALLET", True))
+    check("so the relationship pass links them (66 pairs)",
+          wallet_intel.derive_funding_relationships(), 66)
+    ops.derive(now=now)
+    got = ops.assignments("solana", fleet)
+    check("and the operator pass groups all twelve as one",
+          (len(got), len({g["operator_id"] for g in got.values()})), (12, 1))
+
+    _fresh_store()
+    M = "OperatorMainM" + "m" * 31
+    hots = [f"UnlistedHot{j}" + "h" * 32 for j in range(6)]
+    for j, h in enumerate(hots):
+        for i in range(30):
+            _fk_fund(h, f"HotCust{j}{i:02d}" + "c" * 34, f"hc{j}-{i}",
+                     now - 2_000_000 - i, amount=1.0 + i)
+    withdrawn = [f"WithdrawnFleet{i:02d}" + "w" * 28 for i in range(10)]
+    for i, w in enumerate(withdrawn):
+        _fk_fund(hots[i % 6], w, f"hw{i}", now - 1_000_000 - i,
+                 amount=2.0 + i)
+        _fk_fund(M, w, f"mt{i}", now - 86400 * (i + 1), amount=0.5 + i)
+    v = FK.classify("solana", M)
+    check("an operator topping up a fleet withdrawn from six unlisted hot "
+          "wallets (fan-out 31+) stays a WALLET", (v["kind"], v["rule"]),
+          ("WALLET", "wallet"))
+    X = "StrangerPayerX" + "p" * 30
+    for i in range(10):
+        k = f"PersonKid{i:02d}" + "s" * 33
+        _fk_fund(f"PersonRoot{i:02d}" + "o" * 32, k, f"pr{i}", now - 900_000,
+                 amount=5.0)
+        _fk_fund(X, k, f"xp{i}", now - 86400 * (i + 1), amount=1.0 + i)
+    check("while a payer of wallets ten people created is still a "
+          "DISTRIBUTOR", FK.classify("solana", X)["kind"], "DISTRIBUTOR")
+
+
+def test_review_the_owners_flag_settles_a_funders_kind():
+    """The funder-rule review, defect 5: labels were read only from
+    `wallet_classifications`, which a /flag reaches only when the flagged
+    wallet itself alerts -- a funder almost never does. The owner flagged a
+    funder `airdrop` and it still linked wallets. The flag counts now: in
+    the classifier, on the alert path's stored read (live, before any pass)
+    and in the operator pass's fingerprint (a flag moves no edge)."""
+    import time as _t
+    import flags
+    from intel import connections, funder_kind as FK
+    from services import operators as ops, wallet_intel
+    _fresh_store()
+    now = int(_t.time())
+    F = "OwnerFlagged" + "g" * 32
+    kids = [f"FlagKid{i}" + "k" * 36 for i in range(3)]
+    for i, k in enumerate(kids):
+        _fk_fund(F, k, f"fg{i}", now - 86400 * (i + 1), amount=1.0 + i)
+    pre = connections.for_wallet("solana", kids[0])
+    check("before any pass classified it, the alert path links nobody "
+          "through it (not classified yet)",
+          [x["wallet"] for x in pre["related"]], [])
+    wallet_intel.derive_funding_relationships()
+    ops.derive(now=now)
+    check("unflagged, it is a WALLET and its three are one group",
+          (FK.classify("solana", F)["kind"],
+           len(ops.assignments("solana", kids))), ("WALLET", 3))
+    check("and the alert path relates its siblings",
+          sorted(x["wallet"] for x in connections.for_wallet(
+              "solana", kids[0])["related"] if x["wallet"] in kids),
+          sorted(kids[1:]))
+    # The flag file goes to a temp dir: a test never writes the real one.
+    import pathlib
+    import tempfile
+    saved = (flags.FILE, flags._db)
+    flags.FILE = pathlib.Path(tempfile.mkdtemp()) / "flags.json"
+    flags._db = {}
+    ok, _name = flags.set_flag(F, "airdrop", "", "@owner", 1)
+    try:
+        v = FK.classify("solana", F)
+        check("flagged airdrop, the classifier calls it a DISTRIBUTOR",
+              (ok, v["kind"], v["why"]), (True, "DISTRIBUTOR",
+                                          "labelled airdrop"))
+        check("the alert path's stored read applies the flag at once",
+              [x["wallet"] for x in connections.for_wallet(
+                  "solana", kids[0])["related"]], [])
+        again = ops.derive(now=now + 60)
+        check("the operator pass does not skip a flag, and the group goes",
+              (bool(again.get("skipped")), ops.assignments("solana", kids)),
+              (False, {}))
+    finally:
+        flags.FILE, flags._db = saved
+
+
+def _fk_old_state(D, dust, now):
+    """The OLD rule's stored state for the distributor: every pair of its
+    recipients related through it, and one group, at version 1."""
+    from data import engine
+    from intel import relations
+    from services import operators as ops
+    for i, a in enumerate(dust):
+        for b in dust[i + 1:]:
+            relations.record("solana", a, b, "shared_funder", 50.0,
+                             "possible", {"funder": D, "funder_fan_out": 20})
+    op = ops.operator_id("solana", dust)
+    engine.executemany(
+        "INSERT INTO wallet_operators(chain,wallet,operator_id,strength,"
+        "size,evidence,links,derivation_version,computed_at,"
+        "first_assigned_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        [("solana", w, op, "POSSIBLE", len(dust), "{}", "[]", 1, now, now)
+         for w in dust])
+    engine.execute("UPDATE wallet_relationships SET derivation_version=1",
+                   write=True)
+
+
+def test_review_the_rebuild_never_lets_a_cut_keep_a_distributor_group():
+    """The funder-rule review, defects 6, 9 and 10. (6) A cut while the
+    rebuild classified every funder skipped the removal steps, and every
+    retry started again from zero: on a large store, permanently PARTIAL
+    with nothing removed. The operator pass now runs on EVERY pass, and the
+    relationship and kind steps resume from a stored cursor. (9) A pair has
+    ONE shared-funder row; deleting a row that named the distributor lost
+    the link a real wallet also drew, and nothing redrew it -- the rebuild
+    and the incremental pass both redraw those wallets' WALLET funders.
+    (10) A first pass that crashed stored nothing, so the retry measured
+    "before" on the changed store: `before` is stored at the start."""
+    import time as _t
+    from data import cursors, engine
+    from intel import relations
+    from services import funder_rebuild as FR, operators as ops, wallet_intel
+
+    def seeded(now):
+        _fresh_store()
+        FR._STATE.update(running=False, tried_at=None, error=None, last=None)
+        D, R, dust, real, cex = _fk_seed(now)
+        W = "SecondRealFunder" + "w" * 28
+        for i, k in enumerate(dust[:2]):
+            _fk_fund(W, k, f"wf{i}", now - 400_000 - i, amount=2.0 + i)
+        _fk_old_state(D, dust, now)
+        return D, W, dust, real
+
+    def pair_funder(a, b):
+        wa, wb = relations._pair("solana", a, b)
+        r = engine.one("SELECT evidence FROM wallet_relationships WHERE "
+                       "chain='solana' AND wallet_a=? AND wallet_b=? AND "
+                       "kind='shared_funder'", (wa, wb))
+        return (engine.decode((r or {}).get("evidence")) or {}).get("funder")
+
+    now = int(_t.time())
+    D, W, dust, real = seeded(now)
+    first = FR.counts()
+    cut = FR.run(budget_s=0, now=now)
+    check("a pass whose budget is spent at once says so",
+          (cut["complete"], "time budget" in (cut["cut"] or ""),
+           FR.pending()), (False, True, True))
+    check("and still removed the distributor's group: the operator pass "
+          "runs whatever the other steps managed",
+          (sorted(ops.assignments("solana", dust[2:])), cut["before"]),
+          ([], first))
+    check("its relationship rows wait for the next pass (resumable)",
+          FR.counts()["shared_funder_relationships"], 190)
+    done = FR.run(now=now)
+    check("the next pass carries on and completes",
+          (done["complete"], done["resumed"], done["before"], FR.pending()),
+          (True, True, first, False))
+    check("the distributor's rows are gone, and the pair a real wallet also "
+          "funded is redrawn through it",
+          (done["relationships_removed_this_pass"], pair_funder(*dust[:2]),
+           done["relationships_redrawn"]), (190, W, 1))
+    check("/health shows no cursor (cursors hold addresses)",
+          "progress" in (FR.health().get("rebuild") or {}), False)
+
+    # (10) The first attempt dies in the operator pass.
+    D, W, dust, real = seeded(now)
+    first = FR.counts()
+    real_derive = ops.derive
+
+    def boom(**_kw):
+        raise RuntimeError("simulated crash")
+    ops.derive = boom
+    crashed = False
+    try:
+        FR.run(now=now)
+    except RuntimeError:
+        crashed = True
+    finally:
+        ops.derive = real_derive
+    stored = FR.stored_doc() or {}
+    check("a first pass that crashed still stored the store it started from",
+          (crashed, stored.get("complete"), stored.get("before")),
+          (True, False, first))
+    ops.derive(force=True, now=now)     # the worker went on, new rule
+    again = FR.run(now=now)
+    check("so the retry's before/after is the rule change's, not the "
+          "already-changed store's",
+          (again["before"], again["removed"]["groups"]),
+          (first, first["groups"] - again["after"]["groups"]))
+
+    # (9), the incremental half: the distributor gains a new recipient after
+    # the cursor; forgetting its rows redraws the real wallet's pair.
+    D, W, dust, real = seeded(now)
+    top = int(engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
+                            default=0) or 0)
+    cursors.advance("relations:funding", ts=now, row_id=top)
+    _fk_fund(D, "LateDustKid" + "l" * 33, "dd-late", now - 7200 + 20 * 180,
+             amount=0.0102)
+    check("before: the real wallet's pair names the distributor",
+          pair_funder(*dust[:2]), D)
+    wallet_intel.derive_funding_relationships()
+    check("the incremental pass forgot the distributor's rows and redrew "
+          "the pair through the real wallet",
+          (pair_funder(*dust[:2]), pair_funder(*dust[2:4])), (W, None))
+
+
+def test_review_the_worker_holds_its_link_passes_and_runs_them_in_a_thread():
+    """The funder-rule review, defects 11 and 12: the worker's wiring was
+    asserted by matching source strings, and the operator pass ran
+    synchronously on the event loop (1.32 s for 2,000 funders with the kind
+    reads). `funder_rebuild.links_pass` is the one sequence -- kick the
+    rebuild, hold the three derivations until it is ready, then run them,
+    each failure named and the rest still run -- and the worker awaits it
+    in a thread. This CALLS it."""
+    import io
+    import time as _t
+    from services import funder_rebuild as FR, operators as ops, wallet_intel
+    _fresh_store()
+    FR._STATE.update(running=False, tried_at=None, error=None, last=None)
+    FR.run(now=int(_t.time()))           # this rule version, complete
+    calls = []
+    saved = (wallet_intel.derive_funding_relationships,
+             wallet_intel.derive_clusters, ops.derive)
+
+    def clusters_fail():
+        calls.append("clusters")
+        raise RuntimeError("simulated")
+    try:
+        wallet_intel.derive_funding_relationships = \
+            lambda: calls.append("relationships") or 3
+        wallet_intel.derive_clusters = lambda: calls.append("clusters") or 1
+        ops.derive = lambda: calls.append("operators") or {"groups": 1}
+        FR._STATE["running"] = True          # a rebuild under way
+        held = FR.links_pass()
+        check("while the rebuild runs, all three derivations are held",
+              (held["ready"], held["rebuild_started"], calls),
+              (False, False, []))
+        FR._STATE["running"] = False
+        ran = FR.links_pass()
+        check("once it is done they run, in order",
+              (ran["ready"], calls, ran["relationships"], ran["clusters"],
+               ran["operators"]),
+              (True, ["relationships", "clusters", "operators"], 3, 1,
+               {"groups": 1}))
+        calls.clear()
+        wallet_intel.derive_clusters = clusters_fail
+        hurt = FR.links_pass()
+        check("a failing step is named, and the next still runs",
+              (calls, "RuntimeError" in hurt["errors"].get("clusters", "")),
+              (["relationships", "clusters", "operators"], True))
+    finally:
+        (wallet_intel.derive_funding_relationships,
+         wallet_intel.derive_clusters, ops.derive) = saved
+        FR._STATE.update(running=False, tried_at=None, error=None, last=None)
+    src = io.open("app.py", encoding="utf-8").read()
+    loop = src.split("async def followup_worker", 1)[1].split(
+        "\nasync def ", 1)[0]
+    check("the worker awaits the links pass in a thread, and no longer runs "
+          "a derivation on the loop",
+          ("await asyncio.to_thread(_fr.links_pass)" in loop,
+           "wallet_intel.derive_funding_relationships()" in loop,
+           "_ops_groups.derive()" in loop), (True, False, False))
+
+
+def test_review_unpriced_evm_dust_is_judged_and_a_crowd_is_not_a_distributor():
+    """The funder-rule review, defects 7 and 8. (8) The native-amount table
+    had no "NATIVE" -- what `providers/evm_pairing.py` writes for an EVM
+    native edge -- and no WBNB, so the dust rule could never fire on an
+    unpriced EVM edge. (7) A fan-out over 25 with nothing else known was
+    called "a likely airdrop / mass distributor", a big operator's main
+    wallet would have been tagged "distributor", and fan-outs -- floors of
+    the stored funding -- were printed as totals."""
+    import time as _t
+    from intel import funder_kind as FK
+    from services import operators as ops
+    _fresh_store()
+    now = int(_t.time())
+    for chain, asset, amt, src, coin in (
+            ("base", "native", 0.002, "0x" + "e7" * 20, "ETH"),
+            ("bnb", "WBNB", 0.01, "0x" + "e8" * 20, "BNB")):
+        for i in range(10):
+            kid = f"0x{0xd00 + i:040x}"
+            _fk_fund(f"0x{0xa00 + i:040x}", kid, f"0xr{chain}{i}",
+                     now - 900_000 - i, asset=coin, amount=0.3, chain=chain)
+            _fk_fund(src, kid, f"0xd{chain}{i}", now - 7200 + i * 120,
+                     asset=asset, amount=amt + i * 1e-6, chain=chain)
+        v = FK.classify(chain, src)
+        check(f"unpriced {asset} dust on {chain} to ten existing wallets in "
+              f"a burst is a DISTRIBUTOR, measured in {coin}",
+              (v["kind"], v["rule"], (v["evidence"] or {}).get("unit")),
+              ("DISTRIBUTOR", "uniform_dust_bursts", coin))
+    C = "BigOperatorMain" + "c" * 29
+    for i in range(30):
+        _fk_fund(C, f"BigFleet{i:02d}" + "z" * 34, f"cz{i}",
+                 now - 86400 * (i + 1), amount=1.0 + i)
+    v = FK.classify("solana", C)
+    check("thirty wallets it created and nothing else known: a CROWD, not "
+          "a distributor, its fan-out said as a floor",
+          (v["kind"], v["counted"], "at least 30 stored wallets" in v["why"],
+           "distributor" in v["why"]), ("CROWD", False, True, False))
+    check("and a group member that is one is not tagged a distributor",
+          ops.member_tags("solana", [C]), {})
+
+
+def test_owner_an_airdrop_distributor_links_nobody_and_a_real_wallet_does():
+    """Owner, 2026-10-14, a wallet page's LINKED WALLETS -- "one of 25
+    wallets probably run by one operator" through shared funders of fan-out
+    15 and 16: "see if it's actually a real wallet or a universal airdrop
+    wallet, or a potential exchange wallet." A shared funder now links only
+    when its KIND is WALLET (`intel/funder_kind.py`), on every derivation
+    path: the relationship pass, the clusters, the operator groups, the
+    pairwise check and the connections view. The others are recorded with
+    their kind and never counted, and the wallet page says so."""
+    import time as _t
+    from data import engine
+    from intel import connections, funder_kind as FK, relations
+    from services import operators as ops, wallet_intel, wallet_terminal as wt
+    _fresh_store()
+    now = int(_t.time())
+    D, R, dust, real, cex = _fk_seed(now)
+
+    d, r, c = (FK.classify("solana", D), FK.classify("solana", R),
+               FK.classify("solana", _BINANCE_SOL))
+    check("uniform dust to twenty wallets in an hour is a DISTRIBUTOR",
+          (d["kind"], d["rule"], d["fan_out"], d["counted"]),
+          ("DISTRIBUTOR", "uniform_dust_bursts", 20, False))
+    check("and the why names what it saw, as a floor, without repeating "
+          "the kind",
+          ("near-identical small amounts" in d["why"], "in bursts" in d["why"],
+           "at least 20 stored wallets" in d["why"],
+           "distributor" in d["why"]), (True, True, True, False))
+    check("a real wallet funding three with varied amounts is a WALLET",
+          (r["kind"], r["counted"]), ("WALLET", True))
+    check("a named exchange is an EXCHANGE", c["kind"], "EXCHANGE")
+    check("the operators module spells WALLET as the classifier does",
+          ops._WALLET, FK.WALLET)
+
+    # The production relationship pass relates only the real wallet's three.
+    n = wallet_intel.derive_funding_relationships()
+    rows = engine.query("SELECT wallet_a, wallet_b, evidence, "
+                        "derivation_version FROM wallet_relationships") or []
+    funders = {(engine.decode(x["evidence"]) or {}).get("funder") for x in rows}
+    check("the relationship pass relates the real wallet's three, nobody else",
+          (n, funders), (3, {R}))
+    check("each row says its funder is a WALLET, under the new version",
+          ({(engine.decode(x["evidence"]) or {}).get("funder_kind")
+            for x in rows}, {x["derivation_version"] for x in rows}),
+          ({"WALLET"}, {relations.DERIVATION_VERSION}))
+    check("the pairwise check refuses the distributor's children",
+          relations.shared_funder("solana", dust[0], dust[1]), None)
+    check("and relates the real wallet's",
+          (relations.shared_funder("solana", real[0], real[1]) or {}).get(
+              "kind"), "shared_funder")
+    wallet_intel.derive_clusters()
+    clustered = {(engine.decode(x["evidence"]) or {}).get("funder")
+                 for x in engine.query("SELECT evidence FROM wallet_clusters")
+                 or []}
+    check("no funding cluster is drawn from the distributor", clustered, {R})
+    conn = connections.for_wallet("solana", dust[0])
+    check("the connections view relates neither the distributor nor its "
+          "other recipients",
+          [x["wallet"] for x in conn["related"]
+           if x["wallet"] == D or x["wallet"] in dust], [])
+    check("while a real wallet's child is related to its funder and siblings",
+          sorted(x["wallet"] for x in connections.for_wallet(
+              "solana", real[0])["related"]), sorted([R] + real[1:]))
+
+    # The operator groups: only the real wallet's three.
+    got = ops.derive(now=now)
+    grouped = ops.assignments("solana", dust + real + cex)
+    check("only the real wallet's three are one group",
+          sorted(grouped), sorted(real))
+    check("the pass counts every funder it classified, by kind",
+          (got["funders_by_kind"]["DISTRIBUTOR"] >= 1,
+           got["funders_by_kind"]["WALLET"] >= 1,
+           got["funders_not_counted"] >= 1), (True, True, True))
+
+    # The wallet page carries each shared funder's kind and fan-out, and
+    # each member's tag, for the LINKED WALLETS panel.
+    doc = wt.intelligence("solana", dust[0], sections=["quality"])
+    q = doc.get("quality") or {}
+    sf = q.get("shared_funders") or {}
+    row = (sf.get("rows") or [{}])[0]
+    check("a distributor's child has no group, and its funder is shown, "
+          "not counted",
+          (q.get("operator_group"), row.get("funder"), row.get("kind"),
+           row.get("fan_out"), row.get("counted")),
+          (None, D, "DISTRIBUTOR", 20, False))
+    check("with the one sentence every surface prints, the kind said once",
+          (row.get("why", "").startswith(
+              "linked through a likely airdrop / mass distributor -- not "
+              "counted"), row.get("why", "").count("distributor")), (True, 1))
+    # The FUNDING section says the same about the same funder (it printed
+    # only `is_exchange`: "funded this wallet" beside "not counted").
+    fund = wt.intelligence("solana", dust[0], sections=["funding"]).get(
+        "funding") or {}
+    cp = next((c for c in fund.get("counterparties") or []
+               if c["wallet"] == D), {})
+    check("the funding list names the funder's kind and does not count it",
+          ((cp.get("funder_kind") or {}).get("kind"),
+           "not counted as a relationship" in cp.get("relationship", "")),
+          ("DISTRIBUTOR", True))
+    mine = wt.intelligence("solana", real[0], sections=["quality"])
+    mq = mine.get("quality") or {}
+    grp = mq.get("operator_group") or {}
+    check("a real wallet's group carries its funder's kind and fan-out",
+          [(f["funder"], f["fan_out"], f["kind"])
+           for f in (grp.get("evidence") or {}).get("funders") or []],
+          [(R, 3, "WALLET")])
+    check("and a member-tag map (empty here: no member is described)",
+          grp.get("member_tags"), {})
+    check("its shared funder is counted",
+          [(x["funder"], x["counted"]) for x in
+           (mq.get("shared_funders") or {}).get("rows") or []], [(R, True)])
+
+    # An unlisted hub past EXCHANGE_FAN_OUT is an exchange.
+    hub = "UnlistedHub" + "h" * 33
+    for i in range(FK.EXCHANGE_FAN_OUT + 1):
+        _fk_fund(hub, f"HubKid{i:04d}" + "z" * 34, f"hb{i}", now - 9000 - i,
+                 amount=1.0 + i)
+    check("an unlisted hub past the exchange fan-out is an EXCHANGE",
+          (FK.classify("solana", hub)["kind"],
+           FK.classify("solana", hub)["rule"]), ("EXCHANGE", "fan_out"))
+    check("connections reads the same one number", connections.MAX_FANOUT,
+          FK.EXCHANGE_FAN_OUT)
+
+
+def test_owner_a_payer_of_strangers_is_a_distributor_and_a_recipient_farm_is_tagged():
+    """The second distributor shape: money into wallets somebody ELSE had
+    already funded, across many different first funders (an airdrop to
+    existing wallets), is not a fleet -- while an operator topping up the
+    wallets he created from one address stays a WALLET. And a linked member
+    with no trade under FULL coverage that only ever receives is tagged a
+    recipient farm on the group, never removed."""
+    import time as _t
+    from data import engine
+    from intel import funder_kind as FK
+    from services import operators as ops
+    _fresh_store()
+    now = int(_t.time())
+    X = "StrangerPayer" + "p" * 31
+    kids = [f"Stranger{i:02d}" + "s" * 34 for i in range(10)]
+    for i, k in enumerate(kids):
+        # Each created by its OWN earlier funder, then paid by X with
+        # varied amounts on different days (not the dust shape).
+        _fk_fund(f"OwnRoot{i:02d}" + "o" * 35, k, f"or{i}", now - 900_000,
+                 amount=5.0)
+        _fk_fund(X, k, f"xp{i}", now - 86400 * (i + 1), amount=1.0 + i)
+    v = FK.classify("solana", X)
+    check("a payer of wallets others created is a DISTRIBUTOR",
+          (v["kind"], v["rule"]), ("DISTRIBUTOR", "many_unrelated_groups"))
+    M, T = "OperatorMain" + "m" * 32, "OperatorTopUp" + "t" * 31
+    fleet = [f"FleetW{i:02d}" + "f" * 36 for i in range(10)]
+    for i, w in enumerate(fleet):
+        _fk_fund(M, w, f"fm{i}", now - 800_000, amount=2.0 + i)
+        _fk_fund(T, w, f"ft{i}", now - 86400 * (i + 1), amount=1.0 + i)
+    check("an operator topping up the wallets he created stays a WALLET",
+          (FK.classify("solana", T)["kind"], FK.classify("solana", M)["kind"]),
+          ("WALLET", "WALLET"))
+
+    # A recipient farm inside a real group: backfilled (full coverage), no
+    # trade, three funding hops in, nothing out.
+    _fresh_store()
+    F = "FarmFunder" + "g" * 34
+    farm, trader = "FarmWallet" + "w" * 34, "TraderWallet" + "u" * 32
+    _fk_fund(F, farm, "fw0", now - 5000, amount=0.7)
+    _fk_fund(F, trader, "fw1", now - 4000, amount=2.4)
+    _fk_fund("OtherOne" + "1" * 36, farm, "fw2", now - 3000, amount=0.3)
+    _fk_fund("OtherTwo" + "2" * 36, farm, "fw3", now - 2000, amount=0.9)
+    _q_trade(trader, "FarmTok", "buy", 300.0, now - 1000, 1)
+    for w in (farm, trader):
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
+            "requested_ts,finished_ts,oldest_ts,reached_start,pages,detail) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", w, "COMPLETE", 4, "test", now, now, now - 90 * 86400,
+             1, 2, engine.encode({"stopped": "history_start"})), write=True)
+    ops.derive(force=True, now=now)
+    grp = ops.of_wallet("solana", trader) or {}
+    tags = grp.get("member_tags") or {}
+    check("the farm is still in the group, tagged a recipient farm",
+          (sorted(grp.get("wallets") or []), (tags.get(farm) or {}).get("tag"),
+           trader in tags), (sorted([farm, trader]), "RECIPIENT_FARM", False))
+
+
+def test_owner_the_funder_rule_rebuild_drops_an_existing_distributor_group():
+    """"Apply these changes globally to all existing wallets and for
+    future." A link drawn under the old rule stands until something
+    re-asks it -- the incremental pass only revisits funders with NEW
+    edges -- so `services/funder_rebuild` re-derives every stored link once
+    per rule version, in a thread with a time budget, and reports before /
+    after on /health as COUNTS (no address)."""
+    import io
+    import json
+    import time as _t
+    import app
+    from data import engine
+    from intel import funder_kind as FK, relations
+    from services import funder_rebuild as FR, operators as ops
+    _fresh_store()
+    FR._STATE.update(running=False, tried_at=None, error=None, last=None)
+    now = int(_t.time())
+    D, R, dust, real, cex = _fk_seed(now)
+    # The OLD rule's stored state: every pair under both funders related,
+    # the distributor's cluster saved, both groups assigned at version 1.
+    for f, kids in ((D, dust), (R, real)):
+        for i, a in enumerate(kids):
+            for b in kids[i + 1:]:
+                relations.record("solana", a, b, "shared_funder", 50.0,
+                                 "possible", {"funder": f,
+                                              "funder_fan_out": len(kids)})
+        relations.save_cluster("solana", {
+            "kind": "funded_group", "members": kids, "size": len(kids),
+            "score": 50.0, "confidence": "possible",
+            "evidence": {"funder": f, "fan_out": len(kids)}})
+        op = ops.operator_id("solana", kids)
+        engine.executemany(
+            "INSERT INTO wallet_operators(chain,wallet,operator_id,strength,"
+            "size,evidence,links,derivation_version,computed_at,"
+            "first_assigned_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            [("solana", w, op, "POSSIBLE", len(kids), "{}", "[]", 1, now, now)
+             for w in kids])
+    engine.execute("UPDATE wallet_relationships SET derivation_version=1",
+                   write=True)
+    check("the old rule's state is seeded: two groups, 193 pairs",
+          (FR.counts()["groups"], FR.counts()["shared_funder_relationships"]),
+          (2, 190 + 3))
+    check("a rebuild is owed and the worker's derivations wait for it",
+          (FR.pending(), FR.ready()), (True, False))
+
+    doc = FR.run(now=now)
+    print(f"  seeded store: groups {doc['before']['groups']} -> "
+          f"{doc['after']['groups']}, shared-funder relationships "
+          f"{doc['before']['shared_funder_relationships']} -> "
+          f"{doc['after']['shared_funder_relationships']}, clusters "
+          f"{doc['before']['funding_clusters']} -> "
+          f"{doc['after']['funding_clusters']}, funders "
+          f"{doc['funders_by_kind']}")
+    check("the distributor's group and its 190 links are gone, the real one "
+          "kept", (doc["complete"], doc["removed"]["groups"],
+                   doc["removed"]["shared_funder_relationships"],
+                   doc["removed"]["funding_clusters"],
+                   sorted(ops.assignments("solana", dust + real))),
+          (True, 1, 190, 1, sorted(real)))
+    check("the survivors are re-stamped under the new derivation version",
+          {x["derivation_version"] for x in engine.query(
+              "SELECT derivation_version FROM wallet_relationships") or []},
+          {relations.DERIVATION_VERSION})
+    check("funders counted by kind",
+          (doc["funders_by_kind"]["DISTRIBUTOR"],
+           doc["funders_by_kind"]["WALLET"],
+           doc["funders_by_kind"]["EXCHANGE"]), (1, 1, 1))
+    check("it is owed no more, and the derivations run",
+          (FR.pending(), FR.ready()), (False, True))
+    again = FR.run(now=now)
+    check("a second pass removes nothing (idempotent), and before/after still "
+          "says what the rule change removed",
+          (again["relationships_removed_this_pass"],
+           again["clusters_removed_this_pass"], again["removed"]),
+          (0, 0, doc["removed"]))
+
+    h = app._linked_funders()
+    text = json.dumps(h, default=str)
+    check("/health carries the before/after and kinds -- counts only, no "
+          "address anywhere",
+          (h["state"], h["rule_version"], h["rebuild"]["before"]["groups"],
+           h["rebuild"]["after"]["groups"],
+           any(a in text for a in [D, R, _BINANCE_SOL] + dust + real + cex)),
+          ("DONE", FK.RULE_VERSION, 2, 1, False))
+    src = io.open("app.py", encoding="utf-8").read()
+    doc_src = src.split("def _health_doc", 1)[1].split("\ndef ", 1)[0]
+    check("/health builds it", '"linked_funders": _timed(' in doc_src, True)
+    # The worker's wiring is CALLED, not read from the source:
+    # test_review_the_worker_holds_its_link_passes_and_runs_them_in_a_thread.
+    FR._STATE.update(running=False, tried_at=None, error=None, last=None)
 
 
 def test_an_exchange_funded_pair_is_not_an_operator_but_a_private_funder_is():

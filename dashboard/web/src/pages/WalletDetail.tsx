@@ -42,7 +42,7 @@ import {
 } from "../components/WalletQuality";
 import { ForwardReturns } from "../components/ForwardReturns";
 import { TradeQuality } from "../components/TradeQuality";
-import { LinkedWallets } from "../components/LinkedWallets";
+import { LinkedWallets, SharedFundersPanel } from "../components/LinkedWallets";
 import { NicknameEditor } from "../components/NicknameEditor";
 import type { OperatorGroup } from "../lib/operators";
 import { PinButton } from "../components/Workspace";
@@ -440,6 +440,11 @@ export default function WalletDetail() {
             {group && (
               <section id="linked">
                 <LinkedWallets chain={w.chain} address={w.address} group={group} />
+              </section>
+            )}
+            {(w.quality?.shared_funders?.rows?.length ?? 0) > 0 && (
+              <section id="funders">
+                <SharedFundersPanel chain={w.chain} f={w.quality!.shared_funders!} />
               </section>
             )}
 

@@ -12,7 +12,11 @@ WHAT IT READS -- facts already stored, no provider call, ever:
   * a shared NON-SERVICE funder (`funding_edges`, `is_exchange=0`, re-asked
     against `audit/known_services` -- the one list) whose fan-out is inside
     `intel.relations.FUNDER_FAN_OUT_MAX`. AN EXCHANGE IS NOT A RELATIONSHIP:
-    a shared Binance hot wallet is refused outright, never scored low.
+    a shared Binance hot wallet is refused outright, never scored low. Nor
+    is an airdrop distributor, a program or an exchange-like hub: only a
+    funder whose KIND is WALLET links (`intel/funder_kind.py`, the
+    2026-10-14 report of a 25-wallet group drawn through fan-out-16
+    funders). The kind is read once per pass, in batches.
   * a recurring funding path: the same non-service wallet funding another
     more than once (one hop is a payment; a repeated one is a supply line).
   * `wallet_relationships` (shared_funder / same_deployer / co_trading) and
@@ -52,8 +56,9 @@ from data.models import norm_address
 from data.repo import safe
 
 #: Bumped when a rule that DRAWS a link changes. Two assignments written
-#: under different versions are different claims.
-DERIVATION_VERSION = 1
+#: under different versions are different claims. 2: a shared funder links
+#: only when its KIND is WALLET (`intel/funder_kind.py`, 2026-10-14).
+DERIVATION_VERSION = 2
 
 STRENGTHS = ("POSSIBLE", "LIKELY")
 
@@ -89,6 +94,21 @@ RECURRING_MIN_TRANSFERS = 2
 MAX_ROWS = _retention.OPERATOR_MAX_ROWS
 
 CURSOR_JOB = "operators:derive"
+
+#: `intel.funder_kind.WALLET`; intel is imported lazily here, like
+#: `relations`, and a test holds the two spellings together.
+_WALLET = "WALLET"
+
+#: Member tags (`member_tags`): what a linked member looks like, only where
+#: the evidence permits. A recipient farm is a wallet with no recorded trade
+#: under FULL coverage (`wallet_cleanup.non_traders`) that only ever receives.
+TAG_RECIPIENT_FARM = "RECIPIENT_FARM"
+TAG_WORDS = {
+    TAG_RECIPIENT_FARM: "recipient farm",
+    "DISTRIBUTOR": "likely distributor",
+    "EXCHANGE": "exchange-like",
+    "PROGRAM": "program",
+}
 
 NOTE = ("Probably one operator, from observable evidence. Not proof of "
         "common ownership, and never verified.")
@@ -168,7 +188,7 @@ def _pair_strength(kinds: dict) -> str:
     return "LIKELY" if len(fams) >= 2 else "POSSIBLE"
 
 
-def _funder_evidence(links: _Links, budget: dict) -> None:
+def _funder_evidence(links: _Links, budget: dict, memo) -> None:
     from intel import relations
     cands = engine.query(
         "SELECT chain, src, COUNT(DISTINCT dst) AS n FROM funding_edges "
@@ -187,6 +207,9 @@ def _funder_evidence(links: _Links, budget: dict) -> None:
         fan_of[(r["chain"], r["src"])] = int(r["n"] or 0)
     budget["funders"] = sum(len(v) for v in by_chain.values())
     for chain, srcs in by_chain.items():
+        # Every candidate's KIND, in one batch per chain: only a WALLET
+        # links (an airdrop distributor's recipients are strangers).
+        memo.kinds(chain, srcs)
         for i in range(0, len(srcs), 200):
             part = srcs[i:i + 200]
             marks = ",".join("?" for _ in part)
@@ -204,16 +227,18 @@ def _funder_evidence(links: _Links, budget: dict) -> None:
                 # The one curve (`relations.funder_strength`): it refuses a
                 # named service and any fan-out outside 2..MAX.
                 fan = fan_of.get((chain, src)) or len(children)
-                if not relations.funder_strength(chain, src, fan):
+                kind = memo.kind(chain, src)
+                if not relations.funder_strength(chain, src, fan, kind=kind):
                     continue
                 names = sorted(set(children))
                 for x, a in enumerate(names):
                     for b in names[x + 1:]:
                         links.add(chain, a, b, "shared_funder",
-                                  {"funder": src, "fan_out": fan})
+                                  {"funder": src, "fan_out": fan,
+                                   "kind": kind})
 
 
-def _recurring_evidence(links: _Links, budget: dict) -> None:
+def _recurring_evidence(links: _Links, budget: dict, memo) -> None:
     """The same non-service wallet funding another more than once.
 
     Its own query, because a funder with ONE child never reaches the
@@ -237,6 +262,8 @@ def _recurring_evidence(links: _Links, budget: dict) -> None:
             by_chain.setdefault(r["chain"], []).append(r)
     for chain, rs in by_chain.items():
         srcs = sorted({r["src"] for r in rs})
+        # A distributor's repeat customers are not its wallets either.
+        kinds = memo.kinds(chain, srcs)
         fan: dict = {}
         for i in range(0, len(srcs), 200):
             part = srcs[i:i + 200]
@@ -248,19 +275,28 @@ def _recurring_evidence(links: _Links, budget: dict) -> None:
                 fan[f["src"]] = int(f["n"] or 0)
         for r in rs:
             n = fan.get(r["src"]) or 0
-            if 1 <= n <= relations.FUNDER_FAN_OUT_MAX:
+            kind = (kinds.get(r["src"]) or {}).get("kind")
+            if 1 <= n <= relations.FUNDER_FAN_OUT_MAX and kind == _WALLET:
                 links.add(chain, r["src"], r["dst"], "recurring_funding",
                           {"funder": r["src"], "transfers": int(r["n"] or 0),
-                           "fan_out": n})
+                           "fan_out": n, "kind": kind})
 
 
-def _relationship_evidence(links: _Links, budget: dict) -> None:
+def _relationship_evidence(links: _Links, budget: dict, memo) -> None:
     from intel import relations
     rows = engine.query(
         "SELECT chain, wallet_a, wallet_b, kind, confidence, evidence "
         "FROM wallet_relationships ORDER BY updated_at DESC LIMIT ?",
         (MAX_RELATIONSHIPS_PER_PASS,)) or []
     budget["relationships"] = len(rows)
+    funders: dict = {}
+    for r in rows:
+        if r.get("kind") == "shared_funder":
+            f = (engine.decode(r.get("evidence")) or {}).get("funder")
+            if f:
+                funders.setdefault(r["chain"], set()).add(f)
+    for chain, fs in funders.items():
+        memo.kinds(chain, sorted(fs))
     for r in rows:
         kind = r.get("kind")
         if kind not in ("shared_funder", "same_deployer", "co_trading"):
@@ -270,12 +306,15 @@ def _relationship_evidence(links: _Links, budget: dict) -> None:
             f = ev.get("funder")
             fan = ev.get("funder_fan_out")
             # Re-asked, not trusted: a row drawn before the service list
-            # grew, or before its funder's crowd did, is refused now.
+            # grew, before its funder's crowd did, or before the funder was
+            # seen to be a distributor, is refused now.
+            fk = memo.kind(r["chain"], f) if f else None
             if not f or _is_service(r["chain"], f) or \
-                    not relations.funder_strength(r["chain"], f, fan or 0):
+                    not relations.funder_strength(r["chain"], f, fan or 0,
+                                                  kind=fk):
                 continue
             links.add(r["chain"], r["wallet_a"], r["wallet_b"], kind,
-                      {"funder": f, "fan_out": fan})
+                      {"funder": f, "fan_out": fan, "kind": fk})
         elif kind == "same_deployer":
             d = ev.get("deployer")
             if d and _is_service(r["chain"], d):
@@ -288,7 +327,7 @@ def _relationship_evidence(links: _Links, budget: dict) -> None:
                        "tokens": ev.get("shared_tokens") or ev.get("tokens")})
 
 
-def _cluster_evidence(links: _Links, budget: dict) -> None:
+def _cluster_evidence(links: _Links, budget: dict, memo) -> None:
     from intel import relations
     clusters = engine.query(
         "SELECT id, chain, evidence FROM wallet_clusters WHERE kind=? "
@@ -302,9 +341,15 @@ def _cluster_evidence(links: _Links, budget: dict) -> None:
         if f and (c["chain"], f) not in latest:
             latest[(c["chain"], f)] = (c["id"], ev)
     budget["clusters"] = len(latest)
+    per_chain: dict = {}
+    for chain, f in latest:
+        per_chain.setdefault(chain, []).append(f)
+    for chain, fs in per_chain.items():
+        memo.kinds(chain, fs)
     ids = {cid: (chain, f, ev) for (chain, f), (cid, ev) in latest.items()
            if not _is_service(chain, f)
-           and relations.funder_strength(chain, f, ev.get("fan_out") or 0)}
+           and relations.funder_strength(chain, f, ev.get("fan_out") or 0,
+                                         kind=memo.kind(chain, f))}
     keys = list(ids)
     for i in range(0, len(keys), 200):
         part = keys[i:i + 200]
@@ -320,7 +365,8 @@ def _cluster_evidence(links: _Links, budget: dict) -> None:
             for x, a in enumerate(ws):
                 for b in ws[x + 1:]:
                     links.add(chain, a, b, "funding_cluster",
-                              {"funder": f, "fan_out": ev.get("fan_out")})
+                              {"funder": f, "fan_out": ev.get("fan_out"),
+                               "kind": _WALLET})
 
 
 def _coordination_evidence(links: _Links, budget: dict, now: int) -> None:
@@ -423,6 +469,7 @@ def build_groups(pairs: dict) -> dict:
 def _summary(group: dict) -> dict:
     kinds: dict = {}
     funders: dict = {}
+    fkind: dict = {}
     coord = 0
     for _a, _b, ks in group["links"]:
         for k, d in ks.items():
@@ -430,6 +477,7 @@ def _summary(group: dict) -> dict:
             f = d.get("funder")
             if f:
                 funders[f] = d.get("fan_out")
+                fkind[f] = d.get("kind") or _WALLET
             if k == "coordinated_buys":
                 coord = max(coord, int(d.get("tokens") or 0))
     fams = sorted({KIND_FAMILY[k] for k in kinds if k in KIND_FAMILY})
@@ -454,7 +502,9 @@ def _summary(group: dict) -> dict:
     return {"members": group["members"], "size": n,
             "strength": group["strength"], "families": fams,
             "kinds": kinds,
-            "funders": [{"funder": f, "fan_out": fan}
+            # Each funder's KIND rides with it (always WALLET here: no other
+            # kind links), so a page can say what the funder is.
+            "funders": [{"funder": f, "fan_out": fan, "kind": fkind.get(f)}
                         for f, fan in sorted(funders.items())][:5],
             "coordinated_tokens": coord or None,
             "summary": f"{n} wallets: " + ("; ".join(parts) or "linked"),
@@ -485,15 +535,31 @@ def _fingerprint() -> dict:
         "trades": int(engine.scalar("SELECT MAX(id) AS n FROM trades",
                                     default=0) or 0),
         "version": DERIVATION_VERSION,
+        "funder_rule": _funder_rule(),
     }
 
 
+def _funder_rule() -> str | None:
+    """The funder rule's version and the owner's funder-settling flags: a
+    `/flag airdrop` on a funder changes no edge, so without it in the
+    fingerprint the pass would skip and the flagged funder's group stand
+    (the funder-rule review)."""
+    try:
+        from intel import funder_kind
+        return f"{funder_kind.RULE_VERSION}:{funder_kind.flags_mark()}"
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 @safe({})
-def derive(*, force: bool = False, now: int | None = None) -> dict:
+def derive(*, force: bool = False, now: int | None = None,
+           memo=None) -> dict:
     """One bounded pass. Skips when no input moved since the last one.
 
     Returns what it did: groups, wallets, rows written and removed, merges
-    refused by the size cap, and the per-pass read counts.
+    refused by the size cap, and the per-pass read counts. `memo` is a
+    caller's `funder_kind.Memo` (the rebuild's), so a funder it already
+    classified is not read twice.
     """
     from data import cursors
     now = int(now or _now())
@@ -503,13 +569,19 @@ def derive(*, force: bool = False, now: int | None = None) -> dict:
         return {"skipped": True, "why": "no new evidence since the last pass",
                 **{k: prev.get(k) for k in ("groups", "wallets")}}
 
+    from intel import funder_kind
     links, budget = _Links(), {}
-    _funder_evidence(links, budget)
-    _recurring_evidence(links, budget)
-    _relationship_evidence(links, budget)
-    _cluster_evidence(links, budget)
+    # A view on the caller's memo: shared verdicts, this pass's own counts.
+    memo = funder_kind.Memo(share=memo)
+    _funder_evidence(links, budget, memo)
+    _recurring_evidence(links, budget, memo)
+    _relationship_evidence(links, budget, memo)
+    _cluster_evidence(links, budget, memo)
     _coordination_evidence(links, budget, now)
     built = build_groups(links.pairs)
+    # Every funder this pass classified, by kind -- counts only, for
+    # /health. The refused ones were recorded here and counted nowhere.
+    by_kind = memo.counts()
 
     want: dict = {}
     for g in built["groups"]:
@@ -561,11 +633,15 @@ def derive(*, force: bool = False, now: int | None = None) -> dict:
            "wallets": len(want), "written": len(writes),
            "unlinked": len(gone), "refused_by_size": built["refused"],
            "reads": budget, "derivation_version": DERIVATION_VERSION,
+           "funders_by_kind": by_kind,
+           "funders_not_counted": sum(n for k, n in by_kind.items()
+                                      if k != _WALLET),
            "computed_at": now}
     cursors.advance(CURSOR_JOB, ts=now, row_id=fp["funding"],
                     state={"fingerprint": fp, **{k: out[k] for k in (
                         "groups", "wallets", "written", "unlinked",
-                        "refused_by_size", "computed_at")}})
+                        "refused_by_size", "funders_by_kind",
+                        "funders_not_counted", "computed_at")}})
     return out
 
 
@@ -665,7 +741,119 @@ def group(op_id: str) -> dict | None:
     g = _group_rows(rows)[0]
     g["links"] = {r["wallet"]: engine.decode(r.get("links")) or []
                   for r in rows}
+    # What each member looks like, where the evidence permits (a recipient
+    # farm, a distributor...). A failed read is None with its why -- never
+    # {}, which would read as "every member an ordinary wallet".
+    try:
+        g["member_tags"] = member_tags(g["chain"], g["wallets"])
+    except Exception as e:                                   # noqa: BLE001
+        g["member_tags"] = None
+        g["member_tags_error"] = type(e).__name__
     return g
+
+
+def member_tags(chain: str, wallets: list) -> dict:
+    """{wallet: {tag, word, why}} for the members the evidence describes;
+    a member with no tag is simply not described (never "ordinary").
+
+    * a member that is itself a non-WALLET funder (`funder_kind`) is tagged
+      with that kind -- a distributor sitting inside a group;
+    * a RECIPIENT FARM: no recorded trade under FULL coverage (the
+      non-trader rule, `wallet_cleanup.non_traders` -- with alerted-buys-only
+      coverage "no trade" is only "no trade SEEN") and nothing ever sent out,
+      neither tokens nor money. A failed non-trader read tags nobody --
+      the tag is a claim, and no claim is made from a failure.
+    """
+    from intel import funder_kind
+    addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets or []
+                               if w))
+    out: dict = {}
+    if not addrs:
+        return out
+    # The STORED kind first (what the passes and the alert path read), live
+    # only where none is stored. Only a kind that describes the member is a
+    # tag: a CROWD (big, nothing known) or UNREAD funder is not "a
+    # distributor" -- a big operator's main wallet would have been tagged
+    # one (the review).
+    for a, v in (funder_kind.verdicts(chain, addrs) or {}).items():
+        k = v.get("kind")
+        if k in TAG_WORDS and k != TAG_RECIPIENT_FARM:
+            out[a] = {"tag": k, "word": TAG_WORDS[k], "why": v.get("why")}
+    rest = [a for a in addrs if a not in out]
+    if not rest:
+        return out
+    from services import wallet_cleanup
+    farms = [a for a in (wallet_cleanup.non_traders(chain, rest) or {})]
+    if not farms:
+        return out
+    sent: dict = {}
+    marks = ",".join("?" for _ in farms)
+    for r in engine.query(
+            f"SELECT from_address AS w, COUNT(*) AS n FROM token_transfers "
+            f"WHERE chain=? AND from_address IN ({marks}) GROUP BY from_address "
+            f"UNION ALL SELECT src, COUNT(*) FROM funding_edges WHERE chain=? "
+            f"AND src IN ({marks}) GROUP BY src",
+            (chain, *farms, chain, *farms)) or []:
+        sent[r["w"]] = sent.get(r["w"], 0) + int(r.get("n") or 0)
+    for a in farms:
+        if not sent.get(a):
+            out[a] = {"tag": TAG_RECIPIENT_FARM,
+                      "word": TAG_WORDS[TAG_RECIPIENT_FARM],
+                      "why": ("no trade recorded under full coverage, and it "
+                              "only ever receives -- a likely recipient farm")}
+    return out
+
+
+@safe({})
+def funders_of_wallet(chain: str, wallet: str, limit: int = 25) -> dict:
+    """Every SHARED funder of one wallet (it funded 2+ wallets we store),
+    each with its kind, fan-out and whether it links anybody -- the wallet
+    page's LINKED WALLETS reads it beside the group, so a link the funder
+    rule refused is said ("linked through a likely airdrop distributor --
+    not counted") rather than silently missing. Stored reads only.
+
+    A failed read is {} (no `rows` key, the @safe default); an empty `rows`
+    is "no shared funder recorded".
+    """
+    from intel import funder_kind, relations
+    addr = norm_address(chain, wallet)
+    srcs = [r["src"] for r in engine.query(
+        "SELECT src, MIN(ts) AS first_ts FROM funding_edges WHERE chain=? "
+        "AND dst=? AND src IS NOT NULL GROUP BY src ORDER BY MIN(ts) LIMIT ?",
+        (chain, addr, int(limit))) or []]
+    # The stored kind first -- the one the operator pass and the alert path
+    # read -- and live only where none is stored, so this panel and the
+    # group beside it cannot disagree about a funder.
+    kinds = funder_kind.verdicts(chain, srcs) if srcs else {}
+    rows = []
+    for s in srcs:
+        v = kinds.get(s) or {}
+        fan = v.get("fan_out")
+        if not fan or fan < 2:
+            continue                  # funded only this wallet: links nobody
+        k = v.get("kind")
+        counted = bool(relations.funder_strength(chain, s, fan, kind=k))
+        # Stored funding is a FLOOR of a funder's real fan-out.
+        if counted:
+            why = (f"a wallet that funded at least {fan} stored wallets -- "
+                   f"counted as a shared funder")
+        else:
+            why = f"{funder_kind.not_counted(k)}: {v.get('why')}"
+        rows.append({"funder": s, "kind": k,
+                     "word": funder_kind.WORDS.get(k), "fan_out": fan,
+                     "counted": counted, "rule": v.get("rule"), "why": why})
+    return {"rows": rows,
+            "counted": sum(1 for r in rows if r["counted"]),
+            "not_counted": sum(1 for r in rows if not r["counted"]),
+            "kinds": list(funder_kind.KINDS),
+            "rule_version": funder_kind.RULE_VERSION,
+            "note": ("Only a funder that is plausibly a person's wallet links "
+                     "wallets. Exchanges, programs and airdrop / mass "
+                     "distributors are shown with their kind and never "
+                     "counted; nor is a funder of more wallets than one "
+                     "group holds, or one whose kind is not established yet. "
+                     "Read from stored funding only, so a fan-out is at "
+                     "least what is shown.")}
 
 
 @safe(None)

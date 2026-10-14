@@ -14,7 +14,7 @@
 // never claim a context the store does not hold.
 
 import type { State } from "./ui";
-import type { OperatorGroup } from "./operators";
+import type { FunderKind, OperatorGroup, SharedFunders } from "./operators";
 import type { TrackedAlert, TrackedChip } from "./tracked";
 import type { LifeRecord, WindowRecord } from "../components/WalletSetTable";
 
@@ -283,6 +283,10 @@ export interface WalletQuality {
    *  word when `good`. null = the read failed -- the header then shows the
    *  trader quality, never "not good". */
   roster?: { good: boolean; label: string | null; reason: string | null } | null;
+  /** Every shared funder of the wallet with its kind, fan-out and whether it
+   *  is counted (2026-10-14) -- present even when no group was drawn, so a
+   *  refused link is said. null = the reader would not load. */
+  shared_funders?: SharedFunders | null;
 }
 
 /** A median with its sample. `n` 0 means unknown -- the value is null. */
@@ -769,6 +773,12 @@ export interface Intel {
       usd: number | null; usd_partial: boolean; first_seen: number;
       last_seen: number; is_exchange: boolean; assets: string[];
       labels: { label: string; source: string }[]; relationship: string;
+      /** An inbound counterparty's FUNDER kind -- the decision LINKED
+       *  WALLETS reads (2026-10-14). null for outbound rows or a failed read. */
+      funder_kind?: {
+        kind: FunderKind | null; word: string | null; counted: boolean;
+        fan_out: number | null; why: string | null;
+      } | null;
     }[];
     state: string; why?: string; note?: string;
     first_funding?: Record<string, unknown> | null;

@@ -862,6 +862,18 @@ def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
         got["roster"] = _roster.membership(chain, addr)
     except Exception:                                        # noqa: BLE001
         got["roster"] = None
+    # Every SHARED funder of this wallet with its kind (wallet / airdrop
+    # distributor / exchange / program), fan-out and whether it is counted
+    # (owner, 2026-10-14: "see if it's actually a real wallet or a universal
+    # airdrop wallet, or a potential exchange wallet"). Beside the group,
+    # because a funder the rule refused leaves NO group -- and a link that
+    # was refused is said ("not counted"), never silently gone. {} (no
+    # `rows`) is a failed read; None, the module would not load.
+    try:
+        from services import operators as _ops
+        got["shared_funders"] = _ops.funders_of_wallet(chain, addr)
+    except Exception:                                        # noqa: BLE001
+        got["shared_funders"] = None
     return got
 
 
@@ -1169,6 +1181,18 @@ def funding(chain: str, addr: str) -> dict:
         a["assets"].add(r.get("asset") or "?")
 
     labels = _counterparty_labels(chain, [k[0] for k in agg])
+    # Each FUNDER's kind, from the same decision LINKED WALLETS reads
+    # (`funder_kind.verdicts`: stored first, live where none is): this list
+    # printed only `is_exchange`, so an airdrop distributor read "funded
+    # this wallet" here while LINKED WALLETS said "not counted" (the
+    # funder-rule review). A failed read leaves the kind None, said as such.
+    fkinds: dict = {}
+    try:
+        from intel import funder_kind as _fk
+        fkinds = _fk.verdicts(chain, sorted({o for (o, d) in agg
+                                             if d == "in"})) or {}
+    except Exception:                                        # noqa: BLE001
+        _fk = None
     parties = []
     dust_parties = 0
     for (other, direction), a in agg.items():
@@ -1176,9 +1200,21 @@ def funding(chain: str, addr: str) -> dict:
         a["usd"] = a["usd"] or None
         a["usd_partial"] = a["usd_known"] < a["transfers"]
         a["labels"] = labels.get(other) or []
+        fk = fkinds.get(other) if direction == "in" else None
+        a["funder_kind"] = ({"kind": fk.get("kind"),
+                             "word": _fk.WORDS.get(fk.get("kind")),
+                             "counted": bool(fk.get("counted")),
+                             "fan_out": fk.get("fan_out"),
+                             "why": fk.get("why")} if fk else None)
+        refused = bool(fk) and not a["is_exchange"] and \
+            fk.get("kind") not in (_fk.WALLET, None) and \
+            int(fk.get("fan_out") or 0) >= 2
         a["relationship"] = ("exchange or bridge — funds at scale, and "
                              "therefore evidence of nothing about this wallet"
                              if a["is_exchange"] else
+                             f"funded this wallet — {_fk.WORDS.get(fk['kind'])}"
+                             f" ({fk.get('why')}), so not counted as a "
+                             f"relationship" if refused else
                              "funded this wallet" if direction == "in"
                              else "was funded by this wallet")
         # Dust counterparties (every transfer priced, under $10 in all) are

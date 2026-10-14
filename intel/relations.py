@@ -22,6 +22,10 @@ funded four wallets is a strong signal. Sharing one that has funded four
 thousand is not, and the same relationship kind covers both, so the number
 travels with it.
 
+**Only a funder that is plausibly a person's wallet relates anybody.** An
+airdrop distributor, a program or an unlisted exchange-like hub is refused
+the same way a named exchange is (`intel/funder_kind.py`).
+
 **Co-trading needs coincidence, not overlap.** Thousands of wallets buy the
 same token in a day; that is what a token trading looks like. What is unusual
 is buying the same tokens within seconds, repeatedly. The window is tight and
@@ -115,11 +119,16 @@ def record(chain: str, a: str, b: str, kind: str, score: float,
 
 # Bumped when a rule that DRAWS a relationship changes. Two links written
 # under different versions are different claims, and the column is how a
-# later reader can tell without guessing from a date.
-DERIVATION_VERSION = 1
+# later reader can tell without guessing from a date. 2: only a funder of
+# kind WALLET draws one (`intel/funder_kind.py`, the 2026-10-14 report).
+DERIVATION_VERSION = 2
+
+# "Ask the store" -- distinct from a caller passing kind=None (unread).
+_ASK = object()
 
 
-def funder_strength(chain: str, src: str, fan_out: int) -> dict | None:
+def funder_strength(chain: str, src: str, fan_out: int,
+                    kind=_ASK) -> dict | None:
     """What sharing THIS funder is worth, or None when it is worth nothing.
 
     The one place the curve lives. It is read by the pairwise check below and
@@ -132,6 +141,13 @@ def funder_strength(chain: str, src: str, fan_out: int) -> dict | None:
     two out of twenty-five is a hint. A NAMED service is refused outright
     rather than scored down, because half of an exchange's customers share a
     funder and that says nothing about any of them.
+
+    And only a funder whose KIND is WALLET relates anybody (owner,
+    2026-10-14: "see if it's actually a real wallet or a universal airdrop
+    wallet, or a potential exchange wallet"). A pass hands in the kind it
+    classified in one batch (`funder_kind.Memo`); a caller that passes
+    nothing gets it read here, so no caller can forget to ask. An unread
+    kind (None) is refused: "could not tell" never draws a link.
     """
     addr = norm_address(chain, src or "")
     if not addr or funding.is_exchange(chain, addr):
@@ -139,12 +155,72 @@ def funder_strength(chain: str, src: str, fan_out: int) -> dict | None:
     n = int(fan_out or 0)
     if n < 2 or n > FUNDER_FAN_OUT_MAX:
         return None
+    from . import funder_kind
+    if kind is _ASK:
+        kind = funder_kind.classify(chain, addr).get("kind")
+    if kind != funder_kind.WALLET:
+        return None
     score = max(10.0, 100.0 * (1.0 - (n - 2) / float(FUNDER_FAN_OUT_MAX)))
     level = "strong" if n <= 4 else "likely" if n <= 12 else "possible"
     return {"kind": "shared_funder", "score": round(score, 1),
             "confidence": level,
             "evidence": {"funder": addr, "funder_fan_out": n,
+                         "funder_kind": funder_kind.WALLET,
                          "note": "same funder; not proof of common ownership"}}
+
+
+def forget_pairs(chain: str, pairs: list, kind: str = "shared_funder") -> int:
+    """Delete relationship rows a rule no longer draws. This module is the
+    table's one writer, so the removal lives beside `record`."""
+    rows = [(chain, *_pair(chain, a, b), kind) for a, b in pairs or ()]
+    if rows:
+        for i in range(0, len(rows), 200):
+            engine.executemany(
+                "DELETE FROM wallet_relationships WHERE chain=? AND "
+                "wallet_a=? AND wallet_b=? AND kind=?", rows[i:i + 200])
+    return len(rows)
+
+
+def restamp(chain: str, pairs: list, kind: str = "shared_funder") -> int:
+    """Mark rows re-checked under this DERIVATION_VERSION: a link that
+    survived the new rule is the new rule's claim, not the old one's."""
+    rows = [(DERIVATION_VERSION, chain, *_pair(chain, a, b), kind)
+            for a, b in pairs or ()]
+    for i in range(0, len(rows), 200):
+        engine.executemany(
+            "UPDATE wallet_relationships SET derivation_version=? WHERE "
+            "chain=? AND wallet_a=? AND wallet_b=? AND kind=?",
+            rows[i:i + 200])
+    return len(rows)
+
+
+def forget_funder(chain: str, src: str) -> list:
+    """Remove the shared-funder rows ONE funder drew, now that it is refused
+    (it became a distributor, or a crowd). Returns the pairs removed.
+
+    Its earliest FUNDER_FAN_OUT_MAX children by first edge are every wallet
+    it could have related while it was still small enough to relate anybody;
+    a row is removed only when its evidence names THIS funder. A pair has
+    ONE shared-funder row, so a pair a second, real wallet also funded loses
+    it too -- the caller redraws those wallets' WALLET funders
+    (`wallet_intel.redraw_funders_of`, the funder-rule review).
+    """
+    src = norm_address(chain, src or "")
+    kids = [r["dst"] for r in engine.query(
+        "SELECT dst, MIN(id) AS first FROM funding_edges WHERE chain=? "
+        "AND src=? AND dst IS NOT NULL GROUP BY dst ORDER BY MIN(id) LIMIT ?",
+        (chain, src, FUNDER_FAN_OUT_MAX)) or []]
+    if len(kids) < 2:
+        return []
+    marks = ",".join("?" for _ in kids)
+    rows = engine.query(
+        f"SELECT wallet_a, wallet_b, evidence FROM wallet_relationships "
+        f"WHERE chain=? AND kind='shared_funder' AND wallet_a IN ({marks}) "
+        f"AND wallet_b IN ({marks})", (chain, *kids, *kids)) or []
+    gone = [(r["wallet_a"], r["wallet_b"]) for r in rows
+            if (engine.decode(r.get("evidence")) or {}).get("funder") == src]
+    forget_pairs(chain, gone)
+    return gone
 
 
 def shared_funder(chain: str, a: str, b: str) -> dict | None:
@@ -276,18 +352,25 @@ def strength(relations: list[dict]) -> dict:
 # ------------------------------------------------------------- clusters ---
 
 def cluster_from_funder(chain: str, funder: str, *,
-                        max_size: int = 200) -> dict | None:
+                        max_size: int = 200, kind=_ASK) -> dict | None:
     """The wallets one funder created, as a conservative group.
 
     Refused for exchanges and for funders above the fan-out limit, exactly as
     `shared_funder` is: a group of four thousand wallets sharing a hot wallet
-    is not a fleet, it is an exchange's customer list.
+    is not a fleet, it is an exchange's customer list. And, like it, refused
+    for any funder whose kind is not WALLET -- an airdrop distributor's
+    recipients are its customers too (`funder_kind`).
     """
     src = norm_address(chain, funder)
     if not src or funding.is_exchange(chain, src):
         return None
     n = funding.fan_out(chain, src)
     if n < 2 or n > FUNDER_FAN_OUT_MAX:
+        return None
+    from . import funder_kind
+    if kind is _ASK:
+        kind = funder_kind.classify(chain, src).get("kind")
+    if kind != funder_kind.WALLET:
         return None
     rows = engine.query(
         "SELECT DISTINCT dst FROM funding_edges WHERE chain=? AND src=? "
@@ -328,6 +411,18 @@ def save_cluster(chain: str, cluster: dict) -> int | None:
             "ON CONFLICT (cluster_id,chain,wallet) DO NOTHING",
             (cid, chain, norm_address(chain, w), "member", now), write=True)
     return cid
+
+
+def drop_clusters(ids: list) -> int:
+    """Delete funding-cluster snapshots (and their members) a rule no longer
+    draws -- `save_cluster`'s other half, so the tables keep one writer."""
+    ids = [int(i) for i in ids or () if i is not None]
+    for i in range(0, len(ids), 200):
+        part = [(x,) for x in ids[i:i + 200]]
+        engine.executemany("DELETE FROM cluster_members WHERE cluster_id=?",
+                           part)
+        engine.executemany("DELETE FROM wallet_clusters WHERE id=?", part)
+    return len(ids)
 
 
 def clusters_for(chain: str, wallet: str) -> list[dict]:

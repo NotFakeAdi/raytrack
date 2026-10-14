@@ -150,6 +150,46 @@ not it is on a list. The fan-out check is a DB query, so it runs on the ranked
 few rather than every candidate; per-candidate it turned a 2-read alert path
 into 12.
 
+**Only a WALLET funder links anybody** (owner, 2026-10-14: a 25-wallet
+"operator" drawn through fan-out-16 funders -- "real wallet or universal
+airdrop wallet or exchange?"). `intel/funder_kind.py` is the ONE classifier,
+from stored edges, labels and the owner's `/flag` (`flag_labels`; a flag
+reaches `wallet_classifications` only when the flagged wallet alerts):
+EXCHANGE (known service, exchange label, fan-out > `EXCHANGE_FAN_OUT` =
+`connections.MAX_FANOUT`), PROGRAM (`KNOWN_PROGRAMS`, program labels),
+DISTRIBUTOR (airdrop label; uniform small amounts in bursts to wallets MOSTLY
+funded first by others; money into wallets >= 5 PERSON-LIKE other funders
+created first -- `_person_roots`), CROWD (past `FUNDER_FAN_OUT_MAX`, nothing
+else known -- never called a distributor), UNREAD (8+ recipients not all
+read), else WALLET. The review's rules, each with its test:
+- **A fleet is one operator.** Recipients whose first money was this funder
+  were CREATED by it (a bundler's identical dust): WALLET, still linking.
+- **No shared LIMIT across a batch** (`_first_edges`: first edge per
+  (src, dst) server-side). A heavy funder starved the batch and a
+  distributor read as WALLET; unread is UNREAD, never WALLET.
+- **The alert path READS kinds** (`funder_kinds`, written by `Memo` in the
+  worker's passes; `stored`/`from_stored`, flags overlaid live). It
+  classified per funder and per related row: 24 round trips, not 12.
+  The budget test seeds a funder of nine. No row under this
+  `RULE_VERSION` = "not classified yet", links nobody. Pages use
+  `verdicts` (stored first, live where none, never writes).
+- **The rebuild** (`services/funder_rebuild`, once per `RULE_VERSION`, own
+  thread): `before` STORED at the start; relationships and kinds resume
+  from a cursor; the operator pass runs on EVERY pass (a cut never keeps a
+  distributor's group); deleted pairs' wallets get their WALLET funders
+  redrawn (`wallet_intel.redraw_funders_of`; the incremental
+  `forget_funder` too -- a pair has ONE row). The worker runs
+  `links_pass` (kick, hold until `ready()`, then the three derivations)
+  in `asyncio.to_thread`; /health `linked_funders`, counts only.
+`relations.funder_strength(kind=)` refuses every kind but WALLET. The
+wallet page's `quality.shared_funders` and the FUNDING list's
+`funder_kind` say each funder's kind ("linked through ... -- not counted");
+a group's `member_tags` mark recipient farms (non-trader under FULL
+coverage, nothing ever sent) and member DISTRIBUTOR / EXCHANGE / PROGRAM
+(never CROWD). Stored edges are tracked/backfilled wallets only: a fan-out
+is "at least N stored wallets" and WALLET means "no distributor evidence
+stored", never verified.
+
 **"Strong" requires two independent KINDS of evidence.** Five wallets sniping
 the same five launches co-enter constantly without being related — that is a
 pattern in the tokens, not the wallets — so one kind, however often it repeats,

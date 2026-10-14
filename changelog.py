@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.434",
+        "headline": "Linked wallets: only real wallets link wallets together",
+        "changed": [
+            "Every funder that links wallets is now classified as a <b>real wallet</b>, "
+            "an <b>airdrop / mass distributor</b>, an <b>exchange</b> or a <b>program</b>. "
+            "Only real wallets link wallets; the others are shown and marked "
+            "\"not counted\". A wallet that created its own fleet still links it.",
+            "Every existing group is re-derived under this rule in the background, so "
+            "groups built through airdrop senders or exchanges disappear.",
+            "The wallet page shows each shared funder, what it is, how many wallets "
+            "it funded (at least), and whether it counts as a link. Your /flag labels count.",
+        ],
+    },
+    {
         "version": "2026.09.25.433",
         "headline": "The wallet page is one concise screen",
         "changed": [

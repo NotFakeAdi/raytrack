@@ -44,6 +44,52 @@ KNOWN_EXCHANGES: dict[str, set[str]] = {
 }
 
 
+# PROGRAMS, ROUTERS and pool authorities: code that moves money for everyone,
+# never a person's wallet (owner, 2026-10-14: "see if it's actually a real
+# wallet"). Canonical program ids and the predeployed wrapped-native
+# contracts only -- each is public and fixed. A funder on this list links
+# nobody (`intel/funder_kind.py`). Kept apart from KNOWN_EXCHANGES because a
+# program is not an exchange: `is_service` (and so `funding_edges.
+# is_exchange`) keeps its one meaning.
+KNOWN_PROGRAMS: dict[str, set[str]] = {
+    "solana": {
+        "11111111111111111111111111111111",               # System program
+        "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",    # SPL Token
+        "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",    # Token-2022
+        "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",   # Associated Token
+        "ComputeBudget111111111111111111111111111111",    # Compute Budget
+        "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4",    # Jupiter v6
+        "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",    # Pump.fun
+        "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8",   # Raydium AMM v4
+        "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",   # Raydium authority v4
+        "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc",    # Orca Whirlpool
+        "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo",    # Meteora DLMM
+    },
+    "ethereum": {
+        "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2",     # WETH
+        "0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad",     # Uniswap Universal Router
+    },
+    "base": {
+        "0x4200000000000000000000000000000000000006",     # WETH (predeploy)
+        "0x3fc91a3afd70395cd496c647d5a6cc9d4b2b7fad",     # Uniswap Universal Router
+    },
+    "bnb": {
+        "0xbb4cdb9cbd36b01bd1cbaebf2de08d9173bc095c",     # WBNB
+    },
+    "robinhood": set(),
+}
+
+
+def is_program(chain: str, address: str) -> bool:
+    """A known program / router / wrapped-native contract on this chain.
+    Case folded for EVM only, like `is_service`."""
+    a = address or ""
+    known = KNOWN_PROGRAMS.get(chain, set())
+    if chain == "solana":
+        return a in known
+    return a.lower() in known
+
+
 def is_service(chain: str, address: str) -> bool:
     """Is this a known service address on this chain? Case folded for EVM
     only -- Solana's base58 is case-sensitive."""

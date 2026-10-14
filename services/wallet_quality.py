@@ -374,30 +374,36 @@ def _check(req: dict, life: dict, conf: str, form: str,
     return miss
 
 
-def evidence_state(life: dict, conf: str, *, refused: str | None = None
-                   ) -> dict:
+def evidence_state(life: dict, conf: str, *, refused: str | None = None,
+                   gates: dict | None = None) -> dict:
     """How much the record can bear, as a ladder of minimums.
 
     NEW is "nothing completed to judge"; INSUFFICIENT is "something, but under
     the first rung". Every rung above lists what it needs, and `why_not` is
     the next rung's unmet list -- so the page can say exactly what a wallet
     is missing rather than that it is "low".
+
+    `gates` is a COPY of `EVIDENCE_GATES` with some thresholds moved, for the
+    roster funnel's counterfactuals only (`services/roster_funnel.py`: "who
+    WOULD pass at 25 positions"), so a what-if walks this very ladder and
+    cannot drift from it. Every real verdict passes nothing.
     """
+    table = gates if gates is not None else EVIDENCE_GATES
     if refused:
         return {"state": "INSUFFICIENT", "why": [refused],
                 "why_not": [refused], "next": "EARLY_EVIDENCE"}
     if not life.get("closed_positions"):
         return {"state": "NEW",
                 "why": ["no completed position recorded yet"],
-                "why_not": _check(EVIDENCE_GATES["EARLY_EVIDENCE"], life, conf,
+                "why_not": _check(table["EARLY_EVIDENCE"], life, conf,
                                   "QUIET"),
                 "next": "EARLY_EVIDENCE"}
     state = "INSUFFICIENT"
     why = [f"{life.get('graded_positions') or 0} graded of "
            f"{life.get('closed_positions')} completed positions"]
     nxt, why_not = None, []
-    for rung in EVIDENCE_RUNGS:
-        miss = _check(EVIDENCE_GATES[rung], life, conf, "QUIET")
+    for rung in (tuple(table) if gates is not None else EVIDENCE_RUNGS):
+        miss = _check(table[rung], life, conf, "QUIET")
         if miss:
             nxt, why_not = rung, miss
             break
@@ -593,7 +599,8 @@ def concerns(life: dict, hz: dict, conf: str, form: str) -> list:
 
 
 def trader_quality(life: dict, evidence: str, conf: str, form: str,
-                   flags: list, *, lifetime: bool = False) -> dict:
+                   flags: list, *, lifetime: bool = False,
+                   gates: dict | None = None) -> dict:
     """UNPROVEN / PROMISING / CONSISTENT / PROVEN / EXCEPTIONAL.
 
     90-day form is primary (CONSISTENT and above need it POSITIVE), lifetime
@@ -608,13 +615,17 @@ def trader_quality(life: dict, evidence: str, conf: str, form: str,
     quarter reads "PROVEN, recent form WEAK" instead of being pushed down to
     PROMISING and losing the fact that it was ever proven. The alert cards
     are named from the form-primary verdict (`audit/render.py`), never this.
+
+    `gates`: a COPY of `QUALITY_GATES` for the roster funnel's
+    counterfactuals only (see `evidence_state`); real verdicts pass nothing.
     """
     if conf == "INSUFFICIENT":
         return {"state": "UNPROVEN", "why": ["data confidence is INSUFFICIENT"],
                 "why_not": ["a measurable record"], "next": "PROMISING"}
+    table = gates if gates is not None else QUALITY_GATES
     state, nxt, why_not = "UNPROVEN", None, []
-    for rung in QUALITY_RUNGS:
-        req = QUALITY_GATES[rung]
+    for rung in (tuple(table) if gates is not None else QUALITY_RUNGS):
+        req = table[rung]
         if lifetime:
             req = {k: v for k, v in req.items() if not k.startswith("form_")}
         miss = _check(req, life, conf, form, evidence)

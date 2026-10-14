@@ -254,6 +254,14 @@ CONFLUENCE_MIN_ADD_PCT = _f("CONFLUENCE_MIN_ADD_PCT", 0)
 #: wallet that came and went inside it is netted out.
 ROSTER_DIGEST_MIN = _i("ROSTER_DIGEST_MIN", 60)
 
+#: The roster funnel (`services/roster_funnel.py`): why so few wallets are
+#: good, as counts on /health. At most this many stored verdicts per pass
+#: (most evidence first), inside this many seconds, the first pass this long
+#: after boot, then daily. A cut is said, never silent.
+ROSTER_FUNNEL_MAX = _i("ROSTER_FUNNEL_MAX", 5000)
+ROSTER_FUNNEL_BUDGET_S = _i("ROSTER_FUNNEL_BUDGET_S", 900)
+ROSTER_FUNNEL_BOOT_DELAY_S = _i("ROSTER_FUNNEL_BOOT_DELAY_S", 600)
+
 TOKEN_COOLDOWN_MIN  = _i("TOKEN_COOLDOWN_MIN", 45)
 
 # Minutes after an alert to re-price the token and reply with the outcome.

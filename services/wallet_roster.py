@@ -210,8 +210,17 @@ def went_quiet(v: dict | None) -> bool:
             or v.get("follow_state") == "DO_NOT_FOLLOW"
             or "POOR" in _list(v.get("concerns"))):
         return False
-    form, act = v.get("recent_form"), v.get("activity_state")
-    return form == "QUIET" or (act == "DORMANT" and form == "UNKNOWN")
+    return silent_form(v.get("recent_form"), v.get("activity_state"))
+
+
+def silent_form(form: str | None, activity: str | None) -> bool:
+    """The 90-day form is SILENCE, not a record: QUIET (fewer than
+    FORM_MIN_POSITIONS closes in 90 days), or a DORMANT wallet whose 90-day
+    form could not be read (UNKNOWN). A WEAK or FLAT quarter is a record and
+    never silence. The ONE rule for `went_quiet` and the roster funnel's
+    "lifetime CONSISTENT while quiet" counterfactual, so the two cannot
+    disagree about which wallets are quiet."""
+    return form == "QUIET" or (activity == "DORMANT" and form == "UNKNOWN")
 
 
 # ------------------------------------------------------- worth watching --

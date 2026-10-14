@@ -166,6 +166,9 @@ export interface SetPayload {
   groups_error?: string | null;
   truncated?: boolean | null;
   grouped_max?: number | null;
+  /** Rows per chain over the WHOLE list (every chain, the list's other
+   *  filters); null when unreadable. The chain tabs offer only these. */
+  chains?: Record<string, number> | null;
 }
 
 const ORDER_WORDS: Record<string, string> = {
@@ -479,7 +482,11 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       <StaleNote reads={[{ what: `the ${title.toLowerCase()} list`, ...live }]} />
       {blurb && <p className="muted small set-blurb">{blurb}</p>}
       <div className="filters wrap">
+        {/* Only chains that work AND hold rows on this list (owner,
+            2026-10-14: "add only chains which are valid and supported").
+            No counts yet (loading, unreadable): every working chain. */}
         <ChainTabs feature={feature} value={String(f.chain)}
+                   only={d?.chains ? Object.keys(d.chains).filter((k) => (d.chains?.[k] ?? 0) > 0) : undefined}
                    onChange={(v) => setF((o) => ({ ...o, chain: v }))} />
         {/* No Order on Good (the owner, 2026-10-14: "order, it's not
             needed"): the list runs best evidence first inside each

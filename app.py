@@ -1370,6 +1370,18 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] roster update failed",
                       type(e).__name__, str(e)[:90])
+            # WHY SO FEW ARE GOOD (owner, 2026-10-14: "only 2 wallets out
+            # of those 2k ... doesnt seem right"): the roster's funnel, as
+            # counts on /health, once after boot and then daily. Started in
+            # its OWN daemon thread -- a replay of every stored verdict must
+            # never hold this loop's pass -- and `kick` returns at once.
+            try:
+                from services import roster_funnel as _rf
+                if _rf.kick():
+                    print("[wallet-alpha] roster funnel pass started")
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] roster funnel failed",
+                      type(e).__name__, str(e)[:90])
             # CLASSIFY THE POPULATION ON A CLOCK, at most daily: discovery
             # effectiveness and the Cleanup page were only as fresh as the
             # last button press. A preview only -- it never applies, and it
@@ -3779,6 +3791,13 @@ def _health_doc():
         # The good-wallet roster: how many are good, the day's changes, what
         # waits for the Home-group update and why, and the silent baseline.
         "wallet_roster": _timed(_t, "wallet_roster", _wallet_roster),
+        # WHY the roster is the size it is: every stored verdict at the
+        # first evidence rung replayed through the real rules -- the
+        # funnel, each condition's failures, vetoes, history, dormancy and
+        # the what-ifs -- as COUNTS (no address, no key). Measured in a
+        # thread daily; "not measured yet in this process" before the first
+        # pass, never zeros (`services/roster_funnel.py`).
+        "roster_funnel": _timed(_t, "roster_funnel", _roster_funnel),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -3970,6 +3989,17 @@ def _wallet_roster() -> dict:
     try:
         from services import wallet_roster as _wr
         return _wr.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
+def _roster_funnel() -> dict:
+    """The roster funnel for /health: the last pass's counts, kept in
+    memory by the thread that measured them (one indexed read before the
+    first pass, for the previous process's result)."""
+    try:
+        from services import roster_funnel as _rf
+        return _rf.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

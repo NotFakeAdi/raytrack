@@ -117,6 +117,7 @@ export default function ChainTabs({
   value,
   onChange,
   feature,
+  only,
 }: {
   urlKey?: string;
   /** Controlled mode, for pages whose filters live in one URL object. */
@@ -125,6 +126,12 @@ export default function ChainTabs({
   /** The page's feature: hides the chains it is UNSUPPORTED on, marks the
    *  ones it is UNAVAILABLE on. Omitted: every chain. */
   feature?: FeatureKey;
+  /** The chains this LIST has rows on (its payload's per-chain counts over
+   *  the whole list). Given, a chain must work AND have rows to be a tab
+   *  (owner, 2026-10-14: every good wallet was Solana and the strip still
+   *  offered five chains). Undefined -- not loaded, or a list that does not
+   *  count -- filters nothing: unknown never hides a chain. */
+  only?: string[];
 }) {
   const support = useChainSupport(feature);
   const { shown, hidden, cell, words } = support;
@@ -137,18 +144,22 @@ export default function ChainTabs({
   // is a chain whose feature is OK (or UNKNOWN, before the map answers);
   // UNAVAILABLE (no key configured) is hidden like UNSUPPORTED, and there
   // is no "not offered here" chip -- it was noise on every list.
-  const offered = shown.filter((r) => {
+  const works = shown.filter((r) => {
     const st = cell(r)?.state;
     return !feature || !st || st === "OK" || st === "UNKNOWN";
   }).map((r) => r.key);
+  // AND HAS ROWS: a chain this list holds nothing on is not a tab either.
+  const offered = only ? works.filter((k) => only.includes(k)) : works;
   // A chain the URL carries that this page does not offer stays visible and
   // lit, saying why -- never a silently empty list.
   const stray = current && !offered.includes(current) ? current : "";
   const strayRow = [...hidden, ...shown].find((r) => r.key === stray);
-  const strayWhy = cell(strayRow)?.why
-    ?? `${stray.toUpperCase()} is not one of the chains this page offers`;
+  const strayWhy = (only && works.includes(stray))
+    ? `nothing on this list is on ${stray.toUpperCase()}`
+    : cell(strayRow)?.why
+      ?? `${stray.toUpperCase()} is not one of the chains this page offers`;
   // One chain only: ALL and that chain are the same list -- no strip.
-  if (feature && support.loaded && offered.length <= 1 && !stray) return null;
+  if (((feature && support.loaded) || only) && offered.length <= 1 && !stray) return null;
   return (
     <>
       <div className="tabs chain-tabs" ref={fade} role="tablist" aria-label="Chain">

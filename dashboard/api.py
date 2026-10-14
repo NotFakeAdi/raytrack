@@ -709,6 +709,21 @@ def wallets(limit: int = Query(50, le=200), chain: str | None = None,
     return query_service.wallets(limit=limit, chain=chain, order_by=order_by)
 
 
+# Registered BEFORE `/wallets/{chain}/{address}`: routes match in order, and
+# that one takes "/wallets/roster/funnel" as chain="roster", address="funnel"
+# (it did, in the first test run).
+@router.get("/wallets/roster/funnel")
+def wallets_roster_funnel(authorization: str | None = Header(default=None)):
+    """Why the good-wallet roster is the size it is (owner, 2026-10-14:
+    "only 2 wallets out of those 2k"): the same counts /health carries as
+    `state.roster_funnel` -- the funnel, each condition's failures, vetoes,
+    history, dormancy and the counterfactuals. Read from memory (or the
+    stored previous pass); never a replay on this request."""
+    _auth(authorization)
+    from services import roster_funnel as _rf
+    return _rf.report()
+
+
 @router.get("/wallets/{chain}/{address}")
 def wallet_detail(chain: str, address: str, explain: int = 0,
                   authorization: str | None = Header(default=None)):

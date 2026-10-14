@@ -624,6 +624,24 @@ def _members_where(label: str, chain: str | None,
     return " AND ".join(where), args
 
 
+def _chain_counts(label: str, skip: set | None) -> dict | None:
+    """{chain: rows} for a list over EVERY chain (its other filters kept),
+    in ONE GROUP BY -- so the chain tabs offer only chains that have rows
+    (owner, 2026-10-14: every good wallet was Solana and the strip still
+    offered ALL SOLANA ETHEREUM BASE BNB ROBINHOOD). None when it could not
+    be read: unknown hides no chain."""
+    try:
+        w, a = _members_where(label, None, skip)
+        rows = engine.query(
+            f"SELECT v.chain AS chain, COUNT(*) AS n FROM wallet_verdicts v "
+            f"WHERE {w} GROUP BY v.chain", tuple(a)) or []
+        return {str(r["chain"]): int(r["n"] or 0) for r in rows
+                if r.get("chain")}
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet_overview] chain counts", type(e).__name__, str(e)[:100])
+        return None
+
+
 def _characteristics(chain: str | None, total: int) -> dict:
     """Wallets per characteristic, over the stored verdicts, in ONE read."""
     from services import wallet_quality as wq
@@ -716,6 +734,7 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     skip = mine if tracked == "no" else None
     where, args = _members_where(lab, chain, skip)
     total = count(lab, skip)
+    chains = _chain_counts(lab, skip)
     tiers = not_tracked = None
     if good:
         # Each tier's count, from THIS reader under the SAME chain and
@@ -850,6 +869,9 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     except Exception:                                        # noqa: BLE001
         method = ""
     return {"rows": out, "total": total, "label": lab, "chain": chain,
+            # Rows per chain over the WHOLE list (every chain, the list's
+            # other filters): the chain tabs offer only chains with rows.
+            "chains": chains,
             "order": PNL_ORDER if by_pnl else order,
             "orders": list(MEMBER_ORDERS), "tracked": tracked,
             "tiers": tiers, "not_tracked": not_tracked,

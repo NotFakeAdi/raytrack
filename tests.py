@@ -44641,6 +44641,54 @@ def test_a_failed_refresh_says_stale_on_the_pages_that_hid_it():
           "setWalletsRead({ at: null, error: null }); }, [run?.id]);" in disc, True)
 
 
+def test_good_wallets_chain_tabs_offer_only_chains_the_list_has_rows_on():
+    """Owner, 2026-10-14: the Good wallets page still showed ALL SOLANA
+    ETHEREUM BASE BNB ROBINHOOD although every good wallet is Solana --
+    "add only chains which are valid and supported". The list payload now
+    counts its rows per chain over the WHOLE list (one GROUP BY, whatever
+    chain is selected) as `chains`; WalletSetTable hands the chains with
+    rows to ChainTabs (`only`), which offers a chain only when its feature
+    works AND the list has rows there -- one chain, no strip -- and a chain
+    the URL carries still stays lit, saying why. Unknown counts hide
+    nothing."""
+    import time as _t
+    from services import wallet_overview as WO, wallet_roster as R
+    _fresh_store()
+    now = int(_t.time())
+    R.build(now=now - 10)
+    for k in range(3):
+        w = _roster_wallet("Tabs", k)
+        R.observe("solana", w, _roster_put(w, _roster_q("PROVEN")), now=now)
+    evm = "0x" + "ab" * 20
+    _roster_put(evm, dict(_roster_q("PROMISING"), characteristics=["DORMANT"]),
+                chain="base")
+    check("the Good list counts its rows per chain: Solana only",
+          WO.members(WO.GOOD, limit=10)["chains"], {"solana": 3})
+    check("over the whole list, whatever chain the page is on",
+          WO.members(WO.GOOD, "base", limit=10)["chains"], {"solana": 3})
+    check("a characteristic list counts its own rows",
+          WO.members("DORMANT", limit=10)["chains"], {"base": 1})
+
+    src = lambda p: _tsx_code(f"dashboard/web/src/{p}")
+    tabs = src("components/ChainTabs.tsx")
+    check("ChainTabs takes the chains with rows and offers only those that "
+          "also work",
+          ("only?: string[];" in tabs,
+           "const offered = only ? works.filter((k) => only.includes(k)) : works;"
+           in tabs,
+           "((feature && support.loaded) || only) && offered.length <= 1 "
+           "&& !stray) return null" in tabs), (True, True, True))
+    check("a URL chain with no rows stays lit, saying so",
+          ("nothing on this list is on" in tabs,
+           "const stray = current && !offered.includes(current)" in tabs),
+          (True, True))
+    table = src("components/WalletSetTable.tsx")
+    check("WalletSetTable passes the list's own counts; none yet hides nothing",
+          ("chains?: Record<string, number> | null;" in table,
+           "only={d?.chains ? Object.keys(d.chains).filter((k) => "
+           "(d.chains?.[k] ?? 0) > 0) : undefined}" in table), (True, True))
+
+
 def test_wallet_pages_hide_chains_their_feature_cannot_serve_and_say_why():
     """The owner: on the Wallets pages show only the chains where the
     feature is genuinely implemented, hide the rest rather than offer a
@@ -59798,6 +59846,256 @@ def _roster_iter(plan):
                       "coverage": {"coverage_mode": "backfilled",
                                    "history_complete": True}}
     return scripted
+
+
+def _funnel_seed(now):
+    """Five wallets through the PRODUCTION writers -- `repo.upsert_wallet`,
+    `repo.ingest_trade`, a COMPLETE whole-history backfill row -- shaped like
+    the four kinds the roster funnel has to tell apart, plus one under the
+    floor. Returns {name: address}.
+      steady  45 positions / 15 tokens over ~175 days, trading now: PROVEN
+      sleeper 20 positions / 10 tokens two to three years ago, nothing
+              since: lifetime CONSISTENT, 90-day form QUIET, not good
+      onehit  15 positions / 6 tokens, one +$50K trade carrying a record
+              that is otherwise 14 losses: DO NOT FOLLOW
+      thin    6 positions / 3 tokens: EARLY_EVIDENCE only
+      tiny    2 positions: under the floor, never examined"""
+    from data import engine, repo, store as ds
+    W = {k: f"Funnel{k.capitalize()}" + "f" * (36 - len(k)) + f"{i:02d}"
+         for i, k in enumerate(("steady", "sleeper", "onehit", "thin",
+                                "tiny"))}
+
+    def book(w, rows, days_read):
+        repo.upsert_wallet("solana", w)
+        for n, (tok, cost, proceeds, opened, closed) in enumerate(rows):
+            for side, usd, ago in (("buy", cost, opened),
+                                   ("sell", proceeds, closed)):
+                ds.repo.ingest_trade(ds.Trade(
+                    chain="solana", tx_hash=f"{w[:12]}-{n}-{side}", wallet=w,
+                    token=tok, side=side, qty=100.0, usd=usd,
+                    price_usd=usd / 100, ts=int(now - ago * 86400),
+                    source="helius"))
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,"
+            "requested_ts,finished_ts,oldest_ts,reached_start,pages,detail) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", w, "COMPLETE", 4, now, now,
+             int(now - days_read * 86400), 1, 3, engine.encode({})),
+            write=True)
+    book(W["steady"], [(f"S{i % 15}", 1000.0, 1300.0 if i % 5 != 4 else 850.0,
+                        175 - i * 3.8, 173 - i * 3.8) for i in range(45)], 200)
+    book(W["sleeper"], [(f"Z{i % 10}", 1000.0, 1300.0 if i % 5 != 4 else 850.0,
+                         1000 - i * 10, 998 - i * 10) for i in range(20)], 1100)
+    book(W["onehit"], [(f"H{i % 6}", 1000.0, 51_000.0 if i == 0 else 900.0,
+                        60 - i * 3, 59 - i * 3) for i in range(15)], 70)
+    book(W["thin"], [(f"N{i % 3}", 1000.0, 1200.0, 40 - i * 5, 39 - i * 5)
+                     for i in range(6)], 60)
+    book(W["tiny"], [(f"Y{i}", 1000.0, 1200.0, 20 - i, 19 - i)
+                     for i in range(2)], 30)
+    return W
+
+
+@_restores_admin_env
+def test_the_roster_funnel_counts_why_only_two_wallets_are_good():
+    """Owner, 2026-10-14, on Good wallets showing 2: "so we got only 2
+    wallets out of those 2k wallets which we have from before? It doesnt
+    seem right, and I pointed this out last time". The production store
+    cannot be read from here, so before any rule moves the REAL funnel goes
+    on /health as counts: every stored verdict at the first evidence rung
+    replayed through the ONE ledger batch and judged by wallet_quality's own
+    `_check` and gate tables, condition by condition, with the vetoes, the
+    history, the dormancy and the counterfactuals -- never an address.
+
+    Through the real writers: the funnel's verdict for each wallet IS the
+    stored verdict, "good now" IS the roster, counterfactual B (lifetime
+    CONSISTENT counts for a quiet wallet) makes the dormant pass and no
+    what-if makes the one-hit good, the real gate tables are untouched, a
+    failed ledger read is unread (never a failed gate), a cut is said."""
+    import copy
+    import inspect
+    import io
+    import json
+    import time as _t
+    import app
+    from data import wallet_verdicts as V
+    from services import (roster_funnel as RF, wallet_evaluator as WE,
+                          wallet_ledger as WL, wallet_quality as Q,
+                          wallet_roster as R)
+    client, hdr = _admin_client("roster-funnel.db")
+    now = int(_t.time())
+    W = _funnel_seed(now)
+    R.build(now=now - 10)
+    got = WE.refresh_verdicts([("solana", w) for w in W.values()], now=now)
+    check("every seeded wallet was judged by the verdict writer",
+          got["assessed"], 5)
+    st = V.for_alert("solana", list(W.values()))
+    check("the seeds are the four kinds the funnel must tell apart",
+          {k: (st[W[k]]["evidence_state"], st[W[k]]["trader_quality"],
+               st[W[k]]["lifetime_quality"], st[W[k]]["follow_state"])
+           for k in ("steady", "sleeper", "onehit", "thin")},
+          {"steady": ("PROVEN", "PROVEN", "PROVEN", "FOLLOW"),
+           "sleeper": ("MEASURED", "PROMISING", "CONSISTENT", "WATCH"),
+           "onehit": ("MEASURED", "PROMISING", "PROMISING", "DO_NOT_FOLLOW"),
+           "thin": ("EARLY_EVIDENCE", "PROMISING", "PROMISING", "WATCH")})
+    check("and the roster holds only the steady trader", R.good_count(), 1)
+
+    # The funnel's own verdict for each wallet, through the batch it uses,
+    # is the stored one -- the gates are the module's, never a copy.
+    same = {}
+    for a, g in Q.iter_wallets("solana", list(W.values()), now=now):
+        r = RF.examine(g)
+        v = st[a]
+        same[a] = ((r["real"]["evidence"], r["real"]["quality"],
+                    r["real"]["lifetime"], r["real"]["follow"],
+                    r["real"]["state"], r["drift"])
+                   == (v["evidence_state"], v["trader_quality"],
+                       v["lifetime_quality"], v["follow_state"],
+                       R.judge(v)["state"], False))
+    check("the funnel's verdict equals wallet_quality's, wallet by wallet",
+          set(same.values()), {True})
+
+    RF._STATE.update(last=None, running=False, tried_at=None, error=None)
+    h0 = app._roster_funnel()
+    check("before the first pass: not measured yet in this process, never "
+          "zeros", (h0["state"], h0["why"].startswith(
+              "not measured yet in this process"), "funnel" in h0,
+              h0["previous"]), ("NOT_MEASURED", True, False, None))
+    gates = copy.deepcopy((Q.EVIDENCE_GATES, Q.QUALITY_GATES))
+    doc = RF.run(now=now, pause_s=0)
+    check("the real gate tables are untouched by the counterfactuals",
+          (Q.EVIDENCE_GATES, Q.QUALITY_GATES) == gates, True)
+    tm = doc["timing"]
+    check("the floor: four examined, the two-position wallet not",
+          (doc["stored"]["judged"], doc["stored"]["at_floor"], tm["selected"],
+           tm["examined"], tm["unread"], tm["cut"]), (5, 4, 4, 4, 0, None))
+    check("the replay agrees with assess and its own conditions",
+          (doc["self_check"]["ok"], doc["self_check"]["drift"]), (True, 0))
+    g = doc["good"]
+    check("good now IS the roster for the wallets read",
+          (g["replayed"], g["on_roster"], g["stored"], g["roster_total"],
+           g["agrees"], g["why"]), (1, 1, 1, 1, True, None))
+    fc = {s["step"]: s["n"] for s in doc["funnel"]["consistent"]}
+    check("the CONSISTENT funnel, step by step",
+          (fc["examined"], fc["evidence>=EARLY_EVIDENCE"],
+           fc["evidence>=MEASURED"], fc["form_positive"],
+           fc["verdict CONSISTENT"]), (4, 4, 3, 1, 1))
+    fl = {s["step"]: s["n"] for s in doc["funnel"]["lifetime_proven"]}
+    check("and the lifetime PROVEN path the same way",
+          (fl["evidence>=MEASURED"], fl["positions"],
+           fl["verdict lifetime PROVEN"]), (3, 1, 1))
+    c = doc["conditions"]
+    check("first failing condition among measured-or-better",
+          (c["population"], c["consistent"]["first_fail"],
+           c["consistent"]["passes"]),
+          (3, {"form_positive": 1, "profitable_tokens_pct": 1}, 1))
+    check("a wallet can fail several",
+          {k: c["consistent"]["fails"].get(k) for k in
+           ("profitable_tokens_pct", "outlier_max", "not_capped")},
+          {"profitable_tokens_pct": 1, "outlier_max": 1, "not_capped": 1})
+    check("the dormant fails CONSISTENT only on its silent 90 days",
+          (doc["dormancy"]["fail_only_form"], doc["dormancy"]["silent"],
+           doc["dormancy"]["would_be_proven_dormant"]), ({"QUIET": 1}, 1, 1))
+    hs = doc["history"]
+    check("history: who fails, on what coverage, short only on the sample",
+          (hs["population"], hs["complete"], hs["by_class"],
+           hs["lifetime_proven_short_only_on_counts"],
+           hs["early_short_only_on_counts"]),
+          (2, 2, {"full": 2}, 1, 1))
+    check("the veto is counted with its concern",
+          (doc["vetoes"]["do_not_follow"], doc["vetoes"]["bad_record_concerns"]
+           .get("ONE_HIT")), ({"bad_record": 1}, 1))
+    cf = doc["counterfactuals"]
+    check("B makes the dormant pass, and nothing else adds anybody",
+          {n: (v["added"], v["lost"]) for n, v in cf.items()},
+          {"A_profitable_tokens": (0, 0), "B_quiet_lifetime_consistent": (1, 0),
+           "C_proven_evidence_lower": (0, 0), "D_profit_factor": (0, 0),
+           "E1_A_and_B": (1, 0), "E2_A_B_and_C": (1, 0)})
+    check("each what-if says what it moved, from the real tables",
+          "50.0% -> 40%" in cf["A_profitable_tokens"]["change"], True)
+
+    h = app._roster_funnel()
+    text = json.dumps(h)
+    check("/health carries the pass, counts only -- no address anywhere",
+          (h["state"], sorted(k for k in h if k not in ("state", "running",
+                                                       "error")),
+           any(w in text for w in W.values())),
+          ("MEASURED", sorted(["version", "measured_at", "rules", "timing",
+                               "stored", "funnel", "conditions", "vetoes",
+                               "good", "history", "dormancy",
+                               "counterfactuals", "self_check"]), False))
+    check("stored once, in schema_meta, with when",
+          RF.stored_doc()["measured_at"], now)
+    check("the admin route refuses without the token and serves the same",
+          (client.get("/admin/api/wallets/roster/funnel").status_code,
+           client.get("/admin/api/wallets/roster/funnel",
+                      headers=hdr).json()["good"]), (401, g))
+
+    # A failed ledger read is UNREAD, never a failed gate.
+    real = WL.ledgers
+
+    def drop(chain, wallets, **kw):
+        out = real(chain, wallets, **kw) or {}
+        out.pop(W["thin"], None)
+        return out
+    WL.ledgers = drop
+    try:
+        lost = RF.run(now=now, pause_s=0)
+    finally:
+        WL.ledgers = real
+    check("an unread wallet is counted apart, never as failing",
+          (lost["timing"]["unread"], lost["timing"]["examined"],
+           lost["funnel"]["consistent"][0]["n"]), (1, 3, 3))
+    cut = RF.run(now=now, max_n=2, pause_s=0)
+    check("a cut is said, most evidence first",
+          (cut["timing"]["cut"]["by"], cut["timing"]["examined"],
+           cut["timing"]["cut"]["left"], cut["good"]["replayed"]),
+          ("max", 2, 2, 1))
+    RF._STATE.update(last=None)
+
+    src = io.open("app.py", encoding="utf-8").read()
+    doc_src = src.split("def _health_doc", 1)[1].split("\ndef ", 1)[0]
+    check("/health builds it", '"roster_funnel": _timed(' in doc_src, True)
+    loop = src.split("async def wallet_alpha_worker", 1)[1].split(
+        "\nasync def ", 1)[0].split("\ndef ", 1)[0]
+    check("the wallet-alpha loop starts it in its own thread, never awaited",
+          ("_rf.kick()" in loop, "to_thread(_rf" in loop), (True, False))
+    check("stored reads only: no provider, no market",
+          any(k in inspect.getsource(RF) for k in
+              ("import providers", "market_for", "httpx")), False)
+
+
+def test_roster_funnel_runs_once_after_boot_then_daily_in_a_thread():
+    """Never on a request path and never twice at once: `kick` starts a
+    daemon thread only when due -- the boot delay first, then a day after
+    the last try -- and returns at once."""
+    import time as _t
+    from services import roster_funnel as RF
+    _fresh_store()
+    real_run, real_boot = RF.run, RF._BOOT
+    ran = []
+    RF.run = lambda *a, **k: ran.append(1) or {}
+    try:
+        RF._STATE.update(last=None, running=False, tried_at=None, error=None)
+        RF._BOOT = _t.time()
+        check("not before the boot delay", RF.kick(), False)
+        RF._BOOT = _t.time() - RF.boot_delay_s() - 1
+        check("after it, started", RF.kick(), True)
+        for _ in range(50):
+            if not RF._STATE["running"]:
+                break
+            _t.sleep(0.02)
+        check("in a thread that ran the pass", ran, [1])
+        check("not again the same day", RF.kick(), False)
+        check("but a day later", RF.kick(now=_t.time() + RF.EVERY_S + 1), True)
+        for _ in range(50):
+            if not RF._STATE["running"]:
+                break
+            _t.sleep(0.02)
+        RF._STATE["running"] = True
+        check("never two at once", RF.due(_t.time() + 3 * RF.EVERY_S), False)
+    finally:
+        RF.run, RF._BOOT = real_run, real_boot
+        RF._STATE.update(last=None, running=False, tried_at=None, error=None)
 
 
 def test_refresh_verdicts_moves_a_wallet_into_and_out_of_the_good_roster():

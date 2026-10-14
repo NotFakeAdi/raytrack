@@ -15,8 +15,9 @@
 // evidence panel answers "why this wallet" without a click.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
+import { TrackButton } from "../components/TrackWalletModal";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import { REFRESH, useLive, useRefresh, type Freshness } from "../lib/refresh";
 import { scrollBehavior } from "../lib/motion";
@@ -145,9 +146,38 @@ const isWalk = (r: Run | null | undefined) => r?.kind === "top_traders_walk";
  *  marked `walk_only`. `scans` counts the kind shown; `walks` sits beside. */
 type ContractRow = Run & { scans?: number; walks?: number; walk_only?: boolean; kind?: string };
 
-/** A good wallet the check names: an address, or a row with its chain. */
+/** A good top trader's figures ON THE TOKEN (`wallet_discovery.
+ *  _trader_figures`): the total the walk ranked by, realised and the open
+ *  bag apart, return %. Unknown stays unknown. */
+interface GoodTrader {
+  rank: number | null;
+  total_usd: number | null;
+  realised_usd: number | null;
+  unrealised_usd: number | null;
+  pnl_basis: string | null;
+  return_pct: number | null;
+  invested_usd: number | null;
+  still_holding: boolean | null;
+  sells: number | null;
+  realised_state: string | null;
+  realised_why: string | null;
+  open_unmarked: boolean;
+  unrealised_why: string | null;
+  mark_usd: number | null;
+  mark_ts: number | null;
+  kept_for: string | null;
+}
+/** A good wallet the check names: an address, or a row with its chain.
+ *  Since the 2026-10-14 report each carries its `role` -- found as a top
+ *  trader (with its P&L on the token) or a notable holder (with its
+ *  position) -- for the run's lead section. */
 type GoodRef = string | { chain?: string | null; wallet: string; nickname?: string | null;
-                          label?: string | null; why?: string | null };
+                          label?: string | null; why?: string | null;
+                          role?: "traders" | "holders" | string;
+                          also_holder?: boolean;
+                          trader?: GoodTrader | null;
+                          position_usd?: number | null;
+                          worth_usd?: number | null };
 
 /** How far the second wallet check has got for one scan. Each count is
  *  nullable: a count the server could not read is said so, never 0. */
@@ -254,6 +284,10 @@ interface TTBlock {
    *  winners below that cut kept beside them (absent on an older walk). */
   by_total?: number | null;
   realised_extra?: number | null;
+  /** The best returns over the priced-cost floor kept beside them (the
+   *  2026-10-14 report's "pnl $ and pnl %"); absent on an older walk. */
+  return_extra?: number | null;
+  return_min_cost_usd?: number | null;
   /** "total" (realised + open bag) or "realised" (a walk stored before). */
   rank_basis?: string | null;
   /** The walk's own page: this block IS the run, not a walk it asked for. */
@@ -597,6 +631,164 @@ function WalletCheckPanel({ check, chain, runId, walk = false }: {
   );
 }
 
+/** A good top trader's P&L on the token: the total the walk ranked by, and
+ *  what it is made of beneath it. A sale nobody priced is "realised
+ *  unknown", never "nothing realised". */
+function GoodPnl({ t }: { t: GoodTrader }) {
+  const money = (v: number | null) => (v == null ? null : <span className={v >= 0 ? "ok" : "bad"}>{usd(v)}</span>);
+  const total = t.total_usd ?? (t.pnl_basis == null ? t.realised_usd : null);
+  return (
+    <span className="stack">
+      <b>{money(total) ?? <span className="muted">not measured</span>}</b>
+      <span className="muted small">
+        {t.realised_usd != null ? <>realised {usd(t.realised_usd)}</>
+          : t.realised_state === "unknown"
+            ? <span title={t.realised_why ?? "it sold, but no sale could be priced — unknown, not zero"}>realised unknown</span>
+            : "nothing realised"}
+        {t.unrealised_usd != null
+          ? <span title={t.mark_usd != null ? `open bag valued at ${price(t.mark_usd)} a token${t.mark_ts ? ` (${stamp(t.mark_ts)})` : ""}` : undefined}>
+              {" "}· open {usd(t.unrealised_usd)}</span>
+          : t.open_unmarked ? <span title={t.unrealised_why ?? undefined}> · open bag not marked</span> : null}
+      </span>
+    </span>
+  );
+}
+
+/** The return on the token: none yet for a wallet that never sold, unknown
+ *  for one that sold unpriced -- never 0%. */
+function GoodReturn({ t }: { t: GoodTrader }) {
+  if (t.return_pct != null)
+    return <span className={t.return_pct >= 0 ? "ok" : "bad"}>{`${t.return_pct > 0 ? "+" : ""}${t.return_pct.toFixed(0)}%`}</span>;
+  if (t.realised_state === "unknown") return <span className="muted" title={t.realised_why ?? undefined}>unknown</span>;
+  return t.still_holding
+    ? <span className="muted" title="It has not sold: a return is measured on sales">not sold yet</span>
+    : <DataState state="not_measured" />;
+}
+
+/**
+ * GOOD WALLETS FROM THIS PLAY (the 2026-10-14 report: "if we find 25 top
+ * traders based on pnl $ and pnl %, we might get 2-5 good wallets, from
+ * notable wallets, might get 2-3 good wallets, I need them all together").
+ * What a run page LEADS with: the run's outcome in one line, then the good
+ * wallets in two divisions -- Top traders (P&L $ and % on the token) and
+ * Notable holders (their position) -- each compact: wallet, figure, why it
+ * qualified, Track. Everything else the run shows is behind "Show every
+ * wallet from this scan". Waiting is never "not good": a division with
+ * none says how many are still being checked.
+ */
+function PlayGoodWallets({ check, chain, runId, walk = false }: {
+  check: WalletCheck; chain: string; runId: number; walk?: boolean;
+}) {
+  const good: Exclude<GoodRef, string>[] = (check.good_wallets ?? []).map((g) =>
+    typeof g === "string" ? { wallet: g, chain, role: "holders" } : g);
+  const traders = good.filter((g) => g.role === "traders");
+  const holders = good.filter((g) => g.role !== "traders");
+  const more = (check.good ?? 0) - good.length;
+  const out = check.outcome;
+  const tone = out?.code === "GOOD_FOUND" ? "ok" : out?.code === "PENDING" ? "muted" : undefined;
+  const from = `discovery:${runId}`;
+  const track = (c: string, w: string) => (
+    <span className="row" key="t">
+      <TrackButton chain={c} address={w} />
+    </span>
+  );
+  const why = (g: { label?: string | null; why?: string | null }) => (
+    <span key="y" className="small" title={g.why ?? undefined}>
+      {g.label ? <b>{String(g.label).replace(/_/g, " ").toLowerCase()}</b> : null}
+      {g.label && g.why ? " · " : null}
+      {g.why ?? (g.label ? null : <span className="muted">on the good-wallet roster</span>)}
+    </span>
+  );
+  /** "None good yet — 4 still being checked" / "None of 12 passed". */
+  const none = (k: "holders" | "traders") => {
+    const r = check.by_role?.[k];
+    if (!r) return "None good.";
+    if (r.pending) return `None good yet — ${num(r.pending)} still being checked (waiting is never "not good").`;
+    if (!r.found) return "None found to judge.";
+    return `None of ${num(r.found)} passed the Good wallets rule${r.insufficient ? ` (${num(r.insufficient)} had too little history to judge)` : ""}.`;
+  };
+  const head = (k: "holders" | "traders", label: string, n: number) => {
+    const r = check.by_role?.[k];
+    return (
+      <h3 className="sub-head" style={{ margin: "10px 0 4px" }}>
+        {label} · {num(n)} good
+        {r ? <span className="muted small"> of {num(r.found)} found{r.pending ? ` · ${num(r.pending)} still being checked` : ""}</span> : null}
+      </h3>
+    );
+  };
+  const showTraders = check.mode !== "notable";
+  const showHolders = !walk && check.mode !== "traders";
+  return (
+    <Panel title="Good wallets from this play"
+           note="judged by the Good wallets rule — how a wallet was found never makes it good">
+      {out && (
+        <p className="discovery-outcome">
+          <b className={tone}>{out.text}</b>
+          {out.parts?.length > 0 && <span className="muted"> · {out.parts.join(" · ")}</span>}
+        </p>
+      )}
+      {!out && check.good == null && (
+        <p className="muted small">Which wallets are good could not be read.</p>
+      )}
+      {showTraders && (
+        <>
+          {head("traders", "Top traders", traders.length)}
+          {traders.length ? (
+            <Table
+              dense
+              head={["Wallet", "P&L on token", "P&L %", "Why it qualified", ""]}
+              rows={traders.map((g) => {
+                const c = g.chain || chain;
+                return [
+                  <span key="w" className="stack">
+                    <WalletLink chain={c} address={g.wallet} from={from} />
+                    {g.also_holder && <span><Badge tone="info" title="This scan also kept it as a notable holder">also a holder</Badge></span>}
+                  </span>,
+                  g.trader ? <GoodPnl key="p" t={g.trader} /> : <span key="p" className="muted">not read</span>,
+                  g.trader ? <GoodReturn key="r" t={g.trader} /> : <span key="r" className="muted">—</span>,
+                  why(g),
+                  track(c, g.wallet),
+                ];
+              })}
+            />
+          ) : <p className="muted small">{check.walk && check.walk.state !== "done" && check.walk.why
+                ? `${none("traders")} The walk: ${check.walk.why}.` : none("traders")}</p>}
+        </>
+      )}
+      {showHolders && (
+        <>
+          {head("holders", "Notable holders", holders.length)}
+          {traders.some((g) => g.also_holder) && (
+            <p className="muted small" style={{ margin: "0 0 4px" }}>
+              {num(traders.filter((g) => g.also_holder).length)} more found both ways — listed once, under Top traders.
+            </p>
+          )}
+          {holders.length ? (
+            <Table
+              dense
+              head={["Wallet", "Position", "Why it qualified", ""]}
+              rows={holders.map((g) => {
+                const c = g.chain || chain;
+                return [
+                  <WalletLink key="w" chain={c} address={g.wallet} from={from} />,
+                  g.position_usd != null
+                    ? <span key="p" title={g.worth_usd != null ? `wallet worth ${usd(g.worth_usd)} at the scan` : undefined}>{usd(g.position_usd)}</span>
+                    : <span key="p" className="muted">not read</span>,
+                  why(g),
+                  track(c, g.wallet),
+                ];
+              })}
+            />
+          ) : <p className="muted small">{none("holders")}</p>}
+        </>
+      )}
+      {more > 0 && (
+        <p className="muted small">and {num(more)} more on <Link to="/admin/good-wallets">Good wallets</Link>.</p>
+      )}
+    </Panel>
+  );
+}
+
 function exclusionLabel(vocab: Vocab | null, code: string | null): string {
   if (!code) return "unknown";
   const hit = (vocab?.exclusions ?? []).find((e) => e.code === code);
@@ -805,16 +997,27 @@ export default function Discovery() {
   // A different run starts with no good read of ITS wallets: the previous
   // run's timestamp would turn this one's first failure into "stale".
   useEffect(() => { setWalletsRead({ at: null, error: null }); }, [run?.id]);
+  // "Refresh now" re-reads the open run too: its good wallets and its
+  // outcome line move as its wallets are read and judged.
+  useEffect(() => {
+    if (!tick || !runParam) return;
+    api.get<Run>(`/discovery/runs/${runParam}`)
+      .then(setRun)
+      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+  }, [tick]);
   // A walk has no holders: its page reads none (its traders come with
-  // the run, `top_traders`).
+  // the run, `top_traders`). Keyed on the run's id, not the object, so the
+  // re-read above does not read its wallets a second time.
+  const runId = run?.id ?? 0;
+  const walkRun = isWalk(run);
   useEffect(() => {
-    if (run && !isWalk(run)) load(run.id, query);
-  }, [run, query, load, tick]);
+    if (runId && !walkRun) load(runId, query);
+  }, [runId, walkRun, query, load, tick]);
   useEffect(() => {
-    if (!run || isWalk(run)) return;
-    api.get<Records>(`/discovery/runs/${run.id}/records?days=${recDays}`)
+    if (!runId || walkRun) return;
+    api.get<Records>(`/discovery/runs/${runId}/records?days=${recDays}`)
       .then(setRecords).catch(() => setRecords(null));
-  }, [run, recDays, tick]);
+  }, [runId, walkRun, recDays, tick]);
 
   const selected = vocab?.chains.find((c) => c.key === chain);
   // THE SCAN MODE (owner, 2026-10-11), from the served modes: notable
@@ -1234,6 +1437,26 @@ export default function Discovery() {
             </div>
           </div>
 
+          {/* THE RUN LEADS WITH ITS GOOD WALLETS (the 2026-10-14 report: "the
+              dashboard is full of noise ... keep it very simple"): the
+              outcome line, then the good top traders and the good notable
+              holders. Everything else this page shows for a run -- the
+              counts, every holder, the category tables, the top-traders
+              table and their filters -- is one click away, collapsed. */}
+          {run.wallet_check ? (
+            <PlayGoodWallets check={run.wallet_check} chain={run.chain} runId={run.id}
+                             walk={isWalk(run)} />
+          ) : (
+            <p className="muted small">
+              {run.status === "running"
+                ? "Still reading — its good wallets appear here once its wallets are read and judged."
+                : "No wallet check was recorded for this run."}
+            </p>
+          )}
+
+          <details className="run-more">
+            <summary>Show every wallet from this scan</summary>
+
           {/* §21. A low-sample wallet must never sit in the same number as a
               proven one. `Usable` is what a reader thought `Qualified` meant;
               `Needs more evidence` is the rest of it, named rather than
@@ -1565,6 +1788,7 @@ export default function Discovery() {
               starts fresh for each one. On a walk's own page it is the
               walk's rows. */}
           <TopTradersPanel key={run.id} runId={run.id} initial={run.top_traders ?? null} />
+          </details>
         </>
       )}
 
@@ -1613,19 +1837,21 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
   return (
     <Panel
       title={`${d.is_walk ? "This walk's top traders" : "Top traders"}${d.rows.length
-        ? (d.realised_extra
-          ? ` — top ${num(d.by_total ?? null)} by total + ${num(d.realised_extra)} by realised`
+        ? (d.realised_extra || d.return_extra
+          ? ` — top ${num(d.by_total ?? null)} by total${d.realised_extra ? ` + ${num(d.realised_extra)} by realised` : ""}${d.return_extra ? ` + ${num(d.return_extra)} by return %` : ""}`
           : ` — ${d.rows.length} of ${d.candidate_cap}`)
         : ""}`}
       note={byTotal
-        ? `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.realised_cap ?? d.candidate_cap} by realised are kept beside them` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
+        ? `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.realised_cap ?? d.candidate_cap} by realised are kept beside them` : ""}${d.return_extra ? `, and the best returns % over ${usd(d.return_min_cost_usd ?? null)} of priced cost` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
         : `The ${d.candidate_cap} wallets that made the most trading ${sym}, by realised P&L on it — not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`}
-      actions={
-        <button onClick={() => nav(d.page)}
-                title="Every walk and every play, with filters and exports">
-          Open in From Plays
+      actions={!d.is_walk && d.walk_run_id ? (
+        // The walk's own run page (its counts, its whole pool, its export
+        // via Scan History). The Top traders tab lists good wallets now,
+        // not walks (the 2026-10-14 report).
+        <button onClick={() => nav(d.page)} title="This token's walk, on its own run page">
+          Open the walk
         </button>
-      }
+      ) : undefined}
     >
       <div className="small muted" style={{ marginBottom: 8 }}>
         {d.found_via ? <>Asked for by {d.found_via}</> : null}

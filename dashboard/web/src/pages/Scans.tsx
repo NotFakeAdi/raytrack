@@ -122,12 +122,11 @@ export default function Scans() {
               align={[, , , , , , , , "right", "right", , "right"]}
               wrap={[, , , , , , , , , , , , true]}
               label="Scan history; scrolls to show every column"
-              // A /toptraders run writes no discovery_wallets rows -- on
-              // purpose, Discovery would label every top trader NOT_NOTABLE --
-              // so its detail lives on the Top Traders page, not Discovery's.
-              onRow={(i) => nav(d.scans[i].source === "TOPTRADERS"
-                ? `/admin/top-traders?run=${d.scans[i].id}`
-                : `/admin/discovery?run=${d.scans[i].id}`)}
+              // Every run opens on its run page -- a walk too: the page reads
+              // `run.kind` and heads a walk as the walk of its scan, with its
+              // traders and no holder section. (The Top traders tab lists
+              // good wallets now, not walks: the 2026-10-14 report.)
+              onRow={(i) => nav(`/admin/discovery?run=${d.scans[i].id}`)}
               rows={d.scans.map((s) => [
                 `#${s.id}`,
                 `${ago(s.started_at)} ago`,

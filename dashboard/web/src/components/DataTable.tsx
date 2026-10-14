@@ -22,7 +22,7 @@
 // its shadow edges, the jump buttons and the foot cue are `TableFrame`'s,
 // shared with `ui.Table`, so the two kinds of table can no longer drift.
 
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { Tip } from "../lib/ui";
 import { BOX_ROWS, TableFrame } from "./TableFrame";
@@ -100,6 +100,7 @@ export function DataTable<T>({
   serverSort,
   tableId,
   box,
+  section,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -131,6 +132,14 @@ export function DataTable<T>({
    * Traders, reported with a screenshot).
    */
   box?: boolean;
+  /**
+   * ONE list divided into sections (Good wallets by how each wallet was
+   * found, the 2026-10-14 report): a full-width header row opens each
+   * section, in the order the sections first appear in `rows` (the
+   * server's). A column sort orders the rows INSIDE each section; it never
+   * interleaves them.
+   */
+  section?: (row: T) => { key: string; label: React.ReactNode } | null;
 }) {
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(
     initialSort ?? null,
@@ -162,11 +171,24 @@ export function DataTable<T>({
     });
   }, [rows, sort, columns]);
 
-  const pages = pageSize ? Math.ceil(sorted.length / pageSize) : 1;
+  // Sections keep the server's order between them, whatever the sort did
+  // inside each (a stable sort on each row's section's first appearance).
+  const ordered = useMemo(() => {
+    if (!section) return sorted;
+    const first = new Map<string, number>();
+    rows.forEach((r) => {
+      const k = section(r)?.key ?? "";
+      if (!first.has(k)) first.set(k, first.size);
+    });
+    return [...sorted].sort((a, b) =>
+      (first.get(section(a)?.key ?? "") ?? 0) - (first.get(section(b)?.key ?? "") ?? 0));
+  }, [sorted, rows, section]);
+
+  const pages = pageSize ? Math.ceil(ordered.length / pageSize) : 1;
   const clamped = Math.min(page, Math.max(0, pages - 1));
   const view = pageSize
-    ? sorted.slice(clamped * pageSize, (clamped + 1) * pageSize)
-    : sorted;
+    ? ordered.slice(clamped * pageSize, (clamped + 1) * pageSize)
+    : ordered;
 
   if (!rows.length) return <p className="empty">{empty}</p>;
 
@@ -307,9 +329,18 @@ export function DataTable<T>({
           <tbody>
             {view.map((r, i) => {
               const key = rowKey?.(r) ?? String(i);
+              const sec = section?.(r) ?? null;
+              const opens = !!sec && (i === 0 || section!(view[i - 1])?.key !== sec.key);
               return (
+                <Fragment key={key}>
+                {opens && (
+                  <tr className="table-section">
+                    <td colSpan={columns.length + (selectable ? 1 : 0)}>
+                      <span className="table-section-label">{sec!.label}</span>
+                    </td>
+                  </tr>
+                )}
                 <tr
-                  key={key}
                   className={onRow ? "clickable" : ""}
                   // A click on a link, button or checkbox INSIDE the row
                   // belongs to that control -- the same guard ui.Table has.
@@ -349,6 +380,7 @@ export function DataTable<T>({
                     </td>
                   ))}
                 </tr>
+                </Fragment>
               );
             })}
           </tbody>

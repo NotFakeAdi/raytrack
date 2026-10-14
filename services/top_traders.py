@@ -90,8 +90,13 @@ RUN_SOURCE = "TOPTRADERS"
 CANDIDATES = 30
 #: Realised winners below the total cut kept beside the pool, at most. At
 #: 30 this is today's union (top 30 by total + top 30 by realised); at 100
-#: it keeps the backfill's scan line to <= 130 new wallets per walk.
+#: it is still 30.
 REALISED_EXTRA_MAX = CANDIDATES
+#: The best RETURNS kept beside the pool, at most (the 2026-10-14 report:
+#: "if we find 25 top traders based on pnl $ and pnl %"). The same bound
+#: as the realised half, so one walk adds at most N + 30 + 30 wallets to
+#: the backfill's scan line (90 at 30; 160 at 100).
+RETURN_EXTRA_MAX = CANDIDATES
 #: What the pool is ranked by, stored on every walk: realised plus the open
 #: bag at the walk's price (the 2026-10-10 report). A walk stored before
 #: this carries no basis and was ranked by realised alone.
@@ -639,6 +644,12 @@ def trader_stats(wallet: str, trades: list, mint: str,
         "realised_usd": round(realised, 2) if realised is not None else None,
         "return_pct": (round(100.0 * realised / cost_out, 1)
                        if realised is not None and cost_out > 0 else None),
+        # The priced cost that return is OVER (what its priced sales took
+        # out of the bag): the floor the pool's return half checks, so a
+        # dust sale of a big bag is not a "+4,900%" either.
+        "return_cost_usd": (round(cost_out, 2)
+                            if realised is not None and cost_out > 0
+                            else None),
         "invested_usd": round(p.invested_usd, 2) if p.priced_buys else None,
         "proceeds_usd": round(p.proceeds_usd, 2) if p.priced_sells else None,
         "unbacked_proceeds_usd": (round(p.unbacked_proceeds_usd, 2)
@@ -733,6 +744,14 @@ def strong_min_return() -> float:
 def strong_min_usd() -> float:
     """Priced cost a play needs, so a $3 bag that tripled is not 'strong'."""
     return _env_float("TOPTRADERS_STRONG_MIN_USD", 100.0)
+
+
+def pct_min_cost_usd() -> float:
+    """The priced cost a return must be measured over before it can put a
+    wallet in the pool by RETURN %. A $5 buy sold at 50x is +4,900% and
+    $245: ranked by % alone, launch dust would fill every slot. Read at
+    call time, like every other knob here."""
+    return max(0.0, _env_float("TOPTRADERS_PCT_MIN_COST_USD", 250.0))
 
 
 #: Share of the wallet's trades on the token that must carry a price: a
@@ -933,7 +952,8 @@ def entry_exit(stats: dict, facts: dict) -> dict:
 
 def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
          coverage: dict | None = None,
-         realised_limit: int | None = None) -> dict:
+         realised_limit: int | None = None,
+         return_limit: int | None = None) -> dict:
     """Group by wallet, rebuild each position, drop infrastructure, and
     keep the top `limit` by TOTAL P&L on the token: realised plus the open
     bag marked at the walk's price (`_mark_of`, `trader_stats`) -- with the
@@ -961,9 +981,18 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
     (`kept_for` "realised") and ranks after it.
 
     `realised_limit` (default min(limit, REALISED_EXTRA_MAX)) bounds the
-    realised half: at 30 it is the same 30, at 100 it is still 30, so a
-    large-cap walk adds at most 130 wallets to the backfill's scan line
-    (owner, 2026-10-11: "Top 100 = more candidates, never 100 good")."""
+    realised half: at 30 it is the same 30, at 100 it is still 30 (owner,
+    2026-10-11: "Top 100 = more candidates, never 100 good").
+
+    AND THE TOP BY RETURN % (the 2026-10-14 report: "if we find 25 top
+    traders based on pnl $ and pnl %"). A trader who turned $400 into
+    $4,000 is a top trader the dollar cut can miss on a token where whales
+    made $20K. Ranked by `return_pct` (realised over the priced cost its
+    sales took out) only where that cost is at least `pct_min_cost_usd()`
+    ($250): by % alone, launch dust at 50x would fill every slot. Unknown
+    return is never ranked. Bounded like the realised half (`return_limit`,
+    default min(limit, RETURN_EXTRA_MAX)), kept as `kept_for` "return",
+    and shown in total order like every other row."""
     by: dict = {}
     for t in trades:
         by.setdefault(t["wallet"], []).append(t)
@@ -979,15 +1008,28 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
     n = max(0, int(limit))
     nr = max(0, int(min(n, REALISED_EXTRA_MAX) if realised_limit is None
                     else realised_limit))
+    npct = max(0, int(min(n, RETURN_EXTRA_MAX) if return_limit is None
+                      else return_limit))
+    floor = pct_min_cost_usd()
     by_total = sorted(measured, key=lambda s: (-s["total_usd"], s["wallet"]))
     by_realised = sorted((s for s in measured if s["realised_usd"] is not None),
                          key=lambda s: (-s["realised_usd"], s["wallet"]))
+    # Unknown return is never ranked, and a return over less than the floor
+    # of priced cost is not a top trader's return -- it is dust.
+    by_return = sorted((s for s in measured
+                        if s.get("return_pct") is not None
+                        and (s.get("return_cost_usd") or 0) >= floor),
+                       key=lambda s: (-s["return_pct"], s["wallet"]))
     in_total = {s["wallet"] for s in by_total[:n]}
-    keep = in_total | {s["wallet"] for s in by_realised[:nr]}
+    in_realised = {s["wallet"] for s in by_realised[:nr]}
+    in_return = {s["wallet"] for s in by_return[:npct]}
+    keep = in_total | in_realised | in_return
     top = [s for s in by_total if s["wallet"] in keep]
     for i, s in enumerate(top, 1):
         s["rank"] = i
-        s["kept_for"] = "total" if s["wallet"] in in_total else "realised"
+        s["kept_for"] = ("total" if s["wallet"] in in_total
+                         else "realised" if s["wallet"] in in_realised
+                         else "return")
         s.update(entry_exit(s, facts))
         s["strong"], s["strong_why"] = strong_of(s)
     return {"rows": top,
@@ -996,11 +1038,16 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
             "mark": facts.get("mark"),
             "rank_basis": RANK_BASIS,
             # How the pool was made: the top `limit` by total, and how many
-            # realised winners below that cut were kept beside them.
+            # realised winners -- and best returns -- below that cut were
+            # kept beside them.
             "by_total": len(in_total),
-            "realised_extra": len(top) - len(in_total),
-            # The two cuts this pool was made with (30 and 30, or 100 and 30).
+            "realised_extra": sum(1 for s in top
+                                  if s["kept_for"] == "realised"),
+            "return_extra": sum(1 for s in top if s["kept_for"] == "return"),
+            # The cuts this pool was made with (30, 30, 30; or 100, 30, 30)
+            # and the cost floor the return half applied.
             "candidate_cap": n, "realised_cap": nr,
+            "return_cap": npct, "return_min_cost_usd": floor,
             "traders": len(by),
             "measured": len(measured),
             # Of the ranked pool: how many had a realised figure, and how
@@ -1183,6 +1230,10 @@ def _because(r: dict, cap: int | None = None) -> str:
     if r.get("kept_for") == "realised":
         return ("top realised P&L on this token (kept beside the top "
                 f"{int(cap or CANDIDATES)} by total)")
+    if r.get("kept_for") == "return":
+        return ("top return % on this token, over at least "
+                f"${pct_min_cost_usd():,.0f} of priced cost (kept beside "
+                f"the top {int(cap or CANDIDATES)} by total)")
     if basis == "unrealised":
         return "top P&L on this token (open bag, unrealised)"
     if basis == "realised+unrealised":
@@ -1336,11 +1387,14 @@ async def execute(run_id: int, chain: str, token: str, *,
                "rank_basis": ranked.get("rank_basis"),
                "by_total": ranked.get("by_total"),
                "realised_extra": ranked.get("realised_extra"),
-               # The pool this walk was made at and why, and the two cuts
+               "return_extra": ranked.get("return_extra"),
+               # The pool this walk was made at and why, and the cuts
                # (`rank`): every surface prints these, never the constant.
                "pool": pool,
                "candidate_cap": ranked.get("candidate_cap"),
                "realised_cap": ranked.get("realised_cap"),
+               "return_cap": ranked.get("return_cap"),
+               "return_min_cost_usd": ranked.get("return_min_cost_usd"),
                "realised_count": ranked.get("realised_count"),
                "marked": ranked.get("marked"),
                "unmeasured": ranked["unmeasured"],
@@ -1626,6 +1680,11 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             # stored before the union).
             "by_total": tt.get("by_total"),
             "realised_extra": tt.get("realised_extra"),
+            # The best returns over the cost floor kept beside them (the
+            # 2026-10-14 report); None on a walk stored before.
+            "return_extra": tt.get("return_extra"),
+            "return_cap": tt.get("return_cap"),
+            "return_min_cost_usd": tt.get("return_min_cost_usd"),
             # Runs walked before the strong rule existed carry no flag:
             # None (not judged), never 0.
             "strong": tt.get("strong"),
@@ -1645,6 +1704,11 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
                       + (f"The top {rcap} by realised are kept beside "
                          f"the top {cap} by total. "
                          if tt.get("by_total") is not None else "")
+                      + (f"So are the top {tt.get('return_cap')} by return % "
+                         f"over at least "
+                         f"${float(tt.get('return_min_cost_usd') or 0):,.0f}"
+                         f" of priced cost. "
+                         if tt.get("return_cap") is not None else "")
                       if tt.get("rank_basis") == RANK_BASIS else
                       "Ranked by realised P&L on this token only (walked "
                       "before open bags were marked). ") + "These are "

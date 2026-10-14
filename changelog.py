@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.428",
+        "headline": "Simpler wallet pages: good wallets only, everything visible, no clutter",
+        "changed": [
+            "<b>Top traders</b> lists only the good wallets found among a scanned "
+            "token's top traders: the token, P&amp;L $ and % on it, win rate, Track. "
+            "The walk form, plays filters and walk lists are gone.",
+            "<b>Good wallets</b> is one list divided into Top traders, Notable "
+            "holders and Other. Every column is visible and each wallet shows its "
+            "own 30D · 60D · 90D win rate; no Order, window or Tracked toggles, no "
+            "\"how wallets get checked\" panel.",
+            "<b>Discovery</b> scans both by default and leads with the play's good "
+            "wallets; everything else is behind \"Show every wallet from this scan\".",
+            "Chain tabs show only the chains that actually work for that page.",
+            "Top traders are now found by P&amp;L $ and by P&amp;L % (with a minimum "
+            "size, so dust trades cannot fill the list).",
+        ],
+    },
+    {
         "version": "2026.09.25.427",
         "headline": "Tracked wallet alerts rewritten: what happened, in one plain sentence",
         "changed": [

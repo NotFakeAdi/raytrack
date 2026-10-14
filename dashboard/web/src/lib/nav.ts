@@ -177,12 +177,13 @@ export const PAGES: PageDef[] = [
     keywords: ["top traders", "top wallets", "best", "pnl", "profit",
                "performance", "30d", "60d", "winners", "behaviour",
                "rankings", "proven", "notable", "consistent", "leaderboard"] },
-  // TOP TRADERS: the top 30 traders of every scanned token (section 6),
-  // ranked by total P&L on the token (.408), sold out or holding -- not its
-  // holders. Back on the strip (owner, 2026-10-10: "I can't even see top
-  // traders list? where is it"); it was hidden as "From Plays" by .406.
-  // Its runs are also in Scan History, as TOPTRADERS, and `?run=` links
-  // still open it. The old names stay search words.
+  // TOP TRADERS: the GOOD wallets found among a scanned token's top traders
+  // (the 2026-10-14 report: "only show top trader good wallets, not to scan
+  // top traders"), best P&L on that token first -- one table. Back on the
+  // strip (owner, 2026-10-10: "I can't even see top traders list? where is
+  // it"); it was hidden as "From Plays" by .406. Walks are in Scan History,
+  // and an old `?run=` link opens that walk's run page. The old names stay
+  // search words.
   { path: "top-traders", title: "Top Traders", icon: "trophy",
     group: "Monitor", workspace: "wallets", tabLabel: "Top traders",
     keywords: ["toptraders", "top traders", "best traders", "historical",

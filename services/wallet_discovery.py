@@ -1092,13 +1092,54 @@ def _walk_counts(r: dict) -> dict:
                       if with_pnl is not None and ranked is not None
                       else None),
         "realised_extra": tt.get("realised_extra"),
+        "return_extra": tt.get("return_extra"),
         "excluded": tt.get("excluded_count"),
         "rank_basis": tt.get("rank_basis") or ("realised" if ok else None),
     }
 
 
-#: How many good wallets a run's check names; the rest are counted.
-RUN_CHECK_NAMED = 20
+#: How many good wallets a run's check names; the rest are counted. A play
+#: yields a handful (the 2026-10-14 report: "2-5 good wallets" from 25 top
+#: traders, "2-3" from the notable holders), so this is a ceiling, not a cut.
+RUN_CHECK_NAMED = 50
+
+
+def _trader_figures(x: dict | None) -> dict | None:
+    """A good top trader's figures ON THE TOKEN for the run's lead section
+    (Discovery's "Good wallets from this play"), from a walk's ranked row
+    or a stored play row (whose extras sit in `evidence`): rank, the total
+    the walk ranked by, realised and the open bag apart, return %. No
+    arithmetic; an unknown stays unknown -- a sale nobody priced is
+    "unknown", never "nothing realised"."""
+    if not x:
+        return None
+    ev = x.get("evidence")
+    ev = engine.decode(ev) if isinstance(ev, str) else ev
+    ev = ev if isinstance(ev, dict) else {}
+
+    def pick(k):
+        return x.get(k) if x.get(k) is not None else ev.get(k)
+
+    realised = x.get("realised_usd")
+    sells = pick("sells")
+    holding = (bool(x["still_holding"])
+               if x.get("still_holding") is not None else None)
+    state = x.get("realised_state") or (
+        "realised" if realised is not None else None if sells is None
+        else "unknown" if sells else "none")
+    return {"rank": x.get("rank"), "total_usd": x.get("total_usd"),
+            "realised_usd": realised,
+            "unrealised_usd": x.get("unrealised_usd"),
+            "pnl_basis": x.get("pnl_basis"),
+            "return_pct": x.get("return_pct"),
+            "invested_usd": x.get("invested_usd"),
+            "still_holding": holding, "sells": sells,
+            "realised_state": state, "realised_why": pick("realised_why"),
+            "open_unmarked": bool(x.get("open_unmarked") or (
+                holding and x.get("unrealised_usd") is None)),
+            "unrealised_why": pick("unrealised_why"),
+            "mark_usd": pick("mark_usd"), "mark_ts": pick("mark_ts"),
+            "kept_for": pick("kept_for")}
 
 
 @safe(None)
@@ -1164,6 +1205,7 @@ def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
                         key=lambda x: (x.get("rank") is None,
                                        x.get("rank") or 0, x["wallet"]))
         all_traders = list(dict.fromkeys(x["wallet"] for x in ranked))
+        trader_rows = {x["wallet"]: x for x in ranked}
         walk = {"state": "done", "why": None}
     else:
         holders = [h["wallet"] for h in engine.query(
@@ -1173,9 +1215,10 @@ def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
         if mode == NOTABLE:
             # Notable holders only, as asked: the token's traders (walked
             # by some other scan) are not this run's finding.
-            all_traders, walk = [], None
+            all_traders, walk, trader_rows = [], None, {}
         else:
             plays = _discovery_traders(chain, token)
+            trader_rows = {k[1]: v for k, v in plays.items()}
             all_traders = [k[1] for k, _ in sorted(
                 plays.items(), key=lambda kv: (kv[1].get("rank") is None,
                                                kv[1].get("rank") or 0,
@@ -1240,13 +1283,50 @@ def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
             bucket["good"] += int(state == GOOD)
             bucket["insufficient"] += int(bool(thin))
             bucket["pending"] += int(bool(pending))
-        if state == GOOD and len(out["good_wallets"]) < RUN_CHECK_NAMED:
+        if state == GOOD:
+            # THE PLAY'S GOOD WALLETS, split the way Discovery leads with
+            # them (the 2026-10-14 report): a top trader (with its P&L on
+            # the token) or a notable holder (with its position). Found
+            # both ways = a top trader, `also_holder`; display only.
+            is_trader = w in trader_set
             out["good_wallets"].append({
                 "chain": chain, "wallet": w,
-                "found_as": (BOTH if w in held and w in trader_set
+                "found_as": (BOTH if w in held and is_trader
                              else HOLDER if w in held else TRADER),
+                "role": "traders" if is_trader else "holders",
+                "also_holder": is_trader and w in held,
                 "label": v.get("verdict_label"),
-                "why": v.get("verdict_reason")})
+                "why": v.get("verdict_reason"),
+                "trader": (_trader_figures(trader_rows.get(w))
+                           if is_trader else None)})
+    good_held = [g["wallet"] for g in out["good_wallets"]
+                 if g["role"] == "holders"]
+    if good_held and (r.get("source") or "").upper() != _WALK_SOURCE:
+        # What the scan read of each good holder: its position on the token
+        # and its wallet worth -- not read is None, never $0.
+        marks = ",".join("?" * len(good_held))
+        tms = {h["wallet"]: engine.decode(h.get("token_metrics")) or {}
+               for h in engine.query(
+                   "SELECT wallet, token_metrics FROM discovery_wallets "
+                   f"WHERE run_id=? AND chain=? AND wallet IN ({marks})",
+                   (run_id, chain, *good_held)) or []}
+        for g in out["good_wallets"]:
+            if g["role"] == "holders":
+                tm = tms.get(g["wallet"]) or {}
+                g["position_usd"] = tm.get("usd")
+                g["worth_usd"] = (tm.get("scan") or {}).get("worth_usd")
+    # Traders by the P&L the walk ranked by, then holders by position --
+    # unknown last in each, never as $0 -- and named up to the ceiling.
+    def _order(g):
+        if g["role"] == "traders":
+            t = g.get("trader") or {}
+            v = t.get("total_usd") if t.get("total_usd") is not None \
+                else t.get("realised_usd")
+            return (0, v is None, -(v or 0))
+        p = g.get("position_usd")
+        return (1, p is None, -(p or 0))
+    out["good_wallets"] = sorted(out["good_wallets"],
+                                 key=_order)[:RUN_CHECK_NAMED]
     out["outcome"] = _outcome(out)
     return out
 
@@ -3154,7 +3234,8 @@ WALK_ROW_FIELDS = (
     "pnl_basis", "open_unmarked", "unrealised_why", "held_qty",
     "mark_usd", "mark_ts", "realised_state", "realised_why",
     "unpriced_exits", "transfers_out", "kept_for",
-    "return_pct", "invested_usd", "hold_seconds", "still_holding",
+    "return_pct", "return_cost_usd", "invested_usd", "hold_seconds",
+    "still_holding",
     "first_ts", "trades", "buys", "sells", "confidence", "strong",
     "strong_why")
 
@@ -3203,6 +3284,10 @@ def _walk_block(walk_id: int, r: dict, *, holders: set) -> dict:
             "rank_basis": res.get("rank_basis"),
             "by_total": res.get("by_total"),
             "realised_extra": res.get("realised_extra"),
+            # And the best returns over the cost floor (the 2026-10-14
+            # report's "pnl $ and pnl %"); None on an older walk.
+            "return_extra": res.get("return_extra"),
+            "return_min_cost_usd": res.get("return_min_cost_usd"),
             "walk_found_via": res.get("found_via"),
             "coverage": {k: cov.get(k) for k in (
                 "complete", "reached_start", "more_history",
@@ -3236,7 +3321,9 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
                "origin": asked, "found_via": Q.origin_label(asked),
                "requested_at": None, "queued_at": None, "reused": False,
                "walk_run_id": int(run_id), "rows": [], "is_walk": True,
-               "page": f"/admin/top-traders?run={int(run_id)}"}
+               # The walk's own run page (the Top traders tab lists good
+               # wallets, not walks, since the 2026-10-14 report).
+               "page": f"/admin/discovery?run={int(run_id)}"}
         out.update(_walk_block(int(run_id), r, holders=set()))
         return out
     stages = r.get("stages")
@@ -3259,8 +3346,10 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
            # says why); a finished walk's own pool replaces it below.
            "pool": status.get("pool"),
            "candidate_cap": TT.pool_size(status.get("pool")),
-           "page": "/admin/top-traders" + (f"?run={walk_id}" if walk_id
-                                           else "")}
+           # The walk's run page once there is one; the Top traders tab
+           # (good wallets found as top traders) before.
+           "page": (f"/admin/discovery?run={walk_id}" if walk_id
+                    else "/admin/top-traders")}
     if not link and not req:
         out.update(state="not_requested", why=status.get("why"))
         return out

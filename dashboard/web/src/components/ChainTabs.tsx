@@ -132,13 +132,23 @@ export default function ChainTabs({
   const current = value ?? fromUrl;
   const set = onChange ?? setUrl;
   const fade = useScrollFade<HTMLDivElement>();
-  const offered = shown.map((r) => r.key);
+  // ONLY CHAINS THAT WORK (the owner, 2026-10-14: "sol eth base robinhood,
+  // add only chains which are valid and supported"). With a feature, a tab
+  // is a chain whose feature is OK (or UNKNOWN, before the map answers);
+  // UNAVAILABLE (no key configured) is hidden like UNSUPPORTED, and there
+  // is no "not offered here" chip -- it was noise on every list.
+  const offered = shown.filter((r) => {
+    const st = cell(r)?.state;
+    return !feature || !st || st === "OK" || st === "UNKNOWN";
+  }).map((r) => r.key);
   // A chain the URL carries that this page does not offer stays visible and
   // lit, saying why -- never a silently empty list.
   const stray = current && !offered.includes(current) ? current : "";
-  const strayRow = hidden.find((r) => r.key === stray);
+  const strayRow = [...hidden, ...shown].find((r) => r.key === stray);
   const strayWhy = cell(strayRow)?.why
     ?? `${stray.toUpperCase()} is not one of the chains this page offers`;
+  // One chain only: ALL and that chain are the same list -- no strip.
+  if (feature && support.loaded && offered.length <= 1 && !stray) return null;
   return (
     <>
       <div className="tabs chain-tabs" ref={fade} role="tablist" aria-label="Chain">
@@ -171,7 +181,6 @@ export default function ChainTabs({
           </button>
         )}
       </div>
-      <ChainNote support={support} />
     </>
   );
 }

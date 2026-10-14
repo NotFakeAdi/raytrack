@@ -279,6 +279,36 @@ def window_records(chain: str, wallets: list) -> dict | None:
         return None
 
 
+def _attach_records(rows: list, win: str) -> str | None:
+    """Each row's `record` (the `win` window), `lifetime` and
+    `last_trade_ts` from `window_records`, one batch per chain (chain is
+    part of identity). A failed batch leaves those rows' record None and
+    returns why, once: the list still lists, and no cell reads "no
+    trades". The Good wallets list and the Top traders tab both call it."""
+    record_error = None
+    by_chain: dict = {}
+    for x in rows:
+        by_chain.setdefault(x.get("chain") or "", []).append(x["wallet"])
+    recs: dict = {}
+    for ch, addrs in by_chain.items():
+        got = window_records(ch, addrs)
+        if got is None:
+            record_error = "the window figures could not be read"
+            continue
+        recs.update({(ch, a): e for a, e in got.items()})
+    for x in rows:
+        e = recs.get((x.get("chain") or "", x["wallet"]))
+        x["record"] = e.get(win) if e else None
+        # Every window, from the SAME cache entry (no second read): the Good
+        # list prints 30D / 60D / 90D on each row instead of a page-wide
+        # selector (owner, 2026-10-14: "winrate etc. it's gonna be wallet
+        # specific ... everything has to be visible when I open" it).
+        x["records"] = ({h: e.get(h) for h in WIN_HORIZONS} if e else None)
+        x["lifetime"] = e.get("lifetime") if e else None
+        x["last_trade_ts"] = e.get("last_trade_ts") if e else None
+    return record_error
+
+
 def _registry_total(chain: str | None) -> int:
     if chain:
         return int(engine.scalar("SELECT COUNT(*) FROM wallets WHERE chain=?",
@@ -408,6 +438,143 @@ TIERED = (GOOD, WATCH)
 #: owner's shortlist of wallets to add).
 TRACKED = ("all", "no")
 
+#: HOW RAYTRACK FOUND A GOOD WALLET -- for DISPLAY only (the 2026-10-14
+#: report: "puts wallets based on their discovery i.e. top trader good
+#: wallets and notable wallets from a play in a single category along with
+#: other wallets, with a divider"). In this order: a TOP TRADER of a
+#: scanned token (a `wallet_plays` row, role trader -- the walk's pool,
+#: by P&L $ and P&L %), a NOTABLE HOLDER a holder scan kept
+#: (`discovery_wallets`, excluded=0, a run under the top-wallet rule, never
+#: a walk), and everything else (tracked, /watch alerts, a winner's early
+#: buyers, candidates). A wallet found both ways is listed ONCE, as a top
+#: trader with `also_holder`. `found_groups` is the one place this is
+#: decided; `wallet_roster.judge` reads none of it -- how a wallet was found
+#: never decides whether it is good.
+TOP_TRADERS, HOLDERS, OTHER = "top_traders", "holders", "other"
+FOUND_GROUPS = (TOP_TRADERS, HOLDERS, OTHER)
+FOUND_GROUP_LABELS = {TOP_TRADERS: "Top traders", HOLDERS: "Notable holders",
+                      OTHER: "Other"}
+#: The Good wallets list is read WHOLE to be grouped (the roster is small),
+#: at most this many rows -- and a payload that hit the cap says so
+#: (`truncated`), never a silent cut.
+GROUPED_MAX = 2000
+#: The Top traders tab's order: P&L $ on the token the wallet was found on.
+PNL_ORDER = "pnl"
+_GROUP_CHUNK = 400
+
+
+def _play_view(p: dict, ranked: int | None) -> dict:
+    """One trader play as the Top traders tab shows it: the token, its rank
+    "of" the walk's ranked count, and the P&L said apart -- total (what the
+    walk ranked by), realised, the open bag, return % -- each unknown kept
+    unknown. No arithmetic here: these are the walk's stored figures."""
+    ev = p.get("evidence")
+    ev = engine.decode(ev) if isinstance(ev, str) else ev
+    ev = ev if isinstance(ev, dict) else {}
+    holding = (bool(p["still_holding"])
+               if p.get("still_holding") is not None else None)
+    sells = ev.get("sells")
+    realised = p.get("realised_usd")
+    return {"token": p.get("token"), "symbol": p.get("symbol"),
+            "rank": p.get("rank"), "of": ranked, "run_id": p.get("run_id"),
+            "total_usd": p.get("total_usd"), "realised_usd": realised,
+            "unrealised_usd": p.get("unrealised_usd"),
+            "pnl_basis": p.get("pnl_basis"),
+            "return_pct": p.get("return_pct"),
+            "invested_usd": p.get("invested_usd"),
+            "still_holding": holding, "sells": sells,
+            # No realised figure is two facts (`top_traders.realised_state`):
+            # never sold, or sold with no sale priced -- unknown, not zero.
+            "realised_state": ("realised" if realised is not None
+                               else None if sells is None
+                               else "unknown" if sells else "none"),
+            "realised_why": ev.get("realised_why"),
+            "open_unmarked": bool(holding and p.get("unrealised_usd") is None),
+            "unrealised_why": ev.get("unrealised_why"),
+            "mark_usd": ev.get("mark_usd"), "mark_ts": ev.get("mark_ts"),
+            "kept_for": ev.get("kept_for"),
+            "found_at": p.get("found_at")}
+
+
+def _pnl_key(p: dict | None):
+    """A play's P&L to order by: the total the walk ranked by, else its
+    realised; unknown sorts last, never as $0."""
+    if not p:
+        return None
+    v = p.get("total_usd")
+    return v if v is not None else p.get("realised_usd")
+
+
+def found_groups(rows: list) -> dict:
+    """{(chain, wallet): {"found_group", "found_label", "also_holder",
+    "play", "plays"}} for the given member rows -- the ONE decision of how
+    a good wallet was found (`FOUND_GROUPS`). Batched: two reads per chain
+    per 400 wallets, plus one read of the walks' ranked counts. A top
+    trader's `play` is its best trader play (by the total the walk ranked
+    by), `plays` the distinct tokens it was a top trader on. A failed read
+    raises: the caller says "could not be read", never "other"."""
+    by_chain: dict = {}
+    for x in rows:
+        by_chain.setdefault(x.get("chain") or "", []).append(x["wallet"])
+    plays: dict = {}
+    held: set = set()
+    for ch, addrs in by_chain.items():
+        addrs = list(dict.fromkeys(addrs))
+        for i in range(0, len(addrs), _GROUP_CHUNK):
+            part = addrs[i:i + _GROUP_CHUNK]
+            marks = ",".join("?" * len(part))
+            got = engine.query(
+                "SELECT chain, wallet, token, symbol, rank, run_id, "
+                "realised_usd, unrealised_usd, total_usd, pnl_basis, "
+                "return_pct, invested_usd, still_holding, evidence, found_at "
+                "FROM wallet_plays WHERE chain=? AND role='trader' "
+                f"AND wallet IN ({marks})", (ch, *part)) or []
+            for p in got:
+                plays.setdefault((ch, p["wallet"]), []).append(dict(p))
+            # A NOTABLE HOLDER: kept (excluded=0) by a holder scan recorded
+            # under the top-wallet rule -- the rows All wallets lists as
+            # holders -- never a walk's run.
+            hs = engine.query(
+                "SELECT DISTINCT d.wallet AS wallet FROM discovery_wallets d "
+                "JOIN discovery_runs r ON r.id = d.run_id WHERE d.chain=? "
+                "AND d.excluded=0 AND r.notable IS NOT NULL "
+                "AND COALESCE(r.source,'DASHBOARD') <> 'TOPTRADERS' "
+                f"AND d.wallet IN ({marks})", (ch, *part)) or []
+            held.update((ch, h["wallet"]) for h in hs)
+    best: dict = {}
+    for key, ps in plays.items():
+        known = [p for p in ps if _pnl_key(p) is not None]
+        pick = (max(known, key=lambda p: (_pnl_key(p), p.get("found_at") or 0))
+                if known else max(ps, key=lambda p: p.get("found_at") or 0))
+        best[key] = (pick, len({p.get("token") for p in ps}))
+    # "#3 of 41": each best play's walk's ranked count (`qualified`), one
+    # read -- unknown when the walk row is gone, never a guess.
+    runs = sorted({int(b[0]["run_id"]) for b in best.values()
+                   if b[0].get("run_id") is not None})
+    ranked: dict = {}
+    for i in range(0, len(runs), _GROUP_CHUNK):
+        part = runs[i:i + _GROUP_CHUNK]
+        for r in engine.query(
+                "SELECT id, qualified FROM discovery_runs WHERE id IN "
+                f"({','.join('?' * len(part))})", tuple(part)) or []:
+            if r.get("qualified") is not None:
+                ranked[int(r["id"])] = int(r["qualified"])
+    out: dict = {}
+    for x in rows:
+        key = (x.get("chain") or "", x["wallet"])
+        if key in best:
+            p, n = best[key]
+            group = TOP_TRADERS
+            play = _play_view(p, ranked.get(int(p["run_id"]))
+                              if p.get("run_id") is not None else None)
+        else:
+            group, play, n = (HOLDERS if key in held else OTHER), None, 0
+        out[key] = {"found_group": group,
+                    "found_label": FOUND_GROUP_LABELS[group],
+                    "also_holder": group == TOP_TRADERS and key in held,
+                    "play": play, "plays": n}
+    return out
+
 
 def labels() -> list[str]:
     from services import wallet_quality as wq
@@ -495,7 +662,8 @@ def _characteristics(chain: str | None, total: int) -> dict:
 @safe({"rows": [], "total": 0, "error": "the list could not be read"})
 def members(label: str, chain: str | None = None, *, limit: int = 50,
             offset: int = 0, order: str = "evidence",
-            tracked: str = "all", horizon: str | None = None) -> dict:
+            tracked: str = "all", horizon: str | None = None,
+            found: str | None = None, grouped: bool = True) -> dict:
     """The wallets whose STORED verdict carries `label` (DORMANT, FRESHIE,
     WHALE, RICH): the list behind the overview's tile, read from the same
     rows the tile counts. GOOD is the good-wallet roster (`wallet_roster`),
@@ -506,13 +674,27 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     few COUNTs plus one page read and the nickname map, whatever the page
     size -- unless `horizon` (one of `WIN_HORIZONS`) asks for the PAGE's
     window records, which are one batched, cached ledger read per chain
-    (`window_records`)."""
+    (`window_records`).
+
+    GOOD IS GROUPED by how RayTrack found each wallet (the 2026-10-14
+    report): the roster is read whole (at most GROUPED_MAX, `truncated`
+    when cut), each row gets `found_group` / `also_holder` / its best top-
+    trader `play` from `found_groups`, the list runs Top traders -> Notable
+    holders -> Other (the order inside each group is `order`'s), `groups`
+    counts each over the whole roster, and the page is sliced after.
+    `found` keeps one group (the Top traders tab: `found="top_traders"`,
+    `order="pnl"` -- P&L $ on the token, unknown last). Display only: the
+    rows are the roster's whatever the group. `grouped=False` (a count)
+    reads the old way."""
     from services import wallet_quality as wq
     from services import wallet_roster as _wr
     lab = _label(label)
     if not lab:
         return {"rows": [], "total": 0, "label": label,
                 "error": f"label must be one of {labels()}"}
+    fnd = found if found in FOUND_GROUPS else None
+    group = lab == GOOD and (grouped or fnd is not None)
+    by_pnl = group and order == PNL_ORDER and fnd == TOP_TRADERS
     order = order if order in MEMBER_ORDERS else "evidence"
     tracked = tracked if tracked in TRACKED else "all"
     good = lab in TIERED
@@ -551,6 +733,7 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
           "realised": "v.realised_usd IS NULL, v.realised_usd DESC",
           "recent": "w.last_seen IS NULL, w.last_seen DESC"}[order]
     lim = max(1, min(int(limit or 50), 5000))
+    off = max(0, int(offset or 0))
     # A good wallet carries when it entered the roster, the roster's quality
     # word and its own reason -- the words the Home-group card printed, not
     # a re-derivation.
@@ -558,6 +741,9 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
              "r.label AS good_label, r.wallet AS roster_wallet") if good else ""
     rjoin = (" LEFT JOIN wallet_roster r ON r.chain = v.chain "
              "AND r.wallet = v.wallet") if good else ""
+    # Grouped: the whole roster (one row past the cap, to know it was cut),
+    # sliced after grouping; otherwise the page itself.
+    sql_lim, sql_off = (GROUPED_MAX + 1, 0) if group else (lim, off)
     rows = engine.query(
         f"SELECT v.*, w.worth_usd AS worth_usd, w.worth_kind AS worth_kind, "
         f"w.first_seen AS first_seen, w.last_seen AS last_seen, "
@@ -566,7 +752,11 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
         f"FROM wallet_verdicts v LEFT JOIN wallets w "
         f"ON w.chain = v.chain AND w.address = v.wallet{rjoin} "
         f"WHERE {where} ORDER BY {by}, v.chain, v.wallet LIMIT ? OFFSET ?",
-        tuple(args + [lim, max(0, int(offset or 0))])) or []
+        tuple(args + [sql_lim, sql_off])) or []
+    truncated = None
+    if group:
+        truncated = len(rows) > GROUPED_MAX
+        rows = rows[:GROUPED_MAX]
     try:
         from data import nicknames as _nn
         names = _nn.many([r.get("wallet") for r in rows]) or {}
@@ -596,27 +786,41 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
             x["tier_why"] = ((x.get("good_why") or "on the good-wallet roster")
                              if on_roster else _wr.watch_why(x))
         out.append(x)
+    groups = groups_error = None
+    if group:
+        try:
+            fg = found_groups(out)
+        except Exception as e:                               # noqa: BLE001
+            print("[wallet_overview] found groups failed", type(e).__name__,
+                  str(e)[:120])
+            fg = None
+        if fg is None:
+            # Unknown is not "other": the list stays the roster in its own
+            # order, ungrouped, and says why; a one-group view lists nothing.
+            groups_error = "how each wallet was found could not be read"
+            if fnd:
+                return {"rows": [], "total": None, "label": lab,
+                        "chain": chain, "found": fnd, "groups": None,
+                        "error": groups_error}
+        else:
+            groups = {g: 0 for g in FOUND_GROUPS}
+            for x in out:
+                x.update(fg.get((x.get("chain") or "", x["wallet"])) or {})
+                groups[x.get("found_group") or OTHER] += 1
+            if fnd:
+                out = [x for x in out if x.get("found_group") == fnd]
+                total = len(out)
+            if by_pnl:
+                # Known P&L first, largest first; unknown last, never $0.
+                out.sort(key=lambda x: (_pnl_key(x.get("play")) is None,
+                                        -(_pnl_key(x.get("play")) or 0)))
+            else:
+                # Stable: the SQL order (`order`) holds inside each group.
+                out.sort(key=lambda x: FOUND_GROUPS.index(
+                    x.get("found_group") or OTHER))
+        out = out[off:off + lim]
     win = horizon if horizon in WIN_HORIZONS else None
-    record_error = None
-    if win and out:
-        # The PAGE's window records, one batch per chain (chain is part of
-        # identity). A failed batch leaves every row's record None and says
-        # so once: the list still lists, and no cell reads "no trades".
-        by_chain: dict = {}
-        for x in out:
-            by_chain.setdefault(x.get("chain") or "", []).append(x["wallet"])
-        recs: dict = {}
-        for ch, addrs in by_chain.items():
-            got = window_records(ch, addrs)
-            if got is None:
-                record_error = "the window figures could not be read"
-                continue
-            recs.update({(ch, a): e for a, e in got.items()})
-        for x in out:
-            e = recs.get((x.get("chain") or "", x["wallet"]))
-            x["record"] = e.get(win) if e else None
-            x["lifetime"] = e.get("lifetime") if e else None
-            x["last_trade_ts"] = e.get("last_trade_ts") if e else None
+    record_error = _attach_records(out, win) if win and out else None
     if good:
         source = ("good-wallet roster (wallet_roster)" if lab == GOOD else
                   "worth-watching rule (wallet_roster.watch_sql) over the "
@@ -646,10 +850,19 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     except Exception:                                        # noqa: BLE001
         method = ""
     return {"rows": out, "total": total, "label": lab, "chain": chain,
-            "order": order, "orders": list(MEMBER_ORDERS), "tracked": tracked,
+            "order": PNL_ORDER if by_pnl else order,
+            "orders": list(MEMBER_ORDERS), "tracked": tracked,
             "tiers": tiers, "not_tracked": not_tracked,
-            "limit": lim, "offset": max(0, int(offset or 0)),
+            "limit": lim, "offset": off,
             "source": source, "note": note,
+            # How each wallet was found (display only), counted over the
+            # whole roster read; `truncated` when the read hit GROUPED_MAX.
+            "grouped": bool(group and groups is not None),
+            "found": fnd, "groups": groups,
+            "group_order": list(FOUND_GROUPS),
+            "group_labels": dict(FOUND_GROUP_LABELS),
+            "groups_error": groups_error,
+            "truncated": truncated, "grouped_max": GROUPED_MAX if group else None,
             # The win-rate selector's vocabulary, served so the page's
             # buttons are the server's (a test holds its fallback to it).
             "horizon": win, "horizons": list(WIN_HORIZONS),
@@ -661,6 +874,97 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
                 f"insufficient, never a percentage. From the RayTrack ledger "
                 f"now; the quality verdict is the stored one.").strip(),
             "record_error": record_error}
+
+
+#: The Top traders tab's win-rate window (the 2026-10-14 report: "Win rate
+#: 30D"), and the most rows it lists.
+TOP_TRADERS_HORIZON = "30d"
+TOP_TRADERS_MAX = 500
+
+
+def trader_counts(chain: str | None = None) -> dict:
+    """ONE honest line under the Top traders tab: "From the top traders of
+    N scanned tokens: X good · Y not good · Z still being checked".
+
+    Over every `wallet_plays` trader row (each walk's pool), judged by the
+    ONE verdict view (`wallet_discovery._verdict_states`: on the roster =
+    good, a stored verdict off it = not good). A wallet with no verdict is
+    never "not good", and each kind of waiting is said as what it is:
+    `checking` (in the history-reading line, or read and waiting for its
+    verdict), `not_read` (never put in that line -- nothing is checking it),
+    `no_verdict` (its read failed, or it read no trades: nothing to judge).
+    Stored reads only."""
+    from services import wallet_discovery as _wd
+    where = "role='trader'" + (" AND chain=?" if chain else "")
+    args = (chain,) if chain else ()
+    tokens = engine.scalar(
+        "SELECT COUNT(*) FROM (SELECT DISTINCT chain, token FROM wallet_plays "
+        f"WHERE {where}) t", args, default=0)
+    pairs = [(r["chain"], r["wallet"]) for r in engine.query(
+        f"SELECT DISTINCT chain, wallet FROM wallet_plays WHERE {where}",
+        args) or []]
+    history = {(b["chain"], b["wallet"]): b["state"] for b in _wd._pairs_query(
+        "SELECT chain, wallet, state FROM wallet_backfills "
+        "WHERE (chain, wallet) IN ({marks})", pairs)} if pairs else {}
+    trades = {(t["chain"], t["wallet"]): int(t.get("n") or 0)
+              for t in _wd._pairs_query(
+                  "SELECT chain, wallet, COUNT(*) AS n FROM trades "
+                  "WHERE (chain, wallet) IN ({marks}) GROUP BY chain, wallet",
+                  pairs)} if pairs else {}
+    vs = _wd._verdict_states(pairs, history=history, trades=trades)
+    out = {"tokens": int(tokens or 0), "traders": len(pairs), "good": 0,
+           "not_good": 0, "checking": 0, "not_read": 0, "no_verdict": 0}
+    for key in pairs:
+        st = (vs.get(key) or {}).get("verdict_state") or _wd.NOT_JUDGED
+        hist = history.get(key)
+        if st == _wd.GOOD:
+            out["good"] += 1
+        elif st == _wd.NOT_GOOD:
+            out["not_good"] += 1
+        elif hist == "FAILED" or (hist in ("COMPLETE", "PARTIAL")
+                                  and not trades.get(key)):
+            out["no_verdict"] += 1
+        elif hist in ("COMPLETE", "PARTIAL", "QUEUED", "RUNNING",
+                      "RATE_LIMITED"):
+            out["checking"] += 1
+        else:
+            out["not_read"] += 1
+    return out
+
+
+@safe({"ok": False, "rows": [], "total": None,
+       "reason": "the top traders could not be read"})
+def good_top_traders(chain: str | None = None, *,
+                     horizon: str = TOP_TRADERS_HORIZON) -> dict:
+    """THE TOP TRADERS TAB (the 2026-10-14 report: "in this category, only
+    show top trader good wallets, not to scan top traders"): the GOOD
+    wallets -- the roster, the one quality rule -- found as a top trader of
+    a scanned token, best P&L $ on that token first (`members(GOOD,
+    found="top_traders", order="pnl")`, so it can never list a wallet Good
+    wallets does not), each with its `play` (token, rank of the walk's
+    ranked, total / realised / open bag / return %), the 30D window record
+    in the members batch, and `counts` (`trader_counts`). Stored reads and
+    the cached ledger batch only; no provider."""
+    win = horizon if horizon in WIN_HORIZONS else TOP_TRADERS_HORIZON
+    got = members(GOOD, chain, limit=TOP_TRADERS_MAX, order=PNL_ORDER,
+                  found=TOP_TRADERS, horizon=win) or {}
+    if got.get("error"):
+        return {"ok": False, "rows": [], "total": None,
+                "reason": got["error"]}
+    try:
+        counts = trader_counts(chain)
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet_overview] trader counts failed", type(e).__name__,
+              str(e)[:120])
+        counts = None
+    return {"ok": True, **got, "counts": counts,
+            "listed_max": TOP_TRADERS_MAX,
+            "note": ("Good wallets (the roster's one quality rule) that a "
+                     "scan found among a token's top traders -- the walk's "
+                     "pool by P&L $ and by P&L % over a priced-cost floor. "
+                     "P&L is on that token: the total the walk ranked by, "
+                     "realised and the open bag said apart, unknown kept "
+                     "unknown. How a wallet was found never made it good.")}
 
 
 @safe({"ok": False, "reason": "the wallet overview could not be read"})

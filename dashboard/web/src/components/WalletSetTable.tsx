@@ -121,8 +121,17 @@ export interface SetRow {
   // newest recorded trade, from ONE batched ledger read for the page. null
   // when that read failed (the payload's `record_error` says so).
   record?: WindowRecord | null;
+  /** Every window (30d / 60d / 90d) from the same cached read: the Good
+   *  list shows all three on each row. */
+  records?: Record<string, WindowRecord | null> | null;
   lifetime?: LifeRecord | null;
   last_trade_ts?: number | null;
+  // GOOD (the 2026-10-14 report): how RayTrack found the wallet -- display
+  // only, the server's one decision (`wallet_overview.found_groups`). A
+  // wallet found both ways is a top trader with `also_holder`.
+  found_group?: "top_traders" | "holders" | "other" | string | null;
+  found_label?: string | null;
+  also_holder?: boolean;
 }
 
 export interface SetPayload {
@@ -147,6 +156,16 @@ export interface SetPayload {
   win_rate_min?: number;
   record_method?: string;
   record_error?: string | null;
+  /** GOOD: the list runs Top traders -> Notable holders -> Other, each
+   *  group counted over the whole roster read (`groups`); `truncated` when
+   *  that read hit `grouped_max`; `groups_error` when how each wallet was
+   *  found could not be read (the list is then not divided). */
+  grouped?: boolean;
+  groups?: Record<string, number> | null;
+  group_labels?: Record<string, string>;
+  groups_error?: string | null;
+  truncated?: boolean | null;
+  grouped_max?: number | null;
 }
 
 const ORDER_WORDS: Record<string, string> = {
@@ -165,8 +184,8 @@ const plural = (n: number, one: string) => `${num(n)} ${one}${n === 1 ? "" : "s"
  *  could not read is UNAVAILABLE with the payload's own words. `brief`: the
  *  word only, the why on hover -- for the cells beside the win rate, which
  *  already prints the same reason in full. */
-function NoRecord({ rec, error, brief }: { rec: WindowRecord | LifeRecord | null | undefined;
-                                           error?: string | null; brief?: boolean }) {
+export function NoRecord({ rec, error, brief }: { rec: WindowRecord | LifeRecord | null | undefined;
+                                                  error?: string | null; brief?: boolean }) {
   if (!rec) {
     return <DataState state="unavailable" note={error ?? "The ledger read for this page did not answer."} />;
   }
@@ -190,8 +209,9 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
   label: string;
   title: string;
   defaultOrder?: string;
-  /** What this category is, in a sentence, above the table. */
-  blurb: string;
+  /** What this category is, in a sentence, above the table (none on Good:
+   *  the owner, 2026-10-14, "minimize everything"). */
+  blurb?: string;
   /** The `from=` context a wallet page opened from here carries. */
   from: string;
   /** The Tracked filter, owned by the page (its URL key): "no" lists only
@@ -232,7 +252,6 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
   const d = live.data;
   const orders = d?.orders ?? Object.keys(ORDER_WORDS);
   const good = layout === "good";
-  const H = (d?.horizon ?? horizon ?? "").toUpperCase();
 
   const trackCell = (r: SetRow) => (track ? (
     <span className="row">
@@ -342,140 +361,134 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
     { key: "actions", label: "", cell: trackCell },
   ];
 
-  // The owner's twelve, in the owner's order; the rest `secondary`. The
-  // money and counts in columns 4-6 are the WINDOW's (the selector), each
-  // with the lifetime beside it so a quiet month never reads as no record.
+  // GOOD: ONE compact table, every column visible -- no chooser, no window
+  // selector (the owner, 2026-10-14: "minimize everything and fill with
+  // information which is useful ... winrate etc. it's gonna be wallet
+  // specific ... everything has to be visible when I open the actual wallet
+  // category"). Each row carries its own 30D / 60D / 90D win rate from the
+  // same cached ledger read; the chain is a dot in the wallet cell, the
+  // characteristics ride with the last trade, and the rest of the verdict is
+  // one click away on the wallet's page.
+  const WR_WINDOWS = ["30d", "60d", "90d"];
+  const recOf = (r: SetRow, h: string): WindowRecord | null | undefined =>
+    r.records?.[h] ?? (h === (d?.horizon ?? "") ? r.record : undefined);
   const goodColumns: Column<SetRow>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
-      hint: "The address, and its nickname when one is set.",
-      cell: (r) => <WalletLink chain={r.chain} address={r.wallet} from={from} /> },
-    { key: "chain", label: "Chain", sort: (r) => r.chain,
-      cell: (r) => <Chain chain={r.chain} /> },
-    { key: "verdict", label: "Quality",
-      hint: "The roster's quality word and why the wallet qualified — the stored verdict, the one rule (trader quality consistent or better, or a proven lifetime, not vetoed). How it was found never decides it.",
       cell: (r) => (
         <span className="stack">
-          {r.good_label ? <Badge tone="ok">{word(r.good_label)}</Badge>
+          <WalletLink chain={r.chain} address={r.wallet} from={from} />
+          <span className="row">
+            <Chain chain={r.chain} />
+            {/* Found both ways: listed once, under Top traders. */}
+            {r.also_holder && <Badge tone="info" title="A holder scan also kept it as a notable holder">also a holder</Badge>}
+          </span>
+        </span>
+      ) },
+    { key: "verdict", label: "Why it's good",
+      hint: "The roster's quality word and the stored reason it qualified.",
+      cell: (r) => (
+        <span className="stack">
+          {r.good_label ? <span><Badge tone="ok">{word(r.good_label)}</Badge></span>
             : <span className="muted small">on the roster</span>}
           {r.good_why && <span className="small set-why" title={r.good_why}>{r.good_why}</span>}
-          {r.good_since != null && (
-            <span className="muted small">good since {ago(r.good_since)} ago</span>
-          )}
         </span>
       ) },
-    { key: "win_rate", label: H ? `Win rate · ${H}` : "Win rate", align: "right",
-      hint: d?.record_method,
-      sort: (r) => (r.record?.state === "measured" ? r.record.win_rate : null),
-      cell: (r) => (r.record?.state === "measured" && r.record.win_rate != null ? (
-        <span className="stack wr-cell" title={r.record.why}>
-          <b>{r.record.win_rate.toFixed(0)}%</b>
-          <span className="muted small">{num(r.record.winning)}W / {num(r.record.losing)}L</span>
-        </span>
-      ) : <NoRecord rec={r.record} error={d?.record_error} />) },
-    { key: "sample", label: H ? `Completed · ${H}` : "Completed", align: "right",
-      hint: "Completed positions (round trips) closed in the window: graded = result fully known, and the distinct tokens they were in. The lifetime count is the stored verdict's sample.",
-      sort: (r) => r.record?.graded ?? null,
+    { key: "win_rate", label: "Win rate 30D · 60D · 90D", abbr: "Win rate",
+      hint: "Completed positions closed in each window that made money, from the ledger. A dash: not enough completed trades in that window (hover for why) -- never 0%.",
+      sort: (r) => {
+        const x = recOf(r, "30d");
+        return x?.state === "measured" ? x.win_rate : null;
+      },
       cell: (r) => (
-        <span className="stack">
-          {r.record && r.record.closed != null ? (
-            <span className="small">
-              {num(r.record.graded)} graded of {num(r.record.closed)}
-              {r.record.tokens != null ? ` · ${plural(r.record.tokens, "token")}` : ""}
+        <span className="wr-trio">
+          {WR_WINDOWS.map((h) => {
+            const x = recOf(r, h);
+            const ok = x?.state === "measured" && x.win_rate != null;
+            return (
+              <span key={h} className="wr-one"
+                    title={ok ? `${h.toUpperCase()}: ${num(x!.winning)} won, ${num(x!.losing)} lost`
+                      : `${h.toUpperCase()}: ${x?.why || d?.record_error || "not measured"}`}>
+                <span className="muted small">{h.toUpperCase()}</span>
+                {ok ? <b className={x!.win_rate! >= 50 ? "ok" : ""}>{x!.win_rate!.toFixed(0)}%</b>
+                  : <span className="muted">—</span>}
+              </span>
+            );
+          })}
+        </span>
+      ) },
+    { key: "realised", label: "Realised", align: "right",
+      hint: "Realised P&L in the last 30 days (the ledger now) and over the whole recorded history (the stored verdict). Unknown is never $0.",
+      sort: (r) => r.realised_usd ?? null,
+      cell: (r) => {
+        const x = recOf(r, "30d");
+        return (
+          <span className="stack">
+            {r.realised_usd != null
+              ? <b className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</b>
+              : <span className="muted">—</span>}
+            <span className="muted small">
+              {x?.realised_usd != null ? `30D ${usd(x.realised_usd)}` : "30D —"}
             </span>
-          ) : <NoRecord rec={r.record} error={d?.record_error} brief />}
-          {r.graded_positions != null && (
-            <span className="muted small">lifetime {num(r.graded_positions)} graded</span>
-          )}
-        </span>
-      ) },
-    { key: "realised", label: H ? `Realised · ${H}` : "Realised", align: "right",
-      hint: "Realised P&L of the graded positions closed in the window, from the ledger now; the lifetime figure is the stored verdict's. Unknown is never $0.",
-      sort: (r) => r.record?.realised_usd ?? null,
+          </span>
+        );
+      } },
+    { key: "trades", label: "Trades", align: "right",
+      hint: "Completed positions whose result is known, over the recorded history, and the tokens they were in.",
+      sort: (r) => r.graded_positions ?? null,
       cell: (r) => (
         <span className="stack">
-          {r.record?.realised_usd != null ? (
-            <Prov source="RayTrack ledger (now)" chain={r.chain} subject={r.wallet}
-                  method="The realised result of every graded completed position that closed in the window, summed."
-                  basis={`${num(r.record.graded)} graded in ${H}`}>
-              <span className={r.record.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.record.realised_usd)}</span>
-            </Prov>
-          ) : <NoRecord rec={r.record} error={d?.record_error} brief />}
-          {r.realised_usd != null && (
-            <span className="muted small">lifetime {usd(r.realised_usd)}</span>
+          <span>{r.graded_positions != null ? `${num(r.graded_positions)} closed` : "—"}</span>
+          {r.lifetime?.tokens != null && (
+            <span className="muted small">{plural(r.lifetime.tokens, "token")}</span>
           )}
         </span>
       ) },
     { key: "consistency", label: "Consistency",
-      hint: "Over the whole recorded history (the ledger now): the profit factor, and how much of the profit one trade or one token carries. Withheld under the sample a ratio needs. Concerns are the stored verdict's.",
+      hint: "Profit factor, and how much of the profit the best trade carries -- a wallet living on one lucky trade is not consistent.",
       sort: (r) => (r.lifetime?.state === "measured" ? r.lifetime.outlier_share_pct : null),
       cell: (r) => {
         const life = r.lifetime;
         const flags = (r.concerns ?? []).filter((c) => CONSISTENCY_CONCERNS.includes(c));
+        if (life?.state !== "measured") {
+          return <span className="muted small" title={life?.why || undefined}>—</span>;
+        }
         return (
           <span className="stack">
-            {/* One short line per figure: on one line the cell was the
-                widest in the table (469px at 1280). */}
-            {life?.state === "measured" ? (
-              <>
-                {life.profit_factor != null
-                  ? <span className="small">PF {life.profit_factor.toFixed(2)}</span>
-                  : <span className="small set-why" title={life.profit_factor_note ?? undefined}>
-                      PF {life.profit_factor_note ?? "undefined"}</span>}
-                {life.outlier_share_pct != null && (
-                  <span className="muted small">best trade {life.outlier_share_pct.toFixed(0)}% of profit</span>
-                )}
-                {life.best_token_share_pct != null && (
-                  <span className="muted small">best token {life.best_token_share_pct.toFixed(0)}%</span>
-                )}
-              </>
-            ) : <NoRecord rec={life} error={d?.record_error} />}
-            {flags.length > 0 && (
-              <span className="qchips">
-                {flags.map((c) => <Badge key={c} tone="warn">{word(c)}</Badge>)}
-              </span>
-            )}
+            <span className="small">
+              {life.profit_factor != null ? `PF ${life.profit_factor.toFixed(1)}` : "PF —"}
+              {life.outlier_share_pct != null ? ` · best trade ${life.outlier_share_pct.toFixed(0)}%` : ""}
+            </span>
+            {flags.length > 0 && <span className="muted small">{flags.map(word).join(", ")}</span>}
           </span>
         );
       } },
-    behaviour,
-    { ...category, label: "Characteristics" },
-    confidence,
-    { key: "activity", label: "Recent activity",
-      hint: "The stored activity verdict (against the wallet's own rhythm) and its newest recorded trade.",
+    { key: "activity", label: "Last trade", align: "right",
+      hint: "The newest recorded trade, and what the wallet is (dormant, whale...) -- never how good it is.",
       sort: (r) => r.last_trade_ts ?? null,
-      cell: (r) => (r.activity_state || r.last_trade_ts ? (
+      cell: (r) => (
         <span className="stack">
-          {r.activity_state && (
-            <Badge tone={QUALITY_TONES.activity[r.activity_state] ?? "muted"}>{word(r.activity_state)}</Badge>
-          )}
-          {r.last_trade_ts ? <span className="muted small">last trade {ago(r.last_trade_ts)} ago</span>
-            : <span className="muted small">no recorded trade</span>}
+          <span>{r.last_trade_ts ? `${ago(r.last_trade_ts)} ago` : <span className="muted">—</span>}</span>
+          {r.characteristics?.length ? <CharacteristicChips labels={r.characteristics} /> : null}
         </span>
-      ) : <DataState state="unknown" note="No activity verdict and no recorded trade were read." />) },
-    // Secondary: one tick away in COLUMNS, never drawn by default.
-    { ...evidence, secondary: true },
-    { ...quality, secondary: true },
-    { ...why, label: "Why (stored)", secondary: true },
-    { ...worth, secondary: true },
-    { ...follow, secondary: true },
-    { ...firstTx, secondary: true },
-    { key: "seen", label: "Last sighting", align: "right", secondary: true,
-      hint: "When RayTrack last saw the wallet anywhere (an alert, a scan) — a sighting, not a trade.",
-      cell: (r) => (r.last_seen ? `${ago(r.last_seen)} ago` : <span className="muted">—</span>) },
-    { ...observations, secondary: true },
+      ) },
     { key: "actions", label: "", cell: trackCell },
   ];
 
   return (
     <>
       <StaleNote reads={[{ what: `the ${title.toLowerCase()} list`, ...live }]} />
-      <p className="muted small set-blurb">{blurb}</p>
+      {blurb && <p className="muted small set-blurb">{blurb}</p>}
       <div className="filters wrap">
         <ChainTabs feature={feature} value={String(f.chain)}
                    onChange={(v) => setF((o) => ({ ...o, chain: v }))} />
-        <Segmented label="Order" value={String(f.order)}
-                   onChange={(v) => setF((o) => ({ ...o, order: v }))}
-                   options={orders.map((o) => [o, ORDER_WORDS[o] ?? o] as [string, string])} />
+        {/* No Order on Good (the owner, 2026-10-14: "order, it's not
+            needed"): the list runs best evidence first inside each
+            section, and every column still sorts on a click. */}
+        {!good && (
+          <Segmented label="Order" value={String(f.order)}
+                     onChange={(v) => setF((o) => ({ ...o, order: v }))}
+                     options={orders.map((o) => [o, ORDER_WORDS[o] ?? o] as [string, string])} />
+        )}
         {controls?.(d ?? null)}
       </div>
       <Panel
@@ -499,16 +512,26 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
               rows={p.rows}
               columns={good ? goodColumns : setColumns}
               dense
-              // The good layout scrolls in its own box even when short, so
-              // the scrollbar and the ◀ ▶ jumps are on screen with the
-              // pinned wallet column; its own id, so a chooser state saved
-              // for the old columns never hides the new ones.
+              // Good: every column is shown, so no chooser (no tableId) --
+              // "everything has to be visible when I open" it.
               box={good ? true : undefined}
-              tableId={good ? "good-wallets" : `set-${label.toLowerCase()}`}
+              tableId={good ? undefined : `set-${label.toLowerCase()}`}
               rowKey={(r) => `${r.chain}:${r.wallet}`}
               onRow={(r) => peek("wallet", r.chain, r.wallet)}
+              // GOOD: ONE list divided by how each wallet was found (the
+              // 2026-10-14 report) -- Top traders, Notable holders, Other --
+              // each header counting its group over the whole roster.
+              section={good && p.grouped ? (r) => {
+                const k = r.found_group ?? "other";
+                return { key: k, label: <>{p.group_labels?.[k] ?? r.found_label ?? k}
+                  <span className="muted"> · {num(p.groups?.[k] ?? null)}</span></> };
+              } : undefined}
               empty={p.error ?? empty ?? `No wallet's stored verdict is marked ${word(label)} yet. Verdicts are written for wallets with recorded trades as the evaluator reaches them.`}
-              note={tableNote ?? "From the stored quality verdicts — the rows the overview tile counts. A dash is unknown, never zero."}
+              note={[
+                good ? "" : (tableNote ?? "From the stored quality verdicts — the rows the overview tile counts. A dash is unknown, never zero."),
+                good && p.groups_error ? `Not divided: ${p.groups_error}.` : "",
+                good && p.truncated ? `Grouped over the first ${num(p.grouped_max ?? null)} wallets of the roster only — the sections may be missing some.` : "",
+              ].filter(Boolean).join(" ")}
             />
           )}
         </Body>

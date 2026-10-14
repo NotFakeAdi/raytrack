@@ -41,7 +41,7 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/WalletTrackPanel.tsx` | The wallet tracking form, built from `/intel/tracking/vocabulary` |
 | `src/components/TokenWallets.tsx` | A token's observed wallets, twelve views over one batched fetch |
 | `src/components/QuickView.tsx` | Slide-over quick views for token, wallet and alert. Mounted ONCE in `App.tsx`; any page opens one with `usePeek()` → `?peek=kind:chain:id`. Stored reads only |
-| `src/components/ChainTabs.tsx` | ALL · SOLANA · ETHEREUM · BASE · BNB · ROBINHOOD, from the backend's registry, bound to `chain` in the URL (or controlled). `feature=` hides the chains that feature is UNSUPPORTED on (named in a `.chain-note` with the server's why) and marks UNAVAILABLE ones; the map is `services/coverage.chain_features`, served on `/chains`. `useChainSupport(feature)` is the one reader (ChainOptions, Discovery, Top traders, Tracked, Run check now) |
+| `src/components/ChainTabs.tsx` | ALL · SOLANA · ETHEREUM · BASE · BNB · ROBINHOOD, from the backend's registry, bound to `chain` in the URL (or controlled). `feature=` offers ONLY the chains whose feature is OK (UNKNOWN before the map answers) -- UNSUPPORTED and UNAVAILABLE are both hidden, no "not offered" chip, and no strip at all for one chain (owner, 2026-10-14: "add only chains which are valid and supported"); the map is `services/coverage.chain_features`, served on `/chains`. `useChainSupport(feature)` is the one reader (ChainOptions, Discovery, Top traders, Tracked, Run check now) |
 | `src/components/ClearFilters.tsx` | Active filters as removable chips plus Clear all; each removal also drops `offset`/`page` |
 | `src/components/Pager.tsx` | "1–100 of 3,654" with first/previous/next/last, for endpoints that return `total` |
 | `src/lib/icons.tsx` | The stroke icon set and the RayTrack mark. Nav icons are named here, not typed as glyphs |
@@ -101,13 +101,13 @@ renders its generic "Nothing recorded yet." for `state === "empty"` before the
 children run, so a page that explains its emptiness (Watchers: why 0, what to
 do, three buttons) must not pass `isEmpty`.
 
-**A chain control hides only what the code cannot do.** The owner: show
-only the chains a Wallets feature genuinely serves, never drop a working
-one unverified. `ChainTabs feature=` hides UNSUPPORTED (no code path) and
-nothing else: a missing key or a refused plan is UNAVAILABLE -- shown,
-marked, the env var named -- and a budget (cooldowns, Zerion's day) is not
-a capability at all, or tabs would come and go and stored rows would be
-orphaned. A new wallet page passes the feature it lists; a new feature gets
+**A chain tab is a chain that works.** The owner (2026-10-14): "add only
+chains which are valid and supported". `ChainTabs feature=` offers a chain
+only when its feature is OK (UNKNOWN before the map answers): UNSUPPORTED
+(no code path) and UNAVAILABLE (no key) are both hidden, with no chip, and
+a single chain draws no strip. A chain the URL carries stays lit, saying
+why. A budget (cooldowns, Zerion's day) is still not a capability, or tabs
+would come and go. A new wallet page passes the feature it lists; a new feature gets
 a cell in `chain_features` read from the operation's own predicate, never
 a typed chain list in the page.
 
@@ -259,8 +259,8 @@ restyling them. `test_the_wallet_page_keeps_the_layout_the_owner_chose`
 pins it.
 
 **The Wallets workspace is four tabs.** All wallets (`wallets`) | Good
-wallets (`good-wallets`) | Top traders (`top-traders`, the top 30 traders of
-every scanned token) | Tracked. More holds the RESEARCH views -- Dormant,
+wallets (`good-wallets`) | Top traders (`top-traders`, the GOOD wallets found
+among a scanned token's top traders) | Tracked. More holds the RESEARCH views -- Dormant,
 Freshies, Whales (with its Rich tab), Worth watching (`worth-watching`) --
 then the P&L leaderboard (`top-wallets`, renamed so "top traders" means only
 a play's top 30) and Candidates (the 2026-10-11 spec: "More: Dormant,
@@ -281,7 +281,49 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   own page (`WorthWatching.tsx`, `members("WATCH")`), linked from the
   header. Its rows still carry `tier`/`tier_why`, so the shared list draws
   the Tier cell there.
-- **The Good table is the owner's twelve columns** (`WalletSetTable`
+- **Good wallets is ONE list divided by how each wallet was found** (the
+  2026-10-14 report: "top trader good wallets and notable wallets from a
+  play in a single category along with other wallets, with a divider"):
+  Top traders -> Notable holders -> Other, a `DataTable section=` header row
+  per group counted from the payload's `groups` (the server's
+  `found_groups`, the whole roster read in the same request, `truncated`
+  said, never silent). A column sort orders INSIDE a section, never across.
+  Found both ways = once, under Top traders, an "also a holder" chip.
+  Display only: the rows are the roster whatever the group.
+- **The Top traders tab is ONE table** (same report: "only show top trader
+  good wallets, not to scan top traders ... why would I need 2 plays or 3
+  plays? ... keep it very simple"): `/wallets/top-traders` =
+  `members(GOOD, found="top_traders", order="pnl")` -- wallet, chain, found
+  on (token, "#3 of 41", +N), P&L on token (`RankPnl`), P&L %, 30D win rate,
+  lifetime realised, Track -- and ONE muted counts line (good / not good /
+  still being checked / not read yet / could not be judged). One
+  `useLive`, no toggles.
+  The walk form, Repeat traders, Every play and Recent walks are gone (walk
+  from Discovery's Find, walks are in Scan History; the `/plays*` and
+  `/toptraders/runs*` routes stay for exports). `?run=<id>` redirects to
+  `/admin/discovery?run=<id>` (a walk's run page); Scan History opens every
+  run there.
+- **A Discovery run LEADS with "Good wallets from this play"**
+  (`PlayGoodWallets`, from `run.wallet_check.good_wallets` -- `role`,
+  `trader` figures, `position_usd`): the outcome line, then Top traders
+  (P&L $ and %) and Notable holders (position), each wallet + figure + why
+  + Track. Everything else for a run (counts, Wallet check, category
+  tiles, holder tables, the walk's table) is inside ONE collapsed
+  `<details className="run-more">` "Show every wallet from this scan" --
+  kept, not deleted. Find defaults to both (the served `default`).
+- **SUPERSEDED (owner, 2026-10-14: "minimize everything ... everything
+  has to be visible when I open the actual wallet category"):** the Good
+  table is now ONE compact set, every column visible, no chooser (no
+  `tableId`), no secondary columns, no Order, no blurb, no note: wallet
+  (chain dot, "also a holder"), why it's good, win rate 30D · 60D · 90D
+  (each row's OWN three windows, `records` from `_attach_records`, a dash
+  with its why when not measured), realised (lifetime, 30D under it),
+  trades (closed, tokens), consistency (PF, best-trade share), last trade
+  (+ characteristics), Track. The page has no window selector, no Tracked
+  filter, no "how wallets get checked" panel and no Run check (All wallets
+  keeps it); recent changes are the five newest. The bullets below are
+  the 2026-10-11 history.
+- **The Good table was the owner's twelve columns** (`WalletSetTable`
   `layout="good"`): wallet, chain, quality (`good_label` + `good_why`), win
   rate for the window, completed · tokens, realised, consistency,
   behaviour, characteristics, confidence, recent activity, Track. Every

@@ -5088,7 +5088,10 @@ def top_traders_card(res: dict, page: int = 0) -> str:
         ("Ranked by total P&amp;L on <b>this token only</b> — realised + "
          "open bag (unrealised, " + _tt_mark_note(mk) + ")"
          # Only a walk ranked over the union says so (`by_total` stored).
-         + (f"; the top {rcap} by realised stay in too."
+         + (f"; the top {rcap} by realised stay in too"
+            + (", and the best returns on $"
+               f"{float(res.get('return_min_cost_usd') or 0):,.0f}+ cost."
+               if res.get("return_extra") else ".")
             if res.get("by_total") is not None else ".")
          if by_total else
          "Ranked by realised P&amp;L on <b>this token only</b>.")

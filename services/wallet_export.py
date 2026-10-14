@@ -2153,6 +2153,9 @@ CHARACTERISTIC_COLUMNS = [
     # why, and the roster's quality word. Blank on a characteristic list.
     ("tier", "tier"), ("tier_why", "why this tier"),
     ("good_label", "roster quality"),
+    # Good wallets' sections (the 2026-10-14 report): how RayTrack found the
+    # wallet -- top trader / notable holder / other -- display only.
+    ("found_label", "found as"), ("also_holder", "also a notable holder"),
     # The page's win-rate window (the 2026-10-11 spec), from the same
     # `window_records` the page draws: blank unless the page asked for a
     # window, and a state + reason where the window has no finding --
@@ -2204,6 +2207,9 @@ def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
         x = dict(r)
         rec = x.pop("record", None)
         life = x.pop("lifetime", None)
+        # The best top-trader play is a nested record the file has no
+        # column for; the section it puts the row in is `found_label`.
+        x.pop("play", None)
         if got.get("horizon"):
             rec = rec or {}
             life = life or {}

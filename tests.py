@@ -12813,6 +12813,73 @@ def _tt_market(reading):
     return calls, restore
 
 
+def test_owner_top_traders_are_found_by_pnl_dollars_and_pnl_percent_never_dust():
+    """The 2026-10-14 report: "if we find 25 top traders based on pnl $ and
+    pnl % ...". The pool is the top N by total P&L $ UNION the top N by
+    realised (the review's rule, kept) UNION the top N by return % -- but a
+    return counts only over at least TOPTRADERS_PCT_MIN_COST_USD ($250) of
+    priced cost, so a $5 buy sold at 50x (+4,900%) cannot flood it. Shown in
+    total-$ order; every row keeps realised, unrealised, total and return %
+    apart; an unknown return is never ranked."""
+    import asyncio
+    import os
+    from services import top_traders as tt
+    t0 = 1_760_000_000
+    big = [_tt_wallet(600 + i) for i in range(8)]      # $5,000 -> $6,000
+    pct_w, dust = _tt_wallet(650), _tt_wallet(651)
+    unpriced = _tt_wallet(652)
+    txs = []
+    for i, w in enumerate(big):
+        txs.append(_tt_tx(f"pb{i}a", t0 + 100 + i, w, "buy", 1000, sol=50.0))
+        txs.append(_tt_tx(f"pb{i}b", t0 + 900 + i, w, "sell", 1000, sol=60.0))
+    # $300 -> $900: +$600 (below every dollar cut), +200% over $300 of cost.
+    txs.append(_tt_tx("pp1", t0 + 200, pct_w, "buy", 1000, sol=3.0))
+    txs.append(_tt_tx("pp2", t0 + 950, pct_w, "sell", 1000, sol=9.0))
+    # $5 -> $250: +4,900%, over $5 of cost -- dust.
+    txs.append(_tt_tx("pd1", t0 + 210, dust, "buy", 1000, sol=0.05))
+    txs.append(_tt_tx("pd2", t0 + 960, dust, "sell", 1000, sol=2.5))
+    # Bought in a token nobody prices: its return is unknown, never ranked.
+    txs.append(_tt_tx("pu1", t0 + 220, unpriced, "buy", 1000,
+                      pay_mint=_TT_MSOL, pay_qty=9.0))
+    txs.append(_tt_tx("pu2", t0 + 970, unpriced, "sell", 1000, sol=99.0))
+    txs.sort(key=lambda x: -x["timestamp"])
+    restore = _tt_stub(txs)
+    saved = os.environ.pop("TOPTRADERS_PCT_MIN_COST_USD", None)
+    try:
+        trades = asyncio.run(tt.price_legs(tt.legs_of(txs, _TT_MINT)))
+        got = tt.rank(trades, _TT_MINT, limit=5)
+        os.environ["TOPTRADERS_PCT_MIN_COST_USD"] = "0"
+        no_floor = tt.rank(trades, _TT_MINT, limit=5)
+    finally:
+        restore()
+        if saved is None:
+            os.environ.pop("TOPTRADERS_PCT_MIN_COST_USD", None)
+        else:
+            os.environ["TOPTRADERS_PCT_MIN_COST_USD"] = saved
+    rows = {r["wallet"]: r for r in got["rows"]}
+    check("the high-% trader above the cost floor is in the pool, kept for "
+          "its return, ranked after the dollar winners",
+          (pct_w in rows, rows.get(pct_w, {}).get("kept_for"),
+           rows.get(pct_w, {}).get("rank"), got["return_extra"]),
+          (True, "return", 6, 1))
+    check("the dust 50x below the floor is not, and an unknown return never is",
+          (dust in rows, unpriced in rows), (False, False))
+    check("the floor is what keeps the dust out",
+          dust in {r["wallet"] for r in no_floor["rows"]}, True)
+    check("the dollar cut and the realised cut are as before",
+          (got["by_total"], got["candidate_cap"], got["realised_cap"],
+           got["return_cap"], got["return_min_cost_usd"]), (5, 5, 5, 5, 250.0))
+    p = rows[pct_w]
+    check("its row keeps realised, unrealised, total and return % apart",
+          (p["realised_usd"], p["unrealised_usd"], p["total_usd"],
+           p["return_pct"], p["return_cost_usd"]), (600.0, None, 600.0, 200.0, 300.0))
+    check("shown in total-$ order",
+          [r["total_usd"] for r in got["rows"]]
+          == sorted((r["total_usd"] for r in got["rows"]), reverse=True), True)
+    check("and the walk says why it was kept",
+          "top return % on this token" in tt._because(p, 5), True)
+
+
 def test_owner_plain_scan_keeps_todays_card_and_walk_while_modes_are_opt_in():
     """Owner, 2026-10-11: "/scan <CA> notable | traders | both", with plain
     /scan unchanged. Through the REAL router (`commands.handle`): no word is
@@ -13600,6 +13667,105 @@ def test_owner_every_found_wallet_record_carries_its_provenance():
     check("the export carries the same provenance",
           [x for x in ("verdict label", "verdict reason", "history coverage",
                        "found from", "trader found by run") if x not in head], [])
+
+
+def test_owner_discovery_defaults_to_both_and_leads_with_the_plays_good_wallets():
+    """The 2026-10-14 report: "when I go on discovery, it scans both, puts
+    wallets based on their discovery ... if we find 25 top traders based on
+    pnl $ and pnl %, we might get 2-5 good wallets, from notable wallets,
+    might get 2-3 good wallets, I need them all together ... I dont want
+    100 new infos and toggles." Find defaults to BOTH; a run page LEADS with
+    "Good wallets from this play" in two divisions -- Top traders with P&L $
+    and % on the token, Notable holders with their position -- each with why
+    it qualified and Track, beside the run's outcome line; everything else
+    the page shows for a run is behind ONE collapsed "Show every wallet from
+    this scan". The figures come from the run's own check (`run_check`),
+    found both ways = once, under Top traders."""
+    # `_restores_admin_env` is defined further down the file: applied at
+    # call time, not as a decorator (a decorator runs at import).
+    _restores_admin_env(_discovery_lead)()
+
+
+def _discovery_lead():
+    import io
+    import time as _t
+    from data import plays as P
+    from services import top_traders as TT, wallet_discovery as WD
+    from services import wallet_roster as WR
+    client, h = _admin_client("disc-lead.db")
+    now = int(_t.time())
+    WR.build(now=now - 10)
+    TG, TB, HG, HN = (_roster_wallet("Lead", k) for k in range(1, 5))
+    for w in (TG, TB, HG):
+        WR.observe("solana", w, _roster_put(w, _roster_q("PROVEN")), now=now)
+    WR.observe("solana", HN, _roster_put(HN, _roster_q("PROMISING")), now=now)
+    tok = "LeadTok" + "t" * 37
+    # The token's traders, walked by a Discovery "top traders" ask -- the
+    # walk `_discovery_traders` counts as this token's.
+    walk = TT.open_run("solana", tok, source="DISCOVERY_TRADERS")
+    WD.finish_run(walk, counts={"qualified": 30})
+    P.record("solana", tok, P.TOP_TRADERS, [
+        {"wallet": TG, "rank": 1, "realised_usd": 1200.0, "total_usd": 1200.0,
+         "pnl_basis": "realised", "return_pct": 140.0, "invested_usd": 860.0,
+         "evidence": {"sells": 2}},
+        {"wallet": TB, "rank": 4, "realised_usd": None, "unrealised_usd": 800.0,
+         "total_usd": 800.0, "pnl_basis": "unrealised", "return_pct": None,
+         "invested_usd": 400.0, "still_holding": True,
+         "evidence": {"sells": 0}}],
+        role=P.TRADER, symbol="LEAD", run_id=walk)
+    scan = WD.start_run("solana", tok, symbol="LEAD")
+    WD._persist(scan, "solana", [
+        {"wallet": HG, "rank": 1, "token_metrics": {"usd": 7000.0,
+                                                    "scan": {"worth_usd": 90000.0}}},
+        {"wallet": TB, "rank": 2, "token_metrics": {"usd": 1500.0}},
+        {"wallet": HN, "rank": 3, "token_metrics": {"usd": 3000.0}}])
+    WD.finish_run(scan, counts={"holders_read": 50, "notable": 3})
+    run = client.get(f"/admin/api/discovery/runs/{scan}", headers=h).json()
+    chk = run.get("wallet_check") or {}
+    good = [(g["wallet"], g["role"], g["also_holder"]) for g in chk.get("good_wallets") or []]
+    check("the play's good wallets: top traders first by P&L, then holders; "
+          "found both ways once, as a top trader",
+          good, [(TG, "traders", False), (TB, "traders", True), (HG, "holders", False)])
+    by = {g["wallet"]: g for g in chk["good_wallets"]}
+    check("a top trader carries its P&L $ and % on the token, unknown kept unknown",
+          ((by[TG]["trader"]["total_usd"], by[TG]["trader"]["return_pct"],
+            by[TG]["trader"]["realised_state"]),
+           (by[TB]["trader"]["total_usd"], by[TB]["trader"]["return_pct"],
+            by[TB]["trader"]["realised_state"], by[TB]["trader"]["still_holding"])),
+          ((1200.0, 140.0, "realised"), (800.0, None, "none", True)))
+    check("a notable holder carries its position and worth from the scan",
+          (by[HG]["position_usd"], by[HG]["worth_usd"]), (7000.0, 90000.0))
+    check("why each qualified is the roster's own words; the not-good holder "
+          "is never named",
+          (bool(by[TG]["why"]), HN in by), (True, False))
+    check("and the outcome line says good were found",
+          (chk.get("mode"), (chk.get("outcome") or {}).get("code")),
+          ("both", "GOOD_FOUND"))
+    check("Find defaults to both: the served default",
+          [m["key"] for m in WD.modes_vocabulary() if m["default"]], ["both"])
+    src = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page falls back to both too",
+          'modes.find((m) => m.default)?.key || "both"' in src, True)
+    body = src.split("{run && (", 1)[1]
+    lead = body.index("<PlayGoodWallets")
+    more = body.index('<details className="run-more">')
+    check("a run LEADS with its good wallets, then ONE collapsed disclosure",
+          (lead < more, "<summary>Show every wallet from this scan</summary>" in body,
+           '<details className="run-more" open' in body),
+          (True, True, False))
+    check("everything else for a run is behind it, not deleted",
+          all(body.index(x) > more for x in (
+              "<Kpi label=\"Top holders read\"", "<WalletCheckPanel",
+              'className="cat-tiles"', "<TopTradersPanel")), True)
+    panel = src.split("function PlayGoodWallets", 1)[1].split("\nfunction ", 1)[0]
+    check("two divisions, each compact: wallet, figure, why, Track",
+          ('"Top traders"' in panel, '"Notable holders"' in panel,
+           '["Wallet", "P&L on token", "P&L %", "Why it qualified", ""]' in panel,
+           '["Wallet", "Position", "Why it qualified", ""]' in panel,
+           "<TrackButton" in panel, "out.text" in panel),
+          (True, True, True, True, True, True))
+    check("a division with none still being checked never says not good",
+          "still being checked (waiting is never" in panel, True)
 
 
 def test_dashboard_discovery_mode_control_reads_the_served_modes():
@@ -34455,8 +34621,14 @@ def test_refresh_now_reaches_the_discovery_page():
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     check("Discovery reads the refresh tick",
           "const { tick } = useRefresh();" in page, True)
-    for dep in ("[loadRecent, tick]", "[run, query, load, tick]", "[run, recDays, tick]"):
+    # Keyed on the run's id since the 2026-10-14 report, when the open run
+    # itself is re-read on the tick (its good wallets move as they are
+    # judged): keyed on the object, that re-read read the wallets twice.
+    for dep in ("[loadRecent, tick]", "[runId, walkRun, query, load, tick]",
+                "[runId, walkRun, recDays, tick]"):
         check(f"and its reads follow it: {dep}", dep in page, True)
+    check("and the open run is re-read on it",
+          "if (!tick || !runParam) return;" in page, True)
 
 
 def test_one_webhook_set_and_no_script_that_overwrites_it():
@@ -44491,11 +44663,15 @@ def test_wallet_pages_hide_chains_their_feature_cannot_serve_and_say_why():
           ('const hidden = rows.filter((r) => cell(r)?.state === "UNSUPPORTED");' in tabs,
            'const shown = rows.filter((r) => cell(r)?.state !== "UNSUPPORTED");' in tabs),
           (True, True))
-    check("an UNAVAILABLE chain stays, marked, its title the server's why",
-          ('unavailable ? "unavailable" : ""' in tabs, "fc?.why" in tabs), (True, True))
-    check("the hidden chains are named after the tabs, with every why",
-          ('className="chain-note small muted"' in tabs, "<ChainNote support={support} />" in tabs,
-           "cell(r)?.why" in tabs), (True, True, True))
+    # Changed deliberately (owner, 2026-10-14: "sol eth base robinhood, add
+    # only chains which are valid and supported"): the TABS offer only a
+    # chain whose feature is OK (UNKNOWN before the map answers), with no
+    # "not offered here" chip, and no strip at all for a single chain.
+    check("the tabs offer only chains whose feature works",
+          ('return !feature || !st || st === "OK" || st === "UNKNOWN";' in tabs,
+           "<ChainNote support={support} />" in tabs,
+           "offered.length <= 1 && !stray) return null" in tabs),
+          (True, False, True))
     check("a chain the URL carries and the page does not offer stays lit, saying why",
           ("const stray = current && !offered.includes(current)" in tabs,
            "· not offered" in tabs, "title={`${strayWhy}" in tabs), (True, True, True))
@@ -44532,14 +44708,17 @@ def test_wallet_pages_hide_chains_their_feature_cannot_serve_and_say_why():
           ('selected?.discover?.state === "UNAVAILABLE"' in disc, "|| keyless}" in disc,
            "selected?.discover?.why" in disc), (True, True, True))
     tt = src("pages/TopTraders.tsx")
-    check("Top traders reads which chains a walk reads from the server",
-          ('useChainSupport("top_traders")' in tt, "Solana only: no free source" in tt),
-          (True, False))
+    # The Top traders tab lists good wallets now; the walk form (and its
+    # chain note) went with the 2026-10-14 report.
+    check("Top traders has no walk form and no typed chain sentence",
+          ("Find top traders" in tt, "Solana only: no free source" in tt),
+          (False, False))
     check("Tracked's EVM segment says why it is saved, not streamed, in the server's words",
           'useChainSupport("track_alerts")' in src("pages/TrackedWallets.tsx"), True)
     check("Run check now names the chains it queues, from the map",
           ('useChainSupport("check")' in src("components/WalletCheck.tsx"),
-           "chain={chain}" in src("pages/GoodWallets.tsx")), (True, True))
+           '<CheckNowButton chain={String(f.chain || "")} />' in src("pages/Wallets.tsx")),
+          (True, True))
 
     css = _css_code()
     check("the note and the marked tab are styled (an undefined class fails silently)",
@@ -47438,6 +47617,212 @@ def test_the_operator_cleanup_and_discovery_routes_answer_and_record_who():
     wc.CHUNK_PAUSE_S = 0.05
 
 
+def _found_seed(tag: str):
+    """Good wallets found three ways, through the real writers: two top
+    traders of walked tokens (one also kept as a notable holder), a good
+    notable holder, a good wallet found only as a winner's early buyer, one
+    found no way at all -- and a top trader that is NOT good and one with
+    no verdict yet. Returns the wallets and the two tokens."""
+    import time as _t
+    from data import plays as P
+    from services import top_traders as TT, wallet_discovery as WD
+    from services import wallet_roster as WR
+    now = int(_t.time())
+    WR.build(now=now - 10)
+    T1, T2, NG, PEND, HOLD, EARLY, OTH = (_roster_wallet(tag, k)
+                                          for k in range(1, 8))
+    for w in (T1, T2, HOLD, EARLY, OTH):
+        WR.observe("solana", w, _roster_put(w, _roster_q("PROVEN")), now=now)
+    WR.observe("solana", NG, _roster_put(NG, _roster_q("PROMISING")), now=now)
+    tok_a, tok_b = f"{tag}TokA" + "a" * 36, f"{tag}TokB" + "b" * 36
+    walk_a = TT.open_run("solana", tok_a)
+    WD.finish_run(walk_a, counts={"qualified": 41})
+    walk_b = TT.open_run("solana", tok_b)
+    WD.finish_run(walk_b, counts={"qualified": 30})
+    P.record("solana", tok_a, P.TOP_TRADERS, [
+        {"wallet": T1, "rank": 2, "realised_usd": 600.0, "unrealised_usd": 300.0,
+         "total_usd": 900.0, "pnl_basis": "realised+unrealised",
+         "return_pct": 150.0, "invested_usd": 400.0, "still_holding": True,
+         "evidence": {"sells": 1, "kept_for": "total"}},
+        {"wallet": T2, "rank": 5, "realised_usd": 300.0, "total_usd": 300.0,
+         "pnl_basis": "realised", "return_pct": 60.0, "invested_usd": 500.0,
+         "evidence": {"sells": 2}},
+        {"wallet": NG, "rank": 1, "realised_usd": 5000.0, "total_usd": 5000.0,
+         "pnl_basis": "realised", "return_pct": 90.0, "invested_usd": 5500.0},
+        {"wallet": PEND, "rank": 3, "realised_usd": 800.0, "total_usd": 800.0,
+         "pnl_basis": "realised", "return_pct": 80.0, "invested_usd": 1000.0}],
+        role=P.TRADER, symbol="TOKA", run_id=walk_a)
+    P.record("solana", tok_b, P.TOP_TRADERS, [
+        {"wallet": T2, "rank": 1, "realised_usd": 1500.0, "total_usd": 1500.0,
+         "pnl_basis": "realised", "return_pct": 300.0, "invested_usd": 500.0,
+         "evidence": {"sells": 1}}],
+        role=P.TRADER, symbol="TOKB", run_id=walk_b)
+    # A winner's early buyer is not a top trader: Other.
+    P.record("solana", tok_b, P.WINNER_EXCAVATION,
+             [{"wallet": EARLY, "entry_rank": 1}], role=P.EARLY_BUYER,
+             symbol="TOKB")
+    scan = WD.start_run("solana", tok_a, symbol="TOKA")
+    WD._persist(scan, "solana", [
+        {"wallet": HOLD, "rank": 1, "token_metrics": {"usd": 7000.0}},
+        {"wallet": T1, "rank": 2, "token_metrics": {"usd": 900.0}}])
+    WD.finish_run(scan, counts={"holders_read": 50, "notable": 2})
+    return {"T1": T1, "T2": T2, "NG": NG, "PEND": PEND, "HOLD": HOLD,
+            "EARLY": EARLY, "OTH": OTH}, (tok_a, tok_b)
+
+
+@_restores_admin_env
+def test_owner_top_traders_tab_lists_only_good_wallets_found_as_top_traders():
+    """The 2026-10-14 report, on a screenshot of this tab (a walk form,
+    "Repeat traders across plays" with AT LEAST 2/3/5 plays, "Every play"
+    with five toggles, "Recent walks"): "in this category, only show top
+    trader good wallets, not to scan top traders ... the dashboard is full
+    of noise ... why would I need 2 plays or 3 plays? ... keep it very
+    simple." The tab is ONE table, read through the production route: the
+    good-wallet roster's wallets found among a scanned token's top traders
+    (`wallet_overview.good_top_traders` -> `members(GOOD, found=
+    "top_traders", order="pnl")`), best P&L on that token first, each with
+    its token, its rank of the walk, P&L $ and % apart, the 30D win rate and
+    lifetime realised; under it ONE line of counts. A trader that is not
+    good, or still being checked, is counted and never listed; a good
+    holder is not a top trader."""
+    import io
+    from ops import qa
+    from services import wallet_overview as WO
+    client, h = _admin_client("tt-good-tab.db")
+    W, _toks = _found_seed("TTab")
+    WO.clear_cache()
+    got = client.get("/admin/api/wallets/top-traders", headers=h).json()
+    rows = got.get("rows") or []
+    check("only good wallets found as top traders, best P&L on the token first",
+          (got.get("ok"), [r["wallet"] for r in rows]), (True, [W["T2"], W["T1"]]))
+    check("never the not-good trader, one still being checked, a good holder, "
+          "a winner's early buyer or a good wallet found no way",
+          {W[k] for k in ("NG", "PEND", "HOLD", "EARLY", "OTH")}
+          & {r["wallet"] for r in rows}, set())
+    t2, t1 = rows
+    check("each names the token it was found on, its rank of that walk, +N more",
+          ((t2["play"]["symbol"], t2["play"]["rank"], t2["play"]["of"], t2["plays"]),
+           (t1["play"]["symbol"], t1["play"]["rank"], t1["play"]["of"], t1["plays"])),
+          (("TOKB", 1, 30, 2), ("TOKA", 2, 41, 1)))
+    check("P&L on the token said apart: total, realised, the open bag, return %",
+          (t1["play"]["total_usd"], t1["play"]["realised_usd"],
+           t1["play"]["unrealised_usd"], t1["play"]["return_pct"],
+           t1["play"]["realised_state"], t1["play"]["open_unmarked"]),
+          (900.0, 600.0, 300.0, 150.0, "realised", False))
+    check("with the 30D window record from the members batch and the lifetime "
+          "realised from the stored verdict",
+          (got["horizon"], "record" in t1, t1["realised_usd"]), ("30d", True, 42600.0))
+    # PEND has no verdict and was never put in the reading line: "not read
+    # yet", never "not good" -- and never "being checked" either.
+    check("one honest line: good, not good, still being checked -- waiting is "
+          "never 'not good'",
+          {k: (got.get("counts") or {}).get(k) for k in
+           ("tokens", "traders", "good", "not_good", "checking", "not_read",
+            "no_verdict")},
+          {"tokens": 2, "traders": 4, "good": 2, "not_good": 1, "checking": 0,
+           "not_read": 1, "no_verdict": 0})
+    check("the tab and Good wallets' Top traders section are one roster read",
+          sorted(r["wallet"] for r in WO.members("GOOD", limit=50)["rows"]
+                 if r.get("found_group") == "top_traders"),
+          sorted([W["T1"], W["T2"]]))
+    src = io.open("dashboard/web/src/pages/TopTraders.tsx", encoding="utf-8").read()
+    check("the page reads only that route: one clock, one table",
+          (src.count("useLive<"), '"/wallets/top-traders"' in src,
+           src.count("<DataTable")), (1, True, 1))
+    check("the walk form, repeat traders, every play, recent walks and their "
+          "toggles are off the page",
+          [s for s in ('title="Walk a token"', 'title="Repeat traders across plays"',
+                       'title="Every play"', 'title="Recent walks"', "/plays/repeat",
+                       "/toptraders/runs", "<Segmented", "Find top traders")
+           if s in src], [])
+    check("the columns the owner named, the wallet pinned, Track on each row",
+          [k for k in ('label: "Wallet", sticky: true', 'label: "Chain"',
+                       'label: "Found on"', 'label: "P&L on token"',
+                       'label: "P&L % on token"', "Win rate · ${H}",
+                       'label: "Realised · lifetime"', "<TrackButton",
+                       "<CountsLine c={p.counts} />") if k not in src], [])
+    check("an old link to a walk opens that walk's run page",
+          "<Navigate to={`/admin/discovery?run=${runId}`} replace />" in src, True)
+    check("and Scan History opens every run on its run page",
+          "/admin/top-traders?run=" in io.open(
+              "dashboard/web/src/pages/Scans.tsx", encoding="utf-8").read(), False)
+    check("the QA contract is the new page's: its table, its empty sentence",
+          (qa.CONTRACTS["top-traders"]["primary"],
+           qa.CONTRACTS["top-traders"]["empty_ok"][0] in src),
+          (["main table, main .empty"], True))
+
+
+@_restores_admin_env
+def test_owner_good_wallets_are_one_list_divided_by_how_each_was_found():
+    """The 2026-10-14 report: "it scans both, puts wallets based on their
+    discovery i.e. top trader good wallets and notable wallets from a play
+    in a single category along with other wallets, with a divider ... I
+    need them all together." The Good wallets read returns every roster
+    wallet in ONE list, Top traders -> Notable holders -> Other, each row's
+    `found_group` and the per-group counts in the same read; a wallet found
+    both ways is listed once, under Top traders, `also_holder`. Grouping is
+    display only -- the rows are exactly the roster -- and a read cut at the
+    cap says so."""
+    import io
+    from services import wallet_overview as WO, wallet_roster as WR
+    client, h = _admin_client("good-groups.db")
+    W, _toks = _found_seed("Grp")
+    WO.clear_cache()
+    got = WO.members("GOOD", limit=50)
+    order = [(r["wallet"], r["found_group"]) for r in got["rows"]]
+    check("one list: top traders, then notable holders, then the rest",
+          [g for _w, g in order],
+          ["top_traders", "top_traders", "holders", "other", "other"])
+    check("every roster wallet once -- grouping never adds or drops one",
+          (sorted(w for w, _g in order), got["total"], WR.good_count()),
+          (sorted(W[k] for k in ("T1", "T2", "HOLD", "EARLY", "OTH")), 5, 5))
+    check("found both ways: once, under Top traders, also a holder",
+          {r["wallet"]: r["also_holder"] for r in got["rows"]
+           if r["found_group"] == "top_traders"}, {W["T1"]: True, W["T2"]: False})
+    check("a winner's early buyer and a wallet found no way are Other",
+          {r["wallet"] for r in got["rows"] if r["found_group"] == "other"},
+          {W["EARLY"], W["OTH"]})
+    check("each group counted over the whole roster, in the same read",
+          (got["groups"], got["group_order"], got["grouped"], got["truncated"]),
+          ({"top_traders": 2, "holders": 1, "other": 2},
+           ["top_traders", "holders", "other"], True, False))
+    page2 = WO.members("GOOD", limit=2, offset=2)
+    check("a later page keeps the sections' order and the whole roster's counts",
+          ([r["found_group"] for r in page2["rows"]], page2["groups"]["top_traders"]),
+          (["holders", "other"], 2))
+    r = client.get("/admin/api/intel/characteristic/GOOD?horizon=30d",
+                   headers=h).json()
+    check("the route serves the groups with the win rate, no second read",
+          (r["groups"], [x["found_group"] for x in r["rows"]][:3],
+           all("record" in x for x in r["rows"])),
+          ({"top_traders": 2, "holders": 1, "other": 2},
+           ["top_traders", "top_traders", "holders"], True))
+    f = client.get("/admin/api/intel/characteristic/GOOD/export?fmt=csv",
+                   headers=h)
+    check("the export says how each wallet was found",
+          ("found as" in f.text.splitlines()[0], "Notable holders" in f.text),
+          (True, True))
+    saved = WO.GROUPED_MAX
+    WO.GROUPED_MAX = 3
+    try:
+        cut = WO.members("GOOD", limit=50)
+    finally:
+        WO.GROUPED_MAX = saved
+    check("a roster read cut at the cap says so, never silently",
+          (cut["truncated"], len(cut["rows"]), cut["total"]), (True, 3, 5))
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    table, dt, page = (src("components/WalletSetTable.tsx"),
+                       src("components/DataTable.tsx"), src("pages/GoodWallets.tsx"))
+    check("the page draws ONE table with a header per section, counted, and "
+          "the both-ways chip",
+          ("section={good && p.grouped ?" in table, "p.groups?.[k]" in table,
+           ">also a holder</Badge>" in table, 'className="table-section"' in dt,
+           'layout="good"' in page),
+          (True, True, True, True, True))
+    check("a sort never interleaves the sections",
+          "first.get(section(a)?.key" in dt, True)
+
+
 def test_pgcheck_seeds_through_the_real_writers_and_sweeps_every_router():
     """When the pattern fixtures were deleted in .387, pgcheck fell from 54
     routes / 440 statements to 5 / 39 -- a Postgres check of almost
@@ -48775,8 +49160,13 @@ def test_the_wallet_intelligence_screens_are_registered_and_careful():
           '"/intel/discovery-effectiveness"' in eff and "unknown, not a miss" in eff,
           True)
     tt = src("pages/TopTraders.tsx")
+    # Its own empty sentence (why there are none yet), not Body's generic
+    # one: since the 2026-10-14 report the page is one table, so the
+    # explanation rides the table's `empty` and no `isEmpty` replaces it.
     check("Top Traders says when a refresh failed, and when there is nothing",
-          "<StaleNote" in tt and "isEmpty:" in tt, True)
+          ("<StaleNote" in tt, "isEmpty:" in tt,
+           'empty="No good wallet has been found among' in tt),
+          (True, False, True))
 
 
 
@@ -53527,8 +53917,10 @@ def test_every_wallet_row_the_owner_named_has_the_nickname_pencil():
                              [l[:40] for l in links if _re.search(
                                  r"edit=\{\s*false\s*\}", l)]), (True, []))
     top = io.open(base + "pages/TopTraders.tsx", encoding="utf-8").read()
-    check("Top traders: on each of its three tables",
-          top.count("<WalletLink") >= 3, True)
+    # ONE table since the 2026-10-14 report ("keep it very simple"): the
+    # good wallets found as top traders -- the pencil rides its one wallet cell.
+    check("Top traders: its one table names each wallet with the pencil",
+          top.count("<WalletLink") >= 1, True)
     ui = io.open(base + "lib/ui.tsx", encoding="utf-8").read()
     check("WalletLink's pencil is on unless a caller turns it off",
           ("edit = true" in ui,
@@ -57790,7 +58182,9 @@ def test_owner_discovery_ca_checks_both_top_holders_and_top_traders():
     check("the run payload carries the linked walk, done, with its 30",
           (tb.get("state"), tb.get("walk_run_id") == Q.for_run(run_id)["walk_run_id"],
            len(tb.get("rows") or []), tb.get("found_via"),
-           (tb.get("page") or "").startswith("/admin/top-traders?run=")),
+           # The walk's own run page: the Top traders tab lists good
+           # wallets, not walks (the 2026-10-14 report).
+           (tb.get("page") or "").startswith("/admin/discovery?run=")),
           ("done", True, 30, "Discovery", True))
     check("and the panel's own route says the same",
           (panel.get("state"), len(panel.get("rows") or [])), ("done", 30))
@@ -58159,7 +58553,9 @@ def test_owner_empty_run_page_heads_a_walk_as_the_walk_of_its_scan():
     check("the page heads a walk as the walk of its scan, with its own tiles",
           ('label="Traders seen"' in src, 'label="With a P&L"' in src,
            "holder scan #{run.asked_by_run.id}" in src,
-           "if (run && !isWalk(run)) load(" in src,
+           # Keyed on the run's id since the 2026-10-14 report (the open
+           # run is re-read on the refresh tick): still no holders for a walk.
+           "if (runId && !walkRun) load(" in src,
            "{!isWalk(run) && <>" in src),
           (True, True, True, True, True))
     _st_reset()
@@ -58298,9 +58694,14 @@ def test_owner_empty_top_30_traders_rank_by_total_pnl_not_realised_alone():
                if r["wallet"] == H[0]), (100.0, "unrealised"))
     ttx = io.open("dashboard/web/src/pages/TopTraders.tsx", encoding="utf-8").read()
     dsx = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
-    check("both pages show realised and unrealised as their own columns",
-          ('label: "Unrealised"' in ttx, "function RankPnl" in ttx,
-           '"P&L on token", "Realised", "Unrealised"' in dsx), (True, True, True))
+    # The Top traders tab (one table since the 2026-10-14 report) draws the
+    # total with realised and the open bag named beneath it (`RankPnl`);
+    # the run page's every-wallet table keeps them as their own columns.
+    check("both pages show realised and unrealised apart",
+          ("function RankPnl" in ttx, "<RankPnl r={r.play} />" in ttx,
+           " · open {usd(r.unrealised_usd)}" in ttx,
+           '"P&L on token", "Realised", "Unrealised"' in dsx),
+          (True, True, True, True))
     from services import wallet_export as WX
     play_cols = [c for _k, c in S.PLAY_COLUMNS]
     found_cols = [k for k, _c in WX.DISCOVERED_COLUMNS]
@@ -58551,10 +58952,13 @@ def test_review_a_sale_nobody_priced_is_realised_unknown_not_nothing():
     check("every surface gates 'nothing realised' on the wallet never selling",
           (ttx.count('<NoRealised r={r} none="nothing realised" />'),
            'why="nothing realised"' in ttx,
+           # The tab's return % too: unknown when it sold unpriced, "not
+           # sold yet" when it never sold -- never a 0%.
+           "realisedUnknown(p)" in ttx and "not sold yet" in ttx,
            'r.realised_state === "unknown"' in dsx
            and ">realised unknown</span>" in dsx,
            "noRealised(r.trader)" in dwx, '"nothing" : "unpriced"' in dwx),
-          (2, False, True, True, False))
+          (1, False, True, True, True, False))
 
 
 def test_review_paper_gains_never_push_a_realised_winner_out_of_the_pool():
@@ -58724,8 +59128,10 @@ def test_review_the_mark_is_not_one_dust_trade():
     dsx = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     dwx = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
                   encoding="utf-8").read()
+    # The Top traders tab (one table since the 2026-10-14 report) says it on
+    # each open bag (`markTitle`); its run note went with the walk panel.
     check("every surface says what the bag was valued at",
-          ("the open bag valued at ${cov?.mark ?" in ttx, "markTitle(r)" in ttx,
+          ("open bag valued at ${price(r.mark_usd)}" in ttx, "markTitle(r)" in ttx,
            "the open bag valued at ${valued}" in dsx,
            "valued at ${price(r.trader.mark_usd)}" in dwx),
           (True, True, True, True))
@@ -60057,119 +60463,94 @@ def test_a_wallets_discovery_source_never_decides_its_quality_label():
                        "wallet_candidates", "registry") if k in blind], [])
 
 
-def test_the_good_wallets_table_leads_with_the_owners_twelve_columns_and_hides_the_rest():
-    """The 2026-10-11 spec's table, in the owner's order: 1 wallet and
-    nickname, 2 chain, 3 quality verdict, 4 win rate for the selected
-    window, 5 completed trades and distinct tokens, 6 realised P&L, 7
-    consistency / outlier dependence, 8 behaviour, 9 characteristics, 10
-    data confidence, 11 recent activity, 12 Track -- and every other column
-    `secondary`: in COLUMNS, hidden by default, so the table stops
-    overflowing sideways. The wallet column is pinned and the table scrolls
-    in its own box (a visible scrollbar and the jump arrows even on a short
-    roster), under its own chooser id so an old saved choice cannot hide a
-    new column. The reason cells clamp to two lines, with classes the
-    stylesheet defines."""
+def test_good_wallets_is_one_compact_table_with_every_column_visible():
+    """Owner, 2026-10-14, on the Good wallets page: "Keep this simple, dont
+    add how its checked, minimize everything and fill with information
+    which is usefull. on top, order, it's not needed ... it's getting too
+    noisey, everything has to be visible when I open the actual wallet
+    category". The Good table is a fixed set of useful columns -- wallet
+    (chain dot inside), why it's good, the 30D / 60D / 90D win rates,
+    realised, trades, consistency, last trade, Track -- with NO secondary
+    columns and NO chooser, no Order control, no blurb and no jargon note
+    under it. It still scrolls in its own box with the wallet pinned."""
     import io
     import re
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     table = src("components/WalletSetTable.tsx")
     block = table.split("const goodColumns: Column<SetRow>[] = [", 1)[1].split(
         "\n  ];\n", 1)[0]
-    consts = dict(re.findall(r'const (\w+): Column<SetRow> = \{ key: "(\w+)"', table))
-    starts = list(re.finditer(r'^    (?:\{ key: "(\w+)"|\{ \.\.\.(\w+)|(\w+),)',
-                              block, re.M))
-    entries = []
-    for i, m in enumerate(starts):
-        text = block[m.start():starts[i + 1].start() if i + 1 < len(starts) else None]
-        entries.append((m.group(1) or consts.get(m.group(2) or m.group(3)),
-                        "secondary: true" in text))
-    check("the owner's twelve, in the owner's order",
-          [k for k, sec in entries if not sec],
-          ["wallet", "chain", "verdict", "win_rate", "sample", "realised",
-           "consistency", "behaviour", "category", "confidence", "activity",
-           "actions"])
-    check("every other column is secondary: one tick away, never drawn",
-          sorted(k for k, sec in entries if sec),
-          sorted(["evidence", "quality", "why", "worth", "follow", "first_tx",
-                  "seen", "observations"]))
+    keys = re.findall(r'^    \{ key: "(\w+)"', block, re.M)
+    check("the useful columns, in order, every one visible",
+          keys, ["wallet", "verdict", "win_rate", "realised", "trades",
+                 "consistency", "activity", "actions"])
+    check("no secondary column: nothing is hidden behind a chooser",
+          "secondary: true" in block, False)
+    check("no chooser on Good (no tableId), still its own scroll box",
+          ("tableId={good ? undefined : `set-${label.toLowerCase()}`}" in table,
+           "box={good ? true : undefined}" in table), (True, True))
     wallet = block.split('key: "wallet"', 1)[1].split("\n    {", 1)[0]
-    check("the wallet column is pinned, and the chain is its own column",
-          (bool(re.match(r', label: "Wallet", sticky: true', wallet)),
-           "<Chain" in wallet), (True, False))
-    dt = src("components/DataTable.tsx")
-    check("the chooser's baseline hides a secondary column",
-          ("secondary?: boolean" in dt,
-           "const shownByDefault = (c: { secondary?: boolean }) => !c.secondary;" in dt,
-           'tableId ?? "", given, shownByDefault,' in dt), (True, True, True))
-    check("the good layout scrolls in its own box under its own chooser id",
-          ("box={good ? true : undefined}" in table,
-           'tableId={good ? "good-wallets" : `set-${label.toLowerCase()}`}' in table),
+    check("the wallet is pinned and carries its chain as a dot",
+          ('sticky: true' in wallet, "<Chain chain={r.chain} />" in wallet),
           (True, True))
-    css = src("styles.css").split("/* ---- walletui ---- */", 1)[1]
+    check("no Order control on Good",
+          ("{!good && (" in table and '<Segmented label="Order"' in table), True)
+    check("no blurb and no note under the Good table",
+          ("{blurb && <p" in table,
+           'good ? "" : (tableNote ??' in table), (True, True))
+    page = src("pages/GoodWallets.tsx")
+    check("the page is the list: no how-it's-checked panel, no Run check, no "
+          "window selector, no Tracked filter",
+          ("HowWalletsGetChecked" in page, "CheckNowButton" in page,
+           '<Segmented label="Win rate"' in page, '"tracked"' in page),
+          (False, False, False, False))
+    check("and the roster changes are the five newest",
+          "d.events.slice(0, 5)" in page, True)
+    css = src("styles.css")
     check("the classes the cells use are defined",
-          (".set-why {" in css, "-webkit-line-clamp: 2" in css, ".wr-cell {" in css),
+          (".wr-trio {" in css, ".wr-one {" in css, ".set-why {" in css),
           (True, True, True))
-    check("and the other lists keep their own columns",
-          ("const setColumns: Column<SetRow>[] = [" in table,
-           "columns={good ? goodColumns : setColumns}" in table), (True, True))
+    check("the other lists keep their own columns",
+          "columns={good ? goodColumns : setColumns}" in table, True)
 
 
-def test_the_win_rate_selector_is_url_state_and_reaches_the_list_and_the_export():
-    """The spec: a "Quick 30D / 60D / 90D win-rate selector; changing it
-    must actually change the win-rate column AND its underlying
-    calculation". The window is URL state (`horizon`, which keeps the
-    page), offered from the server's own windows (the page's fallback is
-    held to `wallet_overview.WIN_HORIZONS`), sent to the list AND the
-    export, and the cell draws the reason -- never a 0% -- when the record
-    is not measured."""
-    import inspect
+def test_every_good_wallet_row_shows_its_own_30_60_90_win_rate():
+    """Same report: "winrate etc. it's gonna be wallet specific". There is
+    no page-wide window selector; each row prints its OWN 30D, 60D and 90D
+    win rate, all three from the same cached ledger read
+    (`wallet_overview._attach_records` puts every window on the row as
+    `records`), and a window that is not measured is a dash with its reason
+    on hover -- never 0%. The page asks the list for the first window so
+    the records are attached, and the fallback windows are the server's."""
     import io
     import re
-    from dashboard import api as dapi
-    from services import wallet_export as WX, wallet_overview as WO
+    from services import wallet_overview as WO
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     page = src("pages/GoodWallets.tsx")
-    check("the window is URL state, 30D by default",
-          'useUrlState<string>("horizon", "30d", WIN_HORIZONS)' in page, True)
     fallback = re.search(r"const WIN_HORIZONS = \[([^\]]*)\] as const", page)
-    check("the page's fallback windows are the server's",
+    check("the page's windows are the server's",
           re.findall(r'"(\w+)"', fallback.group(1)) if fallback else None,
           list(WO.WIN_HORIZONS))
-    check("the selector offers the server's windows once it has answered",
-          ('<Segmented label="Win rate" value={horizon} onChange={setHorizon}' in page,
-           "(d?.horizons ?? WIN_HORIZONS).map(" in page,
-           'layout="good"' in page, "horizon={horizon}" in page),
-          (True, True, True, True))
-    check("a window change keeps the page (horizon is in KEEPS_PAGE)",
-          '"horizon"' in src("lib/urlstate.ts").split("KEEPS_PAGE", 1)[1].split("\n", 1)[0],
-          True)
+    check("the list is asked for the first window, so records ride the rows",
+          ("horizon={WIN_HORIZONS[0]}" in page, 'layout="good"' in page),
+          (True, True))
+    import inspect
+    attach = inspect.getsource(WO._attach_records)
+    check("every window rides the row from the same cache entry",
+          'x["records"] = ({h: e.get(h) for h in WIN_HORIZONS} if e else None)'
+          in attach, True)
     table = src("components/WalletSetTable.tsx")
-    check("the window goes to the list and the export",
-          ("...(horizon ? { horizon } : {})," in table,
-           "filterParams({ ...f, ...scope, limit: PAGE, offset })" in table,
-           "filterParams({ ...f, ...scope, fmt })" in table), (True, True, True))
     good = table.split("const goodColumns: Column<SetRow>[] = [", 1)[1].split(
         "\n  ];\n", 1)[0]
-    cell = good.split('key: "win_rate"', 1)[1].split('{ key: "sample"', 1)[0]
-    check("a measured window shows its rate, anything else its reason",
-          ('r.record?.state === "measured" && r.record.win_rate != null' in cell,
-           "<NoRecord rec={r.record} error={d?.record_error} />" in cell,
-           "label: H ? `Win rate · ${H}` : \"Win rate\"" in cell),
+    cell = good.split('key: "win_rate"', 1)[1].split('{ key: "realised"', 1)[0]
+    check("each row draws all three windows",
+          ('const WR_WINDOWS = ["30d", "60d", "90d"];' in table,
+           "WR_WINDOWS.map((h) =>" in cell), (True, True))
+    check("a measured window shows its rate; anything else a dash with why",
+          ('x?.state === "measured" && x.win_rate != null' in cell,
+           '<span className="muted">—</span>' in cell, "x?.why" in cell),
           (True, True, True))
     check("and nothing in the good columns falls back to zero",
           ("?? 0" in good, '"0%"' in table, "|| 0" in good), (False, False, False))
-    norec = table.split("function NoRecord", 1)[1].split("\n}\n", 1)[0]
-    check("the reason is a DataState with its why",
-          ("<DataState state={state} note={rec.why || undefined} />" in norec,
-           '<DataState state="unavailable"' in norec), (True, True))
-    check("the route and the export accept exactly the server's windows",
-          ("_wo.WIN_HORIZONS" in inspect.getsource(dapi._walletui_horizon),
-           "horizon=_walletui_horizon(horizon)" in inspect.getsource(
-               dapi.intel_characteristic),
-           "horizon=_walletui_horizon(horizon)" in inspect.getsource(
-               dapi.intel_characteristic_export),
-           "horizon" in inspect.signature(WX.gather_characteristic).parameters),
-          (True, True, True, True))
 
 
 @_restores_admin_env
@@ -60266,12 +60647,14 @@ def test_the_good_wallets_page_reads_the_roster_and_offers_track():
     page = src("pages/GoodWallets.tsx")
     check("the list is the roster, through the one shared list",
           ('<WalletSetTable' in page, 'label="GOOD"' in page,
-           "tracked={tracked}" in page, "\n        track\n" in page),
-          (True, True, True, True))
+           "\n        track\n" in page), (True, True, True))
     check("with the recent-changes panel moved here", "<RosterChanges" in page, True)
-    check("the Tracked filter is URL state: All / Not tracked yet",
-          ('useUrlState<string>("tracked", "all", ["all", "no"])' in page,
-           '"Not tracked yet' in page), (True, True))
+    # The Tracked filter left the page (owner, 2026-10-14: "minimize
+    # everything"): a row says "tracked" or offers Track, and the header
+    # counts the ones not tracked yet. The shared list keeps the param.
+    check("no Tracked filter on the page any more",
+          ('useUrlState<string>("tracked"' in page, "tracked={tracked}" in page),
+          (False, False))
     check("the header says N good, M not tracked yet, and a rebuild",
           ("not tracked yet" in page, 'd.baseline !== "LIVE"' in page,
            "being rebuilt after a rules change" in page,
@@ -60539,14 +60922,16 @@ def test_the_good_wallets_page_answers_the_owners_asks_on_screen():
           ('"GOOD_OR_WATCH"' in page, 'label="WATCH"' in page,
            'useUrlState<string>("tier"' in page, "TIER_LABEL" in page,
            "d.tiers" in page), (False, False, False, False, False))
-    check("the controls still count from the list's own payload",
-          ("controls={(d) =>" in page, "d?.not_tracked != null" in page,
-           "d?.horizons ?? WIN_HORIZONS" in page), (True, True, True))
+    # Changed deliberately (owner, 2026-10-14: "dont add how its checked,
+    # minimize everything"): the Good page has no controls row of its own,
+    # no "how wallets get checked" panel and no Run check -- both stay on
+    # All wallets, and the panel component is kept for it.
+    check("no controls, no how-it's-checked panel, no Run check on Good",
+          ("controls={(d) =>" in page, "HowWalletsGetChecked" in page,
+           "CheckNowButton" in page), (False, False, False))
     check("and worth watching is one link away, in its research view",
           'to="/admin/worth-watching"' in page, True)
-    check("one roster clock still: the panel rides that read",
-          (page.count("useLive<"), "<HowWalletsGetChecked check={roster.data?.check} />" in page,
-           "<CheckNowButton nextAllowedAt=" in page), (1, True, True))
+    check("one roster clock still", page.count("useLive<"), 1)
     table = src("components/WalletSetTable.tsx")
     check("the shared list draws the tier and its why, and the controls",
           ('key: "tier", label: "Tier"' in table, "r.tier_why" in table,

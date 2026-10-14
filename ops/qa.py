@@ -130,10 +130,16 @@ CONTRACTS: dict = {
                        "primary": ["main table, main .empty"],
                        "empty_ok": ["No wallet is worth watching yet"]},
     # Back on the Wallets strip (owner, 2026-10-10: "I can't even see top
-    # traders list? where is it"). The walk form is always drawn.
-    "top-traders": {"purpose": "the top 30 traders of every scanned token, "
-                               "ranked by total P&L on the token",
-                    "primary": ["main .panel, main table, main .empty"]},
+    # traders list? where is it"), and ONE table since the 2026-10-14
+    # report ("only show top trader good wallets, not to scan top traders"):
+    # no walk form, no repeat-trader or every-play panels. Empty is
+    # legitimate until a walked trader passes the Good wallets rule.
+    "top-traders": {"purpose": "the good wallets found among a scanned "
+                               "token's top traders, best P&L on that token "
+                               "first, with how many are good, not good or "
+                               "still being checked",
+                    "primary": ["main table, main .empty"],
+                    "empty_ok": ["No good wallet has been found among"]},
     # The page, not the dead table behind the old name: Scan History
     # reads `discovery_runs`, which is the only ledger with a writer.
     "scans": {"purpose": "every scan that has been run, and by whom "

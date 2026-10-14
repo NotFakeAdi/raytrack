@@ -2640,6 +2640,30 @@ def intel_wallets_overview(chain: str | None = None,
     return _wo.overview(chain=chain or None)
 
 
+# ---- top traders ----
+#
+# The Top traders tab (the 2026-10-14 report: "in this category, only show
+# top trader good wallets, not to scan top traders"): the good-wallet
+# roster's wallets that a scan found among a token's top traders, best P&L
+# on that token first, with one line of honest counts. Stored reads and the
+# cached ledger batch only; no provider. The walk form, the repeat-trader
+# and every-play panels left the page; their routes below stay for the
+# exports and Scan History.
+
+@router.get("/wallets/top-traders")
+def wallets_top_traders(chain: str | None = None,
+                        authorization: str | None = Header(default=None)):
+    """Good wallets found as a top trader of a scanned token
+    (`wallet_overview.good_top_traders`): one row per wallet, its best play
+    (token, rank, P&L $ and % on it), its 30D win rate and lifetime
+    realised, and `counts` -- from the top traders of N scanned tokens, how
+    many are good, not good, or still being checked."""
+    _auth(authorization)
+    from services import wallet_overview as _wo
+    ch = (chain or "").strip().lower() or None
+    return _wo.good_top_traders(ch)
+
+
 # ---- roster ----
 #
 # The good-wallet roster (.399): how many wallets are good now and the latest
@@ -2672,7 +2696,8 @@ def wallets_roster(chain: str | None = None,
     # "M not tracked yet" in the tab's header, from the list's own reader
     # under its own filter, so the header and "Not tracked yet" agree. A
     # failed read is None ("could not be read"), never 0.
-    nt = _wo.members(_wo.GOOD, ch, limit=1, tracked="no") or {}
+    nt = _wo.members(_wo.GOOD, ch, limit=1, tracked="no",
+                     grouped=False) or {}
     out["not_tracked"] = None if nt.get("error") else nt.get("total")
     # "How wallets get checked" rides this read (the 2026-10-10 report), so
     # the Good wallets page keeps its one roster clock: the same status
@@ -3469,6 +3494,10 @@ def _top_traders_pool_rule() -> dict:
     return {"default": _tt.CANDIDATES, "large": _tt.large_pool(),
             "large_cap_usd": _tt.large_cap_usd(),
             "realised_extra_max": _tt.REALISED_EXTRA_MAX,
+            # Top traders by P&L $ AND P&L % (the 2026-10-14 report): the
+            # best returns over this much priced cost are kept beside them.
+            "return_extra_max": _tt.RETURN_EXTRA_MAX,
+            "return_min_cost_usd": _tt.pct_min_cost_usd(),
             "budget": {"default": _tt.walk_budget(_tt.CANDIDATES),
                        "large": _tt.walk_budget(_tt.large_pool())}}
 

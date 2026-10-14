@@ -300,14 +300,21 @@ whole set; `wallet_export.gather_discovered` passes both (its `**_ignored`
 would otherwise swallow them). `run(id)["wallet_check"]` (`run_check`,
 stored reads only) counts one run: found = kept holders + traders not
 already holders; read / waiting / failed / not_queued add up to found;
-judged; good, with the first 20 named. Waiting is never "not good".
+judged; good, up to `RUN_CHECK_NAMED` (50) named. Waiting is never "not
+good". Each named good wallet carries `role` (traders when found among the
+token's traders, `also_holder` when the scan kept it too -- once, never
+twice) with `trader` (`_trader_figures`: total / realised / open bag /
+return %, unknown kept unknown) or, for a holder, `position_usd` and
+`worth_usd` from the scan; ordered traders by P&L then holders by position.
+Discovery's run page leads with exactly these (the 2026-10-14 report).
 - **No candidate from repeat sightings.** `_propose_repeat_discoveries`
   (top holder in 3 tokens -> candidate, no record checked) is gone; a found
   wallet is good by its verdict, and leftover PENDING rows age out (14d).
 - **Each scan once in Scan History.** With no `source` filter, `_run_where`
   leaves out a TOPTRADERS walk linked to a scan (`top_traders_requests.
   walk_run_id`); a typed /toptraders walk stays, the TOPTRADERS filter
-  lists every walk, and a walk still opens by id (From Plays `?run=`).
+  lists every walk, and a walk still opens by id on its run page
+  (`/admin/discovery?run=`; an old Top traders `?run=` link redirects).
 - **"The latest run of a contract" is its latest HOLDER SCAN** (the
   2026-10-10 "empty" report: MAX(id) picked the scan's own walk -- "Scans
   2", "not ranked", a page of no holders). `recent_contracts` /
@@ -333,9 +340,18 @@ judged; good, with the first 20 named. Waiting is never "not good".
   `total_usd`, `pnl_basis` apart; `strong_of` still needs a realised exit
   (a paper gain is never strong). A walk stored before has no basis and
   every surface says realised. The review's rules, each with its test:
-  - **The pool is top N by total UNION top N by realised** (`kept_for`),
-    shown in total order. Cut by total alone, 35 paper-gain holders pushed
-    out 10 real +100% sellers: "Strong plays: 0" on the winning tokens.
+  - **The pool is top N by total UNION top N by realised UNION top N by
+    return %** (`kept_for` total / realised / return), shown in total order.
+    Cut by total alone, 35 paper-gain holders pushed out 10 real +100%
+    sellers: "Strong plays: 0" on the winning tokens. The return half (the
+    2026-10-14 report: "top traders based on pnl $ and pnl %") ranks
+    `return_pct` only where `return_cost_usd` -- the priced cost the return
+    is OVER, what its sales took out -- is >= `pct_min_cost_usd()`
+    (`TOPTRADERS_PCT_MIN_COST_USD`, $250): by % alone a $5 buy sold at 50x
+    fills every slot. Unknown return is never ranked. Both extra halves are
+    bounded at min(N, 30) (`REALISED_EXTRA_MAX`, `RETURN_EXTRA_MAX`), so a
+    walk adds at most N + 60 wallets to the scan line; the walk stores
+    `return_extra` / `return_cap` / `return_min_cost_usd` beside the rest.
   - **The mark is `_mark_of`**: the MEDIAN price of the newest
     `MARK_TRADES` (5) priced trades of >= `TOPTRADERS_MARK_MIN_USD` ($5) by
     non-infrastructure wallets, within `MARK_WINDOW_S` (1h) of the newest.
@@ -536,6 +552,26 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   (provenance) and is on Good only if its verdict passes `is_good`; adding
   a rejection veto would make triage, not quality, decide -- ask the owner
   first, and it would go in `judge` AND `VETO_SQL`.
+- **Good is grouped by how a wallet was found -- display only** (the
+  2026-10-14 report). `wallet_overview.found_groups` is the ONE decision:
+  top trader (a `wallet_plays` trader row; its best play by the walk's
+  total, "#rank of" the walk's `qualified`, `plays` = distinct tokens),
+  notable holder (`discovery_wallets` excluded=0 in a run with `notable`
+  set, never a TOPTRADERS run), else other; both ways = top trader,
+  `also_holder`. `members("GOOD")` reads the roster whole (`GROUPED_MAX`,
+  `truncated` when cut), groups, sorts Top traders -> Notable holders ->
+  Other (stable: `order` holds inside), counts `groups`, THEN slices the
+  page and reads the page's window records (`_attach_records`). A failed
+  group read is `groups_error` and an ungrouped list, never "other".
+  `grouped=False` skips it (the roster route's count). `judge` never reads
+  any of it.
+- **The Top traders tab is `good_top_traders`** = `members(GOOD,
+  found="top_traders", order="pnl", horizon="30d")` (best play total desc,
+  unknown last) + `trader_counts`: over every trader play, distinct tokens
+  and wallets, judged by `_verdict_states` -- good / not good / checking
+  (in the reading line, or read and awaiting a verdict) / not_read (never
+  queued: nothing is checking it) / no_verdict (read failed or no trades:
+  nothing to judge). Each said apart; never a second "good".
 - **The Good list's win rate is `wallet_overview.window_records`** (the
   30D/60D/90D selector): the page's wallets in ONE `wallet_ledger.ledgers`
   batch per chain (+ `wallet_quality.coverage_for` + `horizons`), cached

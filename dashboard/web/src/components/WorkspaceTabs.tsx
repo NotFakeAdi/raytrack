@@ -18,13 +18,13 @@
 // own: Patterns lives inside the Engine, and without the parent row there
 // was no way back to Signals from Archetypes except the browser's Back.
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
   pageByPath, tabLabel, workspaceByKey, workspaceMore, workspaceOf,
   workspaceTabs, type WorkspaceDef,
 } from "../lib/nav";
-import { useScrollFade } from "../lib/motion";
+import { usePresence, useScrollFade, useSwap } from "../lib/motion";
 
 function Strip({ ws, current, label }: {
   ws: WorkspaceDef; current: string; label?: string;
@@ -33,9 +33,17 @@ function Strip({ ws, current, label }: {
   // The fade on the edge that has more is what says a strip scrolls; the
   // comment on `.ws-tabs` promised it and nothing drew it.
   const fade = useScrollFade<HTMLElement>();
+  // The underline glides to the tab just opened (the 2026-10-14 UX brief's
+  // motion pass). No content fade here: a tab is a ROUTE, and the keyed
+  // `.route-view` already brings the page in.
+  const swap = useSwap<HTMLElement>(current, { fade: false });
+  const ref = useCallback((el: HTMLElement | null) => {
+    fade(el);
+    swap(el);
+  }, [fade, swap]);
   if (tabs.length < 2) return null;
   return (
-    <nav className="ws-tabs" ref={fade} aria-label={label ?? `${ws.title} sections`}>
+    <nav className="ws-tabs" ref={ref} aria-label={label ?? `${ws.title} sections`}>
       {tabs.map((p) => {
         // A nested workspace's HOME page appears in the parent strip too
         // (Patterns is a tab of the Engine and the home of its own
@@ -105,10 +113,17 @@ export default function WorkspaceTabs() {
  * opens from the keyboard with no focus trap to get wrong. It closes when
  * a page is chosen and whenever the route changes, and while one of its
  * pages is open it says which ("More · Operators") and is lit like a tab.
+ *
+ * It LEAVES the way it came (the review, 2026-10-15, L4): a native
+ * `<details>` hides its menu the instant it closes, so the summary's press
+ * is ours (`preventDefault`) and `open` stays set while `usePresence` plays
+ * the exit (`data-closing`). The keyboard still opens it: Enter and Space
+ * on a summary are a click.
  */
 function More({ ws, current }: { ws: WorkspaceDef; current: string }) {
   const pages = workspaceMore(ws);
   const [open, setOpen] = useState(false);
+  const menu = usePresence(open);
   const box = useRef<HTMLDetailsElement | null>(null);
   useEffect(() => setOpen(false), [current]);
   // A menu left open over the page after a click elsewhere, or that Escape
@@ -128,10 +143,14 @@ function More({ ws, current }: { ws: WorkspaceDef; current: string }) {
   }, [open]);
   const lit = pages.find((p) => p.path === current);
   return (
-    <details ref={box} className={lit ? "ws-more active" : "ws-more"} open={open}
+    <details ref={box} className={lit ? "ws-more active" : "ws-more"} open={menu.mounted}
              onToggle={(e) => setOpen((e.currentTarget as HTMLDetailsElement).open)}>
-      <summary>More{lit ? ` · ${tabLabel(lit)}` : ""}</summary>
-      <nav className="ws-more-menu" aria-label={`More ${ws.title} sections`}>
+      <summary onClick={(e) => {
+        e.preventDefault();
+        setOpen((o) => !o);
+      }}>More{lit ? ` · ${tabLabel(lit)}` : ""}</summary>
+      <nav className="ws-more-menu" aria-label={`More ${ws.title} sections`}
+           data-closing={menu.closing || undefined}>
         {pages.map((p) => (
           <Link key={p.path} to={`/admin/${p.path}`}
                 className={p.path === current ? "active" : ""}

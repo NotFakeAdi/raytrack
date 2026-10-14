@@ -26,9 +26,10 @@
 // FALLBACK below shows all five (a second, static copy of the map would be
 // the drift this replaces).
 
+import { useCallback, useRef } from "react";
 import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
-import { useScrollFade } from "../lib/motion";
+import { useScrollFade, useSwap } from "../lib/motion";
 
 const FALLBACK = ["solana", "ethereum", "base", "bnb", "robinhood"];
 
@@ -139,6 +140,23 @@ export default function ChainTabs({
   const current = value ?? fromUrl;
   const set = onChange ?? setUrl;
   const fade = useScrollFade<HTMLDivElement>();
+  // The lit chain glides and the list fades in once it lands, like the
+  // STATE and ACTIVITY strips in the same filter band (the review,
+  // 2026-10-15, L4: this strip snapped while they glided).
+  const swap = useSwap<HTMLDivElement>(current);
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    fade(el);
+    swap(el);
+  }, [fade, swap]);
+  // A RELOAD IS NOT "NO COUNTS" (the review, 2026-10-15, L1). Switching
+  // Good wallets from 30D to 60D re-reads the list, and while it loaded
+  // `only` was undefined -- every WORKING chain, which with one chain
+  // working is no strip -- so the strip vanished and came back. The counts
+  // are over the whole list, not the window or the chain, so the last ones
+  // stand until the next ones land. Never set: still "nothing hidden".
+  const lastOnly = useRef<string[] | undefined>(undefined);
+  if (only) lastOnly.current = only;
+  const rows = only ?? lastOnly.current;
   // ONLY CHAINS THAT WORK (the owner, 2026-10-14: "sol eth base robinhood,
   // add only chains which are valid and supported"). With a feature, a tab
   // is a chain whose feature is OK (or UNKNOWN, before the map answers);
@@ -149,12 +167,12 @@ export default function ChainTabs({
     return !feature || !st || st === "OK" || st === "UNKNOWN";
   }).map((r) => r.key);
   // AND HAS ROWS: a chain this list holds nothing on is not a tab either.
-  const offered = only ? works.filter((k) => only.includes(k)) : works;
+  const offered = rows ? works.filter((k) => rows.includes(k)) : works;
   // A chain the URL carries that this page does not offer stays visible and
   // lit, saying why -- never a silently empty list.
   const stray = current && !offered.includes(current) ? current : "";
   const strayRow = [...hidden, ...shown].find((r) => r.key === stray);
-  const strayWhy = (only && works.includes(stray))
+  const strayWhy = (rows && works.includes(stray))
     ? `nothing on this list is on ${stray.toUpperCase()}`
     : cell(strayRow)?.why
       ?? `${stray.toUpperCase()} is not one of the chains this page offers`;
@@ -163,11 +181,11 @@ export default function ChainTabs({
   // chain offered while rows sit on another (Ethereum UNAVAILABLE, its
   // stored verdicts still listed) makes ALL and SOLANA different lists, so
   // the strip stays.
-  const oneList = only ? only.length <= 1 : offered.length <= 1;
-  if (((feature && support.loaded) || only) && oneList && !stray) return null;
+  const oneList = rows ? rows.length <= 1 : offered.length <= 1;
+  if (((feature && support.loaded) || rows) && oneList && !stray) return null;
   return (
     <>
-      <div className="tabs chain-tabs" ref={fade} role="tablist" aria-label="Chain">
+      <div className="tabs chain-tabs" ref={ref} role="tablist" aria-label="Chain">
         {["", ...offered].map((c) => {
           const row = shown.find((r) => r.key === c);
           const fc = c ? cell(row) : undefined;

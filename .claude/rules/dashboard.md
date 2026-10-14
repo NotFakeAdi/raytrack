@@ -54,7 +54,7 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/Segmented.tsx` | A labelled segmented filter; `UrlSegmented` binds one to a URL key. Options can be disabled with a reason |
 | `src/components/WatchButton.tsx` | Start a watch from a token page, in a room from `/rooms` (never a typed chat id) |
 | `src/components/WalletQuality.tsx` | The quality engine's verdicts as separate chips, each with its WHY. Never one score |
-| `src/lib/motion.ts` | `useReveal` (one IntersectionObserver, plus the on-screen safety net), `useScrollFade`, `usePresence` (an overlay stays mounted `EXIT_MS` with `data-closing` so it can leave), and the reduced-motion switch |
+| `src/lib/motion.ts` | `useReveal` (one IntersectionObserver, plus the on-screen safety net), `useScrollFade`, `useSwap` (a Tabs / Segmented / ChainTabs / workspace strip whose VALUE changed: the lit marker glides as a three-slice `.glide` ghost -- caps translate, the middle scales x, so no edge stretches -- and what the strip controls -- the content after it in its flow container, never past a `.panel` -- fades in by opacity once it has LANDED: a follower showing `.skel`/`.skel-row`/`.fresh.loading` is waited for, or the fade plays on the placeholder and the rows snap in; read from the DOM, so pages need no edit; a hand-written `.tabs` gets the same from ONE click listener, a hook's strip is `data-swap`), `usePresence` (an overlay stays mounted `EXIT_MS` with `data-closing` so it can leave: the quick view, palette, Columns -- whose page room `data-cols-open` follows `mounted`, focus handed back first -- search, admin, events, nickname, More, the `useAnchorPopover` row menus; one `pop-out` rule, no press while leaving), `useLeave` (the same for a modal its OPENER mounts: Track, the roster dialog -- both refuse a submit while leaving -- and Confirm's armed row), `motionMs`/`motionEase` (script motion reads the CSS tokens), and the reduced-motion switch. Charts (`lib/charts.tsx`) move on a DATA change only: bars by FLIP from the sizes they computed, a line by a faded redraw; never `Spark` |
 | `src/lib/toast.tsx` | `toast.ok(msg)` / `toast.err(msg)`: ONE aria-live region (`<Toaster />`, mounted once in the shell outside `main`). The shared `Action` reports there too, because `onDone` often reloads away the row its inline "done" sat on |
 
 **Every page but the Command Centre is its own chunk.** `main.tsx` declares
@@ -200,7 +200,7 @@ beats them too (the `button` rule has element specificity), so a button-card
 sets its surface itself (`.quick-act`). Badge = status, tag = category,
 toggle chip = control; workspace tabs are underline NAVIGATION, `.tabs` is a
 filter. Anything that can open inside a scrolling table is FIXED (`Tip`,
-`useAnchorPopover`, portalled), never `position: absolute`.
+`useAnchorPopover`, portalled), never `position: absolute`. A fixed `Tip` is NOT portalled: an ancestor with a transform (a hover lift) becomes its containing block and stacking context, and the next card paints over it -- `.sum-tile` is `contain: layout` (the same box hovered or not) and rises to `--z-popover` while it holds an open tip (the 2026-10-15 review, M1).
 
 **Two themes, one token set (the 2026-10-14 brief, section 11;
 `test_the_dashboard_has_two_themes_from_one_token_set`).** The dark `:root`
@@ -220,7 +220,12 @@ choice is `raytrack.theme` (system|light|dark) in ONE store, `lib/theme.ts`
 (`useSyncExternalStore`), read by the top-bar toggle, the admin menu and
 Settings; it follows the OS live only while "system", and another tab's
 change through `storage`. A switch sets `data-theme-switching` for two
-frames so every 120ms colour transition does not play at once.
+frames so every 120ms colour transition does not play at once. Contrast
+is measured FROM THE TOKENS, translucent fills composited
+(`test_ux_light_theme_meets_aa_on_every_surface_it_draws`): every text
+token AA on every surface it is drawn on, in both themes; light `--faint`
+and the chain dots 3:1. A decoration drawn at a fraction of `--muted`'s
+opacity is under 3:1 -- use `--faint` (the unsorted `.sort-mark` was 1.97:1).
 
 **A width rule on `input` hits checkboxes too.** `.track-col input { width:
 100% }` made every checkbox fill its column and pushed the labels to the far

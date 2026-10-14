@@ -6,12 +6,13 @@
 // nothing", when the truth may be that nothing has been measured yet. `num()`
 // and `pct()` return a dash for null and undefined, and only for those.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { cloneElement, isValidElement, useCallback, useEffect, useLayoutEffect, useRef,
+  useState } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "./api";
 import { Freshness, useAgeSeconds, type FailureCause } from "./refresh";
-import { useReveal, useScrollFade } from "./motion";
+import { useLeave, usePresence, useReveal, useScrollFade, useSwap } from "./motion";
 import { useSecondTick } from "./ticker";
 import { useNickname } from "./nicknames";
 import { NicknameEditor } from "../components/NicknameEditor";
@@ -411,9 +412,16 @@ function useFloatTip(width = 300) {
  * portalled -- is inside in React's tree though not in the DOM's, and a
  * DOM `contains()` check closed the menu, and the modal with it, on the
  * first click in the modal. Scrolling or resizing re-places it.
+ *
+ * It LEAVES the way it came (the review, 2026-10-15, L4: the row menu
+ * vanished mid-frame while every other overlay faded out). `usePresence`
+ * keeps it mounted EXIT_MS; `portal` stamps `data-closing` on the menu and
+ * `at` keeps the last placement, so a closing menu stays where it was.
  */
 export function useAnchorPopover() {
   const [at, setAt] = useState<React.CSSProperties | null>(null);
+  const last = useRef<React.CSSProperties | null>(null);
+  if (at) last.current = at;
   const anchor = useRef<HTMLButtonElement | null>(null);
   const inside = useRef(false);
   const place = useCallback(() => {
@@ -426,6 +434,7 @@ export function useAnchorPopover() {
     });
   }, []);
   const open = at !== null;
+  const { mounted, closing } = usePresence(open);
   const close = useCallback((refocus = false) => {
     setAt(null);
     if (refocus) anchor.current?.focus();
@@ -451,13 +460,16 @@ export function useAnchorPopover() {
   }, [open, close, place]);
   return {
     open,
-    at,
+    at: mounted ? at ?? last.current : null,
     anchor,
     close,
     toggle: () => (open ? close() : place()),
     /** On the button and the menu: a press there is not "outside". */
     mark: () => { inside.current = true; },
-    portal: (node: React.ReactNode) => (at ? createPortal(node, document.body) : null),
+    portal: (node: React.ReactNode) => (mounted
+      ? createPortal(closing && isValidElement<{ "data-closing"?: boolean }>(node)
+        ? cloneElement(node, { "data-closing": true }) : node, document.body)
+      : null),
   };
 }
 
@@ -936,18 +948,31 @@ export function Confirm({
       </button>
     );
   return (
-    <span className="confirm" onClick={(e) => e.stopPropagation()}>
+    <Armed label={label} warning={warning} onCancel={() => setArmed(false)}
+           onConfirm={() => {
+             setArmed(false);
+             onConfirm();
+           }} />
+  );
+}
+
+/** The armed "Sure?" row. Cancel puts the button back the way the row
+ *  arrived (the review, 2026-10-15, L4: it rose in and snapped back):
+ *  `useLeave` plays the exit, then disarms. Its own component so the hook's
+ *  state goes with it -- every arming starts fresh. Yes acts at once; a
+ *  leaving row takes no second press, by mouse or key. */
+function Armed({ label, warning, onConfirm, onCancel }: {
+  label: string; warning: string; onConfirm: () => void; onCancel: () => void;
+}) {
+  const { leaving, leave } = useLeave(onCancel);
+  return (
+    <span className="confirm" data-closing={leaving || undefined}
+          onClick={(e) => e.stopPropagation()}>
       <span>Sure? {warning}</span>
-      <button
-        className="danger"
-        onClick={() => {
-          setArmed(false);
-          onConfirm();
-        }}
-      >
+      <button className="danger" onClick={() => { if (!leaving) onConfirm(); }}>
         Yes, {label.toLowerCase()}
       </button>
-      <button onClick={() => setArmed(false)}>Cancel</button>
+      <button onClick={leave}>Cancel</button>
     </span>
   );
 }
@@ -1044,8 +1069,15 @@ export function Tabs<T extends string>({
   options: readonly (T | [T, string])[];
 }) {
   const fade = useScrollFade<HTMLDivElement>();
+  // The lit tab glides and the content it switches fades in (the
+  // 2026-10-14 UX brief's motion pass) -- no page had to be edited.
+  const swap = useSwap<HTMLDivElement>(value);
+  const ref = useCallback((el: HTMLDivElement | null) => {
+    fade(el);
+    swap(el);
+  }, [fade, swap]);
   return (
-    <div className="tabs" ref={fade}>
+    <div className="tabs" ref={ref}>
       {options.map((o) => {
         const [v, label] = Array.isArray(o) ? o : [o, o];
         return (

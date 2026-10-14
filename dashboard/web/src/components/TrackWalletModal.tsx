@@ -24,7 +24,7 @@ import { createPortal } from "react-dom";
 import { ApiError } from "../lib/api";
 import { loadNicknames } from "../lib/nicknames";
 import { Icon } from "../lib/icons";
-import { EXIT_MS, reducedMotion } from "../lib/motion";
+import { useLeave } from "../lib/motion";
 import { useLive } from "../lib/refresh";
 import {
   isEvm, postTrack, trackPath,
@@ -110,20 +110,9 @@ export function TrackWalletModal({
   // IT LEAVES THE WAY IT ARRIVED. The quick view and the palette had an exit
   // (`usePresence`); this modal vanished mid-frame. Its opener owns the
   // mount, so the exit plays here: `data-closing` for EXIT_MS, then the
-  // opener's `onClose`. At once under reduced motion (`lib/motion.ts`).
-  const [leaving, setLeaving] = useState(false);
-  const leaveTimer = useRef<number | null>(null);
-  const finish = useRef(onClose);
-  finish.current = onClose;
-  const leave = () => {
-    if (leaveTimer.current !== null) return;
-    if (reducedMotion()) { finish.current(); return; }
-    setLeaving(true);
-    leaveTimer.current = window.setTimeout(() => finish.current(), EXIT_MS);
-  };
-  useEffect(() => () => {
-    if (leaveTimer.current !== null) window.clearTimeout(leaveTimer.current);
-  }, []);
+  // opener's `onClose`. At once under reduced motion. `useLeave` is the ONE
+  // copy (lib/motion.ts): the roster dialog, the same shell, uses it too.
+  const { leaving, leave } = useLeave(onClose);
   const closeRef = useRef(leave);
   closeRef.current = leave;
   useEffect(() => {
@@ -167,6 +156,8 @@ export function TrackWalletModal({
     setAlertsOn(ticked.includes(k) ? ticked.filter((x) => x !== k) : [...ticked, k]);
 
   const go = async (stop = false) => {
+    // Leaving: no submit (the roster dialog's gap, the review 2026-10-15).
+    if (leaving) return;
     setBusy(true);
     setErr(null);
     const thresholds: Record<string, number> = {};
@@ -365,7 +356,7 @@ export function TrackWalletModal({
 
             <div className="tw-actions">
               <button type="submit" className="primary"
-                      disabled={busy || !!noRoom || !!noOwner || !room}>
+                      disabled={busy || leaving || !!noRoom || !!noOwner || !room}>
                 {busy ? "saving…" : submitLabel ?? (evm ? "Save wallet" : "Track Wallet")}
               </button>
               <button type="button" className="ghost" onClick={leave}>Cancel</button>

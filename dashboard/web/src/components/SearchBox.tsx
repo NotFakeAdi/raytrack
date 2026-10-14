@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../lib/api";
+import { usePresence } from "../lib/motion";
 
 interface Hit {
   kind: "token" | "wallet" | "user" | "alert" | "scan";
@@ -68,6 +69,14 @@ export default function SearchBox() {
   const [cursor, setCursor] = useState(0);
   const nav = useNavigate();
   const box = useRef<HTMLDivElement>(null);
+  // The list leaves the way it came (the review, 2026-10-15, L4: it
+  // vanished mid-frame). While it leaves it keeps what it showed: picking a
+  // hit clears the query, and the emptied list would say "Nothing in the
+  // store matches that." on its way out.
+  const drop = usePresence(open);
+  const shown = useRef({ hits, reason, cursor });
+  if (open) shown.current = { hits, reason, cursor };
+  const view = open ? { hits, reason, cursor } : shown.current;
 
   // Debounced: a contract address is 42 keystrokes, and a request each would
   // be 42 queries to answer one question.
@@ -142,8 +151,8 @@ export default function SearchBox() {
               onClick={() => window.dispatchEvent(new Event("raytrack:palette"))}>
         <kbd>{IS_MAC ? "⌘" : "Ctrl"}</kbd><kbd>K</kbd>
       </button>
-      {open && (
-        <div className="search-drop">
+      {drop.mounted && (
+        <div className="search-drop" data-closing={drop.closing || undefined}>
           {/*
             §28: grouped by kind rather than one flat list. The keyboard still
             walks the FLAT order — `hits` stays the source of truth for the
@@ -152,16 +161,16 @@ export default function SearchBox() {
             That is why this renders from indices into `hits` rather than from
             a regrouped copy.
           */}
-          {hits.map((h, i) => (
+          {view.hits.map((h, i) => (
             <div key={`${h.kind}-${h.chain}-${h.id}`}>
-              {(i === 0 || hits[i - 1].kind !== h.kind) && (
+              {(i === 0 || view.hits[i - 1].kind !== h.kind) && (
                 <div className="hit-group">
                   {KIND_TITLE[h.kind] ?? h.kind}
-                  <i>{hits.filter((x) => x.kind === h.kind).length}</i>
+                  <i>{view.hits.filter((x) => x.kind === h.kind).length}</i>
                 </div>
               )}
               <button
-                className={i === cursor ? "hit on" : "hit"}
+                className={i === view.cursor ? "hit on" : "hit"}
                 onMouseEnter={() => setCursor(i)}
                 onClick={() => go(h)}
               >
@@ -172,11 +181,11 @@ export default function SearchBox() {
               </button>
             </div>
           ))}
-          {!hits.length && (
+          {!view.hits.length && (
             // A search that found nothing SAYS nothing was found. An empty
             // dropdown is indistinguishable from a broken one.
             <div className="hit-none">
-              {reason ?? "Nothing in the store matches that."}
+              {view.reason ?? "Nothing in the store matches that."}
             </div>
           )}
         </div>

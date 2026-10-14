@@ -206,7 +206,8 @@
   --text: #0f172a;          /* 17.9:1 (16.4:1 on --bg) */
   --dim: #3b4760;           /*  9.3:1 */
   --muted: #56637c;         /*  6.0:1 (5.4:1 on --panel-2) */
-  --faint: #8b96ab;         /*  3.0:1  disabled + decoration ONLY, as in dark */
+  --faint: #7d889e;         /*  3.6:1 (3.3 on --panel-2 and --bg, 3.1 on --well): disabled + decoration
+                               ONLY, as in dark. #8b96ab was 2.7:1 on a tile, under the 3:1 a graphic needs */
 
   /* THE ONE ACCENT: a restrained blue */
   --accent: #2456d3;                 /* 6.3:1 */
@@ -670,7 +671,8 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .sum-row > * { flex: 1 1 calc((100% - (var(--cols, 4) - 1) * var(--sp-3)) / var(--cols, 4));
   min-width: 0; }
 .sum-tile { position: relative; display: flex; flex-direction: column; gap: var(--sp-1);
-  padding: var(--sp-4); transition: border-color var(--dur-fast) var(--ease-out); }
+  padding: var(--sp-4); transition: border-color var(--dur-fast) var(--ease-out);
+  contain: layout; }
 .panel .sum-tile { padding: var(--sp-3); }
 /* As tall as the term's (i), with or without one: a tile with a tip set
    its figure 4px lower than its neighbours'. */
@@ -701,11 +703,20 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .sum-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .sum-link:focus-visible { outline: none; }
 .sum-tile:has(.sum-link:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
-.sum-tile.linked:hover { border-color: var(--line-strong); }
+.sum-tile.linked:hover { border-color: var(--line-strong); transform: translateY(-1px); }
 .sum-tile.linked::after { content: "→"; position: absolute; right: 14px; top: 12px;
   color: var(--faint); font-size: var(--fs-md); transition: color var(--dur-fast) var(--ease-out); }
 .sum-tile.linked:hover::after { color: var(--accent); }
 .sum-term { position: relative; z-index: 1; line-height: 0; }
+/* AN OPEN TIP PAINTS ABOVE THE TILES AFTER IT (the review, 2026-10-15, M1).
+   The linked tile's hover lift made it a stacking context and the
+   containing block of its FIXED tip (`Tip`, not portalled), so the next
+   tile, later in the page, painted over the tip's right half. `contain:
+   layout` above makes every tile both, always -- the tip is placed against
+   the same box hovered or not, so a tip opened from the keyboard does not
+   jump when the pointer arrives -- and the tile holding an open tip rises
+   to the tip's own layer. */
+.sum-tile:has(.float-card) { z-index: var(--z-popover); }
 
 .field { display: flex; justify-content: space-between; gap: 12px;
   padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: var(--fs-md); }
@@ -914,7 +925,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
    the edge that has more (`[data-fade]`, further down). */
 .tabs { display: inline-flex; gap: 2px; flex-wrap: nowrap; padding: 3px;
   max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none;
-  overscroll-behavior-x: contain;
+  overscroll-behavior-x: contain; position: relative; isolation: isolate;
   background: var(--well); border: 1px solid var(--line); border-radius: var(--r-lg); }
 .tabs::-webkit-scrollbar { display: none; }
 .tabs button { flex: none; background: none; border: 1px solid transparent; height: 28px;
@@ -923,8 +934,38 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .tabs button:hover { color: var(--text); background: var(--hover); border-color: transparent; }
 .tabs button.active { color: var(--text); background: var(--accent-soft); border-color: var(--accent-line); }
 .tabs button:disabled { opacity: 0.4; }
+/* THE GLIDE (`useSwap`, lib/motion.ts; the 2026-10-14 UX brief's motion
+   pass): when the value changes, a ghost of the lit segment -- the same
+   tint, edge and radius -- moves from the old segment onto the new one by
+   transform, then is dropped. While it travels (`data-gliding="on"`) the
+   segments' own markers are held back and nothing transitions, so the
+   marker is never painted twice; "settle" lets the new one land at once.
+   `isolation` on `.tabs` keeps the ghost (z -1) above the track and under
+   the labels; `position` makes the strip the ghost's frame. */
+.tabs > .glide { position: absolute; z-index: -1; pointer-events: none; }
+.tabs > .glide > i { background: var(--accent-soft); border: 1px solid var(--accent-line);
+  border-radius: var(--r-md); }
+/* THREE SLICES (motion.ts `glide`; the review, 2026-10-15, L6): the caps
+   keep the radius and the side edges and only translate; the middle keeps
+   the top and bottom edges, which its horizontal scale leaves 1px tall.
+   One scaled box stretched its edges and corners to ~2px mid-glide. */
+.glide > i { position: absolute; top: 0; bottom: 0; transform-origin: 0 0; }
+.glide > i:first-child { border-right-width: 0; border-top-right-radius: 0;
+  border-bottom-right-radius: 0; }
+.glide > i:nth-child(2) { border-left-width: 0; border-right-width: 0; border-radius: 0; }
+.glide > i:last-child { border-left-width: 0; border-top-left-radius: 0;
+  border-bottom-left-radius: 0; }
+.tabs[data-gliding] > * { transition: none; }
+.tabs[data-gliding="on"] > button.active { background-color: transparent; border-color: transparent; }
+/* The armed confirmation arrives with the menus' short rise, so "Sure?"
+   is seen appearing where the button was rather than found there. */
 .confirm { display: inline-flex; gap: 6px; align-items: center; font-size: var(--fs-sm);
-  color: var(--warn); flex-wrap: wrap; }
+  color: var(--warn); flex-wrap: wrap;
+  animation: pop-in var(--dur-fast) var(--ease-out); transform-origin: left center; }
+/* ... and Cancel sends it back the same way (`Armed` in ui.tsx, useLeave;
+   the review, 2026-10-15, L4: it snapped back), taking no press meanwhile. */
+.confirm[data-closing] { animation: pop-out var(--dur-fast) var(--ease-in) forwards;
+  pointer-events: none; }
 .action { font-size: var(--fs-sm); }
 .action.busy { color: var(--warn); }
 .action.done { color: var(--ok); }
@@ -1578,8 +1619,11 @@ h2.section:first-of-type { margin-top: 6px; }
 table.sortable th.sortable-th { cursor: pointer; user-select: none; }
 table.sortable th.sortable-th:hover { color: var(--text); }
 table.sortable th.sorted { color: var(--accent); }
-.sort-mark { font-style: normal; font-size: 9px; margin-left: 4px; opacity: 0.45; }
-th.sorted .sort-mark { opacity: 1; }
+/* The unsorted mark is --faint, the decoration token (3:1 by design), not
+   45% of the header's colour: that measured 1.97:1 on a white light-theme
+   head (the 2026-10-14 contrast pass). The sorted one is the header's. */
+.sort-mark { font-style: normal; font-size: 9px; margin-left: 4px; color: var(--faint); }
+th.sorted .sort-mark { color: inherit; }
 /* A header the DATABASE orders reads stronger than one that only orders
    the fetched page, BEFORE it is pressed: ordering the whole table by
    Smart $ and ordering the fetched hundred rows by Txs are different
@@ -2064,10 +2108,19 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
    scrolled with it, so a ticked column stayed hidden under it (owner,
    2026-10-14). On a phone there is no room to make: a bottom sheet. */
 .col-menu.col-drawer { position: fixed; top: 64px; right: 12px; bottom: 12px; left: auto;
-  width: 264px; max-height: none; max-width: calc(100vw - 24px); }
+  width: 264px; max-height: none; max-width: calc(100vw - 24px);
+  animation: peek-in var(--dur-base) var(--ease-out); }
+/* A drawer, so it arrives and leaves like the quick view -- from the edge
+   it docks to, not with the menus' drop -- and it leaves at all
+   (`usePresence` in ColumnChooser keeps it EXIT_MS with `data-closing`;
+   it used to vanish mid-frame). A bottom sheet on a phone rises instead. */
+.col-menu.col-drawer[data-closing] { animation: peek-out var(--dur-fast) var(--ease-in) forwards;
+  pointer-events: none; }
 :root[data-cols-open] main { padding-right: calc(var(--page-pad-x) + 276px); }
 @media (max-width: 760px) {
-  .col-menu.col-drawer { top: auto; left: 12px; width: auto; max-height: 55vh; }
+  .col-menu.col-drawer { top: auto; left: 12px; width: auto; max-height: 55vh;
+    animation-name: tw-in; }
+  .col-menu.col-drawer[data-closing] { animation-name: tw-out; }
   /* Room UNDER the page instead, so any row scrolls up above the sheet. */
   :root[data-cols-open] main { padding-right: var(--page-pad-x); padding-bottom: 60vh; }
 }
@@ -2738,7 +2791,7 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
    the edge fade is what says there is more. */
 .ws-tabs { display: flex; gap: 2px; align-items: stretch; margin: 0 0 var(--sp-5);
   padding: 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none;
-  max-width: 100%; }
+  max-width: 100%; position: relative; isolation: isolate; }
 .ws-tabs::-webkit-scrollbar { display: none; }
 .ws-tabs + .ws-tabs { margin-top: -12px; }
 .ws-tabs a { display: inline-flex; align-items: center; height: 36px;
@@ -2746,6 +2799,13 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
   white-space: nowrap; text-decoration: none; border-radius: var(--r-sm) var(--r-sm) 0 0; }
 .ws-tabs a:hover { color: var(--text); text-decoration: none; }
 .ws-tabs a.active { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+/* The underline glides to the tab just opened, as `.tabs`' lit segment
+   does (the ghost carries the same inset rule; the route view brings the
+   page in; the strip is its frame, as `.tabs` is). */
+.ws-tabs > .glide { position: absolute; z-index: -1; pointer-events: none; }
+.ws-tabs > .glide > i { box-shadow: inset 0 -2px 0 var(--accent); }
+.ws-tabs[data-gliding] > * { transition: none; }
+.ws-tabs[data-gliding="on"] > a.active { box-shadow: none; }
 /* The parent strip of a nested workspace reads quieter than the one the
    operator is actually in. */
 .ws-tabs:has(+ .ws-tabs) { border-bottom-color: var(--line-soft); }
@@ -2850,6 +2910,18 @@ textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--r
 @keyframes pop-in {
   from { opacity: 0; transform: translateY(-4px) scale(0.985); }
 }
+/* ... and leave by the same rise, quicker (the review, 2026-10-15, L4: the
+   search list, the admin and events menus, the nickname box, More and the
+   row menu vanished mid-frame while every larger overlay faded out).
+   `usePresence` keeps each mounted EXIT_MS with `data-closing`; a leaving
+   menu takes no press. (0,2,0) so it beats `details[open] > :not(summary)`,
+   which gives More its entrance. */
+.search-drop[data-closing], .admin-drop[data-closing], .events-drop[data-closing],
+.ws-more-menu[data-closing], .nick-pop[data-closing], .row-menu-pop[data-closing] {
+  animation: pop-out var(--dur-fast) var(--ease-in) forwards; pointer-events: none; }
+@keyframes pop-out {
+  to { opacity: 0; transform: translateY(-4px) scale(0.985); }
+}
 @keyframes veil-in { from { opacity: 0; } }
 @keyframes palette-in {
   from { opacity: 0; transform: translateY(-8px) scale(0.98); }
@@ -2881,11 +2953,19 @@ details[open] > :not(summary) { animation: veil-in var(--dur-base) var(--ease-ou
   transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out),
     color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out),
     translate var(--dur-press) var(--ease-out); }
-/* The linked cards, the only cards that lift. */
-.stat.linked, .kpi, .quick-act {
+/* The linked cards, the only cards that lift. A linked summary tile is one
+   of them (the 2026-10-14 UX brief's motion pass: it only recoloured its
+   edge, so two linked figures on one page answered a hover differently). */
+.stat.linked, .kpi, .quick-act, .sum-tile.linked {
   transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out),
     transform var(--dur-fast) var(--ease-out), translate var(--dur-press) var(--ease-out); }
-.button-link:active, .back-btn:active, .quick-act:active { translate: 0 1px; }
+/* PRESS: every pressable surface answers the press the way a button does,
+   one pixel down while held -- a lifted card settles back to the page. */
+.button-link:active, .back-btn:active, .quick-act:active,
+.stat.linked:active, .sum-tile.linked:active { translate: 0 1px; }
+/* A clickable row cannot move (no row ever animates); its press is a
+   deeper tint of the hover it already shows. */
+tbody tr.clickable:active, .feed-row.clickable:active { background: var(--accent-soft); }
 /* Focus stays visible inside a box that clips. A strip that scrolls
    (`overflow-x: auto`) or a menu with `overflow: hidden` cut the global
    2px-outside ring off; these draw it inside the control instead. */
@@ -3046,7 +3126,8 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 @keyframes tw-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
 @keyframes tw-out { to { opacity: 0; transform: translateY(6px) scale(0.985); } }
 .tw-scrim[data-closing] { animation: veil-out var(--dur-fast) var(--ease-in) forwards; pointer-events: none; }
-.tw-modal[data-closing] { animation: tw-out var(--dur-fast) var(--ease-in) forwards; }
+.tw-modal[data-closing] { animation: tw-out var(--dur-fast) var(--ease-in) forwards;
+  pointer-events: none; }
 .tw-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
 .tw-head h2 { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semibold); flex: 1; }
 .tw-form { display: grid; gap: 10px; }
@@ -3282,6 +3363,10 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
   background: linear-gradient(var(--hover), var(--hover)), var(--panel); }
 .table-wrap tbody tr.clickable:hover > .sticky-col, .table-wrap tbody tr.clickable:hover > .sticky-pick {
   background: linear-gradient(var(--selected), var(--selected)), var(--panel); }
+/* ... and the row's PRESS tint, or a pressed row's pinned identity cell kept
+   the hover tint beside the rest of it (the review, 2026-10-15, L5). */
+.table-wrap tbody tr.clickable:active > .sticky-col, .table-wrap tbody tr.clickable:active > .sticky-pick {
+  background: linear-gradient(var(--accent-soft), var(--accent-soft)), var(--panel); }
 .table-wrap:is([data-fade="start"], [data-fade="both"]) .sticky-col {
   box-shadow: 8px 0 10px -8px var(--edge-shadow); }
 .table-wrap:is([data-fade="start"], [data-fade="both"]) tbody tr.clickable:hover > td.sticky-col:first-child {
@@ -3515,7 +3600,7 @@ html[data-theme-switching] *::after { transition: none !important; }
   [data-reveal] { opacity: 1 !important; animation: none !important; }
   /* A chart that grows in must still be drawn at its full size. */
   .bar-col, .histo-bar, .hbar-fill, .meter-fill { animation: none !important; }
-  .stat.linked:hover, .kpi:hover, .quick-act:hover { transform: none; }
+  .stat.linked:hover, .kpi:hover, .quick-act:hover, .sum-tile.linked:hover { transform: none; }
   button:active:not(:disabled), .button-link:active, .back-btn:active,
-  .quick-act:active { translate: none; }
+  .quick-act:active, .stat.linked:active, .sum-tile.linked:active { translate: none; }
 }

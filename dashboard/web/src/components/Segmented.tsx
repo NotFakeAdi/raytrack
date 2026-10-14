@@ -12,8 +12,9 @@
 // shown honestly: present, greyed, and saying why, rather than a button that
 // can only ever return nothing.
 
+import { useCallback } from "react";
 import { useUrlState } from "../lib/urlstate";
-import { useScrollFade } from "../lib/motion";
+import { useScrollFade, useSwap } from "../lib/motion";
 
 export type SegOption = [value: string, label: string, disabledWhy?: string];
 
@@ -33,10 +34,18 @@ export function Segmented({
   // Eight providers in one row ran off a phone; the row scrolls now, and
   // the fade says which side has more.
   const fade = useScrollFade<HTMLSpanElement>();
+  // The lit option glides to the new one and what the filter controls fades
+  // in (the 2026-10-14 UX brief's motion pass, `useSwap`): read from the
+  // DOM, so none of the pages using this had to change.
+  const swap = useSwap<HTMLSpanElement>(value);
+  const ref = useCallback((el: HTMLSpanElement | null) => {
+    fade(el);
+    swap(el);
+  }, [fade, swap]);
   return (
     <span className="filter-group" title={title}>
       {label && <label>{label}</label>}
-      <span className="tabs" ref={fade} role="tablist" aria-label={label}>
+      <span className="tabs" ref={ref} role="tablist" aria-label={label}>
         {options.map(([v, text, why]) => (
           <button
             key={v || "all"}

@@ -14,6 +14,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Icon } from "../lib/icons";
 import { useLive } from "../lib/refresh";
+import { usePresence } from "../lib/motion";
 
 interface Pipeline {
   name: string;
@@ -115,6 +116,8 @@ function since(ts: number | undefined): string {
 export default function EventCentre() {
   const h = useLive<Health>("/health", { interval: 20 });
   const [open, setOpen] = useState(false);
+  // It leaves the way it came (the review, 2026-10-15, L4).
+  const drop = usePresence(open);
   const [mem, setMem] = useState<Memory>(load);
   const box = useRef<HTMLDivElement>(null);
 
@@ -168,8 +171,8 @@ export default function EventCentre() {
         <Icon name="bell" size={16} />
         {unread.length > 0 && <span className="bell-count">{unread.length}</span>}
       </button>
-      {open && (
-        <div className="events-drop">
+      {drop.mounted && (
+        <div className="events-drop" data-closing={drop.closing || undefined}>
           <div className="events-head">
             <b>System events</b>
             <span className="spacer" />

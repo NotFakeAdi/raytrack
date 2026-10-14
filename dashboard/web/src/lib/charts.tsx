@@ -1,4 +1,6 @@
+import { useLayoutEffect, useRef } from "react";
 import { DataState, type State } from "./ui";
+import { motionEase, motionMs, reducedMotion } from "./motion";
 // Charts, drawn by hand in SVG.
 //
 // No charting library. Every one of them is 40-150KB to draw six bars, they
@@ -23,6 +25,66 @@ function extent(values: number[]): [number, number] {
   const hi = Math.max(...values);
   return lo === hi ? [lo - 1, hi + 1] : [lo, hi];
 }
+
+// ------------------------------------------------------------ transitions --
+//
+// A chart draws in ONCE, on mount (the CSS `grow-x` / `grow-y` / `veil-in` in
+// styles.css; none under reduced motion). When its DATA changes -- a horizon
+// switched, a refresh that moved a figure -- it moves from what it showed to
+// what it shows instead of snapping: a bar scales from its old size to its
+// new one (FLIP, transform only, from the sizes the chart computed, so
+// nothing is measured), a line fades its redraw in. A poll that brings the
+// same data changes nothing and plays nothing; reduced motion plays nothing.
+// Never the per-card `Spark`: a board of cards would be forty at once.
+
+/** Every mark under the returned ref that carries `data-mark` (its key) and
+ *  `data-size` (its length in percent of the track) scales from its last
+ *  size to this one along `data-axis` (x | y; the transform origin is the
+ *  stylesheet's). A mark that is new grows from nothing. */
+function useMarkMorph<T extends HTMLElement>(sig: string) {
+  const box = useRef<T | null>(null);
+  const was = useRef<Map<string, number> | null>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) {
+      was.current = null;
+      return;
+    }
+    const marks = Array.from(el.querySelectorAll<HTMLElement>("[data-mark]"));
+    const now = new Map(marks.map((m) => [m.dataset.mark ?? "", Number(m.dataset.size)]));
+    const prev = was.current;
+    was.current = now;
+    // The first drawing is the stylesheet's entrance, not a change.
+    if (!prev || reducedMotion()) return;
+    const duration = motionMs("--dur-reveal", 220);
+    const easing = motionEase();
+    for (const m of marks) {
+      const to = now.get(m.dataset.mark ?? "") ?? 0;
+      const from = prev.get(m.dataset.mark ?? "") ?? 0;
+      if (!(to > 0) || from === to) continue;
+      const scale = m.dataset.axis === "x" ? "scaleX" : "scaleY";
+      m.animate([{ transform: `${scale}(${from / to})` }, { transform: "none" }],
+                { duration, easing });
+    }
+  }, [sig]);
+  return box;
+}
+
+/** A line chart whose points changed fades its redraw in (opacity only). */
+function useRedraw(sig: string) {
+  const svg = useRef<SVGSVGElement | null>(null);
+  const was = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const prev = was.current;
+    was.current = svg.current ? sig : null;
+    if (prev === null || prev === sig || !svg.current || reducedMotion()) return;
+    svg.current.animate([{ opacity: 0.25 }, { opacity: 1 }],
+                        { duration: motionMs("--dur-base", 160), easing: motionEase() });
+  }, [sig]);
+  return svg;
+}
+
+const sigOf = (pts: Point[]) => pts.map((p) => `${p.x}:${p.y ?? ""}`).join(",");
 
 export function Empty({ note }: { note: string }) {
   return <p className="chart-empty">{note}</p>;
@@ -88,6 +150,7 @@ export function LineChart({
    *  Only drawn inside the plotted range; nothing is interpolated. */
   markers?: { x: number; label: string; kind?: string }[];
 }) {
+  const svg = useRedraw(sigOf(points));
   const real = points.filter((p) => p.y !== null) as { x: number; y: number }[];
   if (real.length < 2)
     return <Empty note={note ?? "Not enough readings to draw a line yet."} />;
@@ -125,7 +188,7 @@ export function LineChart({
 
   return (
     <div className="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none"
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" ref={svg}
            className={rising ? "line-up" : "line-down"}>
         {zeroLine && lo < 0 && hi > 0 && (
           <line x1={pad.l} x2={W - pad.r} y1={py(0)} y2={py(0)}
@@ -168,6 +231,7 @@ export function Lines({
   zeroLine?: boolean;
   note?: string;
 }) {
+  const svg = useRedraw(series.map((s) => `${s.key}=${sigOf(s.points)}`).join("|"));
   const realOf = (pts: Point[]) =>
     pts.filter((p) => p.y !== null) as { x: number; y: number }[];
   const drawn = series.filter((s) => realOf(s.points).length >= 2);
@@ -203,7 +267,7 @@ export function Lines({
 
   return (
     <div className="chart">
-      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+      <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" ref={svg}>
         {zeroLine && lo < 0 && hi > 0 && (
           <line x1={pad.l} x2={W - pad.r} y1={py(0)} y2={py(0)} className="axis" />
         )}
@@ -245,18 +309,24 @@ export function StackedBars({
   label?: (x: number) => string;
   note?: string;
 }) {
-  if (!buckets.length) return <Empty note={note ?? "Nothing in this window."} />;
   const totals = buckets.map((b) =>
     keys.reduce((a, k) => a + (b.values[k] ?? 0), 0),
   );
   const max = Math.max(1, ...totals);
+  // A column moves as a whole (its stack's height), never segment by
+  // segment: a scaled lower segment would slide under the one above it.
+  const size = (i: number) => (totals[i] / max) * 100;
+  const bars = useMarkMorph<HTMLDivElement>(
+    buckets.map((b, i) => `${b.x}:${size(i).toFixed(2)}`).join(","));
+  if (!buckets.length) return <Empty note={note ?? "Nothing in this window."} />;
   const gap = buckets.length > 40 ? 0.5 : 2;
 
   return (
     <div className="chart">
-      <div className="bars" style={{ height }}>
+      <div className="bars" style={{ height }} ref={bars}>
         {buckets.map((b, i) => (
           <div className="bar-col" key={b.x} style={{ marginInline: gap / 2 }}
+               data-mark={b.x} data-size={size(i)} data-axis="y"
                title={`${label ? label(b.x) : b.x}: ${totals[i]}`}>
             {keys.map((k) => {
               const v = b.values[k] ?? 0;
@@ -294,12 +364,18 @@ export function HBars({
     value: number;
     hint?: string;
   }[];
-  if (!real.length) return <Empty note={note ?? "Nothing measured yet."} />;
   const max = Math.max(...real.map((r) => Math.abs(r.value)), 1);
   const anyNegative = real.some((r) => r.value < 0);
+  const width = (v: number) => (Math.abs(v) / max) * (anyNegative ? 50 : 100);
+  // The side is part of the key: a bar that crossed zero grows on its new
+  // side rather than scaling through the middle.
+  const markOf = (label: string, v: number) => `${label}${v < 0 ? "-" : "+"}`;
+  const box = useMarkMorph<HTMLDivElement>(
+    real.map((r) => `${markOf(r.label, r.value)}:${width(r.value).toFixed(2)}`).join(","));
+  if (!real.length) return <Empty note={note ?? "Nothing measured yet."} />;
 
   return (
-    <div className="hbars">
+    <div className="hbars" ref={box}>
       {rows.map((r) => (
         <div className="hbar-row" key={r.label}>
           <span className="hbar-label" title={r.label}>{r.label}</span>
@@ -310,8 +386,10 @@ export function HBars({
             ) : (
               <span
                 className={`hbar-fill ${r.value < 0 ? "neg" : "pos"}`}
+                data-mark={markOf(r.label, r.value)}
+                data-size={width(r.value)} data-axis="x"
                 style={{
-                  width: `${(Math.abs(r.value) / max) * (anyNegative ? 50 : 100)}%`,
+                  width: `${width(r.value)}%`,
                   marginLeft: anyNegative && r.value >= 0 ? "50%" : undefined,
                   marginRight: anyNegative && r.value < 0 ? "50%" : undefined,
                 }}
@@ -347,19 +425,21 @@ export function Meter({
   hint?: string;
   missing?: State;
 }) {
+  const box = useMarkMorph<HTMLDivElement>(value == null ? "" : value.toFixed(2));
   if (value === null || value === undefined)
     return (
-      <div className="meter">
+      <div className="meter" ref={box}>
         <span className="meter-label">{label}</span>
         <span className="meter-none"><DataState state={missing} /></span>
       </div>
     );
   const tone = value >= 70 ? "high" : value >= 40 ? "mid" : "low";
   return (
-    <div className="meter" title={hint}>
+    <div className="meter" title={hint} ref={box}>
       <span className="meter-label">{label}</span>
       <span className="meter-track">
-        <span className={`meter-fill ${tone}`} style={{ width: `${value}%` }} />
+        <span className={`meter-fill ${tone}`} style={{ width: `${value}%` }}
+              data-mark="v" data-size={value} data-axis="x" />
       </span>
       <span className="meter-value">{value.toFixed(0)}</span>
     </div>

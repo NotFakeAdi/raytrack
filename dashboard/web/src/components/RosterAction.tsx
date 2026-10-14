@@ -16,12 +16,15 @@
 // The dialog is the Track modal's shell (`tw-scrim` / `tw-modal`): mounted
 // in document.body (`main` is a size container, so a fixed overlay inside a
 // page would cover the page, not the screen), role="dialog" + aria-modal,
-// focus in on open, Tab trapped, Escape out, focus back to the opener.
+// focus in on open, Tab trapped, Escape out, focus back to the opener. It
+// leaves the way it arrived (`useLeave`: `data-closing`, then `onClose`),
+// as the Track modal does -- it used to vanish mid-frame.
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, ApiError } from "../lib/api";
 import { Icon } from "../lib/icons";
+import { useLeave } from "../lib/motion";
 import { useNickname } from "../lib/nicknames";
 import { useRefresh } from "../lib/refresh";
 import { toast } from "../lib/toast";
@@ -57,8 +60,9 @@ export function RosterDialog({ chain, address, mode, onClose, onDone }: {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const box = useRef<HTMLDivElement>(null);
-  const closeRef = useRef(onClose);
-  closeRef.current = onClose;
+  const { leaving, leave } = useLeave(onClose);
+  const closeRef = useRef(leave);
+  closeRef.current = leave;
 
   // Focus in, Tab trapped, Escape out, focus back to the opener. Once.
   useEffect(() => {
@@ -95,6 +99,10 @@ export function RosterDialog({ chain, address, mode, onClose, onDone }: {
   }, []);
 
   const go = async () => {
+    // A dialog on its way out takes no submit (the review, 2026-10-15, L3):
+    // Escape then a quick Enter in the note still removed the wallet after
+    // the owner had dismissed the dialog. The CSS stops the pointer.
+    if (leaving) return;
     setBusy(true);
     setErr(null);
     try {
@@ -104,7 +112,7 @@ export function RosterDialog({ chain, address, mode, onClose, onDone }: {
                                  : `${who} added back to Good Wallets`);
       refreshNow();
       onDone?.();
-      onClose();
+      leave();
     } catch (e) {
       // The server's own sentence: "not on the Good Wallets roster", ...
       setErr(e instanceof ApiError ? e.message : String(e));
@@ -117,14 +125,16 @@ export function RosterDialog({ chain, address, mode, onClose, onDone }: {
     // React events bubble through a portal to the row that opened it --
     // a table row whose click opens the wallet -- so they stop here.
     <div className="tw-scrim" onClick={(e) => e.stopPropagation()}
-         onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+         data-closing={leaving || undefined}
+         onMouseDown={(e) => { if (e.target === e.currentTarget) leave(); }}>
       <div className="tw-modal roster-dialog" role="dialog" aria-modal="true"
            aria-labelledby="roster-dialog-title" ref={box} tabIndex={-1}
+           data-closing={leaving || undefined}
            onClick={(e) => e.stopPropagation()}>
         <header className="tw-head">
           <h2 id="roster-dialog-title">{TITLE[mode]}</h2>
           <button className="ghost icon-btn" aria-label="Close" title="Close (Esc)"
-                  onClick={onClose}>
+                  onClick={leave}>
             <Icon name="close" size={16} />
           </button>
         </header>
@@ -152,10 +162,10 @@ export function RosterDialog({ chain, address, mode, onClose, onDone }: {
           </label>
           <div className="tw-actions">
             <button type="submit" className={mode === "remove" ? "danger" : "primary"}
-                    disabled={busy}>
+                    disabled={busy || leaving}>
               {busy ? "saving…" : mode === "remove" ? `Remove ${who}` : `Add back ${who}`}
             </button>
-            <button type="button" className="ghost" onClick={onClose}>Cancel</button>
+            <button type="button" className="ghost" onClick={leave}>Cancel</button>
             {err && <span className="action failed" role="alert">{err}</span>}
           </div>
         </form>

@@ -24,6 +24,7 @@ interface ExplorerRow {
 import { Icon, RayMark } from "./lib/icons";
 import { isActive, linkOf, sidebarGroups } from "./lib/nav";
 import { RefreshProvider } from "./lib/refresh";
+import { usePresence } from "./lib/motion";
 import PageNav, { useNavMemory } from "./components/Breadcrumbs";
 import CommandPalette from "./components/CommandPalette";
 import QuickView from "./components/QuickView";
@@ -66,6 +67,8 @@ function AdminMenu({ density, setDensity, onSignOut }: {
   density: Density; setDensity: (d: Density) => void; onSignOut: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  // It leaves the way it came (the review, 2026-10-15, L4).
+  const drop = usePresence(open);
   const { pref, setPref } = useTheme();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -87,8 +90,8 @@ function AdminMenu({ density, setDensity, onSignOut }: {
               aria-haspopup="menu" aria-expanded={open} title="Admin">
         <span>A</span>
       </button>
-      {open && (
-        <div className="admin-drop" role="menu">
+      {drop.mounted && (
+        <div className="admin-drop" role="menu" data-closing={drop.closing || undefined}>
           <div className="admin-who">
             <b>Admin</b>
             <span className="muted small">token held for this tab only</span>

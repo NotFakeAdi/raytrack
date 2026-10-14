@@ -53097,6 +53097,392 @@ def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
           css.index(".toast[data-leaving]") < last.start(), True)
 
 
+def test_ux_motion_strips_glide_overlays_leave_and_charts_move_on_a_data_change():
+    """The 2026-10-14 UX brief's motion pass (motion-theme track): "a short
+    fade/slide when tab or segmented content changes ... chart transitions
+    when data changes ... every modal / drawer / popover opens and closes
+    with the existing animations ... consistent hover / focus-visible /
+    active feedback". What was missing, as found:
+
+      * a Tabs / Segmented click swapped the lit segment and the content
+        under it in one frame -- only TokenDetail's keyed `.tab-view` faded;
+      * a chart whose data changed (a horizon switched) snapped, and only its
+        first drawing moved;
+      * the roster remove dialog (the Track modal's own shell) and the
+        Columns drawer vanished mid-frame on close;
+      * a linked SummaryTile only recoloured its edge on hover while a
+        linked Stat lifted, and nothing pressable but a button answered a
+        press.
+    Every one of them transform/opacity only, none on a table row, none
+    under reduced motion -- and the CALL is asserted, not just the helper."""
+    import re
+    web = "dashboard/web/src"
+    motion = _tsx_code(f"{web}/lib/motion.ts")
+    css = _css_code()
+
+    # 1. THE STRIPS. One hook; the change is seen in a layout effect (after
+    #    the new content is in the DOM, before paint), never on the first
+    #    render, never under reduced motion.
+    sw = motion[motion.index("export function useSwap<"):]
+    sw = sw[:sw.index("\n}\n")]
+    check("useSwap runs after commit and before paint", "useLayoutEffect(() => {" in sw, True)
+    check("and only for a CHANGED value (no first render, no poll)",
+          ("const changed = seen.current !== null && !Object.is(seen.current.v, value);" in sw,
+           "if (!changed || !el || reducedMotion()) return;" in sw), (True, True))
+    # 2026-10-15 (the review's L1; ux_brief.md's motion pass): the fade left
+    # useSwap's body for `fadeIn`, reached through `fadeFollowers`, which
+    # waits for a read still loading -- these assertions follow it there.
+    fi = motion[motion.index("function fadeIn("):]
+    fi = fi[:fi.index("\n}\n")]
+    check("useSwap hands the fade on and returns its cancel",
+          "return fadeFollowers(el);" in sw, True)
+    check("the content it controls fades by opacity alone (a transform would trap "
+          "fixed popovers, the reason .tab-view is opacity-only)",
+          "f.animate([{ opacity: 0 }, { opacity: 1 }]" in fi, True)
+    check("only what is on screen", "if (!r.height || r.bottom < 0 || r.top > h) continue;" in fi,
+          True)
+    stop = re.search(r'const SWAP_STOP = "([^"]*)";', motion)
+    check("the walk never crosses a panel, a page, a tab body or an overlay",
+          bool(stop) and all(c in stop.group(1).split(", ") for c in
+                             (".route-view", ".tab-view", ".panel", ".peek", ".tw-modal",
+                              ".palette", "main")), True)
+    check("an element waiting for its own reveal is never faded early",
+          '!s.matches(".tab-view, [data-reveal]")' in motion, True)
+    gl = motion[motion.index("function glide("):]
+    gl = gl[:gl.index("\n}\n")]
+    # 2026-10-15 (the review's L6; ux_brief.md's motion pass): the one box
+    # scaled by `scale(sx, sy)` became three slices, so the single `run` and
+    # its scale are superseded; the slices are asserted in
+    # test_ux_motion_review_tips_reads_strips_and_every_overlay_leave.
+    check("the lit marker is a ghost moved by transform and then dropped",
+          ('ghost.className = "glide";' in gl, 'strip.dataset.gliding = "on";' in gl,
+           "runs[1].onfinish = done;" in gl, "runs[1].oncancel = done;" in gl,
+           "gliding.get(strip)?.();" in gl), (True,) * 5)
+    check("the strip's own marker lands at once when the ghost goes (no 120ms blink)",
+          'strip.dataset.gliding = "settle";' in motion
+          and 'void getComputedStyle(to).getPropertyValue("background-color");' in motion, True)
+    check("script motion reads the stylesheet's tokens, never a second copy",
+          ("getComputedStyle(document.documentElement).getPropertyValue(token)" in motion,
+           'getPropertyValue("--ease-out")' in motion), (True, True))
+    # THE CALLS: every strip the brief names.
+    ui = _tsx_code(f"{web}/lib/ui.tsx")
+    tabs = ui[ui.index("export function Tabs<"):]
+    tabs = tabs[:tabs.index("\n}\n")]
+    check("ui.Tabs calls it, beside its scroll fade, through ONE stable ref",
+          ("const swap = useSwap<HTMLDivElement>(value);" in tabs,
+           "}, [fade, swap]);" in tabs, '<div className="tabs" ref={ref}>' in tabs),
+          (True, True, True))
+    seg = _tsx_code(f"{web}/components/Segmented.tsx")
+    check("Segmented calls it",
+          ("const swap = useSwap<HTMLSpanElement>(value);" in seg,
+           '<span className="tabs" ref={ref} role="tablist"' in seg), (True, True))
+    ws = _tsx_code(f"{web}/components/WorkspaceTabs.tsx")
+    check("the workspace strip glides its underline and leaves the page to the route view",
+          ("useSwap<HTMLElement>(current, { fade: false })" in ws,
+           '<nav className="ws-tabs" ref={ref}' in ws), (True, True))
+    check("and its hooks run before the early return",
+          ws.index("const swap = useSwap") < ws.index("if (tabs.length < 2) return null;"), True)
+    for sel, hide in ((".tabs", '.tabs[data-gliding="on"] > button.active { background-color: '
+                                'transparent; border-color: transparent; }'),
+                      (".ws-tabs", '.ws-tabs[data-gliding="on"] > a.active { box-shadow: none; }')):
+        own = re.search(r"^" + re.escape(sel) + r" \{([^}]*)\}", css, re.M)
+        check(f"{sel}: the ghost is styled from the lit marker's tokens and the marker waits",
+              (bool(own) and "position: relative; isolation: isolate;" in own.group(1),
+               f"{sel} > .glide {{ position: absolute; z-index: -1;" in css,
+               f"{sel}[data-gliding] > * {{ transition: none; }}" in css, hide in css),
+              (True, True, True, True))
+
+    # 2. CHARTS move on a data change: FLIP from the sizes the chart computed,
+    #    or a faded redraw; the first drawing stays the stylesheet's.
+    ch = _tsx_code(f"{web}/lib/charts.tsx")
+    morph = ch[ch.index("function useMarkMorph<"):]
+    morph = morph[:morph.index("\n}\n")]
+    check("a bar scales from its old size, transform only, never on the first drawing",
+          ("if (!prev || reducedMotion()) return;" in morph,
+           "m.animate([{ transform: `${scale}(${from / to})` }, { transform: \"none\" }]" in morph),
+          (True, True))
+    redraw = ch[ch.index("function useRedraw("):]
+    redraw = redraw[:redraw.index("\n}\n")]
+    check("a line fades its redraw in, and only when its points changed",
+          ("if (prev === null || prev === sig || !svg.current || reducedMotion()) return;" in redraw,
+           "svg.current.animate([{ opacity: 0.25 }, { opacity: 1 }]" in redraw), (True, True))
+    for fn, call in (("LineChart", "const svg = useRedraw(sigOf(points));"),
+                     ("Lines", "const svg = useRedraw("),
+                     ("StackedBars", "const bars = useMarkMorph<HTMLDivElement>("),
+                     ("HBars", "const box = useMarkMorph<HTMLDivElement>("),
+                     ("Meter", "const box = useMarkMorph<HTMLDivElement>(")):
+        body = ch[ch.index(f"export function {fn}("):]
+        body = body[:body.index("\n}\n")]
+        check(f"{fn} calls it before any early return, and hangs the ref on its marks",
+              (call in body,
+               body.index(call) < (body.index("return <Empty") if "return <Empty" in body
+                                   else body.index("return (")),
+               bool(re.search(r"ref=\{(svg|bars|box)\}", body))), (True, True, True))
+    check("a stacked column moves as one (its total), the side is part of a bar's key",
+          ('data-mark={b.x} data-size={size(i)} data-axis="y"' in ch,
+           'const markOf = (label: string, v: number) => `${label}${v < 0 ? "-" : "+"}`;' in ch),
+          (True, True))
+    spark = ch[ch.index("export function Spark("):ch.index("export function LineChart(")]
+    check("never the per-card Spark (a board of cards would be forty at once)",
+          ("useRedraw" in spark, "useMarkMorph" in spark), (False, False))
+
+    # Every keyframe in script moves opacity or transform, nothing else.
+    for f in ("lib/motion.ts", "lib/charts.tsx"):
+        code = _tsx_code(f"{web}/{f}")
+        props = set()
+        for m in re.finditer(r"\.animate\(\s*\[(.*?)\]\s*,", code, re.S):
+            props |= set(re.findall(r"\{\s*([a-z]+)\s*:", m.group(1)))
+        check(f"{f}: script keyframes move only opacity/transform ({sorted(props)})",
+              bool(props) and props <= {"opacity", "transform"}, True)
+
+    # 3. OVERLAYS leave the way they arrived.
+    check("useLeave: data-closing for EXIT_MS, then onClose; at once under reduced motion",
+          ("export function useLeave(" in motion, "setLeaving(true);" in motion,
+           "timer.current = window.setTimeout(() => finish.current(), ms);" in motion),
+          (True, True, True))
+    dur = re.search(r"--dur-fast:\s*(\d+)ms", css)
+    check("EXIT_MS is the --dur-fast the *-out keyframes play over",
+          (re.search(r"export const EXIT_MS = (\d+);", motion).group(1),
+           dur.group(1) if dur else None), ("120", "120"))
+    ra = _tsx_code(f"{web}/components/RosterAction.tsx")
+    check("the roster dialog leaves (it vanished mid-frame)",
+          ("const { leaving, leave } = useLeave(onClose);" in ra,
+           ra.count("data-closing={leaving || undefined}"), "closeRef.current = leave;" in ra,
+           'onClick={leave}>Cancel</button>' in ra), (True, 2, True, True))
+    tw = _tsx_code(f"{web}/components/TrackWalletModal.tsx")
+    check("the Track modal uses the one hook, not its own copy",
+          ("const { leaving, leave } = useLeave(onClose);" in tw, "leaveTimer" in tw),
+          (True, False))
+    col = _tsx_code(f"{web}/lib/columns.tsx")
+    check("the Columns drawer stays mounted to leave",
+          ("const { mounted, closing } = usePresence(open);" in col,
+           "{mounted && createPortal(" in col, "data-closing={closing || undefined}" in col),
+          (True, True, True))
+    check("and slides from the edge it docks to, both ways (a sheet rises on a phone)",
+          (bool(re.search(r"\.col-menu\.col-drawer \{ position: fixed;[^}]*"
+                          r"animation: peek-in var\(--dur-base\)", css)),
+           ".col-menu.col-drawer[data-closing] { animation: peek-out var(--dur-fast) "
+           "var(--ease-in) forwards;" in css,
+           ".col-menu.col-drawer[data-closing] { animation-name: tw-out; }" in css),
+          (True, True, True))
+    check("the armed confirm rises in", bool(re.search(
+        r"\.confirm \{[^}]*animation: pop-in var\(--dur-fast\)", css)), True)
+    for name in ("peek-in", "peek-out", "tw-in", "tw-out", "pop-in", "veil-in"):
+        body = re.search(r"@keyframes " + name + r"\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css)
+        props = set(re.findall(r"([a-z-]+)\s*:", body.group(1))) if body else {"missing"}
+        check(f"@keyframes {name} moves only opacity/transform",
+              bool(props) and props <= {"opacity", "transform"}, True)
+
+    # 4. FEEDBACK: the linked cards lift alike, every pressable thing answers
+    #    a press, and the guard holds the new ones still.
+    check("a linked summary tile lifts like a linked stat",
+          (".sum-tile.linked:hover { border-color: var(--line-strong); transform: translateY(-1px); }"
+           in css, ".stat.linked, .kpi, .quick-act, .sum-tile.linked {" in css), (True, True))
+    check("a press: a pixel down for a card, a deeper tint for a row (rows never move)",
+          (".stat.linked:active, .sum-tile.linked:active { translate: 0 1px; }" in css,
+           "tbody tr.clickable:active, .feed-row.clickable:active { background: var(--accent-soft); }"
+           in css), (True, True))
+    guard = css[[m.start() for m in re.finditer(r"@media[^{]*\{", css)][-1]:]
+    check("reduced motion holds the new lift and press still",
+          (".sum-tile.linked:hover { transform: none; }" in guard,
+           ".stat.linked:active, .sum-tile.linked:active { translate: none; }" in guard),
+          (True, True))
+
+
+def test_ux_motion_review_tips_reads_strips_and_every_overlay_leave():
+    """The review of the motion-theme track (2026-10-15; ux_brief.md's motion
+    pass). Seven defects, each asserted where it is CALLED:
+
+      M1  a linked SummaryTile's hover lift made it the stacking context and
+          the containing block of its FIXED term tip, so the next tile
+          painted over the tip (Tokens: "Watching"'s tip under "Alerts ·
+          24h", at 1440 light and 375 dark);
+      L1  a strip's fade ran on the LOADING state (900ms latency, Good
+          wallets 30D -> 60D) and the rows that landed after it snapped in;
+          the chain strip vanished and came back during that reload;
+      L2  the Columns drawer gave the page's room back at the press (the
+          sliding drawer lay over the widened table) and Escape hid it with
+          aria-hidden while a checkbox in it held focus;
+      L3  a leaving dialog still took Enter: Escape, then Enter in the note,
+          still removed the wallet;
+      L4  the chain strip and the hand-written `.tabs` snapped beside gliding
+          Segmenteds; search, admin, events, nickname, More and the row menu
+          vanished mid-frame; Confirm rose in and snapped back;
+      L5  a pressed row's pinned identity cell kept the hover tint;
+      L6  the glide's ghost reached the new width by `scale(sx, 1)`, so its
+          1px edges and its radius stretched to ~2px while it moved."""
+    import re
+    web = "dashboard/web/src"
+    css = _css_code()
+    motion = _tsx_code(f"{web}/lib/motion.ts")
+    ui = _tsx_code(f"{web}/lib/ui.tsx")
+
+    # M1. The tile is ALWAYS its tip's box and stacking context (no jump when
+    #     a keyboard-opened tip is then hovered), and rises while one is open.
+    tile = re.search(r"^\.sum-tile \{([^}]*)\}", css, re.M)
+    check("M1: every summary tile contains its layout (hovered or not)",
+          bool(tile) and "contain: layout;" in tile.group(1), True)
+    check("M1: the tile holding an open tip rises to the tip's own layer",
+          ".sum-tile:has(.float-card) { z-index: var(--z-popover); }" in css, True)
+    st = _tsx_code(f"{web}/components/SummaryTile.tsx")
+    check("M1: that tip is the fixed, unportalled Tip card the selector names",
+          ("<Tip tip={term}" in st,
+           '{f.at && <span className="float-card" role="tooltip"' in ui), (True, True))
+    check("M1: the lift it fixes is still there (consistent with a linked Stat)",
+          ".sum-tile.linked:hover { border-color: var(--line-strong); transform: translateY(-1px); }"
+          in css, True)
+
+    # L1. The fade waits for the read.
+    check("L1: a skeleton or a loading pill is a follower still waiting",
+          'const PENDING = ".skel, .skel-row, .fresh.loading";' in motion, True)
+    ff = motion[motion.index("function fadeFollowers("):]
+    ff = ff[:ff.index("\n}\n")]
+    check("L1: drawn -> fade now; loading -> fade on the first change with nothing pending",
+          ("if (!isPending(now)) {" in ff, "fadeIn(now);" in ff,
+           "watch = new MutationObserver(" in ff,
+           "if (next.length && isPending(next)) return;" in ff, "fadeIn(next);" in ff,
+           "watch.observe(scope, { childList: true, subtree: true });" in ff,
+           "timer = window.setTimeout(stop, SWAP_WAIT_MS);" in ff, "return stop;" in ff),
+          (True,) * 8)
+    sw = motion[motion.index("export function useSwap<"):]
+    sw = sw[:sw.index("\n}\n")]
+    check("L1: useSwap calls it and returns the cancel (a newer change drops the wait)",
+          "return fadeFollowers(el);" in sw, True)
+    ct = _tsx_code(f"{web}/components/ChainTabs.tsx")
+    check("L1: the chain strip keeps the list's last counts through a reload",
+          ("if (only) lastOnly.current = only;" in ct,
+           "const rows = only ?? lastOnly.current;" in ct,
+           "const oneList = rows ? rows.length <= 1 : offered.length <= 1;" in ct,
+           "only.length" in ct), (True, True, True, False))
+
+    # L2. Room until it has left; focus out before it is hidden.
+    col = _tsx_code(f"{web}/lib/columns.tsx")
+    chooser = col[col.index("export function ColumnChooser"):]
+    at = chooser.index('root.setAttribute("data-cols-open", "");')
+    room = chooser[chooser.rindex("useEffect(", 0, at):]
+    room = room[:room.index("]);") + 3]
+    check("L2: data-cols-open follows MOUNTED, so main keeps its padding through the exit",
+          ("if (!mounted) return;" in room, "}, [mounted]);" in room, "[open]" in room),
+          (True, True, False))
+    check("L2: a close with focus inside hands it to the Columns button first",
+          ("if (panel.current?.contains(document.activeElement)) trigger.current?.focus();"
+           in chooser, "ref={trigger}" in chooser,
+           "onClick={() => (open ? close() : setOpen(true))}" in chooser,
+           "useDismiss(open, close, [box, panel])" in chooser), (True,) * 4)
+
+    # L3. Leaving: no pointer, no submit.
+    check("L3: a leaving dialog takes no pointer",
+          bool(re.search(r"\.tw-modal\[data-closing\] \{[^}]*pointer-events: none;", css)), True)
+    for f in ("components/RosterAction.tsx", "components/TrackWalletModal.tsx"):
+        code = _tsx_code(f"{web}/{f}")
+        go = code[code.index("const go = async ("):]
+        go = go[:go.index("setBusy(true);")]
+        check(f"L3: {f} refuses a submit while it leaves",
+              ("if (leaving) return;" in go, "disabled={busy || leaving" in code), (True, True))
+
+    # L4. Strips.
+    check("L4: the chain strip calls useSwap through one ref with its scroll fade",
+          ("const swap = useSwap<HTMLDivElement>(current);" in ct, "}, [fade, swap]);" in ct,
+           '<div className="tabs chain-tabs" ref={ref}' in ct), (True, True, True))
+    check("L4: a hook's strip is marked; ONE app-wide listener serves the hand-written ones",
+          ('if (el) el.dataset.swap = "";' in sw,
+           'document.addEventListener("click", (e) => {' in motion,
+           '!strip.classList.contains("tabs") || "swap" in strip.dataset' in motion,
+           "watchStrip(strip);" in motion), (True,) * 4)
+    wt = motion[motion.index("function watchStrip("):]
+    wt = wt[:wt.index("\n}\n")]
+    check("L4: it waits for the click's class change, then glides and fades",
+          ('attributeFilter: ["class"]' in wt, "if (was) glide(strip, was, now);" in wt,
+           "unfade = fadeFollowers(strip);" in wt,
+           "timer = window.setTimeout(off, WATCH_MS);" in wt), (True,) * 4)
+    # L4. Every small popover stays mounted to leave, and says so.
+    for f, needle in (
+            ("components/SearchBox.tsx",
+             '<div className="search-drop" data-closing={drop.closing || undefined}>'),
+            ("App.tsx",
+             '<div className="admin-drop" role="menu" data-closing={drop.closing || undefined}>'),
+            ("components/EventCentre.tsx",
+             '<div className="events-drop" data-closing={drop.closing || undefined}>'),
+            ("components/NicknameEditor.tsx", "closing={pop.closing}"),
+            ("components/WorkspaceTabs.tsx", "data-closing={menu.closing || undefined}")):
+        code = _tsx_code(f"{web}/{f}")
+        check(f"L4: {f} stays mounted EXIT_MS to leave", ("usePresence(open)" in code,
+                                                          needle in code), (True, True))
+    sb = _tsx_code(f"{web}/components/SearchBox.tsx")
+    check("L4: a leaving search list keeps what it showed (no 'nothing matches' on the way out)",
+          ("if (open) shown.current = { hits, reason, cursor };" in sb,
+           "{view.hits.map((h, i) => (" in sb), (True, True))
+    nk = _tsx_code(f"{web}/components/NicknameEditor.tsx")
+    check("L4: a leaving nickname box takes no save",
+          ('data-closing={closing || undefined}' in nk,
+           "if (closing) return;" in nk[nk.index("const save = async"):]), (True, True))
+    wst = _tsx_code(f"{web}/components/WorkspaceTabs.tsx")
+    check("L4: More's summary press is ours, so <details> stays open while it leaves",
+          ("open={menu.mounted}" in wst, "e.preventDefault();" in wst), (True, True))
+    ap = ui[ui.index("export function useAnchorPopover("):]
+    ap = ap[:ap.index("\n}\n")]
+    check("L4: the row menu (both users of useAnchorPopover) leaves in place",
+          ("const { mounted, closing } = usePresence(open);" in ap,
+           "at: mounted ? at ?? last.current : null," in ap,
+           'cloneElement(node, { "data-closing": true })' in ap), (True, True, True))
+    cf = ui[ui.index("function Armed("):]
+    cf = cf[:cf.index("\n}\n")]
+    check("L4: Confirm's Cancel plays the exit, then disarms; Yes acts at once",
+          ("const { leaving, leave } = useLeave(onCancel);" in cf,
+           '<span className="confirm" data-closing={leaving || undefined}' in cf,
+           "<button onClick={leave}>Cancel</button>" in cf,
+           "if (!leaving) onConfirm();" in cf,
+           "<Armed label={label} warning={warning}" in ui), (True,) * 5)
+    sel = re.search(r"((?:\.[a-z-]+\[data-closing\],\s*)+\.[a-z-]+\[data-closing\]) \{\s*"
+                    r"animation: pop-out var\(--dur-fast\) var\(--ease-in\) forwards; "
+                    r"pointer-events: none; \}", css)
+    got = set(re.findall(r"\.([a-z-]+)\[data-closing\]", sel.group(1))) if sel else set()
+    check("L4: one exit rule for the six popovers, and it takes no press",
+          got, {"search-drop", "admin-drop", "events-drop", "ws-more-menu", "nick-pop",
+                "row-menu-pop"})
+    check("L4: the confirm row's exit",
+          bool(re.search(r"\.confirm\[data-closing\] \{ animation: pop-out var\(--dur-fast\) "
+                         r"var\(--ease-in\) forwards;\s*pointer-events: none; \}", css)), True)
+    body = re.search(r"@keyframes pop-out\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css)
+    props = set(re.findall(r"([a-z-]+)\s*:", body.group(1))) if body else {"missing"}
+    check("L4: @keyframes pop-out moves only opacity/transform", props <= {"opacity", "transform"}
+          and bool(props), True)
+    last = [m.start() for m in re.finditer(r"@media[^{]*\{", css)][-1]
+    check("L4: the new rules sit before the reduced-motion guard, which stays last",
+          (css.index("@keyframes pop-out") < last, css.index(".confirm[data-closing]") < last),
+          (True, True))
+
+    # L5. The pinned cell takes the press tint, painted over the solid panel.
+    check("L5: a pressed row's pinned cells take the row's press tint",
+          ".table-wrap tbody tr.clickable:active > .sticky-col, .table-wrap tbody "
+          "tr.clickable:active > .sticky-pick {\n  background: linear-gradient(var(--accent-soft), "
+          "var(--accent-soft)), var(--panel); }" in css, True)
+    check("L5: and it comes after the hover rule it must beat",
+          css.index("tbody tr.clickable:active > .sticky-col")
+          > css.index("tbody tr.clickable:hover > .sticky-col"), True)
+
+    # L6. Three slices: caps translate, the middle scales on x only.
+    gl = motion[motion.index("function glide("):]
+    gl = gl[:gl.index("\n}\n")]
+    check("L6: the ghost is three slices, the caps as wide as the marker's corner",
+          ("const head = slice(0, cap);" in gl, "const body = slice(cap, w0 - 2 * cap);" in gl,
+           "const tail = slice(w0 - cap, cap);" in gl,
+           "parseFloat(getComputedStyle(to).borderTopLeftRadius)" in gl), (True,) * 4)
+    check("L6: the caps only translate; the middle scales x alone; the joints stay joined",
+          ("move(head, `translate(${dx}px, ${dy}px)`)" in gl,
+           "move(body, `translate(${dx}px, ${dy}px) scale(${sx}, 1)`)" in gl,
+           "move(tail, `translate(${dx + w1 - w0}px, ${dy}px)`)" in gl,
+           "const sx = (w1 - 2 * cap) / (w0 - 2 * cap);" in gl,
+           "${sy}" in gl), (True, True, True, True, False))
+    check("L6: the slices draw the marker's tokens; caps keep the sides, the middle neither",
+          (".tabs > .glide > i { background: var(--accent-soft); border: 1px solid "
+           "var(--accent-line);\n  border-radius: var(--r-md); }" in css,
+           ".glide > i:nth-child(2) { border-left-width: 0; border-right-width: 0; "
+           "border-radius: 0; }" in css,
+           ".ws-tabs > .glide > i { box-shadow: inset 0 -2px 0 var(--accent); }" in css),
+          (True, True, True))
+
+
 def test_one_timer_ticks_every_age_label():
     """Every freshness strip (`useAgeSeconds`) and every watch card's
     `Countdown` started its own one-second `setInterval`: a watchboard of
@@ -53995,21 +54381,26 @@ def test_good_wallets_chain_tabs_offer_only_chains_the_list_has_rows_on():
 
     src = lambda p: _tsx_code(f"dashboard/web/src/{p}")
     tabs = src("components/ChainTabs.tsx")
+    # 2026-10-15 (the motion-theme review's L1; ux_brief.md's motion pass):
+    # the counts the strip reads are `rows` -- the list's `only`, or the last
+    # `only` it had while the list reloads, so a 30D -> 60D switch no longer
+    # drops the strip and brings it back. The same rule, renamed.
     check("ChainTabs takes the chains with rows and offers only those that "
           "also work",
           ("only?: string[];" in tabs,
-           "const offered = only ? works.filter((k) => only.includes(k)) : works;"
-           in tabs), (True, True))
+           "const rows = only ?? lastOnly.current;" in tabs,
+           "const offered = rows ? works.filter((k) => rows.includes(k)) : works;"
+           in tabs), (True, True, True))
     # The adversarial review: Ethereum UNAVAILABLE (not offered) with stored
     # verdicts still on the list, Solana offered -- `offered.length <= 1`
     # hid the strip although ALL and SOLANA are different lists. With the
     # list's counts, the strip hides only when its ROWS are on one chain.
     check("the strip hides only when the list's rows are all on one chain",
-          ("const oneList = only ? only.length <= 1 : offered.length <= 1;"
+          ("const oneList = rows ? rows.length <= 1 : offered.length <= 1;"
            in tabs,
-           "((feature && support.loaded) || only) && oneList && !stray) "
+           "((feature && support.loaded) || rows) && oneList && !stray) "
            "return null" in tabs,
-           "only) && offered.length <= 1 && !stray" in tabs),
+           "rows) && offered.length <= 1 && !stray" in tabs),
           (True, True, False))
     check("a URL chain with no rows stays lit, saying so",
           ("nothing on this list is on" in tabs,
@@ -54053,14 +54444,19 @@ def test_wallet_pages_hide_chains_their_feature_cannot_serve_and_say_why():
            "<ChainNote support={support} />" in tabs,
            # One chain: no strip -- by the list's ROWS when it counts them
            # (the roster-funnel review), else by the chains offered.
-           "only ? only.length <= 1 : offered.length <= 1" in tabs
+           # (2026-10-15: `rows` = the list's counts, or its last ones
+           # while it reloads -- the motion-theme review's L1.)
+           "rows ? rows.length <= 1 : offered.length <= 1" in tabs
            and "oneList && !stray) return null" in tabs),
           (True, False, True))
     check("a chain the URL carries and the page does not offer stays lit, saying why",
           ("const stray = current && !offered.includes(current)" in tabs,
            "· not offered" in tabs, "title={`${strayWhy}" in tabs), (True, True, True))
+    # 2026-10-15 (the motion-theme review's L4): the scroll fade and the
+    # glide share ONE ref, as in ui.Tabs and Segmented.
     check("and the strip still measures itself",
-          "useScrollFade" in tabs and "ref={fade}" in tabs, True)
+          "useScrollFade" in tabs and "fade(el);" in tabs
+          and '<div className="tabs chain-tabs" ref={ref}' in tabs, True)
     opts = src("components/ChainOptions.tsx")
     check("the <option>s read the same map, with no second fallback",
           ("useChainSupport(feature)" in opts, "FALLBACK" in opts, "useLive" in opts),
@@ -54141,8 +54537,13 @@ def test_tab_strips_scroll_instead_of_wrapping_and_focus_stays_visible():
     for f in ("lib/ui.tsx", "components/Segmented.tsx", "components/ChainTabs.tsx",
               "components/WorkspaceTabs.tsx"):
         code = _tsx_code(f"dashboard/web/src/{f}")
+        # 2026-10-14 (ux_brief.md, the motion pass): ui.Tabs, Segmented and
+        # the workspace strip hand the strip ONE combined ref that calls the
+        # scroll fade and `useSwap`, so `ref={fade}` became `fade(el);`.
         check(f"{f} attaches the scroll fade",
-              "useScrollFade" in code and "ref={fade}" in code, True)
+              "useScrollFade" in code and ("ref={fade}" in code
+                                           or ("fade(el);" in code and "ref={ref}" in code)),
+              True)
     motion = _tsx_code("dashboard/web/src/lib/motion.ts")
     check("and the lit tab starts in view", 'querySelector<HTMLElement>(".active")' in motion,
           True)
@@ -54387,6 +54788,90 @@ def test_the_dashboard_has_two_themes_from_one_token_set():
     check("the dark bell count is not white on light red",
           "--on-status: #ffffff;" in css_all.split(':root[data-theme="light"] {', 1)[0],
           False)
+
+
+def test_ux_light_theme_meets_aa_on_every_surface_it_draws():
+    """The 2026-10-14 UX brief's light-theme contrast pass (motion-theme
+    track): "measure contrast (AA 4.5:1 body, 3:1 large), fix in the light
+    token block". Measured from the token blocks themselves, translucent
+    fills composited over the surface beneath them, so a token edit that
+    breaks a pair fails here before a page shows it. Found: light --faint
+    (breadcrumb separators, the off dot, a linked tile's arrow, the
+    unsorted mark) was 2.98:1 on a panel and 2.72:1 on a tile, under the 3:1
+    a graphic needs; and the unsorted mark drew --muted at 45% opacity,
+    1.97:1 on a white table head. Every text pair already met AA, in both
+    themes, and still must."""
+    import re
+    css = _css_code()
+    pair = re.compile(r"(--[\w-]+):\s*([^;]+);")
+    strip = lambda b: re.sub(r"/\*.*?\*/", "", b, flags=re.S)
+    dark = dict(pair.findall(strip(re.search(r"^:root \{(.*?)^\}", css, re.M | re.S).group(1))))
+    light = dict(dark)
+    light.update(pair.findall(strip(re.search(r'^:root\[data-theme="light"\] \{(.*?)^\}',
+                                              css, re.M | re.S).group(1))))
+
+    def rgba(tok, name):
+        v = " ".join(tok[name].split())
+        while v.startswith("var("):
+            v = " ".join(tok[v[4:-1]].split())
+        if v.startswith("#"):
+            h = v[1:]
+            return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4)) + (1.0,)
+        p = [float(x) for x in re.match(r"rgba?\(([^)]*)\)", v).group(1).split(",")]
+        return (p[0], p[1], p[2], p[3] if len(p) > 3 else 1.0)
+
+    def surface(tok, spec):
+        parts = spec.split("/")
+        c = rgba(tok, parts[-1])
+        for p in reversed(parts[:-1]):
+            t = rgba(tok, p)
+            c = tuple(t[i] * t[3] + c[i] * (1 - t[3]) for i in range(3)) + (1.0,)
+        return c
+
+    def ratio(a, b):
+        def lum(c):
+            ch = [x / 255 for x in c[:3]]
+            ch = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in ch]
+            return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2]
+        hi, lo = sorted((lum(a), lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    surfaces = ["--panel", "--panel-2", "--bg", "--raise", "--field", "--well", "--bg-1",
+                "--btn-hover", "--hover/--panel", "--hover/--panel-2", "--hover/--well",
+                "--selected/--panel", "--accent-soft/--panel", "--accent-soft/--panel-2",
+                "--accent-soft/--well"]
+    pairs = [(t, s_, 4.5) for t in ("--text", "--dim", "--muted") for s_ in surfaces]
+    pairs += [("--accent", s_, 4.5) for s_ in ("--panel", "--panel-2", "--bg", "--raise",
+                                                "--accent-soft/--panel", "--selected/--panel")]
+    for tone in ("ok", "warn", "bad", "info"):
+        for base in ("--panel", "--panel-2", "--bg", "--raise"):
+            pairs += [(f"--{tone}", base, 4.5), (f"--{tone}", f"--{tone}-soft/{base}", 4.5)]
+    for cat in ("whale", "dormant", "fresh", "smart"):
+        pairs += [(f"--{cat}", b, 4.5) for b in ("--panel", "--panel-2", "--bg",
+                                                 "--accent-soft/--panel-2")]
+    pairs += [("--on-accent", "--accent-strong", 4.5), ("--on-accent", "--accent-strong-hover", 4.5),
+              ("--on-status", "--bad", 4.5), ("--on-warn", "--warn", 4.5)]
+    for name, tok in (("dark", dark), ("light", light)):
+        low = [f"{fg} on {bg} {ratio(surface(tok, fg), surface(tok, bg)):.2f}:1"
+               for fg, bg, need in pairs
+               if ratio(surface(tok, fg), surface(tok, bg)) < need]
+        check(f"{name}: every text token meets AA on every surface it is drawn on", low, [])
+    # GRAPHICS (WCAG 1.4.11, 3:1): the decoration token and the chain dots,
+    # on every light surface they sit on.
+    gfx = [("--faint", b) for b in ("--panel", "--panel-2", "--bg", "--well")]
+    gfx += [(f"--chain-{c}", b) for c in ("solana", "ethereum", "base", "bnb", "robinhood")
+            for b in ("--panel", "--panel-2")]
+    check("light: --faint and the chain dots reach 3:1",
+          [f"{fg} on {bg}" for fg, bg in gfx
+           if ratio(surface(light, fg), surface(light, bg)) < 3.0], [])
+    check("and --faint stays fainter than --muted (decoration, never words)",
+          ratio(surface(light, "--faint"), surface(light, "--panel"))
+          < ratio(surface(light, "--muted"), surface(light, "--panel")) * 0.7, True)
+    mark = re.search(r"^\.sort-mark \{([^}]*)\}", css, re.M)
+    check("the unsorted mark is the decoration token at full strength, not 45% of --muted",
+          (bool(mark) and "color: var(--faint)" in mark.group(1),
+           bool(mark) and "opacity" in mark.group(1),
+           "th.sorted .sort-mark { color: inherit; }" in css), (True, False, True))
 
 
 def test_the_retired_engines_tables_go_and_the_wallet_cursors_stay():

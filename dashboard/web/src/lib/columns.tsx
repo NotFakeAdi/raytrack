@@ -23,6 +23,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "./icons";
+import { usePresence } from "./motion";
 
 const PREFIX = "raytrack.columns.";
 
@@ -171,27 +172,41 @@ export function useDismiss(open: boolean, close: () => void,
     table, so no scroll ever uncovered it. Now a ticked column shows at
     once, or the table overflows and scrolls to it like any wide table.
     Portalled to <body>: `main` is a size container, which would make it
-    the containing block of anything fixed inside it. */
+    the containing block of anything fixed inside it. It slides in from
+    the edge it is docked to and leaves the same way (`usePresence`: kept
+    mounted EXIT_MS with `data-closing`), like the quick view.
+
+    The page keeps its room until the drawer has LEFT, and focus leaves
+    the drawer before it is hidden (the review, 2026-10-15, L2): the room
+    went at the press, so for 120ms the sliding drawer lay over the widened
+    table, and Escape from a checkbox set `aria-hidden` on the drawer that
+    still held focus -- which then fell to <body>, not the Columns button. */
 export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
   const [open, setOpen] = useState(false);
+  const { mounted, closing } = usePresence(open);
   const box = useRef<HTMLDivElement | null>(null);
   const panel = useRef<HTMLDivElement | null>(null);
-  const close = useCallback(() => setOpen(false), []);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const close = useCallback(() => {
+    if (panel.current?.contains(document.activeElement)) trigger.current?.focus();
+    setOpen(false);
+  }, []);
   // A list that only closes from its own button is one people leave open
   // over the data; a press anywhere else closes it (never a scrim).
   useDismiss(open, close, [box, panel]);
   useEffect(() => {
-    if (!open) return;
+    if (!mounted) return;
     const root = document.documentElement;
     root.setAttribute("data-cols-open", "");
     return () => root.removeAttribute("data-cols-open");
-  }, [open]);
+  }, [mounted]);
   return (
     <div className="col-chooser" ref={box}>
       <button
         type="button"
+        ref={trigger}
         className={choice.custom ? "chip on" : "chip"}
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => (open ? close() : setOpen(true))}
         title="Choose which columns this table shows"
         aria-expanded={open}
       >
@@ -199,10 +214,11 @@ export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
         Columns
         {choice.hiddenCount > 0 && <i> · {choice.hiddenCount} hidden</i>}
       </button>
-      {open && createPortal(
+      {mounted && createPortal(
         <>
           <div className="col-menu col-drawer" ref={panel} role="dialog"
-               aria-label="Choose columns">
+               aria-label="Choose columns" data-closing={closing || undefined}
+               aria-hidden={closing || undefined}>
             <div className="col-menu-head">
               <span>Columns</span>
               <button type="button" onClick={choice.reset} disabled={!choice.custom}>

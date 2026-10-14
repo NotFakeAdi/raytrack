@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.452",
+        "headline": "Smoother tabs, charts and dialogs; easier-to-read Light mode",
+        "changed": [
+            "Switching tabs or segments fades the new content in, charts ease to new data instead of jumping, and every dialog, drawer and panel opens and closes the same smooth way. Buttons, chips and rows give the same quick feedback on hover, focus and press.",
+            "Light mode text and labels were darkened where they were hard to read against pale backgrounds.",
+            "Nothing animates when your system is set to reduce motion, and no animation delays a page from opening.",
+        ],
+    },
+    {
         "version": "2026.09.25.451",
         "headline": "Health and Providers lead with the answer; every monitor page shares the header",
         "changed": [

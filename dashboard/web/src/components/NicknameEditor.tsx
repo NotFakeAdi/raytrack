@@ -19,6 +19,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { saveNickname, useNickname } from "../lib/nicknames";
+import { usePresence } from "../lib/motion";
 
 function shortAddr(a: string): string {
   return a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a;
@@ -39,6 +40,10 @@ export function NicknameEditor({
 }) {
   const name = useNickname(address);
   const [open, setOpen] = useState(false);
+  // The box leaves the way it came, however it closes -- Save, Cancel,
+  // Escape, a press elsewhere or the pencil again (the review, 2026-10-15,
+  // L4: it vanished mid-frame).
+  const pop = usePresence(open);
   const btn = useRef<HTMLButtonElement>(null);
   const verb = name ? "Edit nickname" : "Add nickname";
   if (!address) return null;
@@ -62,11 +67,12 @@ export function NicknameEditor({
         <span aria-hidden="true">✎</span>
         {showLabel && <span className="nick-edit-word">{name ? "Edit" : "Add nickname"}</span>}
       </button>
-      {open && (
+      {pop.mounted && (
         <NicknamePopover
           address={address}
           name={name}
           anchor={btn.current}
+          closing={pop.closing}
           onClose={() => {
             setOpen(false);
             btn.current?.focus();
@@ -81,11 +87,14 @@ function NicknamePopover({
   address,
   name,
   anchor,
+  closing = false,
   onClose,
 }: {
   address: string;
   name: string | null;
   anchor: HTMLElement | null;
+  /** On its way out: drawn, but it takes no save. */
+  closing?: boolean;
   onClose: () => void;
 }) {
   const [value, setValue] = useState(name ?? "");
@@ -144,6 +153,7 @@ function NicknamePopover({
   }, [anchor, onClose]);
 
   const save = async (next: string) => {
+    if (closing) return;
     setBusy(true);
     setError(null);
     try {
@@ -160,6 +170,7 @@ function NicknamePopover({
     <div
       ref={box}
       className="nick-pop"
+      data-closing={closing || undefined}
       role="dialog"
       aria-modal="false"
       aria-labelledby={`${id}-t`}

@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.439",
+        "headline": "Tables scroll while the Columns list is open",
+        "fixed": [
+            "With the <b>Columns</b> list open you could not scroll the table (or the "
+            "page) to see the columns you had just added. Now the table scrolls "
+            "normally underneath it; a click elsewhere or Esc closes the list.",
+            "On Good Wallets an added column now appears before Track / Open / "
+            "Remove, which stay the last column.",
+        ],
+    },
+    {
         "version": "2026.09.25.438",
         "headline": "Good Wallets is a permanent roster: only you remove a wallet",
         "changed": [

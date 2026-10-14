@@ -5,9 +5,10 @@
 // mode for this kind of feature is a view manager with folders and sharing
 // that nobody uses because the thing they wanted was a bookmark.
 
-import { useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { useWorkspace, type Entity, type EntityKind } from "../lib/workspace";
+import { useDismiss } from "../lib/columns";
 
 /**
  * SAVED VIEWS for a list page.
@@ -33,9 +34,14 @@ export function SavedViews({ page }: { page: string }) {
   const [name, setName] = useState("");
   const mine = viewsFor(page);
   const search = loc.search.replace(/^\?/, "");
+  // The same dismissal as the Columns list: a scrim over the page blocked
+  // scrolling the table under the menu (useDismiss says why).
+  const box = useRef<HTMLDivElement | null>(null);
+  const close = useCallback(() => setOpen(false), []);
+  useDismiss(open, close, box);
 
   return (
-    <div className="ws-menu">
+    <div className="ws-menu" ref={box}>
       <button
         type="button"
         className={mine.length ? "chip on" : "chip"}
@@ -46,7 +52,6 @@ export function SavedViews({ page }: { page: string }) {
       </button>
       {open && (
         <>
-          <div className="col-scrim" onClick={() => setOpen(false)} />
           <div className="col-menu ws-views">
             <div className="col-menu-head"><span>Saved views</span></div>
             {(SUGGESTED[page] ?? []).length > 0 && (

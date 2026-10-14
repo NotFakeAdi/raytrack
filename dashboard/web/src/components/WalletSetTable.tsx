@@ -525,8 +525,10 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       sort: (r) => r.last_trade_ts ?? null,
       cell: (r) => (r.last_trade_ts ? <span>{ago(r.last_trade_ts)} ago</span>
         : <span className="muted">—</span>) },
-    { key: "actions", label: "", cell: goodActions },
-    // Secondary: one tick away in Columns, never drawn by default.
+    // Secondary: one tick away in Columns, never drawn by default. Listed
+    // BEFORE the actions, so a ticked column lands beside the figures and
+    // Track / Open / Remove stay the last column -- after them, the owner's
+    // ticked columns sat past the buttons, off the right edge (2026-10-14).
     { ...evidence, secondary: true },
     { ...quality, secondary: true },
     { ...confidence, secondary: true },
@@ -538,6 +540,7 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       cell: (r) => (r.good_since ? `${ago(r.good_since)} ago` : <span className="muted">—</span>) },
     { ...firstTx, secondary: true },
     { ...observations, secondary: true },
+    { key: "actions", label: "", cell: goodActions },
   ];
 
   return (

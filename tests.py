@@ -65421,6 +65421,47 @@ def test_a_wallets_discovery_source_never_decides_its_quality_label():
                        "wallet_candidates", "registry") if k in blind], [])
 
 
+def test_owner_the_columns_list_never_blocks_scrolling_the_table():
+    """Owner, 2026-10-14, Good wallets with the Columns list open: "it adds
+    removes columns, but I cant scroll left right or up down". The list
+    closed on an outside click through a transparent fixed scrim laid OVER
+    the page, so the wheel, the trackpad, the scrollbar and the jump arrows
+    all hit the scrim: the columns just ticked on could not be scrolled
+    into view. Saved views had the same scrim. Both now close through
+    `useDismiss` (a document mousedown outside + Escape) and no scrim
+    exists anywhere."""
+    import glob
+    import io
+    import re
+    col = io.open("dashboard/web/src/lib/columns.tsx", encoding="utf-8").read()
+    ws = io.open("dashboard/web/src/components/Workspace.tsx", encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    srcs = [io.open(p, encoding="utf-8").read()
+            for p in glob.glob("dashboard/web/src/**/*.tsx", recursive=True)]
+    check("no scrim in any component or the stylesheet",
+          (any("col-scrim" in s for s in srcs), "col-scrim" in css), (False, False))
+    chooser = col.split("export function ColumnChooser", 1)[1]
+    check("the Columns list CALLS useDismiss on its own box",
+          ("useDismiss(open, close, box)" in chooser,
+           'className="col-chooser" ref={box}' in chooser), (True, True))
+    views = ws.split("export function SavedViews", 1)[1]
+    check("Saved views CALLS it too",
+          ("useDismiss(open, close, box)" in views,
+           'className="ws-menu" ref={box}' in views), (True, True))
+    hook = col.split("export function useDismiss", 1)[1].split("\n}\n", 1)[0]
+    check("it closes on an outside press and on Escape, and lets the wheel through",
+          ('addEventListener("mousedown"' in hook, '"Escape"' in hook,
+           "wheel" in hook, "preventDefault" in hook), (True, True, False, False))
+    # And a ticked column lands BEFORE Track / Open / Remove: the actions
+    # are the Good table's last column, or the owner's ticks sat past them.
+    wst = io.open("dashboard/web/src/components/WalletSetTable.tsx",
+                  encoding="utf-8").read()
+    good = wst.split("const goodColumns", 1)[1].split("];", 1)[0]
+    keys = re.findall(r'\{ (?:key: "(\w+)"|\.\.\.(\w+))', good)
+    keys = [a or b for a, b in keys]
+    check("the actions are the Good table's last column", keys[-1], "actions")
+
+
 def test_good_wallets_table_is_the_owners_columns_in_order_with_the_rest_in_the_chooser():
     """The master prompt of 2026-10-14, section 7 (it supersedes the same
     day's "everything has to be visible ... order, it's not needed", which

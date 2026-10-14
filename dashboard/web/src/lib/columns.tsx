@@ -20,7 +20,7 @@
 // on access rather than returning empty, and a thrown preference must not take
 // the table down with it.
 
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "./icons";
 
 const PREFIX = "raytrack.columns.";
@@ -130,11 +130,42 @@ export function useColumnChoice<T extends { key: string; label?: React.ReactNode
   };
 }
 
+/** Close an open popover on a press outside `box`, or on Escape.
+
+    A transparent full-screen scrim did this until the owner's report
+    (2026-10-14, Good wallets: "it adds removes columns, but I cant scroll
+    left right or up down"). The scrim sat OVER the table, so while the
+    list was open the wheel, the trackpad, the scrollbar and the jump
+    arrows all landed on it: the columns just ticked on could not be
+    scrolled into view. A document listener closes on the same outside
+    press and lets every scroll through. */
+export function useDismiss(open: boolean, close: () => void,
+                           box: React.RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: MouseEvent) => {
+      if (box.current && !box.current.contains(e.target as Node)) close();
+    };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
+    document.addEventListener("mousedown", away);
+    document.addEventListener("keydown", esc);
+    return () => {
+      document.removeEventListener("mousedown", away);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [open, close, box]);
+}
+
 /** The COLUMNS button and its list. */
 export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
   const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement | null>(null);
+  const close = useCallback(() => setOpen(false), []);
+  // A list that only closes from its own button is one people leave open
+  // over the data; a press anywhere else closes it (never a scrim).
+  useDismiss(open, close, box);
   return (
-    <div className="col-chooser">
+    <div className="col-chooser" ref={box}>
       <button
         type="button"
         className={choice.custom ? "chip on" : "chip"}
@@ -148,9 +179,6 @@ export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
       </button>
       {open && (
         <>
-          {/* Click anywhere else to close: a popover that only closes from its
-              own button is one people leave open over the data. */}
-          <div className="col-scrim" onClick={() => setOpen(false)} />
           <div className="col-menu">
             <div className="col-menu-head">
               <span>Columns</span>

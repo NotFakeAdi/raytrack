@@ -32,6 +32,10 @@ export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** The whole JSON error body, when the route sent more than `detail`
+     *  (Discovery's refused scan: its outcome, its one sentence and the
+     *  saved result it left in place). Undefined for a bare error. */
+    readonly body?: Record<string, unknown>,
   ) {
     super(message);
   }
@@ -101,12 +105,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.status === 401 && token) unauthorised();
   if (!res.ok) {
     let detail = res.statusText;
+    let body: Record<string, unknown> | undefined;
     try {
-      detail = (await res.json())?.detail ?? detail;
+      const got = await res.json();
+      if (got && typeof got === "object") body = got as Record<string, unknown>;
+      detail = (body?.detail as string | undefined) ?? detail;
     } catch {
       /* a non-JSON error body is still an error */
     }
-    throw new ApiError(detail, res.status);
+    throw new ApiError(detail, res.status, body);
   }
   return (await res.json()) as T;
 }

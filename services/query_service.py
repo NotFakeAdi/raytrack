@@ -942,6 +942,15 @@ def scans(limit: int = 50, days: int = 30, chain: str | None = None,
         # #1, #2, #3 unless asked otherwise (hardening brief, Part 17): it
         # was newest first, which the brief asked to reverse.
         order="desc" if order == "desc" else "asc")
+    # EACH OUTCOME IN ITS ONE SENTENCE (the Track D review, D7): the Status
+    # column printed the raw exception, cut at 28 characters ("HeliusError:
+    # Helius 429 afte..."). The row says its outcome's word; the sentence
+    # rides beside it, and the raw text stays on the run's own page, folded.
+    from services import scan_outcome as _SO
+    for r in page["rows"]:
+        oc = r.get("outcome")
+        if isinstance(oc, dict) and oc.get("code") not in (None, _SO.COMPLETE):
+            r["outcome"] = _SO.with_sentence(oc)
     return {"ok": True, "scans": page["rows"], "total": page["total"],
             "limit": limit, "offset": offset, "days": days,
             "order": page.get("order", "asc")}

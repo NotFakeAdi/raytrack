@@ -43,6 +43,7 @@ from . import chains
 # Importing rather than redeclaring: two dataclasses that "should" match is the
 # same trap as two functions that should, and audit/scan.py would only find out
 # on the chain nobody tested.
+from .answers import MalformedResponse
 from .solana import Holder, HolderPage
 
 # 0x and forty hex digits, which no base58 mint can look like -- so one regex
@@ -999,10 +1000,21 @@ class EvmChain:
         say = on_progress or (lambda _msg: None)
         started = time.time()
         rows, params, answered = [], {}, False
+        # WHAT A LATER PAGE COST (Track D, 2026-10-14: "pagination failures
+        # ... never read as success"). The pages that answered are kept --
+        # below -- but a list cut short by a refusal or the clock was
+        # handed on as if it were the whole top N, and the run read
+        # COMPLETE. Said on the page (`HolderPage.partial_why`), so the scan
+        # is PARTIAL and Rescan all asks again.
+        partial_why = failed = None
         for page_no in range(1, max_pages + 1):
             if time.time() - started > deadline:
                 print(f"[{self.chain.key} holders] {ca[:10]} out of time after "
                       f"{page_no - 1} page(s)")
+                if answered:
+                    partial_why = (f"{self.chain.name}'s holder list ran out "
+                                   f"of time after {page_no - 1} page(s); "
+                                   f"later pages were not read")
                 break
             say(f"Reading the holder list (page {page_no})")
             page, failed = None, None
@@ -1033,13 +1045,34 @@ class EvmChain:
             if page is None:
                 # A refusal on a later page is not a refusal of the read: the
                 # rows already in hand are real, and returning them beats
-                # throwing away two good pages over a bad third.
+                # throwing away two good pages over a bad third -- said as
+                # a gap, never as the whole list.
                 if answered:
+                    partial_why = (f"{self.chain.name}'s explorer refused "
+                                   f"holder page {page_no} after "
+                                   f"{page_no - 1} answered "
+                                   f"({type(failed).__name__ if failed else 'no answer'}); "
+                                   f"later holders were not read")
                     break
                 print(f"[{self.chain.key} holders]", ca[:10], "gave up",
                       type(failed).__name__ if failed else "?")
                 break
-            items = (page or {}).get("items") or []
+            # AN ANSWER WE CANNOT READ is the explorer's, not a token with
+            # no holders and not our bug: the first page raises as itself,
+            # a later one is a gap like a refusal.
+            items = page.get("items") if isinstance(page, dict) else None
+            if items is None and isinstance(page, dict):
+                items = []
+            if not isinstance(items, list):
+                if page_no == 1:
+                    raise MalformedResponse(
+                        f"{self.chain.name}'s explorer answered the holder "
+                        f"list in a shape RayTrack could not read (could not "
+                        f"read the answer)")
+                partial_why = (f"{self.chain.name}'s explorer answered holder "
+                               f"page {page_no} in a shape RayTrack could not "
+                               f"read; later holders were not read")
+                break
             rows += items
             nxt = (page or {}).get("next_page_params")
             # Stop as soon as enough NON-contract rows are in hand, rather than
@@ -1062,12 +1095,20 @@ class EvmChain:
         # failure, measured) and _scan's retry does not always win, so the
         # difference has to be raised rather than inferred from an empty list.
         if not answered:
+            # A body that is not JSON is the explorer ANSWERING badly (an
+            # HTML error page with a 200), not refusing -- its own outcome.
+            if isinstance(failed, ValueError):
+                raise MalformedResponse(
+                    f"{self.chain.name}'s explorer answered the holder list "
+                    f"with something that is not JSON (could not read the "
+                    f"answer)")
             raise RuntimeError(
                 f"{self.chain.name}'s explorer would not answer for this "
                 "token's holders — that is the explorer refusing, not a token "
                 "with no holders. Worth trying again in a moment.")
 
-        out = HolderPage(total_accounts=len(rows), unique_owners=len(rows))
+        out = HolderPage(total_accounts=len(rows), unique_owners=len(rows),
+                         partial_why=partial_why)
         for row in rows:
             who = row.get("address") or {}
             addr = who.get("hash")

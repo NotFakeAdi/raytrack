@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.449",
+        "headline": "Discovery keeps your saved results and says plainly what went wrong",
+        "changed": [
+            "<b>Discovery</b> is one workspace, in the order you use it: scan a contract, the scan's live progress (contracts done, time, holders and traders found, complete / partial / failed), the latest result, what needs attention, and every contract scanned before.",
+            "Every problem is one plain sentence: what happened, what was kept, and what to do (for example: Helius rate-limited the scan, saved results are kept, it retries after the cooldown). Technical details are folded away. While the Helius allowance is used up, Rescan on Solana says so instead of failing out of sight.",
+        ],
+        "fixed": [
+            "A newer scan that failed or came back empty because a provider refused never replaces a contract's last good result. The saved result stays, with the failed try shown beside it.",
+            "Unreadable provider answers, cut-short holder pages and results that could not be saved are reported as such, never as a complete scan.",
+        ],
+    },
+    {
         "version": "2026.09.25.448",
         "headline": "Alpha and the alert pages say what happened, why it matters and whether it was delivered",
         "changed": [

@@ -206,6 +206,55 @@ watch's own state (`watch_state`) apart from `market_state`.
 - **A contract says its last try** (`recent_contracts` ->
   `_attach_last_attempt`): a NEWER holder scan that failed or is running,
   beside the older finished result the row shows.
+- **Track D (2026-10-14): PRESERVE OLD DATA, honest outcomes, one
+  sentence** (`test_owner_a_failed_or_refused_rescan_never_replaces_...`,
+  `..._malformed_paged_and_unsaved_scans_...`, `..._every_scan_outcome_says_...`).
+  - A contract's row is its newest holder scan that READ holders
+    (`_HAS_HOLDERS`, `gid` in `_contract_groups`); a newer DONE scan with no
+    holders (Base's "returned no holders -- worth asking again") is a LAST
+    TRY beside it, never the row. `good_scans_of` is the one read of "the
+    saved result" (run page `preserved_run_id`, the POST route, the job's
+    failures); it is None when it failed -- said as neither kept nor missing.
+    `recent_contracts(chain=, token=)` is the page's read-back of one row.
+  - MALFORMED_RESPONSE (`audit.answers.MalformedResponse`, a JSON decode
+    error, `httpx.DecodingError`; never a bare KeyError -- that IS ours)
+    and NOT_SAVED (`analyse` checks `_persist`'s count; a final write that
+    did not land; no run opened) are their own codes, retryable, never
+    success. The EVM holder reader keeps a later page's refusal / the clock
+    as `HolderPage.partial_why` -> `stats.holdersPartial` -> PARTIAL; Solana
+    pages are unsorted, so a refused page fails the whole read (a top 50
+    over some pages is the top of a sample). `record_scan` closes like
+    `run_pipeline` (analysis raised -> FAILED at once; read-back).
+  - `scan_outcome.sentence` is the ONE line per outcome (what happened /
+    what was kept / the action): a key only on key or quota evidence, by
+    env var NAME; the Helius advice only on Helius evidence; `gave_up` (a
+    job row that ENDED) names the job's Retry, a waiting row "the job will
+    retry". Readers attach it (`with_sentence`); it is never stored, so a
+    wording change reaches old rows. The page shows it; the raw why only in
+    collapsed Technical details.
+  - **The review's rules (each with a `test_review_trackd_*`).** A key the
+    provider REFUSED ("invalid api key", a keyed 401/403) is never "not
+    set": `_KEY_INVALID` before `_KEY_MISSING`, the action "check the key".
+    A store that refused a write inside `analyse` (`store_failure`: locked,
+    full, read-only, connection gone -- never a bare OperationalError, a
+    bad statement is ours) is NOT_SAVED via `analysis_failed`, whose whys
+    `classify` reads back the same way. `sentence(job_live=)`: a row the
+    job gave up on while the job still runs points at its own Rescan and
+    the Retry "once the job has finished" (the route 409s while ACTIVE).
+    `severity` (critical key/quota, high not saved / ours, medium worth
+    retrying, low permanent) rides `with_sentence` and `_explain` -- it is
+    the state AT the try; what refuses a scan NOW is `blocked_now()` (the
+    Helius allowance used up, else the key not set; state only, never a
+    request; a chain absent = not read), served on `/discovery/contracts`.
+    `never_read_contracts` (`_failed_only_newest`, the same read as
+    `retryable_failed_contracts`) serves the contracts whose every scan
+    failed on `/discovery/contracts` (`never_read`: actionable rows, then
+    the permanent ones -- listed, so the severity tiles count what is shown). A failed / quota-held walk says `_walk_said`'s
+    sentence (`sentence` + `outcome`), and `_outcome`'s line names a failed
+    walk by its word, never the exception; Scan History's rows carry the
+    sentence. The job's ETA counts the contract in flight (what is left of
+    the observed time) and is ON HOLD (`eta_state`, why in `eta_basis`)
+    while one runs past `max(2 x per, per + 10s)`.
 - **The adversarial review's rules (each with a `test_review_discovery_*`).**
   - A provider refusal is never a verdict: `_PROVIDER_DOWN` / a 5xx status /
     `ExplorerDown` / an httpx transport error are PROVIDER_RATE_LIMITED

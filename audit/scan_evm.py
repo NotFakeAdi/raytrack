@@ -374,6 +374,11 @@ async def run_scan_evm(ca: str, chain=None, raw_params: dict | None = None,
                 "entryUnknown": sum(1 for h in holders if not h.get("entryTs")),
                 "apiCalls": x.calls,
                 "elapsed": elapsed,
+                # A holder list a later page's refusal or the clock cut
+                # short (`HolderPage.partial_why`): Discovery records the
+                # scan PARTIAL, never complete. No card reads it.
+                **({"holdersPartial": page.partial_why}
+                   if page.partial_why else {}),
             },
             "excluded": [{"owner": e["owner"], "kind": e["kind"],
                           "pct": round(_pct(e["amount"], supply), 2)}

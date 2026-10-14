@@ -6,6 +6,8 @@ percentage derived from it.
 """
 from dataclasses import dataclass, field
 
+from .answers import MalformedResponse
+
 SYSTEM_PROGRAM = "11111111111111111111111111111111"
 INCINERATOR = "1nc1nerator11111111111111111111111111111111"
 
@@ -45,6 +47,10 @@ class HolderPage:
     # accounts than were read and `unique_owners` is a FLOOR. A card printing
     # it bare stated a capped count as the exact one.
     capped: bool = False
+    # A LATER PAGE THAT DID NOT ANSWER (the EVM reader keeps the pages that
+    # did): what is missing, in words. Set, the scan is PARTIAL -- never
+    # "complete" over a holder list cut short (Track D, 2026-10-14).
+    partial_why: str | None = None
 
 
 
@@ -189,12 +195,36 @@ class SolanaAdapter:
         capped = False
 
         for page in range(1, max_pages + 1):
+            # A PAGE IS READ WHOLE OR NOT AT ALL. These pages are not sorted
+            # by balance, so a top 50 ranked over the pages that answered is
+            # the top of a SAMPLE: a page that is refused raises (the scan
+            # fails with the refusal's own cause), and one that answers in
+            # a shape we cannot read raises as that (Track D, 2026-10-14:
+            # it was an AttributeError, "internal error", our bug).
             res = await self.h.get_token_accounts(mint, page=page)
-            accounts = res.get("token_accounts") or []
+            accounts = res.get("token_accounts") if isinstance(res, dict) else None
+            if accounts is None and isinstance(res, dict) and not res:
+                accounts = []
+            if not isinstance(accounts, list):
+                raise MalformedResponse(
+                    f"Helius answered getTokenAccounts page {page} without a "
+                    f"token_accounts list (could not read the answer)")
             if not accounts:
                 break
             for acc in accounts:
-                amt = int(acc.get("amount") or 0)
+                if not isinstance(acc, dict) or not acc.get("owner") \
+                        or not acc.get("address"):
+                    raise MalformedResponse(
+                        f"Helius answered getTokenAccounts page {page} with a "
+                        f"token account missing its owner or address (could "
+                        f"not read the answer)")
+                try:
+                    amt = int(acc.get("amount") or 0)
+                except (TypeError, ValueError):
+                    raise MalformedResponse(
+                        f"Helius answered getTokenAccounts page {page} with an "
+                        f"amount that is not a number (could not read the "
+                        f"answer)") from None
                 if amt <= 0:
                     continue
                 entry = by_owner.setdefault(acc["owner"], {"amount": 0, "accounts": []})

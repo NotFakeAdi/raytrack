@@ -1263,18 +1263,164 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
   animation: scan-sweep 1.6s var(--ease-out) infinite; }
 .scan-bar.indeterminate > span { background: var(--accent); }
 @keyframes scan-sweep { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
-.scan-facts { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
 .scan-blocker { border-left: 3px solid var(--warn-line); padding: var(--sp-1) var(--sp-2);
-  background: var(--warn-soft); border-radius: var(--r-xs); font-size: var(--fs-sm); }
-.scan-blocker .scan-helius { margin: var(--sp-1) 0 0; color: var(--text); }
+  background: var(--warn-soft); border-radius: var(--r-xs); font-size: var(--fs-sm);
+  color: var(--text); }
 .scan-summary { margin: 0; color: var(--text); }
-.scan-failures summary { cursor: pointer; font-size: var(--fs-sm); }
-.scan-failures ul { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); }
-.scan-failures li { margin: 2px 0; }
 .contract-attempt { display: block; margin-top: 2px; }
+.progress-stack { display: flex; flex-direction: column; gap: var(--sp-2); }
+.progress-stack > .scan-progress { margin-bottom: 0; }
+
+/* THE RESCAN JOB AS A MISSION CONTROL CARD (Track D, 2026-10-14; 168.jpg):
+   a timeline bar with start / progress / ETA under it, a row of status
+   chips, four figures each with what it is counted against. Surfaces and
+   status hues from the tokens only; the bar keeps `.scan-bar`'s motion
+   rules (and their reduced-motion stop). */
+.job-card { gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); }
+.job-title { font-size: var(--fs-lg); }
+.job-timeline { display: flex; flex-direction: column; gap: var(--sp-1h); }
+.job-bar { height: 10px; }
+/* The job's motion runs INSIDE the fill (the QA pass, light theme: a sweep
+   over the empty track read as a second stretch of progress). The fill is
+   scaled, so its child is too and never leaves it. */
+.job-bar.moving::after { content: none; }
+.job-bar.moving > span { overflow: hidden; }
+.job-bar.moving > span::after { content: ""; position: absolute; inset: 0; width: 35%;
+  background: var(--on-accent); opacity: 0.22;
+  animation: scan-sweep 1.6s var(--ease-out) infinite; }
+.job-axis { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: var(--sp-2); color: var(--muted); }
+.job-axis > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.job-axis-mid { align-items: center; text-align: center; }
+.job-axis-end { align-items: flex-end; text-align: right; }
+.job-axis-label { font-size: var(--fs-xs); letter-spacing: var(--ls-overline);
+  text-transform: uppercase; color: var(--muted); }
+.job-axis b { color: var(--text); font-size: var(--fs-md); }
+.job-axis-mid b { color: var(--accent); font-size: var(--fs-lg); }
+/* An ETA on hold (the contract being read has overrun): said in amber. */
+.job-axis b.warn { color: var(--warn); }
+.job-eta-why { font-size: var(--fs-xs); }
+.job-chips { display: flex; flex-wrap: wrap; gap: var(--sp-1h); }
+.job-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 var(--sp-2);
+  border-radius: var(--r-pill); border: 1px solid var(--line); color: var(--dim);
+  background: var(--panel); font-weight: var(--fw-medium); white-space: nowrap; }
+.job-chip.ok { color: var(--ok); border-color: var(--ok-line); background: var(--ok-soft); }
+.job-chip.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-soft); }
+.job-chip.bad { color: var(--bad); border-color: var(--bad-line); background: var(--bad-soft); }
+.job-chip.info { color: var(--info); border-color: var(--info-line); background: var(--info-soft); }
+.job-chip.zero { color: var(--muted); }
+.job-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
+.job-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md);
+  background: var(--panel); border: 1px solid var(--line-soft); }
+.job-stat-label { font-size: var(--fs-xs); letter-spacing: var(--ls-overline);
+  text-transform: uppercase; color: var(--muted); }
+.job-stat-value { font-size: var(--fs-num); font-weight: var(--fw-semibold); color: var(--text);
+  line-height: var(--lh-tight); font-variant-numeric: tabular-nums; }
+.job-stat-value.ok { color: var(--ok); }
+.job-stat-value.warn { color: var(--warn); }
+.job-stat-value.bad { color: var(--bad); }
+.job-stat-of { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-regular); }
+.job-stat-sub { font-size: var(--fs-sm); color: var(--muted); }
+.job-now { color: var(--dim); }
+.job-skipped { margin: 0; }
+@container page (max-width: 760px) {
+  .job-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .job-stat-value { font-size: var(--fs-xl); }
+}
+
+/* AN OUTCOME IN ONE SENTENCE (Track D, 2026-10-14: what happened, what was
+   preserved, the action; the raw text only in "Technical details"). The
+   edge carries the tone; the sentence is body text, never a red wall. */
+.outcome-notice { display: flex; flex-direction: column; gap: var(--sp-1);
+  margin: 0 0 var(--sp-3); padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--line); border-left-width: 3px; border-radius: var(--r-md);
+  background: var(--panel-2); }
+.outcome-notice.tone-ok { border-left-color: var(--ok); }
+.outcome-notice.tone-warn { border-left-color: var(--warn); }
+.outcome-notice.tone-bad { border-left-color: var(--bad); }
+.outcome-notice.tone-muted { border-left-color: var(--line-strong); }
+.outcome-notice-head { display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--sp-1h) var(--sp-2); }
+.outcome-notice-title { font-weight: var(--fw-semibold); color: var(--text); font-size: var(--fs-md); }
+.outcome-notice-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: var(--sp-1h); }
+.outcome-notice-text { margin: 0; color: var(--text); font-size: var(--fs-base);
+  line-height: var(--lh-base); }
+.tech-details > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--muted);
+  width: max-content; }
+.tech-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  gap: 2px var(--sp-3); margin: var(--sp-1) 0 0; font-size: var(--fs-sm); }
+.tech-details dt { color: var(--muted); }
+.tech-details dd { margin: 0; color: var(--dim); min-width: 0; overflow-wrap: anywhere; }
+.tech-details code { white-space: pre-wrap; word-break: break-word; }
+
+/* NEEDS ATTENTION: each contract's sentence first, its actions beside it. */
+.attention { display: flex; flex-direction: column; gap: var(--sp-2); }
+.attention-retry { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--warn-line);
+  background: var(--warn-soft); border-radius: var(--r-md); color: var(--text); }
+.attention-retry > span { flex: 1 1 240px; }
+.attention-list { list-style: none; margin: 0; padding: 0; display: flex;
+  flex-direction: column; gap: var(--sp-2); }
+.attention-item { display: flex; flex-direction: column; gap: var(--sp-1);
+  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-soft);
+  border-radius: var(--r-md); background: var(--panel-2); }
+.attention-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2); }
+.attention-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: var(--sp-1h); }
+.attention-text { margin: 0; color: var(--text); font-size: var(--fs-md); line-height: var(--lh-base); }
+.attention-more > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--dim);
+  margin-bottom: var(--sp-2); }
+/* STATUS FIRST (the Track D review, after 165.jpg): what needs a person,
+   counted by severity -- four quiet tiles over the list, the edge and the
+   count carrying the tone; a zero tile stays muted. */
+.attention-sev { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2);
+  margin-bottom: var(--sp-2); }
+.sev-tile { display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--line-soft); border-left-width: 3px;
+  border-radius: var(--r-md); background: var(--panel-2); }
+.sev-tile.tone-bad { border-left-color: var(--bad); }
+.sev-tile.tone-warn { border-left-color: var(--warn); }
+.sev-tile.tone-muted { border-left-color: var(--line-strong); }
+.sev-tile.zero { border-left-color: var(--line-soft); }
+.sev-count { font-size: var(--fs-num); font-weight: var(--fw-semibold); line-height: var(--lh-tight);
+  color: var(--text); font-variant-numeric: tabular-nums; }
+.sev-tile.tone-bad .sev-count { color: var(--bad); }
+.sev-tile.tone-warn .sev-count { color: var(--warn); }
+.sev-tile.zero .sev-count { color: var(--muted); }
+.sev-word { font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text); }
+.sev-tile.zero .sev-word { color: var(--muted); }
+.sev-hint { font-size: var(--fs-xs); color: var(--muted); line-height: var(--lh-base); }
+@container page (max-width: 760px) {
+  .attention-sev { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sev-hint { display: none; }
+}
+/* The header's one status line: a button that jumps to Needs attention. */
+.attention-pill { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px var(--sp-2);
+  min-height: 28px; padding: var(--sp-1) var(--sp-3); border-radius: var(--r-pill);
+  border: 1px solid var(--line); background: var(--panel); color: var(--text);
+  font-size: var(--fs-sm); font-weight: var(--fw-semibold); cursor: pointer; text-align: left;
+  /* It wraps on a phone (the base `button` is one nowrap line of a fixed
+     height): "HELIUS_API_KEY not set now · ..." widened the page to 419px. */
+  height: auto; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.attention-pill.tone-bad { border-color: var(--bad-line); background: var(--bad-soft); color: var(--bad); }
+.attention-pill.tone-warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
+.attention-pill-split { font-weight: var(--fw-regular); color: var(--dim); }
+.head-status { margin-top: 2px; }
+/* A jump lands BELOW the sticky top bar: its bottom edge is MEASURED at the
+   jump (`--stuck-top`, set by `jumpTo` -- one row on a desktop, two on a
+   phone), never a copied 72px that left the panel title under the phone's
+   bar (the Track D re-review, N6). */
+.results-anchor, .press-notice { scroll-margin-top: calc(var(--stuck-top, 0px) + var(--sp-3)); }
+/* What refuses a scan NOW, once above Needs attention's tiles. */
+.attention-now { display: flex; flex-direction: column; gap: var(--sp-1); margin-bottom: var(--sp-2); }
+/* Which result the workspace is showing: the newest saved one on a plain
+   visit, or the one asked for. */
+.result-overline { margin: var(--sp-2) 0 2px; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted); }
 @media (prefers-reduced-motion: reduce) {
   .scan-bar.moving::after, .scan-bar.indeterminate > span { animation: none; }
   .scan-bar.indeterminate > span { width: 100%; opacity: 0.5; transform: none; }
+  .job-bar.moving > span::after { animation: none; display: none; }
 }
 
 /* ------------------------------------------------------------------- gate */

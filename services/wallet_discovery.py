@@ -854,7 +854,26 @@ def analyse(chain: str, token: str, holders: list, *, run_id: int,
 
     counts["history_queued"] = stages["history_queued"] = (
         _queue_history(chain, run_id, rows, scan) if queue_history else 0)
-    _persist(run_id, chain, rows)
+    saved = _persist(run_id, chain, rows)
+    if rows and saved < len(rows):
+        # A STORE THAT DID NOT TAKE THE WALLETS IS NOT A FINISHED SCAN
+        # (Track D, 2026-10-14: "persistence failures (the run could not be
+        # saved) ... never read as success"). `_persist` is @safe and
+        # returned how many rows landed, and nobody read it: a full volume
+        # finished the run DONE / COMPLETE over a wallet table with nothing
+        # in it -- "0 top wallets" said about a token we never saved, and
+        # the newest "done" run stood in front of the last good result.
+        # FAILED, so it never replaces one (`_contract_groups`), retryable.
+        from services import scan_outcome as _SO
+        oc = _SO.outcome(_SO.NOT_SAVED,
+                         f"{len(rows) - saved} of {len(rows)} wallets read "
+                         f"could not be written to the store")
+        stages["outcome"] = oc
+        finish_run(run_id, counts=counts, stages=stages, status=FAILED,
+                   error=oc["why"],
+                   duration_ms=int((time.time() - started) * 1000))
+        return {"run_id": run_id, "counts": counts, "stages": stages,
+                "rows": rows, "outcome": oc}
     finish_run(run_id, counts=counts, stages=stages,
                duration_ms=int((time.time() - started) * 1000))
 
@@ -1045,6 +1064,7 @@ def run(run_id: int, *, with_top_traders: bool = False,
         # 3.2); combined with the walk only when the walk was read.
         r["outcome"] = (run_outcome(r) if with_top_traders
                         else holder_outcome(r))
+        _attach_preserved(r)
     if with_check:
         r["wallet_check"] = run_check(run_id, row=r)
     return r
@@ -1053,6 +1073,30 @@ def run(run_id: int, *, with_top_traders: bool = False,
 #: `top_traders.RUN_SOURCE`, spelled here so reading a run needs no import
 #: of the walk module.
 _WALK_SOURCE = "TOPTRADERS"
+
+
+def _attach_preserved(r: dict) -> None:
+    """A holder scan that is NOT a result -- failed, or finished with no
+    holders -- names the contract's saved one (`preserved_run_id`, the
+    newest scan that read holders), and its outcome says it in one
+    sentence: the page shows the saved result with this try beside it
+    (Track D, 2026-10-14). A result itself gets nothing added; a complete
+    one says nothing more."""
+    from services import scan_outcome as SO
+    oc = r.get("outcome")
+    status = r.get("status")
+    empty = status == DONE and r.get("holders_read") is not None \
+        and int(r.get("holders_read") or 0) == 0
+    if status in (FAILED, DONE) and (status == FAILED or empty):
+        got = good_scans_of([(r.get("chain"), r.get("token"))])
+        gid = (got or {}).get((r.get("chain"), r.get("token")))
+        r["preserved_run_id"] = gid if gid and gid != int(r["id"]) else None
+        if isinstance(oc, dict):
+            r["outcome"] = SO.with_sentence(
+                oc, preserved=(None if got is None
+                               else bool(r["preserved_run_id"])))
+    elif isinstance(oc, dict) and oc.get("code") not in (None, SO.COMPLETE):
+        r["outcome"] = SO.with_sentence(oc)
 
 
 def _asked_by(run_id) -> dict | None:
@@ -1366,7 +1410,15 @@ def _outcome(c: dict) -> dict:
     hold, trad = roles.get("holders") or {}, roles.get("traders") or {}
     walk_pending = wstate in ("queued", "running")
     trader_down = (mode in (TRADERS, BOTH_MODE) and wstate in _WALK_UNAVAILABLE)
-    down_part = (f"top traders unavailable: {walk.get('why') or wstate}"
+    # A FAILED walk is said by its outcome's word, never its raw exception
+    # (the Track D review, D7: "top traders unavailable: HeliusError: ...");
+    # its sentence is the traders section's line, the raw why folded there.
+    failed_word = ((walk.get("outcome") or {}).get("label")
+                   if wstate == "failed" else None)
+    down_part = (("top traders unavailable: the walk failed"
+                  + (f" ({failed_word})" if failed_word else ""))
+                 if trader_down and wstate == "failed" else
+                 f"top traders unavailable: {walk.get('why') or wstate}"
                  if trader_down else None)
     parts: list = []
 
@@ -1473,11 +1525,44 @@ def _queued_walk_why() -> str:
             "the alerts use, a person's before a Rescan's")
 
 
+def _walk_said(st: dict, *, scan_kept: bool = True) -> dict:
+    """A walk's failure -- or a wait on the used-up Helius allowance -- in
+    ONE sentence (`sentence`) with its outcome (`outcome`, the raw why only
+    there, for the page's collapsed technical details). The Track D review
+    (D7): the run page printed the raw why as its message -- "The walk
+    failed: HeliusError: Helius 429 after retries". `scan_kept`: the scan
+    that asked for the walk read its holders, and they stand."""
+    from services import scan_outcome as SO
+    state = st.get("state")
+    kept = "This scan's holders are kept" if scan_kept else None
+    if state == "failed":
+        oc = SO.classify(error=str(st.get("why") or "the walk failed"))
+        st["outcome"] = SO.with_sentence(oc, subject="Top-traders walk",
+                                         kept=kept)
+        st["sentence"] = st["outcome"]["sentence"]
+    elif state == "queued":
+        block = SO.helius_block("walk")
+        if block:
+            st["outcome"] = {**block, "sentence": (
+                "Top-traders walk is waiting: the Helius allowance is used "
+                "up. " + (f"{kept}. " if kept else "")
+                + "It resumes by itself when the allowance recovers. Check "
+                "Helius usage/quota; additional capacity or another "
+                "configured key may be needed."), "severity": "critical"}
+            st["sentence"] = st["outcome"]["sentence"]
+    return st
+
+
 def _walk_status(run_id: int, r: dict) -> dict:
     """The trader half of one holder scan, from stored rows only: {state,
     why, walk_run_id, pool} with state not_requested / queued / running /
-    done / failed / unsupported / off. ONE reader, shared by the run's
-    wallet check and its Top traders panel (`top_traders_of`)."""
+    done / failed / unsupported / off -- a failure, or a wait on the
+    allowance, also in ONE sentence (`_walk_said`). ONE reader, shared by
+    the run's wallet check and its Top traders panel (`top_traders_of`)."""
+    return _walk_said(_walk_status_of(run_id, r))
+
+
+def _walk_status_of(run_id: int, r: dict) -> dict:
     from services import top_traders as TT, top_traders_queue as Q
     stages = r.get("stages")
     stages = stages if isinstance(stages, dict) else (engine.decode(stages)
@@ -2602,6 +2687,21 @@ _DISCOVERED_TTL = 30.0
 _IS_WALK = "COALESCE(source,'DASHBOARD')='TOPTRADERS'"
 HOLDER_SCAN, TOP_TRADERS_WALK = "holder_scan", "top_traders_walk"
 
+#: A FINISHED holder scan that is a RESULT: it read holders. A run recorded
+#: before the counts were stored (NULL) is what it always was.
+#:
+#: PRESERVE OLD DATA (Track D, 2026-10-14: "a newer scan that failed or came
+#: back empty because a provider refused must never replace a contract's
+#: last good result on the page or in 'Previously scanned'"). A failed scan
+#: never did (`status=done` only), but the EVM explorer's "returned no
+#: holders -- worth asking again" is recorded DONE with no holders (a valid
+#: EMPTY, by `run_pipeline`), and as the newest finished run it became the
+#: contract's row: $BRETT's 50 holders replaced by "no holders" over a bad
+#: minute at Blockscout. A scan with no holders never stands in front of
+#: one with them; it is the contract's LAST TRY beside it
+#: (`_attach_last_attempt`).
+_HAS_HOLDERS = "COALESCE(holders_read, 1) > 0"
+
 
 def _contract_groups(source: str | None) -> tuple[str, list]:
     """One row per (chain, token) with a finished run: `sid` its newest
@@ -2630,6 +2730,10 @@ def _contract_groups(source: str | None) -> tuple[str, list]:
     clause = " AND ".join(where)
     return (f"SELECT chain AS gc, token AS gt, "
             f"MAX(CASE WHEN {_IS_WALK} THEN NULL ELSE id END) AS sid, "
+            # The newest holder scan that READ holders: what the row shows
+            # (`_HAS_HOLDERS`); `sid` only when the contract has none.
+            f"MAX(CASE WHEN {_IS_WALK} THEN NULL WHEN {_HAS_HOLDERS} "
+            f"THEN id ELSE NULL END) AS gid, "
             f"MAX(CASE WHEN {_IS_WALK} THEN id ELSE NULL END) AS wid, "
             f"SUM(CASE WHEN {_IS_WALK} THEN 0 ELSE 1 END) AS n_scans, "
             f"SUM(CASE WHEN {_IS_WALK} THEN 1 ELSE 0 END) AS n_walks, "
@@ -2639,7 +2743,8 @@ def _contract_groups(source: str | None) -> tuple[str, list]:
 
 @safe({"rows": [], "total": 0})
 def recent_contracts(*, limit: int = 10, offset: int = 0,
-                     source: str | None = None) -> dict:
+                     source: str | None = None, chain: str | None = None,
+                     token: str | None = None) -> dict:
     """Every contract ever scanned, ONE row each -- its latest finished
     HOLDER SCAN, newest first, with how many holder scans it had. What the
     Discovery page lists so a previous CA is one click away, without a row
@@ -2650,14 +2755,23 @@ def recent_contracts(*, limit: int = 10, offset: int = 0,
     `top_traders_walk`, `scans` = its walks. `walks` is how many top-traders
     walks the contract had, beside its scans, never added to them."""
     groups, args = _contract_groups(source)
+    # ONE CONTRACT, when asked (Track D): the page's own press reads back
+    # the row it just changed -- its saved result and its last try -- with
+    # the same rule as the list, never a second reading of "latest".
+    pick, pick_args = "", []
+    if chain and token:
+        pick = " WHERE g.gc=? AND g.gt=?"
+        pick_args = [chain, norm_address(chain, token)]
     rows = engine.query(
         f"SELECT {RUN_COLUMNS}, g.n_scans, g.n_walks, g.sid FROM "
-        f"discovery_runs r JOIN ({groups}) g ON r.id = COALESCE(g.sid, g.wid) "
+        f"discovery_runs r JOIN ({groups}) g "
+        f"ON r.id = COALESCE(g.gid, g.sid, g.wid){pick} "
         f"ORDER BY r.id DESC LIMIT ? OFFSET ?",
-        (*args, int(limit), int(offset))) or []
+        (*args, *pick_args, int(limit), int(offset))) or []
     # Same groups, so the total is the rows' own rule: every contract once.
-    total = engine.scalar(f"SELECT COUNT(*) FROM ({groups}) q", tuple(args),
-                          default=0) or 0
+    total = (len(rows) if pick else
+             engine.scalar(f"SELECT COUNT(*) FROM ({groups}) q", tuple(args),
+                           default=0) or 0)
     out = []
     for r in rows:
         walk_only = r.pop("sid", None) is None
@@ -2670,7 +2784,50 @@ def recent_contracts(*, limit: int = 10, offset: int = 0,
     _name_runs(out)
     _attach_last_attempt(out)
     _attach_contract_outcome(out)
+    _attach_sentences(out)
     return {"rows": out, "total": int(total)}
+
+
+def _attach_sentences(rows: list) -> None:
+    """Each row's outcomes in ONE sentence a person reads (`scan_outcome.
+    sentence`: what happened, what was kept, what to do). A row IS a saved
+    result, so its last try always says the saved one is preserved; its own
+    outcome is said only when it is not a plain complete read."""
+    from services import scan_outcome as SO
+    for r in rows:
+        la = r.get("last_attempt")
+        if isinstance(la, dict) and la.get("outcome"):
+            la["outcome"] = SO.with_sentence(la["outcome"], preserved=True)
+        for k in ("outcome", "contract_outcome"):
+            oc = r.get(k)
+            if isinstance(oc, dict) and oc.get("code") not in (None,
+                                                               SO.COMPLETE):
+                r[k] = SO.with_sentence(oc, preserved=None)
+
+
+@safe(None)
+def good_scans_of(pairs: list) -> dict | None:
+    """{(chain, token): newest holder scan that READ holders} for the
+    contracts given -- the saved result a failed or empty try leaves in
+    place (`_HAS_HOLDERS`). One read per 200 tokens; a contract with none is
+    absent. Batched for the job's failures, single for a run page. None when
+    the read failed -- a failed read is not "no saved result" (the
+    sentence then says neither)."""
+    out: dict = {}
+    want = {(c, t) for c, t in pairs if c and t}
+    toks = sorted({t for _, t in want})
+    for i in range(0, len(toks), 200):
+        chunk = toks[i:i + 200]
+        for r in engine.query(
+                "SELECT chain, token, MAX(id) AS gid FROM discovery_runs "
+                "WHERE status=? AND NOT (" + _IS_WALK + ") AND "
+                + _HAS_HOLDERS + " AND token IN ("
+                + ",".join("?" * len(chunk)) + ") GROUP BY chain, token",
+                (DONE, *chunk)) or []:
+            k = (r["chain"], r["token"])
+            if k in want and r.get("gid"):
+                out[k] = int(r["gid"])
+    return out
 
 
 def _attach_contract_outcome(rows: list) -> None:
@@ -2800,9 +2957,13 @@ def _attach_last_attempt(rows: list) -> None:
     try:
         toks = sorted({r["token"] for r in rows if r.get("token")})
         low = min(int(r["id"]) for r in rows)
+        # Not finished -- or finished with NO holders (`_HAS_HOLDERS`): an
+        # empty answer newer than the saved result is a last try too, never
+        # the row (Track D).
         found = engine.query(
             "SELECT id, chain, token, status, error, stages, started_at, "
-            "finished_at FROM discovery_runs WHERE status<>? AND id>? AND "
+            "finished_at, holders_read FROM discovery_runs WHERE "
+            "(status<>? OR NOT (" + _HAS_HOLDERS + ")) AND id>? AND "
             "NOT (" + _IS_WALK + ") AND token IN ("
             + ",".join("?" * len(toks)) + ") ORDER BY id DESC",
             (DONE, low, *toks)) or []
@@ -2865,6 +3026,24 @@ def retryable_failed_contracts(*, limit: int = 5000) -> list:
     nothing. One indexed read (`ix_drun_status`); only each contract's
     newest failed row is decoded."""
     from services import scan_outcome as SO
+    out = []
+    for (chain, token), r in _failed_only_newest(limit=limit).items():
+        oc = holder_outcome(r) or {}
+        if not oc.get("retryable") or oc.get("code") in (
+                SO.INVALID_ADDRESS, SO.UNSUPPORTED_CHAIN):
+            continue
+        out.append({"chain": chain, "token": token, "symbol": r.get("symbol"),
+                    "outcome": oc.get("code")})
+    return out
+
+
+def _failed_only_newest(*, limit: int = 5000) -> dict:
+    """{(chain, token): its NEWEST holder-scan row} for every contract with
+    NO finished holder scan and none running, whose newest holder scan
+    FAILED -- newest first. The ONE read of "a contract whose every scan
+    failed", shared by Rescan all's other half (`retryable_failed_
+    contracts`) and Needs attention (`never_read_contracts`), so the
+    button's "+ N failed" and the contracts the page lists are one set."""
     done = {(r["gc"], r["gt"]) for r in engine.query(
         "SELECT DISTINCT chain AS gc, token AS gt FROM discovery_runs "
         "WHERE status=? AND NOT (" + _IS_WALK + ")", (DONE,)) or []}
@@ -2875,8 +3054,9 @@ def retryable_failed_contracts(*, limit: int = 5000) -> list:
         "AND NOT (" + _IS_WALK + ")", (RUNNING,)) or []}
     newest: dict = {}
     for r in engine.query(
-            "SELECT id, chain, token, symbol, status, error, stages FROM "
-            "discovery_runs WHERE status=? AND NOT (" + _IS_WALK + ") "
+            "SELECT id, chain, token, symbol, status, error, stages, "
+            "started_at, finished_at, COALESCE(source,'DASHBOARD') AS source "
+            "FROM discovery_runs WHERE status=? AND NOT (" + _IS_WALK + ") "
             "ORDER BY id DESC", (FAILED,)) or []:
         k = (r["chain"], r["token"])
         if k in done or k in live or k in newest:
@@ -2884,15 +3064,47 @@ def retryable_failed_contracts(*, limit: int = 5000) -> list:
         newest[k] = r
         if len(newest) >= int(limit):
             break
-    out = []
-    for (chain, token), r in newest.items():
-        oc = holder_outcome(r) or {}
-        if not oc.get("retryable") or oc.get("code") in (
-                SO.INVALID_ADDRESS, SO.UNSUPPORTED_CHAIN):
-            continue
-        out.append({"chain": chain, "token": token, "symbol": r.get("symbol"),
-                    "outcome": oc.get("code")})
-    return out
+    return newest
+
+
+#: How many never-read contracts Needs attention lists (the rest are counted).
+NEVER_READ_SHOWN = 20
+
+
+@safe(None)
+def never_read_contracts(*, limit: int = NEVER_READ_SHOWN) -> dict | None:
+    """The contracts whose EVERY holder scan failed, for Needs attention
+    (the Track D review: they have no row in "Previously scanned", so the
+    quota-refused /scans -- the owner's own example, "Helius quota exhausted
+    ... max usage reached" -- appeared nowhere on Discovery but as "+ 2
+    failed" on the Rescan all button). {rows, total, permanent}: `rows` =
+    the ones a person can act on -- worth asking again, or a key to fix --
+    newest first, THEN the permanent ones (a bad address, an unsupported
+    chain: asking again changes nothing), each with its newest failed run
+    and its outcome in ONE sentence (`preserved` False: there is no earlier
+    result) and severity, up to `limit`; `total` counts them all and
+    `permanent` the second kind. Listed, never only counted: the page's
+    severity tiles count what it lists, and a count beside them that
+    included a listed contract twice disagreed with them (the QA pass).
+    None when the read failed -- a failed read is not "nothing failed"."""
+    from services import scan_outcome as SO
+    act, perm = [], []
+    for (chain, token), r in _failed_only_newest().items():
+        oc = holder_outcome(r) or SO.outcome(SO.INTERNAL_ERROR, r.get("error"))
+        row = {"chain": chain, "token": token,
+               "symbol": r.get("symbol"), "run_id": int(r["id"]),
+               "started_at": r.get("started_at"),
+               "finished_at": r.get("finished_at"),
+               "source": r.get("source"),
+               "outcome": SO.with_sentence(oc, preserved=False)}
+        if not oc.get("retryable") and oc.get("code") != SO.QUOTA_OR_KEY:
+            perm.append(row)
+        else:
+            act.append(row)
+    rows = (act + perm)[:int(limit)]
+    _name_runs(rows)
+    return {"rows": rows, "total": len(act) + len(perm),
+            "permanent": len(perm)}
 
 
 @safe([])
@@ -3166,10 +3378,14 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
                        requested_by=requested_by,
                        token_context=token_context, source=source)
     if not run_id:
+        # NOT A BUG OF THE SCAN: the store would not take the run. Its own
+        # outcome (Track D), retryable; nothing was read, nothing replaced.
         return {"ok": False, "status": 503,
                 "error": "the durable store is unavailable",
-                "outcome": SO.outcome(SO.INTERNAL_ERROR,
-                                      "the durable store is unavailable")}
+                "outcome": SO.outcome(SO.NOT_SAVED,
+                                      "the durable store is unavailable: the "
+                                      "store would not open a run for this "
+                                      "scan")}
 
     started = _time.time()
     mode = mode if mode in (BOTH_MODE, NOTABLE) else DEFAULT_MODE
@@ -3206,6 +3422,7 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
 
     # The scan read the token's ticker, name and market. Kept on the run so
     # the page and the history name the token rather than its address.
+    partial_why = summary.pop("partial_why", None)
     sym = symbol or summary.get("symbol")
     context = {**(token_context or {}),
                **{k: v for k, v in summary.items() if v is not None}}
@@ -3234,30 +3451,35 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     # A person's Discovery run is a scan: its wallets jump the backfill's
     # line. A bulk QUEUE re-scan is not, and stays under the background cap
     # -- forty-one re-scanned contracts must not refill the scan line.
-    oc = SO.of_holders(len(holders or []))
+    oc = SO.of_holders(len(holders or []), partial_why=partial_why)
     try:
         out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
                       token_context=context, scan=(source == "DASHBOARD"),
                       extra_stages={"scan_mode": mode, "outcome": oc})
     except Exception as e:                                   # noqa: BLE001
-        # The holders WERE read; storing what they showed failed. Never
-        # left RUNNING, never called a provider failure.
-        oc = SO.outcome(SO.INTERNAL_ERROR,
-                        f"the holders were read but the scan could not be "
-                        f"stored: {type(e).__name__}")
+        # The holders WERE read; what they showed was not kept. Never left
+        # RUNNING, never called a provider failure.
+        oc = analysis_failed(e)
         finish_run(run_id, counts={}, status=FAILED,
                    stages={"outcome": oc, "scan_mode": mode},
                    error=oc["why"])
-        return {"ok": False, "status": 500, "run_id": run_id,
-                "outcome": oc, "error": oc["why"]}
+        return {"ok": False, "status": _STATUS_OF.get(oc["code"], 500),
+                "run_id": run_id, "outcome": oc, "error": oc["why"]}
     set_cost(run_id, duration_ms=(_time.time() - started) * 1000,
              provider_calls=summary.get("provider_calls"))
+    # The wallets the holders showed did not all land (`analyse` closed the
+    # run FAILED / NOT_SAVED): never a success, and no walk is asked for a
+    # scan that is not on record.
+    if ((out or {}).get("outcome") or {}).get("code") == SO.NOT_SAVED:
+        return {"ok": False, "status": 503, "run_id": run_id,
+                "outcome": out["outcome"], "error": out["outcome"]["why"]}
     # A DB WRITE THAT FAILED IS NOT A FINISHED RUN (3.1). `finish_run` is
     # @safe: a full volume or a locked store returned False and the run
     # stood RUNNING for ever, the button saying "scanning" to the next
-    # visitor. Read back; close it honestly if the write did not land.
+    # visitor. Read back; close it honestly if the write did not land --
+    # NOT_SAVED (Track D), never "internal error".
     if _run_status(run_id) == RUNNING:
-        oc = SO.outcome(SO.INTERNAL_ERROR,
+        oc = SO.outcome(SO.NOT_SAVED,
                         "the scan's result could not be written to the store")
         finish_run(run_id, counts={}, status=FAILED,
                    stages={"outcome": oc, "scan_mode": mode},
@@ -3303,7 +3525,30 @@ RESCAN_SOURCE = "RESCAN"
 #: The HTTP status each failure answers with on the dashboard route.
 _STATUS_OF = {"PROVIDER_RATE_LIMITED": 503, "QUOTA_OR_KEY": 503,
               "TIMEOUT": 504, "INVALID_ADDRESS": 400,
-              "UNSUPPORTED_CHAIN": 422, "INTERNAL_ERROR": 500}
+              "UNSUPPORTED_CHAIN": 422, "INTERNAL_ERROR": 500,
+              "MALFORMED_RESPONSE": 502, "NOT_SAVED": 503}
+
+
+def analysis_failed(exc: BaseException) -> dict:
+    """The outcome of a scan whose holders WERE read and whose `analyse`
+    raised -- `run_pipeline` and `record_scan` both close on it. A store
+    that refused the write (locked, full, gone: `scan_outcome.
+    store_failure`) is NOT_SAVED, retryable; anything else is our own
+    failure. The Track D review: only `_persist` is @safe, so "database is
+    locked" from any other write in `analyse` read "the scan could not be
+    stored", filed INTERNAL_ERROR -- "failed inside RayTrack (our error)" --
+    the very persistence failure NOT_SAVED exists for. The two whys use
+    words `classify` reads back the same way."""
+    from audit.redact import redact as _redact
+    from services import scan_outcome as SO
+    said = f"{type(exc).__name__}: {_redact(str(exc))[:120]}"
+    if SO.store_failure(exc):
+        return SO.outcome(SO.NOT_SAVED,
+                          f"the holders were read but the result could not "
+                          f"be saved: {said}")
+    return SO.outcome(SO.INTERNAL_ERROR,
+                      f"the holders were read but analysing them failed: "
+                      f"{type(exc).__name__}")
 
 
 def scan_timeout_s() -> float:
@@ -3531,6 +3776,11 @@ def rows_from_scan(result: dict) -> tuple[list, dict]:
         })
     summary = token_summary(result)
     summary["provider_calls"] = ((result or {}).get("stats") or {}).get("apiCalls")
+    # A holder list a later page's refusal or the clock cut short (the EVM
+    # reader's `HolderPage.partial_why`): the run is PARTIAL, never
+    # complete. Popped by both writers before the summary is stored.
+    summary["partial_why"] = ((result or {}).get("stats") or {}).get(
+        "holdersPartial")
     return rows[:MAX_HOLDERS], summary
 
 
@@ -3603,9 +3853,11 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
         return run_id
     mode = mode if mode in SCAN_MODES else DEFAULT_MODE
     holders, summary = rows_from_scan(result)
+    partial_why = summary.pop("partial_why", None)
     set_token(run_id, symbol=summary.get("symbol"),
               token_context={k: v for k, v in summary.items() if v is not None})
-    extra = {"scan_mode": mode, "outcome": SO.of_holders(len(holders))}
+    extra = {"scan_mode": mode,
+             "outcome": SO.of_holders(len(holders), partial_why=partial_why)}
     if diff is not None:
         extra["diff"] = {"available": bool(diff.get("available")),
                          "reason": diff.get("reason"),
@@ -3613,15 +3865,36 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
                                            if c.get("kind") == k)
                                     for k in ("new", "gone", "upsized",
                                               "reduced", "now_notable")}}
-    analyse(chain, token, holders[:MAX_HOLDERS], run_id=run_id,
-            symbol=summary.get("symbol"), token_context=summary,
-            extra_stages=extra,
-            queue_history=(source == "DASHBOARD" or telegram_runs_read_history()),
-            # A /scan is somebody asking about this token now: its wallets
-            # are read ahead of the backlog (the 2026-10-09 brief).
-            scan=True)
+    # THE SAME HONEST CLOSE AS `run_pipeline` (Track D, 2026-10-14). This
+    # is @safe: `analyse` raising returned None with the run still RUNNING,
+    # and the idle sweep later closed it "past every deadline -- closed as
+    # dead", a story about a hang that never happened; a store that did not
+    # take the run's final write left it the same way.
+    try:
+        out = analyse(chain, token, holders[:MAX_HOLDERS], run_id=run_id,
+                      symbol=summary.get("symbol"), token_context=summary,
+                      extra_stages=extra,
+                      queue_history=(source == "DASHBOARD"
+                                     or telegram_runs_read_history()),
+                      # A /scan is somebody asking about this token now: its
+                      # wallets are read ahead of the backlog (the
+                      # 2026-10-09 brief).
+                      scan=True)
+    except Exception as e:                                   # noqa: BLE001
+        oc = analysis_failed(e)
+        finish_run(run_id, counts={}, status=FAILED,
+                   stages={"outcome": oc, "scan_mode": mode}, error=oc["why"])
+        return run_id
     set_cost(run_id, duration_ms=int(duration_ms or 0),
              provider_calls=summary.get("provider_calls"))
+    if ((out or {}).get("outcome") or {}).get("code") == SO.NOT_SAVED:
+        return run_id
+    if _run_status(run_id) == RUNNING:
+        oc = SO.outcome(SO.NOT_SAVED,
+                        "the scan's result could not be written to the store")
+        finish_run(run_id, counts={}, status=FAILED,
+                   stages={"outcome": oc, "scan_mode": mode}, error=oc["why"])
+        return run_id
     if mode == NOTABLE:
         link_top_traders(run_id, {"state": "NOT_REQUESTED",
                                   "why": NOTABLE_ONLY_WHY})
@@ -3921,9 +4194,11 @@ WALK_ROW_FIELDS = (
     "strong_why")
 
 
-def _walk_block(walk_id: int, r: dict, *, holders: set) -> dict:
+def _walk_block(walk_id: int, r: dict, *, holders: set,
+                holders_unread: bool = False) -> dict:
     """One walk's state and rows (with stored verdicts), for the panel of
-    the scan that asked for it or for the walk's own page."""
+    the scan that asked for it or for the walk's own page
+    (`holders_unread`: no holder scan of its own stands behind it)."""
     from services import top_traders as TT
     res = TT.result(int(walk_id), with_quality=False) or {}
     status = res.get("status")
@@ -3949,7 +4224,10 @@ def _walk_block(walk_id: int, r: dict, *, holders: set) -> dict:
     vs = _verdict_states([(x["chain"], x["wallet"]) for x in rows])
     for x in rows:
         x.update(vs.get((x["chain"], x["wallet"])) or {})
+    said = _walk_said({"state": state, "why": why},
+                      scan_kept=not holders_unread)
     return {"state": state, "why": why, "rows": rows,
+            "sentence": said.get("sentence"), "outcome": said.get("outcome"),
             # This walk's own pool (30, or 100 above a verified $50M cap)
             # and the reason, and HOW it was filled (`pool_rule`:
             # "interleaved" = exactly that many unique wallets; "union" =
@@ -4008,7 +4286,8 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
                # The walk's own run page (the Top traders tab lists good
                # wallets, not walks, since the 2026-10-14 report).
                "page": f"/admin/discovery?run={int(run_id)}"}
-        out.update(_walk_block(int(run_id), r, holders=set()))
+        out.update(_walk_block(int(run_id), r, holders=set(),
+                               holders_unread=True))
         return out
     stages = r.get("stages")
     stages = stages if isinstance(stages, dict) else (engine.decode(stages)
@@ -4047,7 +4326,8 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
         out.update(_walk_block(int(walk_id), r, holders=held))
         out["asked_pool"] = status.get("pool")
         return out
-    out.update(state=status["state"], why=status.get("why"))
+    out.update(state=status["state"], why=status.get("why"),
+               sentence=status.get("sentence"), outcome=status.get("outcome"))
     if status["state"] == "queued":
         out["position"] = status.get("position")
     return out

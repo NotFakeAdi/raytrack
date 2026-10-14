@@ -25,7 +25,7 @@ import threading
 import time
 
 from fastapi import APIRouter, Header, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
 from data import registry
 from services import (coverage, dormant, ordering, query_service,
@@ -3781,20 +3781,39 @@ def discovery_wallets_export(fmt: str = Query("xlsx"),
 def discovery_contracts(limit: int = Query(10, ge=1, le=100),
                         offset: int = Query(0, ge=0),
                         source: str | None = None,
+                        chain: str | None = None, token: str | None = None,
                         authorization: str | None = Header(default=None)):
-    """Previously scanned contracts, one row each (latest HOLDER SCAN -- a
-    scan's top-traders walk never stands in for it), newest first.
+    """Previously scanned contracts, one row each (latest HOLDER SCAN that
+    read holders -- a scan's top-traders walk never stands in for it, and
+    neither does a newer failed or empty try, which rides as `last_attempt`),
+    newest first. `chain` + `token`: that one contract's row (the page's
+    read-back after a press).
 
     `failed_only`: the contracts Rescan all ALSO takes -- every scan of
     them failed for a reason worth asking again, so they are no row here.
     Without it the button was disabled on a ledger of failed scans only,
     the very contracts it was fixed to revisit (the review)."""
     _auth(authorization)
-    out = wallet_discovery.recent_contracts(limit=limit, offset=offset,
-                                            source=source or None)
+    one = bool(chain and token)
+    out = wallet_discovery.recent_contracts(
+        limit=limit, offset=offset, source=source or None,
+        chain=(chain or "").strip().lower() or None,
+        token=(token or "").strip() or None)
+    if one:
+        return out
     if not source and isinstance(out, dict):
         from services import discovery_queue
-        out = {**out, "failed_only": discovery_queue.failed_only_count()}
+        # And WHICH contracts those are, for Needs attention (the Track D
+        # review: a contract whose every scan failed -- every quota-refused
+        # /scan -- appeared nowhere on the page but as "+ N failed" on the
+        # button). None when the read failed, never "nothing failed".
+        from services import scan_outcome
+        # And what refuses a scan NOW (the Track D re-review, N3): the
+        # rows' outcomes are each try's, so the page's "Blocked" tile read a
+        # quota refusal of long ago as today's state. State only, no request.
+        out = {**out, "failed_only": discovery_queue.failed_only_count(),
+               "never_read": wallet_discovery.never_read_contracts(),
+               "blocked_now": scan_outcome.blocked_now()}
     return out
 
 
@@ -4011,14 +4030,40 @@ async def discovery_start(request: Request,
         requested_by=body.get("requested_by"),
         token_context=body.get("token_context"), source="DASHBOARD",
         mode=mode)
+    # WHAT WAS KEPT (Track D, 2026-10-14): a try that failed -- or came back
+    # with no holders -- leaves the contract's saved result in place, and
+    # the answer names it (`preserved_run_id`) so the page shows that
+    # result with this try beside it; the outcome carries its ONE sentence.
+    from audit import chains as _chains
+    from data.models import norm_address as _norm
+    from services import scan_outcome as _SO
+    oc = out.get("outcome") or {}
+    _ch = _chains.get(chain or None)
+    ch_key = _ch.key if _ch else ""
+    no_result = (not out.get("ok")) or int(
+        ((out.get("counts") or {}).get("holders_read")) or 0) == 0
+    kept, known = None, False
+    if no_result and ch_key:
+        pair = (ch_key, _norm(ch_key, token))
+        got = wallet_discovery.good_scans_of([pair])
+        known = got is not None
+        kept = (got or {}).get(pair)
+    if oc.get("code"):
+        oc = _SO.with_sentence(
+            oc, preserved=bool(kept) if (no_result and known) else None)
     if not out.get("ok"):
         # The outcome code leads the sentence (3.2: distinguishable), so
-        # "TIMEOUT" and "QUOTA_OR_KEY" never read alike on the page.
-        oc = out.get("outcome") or {}
-        raise HTTPException(int(out.get("status") or 400),
-                            (f"{oc['code']}: " if oc.get("code") else "")
-                            + (out.get("error") or "discovery failed"))
-    return out
+        # "TIMEOUT" and "QUOTA_OR_KEY" never read alike on the page. The
+        # raw text stays in `detail` (the page's collapsed technical
+        # details); the sentence, the run and the saved result ride beside.
+        return JSONResponse(
+            status_code=int(out.get("status") or 400),
+            content={"detail": (f"{oc['code']}: " if oc.get("code") else "")
+                     + (out.get("error") or "discovery failed"),
+                     "outcome": oc or None, "run_id": out.get("run_id"),
+                     "preserved_run_id": kept})
+    return {**out, "outcome": oc or out.get("outcome"),
+            "preserved_run_id": kept}
 
 
 # --------------------------------------------------------- top traders --

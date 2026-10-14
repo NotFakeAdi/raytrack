@@ -24,6 +24,7 @@ backticks exists.
 |---|---|
 | `audit/helius.py` | Helius client: throttling, retries, call accounting |
 | `audit/solana.py` | Solana chain reads |
+| `audit/answers.py` | `MalformedResponse`: a provider answered in a shape we cannot read (Discovery files it MALFORMED_RESPONSE, never our bug) |
 | `audit/evm.py`, `audit/evm_record.py` | Base and Ethereum: RPC, Blockscout, swap logs, EVM trading record |
 | `audit/chains.py` | Chain registry and per-chain capabilities (`EVM_CHAINS` vs `EVM_WATCHABLE`) |
 | `audit/market.py` | Market data: `market_for` = DexScreener, then Jupiter, then GeckoTerminal. Use it, not `get_market` |

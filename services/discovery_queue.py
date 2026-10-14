@@ -797,6 +797,16 @@ def retry(job_id: int) -> dict:
     return {"ok": True, "requeued": n + walks, "rescans": n, "walks": walks}
 
 
+def _span_words(sec: float) -> str:
+    """A span in a few characters for a sentence: 45s, 3m, 2h 05m."""
+    s = max(0, int(round(sec)))
+    if s < 90:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m"
+    return f"{s // 3600}h {(s % 3600) // 60:02d}m"
+
+
 def _row_outcome(r: dict) -> dict | None:
     from services import scan_outcome as SO
     code = r.get("outcome")
@@ -808,6 +818,42 @@ def _row_outcome(r: dict) -> dict | None:
                       retryable=bool(r.get("retryable")),
                       helius=code == SO.QUOTA_OR_KEY
                       and "helius" in str(r.get("error") or "").lower())
+
+
+def _explain(failures: list, blocker: dict | None = None, *,
+             live: bool = False) -> None:
+    """Each failure -- and the blocker -- in ONE sentence (Track D,
+    2026-10-14: what happened, what was preserved, the action), the job's
+    own retry named. "Preserved" is said only for a contract with a saved
+    result (`wallet_discovery.good_scans_of`, one batched read); a failed
+    read of it says neither. The raw why stays on the row, for the page's
+    collapsed technical details. `live`: the job is still running, so its
+    Retry is not offered yet (`retry` answers 409 while it is ACTIVE) --
+    the sentence sends a person to the row's own Rescan, and to Retry once
+    the job has finished (the Track D review: "press Retry" pointed at a
+    button the page does not draw while the job runs)."""
+    from services import scan_outcome as SO
+    try:
+        from services import wallet_discovery as _wd
+        kept = _wd.good_scans_of([(f.get("chain"), f.get("token"))
+                                  for f in failures]) if failures else {}
+    except Exception:                                        # noqa: BLE001
+        kept = None
+    for f in failures:
+        oc = SO.outcome(f.get("code") or SO.INTERNAL_ERROR, f.get("why"),
+                        retryable=bool(f.get("retryable")),
+                        helius=bool(f.get("helius")))
+        gid = (kept or {}).get((f.get("chain"), f.get("token")))
+        # Every listed row has ENDED (FAILED, or a partial that is done):
+        # the job's Retry asks again, never the job by itself.
+        f["sentence"] = SO.sentence(
+            oc, in_job=True, gave_up=True, job_live=live,
+            preserved=(None if kept is None else bool(gid)))
+        f["severity"] = SO.severity(oc)
+        f["preserved_run_id"] = gid
+    if isinstance(blocker, dict) and blocker.get("code"):
+        blocker["sentence"] = SO.sentence(blocker, in_job=True)
+        blocker["severity"] = SO.severity(blocker)
 
 
 @safe(None)
@@ -996,10 +1042,38 @@ def job_status(job: dict | None) -> dict | None:
     eta = None
     measured = len(ends_now)
     span = (max(ends_now) - began) if ends_now else 0
+    eta_state = None
+    on_hold = None
     if state == "running" and live and measured >= ETA_MIN_SAMPLES \
             and span > 0:
-        eta = int(live * span / measured)
+        # THE CONTRACT IN FLIGHT COUNTS (the Track D review, D9): the
+        # estimate was waiting x the observed time per contract, and never
+        # grew while the current one overran it -- "ETA about 2s" beside a
+        # contract reading for 2m with 4 waiting. Each waiting contract
+        # takes the observed time; the one being read takes what is left
+        # of it. One running far past what a contract has taken puts the
+        # estimate ON HOLD, with why -- a figure the job's own rows
+        # contradict is not shown.
+        per = span / measured
+        flying = [max(0, t - int(r["started_at"])) if r.get("started_at")
+                  else 0 for r in rows if r.get("state") == RUNNING]
+        # Past twice the observed time AND ten seconds over it (so a
+        # contract of a few seconds does not flap the estimate).
+        over = [e for e in flying if e > max(2 * per, per + 10)]
+        if over:
+            eta_state = "on_hold"
+            on_hold = (f"on hold: the contract being read has run "
+                       f"{_span_words(max(over))}, past the "
+                       f"{_span_words(per)} a contract has taken so far")
+        else:
+            eta_state = "measured"
+            eta = int(counts[QUEUED] * per
+                      + sum(max(0.0, per - e) for e in flying))
+    elif state in ("running", "queued"):
+        eta_state = "warming"
     detail = _public_detail(job.get("skipped_detail"))
+    _explain(failures, blocker,
+             live=state in ("queued", "running", "paused"))
     return {
         "id": int(job["id"]), "kind": job.get("kind"), "state": state,
         "created_at": job.get("created_at"), "started_at": started_at,
@@ -1021,10 +1095,10 @@ def job_status(job: dict | None) -> dict | None:
         "traders": sum(traders_by_walk.values()),
         "walks_pending": pending_walks,
         "retryable": retryable_n,
-        "eta_s": eta, "eta_basis": (
+        "eta_s": eta, "eta_state": eta_state, "eta_basis": (
             f"observed: {measured} contracts in {span}s"
             + (" since it was resumed" if resumed else "")
-            if eta is not None else
+            if eta is not None else on_hold if on_hold else
             (f"not enough measurements yet (needs {ETA_MIN_SAMPLES} "
              f"finished)" if state in ("running", "queued") else None)),
         "current": current, "blocker": blocker,
@@ -1070,6 +1144,9 @@ def _frozen(job: dict) -> dict | None:
              or job.get("created_at"))
     end = job.get("finished_at") or job.get("cancelled_at")
     detail = _public_detail(job.get("skipped_detail"))
+    # Frozen before sentences existed, or since: said on the read, so a
+    # wording change reaches yesterday's summary too.
+    _explain([f for f in (s.get("failures") or []) if isinstance(f, dict)])
     return {**s, "id": int(job["id"]), "kind": job.get("kind"),
             "created_at": job.get("created_at"), "finished_at": end,
             "elapsed_s": max(0, int((end or _now()) - (began or 0))),

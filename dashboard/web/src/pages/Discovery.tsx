@@ -9,10 +9,14 @@
 // codes and the sort keys, because a TypeScript copy of those silently stops
 // matching the day one is renamed in Python.
 //
-// Structure follows §39: input, token summary, run summary, top candidates,
-// filters, the qualified table, the excluded table, run history. Not a CRUD
-// table — the top of the page answers "did this find anything", and the
-// evidence panel answers "why this wallet" without a click.
+// ONE WORKSPACE, in the order a person works it (Track D, 2026-10-14,
+// owner priority 2): what the page is for; the scan's configuration
+// (contract, chain, mode, the pool rule in a line); the work in flight (a
+// scan, or the Rescan-all job as a Mission Control card -- 168.jpg); the
+// latest result, its good wallets first; what needs attention (each
+// failure's sentence, its action, Retry -- status first, 165.jpg); then
+// every contract scanned before. ONE poll (`/discovery/queue`) feeds the
+// progress; a run's own reads happen when it is opened.
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
@@ -32,8 +36,10 @@ import { Kpi, dur } from "../components/WalletIntel";
 import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
 import type { FeatureCell } from "../components/ChainTabs";
 import {
-  BlockerLine, JobProgress, ScanLine, jobIsLive,
-  type LocalScan, type RescanJob, type RunningScan, type ScanOutcome,
+  AttentionSummary, BlockerLine, JobFailures, JobProgress, OUTCOME_TONE, OutcomeNotice, ScanLine,
+  TechDetails, bySeverity, jobIsLive, nameOf, severityNow,
+  type AttentionItem, type BlockedNow, type LocalScan, type RescanJob, type RunningScan,
+  type ScanOutcome,
 } from "../components/ScanProgress";
 import { toast } from "../lib/toast";
 import {
@@ -155,6 +161,9 @@ interface Run {
    *  internal error. On a run page it is the CONTRACT's (holders combined
    *  with the walk); `derived` = read from an older run's status. */
   outcome?: ScanOutcome | null;
+  /** A holder scan that is NOT a result (failed, or answered with no
+   *  holders): the contract's saved result it left in place (Track D). */
+  preserved_run_id?: number | null;
 }
 
 const isWalk = (r: Run | null | undefined) => r?.kind === "top_traders_walk";
@@ -181,18 +190,36 @@ type ContractRow = Run & {
   contract_outcome?: ScanOutcome | null;
 };
 
-/** The outcome codes a FINISHED holder scan can carry that are worth a word
- *  on its row (COMPLETE says nothing new; a failure is a `last_attempt`). */
-const OUTCOME_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
-  COMPLETE: "ok", EMPTY: "muted", PARTIAL: "warn",
-  PROVIDER_RATE_LIMITED: "warn", QUOTA_OR_KEY: "bad", TIMEOUT: "warn",
-  INVALID_ADDRESS: "bad", UNSUPPORTED_CHAIN: "bad", INTERNAL_ERROR: "bad",
-};
+/** The contracts whose EVERY holder scan failed (`wallet_discovery.
+ *  never_read_contracts`): no row in "Previously scanned", so Needs
+ *  attention lists them -- the ones a person can act on (worth asking again,
+ *  or a key to fix) first, then the permanent ones (a bad address, an
+ *  unsupported chain; `permanent` counts those), each with its newest
+ *  failed run and its sentence; `total` counts past the listed rows. */
+interface NeverRead {
+  rows: { chain: string; token: string; symbol: string | null; run_id: number;
+          started_at: number | null; finished_at: number | null; source: string | null;
+          outcome: ScanOutcome }[];
+  total: number;
+  permanent: number;
+}
 
-/** An outcome as a badge, its why (and the Helius sentence, only on Helius
- *  evidence) on hover. */
+/** Scroll `el` into view BELOW the sticky top bar, whose bottom edge is
+ *  MEASURED now (`--stuck-top`, read by the element's scroll margin): one
+ *  row on a desktop, two on a phone. A copied 72px left the jump's panel
+ *  title under the phone's taller bar (the Track D re-review, N6). */
+function jumpTo(el: HTMLElement | null, block: ScrollLogicalPosition = "start") {
+  if (!el) return;
+  const bar = Math.max(0, document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0);
+  el.style.setProperty("--stuck-top", `${Math.round(bar)}px`);
+  el.scrollIntoView({ behavior: scrollBehavior(), block });
+}
+
+/** An outcome as a badge, its ONE sentence on hover (what happened, what
+ *  was kept, what to do -- `scan_outcome.sentence`); an older payload's
+ *  why and retry word instead. The tones are the progress panel's. */
 function OutcomeBadge({ o, prefix }: { o: ScanOutcome; prefix?: string }) {
-  const title = [o.why, o.pending, o.helius ? o.message : null,
+  const title = o.sentence ?? [o.why, o.pending,
                  o.retryable === false ? "permanent: asking again changes nothing"
                    : o.retryable ? "worth asking again" : null]
     .filter(Boolean).join("\n");
@@ -267,7 +294,10 @@ interface WalletCheck {
     not_queued: number; judged: number; good: number; insufficient: number;
     pending: number;
   }> | null;
-  walk?: { state: string; why: string | null } | null;
+  /** The trader half: a failure, or a wait on the allowance, in ONE
+   *  sentence (`_walk_said`); the raw why only in technical details. */
+  walk?: { state: string; why: string | null; sentence?: string | null;
+           outcome?: ScanOutcome | null } | null;
   outcome?: { code: string; text: string; parts: string[] } | null;
 }
 
@@ -315,6 +345,11 @@ interface TTBlock {
   discovery_run_id: number;
   state: "queued" | "running" | "done" | "unsupported" | "failed" | "off" | "not_requested" | string;
   why: string | null;
+  /** A failed walk, or one waiting on the used-up allowance, in ONE
+   *  sentence (`wallet_discovery._walk_said`, the Track D review: the raw
+   *  why was the message); the raw why rides in `outcome`, folded. */
+  sentence?: string | null;
+  outcome?: ScanOutcome | null;
   origin: string | null;
   found_via: string | null;
   requested_at: number | null;
@@ -818,8 +853,17 @@ function PlayGoodWallets({ check, chain, runId, walk = false }: {
                 ];
               })}
             />
-          ) : <p className="muted small">{check.walk && check.walk.state !== "done" && check.walk.why
-                ? `${none("traders")} The walk: ${check.walk.why}.` : none("traders")}</p>}
+          ) : (
+            <>
+              {/* The walk's state in its SENTENCE, the raw why folded (the
+                  Track D review: "The walk: HeliusError: ..."). */}
+              <p className="muted small">{check.walk && check.walk.state !== "done"
+                && (check.walk.sentence || check.walk.why)
+                ? `${none("traders")} ${check.walk.sentence
+                    ?? `The walk: ${check.walk.why}.`}` : none("traders")}</p>
+              {check.walk?.outcome && <TechDetails o={check.walk.outcome} />}
+            </>
+          )}
         </>
       )}
       {showHolders && (
@@ -941,7 +985,31 @@ export default function Discovery() {
   }, [params]);
   const [busy, setBusy] = useState(false);
   const [localScan, setLocalScan] = useState<LocalScan | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  // WHAT WENT WRONG, in a sentence; the raw text only behind "Technical
+  // details" (Track D, 2026-10-14: "the raw exception only in collapsed
+  // technical details"). A press refused before any run opened keeps its
+  // outcome (`press`): its ONE sentence leads.
+  const [error, setError] = useState<{ what: string; raw: string } | null>(null);
+  const fail = (what: string) => (e: unknown) =>
+    setError({ what, raw: e instanceof ApiError ? e.message : String(e) });
+  // THE PRESS'S OWN ANSWER (the Track D review, D1): a press refused
+  // BEFORE any run opened -- the Helius allowance used up, a malformed
+  // address, a store that would not open a run -- records nothing, so the
+  // contract's read-back has no last try to show. With a saved result the
+  // page opened it and threw the refusal away: the old result read as what
+  // the press produced. Kept here: `runId` the try it recorded (null =
+  // none), `savedId` the saved result it opened (null = none).
+  const [press, setPress] = useState<{
+    chain: string; token: string; outcome: ScanOutcome | null; raw: string;
+    runId: number | null; savedId: number | null; at: number } | null>(null);
+  // Every press moves this, so the open contract's row is read again (D2:
+  // a Rescan of the result already open re-opened the same id, nothing
+  // re-read its row, and its new last try never showed).
+  const [pressSeq, setPressSeq] = useState(0);
+  // Where the latest result is drawn: a press or an Open scrolls there.
+  const resultsRef = useRef<HTMLDivElement>(null);
+  // Where a press with nothing to open says its sentence (under the form).
+  const pressNoticeRef = useRef<HTMLDivElement>(null);
 
   const [run, setRun] = useState<Run | null>(null);
   // Previously scanned contracts -- one row each, the latest run -- so a CA
@@ -952,6 +1020,18 @@ export default function Discovery() {
   // worth asking again, so they are no row of this list (the server's count,
   // `failed_only`). The button was disabled on a ledger of failed scans only.
   const [failedOnly, setFailedOnly] = useState(0);
+  // THE CONTRACTS WHOSE EVERY SCAN FAILED (the Track D review, D3): no row
+  // of "Previously scanned" -- a quota-refused /scan was on the page only as
+  // "+ 2 failed" on Rescan all. The same read lists them (`never_read`), for
+  // Needs attention; null when that read failed (never "nothing failed").
+  const [neverRead, setNeverRead] = useState<NeverRead | null>(null);
+  // THAT read failing is said (the Track D re-review, N5): the server sends
+  // null precisely so a failed read is not "nothing failed", and the page
+  // turned null into zero rows with no note. Absent (an older server) is
+  // not a failure.
+  const [neverReadFailed, setNeverReadFailed] = useState(false);
+  // What refuses a scan NOW (N3): the rows' outcomes are each try's.
+  const [blockedNow, setBlockedNow] = useState<BlockedNow | null>(null);
   const [recentOffset, setRecentOffset] = useUrlNumber("roff", 0);
   // WHEN the ledger was last read, and whether the latest read failed. The
   // failure was swallowed (`.catch(() => undefined)`), so a ledger that
@@ -961,12 +1041,16 @@ export default function Discovery() {
   const [recentRead, setRecentRead] = useState<{ at: number | null; error: string | null }>(
     { at: null, error: null });
   const loadRecent = useCallback(() => {
-    api.get<{ rows: ContractRow[]; total: number; failed_only?: number | null }>(
+    api.get<{ rows: ContractRow[]; total: number; failed_only?: number | null;
+              never_read?: NeverRead | null; blocked_now?: BlockedNow | null }>(
       `/discovery/contracts?limit=${HISTORY_PAGE}&offset=${recentOffset}`)
       .then((d) => {
         setRecent(d.rows);
         setRecentTotal(d.total);
         setFailedOnly(d.failed_only ?? 0);
+        setNeverRead(d.never_read ?? null);
+        setNeverReadFailed(d.never_read === null);
+        setBlockedNow(d.blocked_now ?? null);
         setRecentRead({ at: Date.now(), error: null });
       })
       .catch((e) => setRecentRead((r) => ({
@@ -1020,7 +1104,7 @@ export default function Discovery() {
         if (asked) setChain(asked.key);
         else if (first) setChain(first.key);
       })
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+      .catch(fail("The scan options could not be loaded"));
   }, []);
 
 
@@ -1029,7 +1113,7 @@ export default function Discovery() {
     if (!runParam || run?.id === runParam) return;
     api.get<Run>(`/discovery/runs/${runParam}`)
       .then(setRun)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+      .catch(fail(`Run #${runParam} could not be opened`));
   }, [runParam, run?.id]);
 
   const query = useMemo(() => {
@@ -1072,7 +1156,7 @@ export default function Discovery() {
         setWalletsRead({ at: Date.now(), error: null });
       } catch (e) {
         const msg = e instanceof ApiError ? e.message : String(e);
-        setError(msg);
+        setError({ what: "This run's wallets could not be read", raw: msg });
         setWalletsRead((r) => ({ ...r, error: msg }));
       }
     },
@@ -1085,16 +1169,69 @@ export default function Discovery() {
   // "Refresh now" re-reads the open run too: its good wallets and its
   // outcome line move as its wallets are read and judged.
   useEffect(() => {
-    if (!tick || !runParam) return;
-    api.get<Run>(`/discovery/runs/${runParam}`)
+    // The run in the URL, or the latest result a plain visit opened.
+    const id = runParam || run?.id;
+    if (!tick || !id) return;
+    api.get<Run>(`/discovery/runs/${id}`)
       .then(setRun)
-      .catch((e) => setError(e instanceof ApiError ? e.message : String(e)));
+      .catch(fail("The open run could not be re-read"));
   }, [tick]);
+  // A PLAIN VISIT OPENS ON ITS CONCLUSION (the Track D review, D10: the
+  // workspace's main slot read "No contract open." and the newest result's
+  // good wallets needed a click). With no ?run= in the URL, the newest
+  // contract's SAVED result opens once -- a stored read, never a scan --
+  // without scrolling and without writing the URL, so Back and a reload
+  // still mean "the latest". A person's Open or press replaces it.
+  const autoOpened = useRef(false);
+  // WHICH run that opened: the "Latest result" label belongs to it, never
+  // to a URL with no ?run= in it (N1, below).
+  const [autoId, setAutoId] = useState(0);
+  const latestId = recent[0]?.id ?? 0;
+  useEffect(() => {
+    if (autoOpened.current || runParam || run || !latestId || recentOffset) return;
+    autoOpened.current = true;
+    api.get<Run>(`/discovery/runs/${latestId}`)
+      .then((r) => { setRun((cur) => cur ?? r); setAutoId(r.id); })
+      .catch(() => { autoOpened.current = false; });
+  }, [latestId, runParam, run, recentOffset]);
+  // ?run= REMOVED WHILE THE PAGE STAYS MOUNTED -- the sidebar's Discovery
+  // link, a breadcrumb, the palette -- is a plain visit again (the Track D
+  // re-review, N1: after Open on $DELTA run #1 and the sidebar link, the
+  // page said "Latest result — the newest contract with a saved result"
+  // over run #1). The run it named, its rows and the press's answer go, and
+  // the newest saved result opens as on any plain visit.
+  const prevRunParam = useRef(runParam);
+  useEffect(() => {
+    const was = prevRunParam.current;
+    prevRunParam.current = runParam;
+    if (!was || runParam) return;
+    setRun(null);
+    setRows([]);
+    setTotal(0);
+    setPress(null);
+    autoOpened.current = false;
+  }, [runParam]);
   // A walk has no holders: its page reads none (its traders come with
   // the run, `top_traders`). Keyed on the run's id, not the object, so the
   // re-read above does not read its wallets a second time.
   const runId = run?.id ?? 0;
   const walkRun = isWalk(run);
+  // THE OPEN RUN'S CONTRACT (Track D, 2026-10-14: "show the good result,
+  // with the failed last try beside it"): the same row "Previously
+  // scanned" draws -- its saved result and its last try -- read once when
+  // a run opens and on "Refresh now", never polled.
+  const [contract, setContract] = useState<ContractRow | null>(null);
+  const runChain = run?.chain ?? "";
+  const runToken = run?.token ?? "";
+  useEffect(() => {
+    if (!runChain || !runToken || walkRun) { setContract(null); return; }
+    let gone = false;
+    api.get<{ rows: ContractRow[] }>(`/discovery/contracts?chain=${encodeURIComponent(runChain)}`
+      + `&token=${encodeURIComponent(runToken)}&limit=1`)
+      .then((d) => { if (!gone) setContract(d.rows[0] ?? null); })
+      .catch(() => { if (!gone) setContract(null); });
+    return () => { gone = true; };
+  }, [runChain, runToken, walkRun, runId, tick, pressSeq]);
   useEffect(() => {
     if (runId && !walkRun) load(runId, query);
   }, [runId, walkRun, query, load, tick]);
@@ -1135,8 +1272,7 @@ export default function Discovery() {
     if (!token) return;
     setBusy(true);
     setError(null);
-    setRows([]);
-    setTotal(0);
+    setPress(null);
     // LIVE PROGRESS for the press (3.3): drawn from this moment; the run row
     // the server opens shows in `scans_running` too, so a reload or another
     // tab still sees it scanning.
@@ -1146,23 +1282,44 @@ export default function Discovery() {
       // A re-run from "Previously scanned" is the default run; the box
       // sends the mode chosen above. A traders-only run answers with the
       // WALK's id (`kind` top_traders_walk), opened like any walk.
-      const res = await api.post<{ run_id: number; kind?: string }>("/discovery/runs", {
+      const res = await api.post<{ run_id: number; kind?: string;
+                                   preserved_run_id?: number | null;
+                                   outcome?: ScanOutcome | null }>("/discovery/runs", {
         chain: onChain,
         token,
         ...(override ? {} : { mode: modeKey }),
       });
-      const full = await api.get<Run>(`/discovery/runs/${res.run_id}`);
-      setRun(full);
-      setRunParam(full.id);
+      // AN EMPTY ANSWER NEVER REPLACES A SAVED RESULT ON THE PAGE (Track D):
+      // a try that came back with no holders opens the contract's saved
+      // result, this try beside it (the contract's read-back above).
+      if (res.preserved_run_id != null) {
+        setPress({ chain: onChain, token, outcome: res.outcome ?? null, raw: "",
+                   runId: res.run_id ?? null, savedId: res.preserved_run_id,
+                   at: Date.now() / 1000 });
+      }
+      await openRun(res.preserved_run_id ?? res.run_id, true);
       loadRecent();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
-      // A refused scan still recorded its run (unless refused before any
-      // spend): the contract's row shows the failed attempt.
+      // EVERY REFUSED PRESS KEEPS ITS ANSWER (D1): its outcome and sentence,
+      // the try it recorded (`run_id`, null when refused before any run
+      // opened) and the saved result it left in place. That result -- or,
+      // with none, the recorded try -- opens with the press's sentence
+      // beside it; with neither, the sentence is said under the form.
+      const body = e instanceof ApiError ? e.body : undefined;
+      const kept = typeof body?.preserved_run_id === "number" ? body.preserved_run_id : null;
+      const tried = typeof body?.run_id === "number" ? body.run_id : null;
+      setPress({ chain: onChain, token,
+                 outcome: (body?.outcome as ScanOutcome | undefined) ?? null,
+                 raw: e instanceof ApiError ? e.message : String(e),
+                 runId: tried, savedId: kept, at: Date.now() / 1000 });
+      // With neither, the sentence is drawn under the form and scrolled
+      // into view (the effect on `press`, below) -- never off screen.
+      if (kept ?? tried) await openRun((kept ?? tried) as number, true);
       loadRecent();
     } finally {
       setBusy(false);
       setLocalScan(null);
+      setPressSeq((n) => n + 1);
     }
   }
 
@@ -1246,7 +1403,7 @@ export default function Discovery() {
       setPicked(new Set());
       queue.reload();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      fail("The rescan could not be queued")(e);
     } finally {
       setQueueBusy(false);
     }
@@ -1276,16 +1433,96 @@ export default function Discovery() {
     }
   }
 
-  async function openRun(id: number) {
+  /** `fromPress`: the press's own open (its answer stays beside what it
+   *  opened). Any other Open is a person moving on, so the last press's
+   *  answer goes (the Track D re-review, N4: reopening the pressed
+   *  contract minutes later said "Your rescan just now did not start"). */
+  async function openRun(id: number, fromPress = false) {
     setError(null);
+    if (!fromPress) setPress(null);
     try {
-      setRun(await api.get<Run>(`/discovery/runs/${id}`));
+      const full = await api.get<Run>(`/discovery/runs/${id}`);
+      // A different run starts with none of the last one's wallets on
+      // screen; the same run (a press whose saved result was already open)
+      // keeps them -- its wallets effect will not run again to refill.
+      if (full.id !== run?.id) { setRows([]); setTotal(0); }
+      setRun(full);
       setRunParam(id);
-      window.scrollTo({ top: 0, behavior: scrollBehavior() });
+      jumpTo(resultsRef.current);
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : String(e));
+      fail(`Run #${id} could not be opened`)(e);
     }
   }
+
+  // NEEDS ATTENTION (Track D, 2026-10-14: "partial failures (what failed,
+  // why, the action, Retry)"): the Rescan job's failures and partials, then
+  // each listed contract whose last try failed or whose walk did not
+  // finish -- once each, the job's word first. An empty answer that is an
+  // answer ("no action needed") and a walk still going are not listed.
+  const attention = useMemo<AttentionItem[]>(() => {
+    const out: AttentionItem[] = [];
+    const seen = new Set<string>();
+    const add = (it: AttentionItem) => {
+      const k = `${it.chain}:${it.token}`;
+      if (seen.has(k)) return;
+      seen.add(k);
+      out.push(it);
+    };
+    if (job && (jobIsLive(job) || showJob)) {
+      for (const f of job.failures ?? []) {
+        add({ key: `job-${f.id}`, chain: f.chain, token: f.token, symbol: f.symbol,
+              outcome: { code: f.code, label: f.label ?? undefined, why: f.why,
+                         retryable: f.retryable, helius: f.helius,
+                         sentence: f.sentence ?? undefined,
+                         severity: f.severity ?? undefined },
+              source: `Rescan job #${job.id}`, attempts: f.attempts, run_id: f.run_id,
+              preserved_run_id: f.preserved_run_id });
+      }
+    }
+    for (const r of recent) {
+      const la = r.last_attempt;
+      const quiet = (o: ScanOutcome) => o.code === "COMPLETE"
+        || (o.code === "EMPTY" && o.retryable === false);
+      if (la && la.status !== "running" && la.outcome && !quiet(la.outcome)) {
+        add({ key: `try-${la.run_id}`, chain: r.chain, token: r.token, symbol: r.symbol,
+              outcome: la.outcome, source: "last try", when: la.started_at,
+              run_id: la.run_id, preserved_run_id: r.walk_only ? null : r.id });
+      } else if (r.contract_outcome?.code === "PARTIAL" && !r.contract_outcome.pending) {
+        add({ key: `part-${r.id}`, chain: r.chain, token: r.token, symbol: r.symbol,
+              outcome: r.contract_outcome, source: "saved result", when: r.started_at,
+              run_id: r.id });
+      }
+    }
+    // Contracts whose EVERY scan failed (D3): no saved result, so their
+    // sentence says so; the newest failed run is one click away.
+    for (const f of neverRead?.rows ?? []) {
+      add({ key: `never-${f.run_id}`, chain: f.chain, token: f.token, symbol: f.symbol,
+            outcome: f.outcome, source: "every scan failed", when: f.started_at,
+            run_id: f.run_id });
+    }
+    // SEVERITY FIRST (D10, after 165.jpg): a key or an allowance refusing
+    // NOW, then RayTrack's own failures, then what is worth retrying, then
+    // the permanent ones -- in the order found inside each. Judged against
+    // what refuses a scan now (`severityNow`, N3), never the try's word alone.
+    return bySeverity(out.map((it) => ({ ...it, severity: severityNow(it, blockedNow) })));
+  }, [job, showJob, recent, neverRead, blockedNow]);
+  // What refuses a scan now, said once at the top of Needs attention and
+  // in the header's line -- even when no listed contract is affected.
+  const nowBlocked = useMemo(
+    () => Object.values(blockedNow ?? {}).filter((b): b is ScanOutcome => !!b),
+    [blockedNow]);
+  // Needs attention, one click from the header's status line.
+  const attentionRef = useRef<HTMLDivElement>(null);
+  // A PRESS REFUSED WITH NOTHING TO OPEN SAYS SO WHERE IT CAN BE SEEN (the
+  // Track D re-review, N2): its sentence is drawn under the form, and a
+  // Rescan pressed in Needs attention -- the used-up allowance refusing
+  // every Solana row -- left it 739px above the window, nothing changing
+  // near the button. Every such press scrolls it into view.
+  useEffect(() => {
+    if (press && press.savedId == null && press.runId == null) {
+      jumpTo(pressNoticeRef.current, "nearest");
+    }
+  }, [press]);
 
   // Only wallets with a record worth the name. A thin wallet can carry a
   // high alpha score off two trades, and the top of the page is exactly
@@ -1295,15 +1532,59 @@ export default function Discovery() {
   // (failed, or walked before the count existed) -- never a 0.
   const walkMissing = run?.status === "running" ? "walking…" : "not recorded";
 
+  // Anything moving -- a press, a scan the server is running, the job (or
+  // its summary, a day) -- earns the progress section; idle, it is gone.
+  const legacyQueue = !jobIsLive(job) && !!(queue.data?.waiting || queue.data?.running);
+  const moving = !!localScan || serverScans.length > 0 || (showJob && !!job) || legacyQueue;
+  // The open run's newest try that did not replace it (the contract's own
+  // row says which), and whether the run itself is a try that is no result.
+  const lastTry = contract && run && contract.id === run.id ? contract.last_attempt ?? null : null;
+  // The press's answer beside the SAVED result it opened (D1) -- unless the
+  // contract's own read-back already shows that very try (D2).
+  // The saved result's id names the pressed contract (the server's, so a
+  // checksummed EVM address typed into the box still matches).
+  const pressHere = !!press && !!run && press.savedId === run.id
+    && !(press.runId != null && lastTry?.run_id === press.runId);
+  // Nothing opened for it: said under the form, naming the contract -- the
+  // press may have come from a row far below (N2).
+  const pressAlone = !!press && press.savedId == null && press.runId == null;
+  const pressName = press
+    ? nameOf({ token: press.token,
+               symbol: ([...attention, ...recent] as { chain: string; token: string; symbol?: string | null }[])
+                 .find((r) => r.chain === press.chain && !!r.symbol
+                   // A Solana mint is case-sensitive; an EVM address is not.
+                   && (r.token === press.token || (press.chain !== "solana"
+                       && r.token.toLowerCase() === press.token.toLowerCase())))?.symbol })
+    : "";
+  // A PLAIN VISIT OPENS ON THE CONCLUSION (D10): no ?run= in the URL, so the
+  // page shows the newest saved result -- said as such, the URL untouched.
+  // The label is the RUN's (N1): the one the visit opened, while it is still
+  // the newest row of the list's first page -- a newer scan landing moves
+  // it, and a run a person opened is never "the latest" for want of a ?run=.
+  const autoShown = !!run && !runParam && run.id === autoId
+    && !recentOffset && recent[0]?.id === run.id;
+  const notResult = !!run && run.status !== "running" && !isWalk(run)
+    && (run.status === "failed" || run.preserved_run_id != null);
+
   return (
     <>
       <div className="page-head">
         <h1>Discovery</h1>
         <span className="sub">
-          A contract's top 50 holders and the top wallets among them, with why each
-          surfaced. Past runs — Telegram /scan and dashboard — are in{" "}
+          Paste a contract to find the wallets worth tracking: its notable holders and its top
+          traders, each judged by the Good wallets rule. Every past run — Telegram /scan and
+          dashboard — is in{" "}
           <a href="/admin/scans" onClick={(e) => { e.preventDefault(); nav("/admin/scans"); }}>Scan History</a>.
         </span>
+        {/* STATUS FIRST (D10, 165.jpg): what needs a person, counted by
+            severity, one click from the list below. Nothing when nothing does. */}
+        {/* A second line under the purpose (`.sub`), never squeezed beside it. */}
+        {(attention.length > 0 || nowBlocked.length > 0) && (
+          <div className="sub head-status">
+            <AttentionSummary items={attention} compact now={nowBlocked}
+                              onOpen={() => jumpTo(attentionRef.current)} />
+          </div>
+        )}
       </div>
 
       <StaleNote reads={[
@@ -1315,8 +1596,10 @@ export default function Discovery() {
                      reload: () => load(run.id, query) }] : []),
       ]} />
 
+      {/* 1. CONFIGURE: the contract, the chain, what to find, and the pool
+          rule in one line. */}
       <Panel
-        title="Analyse a contract"
+        title="Scan a contract"
         note={
           vocab
             ? `reads the top ${vocab.caps.max_holders} holders and keeps only top wallets — freshies, dormant wallets and whales, plus any holder with $100K+ in the wallet, the holding or stablecoins — and enriches only those`
@@ -1419,164 +1702,70 @@ export default function Discovery() {
             </span>
           </p>
         )}
-        {localScan && (
-          <ScanLine name={`${localScan.token.slice(0, 4)}…${localScan.token.slice(-4)}`}
-                    chain={localScan.chain} since={localScan.startedAt} skew={0}
-                    stage={localScan.traders ? "Starting the top-traders walk of" : "Reading the holders of"} />
+        {press && pressAlone && (
+          <div ref={pressNoticeRef} className="press-notice">
+            {press.outcome ? (
+              <OutcomeNotice o={press.outcome}
+                             title={<>That scan of {pressName} did not start</>}
+                             extra={<><dt>Server said</dt><dd><code>{press.raw}</code></dd></>} />
+            ) : (
+              <ErrorNote what="That scan could not be started." raw={press.raw} />
+            )}
+          </div>
         )}
-        {serverScans.map((s) => (
-          <ScanLine key={s.run_id} name={s.symbol ? `$${s.symbol}` : `${s.token.slice(0, 4)}…${s.token.slice(-4)}`}
-                    chain={s.chain} since={s.started_at} skew={skew}
-                    stage={s.rescan_job ? "Rescan: reading the holders of" : "Reading the holders of"} />
-        ))}
-        {error && <div className="gap-note">{error}</div>}
+        {error && <ErrorNote what={`${error.what}.`} raw={error.raw} />}
       </Panel>
 
-      <Panel
-        title="Previously scanned"
-        note="Every contract scanned from Telegram or here, once each — its latest holder scan (a scan's top-traders walk is opened from the scan, never listed in its place). Open shows the stored result; Rescan reads the holders again for the latest picture (a new run — the old one is kept). Rescan all does that for every contract as one background job — holders, then top traders — with its progress here, even after a reload."
-        actions={<>
-          {/* QUEUE, NOT "ALL AT ONCE". The button says what it will do
-              and how long it takes, because a press that starts 41
-              provider reads should not be a surprise. RESCAN ALL (3.4) is
-              ONE background job: holders again, then each top-traders walk
-              behind every person's, one at a time; a contract rescanned
-              recently with a complete result is skipped and said. */}
-          <button disabled={queueBusy || picked.size === 0}
-                  title="Rescan the ticked contracts as one background job, one at a time"
-                  onClick={() => enqueue(false)}>
-            Rescan {picked.size || ""} selected
-          </button>
-          <button className="primary" disabled={queueBusy || recentTotal + failedOnly === 0}
-                  title={`Rescan every previously scanned contract as one background job — one scan every ${
-                    queue.data?.gap_seconds ?? 20}s, so it costs no burst; its holders, then its top traders. `
-                    + `Also takes contracts whose every scan failed for a reason worth retrying (a used-up allowance, a refusal, a timeout). `
-                    + `Skips unsupported chains, bad addresses, anything already queued, contracts whose top traders are still being walked, and contracts rescanned `
-                    + (queue.data?.fresh_seconds != null
-                      ? `in the last ${dur(queue.data.fresh_seconds)} with a complete result. `
-                      : "recently with a complete result. ")
-                    + `${jobIsLive(job) ? "A job is running: pressing again adds to it." : ""}`}
-                  onClick={() => enqueue(true)}>
-            {jobIsLive(job) ? "Rescan all (add to job)" : "Rescan all"}{" "}
-            {failedOnly
-              ? (recentTotal ? `${num(recentTotal)} + ${num(failedOnly)} failed` : `${num(failedOnly)} failed`)
-              : num(recentTotal)}
-          </button>
-          <Pager offset={recentOffset} limit={HISTORY_PAGE}
-                 total={recentTotal} onOffset={setRecentOffset} />
-        </>}
-      >
-        {/* THE JOB (3.3-3.4): live while it runs, its summary after --
-            from the server's rows on every read, so a reload, another tab
-            or a restart shows the same job and never a dead one running. */}
-        {showJob && job && (
-          <JobProgress job={job} skew={skew} busy={queueBusy}
-                       onCancel={() => jobAction("cancel")}
-                       onRetry={() => jobAction("retry")}
-                       onOpenRun={(id) => openRun(id)} />
-        )}
-        {/* Rows queued before jobs existed (no job) still drain; said
-            plainly, with the old stop. */}
-        {!jobIsLive(job) && (queue.data?.waiting || queue.data?.running) ? (
-          <div className="gap-note">
-            {queue.data.running ? <b>Scanning now</b> : <b>Queued</b>}
-            {" · "}{num(queue.data.waiting)} waiting
-            {queue.data.counts?.FAILED
-              ? <> · <span className="bad">{num(queue.data.counts.FAILED)} failed</span></>
-              : null}
-            {" "}
-            <button className="ghost tiny"
-                    onClick={async () => {
-                      await api.del("/discovery/queue?state=QUEUED");
-                      queue.reload();
-                    }}>stop queue</button>
+      {/* 2. THE WORK IN FLIGHT (3.3): a scan pressed here or running on the
+          server, and the Rescan-all job -- from the server's rows on every
+          read of the ONE queue poll, so a reload, another tab or a restart
+          shows the same job and never a dead one running. */}
+      {moving && (
+        <Panel title="Scan progress"
+               note={jobIsLive(job) ? "live — from the server's rows on every read" : undefined}>
+          <div className="progress-stack">
+            {localScan && (
+              <ScanLine name={`${localScan.token.slice(0, 4)}…${localScan.token.slice(-4)}`}
+                        chain={localScan.chain} since={localScan.startedAt} skew={0}
+                        stage={localScan.traders ? "Starting the top-traders walk of" : "Reading the holders of"} />
+            )}
+            {serverScans.map((s) => (
+              <ScanLine key={s.run_id} name={s.symbol ? `$${s.symbol}` : `${s.token.slice(0, 4)}…${s.token.slice(-4)}`}
+                        chain={s.chain} since={s.started_at} skew={skew}
+                        stage={s.rescan_job ? "Rescan: reading the holders of" : "Reading the holders of"} />
+            ))}
+            {showJob && job && (
+              <JobProgress job={job} skew={skew} busy={queueBusy}
+                           onCancel={() => jobAction("cancel")} />
+            )}
+            {/* Rows queued before jobs existed (no job) still drain; said
+                plainly, with the old stop. */}
+            {legacyQueue && queue.data ? (
+              <div className="gap-note">
+                {queue.data.running ? <b>Scanning now</b> : <b>Queued</b>}
+                {" · "}{num(queue.data.waiting)} waiting
+                {queue.data.counts?.FAILED
+                  ? <> · <span className="bad">{num(queue.data.counts.FAILED)} failed</span></>
+                  : null}
+                {" "}
+                <button className="ghost tiny"
+                        onClick={async () => {
+                          await api.del("/discovery/queue?state=QUEUED");
+                          queue.reload();
+                        }}>stop queue</button>
+              </div>
+            ) : null}
           </div>
-        ) : null}
-        {/* Loading is a skeleton and a failed FIRST read is an error with a
-            retry -- never the empty sentence, which is a claim that nothing
-            was ever scanned. */}
-        {recentState === "loading" ? <Skeleton rows={5} /> : recentState === "error" ? (
-          <div className="load-error">
-            <p>Could not read the scanned-contracts ledger.</p>
-            <button className="ghost tiny" onClick={loadRecent}>Retry</button>
-            <details>
-              <summary>Technical details</summary>
-              <code>{recentRead.error}</code>
-            </details>
-          </div>
-        ) : <Table
-          head={[
-            <input key="all" type="checkbox" aria-label="select every row"
-                   checked={recent.length > 0
-                     && recent.every((r) => picked.has(key(r)))}
-                   onChange={(e) => setPicked(e.target.checked
-                     ? new Set(recent.map(key)) : new Set())} />,
-            "Token", "Chain", "Last scanned", "By", "Scans", "Top wallets", ""]}
-          empty="Nothing scanned yet. Paste a contract above, or /scan one in Telegram."
-          rows={recent.map((r) => [
-            <input key="s" type="checkbox"
-                   aria-label={`select ${r.symbol || r.token}`}
-                   checked={picked.has(key(r))}
-                   onChange={() => toggle(key(r))} />,
-            <span key="t" title={r.token}>
-              {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
-              <span className="muted small mono">{r.token.slice(0, 4)}…{r.token.slice(-4)}</span>
-              {run?.chain === r.chain && run?.token === r.token && (
-                <Badge key="o" tone="info">open</Badge>)}
-            </span>,
-            <Chain key="c" chain={r.chain} />,
-            // ITS OUTCOME (3.2): the shown scan's when it is not a plain
-            // complete read (empty, partial), and a NEWER attempt that did
-            // not finish -- refused, timed out, or running now -- so the
-            // row never passes an old answer off as the latest read.
-            <span key="w">
-              {stamp(r.started_at)}
-              {(() => {
-                const o = r.contract_outcome ?? r.outcome;
-                if (!o || r.walk_only) return null;
-                return (<>
-                  {o.code !== "COMPLETE" && <>{" "}<OutcomeBadge o={o} /></>}
-                  {o.pending && <>{" "}<Badge tone="info" title={o.pending}>walking traders</Badge></>}
-                </>);
-              })()}
-              {r.last_attempt && (
-                <span className="contract-attempt small">
-                  {r.last_attempt.status === "running"
-                    ? <Badge tone="info" title={`started ${stamp(r.last_attempt.started_at)}`}>scanning now</Badge>
-                    : r.last_attempt.outcome
-                      ? <OutcomeBadge o={r.last_attempt.outcome} prefix="last try:" />
-                      : <Badge tone="bad">last try: {r.last_attempt.status}</Badge>}
-                  <span className="muted"> {stamp(r.last_attempt.started_at)}</span>
-                </span>
-              )}
-            </span>,
-            <span key="b">{r.walk_only ? "Top traders walk"
-              : r.source === "TELEGRAM"
-                ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
-            <span key="sc" title={r.walks ? `${r.walks} top-traders walk${r.walks === 1 ? "" : "s"} beside ${r.walk_only ? "no holder scan" : "these scans"}` : undefined}>
-              {num(r.scans ?? 1)}</span>,
-            // A contract only ever WALKED was never holder-scanned: it has
-            // no top wallets to rank, which is not "not ranked".
-            r.walk_only
-              ? <span key="n" className="muted small" title="Only its top traders were walked; Rescan reads its holders">no holder scan</span>
-              : r.notable != null
-                ? <b key="n">{num(r.notable)}</b>
-                : <span key="n" className="muted small" title="Recorded before the top-wallet rule — rescan to rank">not ranked</span>,
-            <span key="o" className="row">
-              <button onClick={() => openRun(r.id)}>Open</button>
-              {/* A fresh holder scan of the same contract: a new run, the old
-                  one kept. It reads the holders again, so it is a button. */}
-              <button disabled={busy} title="Scan this contract's holders again, now"
-                      onClick={() => discover({ chain: r.chain, token: r.token })}>
-                {busy && ca === r.token ? "scanning…" : "↻ Rescan"}
-              </button>
-            </span>,
-          ])}
-        />}
-      </Panel>
+        </Panel>
+      )}
 
+      {/* 3. THE LATEST RESULT: the open run, its good wallets first. */}
+      <div ref={resultsRef} className="results-anchor" />
       {run && (
         <>
+          <p className="result-overline">
+            {autoShown ? "Latest result — the newest contract with a saved result" : "Result"}
+          </p>
           <div className="detail-head">
             <div>
               <h2>
@@ -1658,11 +1847,78 @@ export default function Discovery() {
               </button>
             </div>
           </div>
-          {/* Why a run did not end complete, in the outcome's own words
-              (the Helius sentence only on Helius evidence). */}
-          {run.outcome && run.status !== "running"
-            && !["COMPLETE", "EMPTY"].includes(run.outcome.code) && (
-            <BlockerLine b={run.outcome} />
+          {/* PRESERVE OLD DATA (Track D, 2026-10-14): a try that is not a
+              result names the saved result it left in place; a saved result
+              shows the newer try that did not replace it, beside it. Each in
+              its ONE sentence, the raw text collapsed. */}
+          {notResult && run.outcome && (
+            <OutcomeNotice o={run.outcome}
+                           title={run.preserved_run_id
+                             ? "This try did not replace the saved result"
+                             : "This try did not produce a result"}
+                           actions={<>
+                             {run.preserved_run_id ? (
+                               <button className="primary tiny" onClick={() => openRun(run.preserved_run_id!)}>
+                                 Open saved result #{run.preserved_run_id}
+                               </button>
+                             ) : null}
+                             {run.outcome.retryable !== false && (
+                               <button className="tiny" disabled={busy}
+                                       onClick={() => discover({ chain: run.chain, token: run.token })}>
+                                 Rescan
+                               </button>
+                             )}
+                           </>} />
+          )}
+          {!notResult && run.outcome && run.status !== "running"
+            && !["COMPLETE"].includes(run.outcome.code) && (
+            <OutcomeNotice o={run.outcome} title="This result" />
+          )}
+          {pressHere && press && (
+            press.outcome ? (
+              <OutcomeNotice o={press.outcome}
+                             title={press.runId == null
+                               ? <>Your rescan just now did not start — this saved result was kept</>
+                               : <>Your rescan just now did not replace this saved result</>}
+                             extra={press.raw ? <><dt>Server said</dt><dd><code>{press.raw}</code></dd></> : undefined}
+                             actions={<>
+                               {press.runId != null && (
+                                 <button className="ghost tiny" onClick={() => openRun(press.runId!)}>
+                                   Open that try
+                                 </button>
+                               )}
+                               {press.outcome.retryable !== false && (
+                                 <button className="tiny" disabled={busy}
+                                         onClick={() => discover({ chain: run.chain, token: run.token })}>
+                                   Rescan
+                                 </button>
+                               )}
+                             </>} />
+            ) : (
+              <ErrorNote what="Your rescan just now could not be started; this saved result was kept."
+                         raw={press.raw} />
+            )
+          )}
+          {lastTry && lastTry.status !== "running" && lastTry.outcome && (
+            <OutcomeNotice o={lastTry.outcome}
+                           title={<>Latest try · {stamp(lastTry.started_at)} — this saved result was kept</>}
+                           actions={<>
+                             <button className="ghost tiny" onClick={() => openRun(lastTry.run_id)}>
+                               Open that try
+                             </button>
+                             {lastTry.outcome.retryable !== false && (
+                               <button className="tiny" disabled={busy}
+                                       onClick={() => discover({ chain: run.chain, token: run.token })}>
+                                 Rescan
+                               </button>
+                             )}
+                           </>} />
+          )}
+          {lastTry && lastTry.status === "running" && (
+            <p className="muted small">
+              A newer scan of this contract is running now (started {stamp(lastTry.started_at)});
+              this saved result stays until one reads holders.
+            </p>
           )}
 
           {/* THE RUN LEADS WITH ITS GOOD WALLETS (the 2026-10-14 report: "the
@@ -2021,8 +2277,195 @@ export default function Discovery() {
           </details>
         </>
       )}
+      {!run && (
+        <Panel title="Latest result">
+          <div className="empty-explained">
+            {/* Only the list's first page opens the latest by itself. */}
+            <p className="empty-title">{recent[0] && !recentOffset ? "Opening the latest result…" : "No contract open."}</p>
+            <p>
+              Scan one above, or open one you scanned before — its good wallets from the play
+              show here first, the rest of its wallets one click below them.
+            </p>
+            {recent[0] && (
+              <p>
+                <button onClick={() => openRun(recent[0].id)}>
+                  Open the latest: {nameOf(recent[0])}
+                </button>
+              </p>
+            )}
+          </div>
+        </Panel>
+      )}
 
+      {/* 4. NEEDS ATTENTION: what failed, why, the action, Retry -- each in
+          its sentence, the raw text collapsed. */}
+      <div ref={attentionRef} className="results-anchor" />
+      {(attention.length > 0 || nowBlocked.length > 0 || neverReadFailed
+        || (showJob && !!job && !jobIsLive(job) && !!job.retryable)) && (
+        <Panel title="Needs attention"
+               note="what failed or stopped short, most urgent first — each says what happened, whether a saved result was kept, and what to do">
+          {/* THE STATE NOW, once, before the tries (N3): what refuses a scan
+              at this moment, from the server's read of it -- the tiles
+              below count each listed contract against it. */}
+          {nowBlocked.length > 0 && (
+            <div className="attention-now">
+              {nowBlocked.map((b, i) => <BlockerLine key={i} b={b} lead="Now" />)}
+            </div>
+          )}
+          {attention.length > 0 && <AttentionSummary items={attention} />}
+          <JobFailures items={attention} job={showJob ? job : null} busy={queueBusy || busy}
+                       onRetry={() => jobAction("retry")}
+                       onRescan={(c, t) => discover({ chain: c, token: t })}
+                       onOpenRun={(id) => openRun(id)} now={blockedNow} />
+          {(neverRead?.total ?? 0) > (neverRead?.rows.length ?? 0) && (
+            <p className="muted small">
+              and {num((neverRead?.total ?? 0) - (neverRead?.rows.length ?? 0))} more contracts whose every
+              scan failed — Rescan all takes the ones worth asking again, and{" "}
+              <Link to="/admin/scans?result=false">Scan History</Link> lists each try.
+            </p>
+          )}
+          {neverReadFailed && (
+            <p className="gap-note">
+              The contracts whose every scan failed could not be read just now, so any of them
+              are missing from this list — it is not "none failed".{" "}
+              <Link to="/admin/scans?result=false">Scan History</Link> lists each failed try.
+            </p>
+          )}
+        </Panel>
+      )}
+
+      {/* 5. EVERY CONTRACT SCANNED BEFORE, once each: its saved result. */}
+      <Panel
+        title="Previously scanned"
+        note="Every contract scanned from Telegram or here, once each — its latest holder scan that read holders (a newer try that failed or came back empty is shown beside it, never in its place; a scan's top-traders walk is opened from the scan). Open shows the stored result; Rescan reads the holders again (a new run — the old one is kept). Rescan all does that for every contract as one background job — holders, then top traders — with its progress above, even after a reload."
+        actions={<>
+          {/* QUEUE, NOT "ALL AT ONCE". The button says what it will do
+              and how long it takes, because a press that starts 41
+              provider reads should not be a surprise. RESCAN ALL (3.4) is
+              ONE background job: holders again, then each top-traders walk
+              behind every person's, one at a time; a contract rescanned
+              recently with a complete result is skipped and said. */}
+          <button disabled={queueBusy || picked.size === 0}
+                  title="Rescan the ticked contracts as one background job, one at a time"
+                  onClick={() => enqueue(false)}>
+            Rescan {picked.size || ""} selected
+          </button>
+          <button className="primary" disabled={queueBusy || recentTotal + failedOnly === 0}
+                  title={`Rescan every previously scanned contract as one background job — one scan every ${
+                    queue.data?.gap_seconds ?? 20}s, so it costs no burst; its holders, then its top traders. `
+                    + `Also takes contracts whose every scan failed for a reason worth retrying (a used-up allowance, a refusal, a timeout). `
+                    + `Skips unsupported chains, bad addresses, anything already queued, contracts whose top traders are still being walked, and contracts rescanned `
+                    + (queue.data?.fresh_seconds != null
+                      ? `in the last ${dur(queue.data.fresh_seconds)} with a complete result. `
+                      : "recently with a complete result. ")
+                    + `${jobIsLive(job) ? "A job is running: pressing again adds to it." : ""}`}
+                  onClick={() => enqueue(true)}>
+            {jobIsLive(job) ? "Rescan all (add to job)" : "Rescan all"}{" "}
+            {failedOnly
+              ? (recentTotal ? `${num(recentTotal)} + ${num(failedOnly)} failed` : `${num(failedOnly)} failed`)
+              : num(recentTotal)}
+          </button>
+          <Pager offset={recentOffset} limit={HISTORY_PAGE}
+                 total={recentTotal} onOffset={setRecentOffset} />
+        </>}
+      >
+        {/* Loading is a skeleton and a failed FIRST read is an error with a
+            retry -- never the empty sentence, which is a claim that nothing
+            was ever scanned. */}
+        {recentState === "loading" ? <Skeleton rows={5} /> : recentState === "error" ? (
+          <div className="load-error">
+            <p>Could not read the scanned-contracts ledger.</p>
+            <button className="ghost tiny" onClick={loadRecent}>Retry</button>
+            <details>
+              <summary>Technical details</summary>
+              <code>{recentRead.error}</code>
+            </details>
+          </div>
+        ) : <Table
+          head={[
+            <input key="all" type="checkbox" aria-label="select every row"
+                   checked={recent.length > 0
+                     && recent.every((r) => picked.has(key(r)))}
+                   onChange={(e) => setPicked(e.target.checked
+                     ? new Set(recent.map(key)) : new Set())} />,
+            "Token", "Chain", "Last scanned", "By", "Scans", "Top wallets", ""]}
+          empty="Nothing scanned yet. Paste a contract above, or /scan one in Telegram."
+          rows={recent.map((r) => [
+            <input key="s" type="checkbox"
+                   aria-label={`select ${r.symbol || r.token}`}
+                   checked={picked.has(key(r))}
+                   onChange={() => toggle(key(r))} />,
+            <span key="t" title={r.token}>
+              {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
+              <span className="muted small mono">{r.token.slice(0, 4)}…{r.token.slice(-4)}</span>
+              {run?.chain === r.chain && run?.token === r.token && (
+                <Badge key="o" tone="info">open</Badge>)}
+            </span>,
+            <Chain key="c" chain={r.chain} />,
+            // ITS OUTCOME (3.2): the shown scan's when it is not a plain
+            // complete read (empty, partial), and a NEWER attempt that did
+            // not finish -- refused, timed out, or running now -- so the
+            // row never passes an old answer off as the latest read.
+            <span key="w">
+              {stamp(r.started_at)}
+              {(() => {
+                const o = r.contract_outcome ?? r.outcome;
+                if (!o || r.walk_only) return null;
+                return (<>
+                  {o.code !== "COMPLETE" && <>{" "}<OutcomeBadge o={o} /></>}
+                  {o.pending && <>{" "}<Badge tone="info" title={o.pending}>walking traders</Badge></>}
+                </>);
+              })()}
+              {r.last_attempt && (
+                <span className="contract-attempt small">
+                  {r.last_attempt.status === "running"
+                    ? <Badge tone="info" title={`started ${stamp(r.last_attempt.started_at)}`}>scanning now</Badge>
+                    : r.last_attempt.outcome
+                      ? <OutcomeBadge o={r.last_attempt.outcome} prefix="last try:" />
+                      : <Badge tone="bad">last try: {r.last_attempt.status}</Badge>}
+                  <span className="muted"> {stamp(r.last_attempt.started_at)}</span>
+                </span>
+              )}
+            </span>,
+            <span key="b">{r.walk_only ? "Top traders walk"
+              : r.source === "TELEGRAM"
+                ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
+            <span key="sc" title={r.walks ? `${r.walks} top-traders walk${r.walks === 1 ? "" : "s"} beside ${r.walk_only ? "no holder scan" : "these scans"}` : undefined}>
+              {num(r.scans ?? 1)}</span>,
+            // A contract only ever WALKED was never holder-scanned: it has
+            // no top wallets to rank, which is not "not ranked".
+            r.walk_only
+              ? <span key="n" className="muted small" title="Only its top traders were walked; Rescan reads its holders">no holder scan</span>
+              : r.notable != null
+                ? <b key="n">{num(r.notable)}</b>
+                : <span key="n" className="muted small" title="Recorded before the top-wallet rule — rescan to rank">not ranked</span>,
+            <span key="o" className="row">
+              <button onClick={() => openRun(r.id)}>Open</button>
+              {/* A fresh holder scan of the same contract: a new run, the old
+                  one kept. It reads the holders again, so it is a button. */}
+              <button disabled={busy} title="Scan this contract's holders again, now"
+                      onClick={() => discover({ chain: r.chain, token: r.token })}>
+                {busy && ca === r.token ? "scanning…" : "↻ Rescan"}
+              </button>
+            </span>,
+          ])}
+        />}
+      </Panel>
     </>
+  );
+}
+
+/** A failure of this page's own reads or actions: what failed in a
+ *  sentence, the raw text behind "Technical details". */
+function ErrorNote({ what, raw }: { what: string; raw: string }) {
+  return (
+    <div className="load-error">
+      <p>{what}</p>
+      <details>
+        <summary>Technical details</summary>
+        <code>{raw}</code>
+      </details>
+    </div>
   );
 }
 
@@ -2112,7 +2555,8 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
         <div className="gap-note">
           <Badge tone="warn">queued</Badge>{" "}
           {d.position ? <>#{num(d.position)} in line. </> : null}
-          {d.why ?? "Waiting for the walk running now."} This updates by itself.
+          {d.sentence ?? d.why ?? "Waiting for the walk running now."} This updates by itself.
+          {d.outcome && <TechDetails o={d.outcome} />}
         </div>
       )}
       {d.state === "running" && (
@@ -2131,11 +2575,16 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
       {d.state === "not_requested" && (
         <p className="muted small">No walk was asked for: {d.why ?? "no reason was recorded"}.</p>
       )}
+      {/* THE WALK'S FAILURE IN ITS SENTENCE (the Track D review, D7: the
+          raw why was the message); the raw text only in technical details. */}
       {d.state === "failed" && (
-        <p className="bad">
-          The walk failed: {d.why ?? "no reason was recorded"}. A failed read is not a
-          finding — nothing is said about who traded this token.
-        </p>
+        <div className="outcome-notice tone-bad" role="status">
+          <p className="outcome-notice-text">
+            {d.sentence ?? "The top-traders walk failed."} A failed read is not a
+            finding — nothing is said about who traded this token.
+          </p>
+          <TechDetails o={d.outcome ?? { code: "INTERNAL_ERROR", why: d.why }} />
+        </div>
       )}
       {d.state === "done" && cov && (
         <p className="muted small" style={{ margin: "0 0 8px" }}>

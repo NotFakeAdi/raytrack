@@ -12,6 +12,7 @@ import { Badge, Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, short }
 import ChainOptions from "../components/ChainOptions";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
+import { OUTCOME_TONE, type ScanOutcome } from "../components/ScanProgress";
 
 export interface LedgerRun {
   id: number; chain: string; token: string; symbol: string | null;
@@ -21,6 +22,9 @@ export interface LedgerRun {
   holders_read: number | null; notable: number | null; enriched: number | null;
   usable: number | null; needs_evidence: number | null; excluded: number;
   duration_ms: number | null; error: string | null;
+  /** The scan's outcome in the one vocabulary, with its ONE sentence when
+   *  it is not a plain complete read (`query_service.scans`). */
+  outcome?: ScanOutcome | null;
   categories?: Record<string, number> | null;
   what_changed?: { available: boolean; reason?: string | null;
                    counts?: Record<string, number> } | null;
@@ -137,10 +141,10 @@ export default function Scans() {
                 <TokenLink key="t" chain={s.chain} token={s.token} symbol={s.symbol} />,
                 <span key="ca" className="mono small muted" title={s.token}>{short(s.token, 4, 4)}</span>,
                 <Chain key="c" chain={s.chain} />,
-                s.status === "done" ? <span className="ok">done</span>
-                  : s.status === "failed"
-                    ? <span className="bad" title={s.error ?? ""}>{short(s.error ?? "failed", 28, 0)}</span>
-                    : <span className="muted">{s.status}</span>,
+                // THE OUTCOME'S WORD, its sentence on hover (the Track D
+                // review, D7: this printed the raw exception cut at 28
+                // characters). The raw text is on the run's page, folded.
+                <Status key="st" s={s} />,
                 s.holders_read != null ? num(s.holders_read) : <span className="muted">not read</span>,
                 s.notable != null ? num(s.notable) : <span className="muted">not recorded</span>,
                 <Cats key="cat" c={s.categories} />,
@@ -152,6 +156,25 @@ export default function Scans() {
         </Body>
       </Panel>
     </>
+  );
+}
+
+/** A run's status as its outcome's word -- complete, partial, provider
+ *  refused, quota or key... -- with the one sentence on hover. An older
+ *  payload without an outcome keeps the plain status word, never the raw
+ *  exception text. */
+function Status({ s }: { s: LedgerRun }) {
+  const o = s.outcome;
+  if (s.status === "running") return <span className="muted">running</span>;
+  if (!o || (o.code === "COMPLETE" && s.status === "done")) {
+    return s.status === "done" ? <span className="ok">done</span>
+      : <Badge tone="bad" title="Open the run for what happened">{s.status}</Badge>;
+  }
+  return (
+    <Badge tone={OUTCOME_TONE[o.code] ?? (s.status === "failed" ? "bad" : "muted")}
+           title={o.sentence ?? undefined}>
+      {o.label ?? o.code}
+    </Badge>
   );
 }
 

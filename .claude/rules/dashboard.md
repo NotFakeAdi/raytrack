@@ -447,6 +447,36 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   `/toptraders/runs*` routes stay for exports). `?run=<id>` redirects to
   `/admin/discovery?run=<id>` (a walk's run page); Scan History opens every
   run there.
+- **Discovery is ONE workspace, in order (Track D, 2026-10-14):** header
+  + purpose; Scan a contract (chain, contract, Find mode, the pool rule in
+  a line); Scan progress only while something moves (ScanLine, the job as
+  a Mission Control card in `ScanProgress.JobProgress`: bar over processed
+  / total, start / % / server ETA, chips, four figures); the latest result
+  (a press with no result opens the SAVED one -- `preserved_run_id` -- its
+  try beside it from the contract's one-off read-back, never a poll);
+  Needs attention (`JobFailures`: sentence, Rescan, Open saved result, the
+  job's Retry N); Previously scanned. ONE `useLive` for the queue
+  (`test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it`).
+  `ApiError.body` carries a refused press's outcome. The review's rules
+  (`test_review_trackd_*`): EVERY press keeps its answer (`press`: outcome,
+  `runId` -- null when refused before a run opened -- and `savedId`) and
+  says it beside the saved result it opened unless the read-back shows
+  that very try; `pressSeq` re-reads the open contract's row after every
+  press. A plain visit opens the newest saved result (no URL write, no
+  scroll; "Latest result"). Needs attention adds `never_read`, is ordered
+  `bySeverity`, and leads with `AttentionSummary` (also one line under the
+  header's purpose, `.sub.head-status`, that jumps there).
+  The re-review's rules (`test_review2_trackd_*`): "Latest result" is the
+  RUN's label (`autoId`, still `recent[0]` of the first page), and a ?run=
+  removed under the mounted page reopens the latest; a press refused with
+  nothing to open scrolls its notice (`.press-notice`, naming the contract)
+  into view, and a Needs attention Rescan on a chain refused NOW
+  (`JobFailures now=`) is greyed with the reason, never a press the server
+  refuses unseen; any Open but the press's own (`openRun(id, true)`) drops
+  `press`; "Blocked" is a PRESENT state -- each item's `severity` is
+  `severityNow` against the contracts read's `blocked_now`, said once as a
+  "Now" line; `never_read: null` is said, never zero rows; every jump is
+  `jumpTo` (the sticky bar MEASURED into `--stuck-top`, never a copied px).
 - **A Discovery run LEADS with "Good wallets from this play"**
   (`PlayGoodWallets`, from `run.wallet_check.good_wallets` -- `role`,
   `trader` figures, `position_usd`): the outcome line, then Top traders

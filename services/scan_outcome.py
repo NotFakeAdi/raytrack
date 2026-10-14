@@ -19,7 +19,9 @@ vocabulary the run row (`stages.outcome`), the re-scan queue
     UNSUPPORTED_CHAIN      no free source can run this scan on that chain
     EMPTY                  a valid scan that found zero holders
     PARTIAL                part answered, part did not (never success)
-    INTERNAL_ERROR         our own failure (a bug, a store write)
+    MALFORMED_RESPONSE     a provider answered with something unreadable
+    NOT_SAVED              the scan ran but its result could not be saved
+    INTERNAL_ERROR         our own failure (a bug)
     COMPLETE               everything asked for answered
 
 `retryable` says whether asking again can change the answer: a rate limit,
@@ -48,9 +50,17 @@ EMPTY = "EMPTY"
 PARTIAL = "PARTIAL"
 INTERNAL_ERROR = "INTERNAL_ERROR"
 COMPLETE = "COMPLETE"
+# Two failures that read as "internal error" -- our own bug -- and were not
+# (Track D, 2026-10-14: "malformed provider responses ... and persistence
+# failures each get an honest outcome and never read as success"). A
+# Cloudflare page where Helius' JSON should be is the PROVIDER answering
+# badly; a store that would not take the run is not the scan failing.
+MALFORMED_RESPONSE = "MALFORMED_RESPONSE"
+NOT_SAVED = "NOT_SAVED"
 
 CODES = (PROVIDER_RATE_LIMITED, QUOTA_OR_KEY, TIMEOUT, INVALID_ADDRESS,
-         UNSUPPORTED_CHAIN, EMPTY, PARTIAL, INTERNAL_ERROR, COMPLETE)
+         UNSUPPORTED_CHAIN, EMPTY, PARTIAL, MALFORMED_RESPONSE, NOT_SAVED,
+         INTERNAL_ERROR, COMPLETE)
 
 #: Outcomes that are a finished, trustworthy answer. PARTIAL is NOT here:
 #: partial is never success.
@@ -68,6 +78,8 @@ LABELS = {
     UNSUPPORTED_CHAIN: "unsupported chain",
     EMPTY: "no holders",
     PARTIAL: "partial",
+    MALFORMED_RESPONSE: "unreadable answer",
+    NOT_SAVED: "not saved",
     INTERNAL_ERROR: "internal error",
     COMPLETE: "complete",
 }
@@ -83,8 +95,17 @@ HELIUS_MESSAGE = (
 _QUOTA = ("helius quota exhausted", "heliusquotaexhausted", "quotaexhausted",
           "max usage reached", "usage limit", "quota exceeded",
           "out of credits", "insufficient credits", "credits exhausted")
-_NO_KEY = ("is not set", "api key is not", "no api key", "missing api key",
-           "invalid api key", "api key invalid", "unavailable: set ")
+# A key that is NOT THERE and a key the provider REFUSED are two findings
+# with two different actions (the Track D review: Helius' "invalid api key"
+# -- a wrong or revoked key, so the variable IS set -- read "the provider
+# key is not set ... Set the provider key on the server", sending the
+# operator to set a variable that already exists). `classify` files both
+# QUOTA_OR_KEY, not retryable; `sentence` tells them apart, refused first.
+_KEY_INVALID = ("invalid api key", "api key invalid", "api key is not valid",
+                "invalid api-key", "invalid apikey")
+_KEY_MISSING = ("is not set", "api key is not", "no api key",
+                "missing api key", "unavailable: set ")
+_NO_KEY = _KEY_INVALID + _KEY_MISSING
 # A bare refusal status. From a KEYED provider (Helius) it means the key was
 # refused; from a keyless one (DexScreener behind Cloudflare, an explorer)
 # it is a refusal for load, worth asking again -- filing a DexScreener 403
@@ -164,6 +185,32 @@ _UNSUPPORTED = ("unknown chain", "cannot supply wallet history",
                 "no holder list on a free provider", "unsupported chain",
                 "not supported on this chain", "can watch and price but "
                 "cannot scan")
+# THE PROVIDER ANSWERED, BADLY. A 200 carrying an HTML error page where JSON
+# should be ("Expecting value: line 1 column 1"), or JSON of the wrong shape
+# (`audit.answers.MalformedResponse`, raised by the holder readers). It was
+# "internal error" -- a bug of ours -- and nobody would retry a bug. Never a
+# bare KeyError / TypeError: those ARE our own failures.
+_MALFORMED = ("malformedresponse", "jsondecodeerror", "decodingerror",
+              "expecting value: line", "is not valid json",
+              "could not read the answer")
+# THE RESULT WAS NOT KEPT: our own writers' words (`wallet_discovery.analyse`
+# / `run_pipeline` / `record_scan`), when only the text survived (a queue
+# row, a Telegram error string).
+_NOT_SAVED = ("could not be saved", "could not be written to the store",
+              "durable store is unavailable", "store would not open a run")
+# THE STORE REFUSING A WRITE, in its own words (the Track D review: a
+# "database is locked" raised inside `analyse` -- any write there but
+# `_persist`, which is @safe -- was filed INTERNAL_ERROR, "failed inside
+# RayTrack (our error, not the provider's)", the very persistence failure
+# NOT_SAVED exists for). SQLite's and the OS's phrases for a store that is
+# busy, full, read-only or gone; never a bare "OperationalError", which is
+# also what a bad SQL statement -- our bug -- raises.
+_STORE_DOWN = ("database is locked", "database table is locked",
+               "database or disk is full", "disk is full",
+               "no space left on device", "attempt to write a readonly database",
+               "unable to open database file", "disk i/o error",
+               "server closed the connection unexpectedly",
+               "could not connect to server", "terminating connection")
 
 
 def _text(exc=None, error=None) -> str:
@@ -211,13 +258,59 @@ def _provider_down(exc, low: str) -> bool:
             or bool(_STATUS_5XX.search(low)))
 
 
+def _malformed(exc, low: str) -> bool:
+    """Did a provider ANSWER with something we could not read? By type when
+    we have the exception -- our holder readers' `MalformedResponse`, a JSON
+    body that is not JSON, httpx failing to decode it -- else by the words."""
+    try:
+        from audit.answers import MalformedResponse
+        if exc is not None and isinstance(exc, MalformedResponse):
+            return True
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        import json
+        if exc is not None and isinstance(exc, json.JSONDecodeError):
+            return True
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        import httpx
+        if exc is not None and isinstance(exc, httpx.DecodingError):
+            return True
+    except Exception:                                        # noqa: BLE001
+        pass
+    return any(p in low for p in _MALFORMED)
+
+
+def store_failure(exc=None, *, error: str | None = None) -> bool:
+    """Did the durable store refuse a write -- locked, full, read-only, its
+    connection gone -- rather than our own code failing? By the store's
+    words (`_STORE_DOWN`), a Postgres driver's connection-level error, or
+    the OS saying the disk is full. A bad statement (`no such column`) is
+    our bug and stays INTERNAL_ERROR."""
+    low = _text(exc, error)
+    if any(p in low for p in _STORE_DOWN):
+        return True
+    if exc is None:
+        return False
+    mod = str(getattr(type(exc), "__module__", "") or "")
+    if mod.startswith("psycopg") and type(exc).__name__ in (
+            "OperationalError", "InterfaceError"):
+        return True
+    import errno as _errno
+    return isinstance(exc, OSError) and getattr(exc, "errno", None) in (
+        _errno.ENOSPC, _errno.EROFS, getattr(_errno, "EDQUOT", -1))
+
+
 def outcome(code: str, why: str | None = None, *,
             retryable: bool | None = None, helius: bool = False) -> dict:
     """One outcome, in the shape every surface stores and reads."""
     code = code if code in CODES else INTERNAL_ERROR
     if retryable is None:
         retryable = code in (PROVIDER_RATE_LIMITED, QUOTA_OR_KEY, TIMEOUT,
-                             INTERNAL_ERROR, PARTIAL)
+                             INTERNAL_ERROR, PARTIAL, MALFORMED_RESPONSE,
+                             NOT_SAVED)
     out = {"code": code, "label": LABELS[code], "retryable": bool(retryable),
            "why": (str(why)[:300] if why else None), "helius": bool(helius)}
     if helius:
@@ -250,6 +343,12 @@ def classify(exc=None, *, error: str | None = None) -> dict:
     if any(p in low for p in _QUOTA):
         return outcome(QUOTA_OR_KEY, why, retryable=True,
                        helius=helius or "helius" in low)
+    # AN ANSWER WE COULD NOT READ is the provider's, never our bug -- and
+    # never quota evidence, so no Helius notice rides it.
+    if _malformed(exc, low):
+        return outcome(MALFORMED_RESPONSE, why)
+    if any(p in low for p in _NOT_SAVED) or store_failure(exc, error=error):
+        return outcome(NOT_SAVED, why)
     # THE PROVIDER FAILED -- before any word about the address, because a
     # refusal's own sentence says what the token is NOT ("not a token with
     # no holders"), and that is no verdict on it.
@@ -336,6 +435,232 @@ def combine(holders: dict | None, walk: dict | None) -> dict:
                    retryable=True, helius=walked.get("helius", False))
 
 
+# ------------------------------------------------------- the sentence --
+#
+# ONE USER-FACING SENTENCE PER OUTCOME (Track D, 2026-10-14: "what happened,
+# what was preserved and the action, e.g. 'Holder scan was rate-limited by
+# Helius. Previously saved results are preserved. The job will retry after
+# the provider cooldown. Check Helius usage/quota if this continues.'").
+# The page printed the label and the raw exception text; the raw text now
+# lives only in collapsed technical details, and this is what is read.
+# Rules it keeps: a key is suggested ONLY on key/quota evidence (a missing
+# variable, a refused key, a used-up allowance) and named by its env var,
+# never shown; the Helius advice only on Helius evidence; "preserved" is
+# said only when the caller knows a saved result exists.
+
+#: Provider names, from the words a why carries (`_STATUS_CTX` reads the same
+#: names). First match wins; none -> "the data provider".
+_PROVIDERS = (("helius", "Helius"), ("blockscout", "the chain's explorer"),
+              ("explorer", "the chain's explorer"),
+              ("dexscreener", "DexScreener"),
+              ("geckoterminal", "GeckoTerminal"), ("jupiter", "Jupiter"),
+              ("etherscan", "Etherscan"), ("solscan", "Solscan"),
+              ("zerion", "Zerion"), ("alchemy", "Alchemy"),
+              ("coingecko", "CoinGecko"))
+_ENV_NAME = re.compile(r"\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*_KEY\b")
+_DOWN_WORDS = ("would not answer", "not answering", "bad gateway",
+               "service unavailable", "gateway timeout", "server error",
+               "temporarily unavailable", "connection", "disconnected")
+
+
+def provider_of(oc: dict | None) -> str | None:
+    """Who the outcome is about, from its own words (or its Helius mark)."""
+    o = oc or {}
+    low = str(o.get("why") or "").lower()
+    for word, name in _PROVIDERS:
+        if word in low:
+            return name
+    return "Helius" if o.get("helius") else None
+
+
+def sentence(oc: dict | None, *, preserved: bool | None = None,
+             in_job: bool = False, gave_up: bool = False,
+             job_live: bool = False, kept: str | None = None,
+             subject: str = "Holder scan") -> str:
+    """The outcome as ONE line a person reads: what happened, what was kept,
+    what to do. `preserved` True = a saved result of this contract exists
+    and is untouched; False = none exists yet; None = not known here (said
+    as "nothing saved earlier was changed", which a failure always makes
+    true). `kept` replaces that clause when the caller knows better (a
+    walk's holders were read and saved). `in_job` = a Rescan job owns the
+    retry; `gave_up` = the job's row has ENDED (FAILED after its attempts,
+    or permanent), so nothing will retry it by itself -- the job's Retry
+    does (the QA pass: a contract that gave up three times read "The job
+    will retry it"). `job_live` = that job is still running: its Retry is
+    not offered until it ends (the route answers 409), so the row's own
+    Rescan is the way now (the Track D review: "press Retry" pointed at a
+    button that did not exist yet)."""
+    o = oc or {}
+    code = o.get("code") or INTERNAL_ERROR
+    why = str(o.get("why") or "")
+    low = why.lower()
+    who = provider_of(o)
+    helius = bool(o.get("helius")) or who == "Helius"
+    retry = o.get("retryable")
+    env = o.get("env") or (_ENV_NAME.search(why).group(0)
+                           if _ENV_NAME.search(why) else None)
+    the = who or "the data provider"
+    happened = action = ""
+    # A row the job gave up on is retried by a person (the job's Retry),
+    # never "the job will"; a row still waiting is retried by the job.
+    by_hand = in_job and gave_up
+
+    def gave(when: str = "") -> str:
+        # While the job still runs, the job's Retry is not there yet: the
+        # row's own Rescan is, and the Retry once the job has finished.
+        if job_live:
+            return (f"The job gave up on it; {when}rescan it here, or press "
+                    f"Retry once the job has finished")
+        return f"The job gave up on it; {when}press Retry to put it back in the line"
+    if kept is None:
+        kept = ("Previously saved results are preserved" if preserved
+                else "There is no earlier result of this contract yet"
+                if preserved is False else "Nothing saved earlier was changed")
+    if code == PROVIDER_RATE_LIMITED:
+        if any(w in low for w in _DOWN_WORDS) or _STATUS_5XX.search(low):
+            happened = f"{subject} failed: {the} was not answering"
+        elif any(w in low for w in _RATE) or _STATUS_RATE.search(low):
+            happened = f"{subject} was rate-limited by {the}"
+        else:
+            happened = f"{subject} was refused by {the}"
+        action = (gave("once the provider has cooled down, ") if by_hand else
+                  "The job will retry after the provider cooldown" if in_job
+                  else "Rescan it once the provider has cooled down")
+        if helius:
+            action += ". Check Helius usage/quota if this continues"
+    elif code == QUOTA_OR_KEY:
+        if retry:
+            happened = (f"{subject} stopped: the "
+                        f"{'Helius' if helius else 'provider'} allowance is "
+                        f"used up")
+            action = ("The job is paused and resumes when the allowance "
+                      "recovers" if in_job else
+                      "Rescan it once the allowance recovers")
+            if helius:
+                action += (". Check Helius usage/quota; additional capacity "
+                           "or another configured key may be needed")
+        elif any(p in low for p in _KEY_INVALID) or (
+                not any(p in low for p in _KEY_MISSING)):
+            # The key IS set and was refused (a wrong or revoked key, a 401
+            # / 403 from a keyed provider): never "set the variable".
+            happened = (f"{subject} was refused: {who or 'the provider'} did "
+                        f"not accept the configured key")
+            action = (f"Check that {env} holds a valid "
+                      f"{who or 'provider'} key, then rescan" if env else
+                      f"Check the {who or 'provider'} key's status and "
+                      f"usage, then rescan")
+        else:
+            happened = (f"{subject} could not run: "
+                        f"{env or 'the provider key'} is not set")
+            action = (f"Set {env} on the server, then rescan" if env
+                      else "Set the provider key on the server, then rescan")
+    elif code == TIMEOUT:
+        happened = f"{subject} timed out waiting for {the}"
+        action = (gave() if by_hand else
+                  "The job will retry it" if in_job
+                  else "Rescan it in a moment")
+    elif code == INVALID_ADDRESS:
+        if retry:
+            happened = "No index could say which chain that contract trades on yet"
+            action = "Rescan it once an index lists the token"
+        else:
+            happened = "That address is not a token contract on this chain"
+            action = ("Check the contract address and the chain; asking "
+                      "again changes nothing")
+    elif code == UNSUPPORTED_CHAIN:
+        happened = "This chain cannot be scanned on a free provider"
+        action = "Nothing to retry: scan it on a supported chain"
+    elif code == EMPTY:
+        if retry:
+            src = who or "the explorer"
+            happened = (f"{src[:1].upper()}{src[1:]} answered with no "
+                        f"holders, which can be a bad minute rather than an "
+                        f"empty token")
+            action = (gave() if by_hand else
+                      "The job will ask again" if in_job
+                      else "Rescan it in a moment to confirm")
+        else:
+            happened = "The holder list answered with no holders"
+            action = "No action needed"
+            if not preserved:
+                kept = ""
+    elif code == PARTIAL:
+        if "cut short" in low:
+            happened = ("Holders were read, but a refusal cut the "
+                        "top-traders walk short")
+        elif "top traders not walked" in low or "walk" in low:
+            happened = ("Holders were read, but the top-traders walk did "
+                        "not finish")
+        else:
+            happened = f"{subject} read only part of the holder list"
+        kept = "What was read is saved"
+        action = ("Rescan it here, or once the job has finished, Retry asks "
+                  "again for only what is missing" if in_job and job_live
+                  else "Retry asks again for only what is missing" if in_job
+                  else "Rescan to fill the gap")
+        if helius and ("429" in low or "rate" in low or "quota" in low):
+            action += ". Check Helius usage/quota if this continues"
+    elif code == MALFORMED_RESPONSE:
+        happened = (f"{subject} failed: {the} answered with data RayTrack "
+                    f"could not read")
+        action = (gave() if by_hand else
+                  "The job will retry it" if in_job
+                  else "Rescan it in a moment")
+    elif code == NOT_SAVED:
+        happened = f"{subject} ran, but its result could not be saved to the store"
+        action = ("Rescan it; if this repeats, check the store on the "
+                  "Health page")
+    elif code == COMPLETE:
+        return f"{subject} completed."
+    else:
+        if ("interrupted" in low or "restart" in low
+                or "stopped without finishing" in low):
+            happened = f"{subject} was interrupted (a restart, or it stopped) before it finished"
+        elif "past every deadline" in low or "closed as dead" in low:
+            happened = f"{subject} hung past every deadline and was closed"
+        else:
+            happened = f"{subject} failed inside RayTrack (our error, not the provider's)"
+        action = (gave() if by_hand else
+                  "The job will retry it" if in_job else
+                  "Rescan it; if it fails again, the technical details say where")
+    return ". ".join(p for p in (happened, kept, action) if p) + "."
+
+
+#: HOW URGENTLY A PERSON IS NEEDED, for the page's status-first summary
+#: (Track D review, after 165.jpg: "severity tiles first, then the work
+#: list" -- a permanent bad address was listed first and pushed the Helius
+#: 429 under "1 more"). critical = nothing moves until somebody fixes a key
+#: or an allowance; high = RayTrack's own failure (not saved, a bug);
+#: medium = a refusal, a timeout, an unreadable answer, a gap -- worth
+#: asking again; low = permanent or waiting on the world (a bad address, an
+#: unsupported chain), nothing to do now. None = nothing to attend to.
+SEVERITY_ORDER = ("critical", "high", "medium", "low")
+
+
+def severity(oc: dict | None) -> str | None:
+    o = oc or {}
+    code = o.get("code")
+    if not code or code == COMPLETE or o.get("pending"):
+        return None
+    if code == QUOTA_OR_KEY:
+        return "critical"
+    if code in (NOT_SAVED, INTERNAL_ERROR):
+        return "high"
+    if code in (PROVIDER_RATE_LIMITED, TIMEOUT, MALFORMED_RESPONSE, PARTIAL):
+        return "medium"
+    if code == EMPTY:
+        return "medium" if o.get("retryable") else None
+    return "low"
+
+
+def with_sentence(oc: dict | None, **ctx) -> dict | None:
+    """`oc` with its `sentence` (see `sentence`) and its `severity`, for a
+    reader to serve. Never stored: a wording change reaches old rows."""
+    if not isinstance(oc, dict) or not oc.get("code"):
+        return oc
+    return {**oc, "sentence": sentence(oc, **ctx), "severity": severity(oc)}
+
+
 def helius_block(kind: str = "holders") -> dict | None:
     """The CURRENT Helius blocker for one kind of read, or None. "holders"
     = a Solana holder scan (the alert key, `HELIUS_API_KEY`); "walk" = a
@@ -364,3 +689,50 @@ def helius_block(kind: str = "holders") -> dict | None:
     except Exception:                                        # noqa: BLE001
         return None
     return None
+
+
+def blocked_now() -> dict:
+    """WHAT REFUSES A HOLDER SCAN RIGHT NOW, per chain whose state RayTrack
+    reads -- for Discovery's severity tiles (the Track D re-review, N3: the
+    "Blocked" tile counted STORED quota refusals whatever the allowance was
+    doing, so a /scan refused long ago read "nothing moves until it is"
+    beside an allowance that answered, and the page said "0 Blocked" while
+    it was used up). {"solana": outcome | None}: the Helius key not set, or
+    its allowance used up (`helius_block`: the quota state only, never a
+    request, never the probe); None = read, and nothing refuses now. A
+    chain ABSENT was not read -- unknown, never "answering" -- and {} is a
+    read that failed. Each outcome carries `sentence` (said as the state
+    now, not as a try) and `short`, for a one-line pill."""
+    try:
+        from services.coverage import chain_features
+        cell = (chain_features("solana") or {}).get("discover") or {}
+        state = cell.get("state")
+        if state == "UNSUPPORTED":
+            return {}
+        # In `run_pipeline`'s order: the allowance refuses a press first.
+        block = helius_block("holders")
+        if block:
+            env = block.get("env") or "HELIUS_API_KEY"
+            return {"solana": {
+                **block, "severity": "critical",
+                "short": "Helius allowance used up",
+                "sentence": (f"The Helius allowance is used up ({env}), so "
+                             f"every Solana holder scan is refused until it "
+                             f"recovers: a Rescan of a Solana contract will not "
+                             f"start before then. Check Helius usage/quota; "
+                             f"additional capacity or another configured key "
+                             f"may be needed.")}}
+        if state == "UNAVAILABLE":
+            env = (cell.get("env") or ["HELIUS_API_KEY"])[0]
+            oc = outcome(QUOTA_OR_KEY, f"{env} is not set", retryable=False,
+                         helius=True)
+            return {"solana": {
+                **oc, "env": env, "severity": "critical",
+                "short": f"{env} not set",
+                "sentence": (f"{env} is not set, so a Solana holder scan "
+                             f"cannot run: set it on the server, then rescan "
+                             f"the Solana contracts listed here.")}}
+        # UNKNOWN is a read that did not answer: never "answering".
+        return {"solana": None} if state == "OK" else {}
+    except Exception:                                        # noqa: BLE001
+        return {}

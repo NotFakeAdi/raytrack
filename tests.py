@@ -14394,6 +14394,1318 @@ def test_owner_discovery_progress_survives_a_reload_and_each_contract_says_its_l
           in rm, True)
 
 
+def _trackd_evm_payload(tok: str, now: int, *, holders: int = 12,
+                        partial: str | None = None) -> dict:
+    """An EVM scan result (`_scan_payload`'s shape on Base), optionally with
+    the holder list cut short (`stats.holdersPartial`, set by
+    `scan_evm.run_scan_evm` from `HolderPage.partial_why`)."""
+    p = _scan_payload(tok, now, holders=holders)
+    p["token"]["chain"] = "base"
+    for i, h in enumerate(p["holders"]):
+        h["owner"] = "0x" + ("%040x" % (0xB0B0 + i))
+    if partial:
+        p["stats"]["holdersPartial"] = partial
+    return p
+
+
+def test_owner_a_failed_or_refused_rescan_never_replaces_a_contracts_last_good_result():
+    before = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        _trackd_keeps_the_last_good_result()
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+
+def _trackd_keeps_the_last_good_result():
+    """Track D, 2026-10-14 (owner priority 1, "PRESERVE OLD DATA"): "a newer
+    scan that failed or came back empty because a provider refused must
+    never replace a contract's last good result on the page or in
+    'Previously scanned' (show the good result, with the failed last try
+    beside it)". A failed run never did (`status=done` only), but Base's
+    explorer answering "returned no holders -- worth asking again" is a
+    DONE run with no holders, and as the newest finished run it became the
+    contract's row: 12 holders replaced by "no holders" over a bad minute.
+    Through the REAL writers -- `run_pipeline`, `record_scan`, the POST
+    route -- and the readers the page draws: the contract list, one
+    contract's row, the run page."""
+    import asyncio
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    client, H = _admin_client("trackd_keep.db")
+    _st_reset()
+    now = int(time.time())
+    tok = "0x" + "ab" * 20
+    state = {"raise": None, "payload": _trackd_evm_payload(tok, now)}
+
+    async def fake_read(chain, token, *, client=None):
+        if state["raise"] is not None:
+            raise state["raise"]
+        return wd.rows_from_scan(state["payload"])
+    real = wd.read_holders_and_token
+    wd.read_holders_and_token = fake_read
+    try:
+        good = asyncio.run(wd.run_pipeline("base", tok))
+        check("the first scan reads its holders: a saved result",
+              (good["ok"], good["outcome"]["code"],
+               good["counts"]["holders_read"] > 0), (True, "COMPLETE", True))
+        state["raise"] = ValueError(
+            "The explorer returned no holders for that contract. That is "
+            "either a token nobody holds or an explorer having a bad minute "
+            "— it is worth asking again.")
+        empty = asyncio.run(wd.run_pipeline("base", tok))
+        r1 = wd.recent_contracts(limit=20)["rows"]
+        row = [r for r in r1 if r["token"] == tok][0]
+        check("an empty answer the explorer itself doubts is DONE with no "
+              "holders -- and never the contract's row: the saved result "
+              "is, with the empty try beside it",
+              (empty["outcome"]["code"], empty["outcome"]["retryable"],
+               row["id"], row["notable"] > 0,
+               (row.get("last_attempt") or {}).get("run_id"),
+               ((row.get("last_attempt") or {}).get("outcome") or {})
+               .get("code")),
+              ("EMPTY", True, good["run_id"], True, empty["run_id"], "EMPTY"))
+        state["raise"] = RuntimeError(
+            "Base's explorer would not answer for this token's holders — "
+            "that is the explorer refusing, not a token with no holders. "
+            "Worth trying again in a moment.")
+        r = client.post("/admin/api/discovery/runs", headers=H,
+                        json={"chain": "base", "token": tok})
+        body = r.json()
+    finally:
+        wd.read_holders_and_token = real
+    failed = body.get("run_id")
+    oc = body.get("outcome") or {}
+    check("the press that was refused answers 503 with the raw text in "
+          "`detail`, the outcome's ONE sentence, and the saved result",
+          (r.status_code, body["detail"].startswith("PROVIDER_RATE_LIMITED: "),
+           oc.get("code"), "Previously saved results are preserved"
+           in (oc.get("sentence") or ""), body.get("preserved_run_id")),
+          (503, True, "PROVIDER_RATE_LIMITED", True, good["run_id"]))
+    rows = client.get("/admin/api/discovery/contracts?limit=20",
+                      headers=H).json()["rows"]
+    one = client.get(f"/admin/api/discovery/contracts?chain=base&token={tok}",
+                     headers=H).json()
+    row = [x for x in rows if x["token"] == tok][0]
+    la = row.get("last_attempt") or {}
+    check("'Previously scanned' still shows the good result, the refused "
+          "try beside it saying the saved one is kept",
+          (len([x for x in rows if x["token"] == tok]), row["id"],
+           la.get("run_id"), la.get("status"),
+           "Previously saved results are preserved"
+           in ((la.get("outcome") or {}).get("sentence") or "")),
+          (1, good["run_id"], failed, "failed", True))
+    check("one contract's read-back (the page's, after a press) is the same "
+          "row by the same rule",
+          ([x["id"] for x in one["rows"]], one["total"],
+           ((one["rows"] or [{}])[0].get("last_attempt") or {}).get("run_id")),
+          ([good["run_id"]], 1, failed))
+    page = client.get(f"/admin/api/discovery/runs/{failed}", headers=H).json()
+    emp = client.get(f"/admin/api/discovery/runs/{empty['run_id']}",
+                     headers=H).json()
+    kept = client.get(f"/admin/api/discovery/runs/{good['run_id']}",
+                      headers=H).json()
+    check("a failed or empty run's page names the saved result it left in "
+          "place; the saved result names none",
+          (page.get("preserved_run_id"), emp.get("preserved_run_id"),
+           kept.get("preserved_run_id"), page["outcome"]["code"],
+           bool(page["outcome"].get("sentence"))),
+          (good["run_id"], good["run_id"], None, "PROVIDER_RATE_LIMITED",
+           True))
+
+    # THE TELEGRAM /scan PATH writes the same ledger: an empty answer after
+    # a good /scan leaves the good one standing too.
+    tok2 = "0x" + "cd" * 20
+    tg_good = wd.record_scan(_trackd_evm_payload(tok2, now), source="TELEGRAM",
+                             chain="base", token=tok2, mode="notable")
+    tg_empty = wd.record_scan(None, source="TELEGRAM", ok=False, chain="base",
+                              token=tok2, error="ValueError: The explorer "
+                              "returned no holders for that contract.")
+    row2 = [x for x in wd.recent_contracts(limit=20)["rows"]
+            if x["token"] == tok2][0]
+    check("a /scan that came back empty never replaces the /scan that read "
+          "holders",
+          (wd.run(tg_empty, with_check=False)["status"], row2["id"],
+           (row2.get("last_attempt") or {}).get("run_id")),
+          ("done", tg_good, tg_empty))
+    # A contract that ONLY ever came back empty is still listed -- by that
+    # answer, never hidden.
+    tok3 = "0x" + "ef" * 20
+    only = wd.record_scan(None, source="TELEGRAM", ok=False, chain="base",
+                          token=tok3, error="ValueError: The explorer "
+                          "returned no holders for that contract.")
+    row3 = [x for x in wd.recent_contracts(limit=20)["rows"]
+            if x["token"] == tok3][0]
+    check("a contract with no saved result shows its empty answer, with "
+          "nothing beside it",
+          (row3["id"], row3.get("last_attempt"), row3["outcome"]["code"]),
+          (only, None, "EMPTY"))
+    check("Rescan all still takes each contract once",
+          sorted(c["token"] for c in wd.all_scanned_contracts()),
+          sorted([tok, tok2, tok3]))
+    check("the reader of 'saved result' is the one the job and the run use",
+          wd.good_scans_of([("base", tok), ("base", tok3)]),
+          {("base", tok): good["run_id"]})
+    _ = SO
+
+
+def test_owner_malformed_paged_and_unsaved_scans_get_an_honest_outcome_never_success():
+    """Track D, 2026-10-14 (owner priority 1b): "malformed provider
+    responses, pagination failures and persistence failures (the run could
+    not be saved) each get an honest outcome and never read as success".
+    Before: a Helius page whose `token_accounts` was not a list raised an
+    AttributeError -- "internal error", our bug, never retried as the
+    provider's; Base's explorer refusing page 2 handed the first page on as
+    the whole top 50 and the run read COMPLETE; `_persist` returned how many
+    wallets landed and nobody read it, so a store that took none finished
+    the run DONE / COMPLETE over an empty table; and the Telegram path left
+    a run whose analysis raised RUNNING until the sweep called it "closed as
+    dead". Through the REAL readers (`SolanaAdapter.get_holders`,
+    `EvmChain.get_holders`), `run_pipeline`, `record_scan` and the queue's
+    `finish`."""
+    import asyncio
+    import inspect
+    import json
+    from audit import chains, evm, scan_evm, solana
+    from audit.answers import MalformedResponse
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    _rv_store("trackd_honest.db")
+    _st_reset()
+    now = int(time.time())
+
+    # MALFORMED: the Solana holder reader raises it as itself.
+    class Odd:
+        def __init__(self, page):
+            self.page = page
+
+        async def get_token_accounts(self, mint, page=1):
+            return self.page
+
+        async def get_multiple_accounts(self, addrs):
+            return {}
+    raised = []
+    for bad in ({"token_accounts": "oops"}, ["not", "a", "dict"],
+                {"token_accounts": [{"amount": 5}]}):
+        try:
+            asyncio.run(solana.SolanaAdapter(Odd(bad)).get_holders("M"))
+            raised.append(None)
+        except Exception as e:                               # noqa: BLE001
+            raised.append(SO.classify(e))
+    check("a Helius page in a shape nobody can read is MALFORMED_RESPONSE "
+          "-- the provider's, retryable, never quota evidence",
+          [(o or {}).get("code") for o in raised] + [
+              raised[0]["retryable"], raised[0]["helius"]],
+          ["MALFORMED_RESPONSE"] * 3 + [True, False])
+    check("an HTML page where JSON should be is the same; our own KeyError "
+          "is still our own",
+          (SO.classify(json.JSONDecodeError("Expecting value", "<html>", 0))
+           ["code"], SO.classify(KeyError("stages"))["code"]),
+          ("MALFORMED_RESPONSE", "INTERNAL_ERROR"))
+
+    # PAGINATION: Base's explorer answers page 1 and refuses page 2.
+    class Paged:
+        def __init__(self, first):
+            self.n, self.first = 0, first
+
+        async def get(self, url, **kw):
+            self.n += 1
+            if self.n == 1:
+                first = self.first
+
+                class R:
+                    status_code = 200
+
+                    def raise_for_status(self):
+                        return None
+
+                    def json(self):
+                        return first
+                return R()
+            raise RuntimeError("503 Service Unavailable")
+    page = asyncio.run(evm.EvmChain(Paged({"items": [
+        {"value": "9", "address": {"hash": "0x1", "is_contract": False}}],
+        "next_page_params": {"k": "2"}}), chains.BASE).get_holders(
+        "0xabc", top_n=50, deadline=20.0))
+    check("a later page refused keeps the page that answered AND says the "
+          "list was cut short",
+          (len(page.holders), "refused holder page 2" in (page.partial_why or "")),
+          (1, True))
+    try:
+        asyncio.run(evm.EvmChain(Paged(["not a page"]), chains.BASE)
+                    .get_holders("0xabc", top_n=50, deadline=20.0))
+        first_bad = None
+    except Exception as e:                                   # noqa: BLE001
+        first_bad = e
+    check("a first page in a shape nobody can read raises as itself",
+          (isinstance(first_bad, MalformedResponse),
+           SO.classify(first_bad)["code"]), (True, "MALFORMED_RESPONSE"))
+    check("the EVM scan hands the gap on (the call, not a helper)",
+          '"holdersPartial": page.partial_why' in inspect.getsource(
+              scan_evm.run_scan_evm), True)
+
+    tok = "0x" + "12" * 20
+    state = {"raise": None,
+             "payload": _trackd_evm_payload(tok, now, partial=page.partial_why)}
+
+    async def fake_read(chain, token, *, client=None):
+        if state["raise"] is not None:
+            raise state["raise"]
+        return wd.rows_from_scan(state["payload"])
+    real_read, real_persist, real_finish = (wd.read_holders_and_token,
+                                            wd._persist, wd.finish_run)
+    wd.read_holders_and_token = fake_read
+    try:
+        cut = asyncio.run(wd.run_pipeline("base", tok))
+        stored = wd.run(cut["run_id"], with_check=False)
+        check("a scan over a holder list cut short is PARTIAL -- done, its "
+              "holders kept, never complete -- and says what is missing",
+              (cut["outcome"]["code"], stored["status"],
+               stored["outcome"]["code"],
+               "refused holder page 2" in (stored["outcome"]["why"] or ""),
+               "partial_why" in (stored.get("token_context") or {})),
+              ("PARTIAL", "done", "PARTIAL", True, False))
+        job = Q.create_job([{"chain": "base", "token": "0x" + "34" * 20}],
+                           requested_by="t")
+        row = Q.claim_next()
+        Q.finish(int(row["id"]), run_id=cut["run_id"], outcome=cut["outcome"],
+                 holders=1, holders_read=1)
+        js = Q.job_status(Q.latest_job())
+        check("the Rescan job counts it partial, never complete",
+              (js["succeeded"], js["partial"], js["state"]), (0, 1, "partial"))
+        _ = job
+
+        state["raise"] = MalformedResponse(
+            "Helius answered getTokenAccounts page 1 without a token_accounts "
+            "list (could not read the answer)")
+        mal = asyncio.run(wd.run_pipeline("base", tok))
+        check("a malformed answer fails the run with its own code and status",
+              (mal["ok"], mal["status"], mal["outcome"]["code"],
+               wd.run(mal["run_id"], with_check=False)["status"]),
+              (False, 502, "MALFORMED_RESPONSE", "failed"))
+
+        # PERSISTENCE: the store takes none of the wallets.
+        state["raise"] = None
+        state["payload"] = _trackd_evm_payload(tok, now)
+        wd._persist = lambda run_id, chain, rows: 0
+        lost = asyncio.run(wd.run_pipeline("base", tok))
+        lr = wd.run(lost["run_id"], with_check=False)
+        check("a scan whose wallets the store did not take is NOT_SAVED -- "
+              "failed, never done or complete",
+              (lost["ok"], lost["status"], lost["outcome"]["code"],
+               lr["status"], lr["outcome"]["code"]),
+              (False, 503, "NOT_SAVED", "failed", "NOT_SAVED"))
+        tg = wd.record_scan(_trackd_evm_payload(tok, now), source="TELEGRAM",
+                            chain="base", token=tok, mode="notable")
+        check("the Telegram /scan closes the same way",
+              (wd.run(tg, with_check=False)["status"],
+               wd.run(tg, with_check=False)["outcome"]["code"]),
+              ("failed", "NOT_SAVED"))
+        wd._persist = real_persist
+
+        # The run's FINAL write does not land: read back, closed NOT_SAVED.
+        calls = {"n": 0}
+
+        def flaky_finish(*a, **k):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return False
+            return real_finish(*a, **k)
+        wd.finish_run = flaky_finish
+        unsaved = asyncio.run(wd.run_pipeline("base", tok))
+        wd.finish_run = real_finish
+        check("a final write that did not land is NOT_SAVED, never RUNNING",
+              (unsaved["ok"], unsaved["outcome"]["code"],
+               wd.run(unsaved["run_id"], with_check=False)["status"]),
+              (False, "NOT_SAVED", "failed"))
+
+        def boom(*a, **k):
+            raise KeyError("stages")
+        real_analyse = wd.analyse
+        wd.analyse = boom
+        try:
+            tg2 = wd.record_scan(_trackd_evm_payload(tok, now),
+                                 source="TELEGRAM", chain="base", token=tok,
+                                 mode="notable")
+        finally:
+            wd.analyse = real_analyse
+        r2 = wd.run(tg2, with_check=False)
+        # 2026-10-14, the Track D review (D5): our own KeyError says
+        # "analysing them failed" -- "could not be stored" is a store's
+        # refusal, NOT_SAVED (`analysis_failed`), and read as one.
+        check("a /scan whose analysis raised is closed FAILED at once with "
+              "why -- never left RUNNING for the sweep to call dead",
+              (r2["status"], r2["outcome"]["code"],
+               "analysing them failed: KeyError" in (r2["error"] or "")),
+              ("failed", "INTERNAL_ERROR", True))
+    finally:
+        wd.read_holders_and_token, wd._persist, wd.finish_run = (
+            real_read, real_persist, real_finish)
+    rows = {x["token"]: x for x in wd.recent_contracts(limit=20)["rows"]}
+    check("none of the failures replaced the partial result on the list",
+          (rows[tok]["id"], ((rows[tok].get("last_attempt") or {})
+                             .get("outcome") or {}).get("code")),
+          (cut["run_id"], "INTERNAL_ERROR"))
+    check("every new code has a word, and none is success",
+          ([SO.LABELS[c] for c in (SO.MALFORMED_RESPONSE, SO.NOT_SAVED)],
+           SO.MALFORMED_RESPONSE in SO.SUCCESS, SO.NOT_SAVED in SO.SUCCESS),
+          (["unreadable answer", "not saved"], False, False))
+
+
+def test_owner_every_scan_outcome_says_what_happened_what_was_kept_and_what_to_do():
+    """Track D, 2026-10-14 (owner priority 1c): "Every outcome has ONE
+    user-facing sentence with what happened, what was preserved and the
+    action, e.g. 'Holder scan was rate-limited by Helius. Previously saved
+    results are preserved. The job will retry after the provider cooldown.
+    Check Helius usage/quota if this continues.' Never suggest replacing a
+    key unless the evidence is a key/quota refusal; never show a key. The
+    raw exception only in collapsed technical details." Before, the page
+    printed the label and the raw exception text."""
+    from audit import helius as _h
+    from services import scan_outcome as SO
+    rate = SO.outcome(SO.PROVIDER_RATE_LIMITED, "Helius 429 after retries",
+                      helius=True)
+    check("the owner's example, word for word",
+          SO.sentence(rate, preserved=True, in_job=True),
+          "Holder scan was rate-limited by Helius. Previously saved results "
+          "are preserved. The job will retry after the provider cooldown. "
+          "Check Helius usage/quota if this continues.")
+    secret = "sk" + "Z9q" * 8
+    cases = {
+        "rate": rate,
+        "dex403": SO.classify(error="DexScreener refused (403): Forbidden"),
+        "down": SO.classify(error="Base's explorer would not answer for this "
+                                  "token's holders"),
+        "quota": SO.classify(_h.HeliusQuotaExhausted("alert")),
+        "nokey": SO.classify(error="HELIUS_API_KEY is not set"),
+        "badkey": SO.classify(error=f"Helius 401: unauthorized api-key={secret}"),
+        "timeout": SO.classify(error="timed out after 600s"),
+        "invalid": SO.classify(error="That mint does not exist on Solana."),
+        "unsupported": SO.outcome(SO.UNSUPPORTED_CHAIN, "BNB has no holder "
+                                  "list on a free provider", retryable=False),
+        "empty_doubt": SO.classify(error="The explorer returned no holders"),
+        "empty": SO.classify(error="No holders found. Check the mint address."),
+        "partial": SO.combine(SO.of_holders(12), {"state": "FAILED",
+                                                  "why": "Helius 429 after retries"}),
+        "malformed": SO.classify(error="MalformedResponse: could not read "
+                                       "the answer"),
+        "not_saved": SO.outcome(SO.NOT_SAVED, "the scan's result could not "
+                                "be written to the store"),
+        "bug": SO.classify(KeyError("stages")),
+        "complete": SO.of_holders(30),
+    }
+    said = {k: SO.sentence(v, preserved=True) for k, v in cases.items()}
+    check("every outcome code has a sentence, each a full stop",
+          sorted({cases[k]["code"] for k in said
+                  if said[k].endswith(".") and len(said[k]) > 20}),
+          sorted(SO.CODES))
+    keyed = {k for k, v in said.items() if "key" in v.lower()}
+    check("a key is suggested ONLY on key or quota evidence",
+          sorted(keyed), ["badkey", "nokey", "quota"])
+    check("never a key's value -- the env var's NAME at most",
+          (any(secret in v for v in said.values()),
+           "Set HELIUS_API_KEY on the server" in said["nokey"]), (False, True))
+    check("the Helius advice only where Helius said it",
+          sorted(k for k, v in said.items() if "Helius usage" in v),
+          ["partial", "quota", "rate"])
+    check("what was kept: preserved when a saved result exists, said "
+          "otherwise when none does, and a partial read's own half",
+          ("Previously saved results are preserved" in said["down"],
+           "There is no earlier result" in SO.sentence(cases["down"],
+                                                       preserved=False),
+           "What was read is saved" in said["partial"]), (True, True, True))
+    check("the action names who retries: the job, or a rescan",
+          ("The job will retry" in SO.sentence(cases["timeout"], in_job=True),
+           "Rescan it in a moment" in said["timeout"],
+           "asking again changes nothing" in said["invalid"]),
+          (True, True, True))
+    check("a refusal is never a verdict on the token",
+          ("not answering" in said["down"], "no holders" in said["down"]),
+          (True, False))
+    # The QA pass: a job row that gave up after its attempts read "The job
+    # will retry it" -- nothing would; the job's Retry does.
+    from services import discovery_queue as Q
+    from services import wallet_discovery as wd
+    _rv_store("trackd_words.db")
+    one = lambda: [{"chain": "solana", "token": "T" * 44, "code": "TIMEOUT",
+                    "why": "gave up after 3 attempts: TimeoutError",
+                    "retryable": True, "helius": False}]
+    rows = one()
+    blocker = {"code": "PROVIDER_RATE_LIMITED",
+               "why": "Helius 429 after retries", "retryable": True}
+    Q._explain(rows, blocker)
+    check("a job's failure that gave up names the job's Retry; a row still "
+          "waiting (the blocker) is the job's to retry",
+          ("press Retry" in rows[0]["sentence"],
+           "The job will retry" in rows[0]["sentence"],
+           "The job will retry after the provider cooldown"
+           in blocker["sentence"],
+           "There is no earlier result" in rows[0]["sentence"]),
+          (True, False, True, True))
+    real = wd.good_scans_of
+    wd.good_scans_of = lambda pairs: None
+    try:
+        unread = one()
+        Q._explain(unread)
+    finally:
+        wd.good_scans_of = real
+    check("a saved-result read that FAILED says neither kept nor missing "
+          "(a failed read is not a finding)",
+          ("Nothing saved earlier was changed" in unread[0]["sentence"],
+           unread[0]["preserved_run_id"]), (True, None))
+
+
+def test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it():
+    """Track D, 2026-10-14 (owner priority 2): "The Discovery page as a
+    workspace ... in order -- header + purpose; scan configuration (contract
+    input, chain, mode ..., the pool rule said in one line); the active job
+    (queued / running) with a real progress bar (contracts processed/total,
+    elapsed, an ETA only once enough contracts finished, holders and traders
+    found, complete / partial / failed counts) that animates while running
+    and reflects the real status; the latest results (good wallets from the
+    play first); partial failures (what failed, why, the action, Retry);
+    previously scanned contracts ... Keep one poll on the page." Before: the
+    job hid inside "Previously scanned", a press that came back empty opened
+    over the saved result, and failures printed the raw exception text.
+    Through the page and component source (the QA pass screenshotted it)."""
+    import io
+    import re
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    tsx = io.open("dashboard/web/src/components/ScanProgress.tsx",
+                  encoding="utf-8").read()
+    api = io.open("dashboard/web/src/lib/api.ts", encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    body = page[page.index("  return (\n    <>\n      <div className=\"page-head\">"):]
+    marks = ['<h1>Discovery</h1>', 'title="Scan a contract"', '<Segmented label="Find"',
+             'Top traders: {num(vocab.pool.default)}', 'title="Scan progress"',
+             "<JobProgress", "ref={resultsRef}", "<PlayGoodWallets",
+             'title="Needs attention"', "<JobFailures", 'title="Previously scanned"']
+    at = [body.find(m) for m in marks]
+    check("the workspace reads top to bottom: purpose, configure (mode and the "
+          "pool rule in a line), progress, the result (good wallets first), "
+          "what needs attention, then every contract scanned before",
+          (all(i >= 0 for i in at), at == sorted(at)), (True, True))
+    check("ONE poll: the queue read feeds the job and the running scans; the "
+          "contract's read-back is a one-off on open and on Refresh now",
+          (page.count('useLive<QueueState>("/discovery/queue"'),
+           page.count("useLive"), "/discovery/contracts?chain=" in page,
+           bool(re.search(r"useLive[^;]*contracts\?chain", page))),
+          (1, 3, True, False))
+    check("the job card: a real bar over processed / total, the server's ETA "
+          "only, the counts as chips, four figures, motion only while live",
+          ('role="progressbar"' in tsx, "aria-valuenow={job.processed}" in tsx,
+           "job.eta_s != null" in tsx, "eta_seconds" in tsx,
+           all(x in tsx for x in ('"Contracts processed"', '"Holders found"',
+                                  '"Traders ranked"', "complete</span>",
+                                  "partial</span>", "failed</span>")),
+           'live && st !== "paused" ? "moving" : ""' in tsx),
+          (True, True, True, False, True, True))
+    check("a press that came back with no result opens the SAVED result, the "
+          "try beside it -- never over it",
+          ("res.preserved_run_id ?? res.run_id" in page,
+           "body?.preserved_run_id" in page, "contract.last_attempt" in page,
+           "this saved result was kept" in page,
+           "Open saved result #{run.preserved_run_id}" in page),
+          (True, True, True, True, True))
+    check("every outcome leads with its ONE sentence; the raw text only in "
+          "collapsed technical details, never as the message",
+          ("o.sentence ??" in tsx, "<summary>Technical details</summary>" in tsx,
+           '{error && <div className="gap-note">{error}</div>}' in page,
+           "<ErrorNote" in page, "{b.message}" in tsx),
+          (True, True, False, True, False))
+    check("needs attention: each failure's sentence, its Rescan, the saved "
+          "result, and the job's Retry counted by the server",
+          ("job.retryable ??" in tsx, "outcomeLine(it.outcome)" in tsx,
+           "Open saved result" in tsx, "onRescan(it.chain, it.token)" in tsx),
+          (True, True, True, True))
+    check("an error body reaches the page (the refused press's outcome)",
+          ("readonly body?: Record<string, unknown>" in api,
+           "throw new ApiError(detail, res.status, body)" in api), (True, True))
+    missing = [c for c in ("job-card", "job-timeline", "job-axis", "job-chip",
+                           "job-stats", "job-stat-value", "outcome-notice",
+                           "outcome-notice-text", "tech-details", "attention",
+                           "attention-item", "attention-retry", "progress-stack",
+                           "results-anchor")
+               if not re.search(r"\." + re.escape(c) + r"[\s{.,:>]", css)]
+    check("every class the workspace draws is defined (a class nobody "
+          "defined fails silently)", missing, [])
+    rm = css[css.index("@media (prefers-reduced-motion: reduce) {\n  .scan-bar.moving::after"):]
+    check("the job bar's motion stops under reduced motion too",
+          ".job-bar.moving > span::after { animation: none" in rm[:400], True)
+
+
+def test_review_trackd_a_refused_press_says_its_sentence_beside_the_saved_result():
+    before = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        _trackd_refused_press()
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+
+def _trackd_refused_press():
+    """The Track D review, 2026-10-14 (D1, D2). D1: a press refused BEFORE
+    any run opened -- the Helius allowance used up (`helius_block`, the state
+    production is in today), a malformed address, a store that would not
+    open a run -- answers `run_id: null` with the saved result it left in
+    place; the page opened that result and threw the refusal's sentence
+    away, so the old result read as what the press produced (QA on 8152:
+    "$DELTA run #1 complete", no notice anywhere). D2: a Rescan of the
+    result already open re-opened the same id and nothing read its row
+    again, so its new failed try never showed beside it. Through the real
+    route, then the page's own code."""
+    import io
+    from audit import helius_quota as HQ
+    from services import wallet_discovery as wd
+    client, H = _admin_client("trackd_press.db")
+    _st_reset()
+    now = int(time.time())
+    mint = "Press" + "p" * 39
+    good = wd.record_scan(_scan_payload(mint, now), source="TELEGRAM",
+                          chain="solana", token=mint, mode="notable")
+    try:
+        with _with_env(HELIUS_API_KEY=None):
+            HQ.trip(HQ.ALERT, "max usage reached")
+            r = client.post("/admin/api/discovery/runs", headers=H,
+                            json={"chain": "solana", "token": mint,
+                                  "mode": "notable"})
+    finally:
+        HQ.reset_for_tests()
+    body = r.json()
+    said = ((body.get("outcome") or {}).get("sentence") or "")
+    check("a press the used-up allowance refused records no run, names the "
+          "saved result it left in place, and says so in its sentence",
+          (r.status_code, body.get("run_id"), body.get("preserved_run_id"),
+           (body.get("outcome") or {}).get("code"),
+           "allowance is used up" in said,
+           "Previously saved results are preserved" in said),
+          (503, None, good, "QUOTA_OR_KEY", True, True))
+    one = client.get(f"/admin/api/discovery/contracts?chain=solana&token={mint}",
+                     headers=H).json()
+    check("no run was recorded, so the contract's read-back has no last try: "
+          "the press's own answer is the only place its sentence can be said",
+          ([x["id"] for x in one["rows"]], one["rows"][0].get("last_attempt")),
+          ([good], None))
+
+    page = io.open("dashboard/web/src/pages/Discovery.tsx",
+                   encoding="utf-8").read()
+    press = page[page.index("async function discover("):
+                 page.index("// RE-SCANNING MANY")]
+    catch = press[press.index("} catch (e) {"):press.index("} finally {")]
+    check("every refused press keeps its answer -- outcome, the try it "
+          "recorded (null when none), the saved result -- BEFORE it opens "
+          "that result; never only when nothing opened",
+          ("setPress({" in catch, "runId: tried, savedId: kept" in catch,
+           catch.index("setPress({") < catch.index("await openRun("),
+           "else setPress" in catch),
+          (True, True, True, False))
+    check("an empty try that opened the saved result keeps its answer too",
+          "savedId: res.preserved_run_id" in press, True)
+    check("the press's sentence is drawn beside the saved result it opened, "
+          "unless the contract's read-back already shows that very try",
+          ("press.savedId === run.id" in page,
+           "lastTry?.run_id === press.runId" in page,
+           "Your rescan just now did not start — this saved result was kept"
+           in page,
+           "Your rescan just now did not replace this saved result" in page),
+          (True, True, True, True))
+    check("a press with nothing to open says its sentence under the form",
+          ("press.savedId == null && press.runId == null" in page,
+           "{press && pressAlone && (" in page), (True, True))
+    readback = page[page.index("const runToken = run?.token"):]
+    readback = readback[:readback.index("useEffect(() => {\n    if (runId && !walkRun)")]
+    check("D2: every press moves the read-back of the open contract's row "
+          "(a Rescan of the open result re-opens the same id)",
+          ("setPressSeq((n) => n + 1)" in press[press.index("} finally {"):],
+           "[runChain, runToken, walkRun, runId, tick, pressSeq]" in readback),
+          (True, True))
+
+
+def test_review_trackd_contracts_whose_every_scan_failed_are_listed_under_needs_attention():
+    before = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        _trackd_never_read()
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+
+def _trackd_never_read():
+    """The Track D review, 2026-10-14 (D3): a contract whose EVERY scan
+    failed has no row in "Previously scanned" -- every quota-refused
+    Telegram /scan (`retryable_failed_contracts`) -- so it was never under
+    Needs attention and had no sentence, why or action anywhere on the page:
+    the seed's $OMEGA ("Helius quota exhausted ... max usage reached", the
+    owner's own example) appeared only as "+ 2 failed" on Rescan all.
+    Through the real writer (`record_scan`) and the route the page reads."""
+    import io
+    from services import discovery_queue as Q
+    from services import wallet_discovery as wd
+    client, H = _admin_client("trackd_never.db")
+    _st_reset()
+    now = int(time.time())
+    ok_tok, omega, nokey, typo, fixed = ("Okay" + "k" * 40, "Omega" + "q" * 39,
+                                         "Nokey" + "n" * 39, "Typo" + "y" * 40,
+                                         "Fixed" + "f" * 39)
+    wd.record_scan(_scan_payload(ok_tok, now), source="TELEGRAM",
+                   chain="solana", token=ok_tok, mode="notable")
+    om = wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana",
+                        token=omega, error="HeliusQuotaExhausted: Helius quota "
+                        "exhausted (HELIUS_API_KEY): max usage reached")
+    nk = wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana",
+                        token=nokey, error="HELIUS_API_KEY is not set")
+    wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana",
+                   token=typo, error="That mint does not exist on Solana.")
+    # Failed once, then read: it has a saved result, so it is a row of the
+    # list (its last try beside it), never "every scan failed".
+    wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana",
+                   token=fixed, error="HeliusError: Helius 429 after retries")
+    wd.record_scan(_scan_payload(fixed, now), source="TELEGRAM",
+                   chain="solana", token=fixed, mode="notable")
+    got = client.get("/admin/api/discovery/contracts?limit=20",
+                     headers=H).json()
+    nr = got.get("never_read") or {}
+    rows = {x["token"]: x for x in nr.get("rows") or []}
+    # The QA pass (8162): counted beside the list, a permanent one the
+    # job also listed was said twice ("2 never read" under a "1 permanent"
+    # tile). Listed after the actionable ones, they are counted once.
+    check("the contracts whose every scan failed are served with the list: "
+          "the ones a person can act on, newest first, then the permanent "
+          "ones -- every one listed, the permanent ones counted apart",
+          ([x["token"] for x in nr.get("rows") or []], nr.get("total"),
+           nr.get("permanent"), rows[typo]["outcome"]["severity"]),
+          ([nokey, omega, typo], 3, 1, "low"))
+    o = rows[omega]["outcome"]
+    check("each with its newest failed run, its sentence (no earlier result "
+          "-- never 'preserved') and its severity: a used-up allowance is "
+          "the most urgent",
+          (rows[omega]["run_id"], o["code"], o["severity"],
+           "allowance is used up" in o["sentence"],
+           "There is no earlier result of this contract yet" in o["sentence"],
+           rows[nokey]["run_id"], rows[nokey]["outcome"]["severity"],
+           "Set HELIUS_API_KEY on the server" in rows[nokey]["outcome"]["sentence"]),
+          (om, "QUOTA_OR_KEY", "critical", True, True, nk, "critical", True))
+    check("the button's '+ N failed' and the listed set are one read: the "
+          "retryable never-read contracts",
+          (got.get("failed_only"),
+           sorted(c["token"] for c in wd.retryable_failed_contracts())),
+          (1, [omega]))
+    check("a contract read since its failure is a row, never 'every scan "
+          "failed'", fixed in rows or ok_tok in rows, False)
+
+    page = io.open("dashboard/web/src/pages/Discovery.tsx",
+                   encoding="utf-8").read()
+    attn = page[page.index("const attention = useMemo<AttentionItem[]>"):]
+    attn = attn[:attn.index("const attentionRef")]
+    check("Needs attention lists them (the call, not a helper): the same "
+          "read, its sentence, its newest run",
+          ("setNeverRead(d.never_read ?? null)" in page,
+           "for (const f of neverRead?.rows ?? [])" in attn,
+           'source: "every scan failed"' in attn, "run_id: f.run_id" in attn,
+           # 2026-10-15, the Track D re-review (N3, the UX brief's "never a
+           # claim the data does not support"): the list is also judged
+           # against what refuses a scan now, so `blockedNow` joins the deps.
+           "neverRead, blockedNow]" in attn),
+          (True, True, True, True, True))
+    check("past the listed ones they are counted, never dropped",
+          ("more contracts whose every" in page,
+           "(neverRead?.total ?? 0) > (neverRead?.rows.length ?? 0)" in page),
+          (True, True))
+    _ = Q
+
+
+def test_review_trackd_an_invalid_key_is_never_called_missing():
+    """The Track D review, 2026-10-14 (D4): `sentence(classify(error='Helius
+    401: invalid api key'))` read "the provider key is not set ... Set the
+    provider key on the server" -- Helius answers that for a wrong or
+    revoked key, so the variable IS set, and the sentence sent the operator
+    to set one that exists; it did not name Helius either. A refused key
+    and a missing one are two findings with two actions."""
+    from audit import helius as _h
+    from services import scan_outcome as SO
+    plain = SO.classify(error="Helius 401: invalid api key")
+    rpc = SO.classify(_h.HeliusError(
+        "{'code': -32401, 'message': 'invalid api key provided'}"))
+    missing = SO.classify(error="HELIUS_API_KEY is not set")
+    said = [SO.sentence(o) for o in (plain, rpc)]
+    check("a refused key is QUOTA_OR_KEY, not retried on a timer, marked "
+          "Helius", [(o["code"], o["retryable"], o["helius"]) for o in (plain, rpc)],
+          [("QUOTA_OR_KEY", False, True)] * 2)
+    check("its sentence says Helius refused the configured key -- never "
+          "'not set', never 'set the key'",
+          [("did not accept the configured key" in s, "Helius" in s,
+            "not set" in s, "Set the" in s) for s in said],
+          [(True, True, False, False)] * 2)
+    m = SO.sentence(missing)
+    check("a missing key still says so, by the variable's NAME",
+          ("HELIUS_API_KEY is not set" in m, "Set HELIUS_API_KEY on the server" in m),
+          (True, True))
+    check("with the variable named, the action names it",
+          "Check that HELIUS_API_KEY holds a valid Helius key"
+          in SO.sentence({**plain, "env": "HELIUS_API_KEY"}), True)
+
+
+def test_review_trackd_a_store_that_refused_the_write_is_not_saved_not_our_bug():
+    """The Track D review, 2026-10-14 (D5): only `_persist` is @safe, so a
+    "database is locked" (or a full disk) raised by any other write inside
+    `analyse` was filed INTERNAL_ERROR -- "the holders were read but the
+    scan could not be stored", and the page said "failed inside RayTrack
+    (our error)" -- the persistence failure NOT_SAVED exists for; and the
+    stored text read back as INTERNAL_ERROR too. Through `run_pipeline` and
+    `record_scan`, the two writers that close a run."""
+    import asyncio
+    import sqlite3
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    _rv_store("trackd_store.db")
+    _st_reset()
+    now = int(time.time())
+    tok = "0x" + "5a" * 20
+
+    async def fake_read(chain, token, *, client=None):
+        return wd.rows_from_scan(_trackd_evm_payload(tok, now))
+    state = {"exc": sqlite3.OperationalError("database is locked")}
+
+    def boom(*a, **k):
+        raise state["exc"]
+    real_read, real_analyse = wd.read_holders_and_token, wd.analyse
+    wd.read_holders_and_token, wd.analyse = fake_read, boom
+    try:
+        locked = asyncio.run(wd.run_pipeline("base", tok, mode="notable"))
+        lr = wd.run(locked["run_id"], with_check=False)
+        tg = wd.record_scan(_trackd_evm_payload(tok, now), source="TELEGRAM",
+                            chain="base", token=tok, mode="notable")
+        tr = wd.run(tg, with_check=False)
+        state["exc"] = OSError(28, "No space left on device")
+        full = asyncio.run(wd.run_pipeline("base", tok, mode="notable"))
+        state["exc"] = sqlite3.OperationalError("no such column: holders_red")
+        ours = asyncio.run(wd.run_pipeline("base", tok, mode="notable"))
+    finally:
+        wd.read_holders_and_token, wd.analyse = real_read, real_analyse
+    check("a store that would not take the write is NOT_SAVED -- 503, the "
+          "run FAILED, retryable -- on the dashboard path and on /scan's",
+          (locked["status"], locked["outcome"]["code"],
+           locked["outcome"]["retryable"], lr["status"],
+           lr["outcome"]["code"], tr["status"], tr["outcome"]["code"],
+           full["outcome"]["code"]),
+          (503, "NOT_SAVED", True, "failed", "NOT_SAVED", "failed",
+           "NOT_SAVED", "NOT_SAVED"))
+    check("its words read back the same way, and say what the store said",
+          (SO.classify(error=lr["error"])["code"],
+           "database is locked" in (lr["error"] or ""),
+           "could not be saved to the store" in SO.sentence(lr["outcome"])),
+          ("NOT_SAVED", True, True))
+    check("a bad statement is our bug, and stays INTERNAL_ERROR",
+          (ours["status"], ours["outcome"]["code"],
+           SO.classify(sqlite3.OperationalError("no such column: x"))["code"]),
+          (500, "INTERNAL_ERROR", "INTERNAL_ERROR"))
+
+
+def test_review_trackd_a_given_up_row_while_the_job_runs_points_at_a_control_that_exists():
+    """The Track D review, 2026-10-14 (D6): while a Rescan job still runs, a
+    row that gave up (attempts spent) was listed "... The job gave up;
+    press Retry to put it back in the line" -- the page draws the job's
+    Retry only once the job ends, and the route answers 409 while it is
+    ACTIVE. While the job runs the sentence names the row's own Rescan (on
+    the row for every retryable failure) and the Retry for later; once the
+    job ends, the Retry. Through the queue's real steps."""
+    import io
+    from data import engine as e
+    from services import discovery_queue as Q
+    _rv_store("trackd_live_retry.db")
+    _st_reset()
+    toks = ["0x" + c * 40 for c in "ab"]
+    job = Q.create_job([{"chain": "base", "token": t} for t in toks])
+    row = Q.claim_next()
+    e.execute("UPDATE discovery_queue SET attempts=? WHERE id=?",
+              (Q.MAX_ATTEMPTS - 1, int(row["id"])), write=True)
+    Q.finish(int(row["id"]), outcome={"code": "MALFORMED_RESPONSE",
+                                       "why": "MalformedResponse: could not "
+                                              "read the answer",
+                                       "retryable": True})
+    live = Q.job_status(Q.latest_job())
+    f = (live.get("failures") or [{}])[0]
+    check("while the job runs, a row that gave up points at its own Rescan, "
+          "and at Retry only once the job has finished",
+          (live["state"], f.get("code"), "rescan it here" in f.get("sentence", ""),
+           "press Retry once the job has finished" in f.get("sentence", ""),
+           "put it back in the line" in f.get("sentence", "")),
+          ("running", "MALFORMED_RESPONSE", True, True, False))
+    second = Q.claim_next()
+    Q.finish(int(second["id"]), outcome={"code": "COMPLETE"}, holders=3,
+             holders_read=9)
+    ended = Q.job_status(Q.latest_job())
+    g = (ended.get("failures") or [{}])[0]
+    check("once the job has ended, the job's Retry",
+          (ended["state"], "press Retry to put it back in the line"
+           in g.get("sentence", ""), "rescan it here" in g.get("sentence", "")),
+          ("partial", True, False))
+    tsx = io.open("dashboard/web/src/components/ScanProgress.tsx",
+                  encoding="utf-8").read()
+    check("the page draws the row's Rescan for every retryable failure (and a "
+          "key failure: 'then rescan'), and the job's Retry only once it ended",
+          ('(it.outcome.retryable !== false || it.outcome.code === "QUOTA_OR_KEY")'
+           in tsx, "{job && !live && retryable > 0 && (" in tsx), (True, True))
+    _ = job
+
+
+def test_review_trackd_the_raw_why_is_never_the_message():
+    """The Track D review, 2026-10-14 (D7): brief 1c asks for "the raw
+    exception only in collapsed technical details". The run page's walk
+    panel still printed "The walk failed: HeliusError: Helius 429 after
+    retries", the play's good wallets "The walk: <raw why>", and Scan
+    History's Status column the raw exception cut at 28 characters. Each
+    now reads the ONE sentence, the raw text folded."""
+    import io
+    from services import query_service as qs
+    from services import wallet_discovery as wd
+    _rv_store("trackd_raw.db")
+    _st_reset()
+    now = int(time.time())
+    tok = "0x" + "7e" * 20
+    rid = wd.record_scan(_trackd_evm_payload(tok, now), source="TELEGRAM",
+                         chain="base", token=tok, mode="both")
+    wd.link_top_traders(rid, {"state": "FAILED",
+                              "why": "HeliusError: Helius 429 after retries"})
+    tt = wd.top_traders_of(rid)
+    walk = (wd.run_check(rid) or {}).get("walk") or {}
+    for name, block in (("panel", tt), ("play", walk)):
+        check(f"the {name}'s failed walk says its sentence; the raw why only "
+              f"in its outcome, for technical details",
+              (block.get("state"), "HeliusError" in (block.get("sentence") or ""),
+               (block.get("sentence") or "").startswith(
+                   "Top-traders walk was rate-limited by Helius"),
+               "This scan's holders are kept" in (block.get("sentence") or ""),
+               "HeliusError" in ((block.get("outcome") or {}).get("why") or "")),
+              ("failed", False, True, True, True))
+    out = (wd.run_check(rid) or {}).get("outcome") or {}
+    check("the play's outcome line names the walk's failure by its word, "
+          "never the exception",
+          [p for p in out.get("parts") or [] if "top traders" in p],
+          ["top traders unavailable: the walk failed (provider refused)"])
+    bad = wd.record_scan(None, source="TELEGRAM", ok=False, chain="base",
+                         token=tok, error="HeliusError: Helius 429 after retries")
+    scans = {s["id"]: s for s in qs.scans(limit=10, order="desc")["scans"]}
+    o = scans[bad].get("outcome") or {}
+    check("Scan History serves each failed run's outcome with its sentence",
+          (o.get("code"), o.get("label"), bool(o.get("sentence")),
+           (scans[rid].get("outcome") or {}).get("sentence")),
+          ("PROVIDER_RATE_LIMITED", "provider refused", True, None))
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    hist = io.open("dashboard/web/src/pages/Scans.tsx", encoding="utf-8").read()
+    check("no page prints the raw why as its message",
+          ("The walk failed: {d.why" in page, "The walk: ${check.walk.why}.` :" in page,
+           "d.sentence ??" in page, "<TechDetails o={d.outcome" in page,
+           "short(s.error" in hist, "title={o.sentence ?? undefined}" in hist),
+          (False, False, True, True, False, True))
+
+
+def test_review_trackd_needs_attention_claims_only_what_each_row_says():
+    """The Track D review, 2026-10-14 (D8): the panel's note read "the
+    saved result of each is kept" over job rows whose own sentences said
+    "There is no earlier result of this contract yet". The note claims no
+    more than the rows: each row says whether a saved result was kept."""
+    import io
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    panel = page[page.index('<Panel title="Needs attention"'):]
+    panel = panel[:panel.index(">")]
+    check("the note says what each row says, never that every result was kept",
+          ("the saved result of each is kept" in panel,
+           "whether a saved result was kept" in panel), (False, True))
+
+
+def test_review_trackd_the_eta_never_ignores_the_contract_being_read():
+    """The Track D review, 2026-10-14 (D9): the job card read "ETA about
+    2s" beside "Elapsed 2m", 4 contracts waiting and the current one
+    "reading holders of $IOTA · 2m" -- the estimate was throughput x
+    waiting and never grew while the contract in flight overran it. The
+    one being read counts what is left of the observed time; one far past
+    it puts the estimate ON HOLD, said with why, never a number its own
+    rows contradict."""
+    import io
+    from data import engine as e
+    from services import discovery_queue as Q
+    _rv_store("trackd_eta.db")
+    _st_reset()
+    t = int(time.time())
+    toks = ["0x" + c * 40 for c in "abcdef"]
+    Q.create_job([{"chain": "base", "token": x} for x in toks])
+    for i, x in enumerate(toks[:3]):
+        e.execute("UPDATE discovery_queue SET state='DONE', outcome='COMPLETE', "
+                  "started_at=?, finished_at=? WHERE token=?",
+                  (t - 400, t - 400 + 2 * (i + 1), x), write=True)
+    # 3 finished in 6s (2s each); the fourth has been read for two minutes.
+    e.execute("UPDATE discovery_queue SET state='RUNNING', started_at=? "
+              "WHERE token=?", (t - 120, toks[3]), write=True)
+    held = Q.job_status(Q.latest_job())
+    check("a contract in flight far past the observed time puts the ETA on "
+          "hold, saying why -- never 'about 4s' beside it",
+          (held["state"], held["eta_s"], held["eta_state"],
+           (held["eta_basis"] or "").startswith("on hold: the contract being "
+                                                "read has run 2m")),
+          ("running", None, "on_hold", True))
+    e.execute("UPDATE discovery_queue SET started_at=? WHERE token=?",
+              (int(time.time()) - 1, toks[3]), write=True)
+    flowing = Q.job_status(Q.latest_job())
+    check("in step, the waiting contracts take the observed time each and "
+          "the one in flight what is left of it",
+          (flowing["eta_state"], flowing["eta_s"] in (4, 5)),
+          ("measured", True))
+    # The QA pass on 8162: contracts of under a second, the current one 33s
+    # in -- "about 2s" still showed under a 30s slack. Ten seconds over and
+    # twice the observed time is on hold.
+    e.execute("UPDATE discovery_queue SET started_at=? WHERE token=?",
+              (int(time.time()) - 15, toks[3]), write=True)
+    check("a contract 15s in, against 2s each, is on hold too",
+          Q.job_status(Q.latest_job())["eta_state"], "on_hold")
+    tsx = io.open("dashboard/web/src/components/ScanProgress.tsx",
+                  encoding="utf-8").read()
+    check("the card says 'on hold' with the server's why",
+          ('job.eta_state === "on_hold"' in tsx, '<b className="warn">on hold</b>' in tsx),
+          (True, True))
+
+
+def test_review_trackd_the_workspace_opens_on_its_conclusion_status_first():
+    """The Track D review, 2026-10-14 (D10): a plain visit read "No contract
+    open." in the workspace's main slot -- the newest result's good wallets
+    needed a click -- and Needs attention listed a permanent bad address
+    first, pushing the Helius 429 under "1 more", with no severity-first
+    summary of the kind 165.jpg shows. The page now opens the newest SAVED
+    result (a stored read, the URL untouched), and Needs attention leads with
+    its counts by severity, most urgent first, one click from the header."""
+    import io
+    from services import scan_outcome as SO
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    tsx = io.open("dashboard/web/src/components/ScanProgress.tsx",
+                  encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    auto = page[page.index("const autoOpened = useRef(false);"):]
+    auto = auto[:auto.index("}, [latestId, runParam, run, recentOffset]);")]
+    check("a plain visit opens the newest saved result once: a stored read, "
+          "no scroll, no URL write, never over a run the URL names",
+          ("api.get<Run>(`/discovery/runs/${latestId}`)" in auto,
+           "if (autoOpened.current || runParam || run" in auto,
+           "setRunParam" in auto, "scrollIntoView" in auto,
+           'autoShown ? "Latest result' in page),
+          (True, True, False, False, True))
+    check("severity is the server's, one rule: a key or allowance first, our "
+          "own failures, then what is worth retrying, then the permanent",
+          [SO.severity(SO.outcome(c, "x")) for c in (
+              SO.QUOTA_OR_KEY, SO.NOT_SAVED, SO.INTERNAL_ERROR,
+              SO.PROVIDER_RATE_LIMITED, SO.PARTIAL, SO.INVALID_ADDRESS,
+              SO.COMPLETE)],
+          ["critical", "high", "high", "medium", "medium", "low", None])
+    check("every served sentence carries its severity",
+          SO.with_sentence(SO.outcome(SO.TIMEOUT, "x"))["severity"], "medium")
+    check("Needs attention is ordered by it and led by its counts; the header "
+          "says the same in one line that jumps there",
+          # 2026-10-15, the Track D re-review (N3): each item is judged
+          # against the state now (`severityNow`) before the order -- it
+          # was `return bySeverity(out);` over each try's stored word.
+          ("return bySeverity(out.map(" in page, "<AttentionSummary items={attention} />" in page,
+           "<AttentionSummary items={attention} compact" in page,
+           "export function bySeverity(" in tsx,
+           "SEVERITY_RANK[sevOf(a[0])]" in tsx),
+          (True, True, True, True, True))
+    missing = [c for c in ("attention-sev", "sev-tile", "sev-count", "sev-word",
+                           "sev-hint", "attention-pill", "attention-pill-split",
+                           "result-overline")
+               if f".{c} " not in css and f".{c}{{" not in css]
+    check("every class it draws is defined", missing, [])
+
+
+def _discovery_src():
+    import io
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    tsx = io.open("dashboard/web/src/components/ScanProgress.tsx",
+                  encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    return page, tsx, css
+
+
+def test_review2_trackd_the_latest_label_is_the_run_the_visit_opened():
+    """The Track D re-review, 2026-10-14 (N1): the overline "Latest result —
+    the newest contract with a saved result" was drawn whenever the URL had
+    no ?run=, whatever was open. QA on 8173: a plain visit opened $IOTA #13;
+    Open on $DELTA (run #1, the oldest), then the sidebar's Discovery link,
+    and the page called run #1 the newest. It went stale without navigating
+    too: the page opens the latest once, so a newer scan landing left the
+    old run labelled newest. The label is the run's: the one the visit
+    opened, while it is still the newest row; and a ?run= removed under a
+    mounted page is a plain visit again."""
+    page, _, _ = _discovery_src()
+    auto = page[page.index("const autoShown ="):]
+    auto = auto[:auto.index(";")]
+    check("the label needs the run the visit opened, still the newest row of "
+          "the list's first page -- never only 'no ?run= in the URL'",
+          ("run.id === autoId" in auto, "recent[0]?.id === run.id" in auto,
+           "!recentOffset" in auto, "!runParam" in auto),
+          (True, True, True, True))
+    opened = page[page.index("const autoOpened = useRef(false);"):]
+    opened = opened[:opened.index("}, [latestId, runParam, run, recentOffset]);")]
+    check("the visit's own open records which run it opened",
+          "setAutoId(r.id)" in opened, True)
+    reset = page[page.index("const prevRunParam = useRef(runParam);"):]
+    reset = reset[:reset.index("}, [runParam]);")]
+    check("a ?run= removed under the mounted page drops that run, its rows "
+          "and the press's answer, and opens the latest again",
+          ("if (!was || runParam) return;" in reset, "setRun(null);" in reset,
+           "setRows([]);" in reset, "setPress(null);" in reset,
+           "autoOpened.current = false;" in reset),
+          (True, True, True, True, True))
+    check("the empty slot says 'Opening the latest' only where it opens",
+          'recent[0] && !recentOffset ? "Opening the latest result…"' in page, True)
+
+
+def test_review2_trackd_a_refused_press_with_nothing_to_open_is_said_in_view():
+    before = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        _trackd_refused_alone()
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+
+def _trackd_refused_alone():
+    """The Track D re-review, 2026-10-14 (N2): a press refused before any
+    run opened, on a contract with no saved result, answers with neither a
+    try nor a saved result -- so its sentence is drawn only under the Scan
+    form. Pressed from Needs attention (the $THETA row, the used-up Helius
+    allowance -- the owner's own state), the 503's "That scan did not start"
+    rendered 739px above the window and nothing changed near the button.
+    Through the real route, then the page: every such press scrolls its
+    notice into view, below the measured top bar, and names the contract."""
+    from audit import helius_quota as HQ
+    client, H = _admin_client("trackd_alone.db")
+    _st_reset()
+    mint = "Theta" + "t" * 39
+    try:
+        with _with_env(HELIUS_API_KEY=None):
+            HQ.trip(HQ.ALERT, "max usage reached")
+            r = client.post("/admin/api/discovery/runs", headers=H,
+                            json={"chain": "solana", "token": mint})
+    finally:
+        HQ.reset_for_tests()
+    body = r.json()
+    check("the press answers with nothing to open: no try, no saved result",
+          (r.status_code, body.get("run_id"), body.get("preserved_run_id"),
+           (body.get("outcome") or {}).get("code")),
+          (503, None, None, "QUOTA_OR_KEY"))
+    page, _, css = _discovery_src()
+    eff = page[page.index("// A PRESS REFUSED WITH NOTHING TO OPEN"):]
+    eff = eff[:eff.index("}, [press]);")]
+    check("every such press scrolls the notice into view",
+          ("press.savedId == null && press.runId == null" in eff,
+           'jumpTo(pressNoticeRef.current, "nearest")' in eff),
+          (True, True))
+    notice = page[page.index("{press && pressAlone && ("):]
+    notice = notice[:notice.index("{error && <ErrorNote")]
+    check("the notice is the scrolled element and names the contract",
+          ('<div ref={pressNoticeRef} className="press-notice">' in notice,
+           "That scan of {pressName} did not start" in notice),
+          (True, True))
+    check("its scroll margin is the measured bar",
+          ".results-anchor, .press-notice { scroll-margin-top: calc(var(--stuck-top"
+          in css, True)
+    # And the press the server refuses before any run opens is not offered
+    # as if it would start: a Needs attention row on a chain refused NOW
+    # (`blocked_now`) keeps its Rescan greyed with the reason, beside the
+    # "Now" line that says so -- every Solana Rescan under the used-up
+    # allowance was the report.
+    _, tsx, _ = _discovery_src()
+    jf = tsx[tsx.index("export function JobFailures("):]
+    jf = jf[:jf.index("const first = items.slice(0, shown);")]
+    check("a row on a chain refused now has its Rescan greyed, saying why",
+          ("now?: BlockedNow | null;" in jf,
+           "const refused = now?.[it.chain] ?? null;" in jf,
+           "disabled={busy || !!refused}" in jf,
+           "will not start until that is fixed or resets" in jf),
+          (True, True, True, True))
+    check("the page hands Needs attention the state now (the call)",
+          "onOpenRun={(id) => openRun(id)} now={blockedNow} />" in page, True)
+
+
+def test_review2_trackd_blocked_counts_what_refuses_a_scan_now():
+    before = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        _trackd_blocked_now()
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+
+def _trackd_blocked_now():
+    """The Track D re-review, 2026-10-14 (N3): the "Blocked" tile and the red
+    header pill counted STORED QUOTA_OR_KEY outcomes, whatever the Helius
+    allowance was doing now. With the allowance answering, a /scan refused
+    long ago read "1 blocked — a key or an allowance to fix, nothing moves
+    until it is"; with it used up, "0 Blocked". The server says what refuses
+    a scan NOW (`scan_outcome.blocked_now`, the quota state only) and the
+    page judges each listed contract against it."""
+    from audit import helius_quota as HQ
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    try:
+        with _with_env(HELIUS_API_KEY="qa-test-key"):
+            HQ.reset_for_tests()
+            answering = SO.blocked_now()
+            HQ.trip(HQ.ALERT, "max usage reached")
+            used = SO.blocked_now().get("solana") or {}
+        with _with_env(HELIUS_API_KEY=None):
+            HQ.reset_for_tests()
+            nokey = SO.blocked_now().get("solana") or {}
+    finally:
+        HQ.reset_for_tests()
+    check("answering now is a READ answer (None), never an absent chain",
+          answering, {"solana": None})
+    check("the allowance used up now is said as the state now, critical",
+          (used.get("code"), used.get("severity"), used.get("short"),
+           "every Solana holder scan is refused until it recovers"
+           in (used.get("sentence") or ""), bool(used.get("retry_at"))),
+          ("QUOTA_OR_KEY", "critical", "Helius allowance used up", True, True))
+    check("a key not set now names the variable",
+          (nokey.get("short"), "HELIUS_API_KEY is not set" in (nokey.get("sentence") or "")),
+          ("HELIUS_API_KEY not set", True))
+
+    client, H = _admin_client("trackd_blocked.db")
+    _st_reset()
+    old = "Olden" + "o" * 39
+    wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana", token=old,
+                   error="HeliusQuotaExhausted: Helius quota exhausted "
+                         "(HELIUS_API_KEY): max usage reached")
+    try:
+        with _with_env(HELIUS_API_KEY="qa-test-key"):
+            HQ.reset_for_tests()
+            calm = client.get("/admin/api/discovery/contracts?limit=10",
+                              headers=H).json()
+            HQ.trip(HQ.ALERT, "max usage reached")
+            out = client.get("/admin/api/discovery/contracts?limit=10",
+                             headers=H).json()
+    finally:
+        HQ.reset_for_tests()
+    stored = [x["outcome"]["severity"] for x in (calm.get("never_read") or {}).get("rows") or []]
+    check("the contracts read carries the state now beside each try's own word "
+          "(the stored refusal stays critical: it is the try's)",
+          (calm.get("blocked_now"), stored,
+           ((out.get("blocked_now") or {}).get("solana") or {}).get("short")),
+          ({"solana": None}, ["critical"], "Helius allowance used up"))
+
+    page, tsx, _ = _discovery_src()
+    fn = tsx[tsx.index("export function severityNow("):]
+    fn = fn[:fn.index("\n}\n")]
+    check("each item is judged against the state now: refused now -> Blocked "
+          "(a permanent one stays permanent); answering now -> a Helius "
+          "key/allowance refusal of the past is worth retrying; a chain not "
+          "read keeps the try's word",
+          ("if (!now || !(it.chain in now)) return stored;" in fn,
+           'if (now[it.chain]) return stored === "low" ? stored : "critical";' in fn,
+           'it.outcome.code === "QUOTA_OR_KEY" && it.outcome.helius ? "medium" : stored' in fn,
+           "(it.severity ?? it.outcome.severity" in tsx),
+          (True, True, True, True))
+    check("the page judges every listed item so (the call), the tiles and "
+          "the header count it, and the state now is said once",
+          ("severity: severityNow(it, blockedNow)" in page,
+           "setBlockedNow(d.blocked_now ?? null)" in page,
+           "<AttentionSummary items={attention} compact now={nowBlocked}" in page,
+           '<BlockerLine key={i} b={b} lead="Now" />' in page,
+           ".attention-now {" in _discovery_src()[2]),
+          (True, True, True, True, True))
+    check("the tile no longer promises a present state it never read",
+          ("a key or an allowance to fix — nothing moves until it is" in tsx,
+           '"Blocked", "a key or an allowance refusing now' in tsx),
+          (False, True))
+
+
+def test_review2_trackd_another_open_drops_the_last_press_answer():
+    """The Track D re-review, 2026-10-14 (N4): `press` was cleared only by
+    the next press, so opening another result and later reopening the
+    pressed contract's saved result said "Your rescan just now did not
+    start" minutes later. Only the press's own open keeps its answer."""
+    import re
+    page, _, _ = _discovery_src()
+    fn = page[page.index("async function openRun("):]
+    fn = fn[:fn.index("try {")]
+    check("any Open but the press's own drops the press's answer",
+          ("async function openRun(id: number, fromPress = false)" in fn,
+           "if (!fromPress) setPress(null);" in fn), (True, True))
+    press = page[page.index("async function discover("):page.index("// RE-SCANNING MANY")]
+    keeps = [ln for ln in page.splitlines() if "openRun(" in ln and ", true)" in ln]
+    check("the press opens what it answered with, keeping it -- and nothing "
+          "else passes that flag",
+          (len(keeps), all(ln.strip() in press for ln in keeps),
+           len(re.findall(r"openRun\(", press))),
+          (2, True, 2))
+
+
+def test_review2_trackd_a_failed_read_of_the_never_read_contracts_is_said():
+    before = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        _trackd_never_read_failed()
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+
+def _trackd_never_read_failed():
+    """The Track D re-review, 2026-10-14 (N5): the server answers
+    `never_read: None` precisely so a failed read is not "nothing failed",
+    and the page turned null into zero rows with no note -- a failed read of
+    the every-scan-failed contracts looked like none. Through the route with
+    the read failing, then the page."""
+    from services import wallet_discovery as wd
+    client, H = _admin_client("trackd_nr_fail.db")
+    _st_reset()
+    real = wd._failed_only_newest
+
+    def boom(**_kw):
+        raise RuntimeError("the store did not answer")
+    wd._failed_only_newest = boom
+    try:
+        got = client.get("/admin/api/discovery/contracts?limit=5", headers=H).json()
+    finally:
+        wd._failed_only_newest = real
+    check("a failed read is served as null, never an empty list",
+          ("never_read" in got, got.get("never_read")), (True, None))
+    page, _, _ = _discovery_src()
+    check("the page keeps 'failed' apart from 'absent' and says it, with the "
+          "panel drawn for it alone",
+          ("setNeverReadFailed(d.never_read === null)" in page,
+           "{neverReadFailed && (" in page,
+           "could not be read just now" in page,
+           "|| neverReadFailed" in page),
+          (True, True, True, True))
+
+
+def test_review2_trackd_a_jump_lands_below_the_measured_top_bar():
+    """The Track D re-review, 2026-10-14 (N6): at 375px the header pill
+    jumped to Needs attention with the panel title under the phone's taller
+    two-row sticky bar -- the anchor's scroll margin was a copied 72px. The
+    bar's bottom edge is measured at each jump."""
+    page, _, css = _discovery_src()
+    fn = page[page.index("function jumpTo("):]
+    fn = fn[:fn.index("\n}\n")]
+    check("the jump measures the sticky bar and hands it to the scroll margin",
+          ('document.querySelector(".topbar")?.getBoundingClientRect().bottom' in fn,
+           'el.style.setProperty("--stuck-top"' in fn), (True, True))
+    check("every jump on the page goes through it; no copied bar height",
+          (page.count("scrollIntoView("), "scroll-margin-top: 72px" in css,
+           "jumpTo(attentionRef.current)" in page, "jumpTo(resultsRef.current)" in page),
+          (1, False, True, True))
+
+
 def test_owner_rescan_all_is_one_resumable_job_with_live_progress():
     """Owner, 2026-10-14 master prompt, 3.3-3.4: a visible Rescan all that
     revisits previously scanned contracts as ONE persistent background job
@@ -14607,12 +15919,16 @@ def test_owner_rescan_all_is_one_resumable_job_with_live_progress():
                   "started_at=?, finished_at=? WHERE token=?",
                   (now - 90, now - 90 + 30 * (i + 1), t), write=True)
     e.execute("UPDATE discovery_queue SET state='RUNNING', started_at=? "
-              "WHERE token=?", (now - 5, toks[3]), write=True)
+              "WHERE token=?", (int(time.time()) - 5, toks[3]), write=True)
     js = Q.status()["job"]
+    # 2026-10-14, the Track D review (D9): the contract IN FLIGHT counts --
+    # the waiting one takes the observed 30s, the one being read the ~25s
+    # left of it (it was 2 x 30 = 60, which never moved while one overran;
+    # a second may tick between the write and the read).
     check("the ETA is remaining x observed time per contract, and says so",
-          (js["id"], js["state"], js["eta_s"],
+          (js["id"], js["state"], js["eta_s"] in (54, 55),
            (js["eta_basis"] or "").startswith("observed")),
-          (j2["job_id"], "running", 60, True))
+          (j2["job_id"], "running", True, True))
     check("the worker is the code path: it gates Solana on the quota and "
           "records the outcome code",
           all(s in inspect.getsource(_app.discovery_queue_worker)
@@ -16174,10 +17490,12 @@ def test_review_discovery_a_resumed_job_is_timed_from_the_resume():
     e.execute("UPDATE discovery_queue SET state='RUNNING', started_at=? "
               "WHERE token=?", (now - 5, toks[6]), write=True)
     js = Q.status()["job"]
+    # 2026-10-14, the Track D review (D9): the contract in flight takes
+    # what is left of the observed ~23s (it is ~5s in), not all of it.
     check("throughput from the rows since the resume only: 3 in 70s, 1 left",
-          (js["state"], 95 <= js["elapsed_s"] <= 110, js["eta_s"],
+          (js["state"], 95 <= js["elapsed_s"] <= 110, 14 <= js["eta_s"] <= 18,
            "since it was resumed" in js["eta_basis"]),
-          ("running", True, 23, True))
+          ("running", True, True, True))
     e.execute("UPDATE discovery_queue SET state='DONE', outcome='COMPLETE', "
               "finished_at=? WHERE token=?", (now, toks[6]), write=True)
     Q.finalize()
@@ -41075,8 +42393,11 @@ def test_refresh_now_reaches_the_discovery_page():
     for dep in ("[loadRecent, tick]", "[runId, walkRun, query, load, tick]",
                 "[runId, walkRun, recDays, tick]"):
         check(f"and its reads follow it: {dep}", dep in page, True)
+    # 2026-10-14, the Track D review (D10): a plain visit opens the newest
+    # saved result with no ?run= in the URL, and that run is re-read too.
     check("and the open run is re-read on it",
-          "if (!tick || !runParam) return;" in page, True)
+          ("const id = runParam || run?.id;" in page,
+           "if (!tick || !id) return;" in page), (True, True))
 
 
 def test_one_webhook_set_and_no_script_that_overwrites_it():

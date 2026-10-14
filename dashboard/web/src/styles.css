@@ -1563,6 +1563,19 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
   /* Anchored to its button's right edge: near the left of a phone it ran
      off the screen. */
   max-width: calc(100vw - 24px); }
+/* The Columns list docks at the window's right and the page makes room
+   for it (`data-cols-open`, set by ColumnChooser): it covers no column, so
+   a tick shows at once. It dropped down over the table's right end and
+   scrolled with it, so a ticked column stayed hidden under it (owner,
+   2026-10-14). On a phone there is no room to make: a bottom sheet. */
+.col-menu.col-drawer { position: fixed; top: 64px; right: 12px; bottom: 12px; left: auto;
+  width: 264px; max-height: none; max-width: calc(100vw - 24px); }
+:root[data-cols-open] main { padding-right: calc(var(--page-pad-x) + 276px); }
+@media (max-width: 760px) {
+  .col-menu.col-drawer { top: auto; left: 12px; width: auto; max-height: 55vh; }
+  /* Room UNDER the page instead, so any row scrolls up above the sheet. */
+  :root[data-cols-open] main { padding-right: var(--page-pad-x); padding-bottom: 60vh; }
+}
 .col-menu-head { display: flex; align-items: center; justify-content: space-between;
   padding: 6px 8px 8px; border-bottom: 1px solid var(--line-soft); margin-bottom: 4px; }
 .col-menu-head button { font-size: var(--fs-xs); height: var(--control-h-xs); padding: 0 8px;

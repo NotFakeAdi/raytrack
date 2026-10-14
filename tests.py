@@ -65441,13 +65441,29 @@ def test_owner_the_columns_list_never_blocks_scrolling_the_table():
     check("no scrim in any component or the stylesheet",
           (any("col-scrim" in s for s in srcs), "col-scrim" in css), (False, False))
     chooser = col.split("export function ColumnChooser", 1)[1]
-    check("the Columns list CALLS useDismiss on its own box",
-          ("useDismiss(open, close, box)" in chooser,
-           'className="col-chooser" ref={box}' in chooser), (True, True))
+    check("the Columns list CALLS useDismiss on its button and its panel",
+          ("useDismiss(open, close, [box, panel])" in chooser,
+           'className="col-chooser" ref={box}' in chooser,
+           "ref={panel}" in chooser), (True, True, True))
     views = ws.split("export function SavedViews", 1)[1]
     check("Saved views CALLS it too",
-          ("useDismiss(open, close, box)" in views,
+          ("useDismiss(open, close, [box])" in views,
            'className="ws-menu" ref={box}' in views), (True, True))
+    # The second report ("stilll can't scroll lefr right, top bottom"): the
+    # list dropped down OVER the table's right end and scrolled with it, so
+    # a ticked column appeared under it and no scroll uncovered it. It is a
+    # panel docked at the window's right now, portalled to <body>, and the
+    # page makes room for it while open -- it covers no column.
+    check("the list is a docked panel portalled to <body>",
+          ('className="col-menu col-drawer"' in chooser,
+           "document.body" in chooser, "createPortal(" in chooser),
+          (True, True, True))
+    check("while open the page makes room for it",
+          ('setAttribute("data-cols-open"' in chooser,
+           'removeAttribute("data-cols-open")' in chooser,
+           ":root[data-cols-open] main { padding-right:" in css,
+           ".col-menu.col-drawer { position: fixed;" in css),
+          (True, True, True, True))
     hook = col.split("export function useDismiss", 1)[1].split("\n}\n", 1)[0]
     check("it closes on an outside press and on Escape, and lets the wheel through",
           ('addEventListener("mousedown"' in hook, '"Escape"' in hook,

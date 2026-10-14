@@ -21,6 +21,7 @@
 // the table down with it.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Icon } from "./icons";
 
 const PREFIX = "raytrack.columns.";
@@ -130,7 +131,8 @@ export function useColumnChoice<T extends { key: string; label?: React.ReactNode
   };
 }
 
-/** Close an open popover on a press outside `box`, or on Escape.
+/** Close an open popover on a press outside every one of `boxes`, or on
+    Escape.
 
     A transparent full-screen scrim did this until the owner's report
     (2026-10-14, Good wallets: "it adds removes columns, but I cant scroll
@@ -140,11 +142,12 @@ export function useColumnChoice<T extends { key: string; label?: React.ReactNode
     scrolled into view. A document listener closes on the same outside
     press and lets every scroll through. */
 export function useDismiss(open: boolean, close: () => void,
-                           box: React.RefObject<HTMLElement | null>) {
+                           boxes: React.RefObject<HTMLElement | null>[]) {
   useEffect(() => {
     if (!open) return;
     const away = (e: MouseEvent) => {
-      if (box.current && !box.current.contains(e.target as Node)) close();
+      const t = e.target as Node;
+      if (!boxes.some((b) => b.current?.contains(t))) close();
     };
     const esc = (e: KeyboardEvent) => { if (e.key === "Escape") close(); };
     document.addEventListener("mousedown", away);
@@ -153,17 +156,36 @@ export function useDismiss(open: boolean, close: () => void,
       document.removeEventListener("mousedown", away);
       document.removeEventListener("keydown", esc);
     };
-  }, [open, close, box]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, close, ...boxes]);
 }
 
-/** The COLUMNS button and its list. */
+/** The COLUMNS button and its list.
+
+    The list is a panel docked at the right of the window, and while it is
+    open the page makes room for it (`data-cols-open` on <html> widens
+    main's right padding) -- it covers nothing. It used to drop down over
+    the table's right end, and the owner (2026-10-14, after the scrim fix:
+    "stilll can't scroll lefr right, top bottom") could not see a ticked
+    column: it appeared under the list, and the list scrolled WITH the
+    table, so no scroll ever uncovered it. Now a ticked column shows at
+    once, or the table overflows and scrolls to it like any wide table.
+    Portalled to <body>: `main` is a size container, which would make it
+    the containing block of anything fixed inside it. */
 export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement | null>(null);
+  const panel = useRef<HTMLDivElement | null>(null);
   const close = useCallback(() => setOpen(false), []);
   // A list that only closes from its own button is one people leave open
   // over the data; a press anywhere else closes it (never a scrim).
-  useDismiss(open, close, box);
+  useDismiss(open, close, [box, panel]);
+  useEffect(() => {
+    if (!open) return;
+    const root = document.documentElement;
+    root.setAttribute("data-cols-open", "");
+    return () => root.removeAttribute("data-cols-open");
+  }, [open]);
   return (
     <div className="col-chooser" ref={box}>
       <button
@@ -177,9 +199,10 @@ export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
         Columns
         {choice.hiddenCount > 0 && <i> · {choice.hiddenCount} hidden</i>}
       </button>
-      {open && (
+      {open && createPortal(
         <>
-          <div className="col-menu">
+          <div className="col-menu col-drawer" ref={panel} role="dialog"
+               aria-label="Choose columns">
             <div className="col-menu-head">
               <span>Columns</span>
               <button type="button" onClick={choice.reset} disabled={!choice.custom}>
@@ -203,7 +226,7 @@ export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
               browser.
             </p>
           </div>
-        </>
+        </>, document.body
       )}
     </div>
   );

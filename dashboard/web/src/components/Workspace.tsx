@@ -38,7 +38,7 @@ export function SavedViews({ page }: { page: string }) {
   // scrolling the table under the menu (useDismiss says why).
   const box = useRef<HTMLDivElement | null>(null);
   const close = useCallback(() => setOpen(false), []);
-  useDismiss(open, close, box);
+  useDismiss(open, close, [box]);
 
   return (
     <div className="ws-menu" ref={box}>

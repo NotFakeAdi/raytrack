@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.440",
+        "headline": "The Columns list no longer covers the table",
+        "fixed": [
+            "The <b>Columns</b> list now opens as a panel at the right of the window "
+            "and the page makes room for it, so a column you tick appears straight "
+            "away and nothing is hidden under the list. A wide table scrolls "
+            "sideways as usual; Esc or a click elsewhere closes the panel.",
+        ],
+    },
+    {
         "version": "2026.09.25.439",
         "headline": "Tables scroll while the Columns list is open",
         "fixed": [

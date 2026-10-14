@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.431",
+        "headline": "A rules change now applies to every wallet within minutes",
+        "fixed": [
+            "After the good-wallet rules changed, wallets were re-checked 150 every "
+            "ten minutes, so Good wallets showed the old count for hours. A rules "
+            "change is now applied to every wallet in a pass or two (it only "
+            "re-reads stored trades), still without a burst of Home-group cards.",
+        ],
+    },
+    {
         "version": "2026.09.25.430",
         "headline": "Good wallets: proven dormants count, and a fairer bar for memecoin win rates",
         "changed": [

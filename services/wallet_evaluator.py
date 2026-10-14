@@ -425,6 +425,14 @@ def _roster_observe(chain: str, wallet: str, previous: dict | None,
 # verdict on an older VERSION is due whatever its chain.
 SWEEP_VERDICTS = 150
 SWEEP_CANDIDATES = 600
+#: A RULES-CHANGE WAVE re-judges at this pace instead. A re-judge reads
+#: stored trades only (the roster funnel replays ~1,100 wallets in ~20 s),
+#: so a VERSION bump at 150 every ten minutes took ~2.5 hours to show its
+#: effect -- the owner saw "2 good wallets" with 2,354 verdicts still on the
+#: old rules (2026-10-14: "so you mean still these wallets are good? and
+#: only these two?"). The roster's silent baseline keeps the wave silent.
+WAVE_VERDICTS = 800
+WAVE_CANDIDATES = 1200
 
 #: The wallet-alpha clock: `app.wallet_alpha_worker` sleeps this between
 #: passes, and the sweep is one step of each pass. The Good wallets page's
@@ -453,6 +461,15 @@ def sweep_verdicts(limit: int = SWEEP_VERDICTS,
                 "why": "a verdict sweep is already running"}
     try:
         from data import wallet_verdicts as V
+        # A verdict on an older rules VERSION is a wave in progress: take it
+        # at the wave's pace (stored reads only; this runs in a thread).
+        older = engine.scalar(
+            "SELECT COUNT(*) FROM wallet_verdicts "
+            "WHERE COALESCE(quality_version, 0) < ?", (V.VERSION,),
+            default=0) or 0
+        if older and limit == SWEEP_VERDICTS:
+            limit = WAVE_VERDICTS
+        candidates = WAVE_CANDIDATES if older else SWEEP_CANDIDATES
         rows = engine.query(
             "SELECT w.chain AS chain, w.address AS address FROM wallets w "
             "LEFT JOIN wallet_verdicts v "
@@ -464,7 +481,7 @@ def sweep_verdicts(limit: int = SWEEP_VERDICTS,
             "CASE WHEN v.assessed_at IS NULL AND w.chain <> 'solana' "
             "THEN 1 ELSE 0 END, "
             "COALESCE(v.assessed_at, 0) "
-            "LIMIT ?", (V.VERSION, SWEEP_CANDIDATES)) or []
+            "LIMIT ?", (V.VERSION, candidates)) or []
         out = refresh_verdicts([(r["chain"], r["address"]) for r in rows],
                                now=now, limit=limit)
         out["candidates"] = len(rows)

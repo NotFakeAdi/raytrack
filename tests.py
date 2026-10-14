@@ -49364,6 +49364,43 @@ def test_every_registry_wallet_with_trades_gets_a_verdict_not_only_the_universe(
           (False, False, False, False))
 
 
+def test_a_rules_change_wave_is_rejudged_at_the_wave_pace():
+    """Owner, 2026-10-14, after the .430 rules change: "so you mean still
+    these wallets are good? and only these two?" -- production replayed 7
+    good wallets under the new rules while the roster still showed 2: the
+    sweep re-judged 150 verdicts every ten minutes, so 2,354 verdicts on the
+    old rules needed ~2.5 hours. A re-judge reads stored trades only, so a
+    wave (any verdict on an older VERSION) is taken WAVE_VERDICTS at a time;
+    an ordinary pass stays at SWEEP_VERDICTS."""
+    import time as _t
+    from data import engine, repo, wallet_verdicts as V
+    from data.models import Trade
+    from services import wallet_evaluator as WE
+    _fresh_store()
+    now = int(_t.time())
+    n_wallets = WE.SWEEP_VERDICTS + 12
+    for i in range(n_wallets):
+        w = f"Pace{i:04d}" + "p" * 36
+        repo.upsert_wallet("solana", w)
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"pace{i}", wallet=w,
+                                token="T" + "t" * 40, side="buy", qty=10.0,
+                                usd=100.0, price_usd=10.0, ts=now - 86400,
+                                source="webhook"))
+    first = WE.sweep_verdicts(now=now)
+    check("an ordinary pass takes SWEEP_VERDICTS",
+          first.get("assessed"), WE.SWEEP_VERDICTS)
+    WE.sweep_verdicts(now=now + 1)
+    engine.execute("UPDATE wallet_verdicts SET quality_version=?",
+                   (V.VERSION - 1,), write=True)
+    wave = WE.sweep_verdicts(now=now + 2)
+    check("a rules-change wave re-judges every reachable verdict in one pass",
+          (wave.get("assessed"), WE.WAVE_VERDICTS > WE.SWEEP_VERDICTS),
+          (n_wallets, True))
+    left = engine.scalar("SELECT COUNT(*) FROM wallet_verdicts "
+                         "WHERE quality_version < ?", (V.VERSION,))
+    check("and none is left on the old rules", left, 0)
+
+
 def test_the_verdict_sweep_reaches_evm_wallets_on_older_rules():
     """Production showed ONE good wallet and the roster's baseline stuck in
     WAVE with 373 verdicts on the previous rules VERSION. `sweep_verdicts`

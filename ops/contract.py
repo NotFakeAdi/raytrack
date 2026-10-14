@@ -247,8 +247,9 @@ EARLY_BUYER_DISCOVERED = "EARLY_BUYER_DISCOVERED"
 NEW_WALLET_CANDIDATE = "NEW_WALLET_CANDIDATE"
 WALLET_PROMOTED = "WALLET_PROMOTED"
 WALLET_RETIRED = "WALLET_RETIRED"
-#: The good-wallet roster changed: wallets that entered and left the good
-#: category since the last update, as ONE periodic card to the Home group
+#: The good-wallet roster changed: wallets promoted into, demoted out of or
+#: gone quiet from the good category, and a count of wallets newly judged
+#: from scans and plays, as ONE periodic card to the Home group
 #: (`services/wallet_roster.digest_pass`), never one card per wallet.
 WALLET_ROSTER_UPDATE = "WALLET_ROSTER_UPDATE"
 MID_TERM_SIGNAL = "MID_TERM_SIGNAL"

@@ -172,7 +172,11 @@ WHY_ICON = {"dormancy": "💤", "caution": "⛔", "linked": "🔗",
 MARKER = {"buy": "🟢", "add": "➕", "sell": "🔴", "exit": "🚪",
           "moved": "📤", "milestone": "🏁",
           # A sighting that was not a trade (a scan holder, a top trader).
-          "seen": "👁️"}
+          "seen": "👁️",
+          # A good wallet that went QUIET (no recent form, or dormant): out
+          # of the good roster by silence, not by its record, and kept --
+          # never worded as a removal (`wallet_roster.went_quiet`).
+          "quiet": "💤"}
 
 #: The labels a row on an ALERT or DIGEST card may start with.
 LABELS: frozenset[str] = frozenset({

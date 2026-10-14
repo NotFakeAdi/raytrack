@@ -57,6 +57,24 @@ the Home group through ops delivery (`wallet_alpha_alerts.roster_update`,
 category WALLET_ROSTER_UPDATE). Changes are marked announced ONLY once the
 delivery layer accepted the card; with ops off or every send failing they
 stay pending and /health says why.
+
+FOUR SECTIONS, ONE CARD (owner, 2026-10-14: "distinguish a wallet newly
+discovered, newly promoted, and a previously good wallet demoted"):
+  * PROMOTED (🟢) an ADDED change, with where it was found (`found_from`)
+    and its win rate beside the realised P&L;
+  * DEMOTED  (🔴) a REMOVED change whose record turned (`judge`'s why, in
+    words);
+  * QUIET    (💤) a REMOVED change that is a demotion by SILENCE
+    (`went_quiet`): CONSISTENT needs a positive 90-day form, and a wallet
+    with no recent closes has none. It keeps everything, is never counted
+    in the head's "−N" and is never worded as a removal;
+  * NEW      (👁️) wallets FIRST judged since the last accepted card
+    (`wallet_verdicts.first_assessed_at`) that a scan, a Discovery run, a
+    top-traders walk or a winner's early buyers found (`DISCOVERY_KINDS`):
+    a COUNT on the card's sub line, naming at most the top few worth
+    watching -- never one card per wallet. Discoveries alone send a card
+    only when one is worth watching; otherwise the count waits, the cursor
+    unmoved, and rides the next card.
 """
 from __future__ import annotations
 
@@ -80,9 +98,26 @@ WAVE, BUILDING, LIVE = "WAVE", "BUILDING", "LIVE"
 #: at, and when the last update card was accepted.
 BASELINE_KEY = "wallet_roster_baseline"
 DIGEST_KEY = "wallet_roster_digest_at"
+#: The discovered section's cursor: verdicts first judged AFTER this time
+#: and not yet on an accepted card. Moved only when delivery accepted one.
+DISCOVERED_KEY = "wallet_roster_discovered_at"
 
 #: Pending changes one update reads. Anything past it waits for the next.
 PENDING_MAX = 5000
+
+#: First verdicts one card's discovered section reads. A bulk re-scan can
+#: judge thousands in one window: past this the count is a FLOOR ("at
+#: least"), never a total.
+DISCOVERED_MAX = 1000
+
+#: Wallets the discovered section names (the rest are its count).
+DISCOVERED_TOP = 3
+
+#: Where a wallet must have been FOUND to count as discovered
+#: (`services.found_from` kinds): a /scan, a Discovery run, a top-traders
+#: walk, a winner's early buyers. A wallet judged because an alert or a
+#: person's tracking named it was not discovered by anything.
+DISCOVERY_KINDS = ("scan", "discovery", "top_traders", "early_buyer")
 
 #: Latest changes the dashboard lists.
 RECENT_DEFAULT = 30
@@ -152,6 +187,31 @@ def is_good(v: dict | None) -> tuple[bool, str]:
     here and is still not bad: `observe` leaves the roster alone for it."""
     j = judge(v)
     return j["state"] == GOOD, j["why"]
+
+
+def went_quiet(v: dict | None) -> bool:
+    """True when a wallet that is not good (any longer) is out because it
+    went QUIET, not because its record turned -- the one rule for the
+    card's 💤 section. CONSISTENT and above need a positive 90-day form
+    (`wallet_quality.QUALITY_GATES`), and a wallet with fewer than
+    FORM_MIN_POSITIONS closes in 90 days has none: its stored recent form
+    is QUIET. A DORMANT wallet whose 90-day form could not be read
+    (UNKNOWN) is the same silence. It keeps everything (the module
+    docstring); the card says "went quiet", never "removed".
+
+    Never for a vetoed wallet (not a trader, DO NOT FOLLOW, POOR: that is a
+    verdict, not silence), never for a WEAK / FLAT form (a bad quarter is a
+    record), and never for a row from before recent form and activity were
+    stored -- unknown is not claimed as quiet."""
+    v = v or {}
+    if judge(v)["state"] != NOT_GOOD:
+        return False
+    if (v.get("follow_basis") == "not_a_trader"
+            or v.get("follow_state") == "DO_NOT_FOLLOW"
+            or "POOR" in _list(v.get("concerns"))):
+        return False
+    form, act = v.get("recent_form"), v.get("activity_state")
+    return form == "QUIET" or (act == "DORMANT" and form == "UNKNOWN")
 
 
 # ------------------------------------------------------- worth watching --
@@ -369,6 +429,12 @@ def build(now: int | None = None) -> dict:
                        now=t) == REMOVED:
                 out["removed"] += 1
     _set_meta(BASELINE_KEY, f"{V.VERSION}:{t}", t)
+    # A roster starting from nothing (a fresh store) starts its discovered
+    # count here too: the build announces no wallet already good, and the
+    # first card must not call every verdict on the volume "new". A store
+    # that already had a cursor keeps it.
+    if not str(_meta(DISCOVERED_KEY) or "").isdigit():
+        _set_meta(DISCOVERED_KEY, str(t), t)
     out["version"] = V.VERSION
     return out
 
@@ -440,10 +506,111 @@ def _names(addrs) -> dict:
         return {}
 
 
-def _card_rows(changes: list[dict]) -> tuple[list, list]:
-    """The netted changes with each wallet's nickname and current stored
-    verdict (for the realised P&L an added wallet shows). One verdict read
-    per chain, one nickname read."""
+#: The stored verdict fields a card row carries: the realised P&L, the win
+#: rate (lifetime and 90 days) and its sample, and the form and activity
+#: `went_quiet` and the demotion reason read.
+_ROW_FIELDS = ("realised_usd", "realised_state", "graded_positions",
+               "win_rate_pct", "win_rate_90d_pct", "graded_90d",
+               "recent_form", "activity_state")
+
+
+def _sources(chain: str, wallets: list) -> dict:
+    """{wallet: source} -- where a scan or a play FOUND each wallet, the
+    first `found_from` entry of a DISCOVERY kind (plays first, then the
+    newest), as structured fields; the card builds the words. A wallet
+    found only by an alert or a person's tracking gets no key. Never
+    raises: a card is not lost to its provenance."""
+    try:
+        from services import found_from
+        got = found_from.for_wallets(chain, wallets) or {}
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet roster sources]", type(e).__name__, str(e)[:100])
+        return {}
+    out: dict = {}
+    for w, f in got.items():
+        e = next((x for x in f.get("entries") or []
+                  if x.get("kind") in DISCOVERY_KINDS), None)
+        if e:
+            out[w] = {k: e.get(k) for k in ("kind", "label", "symbol",
+                                             "token", "rank")}
+    return out
+
+
+def _discovery_since() -> int:
+    """The discovered cursor. Unset reads 0, which is honest: only this
+    release writes `first_assessed_at`, so 0 means "since the column
+    existed" and no wallet judged before it is ever counted (its column is
+    NULL). A fresh store's `build` seeds it."""
+    raw = str(_meta(DISCOVERED_KEY) or "")
+    return int(raw) if raw.isdigit() else 0
+
+
+@safe(None)
+def discovered(since: int, until: int) -> dict | None:
+    """The card's NEW section: wallets FIRST judged in (since, until] that a
+    scan or a play found (`DISCOVERY_KINDS`). ONE read of the verdicts
+    (tiered against the roster table and `watch_sql`, best first), then
+    `found_from` per chain -- stored reads only, no provider.
+
+    {since, until, total, at_least, good, watch, watch_at_least, top}:
+    `at_least` when DISCOVERED_MAX was hit (the total is then a floor);
+    `top` the best DISCOVERED_TOP worth watching by realised P&L, each with
+    its name, verdict word, record and source. None when a read failed --
+    the card then omits the section, never "0 new"."""
+    w_sql, w_args = watch_sql()
+    cols = ("chain", "wallet", "trader_quality", "lifetime_quality",
+            "recent_form", "follow_state", "follow_basis", "follow_why",
+            "concerns", "why", *(f for f in _ROW_FIELDS if f != "recent_form"))
+    sel = ", ".join(f"v.{c} AS {c}" for c in cols)
+    # The CASE's placeholders come BEFORE the WHERE's in the text, so its
+    # args go first.
+    rows = engine.query(
+        f"SELECT {sel}, CASE WHEN r.wallet IS NOT NULL THEN 0 "
+        f"WHEN {w_sql} THEN 1 ELSE 2 END AS tier "
+        f"FROM wallet_verdicts v LEFT JOIN wallet_roster r "
+        f"ON r.chain = v.chain AND r.wallet = v.wallet "
+        f"WHERE v.first_assessed_at > ? AND v.first_assessed_at <= ? "
+        f"ORDER BY tier, CASE WHEN v.realised_usd IS NULL THEN 1 ELSE 0 END, "
+        f"v.realised_usd DESC LIMIT ?",
+        (*w_args, int(since), int(until), DISCOVERED_MAX))
+    if rows is None:
+        return None
+    rows = list(rows)
+    by_chain: dict = {}
+    for r in rows:
+        by_chain.setdefault(r["chain"], []).append(r["wallet"])
+    src: dict = {}
+    for ch, ws in by_chain.items():
+        for w, s in _sources(ch, ws).items():
+            src[(ch, w)] = s
+    kept = [r for r in rows if (r["chain"], r["wallet"]) in src]
+    tier = {0: 0, 1: 0, 2: 0}
+    for r in kept:
+        tier[int(r.get("tier") or 0)] += 1
+    hit = len(rows) >= DISCOVERED_MAX
+    top = [r for r in kept if int(r.get("tier") or 0) == 1][:DISCOVERED_TOP]
+    names = _names([r["wallet"] for r in top])
+    return {
+        "since": int(since), "until": int(until), "total": len(kept),
+        "at_least": hit, "good": tier[0], "watch": tier[1],
+        # The tiers are read best first: the watch count is exact unless
+        # the limit cut inside it (no not-good row made the read).
+        "watch_at_least": hit and not any(int(r.get("tier") or 0) == 2
+                                          for r in rows),
+        "top": [{"chain": r["chain"], "wallet": r["wallet"],
+                 "name": names.get(r["wallet"]),
+                 "after": judge(r)["label"],
+                 **{f: r.get(f) for f in _ROW_FIELDS},
+                 "source": src[(r["chain"], r["wallet"])]} for r in top],
+    }
+
+
+def _card_rows(changes: list[dict]) -> tuple[list, list, list]:
+    """The netted changes as the card's three change sections -- added,
+    demoted, quiet (`went_quiet` on the CURRENT stored verdict) -- each row
+    with its nickname, its stored record (`_ROW_FIELDS`) and, for an added
+    wallet, where it was found. One verdict read per chain, one nickname
+    read, `found_from` once per chain for the added."""
     from data import wallet_verdicts as V
     by_chain: dict = {}
     for c in changes:
@@ -452,18 +619,31 @@ def _card_rows(changes: list[dict]) -> tuple[list, list]:
     for ch, ws in by_chain.items():
         for w, v in (V.for_alert(ch, ws) or {}).items():
             verdicts[(ch, w)] = v
+    src: dict = {}
+    for ch in by_chain:
+        ins = [c["wallet"] for c in changes
+               if c["chain"] == ch and c["change"] == ADDED]
+        for w, s in (_sources(ch, ins) if ins else {}).items():
+            src[(ch, w)] = s
     names = _names([c["wallet"] for c in changes])
-    added, removed = [], []
+    added, removed, quiet = [], [], []
     for c in changes:
-        v = verdicts.get((c["chain"], c["wallet"])) or {}
+        key = (c["chain"], c["wallet"])
+        v = verdicts.get(key) or {}
         row = {**c, "name": names.get(c["wallet"]),
-               "realised_usd": v.get("realised_usd"),
-               "realised_state": v.get("realised_state")}
-        (added if c["change"] == ADDED else removed).append(row)
+               **{f: v.get(f) for f in _ROW_FIELDS}}
+        if c["change"] == ADDED:
+            row["source"] = src.get(key)
+            added.append(row)
+        elif went_quiet(v):
+            quiet.append(row)
+        else:
+            removed.append(row)
     added.sort(key=lambda r: (r["realised_usd"] is None,
                               -(r["realised_usd"] or 0.0)))
     removed.sort(key=lambda r: r["at"])
-    return added, removed
+    quiet.sort(key=lambda r: r["at"])
+    return added, removed, quiet
 
 
 @safe(None)
@@ -481,7 +661,9 @@ def mark_announced(ids: list, now: int) -> None:
 def prepare(now: int | None = None) -> dict:
     """Everything the update needs from the store, synchronously (the
     caller runs it in a thread): the baseline build when due, the interval
-    check, the pending changes netted, and the card. Sends nothing."""
+    check, the pending changes netted and split (promoted / demoted /
+    quiet), the wallets newly judged since the cursor (`discovered`), and
+    the card. Sends nothing."""
     from audit import render
     t = int(now or _now())
     b = baseline()
@@ -495,38 +677,62 @@ def prepare(now: int | None = None) -> dict:
         return {"state": "WAITING", "baseline": b["state"], "built": built,
                 "next_at": last + every}
     events = pending()
-    if not events:
+    # Discoveries are read only on a LIVE roster: while a wave or the first
+    # build runs, the count waits (the cursor unmoved) like the changes do.
+    since = _discovery_since()
+    disc = discovered(since, t) if b["state"] == LIVE else None
+    # Discoveries alone are worth a card only when one is worth watching;
+    # a count of not-good wallets waits for the next card instead.
+    worth = bool(disc and disc.get("watch"))
+    if not events and not worth:
         return {"state": "NOTHING", "baseline": b["state"], "built": built}
     ids = [int(e["id"]) for e in events]
     changes = net(events)
-    if not changes:
+    if not changes and not worth:
         # Every wallet that moved came back inside the window: there is
         # nothing to say, and nothing left to say it about later either.
         mark_announced(ids, t)
         return {"state": "NETTED", "netted": len(ids),
                 "baseline": b["state"], "built": built}
-    added, removed = _card_rows(changes)
+    added, removed, quiet = _card_rows(changes)
+    if disc:
+        # A wallet promoted in this window is named once, as promoted.
+        shown = {(r["chain"], r["wallet"]) for r in added}
+        disc = {**disc, "top": [r for r in disc.get("top") or []
+                                if (r["chain"], r["wallet"]) not in shown]}
     # The card's Dashboard link (CARD SYSTEM v3 meta): the good-wallets
-    # page, where every wallet past the card's three is listed.
+    # page, where every wallet past the card's three is listed -- or, on a
+    # card that is ONLY wallets newly judged, the worth-watching list they
+    # are on.
+    page = ("good-wallets" if (added or removed or quiet)
+            else "worth-watching")
     text = render.roster_update_card(added, removed, good=good_count(),
-                                     dashboard=_dashboard())
+                                     dashboard=_dashboard(page),
+                                     quiet=quiet, discovered=disc)
     return {"state": "READY", "baseline": b["state"], "built": built,
             "ids": ids, "added": len(added), "removed": len(removed),
+            "quiet": len(quiet),
+            "discovered": disc.get("total") if disc else None,
+            # The cursor moves to THIS read's end, and only once delivery
+            # accepted the card that carried its count (`digest_pass`).
+            "discovered_until": t if disc is not None else None,
             "netted": len(ids) - len(changes), "text": text,
             # The fact is THIS window's changes; the time makes a retry
             # after a failed send a new delivery rather than "already".
-            "event": f"roster:{ids[0]}-{ids[-1]}:{t}"}
+            "event": (f"roster:{ids[0]}-{ids[-1]}:{t}" if ids
+                      else f"roster:new:{since}-{t}:{t}")}
 
 
-def _dashboard() -> str | None:
-    """The dashboard's good-wallets page for the card's meta line, or None
-    without `PUBLIC_URL` -- a link to nowhere is worse than none."""
+def _dashboard(page: str = "good-wallets") -> str | None:
+    """The dashboard's good-wallets page (or `page`) for the card's meta
+    line, or None without `PUBLIC_URL` -- a link to nowhere is worse than
+    none."""
     try:
         import config
         base = (config.PUBLIC_URL or "").rstrip("/")
     except Exception:                                        # noqa: BLE001
         return None
-    return f"{base}/admin/good-wallets" if base else None
+    return f"{base}/admin/{page}" if base else None
 
 
 #: The last update's outcome, for /health. In memory: a restart forgets the
@@ -549,19 +755,24 @@ async def digest_pass(now: int | None = None, *, send=None) -> dict:
     if send is None:
         from services import wallet_alpha_alerts as A
         send = A.roster_update
+    counts = {k: prep.get(k) for k in ("added", "removed", "quiet",
+                                        "discovered")}
     try:
         got = dict(await send(prep["text"], event=prep["event"],
-                              meta={"added": prep["added"],
-                                    "removed": prep["removed"]}) or {})
+                              meta=dict(counts)) or {})
     except Exception as e:                                   # noqa: BLE001
         got = {"accepted": False, "why": f"{type(e).__name__}: {str(e)[:80]}"}
     out = {k: v for k, v in prep.items() if k != "text"}
     if got.get("accepted"):
-        await asyncio.to_thread(mark_announced, prep["ids"], t)
+        if prep["ids"]:
+            await asyncio.to_thread(mark_announced, prep["ids"], t)
         await asyncio.to_thread(_set_meta, DIGEST_KEY, str(t), t)
-        _STATE.update(at=t, state="SENT", why=None,
-                      sent={"added": prep["added"],
-                            "removed": prep["removed"]})
+        if prep.get("discovered_until") is not None:
+            # The count the card carried is said: the next card counts from
+            # here. A card that was not accepted moves nothing.
+            await asyncio.to_thread(_set_meta, DISCOVERED_KEY,
+                                    str(prep["discovered_until"]), t)
+        _STATE.update(at=t, state="SENT", why=None, sent=counts)
         out["state"] = "SENT"
     else:
         # Kept PENDING: the next pass tries again, and /health says why.
@@ -586,6 +797,7 @@ def recent(chain: str | None = None, limit: int = RECENT_DEFAULT) -> dict:
         f"why, silent, announced_at FROM wallet_roster_events {where}"
         f"ORDER BY ts DESC, id DESC LIMIT ?", (*args, n)) or []
     names = _names([r["wallet"] for r in rows])
+    quiet = _quiet_now([r for r in rows if r["change"] == REMOVED])
     b = baseline()
     return {
         "ok": True,
@@ -600,9 +812,28 @@ def recent(chain: str | None = None, limit: int = RECENT_DEFAULT) -> dict:
                     "before": r.get("before_label"),
                     "after": r.get("after_label"), "why": r.get("why"),
                     "silent": bool(r.get("silent")),
+                    # The card's 💤 rule, so the page never says "Removed"
+                    # where the Home group read "went quiet".
+                    "quiet": (r["chain"], r["wallet"]) in quiet,
                     "announced_at": r.get("announced_at")}
                    for r in rows],
     }
+
+
+def _quiet_now(rows: list) -> set:
+    """{(chain, wallet)} of the REMOVED rows whose CURRENT stored verdict
+    `went_quiet` -- one verdict read per chain. A failed read is an empty
+    set: the page then says "Removed", which the event is."""
+    from data import wallet_verdicts as V
+    by: dict = {}
+    for r in rows:
+        by.setdefault(r["chain"], set()).add(r["wallet"])
+    out: set = set()
+    for ch, ws in by.items():
+        for w, v in (V.for_alert(ch, list(ws)) or {}).items():
+            if went_quiet(v):
+                out.add((ch, w))
+    return out
 
 
 @safe({"error": "the roster could not be read"})
@@ -624,6 +855,13 @@ def health(now: int | None = None) -> dict:
         "last_digest_at": last_digest_at(),
         "baseline": b.get("state"),
         "older_verdicts": b.get("older"),
+        # Wallets FIRST judged since the last accepted card -- before the
+        # scan/play filter the card's NEW section applies, so a ceiling on
+        # that section's count, not the count itself.
+        "new_verdicts_since_card": int(engine.scalar(
+            "SELECT COUNT(*) AS n FROM wallet_verdicts "
+            "WHERE first_assessed_at > ?", (_discovery_since(),),
+            default=0) or 0),
     }
     if _STATE.get("state") == "PENDING" and out["pending"]:
         out["why_pending"] = _STATE.get("why")

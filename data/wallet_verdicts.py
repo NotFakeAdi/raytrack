@@ -14,6 +14,10 @@ together on every refresh (`excluded.x`, not `COALESCE(excluded.x, x)`):
 a row holding the trader quality of one assessment beside the realised PnL of
 an older one would be a verdict nobody ever reached. A failed read never gets
 here -- the evaluator writes only what `assess` returned over a book it read.
+NOT replaced: `first_assessed_at` (when the wallet was first judged, for
+the roster card's "newly judged" count -- the INSERT writes it, a
+re-assessment leaves it) and the sticky dormancy marks (forward only; see
+`put`).
 
 WHEN IT IS REFRESHED (`stale`), and nothing else triggers it:
   * NEW EVIDENCE -- the wallet's recorded trades changed since the verdict
@@ -56,7 +60,9 @@ ALERT_COLUMNS = ("wallet", "evidence_state", "trader_quality",
                  "realised_state", "graded_positions", "coverage_mode",
                  "history_complete", "assessed_at", "quality_version",
                  "follow_state", "follow_basis", "follow_why",
-                 "lifetime_quality", "recent_form", "activity_state")
+                 "lifetime_quality", "recent_form", "activity_state",
+                 "first_assessed_at", "win_rate_pct", "win_rate_90d_pct",
+                 "graded_90d")
 
 #: Addresses per IN-list. An alert names one wallet (a cluster a handful),
 #: so this only bounds a caller handing over a whole pass.
@@ -106,31 +112,44 @@ def follow_line(q: dict) -> str | None:
 def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         realised_usd: float | None = None, realised_state: str | None = None,
         graded_positions: int | None = None, coverage: dict | None = None,
+        win_rate_pct: float | None = None,
+        win_rate_90d_pct: float | None = None,
+        graded_90d: int | None = None,
         now: int | None = None) -> bool:
     """Store one wallet's verdict, replacing the previous one whole --
-    except the sticky dormancy marks, which only ever move forward.
+    except two kinds of column a refresh never blanks:
 
-    `dormant_first_at` / `dormant_last_at` are the one part a refresh never
-    blanks (the 2026-10-11 brief: dormant wallets are kept for good). The
-    DORMANT characteristic goes the moment a wallet trades again, and it was
-    the only place a quality-engine-only dormant wallet was recorded, so
-    the next assessment silently took away every protection
-    `registry.known_dormant` gives -- retirement, cleanup, plays pruning,
-    the deep history read."""
+    * the sticky dormancy marks, which only ever move forward.
+      `dormant_first_at` / `dormant_last_at` (the 2026-10-11 brief: dormant
+      wallets are kept for good). The DORMANT characteristic goes the
+      moment a wallet trades again, and it was the only place a
+      quality-engine-only dormant wallet was recorded, so the next
+      assessment silently took away every protection
+      `registry.known_dormant` gives -- retirement, cleanup, plays pruning,
+      the deep history read;
+    * `first_assessed_at`, which only the INSERT writes: a re-assessment
+      (new evidence, the TTL, a VERSION wave) never moves when the wallet
+      was first judged, and a row from before the column stays NULL
+      (unknown), never "first judged now"."""
     ch = (chain or "").strip().lower()
     addr = norm_address(ch, wallet)
     cov = coverage or {}
     t = int(now or time.time())
     follow = q.get("follow") or {}
     dormant_at = t if "DORMANT" in (q.get("characteristics") or []) else None
+
+    def _num(v, cast):
+        return None if v is None else cast(v)
     return engine.execute(
         "INSERT INTO wallet_verdicts(chain,wallet,evidence_state,"
         "trader_quality,signal_quality,data_confidence,characteristics,"
         "concerns,behaviour,why,realised_usd,realised_state,graded_positions,"
         "coverage_mode,history_complete,evidence_mark,quality_version,"
         "assessed_at,follow_state,follow_basis,follow_why,lifetime_quality,"
-        "recent_form,activity_state,dormant_first_at,dormant_last_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "recent_form,activity_state,dormant_first_at,dormant_last_at,"
+        "win_rate_pct,win_rate_90d_pct,graded_90d,first_assessed_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        # first_assessed_at is deliberately NOT in the DO UPDATE list.
         "ON CONFLICT (chain, wallet) DO UPDATE SET "
         "evidence_state=excluded.evidence_state, "
         "trader_quality=excluded.trader_quality, "
@@ -152,6 +171,9 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         "lifetime_quality=excluded.lifetime_quality, "
         "recent_form=excluded.recent_form, "
         "activity_state=excluded.activity_state, "
+        "win_rate_pct=excluded.win_rate_pct, "
+        "win_rate_90d_pct=excluded.win_rate_90d_pct, "
+        "graded_90d=excluded.graded_90d, "
         # Forward only: the first mark is kept, the newest moves, and an
         # assessment without DORMANT clears neither.
         "dormant_first_at=COALESCE(wallet_verdicts.dormant_first_at, "
@@ -171,8 +193,9 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
          follow.get("state"), follow.get("basis"), follow_line(q),
          (q.get("lifetime_quality") or {}).get("state"),
          (q.get("recent_form") or {}).get("state"),
-         (q.get("activity") or {}).get("state"), dormant_at, dormant_at),
-        write=True)
+         (q.get("activity") or {}).get("state"), dormant_at, dormant_at,
+         _num(win_rate_pct, float), _num(win_rate_90d_pct, float),
+         _num(graded_90d, int), t), write=True)
 
 
 @safe({})

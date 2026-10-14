@@ -47,7 +47,7 @@ backticks exists.
 | `data/followup.py`, `services/tracking_service.py` | What the wallet did after the alert, and who asked to hear it |
 | `services/tracked_wallets.py` | THE Track: `/add`, the dashboard Track modal and Candidates all call `track()`; rooms are Home + Godfather only (`personal.tracking_rooms`); `performance()` feeds Tracked Wallet Performance |
 | `services/confluence.py` | Tracked-wallet confluence (2+ independent wallets buying one token in a window) and distribution (3+ selling): one detector over live `trades`, one card per tier |
-| `services/wallet_roster.py` | THE definition of a good wallet (`is_good`, stored verdict columns), the `wallet_roster` category, its change log, the silent baseline, and the Home-group "Good wallets update" (`digest_pass`) |
+| `services/wallet_roster.py` | THE definition of a good wallet (`is_good`, stored verdict columns), the `wallet_roster` category, its change log, the silent baseline, and the Home-group "Good wallets update" (`digest_pass`): promoted / demoted / went quiet (`went_quiet`) / newly judged from scans and plays (`discovered`, `first_assessed_at`) on ONE card |
 | `services/wallet_check.py` | Run check now (POST `/wallets/check`: never-read observed Solana wallets into the scan line's free room + one verdict sweep, 10-min cooldown) and the "how wallets get checked" status (GET, also on `/wallets/roster`) |
 
 ## Telegram, Discord and other output

@@ -3228,12 +3228,16 @@ def _history_bits(hit: dict) -> list[str]:
 def _with_tails(row_html: str | None, *tails) -> str | None:
     """A row with each tail added only while it still fits LINE_MAX: a tail
     that would wrap the row onto a second phone line is left for the
-    dashboard rather than breaking the panel's one-fact-a-line."""
+    dashboard rather than breaking the panel's one-fact-a-line. A tail may
+    be a tuple of ALTERNATIVES, longest first: the first that fits is
+    added ("62% of 13 won in 90d", then "61% won")."""
     if not row_html:
         return row_html
     for t in tails:
-        if t and cardkit.width(f"{row_html} · {t}") <= cardkit.LINE_MAX:
-            row_html = f"{row_html} · {t}"
+        for alt in (t if isinstance(t, (tuple, list)) else (t,)):
+            if alt and cardkit.width(f"{row_html} · {alt}") <= cardkit.LINE_MAX:
+                row_html = f"{row_html} · {alt}"
+                break
     return row_html
 
 
@@ -3893,57 +3897,216 @@ def _roster_why(why, word: str = "") -> str:
     return first
 
 
-def _roster_entry(r: dict, added: bool) -> list[str]:
-    """One wallet: 🟢 `{name} proven · +$12.0k realised` or 🔴 `{name} now
-    inconsistent · 9 losses in a row`, then its address whole. A tail (the
-    chain, then the money or the reason) is added only while the line fits
-    a phone (`_with_tails`); the rest is on the dashboard page. An added
-    wallet's realised P&L is its strongest reason; a removed one's is the
-    stored why, and "was" follows when there is room."""
+#: The quality judge's own line for a wallet under the good rung
+#: (`wallet_quality.follow_verdict` / `wallet_roster.judge`): verdict
+#: vocabulary, not words, on a Home-group card.
+_ROSTER_QUALITY_LINE = _re.compile(
+    r"^trader quality [A-Z_]+ — CONSISTENT or better is the line"
+    r"(?: for FOLLOW)?$")
+#: A CAPS verdict word inside a stored reason (never a $TICKER).
+_ROSTER_CAPS = _re.compile(r"(?<![$\w])[A-Z][A-Z_]{2,}\b")
+
+
+def _roster_reason(why, word: str = "", form=None) -> str:
+    """A demotion's (or a promotion's) stored reason in WORDS: its first
+    whole bullet (`_roster_why`), the verdict vocabulary lower-cased, and
+    the judge's bare "trader quality PROMISING — CONSISTENT or better is the
+    line for FOLLOW" said as what moved -- "recent form weak" / "recent
+    form flat" when the 90-day form is the gate that failed (CONSISTENT
+    needs a positive one), else nothing -- "now promising" already says it
+    is under the line, and a GOOD form beside a demotion is never named as
+    its reason."""
+    first = _roster_why(why, word)
+    if _ROSTER_QUALITY_LINE.match(first):
+        f = str(form or "").upper()
+        return f"recent form {f.lower()}" if f in ("WEAK", "FLAT") else ""
+    return _ROSTER_CAPS.sub(
+        lambda m: (m.group(0) if m.group(0) in cardkit.CAPS_OK
+                   else m.group(0).replace("_", " ").lower()), first)
+
+
+def _roster_record(r: dict) -> tuple:
+    """The stored POSITION win rate as `_with_tails` alternatives, longest
+    first: '62% of 13 won in 90d' / '62% won in 90d' from the 90-day pair,
+    then '61% of 44 won' / '61% won' over the recorded lifetime (the
+    unqualified figure is the lifetime one, like 'realised'). Empty when
+    neither was measured -- never 0% for unknown (a measured 0% is a record
+    and prints)."""
+    out = []
+    rate, n = r.get("win_rate_90d_pct"), r.get("graded_90d")
+    if rate is not None and n:
+        out += [f"{float(rate):.0f}% of {int(n)} won in 90d",
+                f"{float(rate):.0f}% won in 90d"]
+    rate, n = r.get("win_rate_pct"), r.get("graded_positions")
+    if rate is not None and n:
+        out += [f"{float(rate):.0f}% of {int(n)} won",
+                f"{float(rate):.0f}% won"]
+    return tuple(out)
+
+
+def _roster_source(s: dict | None) -> tuple:
+    """Where a scan or a play found the wallet, from the structured source
+    the service attached (`wallet_roster._sources`), as `_with_tails`
+    alternatives, longest first: 'via /scan $BONK #4' / 'via /scan $BONK',
+    'via Discovery $WIF', '#3 trader on $WIF', '#2 buyer of $POPCAT' /
+    'early in $POPCAT'. "via", never "first found by": the
+    source is the play (or the newest scan), not necessarily the first
+    sighting. Empty for any other kind (an alert is not a discovery)."""
+    if not s:
+        return ()
+    sym, tok, rank = s.get("symbol"), s.get("token"), s.get("rank")
+    name = (cardkit.tick(sym) if sym else
+            esc(cardkit.short(tok)) if tok else None)
+    kind = s.get("kind")
+    if kind in ("scan", "discovery"):
+        out = "via /scan" if kind == "scan" else "via Discovery"
+        if not name:
+            return (out,)
+        return ((f"{out} {name} #{int(rank)}", f"{out} {name}")
+                if rank is not None else (f"{out} {name}",))
+    if kind == "top_traders":
+        if not name:
+            return ("a top trader",)
+        return ((f"#{int(rank)} trader on {name}",) if rank is not None
+                else (f"top trader on {name}",))
+    if kind == "early_buyer":
+        if not name:
+            return ("early in a winner",)
+        return ((f"#{int(rank)} buyer of {name}", f"early in {name}")
+                if rank is not None else (f"early in {name}",))
+    return ()
+
+
+def _roster_entry(r: dict, kind: str) -> list[str]:
+    """One wallet, then its address whole:
+      🟢 promoted  `{name} proven · +$12.0k realised · via /scan $BONK` (or
+                   `· 61% won` when the source does not fit)
+      🔴 demoted   `{name} now promising · recent form weak · was consistent`
+      💤 quiet     `{name} went quiet · was consistent · dormant`
+      👁️ new       `{name} · +$4.1k realised · #3 trader on $WIF`
+    A tail is added only while the line fits a phone (`_with_tails`); the
+    rest is on the dashboard page."""
     chain = r.get("chain") or "solana"
     where = esc(_chain_name(chain)) if chain != "solana" else None
     word = _roster_word(r.get("after"))
-    why = esc(_roster_why(r.get("why"), str(r.get("after") or "")
-                          .replace("_", " "))) or None
-    if added:
+    before = _roster_word(r.get("before")) or "good"
+    why = esc(_roster_reason(r.get("why"), str(r.get("after") or "")
+                             .replace("_", " "), r.get("recent_form"))) or None
+    who = _roster_who(r)
+    if kind == "added":
+        # Realised first (the money), then where it was found -- the one
+        # fact nothing else on the card says -- then its win rate, whose
+        # short form fits beside a long name when the source does not.
         marker = "buy"
-        line = f"{_roster_who(r)} <b>{word or 'good'}</b>"
-        tails = (where, _roster_realised(r), why)
+        line = f"{who} <b>{word or 'good'}</b>"
+        tails = (where, _roster_realised(r), _roster_source(r.get("source")),
+                 _roster_record(r), why)
+    elif kind == "quiet":
+        marker = "quiet"
+        line = f"{who} went <b>quiet</b>"
+        tails = (where, f"was {before}",
+                 "dormant" if r.get("activity_state") == "DORMANT" else None)
+    elif kind == "new":
+        # Worth watching is the sub line's word for all of them; the line
+        # spends its width on what makes THIS one worth it -- its realised
+        # P&L and where it was found -- and its verdict word last.
+        marker = "seen"
+        line = who
+        tails = (where, _roster_realised(r), _roster_source(r.get("source")),
+                 _roster_record(r), word or None)
     else:
         marker = "sell"
-        line = f"{_roster_who(r)} now <b>{word or 'not good'}</b>"
-        tails = (where, why,
-                 f"was {_roster_word(r.get('before')) or 'good'}")
+        line = f"{who} now <b>{word or 'not good'}</b>"
+        tails = (where, why, f"was {before}")
     prefix = f"{cardkit.MARKER[marker]} "
     line = _with_tails(prefix + line, *tails)[len(prefix):]
     return cardkit.entry(marker, line, r.get("wallet"))
 
 
+def _roster_since(disc: dict) -> str | None:
+    """When the NEW count starts, for the meta: '01:07 UTC' inside a day,
+    '9 Oct 01:07 UTC' past one; None with no cursor (the count then runs
+    from this release, and no time is invented for it)."""
+    since, until = disc.get("since"), disc.get("until")
+    if not since:
+        return None
+    if until and int(until) - int(since) < 86400:
+        return cardkit.clock(since)
+    return f"{cardkit.day(since)} {cardkit.clock(since)}"
+
+
+def _roster_sub(quiet: list, disc: dict | None) -> str | None:
+    """The one summary line under the head, only when there is something
+    the head's '+a −b' does not count: wallets newly judged (a floor said
+    "at least"), how many of them are worth watching, and good wallets
+    that went quiet. Parts are added while the line fits LINE_MAX."""
+    parts = []
+    total = int((disc or {}).get("total") or 0)
+    if total:
+        parts.append(f"{'at least ' if disc.get('at_least') else ''}"
+                     f"{total:,} newly judged")
+        watch = int(disc.get("watch") or 0)
+        if watch:
+            parts.append(f"{'at least ' if disc.get('watch_at_least') else ''}"
+                         f"{watch:,} worth watching")
+    if quiet:
+        parts.append(f"{len(quiet):,} went quiet")
+    line = None
+    for p in parts:
+        cand = p if line is None else f"{line} · {p}"
+        if line is None or cardkit.width(esc(cand)) <= cardkit.LINE_MAX:
+            line = cand
+    return cardkit.sub(line) if line else None
+
+
 def roster_update_card(added: list, removed: list, *,
-                       good: int | None, dashboard: str | None = None) -> str:
-    """'🧭 GOOD WALLETS +2 −1' (CARD SYSTEM v3, DIGEST): the wallets that
-    entered the good category (🟢) and the ones that left it (🔴) since the
-    last card, each its linked name, the verdict's own word and the one fact
-    that says why, then its address whole to copy. At most ROSTER_CARD_ROWS
-    between both sides, the rest counted for the dashboard. The meta says
-    how many are good now -- `good` None is "could not be read", never 0 --
-    and that a removed wallet keeps its record (it is not deleted)."""
+                       good: int | None, dashboard: str | None = None,
+                       quiet=(), discovered: dict | None = None) -> str:
+    """'🧭 GOOD WALLETS +2 −1' (CARD SYSTEM v3, DIGEST): what changed in the
+    good category since the last card, in four kinds -- promoted (🟢),
+    demoted (🔴), went quiet (💤: out by silence, kept, never counted in the
+    '−'), and wallets newly judged from scans and plays (a COUNT on the sub
+    line, naming the best worth watching 👁️). Each entry is its linked
+    name, the verdict's own word and the facts that say why, then its
+    address whole to copy. At most ROSTER_CARD_ROWS entries: one first to
+    each kind that has any (a demotion nobody sees is the half that matters
+    most), then the rest in the same order; the changes past them are
+    counted for the dashboard. The meta says how many are good now --
+    `good` None is "could not be read", never 0 -- and that a wallet that
+    left keeps its record (it is not deleted)."""
     added, removed = list(added or []), list(removed or [])
-    n_rm = min(len(removed), 1 if added else ROSTER_CARD_ROWS)
-    n_add = min(len(added), ROSTER_CARD_ROWS - n_rm)
-    n_rm = min(len(removed), ROSTER_CARD_ROWS - n_add)
-    entries = ([_roster_entry(r, True) for r in added[:n_add]]
-               + [_roster_entry(r, False) for r in removed[:n_rm]])
-    left = len(added) + len(removed) - n_add - n_rm
+    quiet = list(quiet or [])
+    disc = discovered or None
+    sides = [("added", added), ("removed", removed), ("quiet", quiet),
+             ("new", list((disc or {}).get("top") or []))]
+    take = {k: 0 for k, _ in sides}
+    room = ROSTER_CARD_ROWS
+    for k, rows in sides:
+        if rows and room:
+            take[k], room = 1, room - 1
+    for k, rows in sides:
+        more = min(len(rows) - take[k], room)
+        take[k], room = take[k] + more, room - more
+    entries = [_roster_entry(r, k) for k, rows in sides for r in rows[:take[k]]]
+    # The NEW section's rest is its count on the sub line, not "more".
+    left = sum(len(rows) - take[k] for k, rows in sides if k != "new")
     figure = " ".join(x for x in (f"+{len(added)}" if added else "",
                                   f"−{len(removed)}" if removed else "") if x)
     count = (f"{good:,} good now" if good is not None
              else "the good-wallet count could not be read")
+    kept = ("removed and quiet wallets keep their record" if removed and quiet
+            else "removed wallets keep their record" if removed
+            else "quiet wallets keep their record" if quiet else None)
+    new = None
+    if disc and disc.get("total"):
+        when = _roster_since(disc)
+        new = ("judged" + (f" since {when}" if when else "")
+               + ", found by scans and plays")
     return cardkit.card(
         cardkit.head("roster", figure or None),
+        top=[_roster_sub(quiet, disc)],
         panel_html=cardkit.panel(*entries, cardkit.more(left)),
-        foot=[cardkit.meta(dashboard=dashboard, bits=(
-            count, "removed wallets keep their record" if removed else None))],
+        foot=[cardkit.meta(dashboard=dashboard, bits=(count, kept, new))],
         budget=cardkit.DIGEST, name="roster_update_card")
 
 

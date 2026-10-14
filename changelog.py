@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.425",
+        "headline": "Good-wallet updates: promoted, demoted and gone quiet, told apart",
+        "changed": [
+            "The <b>Good Wallets</b> update in the Home group separates promoted 🟢, "
+            "demoted 🔴 and gone quiet 💤 wallets, and counts newly judged ones 👁️.",
+            "A promoted wallet shows where it was found (\"via /scan $BONK\", "
+            "\"#3 trader on $WIF\") and its win rate; a demoted one gives its reason "
+            "in plain words.",
+            "A good wallet that stopped trading is \"gone quiet\", not a removal: it "
+            "keeps its record and is never deleted.",
+            "Newly judged wallets are one count line, naming at most three worth "
+            "watching — never one card per wallet, never repeated.",
+        ],
+    },
+    {
         "version": "2026.09.25.424",
         "headline": "Confluence counts only what wallets kept; Tracked Wallet Performance shows buy size and DCA",
         "changed": [

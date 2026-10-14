@@ -58505,6 +58505,516 @@ def _roster_wallet(tag, k):
     return head + "r" * (40 - len(head)) + f"Z{k:03d}"
 
 
+def _roster_found(wallets, how="scan", *, token=None, symbol="BONK"):
+    """Where wallets were found, through the PRODUCTION writers: a /scan
+    run that kept them (`wallet_discovery.start_run` TELEGRAM + `_persist`,
+    ranked in list order), a top-traders walk (`plays.record`), or nothing
+    but an alert sighting (`registry.observe` WATCH_ALERT)."""
+    from data import plays, registry
+    from services import wallet_discovery as wd
+    tok = token or ("RosterTok" + "t" * 35)
+    if how == "scan":
+        rid = wd.start_run("solana", tok, symbol=symbol, source="TELEGRAM")
+        check("the scan run was opened", bool(rid), True)
+        wd._persist(rid, "solana", [{"wallet": w, "rank": k + 1}
+                                    for k, w in enumerate(wallets)])
+    elif how == "trader":
+        check("the play writer took them", plays.record(
+            "solana", tok, plays.TOP_TRADERS,
+            [{"wallet": w, "rank": k + 1} for k, w in enumerate(wallets)],
+            role=plays.TRADER, symbol=symbol), len(wallets))
+    else:
+        for w in wallets:
+            registry.observe("solana", w, source="WATCH_ALERT", token=tok,
+                             symbol=symbol)
+
+
+@_restores_ops_env
+def test_the_home_group_hears_new_wallets_judged_from_scans_as_one_count_not_a_card_each():
+    """Owner, 2026-10-14: tell the Home group about a wallet "newly
+    DISCOVERED (first observed by a scan/play and judged)" -- "a compact
+    count + top few, or folded into the digest, never one card per wallet"
+    -- and never the same news twice. Twelve wallets a /scan and a
+    top-traders walk found are judged for the first time: ONE card says
+    "12 newly judged · 2 worth watching", names those two (the best first,
+    with its money and where it was found), and the cursor moves so the
+    next pass says nothing. A wallet only an alert named was not discovered
+    by anything and is neither counted nor named."""
+    import asyncio
+    import time as _t
+    from data import engine, nicknames
+    from ops import contract as c, delivery as DEL
+    from services import wallet_roster as WR
+    import config
+    _ops_store("roster-new.db", OPS_ROUTING_ENABLED="0")
+    config.PUBLIC_URL = "https://raytrack.example"
+    now = int(_t.time())
+    WR.build(now=now - 100)
+    check("an empty roster's build starts the new count there",
+          WR._discovery_since(), now - 100)
+    W = lambda k: _roster_wallet("New", k)
+    _roster_found([W(0), W(1)], "trader", token="RosterWif" + "w" * 35,
+                  symbol="WIF")
+    _roster_found([W(k) for k in range(2, 12)], "scan")
+    _roster_found([W(20)], "alert")
+    nicknames.set(W(0), "Joe", by="test")
+    for k in range(12):
+        _roster_put(W(k), _roster_q("PROMISING"),
+                    realised=(4_100.0 if k == 0 else 900.0) if k < 2
+                    else -40.0 * k)
+    _roster_put(W(20), _roster_q("PROMISING"), realised=9_000.0)
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        got = asyncio.run(WR.digest_pass(now + 60))
+        check("one card for all twelve",
+              (got["state"], len(sink.sent), got["discovered"]),
+              ("SENT", 1, 12))
+        check("to the Home group", sink.sent[0]["address"], "-100111")
+        t = sink.sent[0]["text"]
+        lines = t.splitlines()
+        check("no roster change, so line 1 counts none", lines[0],
+              "🧭 <b>GOOD WALLETS</b>")
+        check("the count and how many are worth watching, one line",
+              lines[1], "12 newly judged · 2 worth watching")
+        check("the two worth watching named, the best first -- not twelve",
+              (t.count("<code>"), t.count("👁️"),
+               t.index(W(0)) < t.index(W(1))), (2, 2, True))
+        check("with its money and the play that found it",
+              '">Joe</a> · +$4.1k realised · #1 trader on $WIF' in t, True)
+        check("a wallet not worth watching is counted, never named",
+              W(5) in t, False)
+        check("a wallet only an alert named was not discovered",
+              W(20) in t, False)
+        check("the meta says where the count comes from, and links the "
+              "worth-watching list they are on",
+              ("found by scans and plays" in lines[-1],
+               "/admin/worth-watching" in lines[-1]), (True, True))
+        check("delivered as the roster category", [
+            r["category"] for r in engine.query(
+                "SELECT category FROM ops_deliveries WHERE state='SENT'")],
+              [c.WALLET_ROSTER_UPDATE])
+        check("the cursor moved to the read's end once delivery took it",
+              WR._discovery_since(), now + 60)
+        again = asyncio.run(WR.digest_pass(now + 61 + WR.interval_s()))
+        check("the next pass repeats none of it",
+              (again["state"], len(sink.sent)), ("NOTHING", 1))
+    finally:
+        DEL.SENDER = None
+
+
+@_restores_ops_env
+def test_discoveries_alone_send_nothing_unless_one_is_worth_watching():
+    """The same brief: "do NOT flood with raw candidate discoveries".
+    Wallets newly judged from a scan that are not worth watching send NO
+    card of their own: the cursor stays put and their count rides the next
+    card the roster sends (here a promotion), so nothing is lost and
+    nothing is said twice."""
+    import asyncio
+    import time as _t
+    from ops import delivery as DEL
+    from services import wallet_roster as WR
+    _ops_store("roster-few.db", OPS_ROUTING_ENABLED="0")
+    now = int(_t.time())
+    WR.build(now=now - 100)
+    W = lambda k: _roster_wallet("Few", k)
+    _roster_found([W(k) for k in range(5)], "scan")
+    for k in range(5):
+        _roster_put(W(k), _roster_q("PROMISING"), realised=-25.0)
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        first = asyncio.run(WR.digest_pass(now + 60))
+        check("five not worth watching send nothing",
+              (first["state"], len(sink.sent)), ("NOTHING", 0))
+        check("and their count waits: the cursor did not move",
+              WR._discovery_since(), now - 100)
+        P = W(9)
+        WR.observe("solana", P, _roster_put(P, _roster_q("PROVEN")),
+                   now=now + 70)
+        second = asyncio.run(WR.digest_pass(now + 120))
+    finally:
+        DEL.SENDER = None
+    check("the next roster change carries them",
+          (second["state"], len(sink.sent), second["added"],
+           second["discovered"]), ("SENT", 1, 1, 5))
+    t = sink.sent[0]["text"]
+    check("as a count under the promotion", t.splitlines()[:2],
+          ["🧭 <b>GOOD WALLETS +1</b>", "5 newly judged"])
+    check("naming none of the five", any(W(k) in t for k in range(5)), False)
+    check("and the cursor moved past them", WR._discovery_since(), now + 120)
+
+
+def test_a_wallet_judged_before_this_release_is_never_announced_as_discovered():
+    """`first_assessed_at` is new. Every verdict written before it is NULL
+    and stays NULL when that wallet is re-assessed (new evidence, the TTL,
+    a rules wave): it was not discovered now, so nothing calls it new --
+    not even the first card after the release, when the cursor was never
+    set (it reads 0, because only this release writes the column). No
+    one-time backfill copies `assessed_at` into it, which would have made
+    every old wallet "new"."""
+    import time as _t
+    from data import engine, migrate, wallet_verdicts as V
+    from services import wallet_roster as WR
+    _fresh_store()
+    now = int(_t.time())
+    W = _roster_wallet("Old", 1)
+    _roster_found([W], "scan")
+    _roster_put(W, _roster_q("PROMISING"), realised=5_000.0)
+    # As a row written before the column existed.
+    engine.execute("UPDATE wallet_verdicts SET first_assessed_at=NULL "
+                   "WHERE wallet=?", (W,), write=True)
+    _roster_put(W, _roster_q("PROMISING"), realised=5_200.0, mark="2:2")
+    check("a re-assessment never writes the first-judged time",
+          V.for_alert("solana", [W])[W]["first_assessed_at"], None)
+    check("no cursor yet: it reads 0", WR._discovery_since(), 0)
+    got = WR.discovered(WR._discovery_since(), now + 60)
+    check("the old wallet is not new, even worth watching",
+          (got["total"], got["watch"], got["top"]), (0, 0, []))
+    check("no one-time backfill fills it from assessed_at",
+          any("first_assessed_at" in sql for _k, sql in migrate.DATA_BACKFILLS),
+          False)
+    N = _roster_wallet("Old", 2)
+    _roster_found([N], "scan")
+    _roster_put(N, _roster_q("PROMISING"), realised=700.0)
+    got = WR.discovered(0, now + 60)
+    check("one first judged since the release is",
+          (got["total"], got["watch"], [r["wallet"] for r in got["top"]]),
+          (1, 1, [N]))
+    check("/health counts the first verdicts since the last card",
+          WR.health(now=now)["new_verdicts_since_card"], 1)
+
+
+def test_a_verdicts_first_judged_time_is_written_once_and_never_moved():
+    """When a wallet was FIRST judged is written by the INSERT half of the
+    verdict upsert only: new evidence, the TTL and a rules-version wave all
+    re-assess the row and none moves it. Everything else is still replaced
+    whole -- a later assessment with no win rate has none, never the old
+    one beside a new verdict."""
+    from data import wallet_verdicts as V
+    _fresh_store()
+    W = _roster_wallet("First", 1)
+    q = _roster_q("PROVEN")
+    check("the first verdict is written", V.put(
+        "solana", W, q, evidence_mark="1:1", win_rate_pct=61.4,
+        win_rate_90d_pct=62.0, graded_90d=13, now=1_000), True)
+    V.put("solana", W, q, evidence_mark="2:2", now=2_000)
+    old = V.VERSION
+    V.VERSION = old + 1
+    try:
+        V.put("solana", W, q, evidence_mark="2:2", now=3_000)
+    finally:
+        V.VERSION = old
+    row = V.for_alert("solana", [W])[W]
+    check("first judged at 1000, whatever came after",
+          (row["first_assessed_at"], row["assessed_at"],
+           row["quality_version"]), (1_000, 3_000, old + 1))
+    check("the rest of the row was replaced whole",
+          (row["win_rate_pct"], row["win_rate_90d_pct"], row["graded_90d"]),
+          (None, None, None))
+
+
+@_restores_ops_env
+def test_a_good_wallet_that_went_quiet_is_not_announced_as_a_removal():
+    """Owner, 2026-10-14: a dormant wallet's demotion "never deletes it ...
+    just do not announce dormant pruning as removal". CONSISTENT needs a
+    positive 90-day form, so a good wallet that stops closing positions
+    leaves the roster by SILENCE. Through the production path --
+    `refresh_verdicts` -> `observe` -> `digest_pass` -- the card says it
+    went quiet (💤), counts no '−1', never says 'now promising', and the
+    wallet's verdict and trades stay."""
+    import asyncio
+    import time as _t
+    from data import engine
+    from ops import delivery as DEL
+    from services import (wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as WR)
+    _ops_store("roster-quiet.db", OPS_ROUTING_ENABLED="0")
+    now = int(_t.time())
+    W = _roster_wallet("Quiet", 1)
+    _verdict_wallet_trades(W, now)
+    WR.build(now=now - 10)
+    plan = {"q": _roster_q("CONSISTENT", form="STRONG")}
+    real = Q.iter_wallets
+    Q.iter_wallets = _roster_iter(plan)
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        check("good first", WE.refresh_verdicts([("solana", W)], now=now)
+              ["roster"], {WR.ADDED: 1})
+        asyncio.run(WR.digest_pass(now + 5))
+        _verdict_wallet_trades(W, now, n=1, start=50)
+        plan["q"] = dict(_roster_q("PROMISING", form="QUIET"),
+                         activity={"state": "DORMANT"})
+        check("silence took it off the roster",
+              WE.refresh_verdicts([("solana", W)], now=now + 60)["roster"],
+              {WR.REMOVED: 1})
+        got = asyncio.run(WR.digest_pass(now + 6 + WR.interval_s()))
+    finally:
+        Q.iter_wallets = real
+        DEL.SENDER = None
+    check("its own card, as quiet and not as a removal",
+          (got["state"], len(sink.sent), got["quiet"], got["removed"]),
+          ("SENT", 2, 1, 0))
+    t = sink.sent[1]["text"]
+    check("line 1 counts no removal", t.splitlines()[0],
+          "🧭 <b>GOOD WALLETS</b>")
+    check("said as went quiet, with what it was",
+          ("💤 " in t, "went <b>quiet</b> · was consistent" in t,
+           t.splitlines()[1]), (True, True, "1 went quiet"))
+    check("never 'now promising'", "now <b>" in t, False)
+    check("the meta says it keeps its record",
+          ("quiet wallets keep their record" in t.splitlines()[-1],
+           "removed wallets" in t), (True, False))
+    check("and it does: its verdict and its trades are kept",
+          (engine.scalar("SELECT COUNT(*) FROM wallet_verdicts WHERE "
+                         "wallet=?", (W,), default=0),
+           engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?",
+                         (W,), default=0)), (1, 14))
+    import io
+    ev = [e for e in WR.recent()["events"] if e["change"] == WR.REMOVED]
+    check("the dashboard's change log reads it by the same rule",
+          [e["quiet"] for e in ev], [True])
+    page = io.open("dashboard/web/src/pages/GoodWallets.tsx",
+                   encoding="utf-8").read()
+    check("and says 'Went quiet' there, never 'Removed'",
+          "r.quiet ?" in page and "Went quiet" in page, True)
+
+
+def test_a_vetoed_or_badly_performing_wallet_never_reads_as_quiet():
+    """`went_quiet` is the one rule for the 💤 section, and it claims
+    silence only where silence is the cause: a QUIET 90-day form (or a
+    DORMANT wallet whose form could not be read). A WEAK or FLAT quarter
+    is a record, a DO NOT FOLLOW / POOR / not-a-trader verdict is a veto,
+    a wallet still good is not out at all, and a row from before form and
+    activity were stored is unknown -- none of them is called quiet."""
+    from services import wallet_roster as R
+    _fresh_store()
+    W = lambda k: _roster_wallet("Calm", k)
+
+    def quiet(k, q, act=None):
+        if act:
+            q = dict(q, activity={"state": act})
+        return R.went_quiet(_roster_put(W(k), q))
+    check("no recent form is quiet", quiet(1, _roster_q(
+        "PROMISING", form="QUIET")), True)
+    check("dormant with an unread form is quiet", quiet(2, _roster_q(
+        "PROMISING", form="UNKNOWN"), "DORMANT"), True)
+    check("a weak quarter is not", quiet(3, _roster_q(
+        "PROMISING", form="WEAK"), "DORMANT"), False)
+    check("a flat one is not", quiet(4, _roster_q("PROMISING", form="FLAT")),
+          False)
+    check("a veto is not", quiet(5, _roster_q(
+        "PROMISING", form="QUIET", **_ROSTER_BAD)), False)
+    check("POOR is not", quiet(6, _roster_q("PROMISING", form="QUIET",
+                                            concerns=["POOR"])), False)
+    check("a wallet still good is not", quiet(7, _roster_q(
+        "PROMISING", lifetime="PROVEN", form="QUIET")), False)
+    check("an old row with no form is not", quiet(8, _roster_q("PROMISING")),
+          False)
+
+
+def test_the_good_wallets_card_says_where_a_wallet_was_found_and_its_win_rate():
+    """Owner, 2026-10-14: a promoted wallet's update carries its "source
+    (which scan/token/play found it), verdict, relevant USD evidence
+    (realised PnL, win rate over a window, trades)". Pure render on the
+    rows `_card_rows` builds: where it was found ('via /scan $BONK'), the
+    POSITION win rate with its sample and window ('62% of 13 won in 90d'),
+    each only while the line fits a phone. An unknown win rate prints
+    nothing -- never 0% -- and a measured 0% is a record and prints."""
+    from audit import render
+    base = {"chain": "solana", "change": "ADDED", "at": 1, "before": None,
+            "after": "PROVEN", "why": "44 closed positions",
+            "realised_state": "measured", "graded_positions": 44,
+            "recent_form": "STRONG", "activity_state": "ACTIVE"}
+    found = dict(base, wallet="CardSrc" + "s" * 37, name="Joe",
+                 realised_usd=12_000.0, win_rate_pct=61.4,
+                 win_rate_90d_pct=62.0, graded_90d=13,
+                 source={"kind": "scan", "label": "/scan", "symbol": "BONK",
+                         "token": "Bonk" + "b" * 40, "rank": 4})
+    rate = dict(base, wallet="CardRate" + "r" * 36, name="Ann",
+                realised_usd=None, win_rate_pct=61.4, win_rate_90d_pct=62.0,
+                graded_90d=13, source=None)
+    life = dict(rate, wallet="CardLife" + "l" * 36, name="Bo",
+                win_rate_90d_pct=None, graded_90d=None)
+    t = render.roster_update_card([found, rate, life], [], good=10)
+    check("where it was found, beside its money",
+          '">Joe</a> <b>proven</b> · +$12.0k realised · via /scan $BONK' in t,
+          True)
+    check("the 90-day win rate with its sample",
+          '">Ann</a> <b>proven</b> · 62% of 13 won in 90d' in t, True)
+    check("else the lifetime one",
+          '">Bo</a> <b>proven</b> · 61% of 44 won' in t, True)
+    unknown = dict(life, win_rate_pct=None)
+    u = render.roster_update_card([unknown], [], good=10)
+    check("an unknown win rate prints nothing, never 0%",
+          (" won" in u, "0%" in u), (False, False))
+    check("a measured 0% is a record",
+          "0% of 44 won" in render.roster_update_card(
+              [dict(life, win_rate_pct=0.0)], [], good=10), True)
+    early = render.roster_update_card([dict(rate, source={
+        "kind": "early_buyer", "label": "Early in a winner", "symbol": "WIF",
+        "token": "Wif" + "w" * 41, "rank": 2}, win_rate_90d_pct=None,
+        win_rate_pct=None)], [], good=10)
+    check("an early buyer of a winner says so", "#2 buyer of $WIF" in early,
+          True)
+    alert = render.roster_update_card([dict(unknown, source={
+        "kind": "alert", "label": "Alert", "symbol": "WIF", "token": None,
+        "rank": None})], [], good=10)
+    check("an alert is not a discovery: no 'via'", "via" in alert, False)
+
+
+def test_a_demotion_reason_reads_as_words_not_verdict_codes():
+    """A wallet whose record turned is demoted with the judge's own why --
+    on production "trader quality PROMISING — CONSISTENT or better is the
+    line for FOLLOW", verdict vocabulary that reads like debug output in a
+    Home group. The card says what moved, in words: "recent form weak" when
+    the 90-day form is the gate that failed, no reason at all when the
+    form was fine (a good form is never named as the reason; "now
+    promising" already says it is under the line), and no CAPS
+    word below line 1. Through the production rows: the why `judge` stored
+    on the event, split by `_card_rows`."""
+    import re
+    import time as _t
+    from audit import cardkit, render
+    from services import wallet_roster as R
+    _fresh_store()
+    now = int(_t.time())
+    W = _roster_wallet("Words", 1)
+    _roster_put(W, _roster_q("CONSISTENT", form="STRONG"))
+    R.build(now=now - 10)
+    line = ("trader quality PROMISING — CONSISTENT or better is the line "
+            "for FOLLOW")
+    R.observe("solana", W, _roster_put(W, _roster_q(
+        "PROMISING", form="WEAK", follow=("WATCH", "record", line))), now=now)
+    changes = R.net(R.pending())
+    check("the stored why is the judge's vocabulary",
+          [c["why"] for c in changes], [line])
+    added, removed, quiet = R._card_rows(changes)
+    check("a weak quarter is a demotion, not silence",
+          (len(added), len(removed), len(quiet)), (0, 1, 0))
+    t = render.roster_update_card(added, removed, good=0)
+    check("said in words", "now <b>promising</b> · recent form weak" in t,
+          True)
+    caps = [w for ln in t.splitlines()[1:]
+            for w in re.findall(r"(?<!\$)\b[A-Z]{3,}\b", cardkit.visible(
+                re.sub(r"<code>.*?</code>|<a [^>]*>.*?</a>", "", ln)))
+            if w not in cardkit.CAPS_OK]
+    check("no verdict code below line 1", caps, [])
+    fine = render.roster_update_card(
+        [], [dict(removed[0], recent_form="GOOD")], good=0)
+    check("a good form is never named as the reason",
+          ("recent form" in fine, "CONSISTENT" in fine,
+           "now <b>promising</b> · was consistent" in fine),
+          (False, False, True))
+
+
+def test_refresh_verdicts_stores_the_win_rate_the_good_wallets_card_prints():
+    """Assert the CALL: `refresh_verdicts` -- the one verdict writer --
+    stores the lifetime and 90-day POSITION win rate by the Good list's
+    rule (`wallet_overview._win_record`), and `_card_rows` carries them to
+    the card. A 90D the ledger refused stores NULL -- never a shorter
+    window's figure under the 90D label -- and the card falls back to the
+    lifetime rate."""
+    import inspect
+    import time as _t
+    from audit import render
+    from data import wallet_verdicts as V
+    from services import (wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+    now = int(_t.time())
+    A, B = _roster_wallet("Rate", 1), _roster_wallet("Rate", 2)
+    for w in (A, B):
+        _verdict_wallet_trades(w, now)
+    life = {"state": "measured", "closed_positions": 44,
+            "graded_positions": 44, "winning_positions": 27,
+            "position_win_rate": 61.4, "realised_usd": 42_600.0,
+            "realised_state": "measured"}
+    d90 = {"state": "measured", "closed_positions": 13,
+           "graded_positions": 13, "winning_positions": 8,
+           "position_win_rate": 61.5}
+    refused = {"state": "insufficient", "closed_positions": 6,
+               "graded_positions": 6, "position_win_rate": 50.0,
+               "why": "90D unavailable — RayTrack has been able to see this "
+                      "wallet for 41 days, not 90."}
+
+    def scripted(chain, wallets, now=None):
+        for w in wallets:
+            yield w, {"quality": _roster_q("PROVEN"),
+                      "horizons": {"all": life,
+                                   "90d": d90 if w == A else refused},
+                      "coverage": {"coverage_mode": "backfilled",
+                                   "history_complete": True}}
+    real = Q.iter_wallets
+    Q.iter_wallets = scripted
+    try:
+        WE.refresh_verdicts([("solana", A), ("solana", B)], now=now)
+    finally:
+        Q.iter_wallets = real
+    got = V.for_alert("solana", [A, B])
+    check("stored by the writer: lifetime and 90 days with its sample",
+          [(got[w]["win_rate_pct"], got[w]["win_rate_90d_pct"],
+            got[w]["graded_90d"]) for w in (A, B)],
+          [(61.4, 61.5, 13), (61.4, None, None)])
+    added, _removed, _quiet = R._card_rows([
+        {"chain": "solana", "wallet": w, "change": R.ADDED, "at": now,
+         "before": None, "after": "PROVEN", "why": None} for w in (A, B)])
+    check("the card rows carry what was stored",
+          [(r["win_rate_pct"], r["win_rate_90d_pct"], r["graded_90d"])
+           for r in added], [(61.4, 61.5, 13), (61.4, None, None)])
+    t = render.roster_update_card(added, [], good=2)
+    check("and the card prints it (the short form beside a long line)",
+          t.count("61% won"), 2)
+    check("by the Good list's own rule, called from the writer",
+          "_wo._win_record(" in inspect.getsource(WE.refresh_verdicts), True)
+
+
+@_restores_ops_env
+def test_the_good_wallets_update_reaches_the_home_room_not_the_tracking_groups():
+    """Where the roster card goes, pinned (the brief: "verify the actual
+    routing config"). Ops delivery's home rooms are TELEGRAM_CHAT_IDS; the
+    Godfather group is the home room ONLY when that list is empty; the
+    Track modal's extra groups (TRACKING_GROUP_IDS) never get it -- they
+    are tracking destinations, not ops ones."""
+    import asyncio
+    import importlib
+    import os
+    import time as _t
+    import config
+    from ops import delivery as DEL, destinations as D
+    from services import wallet_roster as WR
+    _ops_store("roster-rooms.db", OPS_ROUTING_ENABLED="0")
+    check("the test sees all three kinds configured",
+          ([str(x) for x in config.CHAT_IDS], bool(config.GODFATHER_CHAT_ID),
+           bool(config.TRACKING_GROUP_IDS)), (["-100111"], True, True))
+    now = int(_t.time())
+    WR.build(now=now - 100)
+    W = lambda k: _roster_wallet("Rooms", k)
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        WR.observe("solana", W(1), _roster_put(W(1), _roster_q("PROVEN")),
+                   now=now)
+        asyncio.run(WR.digest_pass(now + 10))
+        check("only the configured home room",
+              [s["address"] for s in sink.sent], ["-100111"])
+        os.environ["TELEGRAM_CHAT_IDS"] = ""
+        importlib.reload(config)
+        D.sync()
+        WR.observe("solana", W(2), _roster_put(W(2), _roster_q("PROVEN")),
+                   now=now + 20)
+        asyncio.run(WR.digest_pass(now + 30 + WR.interval_s()))
+    finally:
+        DEL.SENDER = None
+    check("with no home room configured, the Godfather group",
+          [s["address"] for s in sink.sent[1:]],
+          [str(config.GODFATHER_CHAT_ID)])
+    check("never a Track-modal group",
+          any(s["address"] in [str(g) for g in config.TRACKING_GROUP_IDS]
+              for s in sink.sent), False)
+
+
 def test_a_good_wallet_is_decided_once_from_its_stored_verdict():
     """ONE definition of good, from STORED verdict columns: trader quality
     CONSISTENT / PROVEN / EXCEPTIONAL, or a PROVEN / EXCEPTIONAL lifetime (a

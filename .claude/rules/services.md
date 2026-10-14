@@ -468,8 +468,55 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   /health. The dispatch subject is the window's own, so a second update
   inside the 3-minute coalescing bucket is never "folded" unseen.
 - One card per `ROSTER_DIGEST_MIN`, netted (added and removed inside the
-  window is nothing), ten rows a section, the two sections sharing the
-  card's room so neither is pushed off.
+  window is nothing), three entries (CARD SYSTEM v3) shared by the kinds
+  below, one first to each kind that has any, so a removal is never
+  pushed off.
+- **Four kinds, one card (owner, 2026-10-14: "distinguish newly
+  discovered, promoted, demoted").** PROMOTED 🟢 (an ADDED event, with
+  where it was found -- `_sources`, the first `found_from` entry of a
+  `DISCOVERY_KINDS` kind -- and the stored win rate); DEMOTED 🔴 (a
+  REMOVED event; `judge`'s bare "trader quality X — CONSISTENT or better
+  is the line" is printed as "recent form weak/flat" when the 90-day form
+  is the failed gate, else no reason ("now promising" says it) -- a good
+  form is never named as the reason); QUIET 💤 (`went_quiet`: a REMOVED
+  event whose current verdict is NOT_GOOD, unvetoed, with recent form
+  QUIET, or DORMANT with an UNKNOWN form -- CONSISTENT needs a positive
+  90-day form, so silence demotes; it is never in the head's "−N", never
+  worded as a removal, and the wallet keeps everything; a WEAK/FLAT
+  quarter, a veto or a NULL-form row is never quiet; `recent()` carries
+  the same flag, so the Good wallets change log says "Went quiet", not
+  "Removed"); NEW 👁️ (below). Do NOT wire
+  WALLET_PROMOTED / WALLET_RETIRED / NEW_WALLET_CANDIDATE for these: they
+  ride this one card (`producers.NOT_WIRED`, the `.396` candidate spam).
+- **NEW = first judged since the last accepted card, found by a scan or a
+  play.** `wallet_verdicts.first_assessed_at` is written by the INSERT half
+  of `V.put` only (a re-assessment, TTL or VERSION wave never moves it) and
+  is NULL on every row from before the column -- NO DATA_BACKFILL from
+  `assessed_at` (every old wallet would read "new"). `discovered(since,
+  until)` is ONE tiered read (roster table / `watch_sql` / not good, best
+  first, `DISCOVERED_MAX`; past it the count is "at least") plus
+  `found_from` per chain, keeping `DISCOVERY_KINDS` (scan, discovery,
+  top_traders, early_buyer -- an alert or tracking sighting is not a
+  discovery). The card shows a COUNT on the sub line ("37 newly judged ·
+  4 worth watching") and names at most `DISCOVERED_TOP` worth watching;
+  never one card per wallet. Discoveries ALONE send a card only when one
+  is worth watching; otherwise NOTHING and the cursor (`schema_meta`
+  `wallet_roster_discovered_at`) stays, so the count rides the next card.
+  The cursor moves to the read's end only when delivery ACCEPTED the card
+  that carried it; unset it reads 0 (only this release writes the
+  column); a fresh store's `build` seeds it, so a rebuilt volume never
+  calls every verdict new. Read only on a LIVE baseline. /health
+  `new_verdicts_since_card` is a ceiling (before the provenance filter).
+  `found_from` swallows a failed source read, so a count can only be
+  under, never over (LIMITATION).
+- **Win rate on the card is stored, never replayed**: `refresh_verdicts`
+  writes `win_rate_pct` (lifetime) and `win_rate_90d_pct` + `graded_90d`
+  through `wallet_overview._win_record` -- the Good list's rule, so a
+  refused 90D or under `WIN_RATE_MIN_GRADED` graded is NULL, never 0%.
+  The card prints "62% of 13 won in 90d", short "62% won in 90d", or the
+  lifetime "61% of 44 won" / "61% won" -- each tail only while the line
+  fits LINE_MAX (`_with_tails` takes alternatives), so a long name keeps
+  its money and drops the rest to the dashboard.
 - **Worth watching is a research list, never a second "good"** (owner,
   2026-10-10: "it shows only one? earlier it was showing 50 ish"; off the
   Good wallets page since the 2026-10-11 spec -- its own page, More ->
@@ -477,8 +524,10 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   `wallet_roster.watch_sql()`: evidence >= `WATCH_FLOOR` (MEASURED), stored
   `realised_usd > 0` (unknown is not a profit), `VETO_SQL` (judge's vetoes,
   NULL-safe) and NOT on the roster -- the two lists never overlap. Never
-  announced, never counted as good. A veto added to `judge` goes in
-  `VETO_SQL` too; the tier test holds them together.
+  announced AS GOOD, never in the "+N", never counted as good; since the
+  2026-10-14 spec the roster card's NEW section names the best NEWLY
+  JUDGED ones under "worth watching" (👁️), and that is all. A veto added
+  to `judge` goes in `VETO_SQL` too; the tier test holds them together.
 - **How a wallet was found never decides good** (same spec). `judge` /
   `is_good` / `watch_sql` read stored verdict columns only -- no
   `found_as`, `found_reason`, play, candidate or registry source; a test

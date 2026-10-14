@@ -143,7 +143,7 @@ The tag is bold CAPS; numbers inside keep their own format ($4.2k, 1h, 3x).
 | tracking | 🔔 | `{n} TRADES · NET {±usd}` (NET only when every trade is priced and it is not zero) / `{n} WALLETS OVER {usd}` (a position crossing; `{n} MILESTONES` without a line) / `MC ▲ 25%` · `PRICE ▲ 18%` · `LIQUIDITY ▼ 50%` · `VOLUME 7.1x` / wallet card: `{n} SCORES MOVED` |
 | confluence | 🔥 | `CONFLUENCE {usd}` / `CONFLUENCE AT LEAST {usd}` (a member partly unpriced) / `STRONG CONFLUENCE {usd}` (4+ independent; dropped first when line 1 would pass 40) |
 | distribution | 🔻 | `DISTRIBUTION {usd}` (same three forms) |
-| roster | 🧭 | `GOOD WALLETS +{a} −{b}` |
+| roster | 🧭 | `GOOD WALLETS +{a} −{b}` (+ promoted, − demoted; a wallet that went QUIET is never in the −; no figure when neither) |
 | incident / repaired / repair_failed / degraded | 🚨 / ✅ / ❌ / 🟡 | `INCIDENT` … · subject |
 | qa / ops_signal / digest / usage / notice | 🧪 / 📡 / 🧾 / 🔋 / ℹ️ | `QA 2 FAILED`, `{CATEGORY}`, `OPS DIGEST`, `USAGE 82%`, `{EVENT}` |
 
@@ -163,8 +163,10 @@ tracked category's note).
 
 Digest markers (`MARKER`): 🟢 buy · ➕ add · 🔴 sell · 🚪 exit · 📤 moved
 out · 🏁 milestone · 👁️ seen (a sighting that was not a trade: a scan
-holder, a top trader, an early buyer -- never counted as a trade). Crowd
-lists use "1." "2." "3.".
+holder, a top trader, an early buyer -- never counted as a trade; on the
+roster card a wallet newly judged and worth watching) · 💤 quiet (a good
+wallet out of the roster by silence -- no 90-day form, or dormant -- kept,
+never worded as a removal). Crowd lists use "1." "2." "3.".
 
 Buttons: 📋 copy · 🔔 start tracking · ⚙️ tracking on / edit · ⏸ pause ·
 ▶️ resume · 🛑 stop or destructive. Paging: "‹ Prev", "Next ›", "‹ Back".
@@ -598,9 +600,16 @@ Porting order, one family per commit, the full suite each time:
 5. DONE `tracking_update` (copy CA + the panel's controls,
    `render.tracking_update_keyboard`; the token page as Dashboard),
    `wallet_track_update` (copy wallet; `Wallet <code>` in the foot),
-   `roster_update_card` (three wallets between both sides, a removal always
-   keeps one; the count and "removed wallets keep their record" in the
-   meta; the good-wallets page as Dashboard, `wallet_roster._dashboard`).
+   `roster_update_card` (three wallets between promoted 🟢, demoted 🔴,
+   went quiet 💤 and newly judged 👁️ -- one first to each kind that has
+   any, so a removal always keeps one; a sub line "{N} newly judged · {W}
+   worth watching · {Q} went quiet" (a floor says "at least"); tails
+   while they fit: realised, where it was found ("via /scan $BONK", "#3
+   trader on $WIF"), the position win rate ("62% of 13 won in 90d" /
+   "61% won"), a demotion's reason in words ("recent form weak", never
+   the judge's CAPS line); the count, who keeps their record and "judged since
+   {time}, found by scans and plays" in the meta; the good-wallets page as
+   Dashboard, `wallet_roster._dashboard`).
 6. DONE `render.volume_surge_card`, `render.coordinated_card` (pure, called
    from `wallet_alpha_alerts`, keyboards in the dispatch meta: [📋 Copy CA] /
    [📋 Copy funder][📋 Copy CA]).

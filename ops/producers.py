@@ -350,9 +350,14 @@ WIRED: dict = {
         "wallet_alpha_alerts.roster_update",
         "the wallets that entered and left the good category since the "
         "last update (services/wallet_roster, decided from stored "
-        "verdicts), as ONE periodic card; a wallet that came and went "
-        "inside the window is netted out, and a re-assessment wave after "
-        "a rules change is recorded silently, never announced"),
+        "verdicts) -- promoted, demoted, and gone QUIET (kept, never "
+        "worded as a removal) -- plus a COUNT of wallets newly judged "
+        "from scans and plays naming the best worth watching, as ONE "
+        "periodic card; a wallet that came and went inside the window is "
+        "netted out, and a re-assessment wave after a rules change is "
+        "recorded silently, never announced. WALLET_PROMOTED / "
+        "WALLET_RETIRED / NEW_WALLET_CANDIDATE stay unwired: those "
+        "sections ride this one card"),
     c.WHALE_BUY: ("wallet_alert",
                   "audit/watch.py judges it and data.record.watch_alert "
                   "records it"),

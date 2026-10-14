@@ -50,6 +50,9 @@ interface RosterEvent {
   after: string | null;
   why: string | null;
   silent: boolean;
+  /** A removal by SILENCE (`wallet_roster.went_quiet`): the Home group's
+   *  card said "went quiet", so the page never says "Removed". */
+  quiet?: boolean;
   announced_at: number | null;
 }
 
@@ -101,9 +104,13 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
       ) },
     { key: "change", label: "Change",
       cell: (r) => (
-        <Badge tone={r.change === "ADDED" ? "ok" : "bad"}>
-          {r.change === "ADDED" ? "Added" : "Removed"}
-        </Badge>
+        r.change === "ADDED" ? <Badge tone="ok">Added</Badge>
+          : r.quiet ? (
+            <Badge tone="muted"
+                   title="No recent form, or dormant: out of the good category by silence, not by its record. It keeps everything.">
+              Went quiet
+            </Badge>
+          ) : <Badge tone="bad">Removed</Badge>
       ) },
     { key: "moved", label: "Before → after",
       cell: (r) => (
@@ -125,7 +132,7 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
   ];
   return (
     <Panel title="Good wallets — recent changes" live={live}
-           note="added to or removed from the good category, newest first">
+           note="added to, removed from or gone quiet from the good category, newest first">
       <Body live={live} rows={3}>
         {(d) => (
           <>

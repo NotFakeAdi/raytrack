@@ -1059,6 +1059,26 @@ ALERT_FIXTURES += [
        lambda: _roster(added=False, many=True), budget="digest",
        kind="roster", group="5B Digests",
        renderer="render.roster_update_card"),
+    _f("good wallets roster · went quiet, kept",
+       lambda: _roster(added=False, quiet=True), budget="digest",
+       kind="roster", group="5B Digests",
+       renderer="render.roster_update_card",
+       note="a dormant wallet out by silence: 💤, never counted in −N"),
+    _f("good wallets roster · new wallets judged from scans",
+       lambda: _roster(added=False, demoted=False, good=58,
+                       new=_roster_new()),
+       budget="digest", kind="roster", group="5B Digests",
+       renderer="render.roster_update_card",
+       note="discoveries alone send only when one is worth watching"),
+    _f("good wallets roster · all four sections",
+       lambda: _roster(quiet=True, new=_roster_new()), budget="digest",
+       kind="roster", group="5B Digests",
+       renderer="render.roster_update_card"),
+    _f("good wallets roster · new count is a floor",
+       lambda: _roster(added=False, demoted=False, new=_roster_new(
+           1000, watch=12, at_least=True, top=1)), budget="digest",
+       kind="roster", group="5B Digests",
+       renderer="render.roster_update_card"),
 ]
 
 
@@ -1479,29 +1499,115 @@ def _wallet_update(**over):
         render.copy_row(sub["wallet"]))}
 
 
-def _roster(added=True, good=57, many=False):
+#: Mints a roster source names (a /scan of BONK, a top-traders walk of WIF).
+_BONK = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+_WIF = "EKpQGSJtjMFqKZ9KQanSqYXRcF8fBopzLHYxdM65zcjm"
+#: When the roster's NEW count starts (2026-10-14 01:07 UTC).
+_ROSTER_SINCE = 1791940020
+
+
+def _roster_row(chain, wallet, change, before, after, why, *, name=None,
+                realised=None, state="measured", graded=None, wr=None,
+                wr90=None, graded90=None, form=None, activity=None,
+                source=None, at=_ROSTER_SINCE + 1800):
+    """One row with exactly the keys `wallet_roster._card_rows` builds: the
+    netted change (`net`: chain, wallet, change, at, before, after, why),
+    the nickname, the stored record (`_ROW_FIELDS`) and, for an ADDED one,
+    `source` -- the structured `found_from` entry (`_sources`)."""
+    row = {"chain": chain, "wallet": wallet, "change": change, "at": at,
+           "before": before, "after": after, "why": why, "name": name,
+           "realised_usd": realised,
+           "realised_state": state if realised is not None else "not_measured",
+           "graded_positions": graded, "win_rate_pct": wr,
+           "win_rate_90d_pct": wr90, "graded_90d": graded90,
+           "recent_form": form, "activity_state": activity}
+    if change == "ADDED":
+        row["source"] = source
+    return row
+
+
+def _roster_src(kind, token, symbol, rank):
+    """`wallet_roster._sources`' shape: the first DISCOVERY-kind entry of
+    `found_from.for_wallets`, its label from `found_from.LABELS`."""
+    labels = {"scan": "/scan", "discovery": "Discovery",
+              "top_traders": "Top traders", "early_buyer": "Early in a winner"}
+    return {"kind": kind, "label": labels[kind], "symbol": symbol,
+            "token": token, "rank": rank}
+
+
+#: The judge's production why for a wallet under the good rung (the follow
+#: verdict's first bullet, `wallet_quality.follow_verdict`).
+_UNDER_LINE = ("trader quality PROMISING — CONSISTENT or better is the line "
+               "for FOLLOW")
+
+
+def _roster_new(total=37, *, watch=4, at_least=False, top=2):
+    """`wallet_roster.discovered`'s shape: the count of wallets first judged
+    since the cursor that a scan or a play found, the worth-watching
+    count, and the top few worth watching with the same row keys."""
+    rows = [{"chain": "solana", "wallet": CALID, "name": "calid",
+             "after": "PROMISING", "realised_usd": 4_100.0,
+             "realised_state": "measured", "graded_positions": 21,
+             "win_rate_pct": 57.1, "win_rate_90d_pct": 60.0,
+             "graded_90d": 10, "recent_form": "GOOD",
+             "activity_state": "ACTIVE",
+             "source": _roster_src("top_traders", _WIF, "WIF", 3)},
+            {"chain": "solana", "wallet": FUNDER, "name": None,
+             "after": "INCONSISTENT", "realised_usd": 1_250.0,
+             "realised_state": "partial", "graded_positions": 14,
+             "win_rate_pct": 42.9, "win_rate_90d_pct": None,
+             "graded_90d": None, "recent_form": "FLAT",
+             "activity_state": "RECENT",
+             "source": _roster_src("scan", _BONK, "BONK", 7)}]
+    return {"since": _ROSTER_SINCE, "until": _ROSTER_SINCE + 5400,
+            "total": total, "at_least": at_least, "good": 0, "watch": watch,
+            "watch_at_least": False, "top": rows[:top]}
+
+
+def _roster(added=True, good=57, many=False, quiet=False, new=None,
+            demoted=True):
     """M15 through `render.roster_update_card` on the rows
-    `wallet_roster._card_rows` builds. `many`: thirty removals, the busiest
-    window -- three shown, the rest counted for the dashboard."""
+    `wallet_roster._card_rows` and `discovered` build. `many`: thirty
+    removals, the busiest window -- three shown, the rest counted for the
+    dashboard. `quiet`: a good wallet that went quiet (dormant, no 90-day
+    form). `new`: the NEW section (`_roster_new`). `demoted` False: no
+    record turned in the window."""
     from audit import render
-    ins = [{"chain": "solana", "wallet": UNCLE, "name": "UncleWhale",
-            "after": "PROVEN", "realised_usd": 12_000.0,
-            "realised_state": "measured", "why": "44 closed positions"},
-           {"chain": "base", "wallet": EVM_BUYER, "name": None,
-            "after": "CONSISTENT", "realised_usd": 2_300.0,
-            "realised_state": "partial", "why": "61% of 52 positions won"},
-           {"chain": "solana", "wallet": WHALE2, "name": None,
-            "after": "CONSISTENT", "realised_usd": None,
-            "why": "61% of 52 positions won"}]
-    removed = [{"chain": "solana", "wallet": OTHER, "name": None,
-                "before": "CONSISTENT", "after": "INCONSISTENT",
-                "why": "record turned: 9 losses in a row"}]
+    ins = [_roster_row("solana", UNCLE, "ADDED", None, "PROVEN",
+                       "44 closed positions; profit factor 2.1",
+                       name="UncleWhale", realised=12_000.0, graded=44,
+                       wr=61.4, wr90=62.0, graded90=13, form="STRONG",
+                       activity="ACTIVE",
+                       source=_roster_src("scan", _BONK, "BONK", 4)),
+           _roster_row("base", EVM_BUYER, "ADDED", "PROMISING", "CONSISTENT",
+                       "52 closed positions; profit factor 1.7",
+                       realised=2_300.0, state="partial", graded=52, wr=61.5,
+                       form="GOOD", activity="ACTIVE",
+                       source=_roster_src("top_traders", PEPE, "PEPE", 3)),
+           _roster_row("solana", WHALE2, "ADDED", None, "CONSISTENT",
+                       "61 closed positions; profit factor 1.9",
+                       realised=5_100.0, graded=61, wr=57.4, form="GOOD",
+                       activity="RECENT")]
+    removed = [_roster_row("solana", OTHER, "REMOVED", "CONSISTENT",
+                           "PROMISING", _UNDER_LINE, realised=3_100.0,
+                           graded=40, wr=52.5, form="WEAK",
+                           activity="ACTIVE")]
     if many:
         removed = [dict(removed[0], wallet=f"Gone{k:02d}" + "g" * 36
                         + f"{k:04d}") for k in range(30)]
+    calm = ([_roster_row("solana", CALID, "REMOVED", "CONSISTENT",
+                         "PROMISING", _UNDER_LINE, name="calid",
+                         realised=8_800.0, graded=48, wr=58.3,
+                         form="QUIET", activity="DORMANT")]
+            if quiet else [])
+    # `prepare`'s link: the good-wallets page, or the worth-watching list
+    # on a card that is only wallets newly judged.
+    page = ("good-wallets" if (added or demoted or quiet)
+            else "worth-watching")
     return render.roster_update_card(
-        ins if added else [], removed, good=good,
-        dashboard=f"{DASH}/admin/good-wallets"), None
+        ins if added else [], removed if demoted else [], good=good,
+        dashboard=f"{DASH}/admin/{page}", quiet=calm,
+        discovered=new), None
 
 
 async def _capture_alpha(fn, *args, **kwargs):

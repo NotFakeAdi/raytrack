@@ -315,6 +315,7 @@ def refresh_verdicts(pairs, now: int | None = None,
     wallet is re-classified and keeps its row.
     """
     from data import wallet_verdicts as V
+    from services import wallet_overview as _wo
     from services import wallet_quality as Q
     t = int(now or _now())
     by_chain: dict[str, list] = {}
@@ -342,13 +343,27 @@ def refresh_verdicts(pairs, now: int | None = None,
             silent = _roster_silent()
         for addr, got in Q.iter_wallets(ch, todo, now=t):
             q = got.get("quality") or {}
-            life = (got.get("horizons") or {}).get("all") or {}
+            hz = got.get("horizons") or {}
+            life = hz.get("all") or {}
             reason, mark = due.get(addr, ("new", None))
+            # The win rate the roster card prints, by the Good list's ONE
+            # rule (`wallet_overview._win_record`): a refused 90D or too few
+            # graded positions stores NULL -- never 0%, never a shorter
+            # window's figure under the 90D label.
+            wr_life = _wo._win_record(life or None, "all")
+            wr_90 = _wo._win_record(hz.get("90d"), "90d")
+            ok_90 = wr_90.get("state") == "measured"
             if V.put(ch, addr, q, evidence_mark=mark,
                      realised_usd=life.get("realised_usd"),
                      realised_state=life.get("realised_state"),
                      graded_positions=life.get("graded_positions"),
-                     coverage=got.get("coverage") or {}, now=t):
+                     coverage=got.get("coverage") or {},
+                     win_rate_pct=(wr_life.get("win_rate")
+                                   if wr_life.get("state") == "measured"
+                                   else None),
+                     win_rate_90d_pct=wr_90.get("win_rate") if ok_90 else None,
+                     graded_90d=wr_90.get("graded") if ok_90 else None,
+                     now=t):
                 out["assessed"] += 1
                 out["reasons"][reason] = out["reasons"].get(reason, 0) + 1
                 change = _roster_observe(ch, addr, before.get(addr),

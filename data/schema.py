@@ -2111,6 +2111,19 @@ CREATE TABLE IF NOT EXISTS wallet_verdicts (
   -- and newest assessment that called it DORMANT; never cleared by `put`.
   dormant_first_at  INT_,
   dormant_last_at   INT_,
+  -- When this wallet was FIRST judged: written by the INSERT half of the
+  -- upsert only, so a re-assessment never moves it. NULL on a row judged
+  -- before the column existed -- unknown, never backfilled from
+  -- assessed_at (that would make every old wallet look newly found to the
+  -- roster card's "newly judged" count).
+  first_assessed_at INT_,
+  -- The POSITION win rate (`wallet_overview._win_record`: graded completed
+  -- positions closed at a profit), lifetime and over 90 days, with the 90
+  -- days' graded count. NULL when the window was refused or held fewer than
+  -- WIN_RATE_MIN_GRADED graded positions: no figure, never 0%.
+  win_rate_pct      REAL_,
+  win_rate_90d_pct  REAL_,
+  graded_90d        INT_,
   PRIMARY KEY (chain, wallet)
 )"""
 
@@ -2469,6 +2482,9 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wmetrics_span ON wallet_metrics(span, computed_at)",
     # The evaluator's TTL sweep and the dashboard's "how old are verdicts".
     "CREATE INDEX IF NOT EXISTS ix_wverdicts_assessed ON wallet_verdicts(assessed_at)",
+    # The roster card's "new from scans and plays" read: verdicts first
+    # judged since the last accepted card.
+    "CREATE INDEX IF NOT EXISTS ix_wverdicts_first ON wallet_verdicts(first_assessed_at)",
     # The roster digest's pending read, the dashboard's latest changes and
     # the 180-day bound; and one wallet's own history of changes.
     "CREATE INDEX IF NOT EXISTS ix_roster_ev_pending ON wallet_roster_events(announced_at, silent, id)",

@@ -194,6 +194,13 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # DORMANT, kept after the characteristic goes (see the schema comment).
     ("wallet_verdicts", "ADD COLUMN dormant_first_at INT_"),
     ("wallet_verdicts", "ADD COLUMN dormant_last_at INT_"),
+    # The roster card's discovered section and win rate; see the schema.
+    # NO DATA_BACKFILL for first_assessed_at: copying assessed_at would make
+    # every wallet judged before this release read as newly discovered.
+    ("wallet_verdicts", "ADD COLUMN first_assessed_at INT_"),
+    ("wallet_verdicts", "ADD COLUMN win_rate_pct REAL_"),
+    ("wallet_verdicts", "ADD COLUMN win_rate_90d_pct REAL_"),
+    ("wallet_verdicts", "ADD COLUMN graded_90d INT_"),
 
     # ---- metrics ---- entry quality per buy (section 14), persistence
     # (17), exit efficiency, and the aggregate's version; see the schema.

@@ -362,8 +362,10 @@ def supported(chain: str) -> tuple[bool, str | None]:
 async def walk_solana(mint: str, *, newest: int | None = None,
                       earliest: int | None = None,
                       sig_budget: int | None = None,
-                      pause_s: float = 0.0) -> dict:
-    """The mint's history, bounded: {"state", "why", "txs", "coverage"}.
+                      pause_s: float = 0.0,
+                      earliest_first: bool = False) -> dict:
+    """The mint's history, bounded: {"state", "why", "txs", "coverage",
+    "earliest_sigs", "earliest_complete"}.
 
     Signatures first (cheap: 1,000 per call), then the enhanced parse of
     the newest slice and the earliest slice. A failure part-way keeps what
@@ -375,6 +377,14 @@ async def walk_solana(mint: str, *, newest: int | None = None,
     winner excavation wants the launch only), and `pause_s` is slept
     between consecutive provider calls: each call opens its own 4-rps
     client, so nothing else spaces calls ACROSS them.
+
+    `earliest_first` parses the EARLIEST slice before the newest (the
+    winner excavation: the launch is what it cannot get anywhere else, and
+    parsed last, one refused newest page lost the first buyers and forced a
+    full re-walk -- the "more wallets" review). The slices themselves are
+    the same; only the order, and so which one a refusal cuts, changes.
+    `earliest_complete` says every signature of a non-empty earliest slice
+    was parsed.
     """
     from providers import solana_history
     budget = sig_calls() if sig_budget is None else int(sig_budget)
@@ -413,7 +423,14 @@ async def walk_solana(mint: str, *, newest: int | None = None,
     txs: list = []
     parse_calls = 0
     parse_failed = False
-    for which, part in (("newest", newest), ("earliest", earliest)):
+    # The earliest slice's signatures that were parsed: the winner
+    # excavation takes a launch's first buyers from THESE only, because the
+    # newest slice's buyers sit after an unread gap and are not "first".
+    earliest_read: list = []
+    order = (("newest", newest), ("earliest", earliest))
+    if earliest_first:
+        order = order[::-1]
+    for which, part in order:
         if not part:
             continue
         read_here = 0
@@ -436,6 +453,8 @@ async def walk_solana(mint: str, *, newest: int | None = None,
             slices.append({"which": which, "signatures": read_here,
                            "from_ts": min(span) if span else None,
                            "to_ts": max(span) if span else None})
+            if which == "earliest":
+                earliest_read = part[:read_here]
         if parse_failed:
             break
     parsed = sum(s["signatures"] for s in slices)
@@ -448,8 +467,12 @@ async def walk_solana(mint: str, *, newest: int | None = None,
     # empty walk (complete, zero trades).
     if fail_state and not txs:
         return {"state": fail_state, "why": stopped, "txs": [],
-                "coverage": cov}
-    return {"state": OK, "why": None, "txs": txs, "coverage": cov}
+                "coverage": cov, "earliest_sigs": [],
+                "earliest_complete": False}
+    return {"state": OK, "why": None, "txs": txs, "coverage": cov,
+            "earliest_sigs": earliest_read,
+            "earliest_complete": bool(earliest)
+            and len(earliest_read) == len(earliest)}
 
 
 def _coverage(sigs, calls, budget, reached_start, slices, parse_calls,
@@ -1256,8 +1279,18 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
 
     `origin` (`_origin`) is the door the walk came through: a walk a /scan
     or a Discovery run asked for carries that run's id on every sighting,
-    so the provenance stays in `wallet_observations`, the one store."""
+    so the provenance stays in `wallet_observations`, the one store.
+
+    A WINNER walk's traders (origin `top_traders_queue.WINNER`) are the one
+    exception to "a person asked": they join the line BEHIND every person's
+    scan and never push one out (`wallet_backfill.request(winner=True)`;
+    the adversarial review of "more wallets")."""
     org = origin or {}
+    try:
+        from services.top_traders_queue import WINNER as _WINNER
+    except Exception:                                        # noqa: BLE001
+        _WINNER = None
+    winner = bool(_WINNER) and org.get("origin") == _WINNER
     try:
         from services import wallet_backfill as _bf
         from services.wallet_discovery import DISCOVERY_BACKFILL_PRIORITY
@@ -1320,7 +1353,8 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
                 got = _bf.request(chain, w,
                                   priority=DISCOVERY_BACKFILL_PRIORITY,
                                   reason=f"top traders run #{run_id}",
-                                  requested_by="discovery", scan=True)
+                                  requested_by="discovery", scan=True,
+                                  winner=winner)
                 state = got.get("state")
                 if state in (_bf.QUEUED, _bf.RUNNING):
                     queued += 1
@@ -1331,14 +1365,25 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
 
 
 async def execute(run_id: int, chain: str, token: str, *,
-                  pause_s: float = 0.0) -> dict:
+                  pause_s: float = 0.0, sig_budget: int | None = None,
+                  keep_walk: bool = False,
+                  earliest_first: bool = False) -> dict:
     """Walk, price, rank, adopt, store. Never raises: a failure is a FAILED
     run with its reason, which is what Scan History and the page show.
-    `pause_s` paces a background walk's provider calls (`walk_solana`)."""
+    `pause_s` paces a background walk's provider calls (`walk_solana`).
+
+    `sig_budget` overrides the signature calls (the winner excavation walks
+    up to 30 to reach the LAUNCH), and `keep_walk` hands the raw walk back
+    under "walk" -- so the excavation takes the launch's first buyers from
+    the SAME walk this ranked, one walk per winner instead of two (owner,
+    2026-10-14: "I need more wallets"). `earliest_first` parses the launch
+    slice first (`walk_solana`)."""
     from services import wallet_discovery as _wd
     began = time.time()
     key = (chain, token)
     _ACTIVE.add(key)
+    walk = None
+    kept = (lambda w: {"walk": w} if keep_walk else {})
     # Read once: the asking run (a /scan's or a Discovery run's) and the
     # door, kept on the run's context and carried onto every sighting.
     ctx = _context_of(run_id)
@@ -1352,7 +1397,8 @@ async def execute(run_id: int, chain: str, token: str, *,
     try:
         walk = await walk_solana(token, newest=budget["newest_pages"],
                                  earliest=budget["earliest_pages"],
-                                 pause_s=pause_s)
+                                 sig_budget=sig_budget, pause_s=pause_s,
+                                 earliest_first=earliest_first)
         cov = walk["coverage"]
         if walk["state"] != OK:
             out = {"state": walk["state"], "why": walk.get("why"),
@@ -1363,7 +1409,7 @@ async def execute(run_id: int, chain: str, token: str, *,
                            duration_ms=int((time.time() - began) * 1000),
                            status=_wd.FAILED,
                            error=str(walk.get("why") or walk["state"])[:300])
-            return {"run_id": run_id, **out}
+            return {"run_id": run_id, **out, **kept(walk)}
         legs = legs_of(walk["txs"], token)
         trades = await price_legs(legs)
         ranked = rank(trades, token, coverage=cov, limit=size)
@@ -1416,7 +1462,7 @@ async def execute(run_id: int, chain: str, token: str, *,
             # and a bare {"kind"} here erased who asked and from where.
             _wd.set_token(run_id, symbol=symbol,
                           token_context={**ctx, "kind": "top_traders"})
-        return {"run_id": run_id, **out}
+        return {"run_id": run_id, **out, **kept(walk)}
     except Exception as e:                                   # noqa: BLE001
         why = f"{type(e).__name__}: {str(e)[:200]}"
         print("[toptraders]", why)
@@ -1426,7 +1472,8 @@ async def execute(run_id: int, chain: str, token: str, *,
                                                "candidate_cap": size}},
                        duration_ms=int((time.time() - began) * 1000),
                        status=_wd.FAILED, error=why)
-        return {"run_id": run_id, "state": FAILED, "why": why, "rows": []}
+        return {"run_id": run_id, "state": FAILED, "why": why, "rows": [],
+                **(kept(walk) if walk is not None else {})}
     finally:
         _ACTIVE.discard(key)
         # The slot is free: close the requests this walk answered and let

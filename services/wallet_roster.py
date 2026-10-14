@@ -182,6 +182,26 @@ def veto(v: dict | None) -> str | None:
     return None
 
 
+#: The follow basis of a "not yet" DO_NOT_FOLLOW: data too thin to trust,
+#: one hit in a tiny sample -- missing history, not a bad record.
+NOT_YET_BASIS = "insufficient_evidence"
+
+
+def hard_veto(v: dict | None) -> str | None:
+    """`veto` WITHOUT the "not yet" one: a DO_NOT_FOLLOW whose basis is
+    NOT_YET_BASIS is not a hard veto, because a deeper read is exactly what
+    answers it (the promising deep read, `wallet_backfill.promising_sql`).
+    Still `judge`'s ONE rule -- this only names which of its answers is
+    final; `HARD_VETO_SQL` is its SQL twin, and a test holds them together
+    (the adversarial review of "more wallets": `promising_sql` wrote the
+    vetoes out by hand, so a veto added to `judge` would not reach it)."""
+    got = veto(v)
+    if (got == VETO_DO_NOT_FOLLOW
+            and (v or {}).get("follow_basis") == NOT_YET_BASIS):
+        return None
+    return got
+
+
 #: How a GOOD verdict got there (`judge`'s `route`): trader quality
 #: CONSISTENT+, lifetime PROVEN+, or the QUIET route -- a lifetime
 #: CONSISTENT+ record whose 90-day form is silence (`quiet_route`).
@@ -270,7 +290,7 @@ def judge(v: dict | None, *, quiet: bool = True) -> dict:
         return {"state": NOT_GOOD, "label": "NOT A TRADER", "route": None,
                 "why": follow_why or "infrastructure or a non-trading wallet"}
     if vetoed == VETO_DO_NOT_FOLLOW:
-        if v.get("follow_basis") == "insufficient_evidence":
+        if v.get("follow_basis") == NOT_YET_BASIS:
             # Thin data, worded "not yet": missing history is not a bad
             # record, and the card must not say it is one.
             label = "NOT YET"
@@ -405,9 +425,25 @@ def silent_form(form: str | None, activity: str | None,
 
 #: The veto `judge` applies before any rung, as SQL. NULL-safe: a verdict
 #: with no follow verdict or no concerns is not vetoed by its absence.
-VETO_SQL = ("COALESCE(v.follow_state, '') <> 'DO_NOT_FOLLOW' "
-            "AND COALESCE(v.follow_basis, '') <> 'not_a_trader' "
-            "AND COALESCE(CAST(v.concerns AS TEXT), '') NOT LIKE '%\"POOR\"%'")
+#: Built from ONE set of parts with `HARD_VETO_SQL`, so a veto added to
+#: `veto` is added once here and reaches both.
+_NOT_A_TRADER_SQL = "COALESCE(v.follow_basis, '') <> 'not_a_trader'"
+_NOT_POOR_SQL = ("COALESCE(CAST(v.concerns AS TEXT), '') "
+                 "NOT LIKE '%\"POOR\"%'")
+
+
+def veto_sql(*, not_yet: bool = True) -> str:
+    """`veto` as SQL over alias `v` (True = no veto holds). `not_yet=False`
+    is `hard_veto`'s twin: a DO_NOT_FOLLOW on NOT_YET_BASIS does not veto."""
+    dnf = ("COALESCE(v.follow_state, '') <> 'DO_NOT_FOLLOW'" if not_yet else
+           "NOT (COALESCE(v.follow_state, '') = 'DO_NOT_FOLLOW' AND "
+           f"COALESCE(v.follow_basis, '') <> '{NOT_YET_BASIS}')")
+    return f"{dnf} AND {_NOT_A_TRADER_SQL} AND {_NOT_POOR_SQL}"
+
+
+VETO_SQL = veto_sql()
+#: `hard_veto` as SQL: what the promising deep read excludes.
+HARD_VETO_SQL = veto_sql(not_yet=False)
 
 #: On the roster, as SQL over alias `v` (the roster ROW, never a re-reading).
 ON_ROSTER_SQL = ("EXISTS (SELECT 1 FROM wallet_roster r0 WHERE "

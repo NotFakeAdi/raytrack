@@ -12040,6 +12040,384 @@ def _dorm_pages(who, tok, stamps):
     return pages
 
 
+def test_review_more_wallets_a_winner_walk_never_pushes_back_or_drops_a_persons_scan():
+    """The adversarial review of "more wallets", defect 1. A winner walk
+    (the alpha loop's, nobody asked) queued its ~90 traders into the scan
+    line as the NEWEST scan, so a /scan somebody ran 15 minutes earlier
+    waited hours behind them -- and at SCAN_LINE_MAX `_make_scan_room`
+    dropped that person's unread wallets ("not read"). Winner rows now sort
+    behind every person's scan, may drop only another winner row (else
+    NOT_QUEUED), go first when a person needs room, and never re-mark a row
+    a person's scan is waiting on. Through `top_traders.adopt`, the walk's
+    own path."""
+    import time
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb
+    from services import top_traders as TT, top_traders_queue as Q
+    personal, saved = _personal_sandbox()
+    now = int(time.time())
+    P1, P2, P3, W1, W2, W3 = (k + k.lower() * 43 for k in "PQRWXY")
+    mint = "WinMint" + "m" * 37
+
+    def person(*wallets, at=now - 900):
+        for w in wallets:
+            wb.request("solana", w, priority=3, reason="discovery run #7",
+                       requested_by="discovery", dormant=False, scan=True)
+            engine.execute("UPDATE wallet_backfills SET requested_ts=? "
+                           "WHERE wallet=?", (at, w), write=True)
+
+    def winner_walk(*wallets):
+        rid = TT.open_run("solana", mint, source=Q.WINNER)
+        rows = [{"wallet": w, "rank": i} for i, w in
+                enumerate(wallets, start=1)]
+        TT.adopt(rid, "solana", mint, rows,
+                 origin=TT._origin(TT._context_of(rid)))
+        return {r["wallet"]: r.get("backfill_state") for r in rows}
+
+    keep = wb.SCAN_LINE_MAX
+    try:
+        person(P1, P2)
+        winner_walk(W1, W2)
+        check("a winner walk's traders join the scan line, marked",
+              [(wb.get("solana", w) or {}).get("reason", "")
+               .startswith(wb.WINNER_REASON) for w in (P1, W1)],
+              [False, True])
+        order = []
+        for _ in range(4):
+            job = wb.next_job(now=now + 1) or {}
+            order.append(job.get("wallet"))
+            engine.execute("UPDATE wallet_backfills SET state='COMPLETE' "
+                           "WHERE wallet=?", (job.get("wallet"),), write=True)
+        check("a /scan queued 15 minutes before the winner walk reads first",
+              (set(order[:2]), set(order[2:])), ({P1, P2}, {W1, W2}))
+
+        _fresh_store()
+        person(P1)
+        winner_walk(P1)
+        p1 = wb.get("solana", P1) or {}
+        check("a winner walk never re-marks a row a person's scan waits on",
+              (p1.get("reason"), p1.get("requested_ts")),
+              ("discovery run #7", now - 900))
+
+        # THE CEILING: three rows, full.
+        _fresh_store()
+        wb.SCAN_LINE_MAX = 3
+        dropped = wb.metrics()["scan_line"][
+            "dropped_winner_rows_since_start"]
+        person(P1, P2)
+        winner_walk(W1)
+        got = winner_walk(W2)
+        check("at the limit a winner walk drops only another winner's row",
+              (got[W2], wb.get("solana", W1),
+               bool(wb.get("solana", P1)), bool(wb.get("solana", P2))),
+              (wb.QUEUED, None, True, True))
+        person(P3, at=now)
+        check("a person's scan at the limit drops the winner's row first",
+              (wb.get("solana", W2), bool(wb.get("solana", P1)),
+               bool(wb.get("solana", P2)),
+               (wb.get("solana", P3) or {}).get("state")),
+              (None, True, True, wb.QUEUED))
+        got = winner_walk(W3)
+        check("and a line full of people's scans refuses the winner's trader "
+              "out loud; nobody's scan is dropped",
+              (got[W3], wb.get("solana", W3),
+               [bool(wb.get("solana", w)) for w in (P1, P2, P3)]),
+              (wb.NOT_QUEUED, None, [True, True, True]))
+        check("/health counts the winner rows dropped",
+              wb.metrics()["scan_line"]["dropped_winner_rows_since_start"],
+              dropped + 2)
+    finally:
+        wb.SCAN_LINE_MAX = keep
+        _personal_restore(saved)
+
+
+def test_review_more_wallets_a_dormant_read_is_never_also_a_promising_read():
+    """The review, defect 6: `dormant_sweep` only prefixed the reason and
+    left `requested_by='promising'`, so a dormant read (no age bound, a
+    200-page ceiling) was held by `_promising_held`, parked by
+    `_park_promising` and charged to the promising half-hour, and the
+    sweep counted it "dormant" and never cleared the mark. A dormant read is
+    never promising: the mark is inert, cleared by both sweeps, and never
+    written beside a dormant reason."""
+    import time
+    _fresh_store()
+    from data import engine, registry as _reg
+    from services import wallet_backfill as wb
+    now = int(time.time())
+    D, M = "Ddorm" + "d" * 39, "Mdorm" + "m" * 39
+    wb._promising_pages.clear()
+    got = wb.request("solana", D, priority=4, reason=wb.PROMISING_REASON,
+                     requested_by=wb.PROMISING_BY, dormant=True)
+    row = wb.get("solana", D) or {}
+    check("a dormant read is never queued as a promising one",
+          (got.get("state"), row.get("requested_by"),
+           wb.is_dormant_job(row)), (wb.QUEUED, None, True))
+    # A mark from before the wallet went dormant.
+    engine.execute("UPDATE wallet_backfills SET requested_by=? WHERE "
+                   "wallet=?", (wb.PROMISING_BY, D), write=True)
+    row = wb.get("solana", D) or {}
+    wb._promising_pages[:] = [(time.time(), wb.promising_pages_per_hour())]
+    before = row.get("next_run_ts")
+    wb._park_promising(now + 9999)
+    check("the mark is inert: dormant depth, never held, parked or counted",
+          (wb.is_promising_job(row), wb.pass_pages(row),
+           wb._promising_held(row),
+           (wb.get("solana", D) or {}).get("next_run_ts") == before,
+           wb.promising_health()["reads_by_state"]),
+          (False, wb.DORMANT_PASS_PAGES, False, True, {}))
+    wb.promising_sweep(now=now)
+    check("the promising sweep clears it",
+          ((wb.get("solana", D) or {}).get("requested_by"),
+           wb.promising_health()["last_pass"]["dormant_cleared"]),
+          (None, 1))
+    # And the dormant sweep, marking a promising read dormant, clears it in
+    # the same write.
+    wb.request("solana", M, priority=4, reason=wb.PROMISING_REASON,
+               requested_by=wb.PROMISING_BY, dormant=False)
+    real = _reg.dormant_population
+    _reg.dormant_population = lambda *a, **k: {("solana", M): {
+        "last_ts": now - 400 * 86400}}
+    try:
+        wb.dormant_sweep(now=now)
+    finally:
+        _reg.dormant_population = real
+    m = wb.get("solana", M) or {}
+    check("the dormant sweep's mark takes the promising mark off",
+          (wb.is_dormant_job(m), m.get("requested_by")), (True, None))
+    wb._promising_pages.clear()
+
+
+def test_review_more_wallets_promising_reads_take_their_vetoes_from_the_roster():
+    """The review, defect 7: `promising_sql` wrote the roster's hard vetoes
+    out by hand (not a trader, POOR, DO_NOT_FOLLOW unless "not yet"), so a
+    veto added to `judge` and `VETO_SQL` would never reach it. The vetoes
+    are `wallet_roster.HARD_VETO_SQL` now, built from the same parts as
+    `VETO_SQL`, and its Python twin `hard_veto` is `veto` minus the "not
+    yet" one; this holds the SQL to the rule row by row."""
+    import time
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb, wallet_roster as wr
+    now = int(time.time())
+    cases = {"A": (None, None, None),
+             "B": ("DO_NOT_FOLLOW", "insufficient_evidence", None),
+             "C": ("DO_NOT_FOLLOW", "bad_record", None),
+             "D": (None, "not_a_trader", None),
+             "E": (None, None, ["POOR"]),
+             "F": ("FOLLOW", None, ["THIN_SAMPLE"])}
+    names = {}
+    for k, (follow, basis, concerns) in cases.items():
+        w = k + k.lower() * 43
+        names[w] = k
+        engine.execute(
+            "INSERT INTO wallet_verdicts(chain,wallet,evidence_state,"
+            "realised_usd,follow_state,follow_basis,concerns,"
+            "graded_positions,quality_version,assessed_at) "
+            "VALUES('solana',?,?,?,?,?,?,?,?,?)",
+            (w, "MEASURED", 100.0, follow, basis,
+             engine.encode(concerns) if concerns else None, 9, 3, now),
+            write=True)
+    rows = engine.query("SELECT * FROM wallet_verdicts") or []
+
+    def sql(where):
+        return sorted(names[r["wallet"]] for r in engine.query(
+            f"SELECT wallet FROM wallet_verdicts v WHERE {where}") or [])
+    check("HARD_VETO_SQL keeps exactly what hard_veto keeps",
+          sql(wr.HARD_VETO_SQL),
+          sorted(names[r["wallet"]] for r in rows
+                 if wr.hard_veto(r) is None))
+    check("and VETO_SQL exactly what veto keeps",
+          sql(wr.VETO_SQL),
+          sorted(names[r["wallet"]] for r in rows if wr.veto(r) is None))
+    check("hard_veto is veto, minus the not-yet one",
+          {names[r["wallet"]]: (wr.veto(r), wr.hard_veto(r)) for r in rows
+           if wr.veto(r) != wr.hard_veto(r)},
+          {"B": (wr.VETO_DO_NOT_FOLLOW, None)})
+    wb.promising_sweep(now=now)
+    check("the promising sweep keeps those wallets",
+          wb.promising_health()["population"]["promising"], 3)
+    keep = wr.HARD_VETO_SQL
+    wr.HARD_VETO_SQL = "1=0"
+    try:
+        wb.promising_sweep(now=now)
+        check("and reads its vetoes from the roster, never a copy",
+              wb.promising_health()["population"]["promising"], 0)
+    finally:
+        wr.HARD_VETO_SQL = keep
+
+
+def test_owner_more_wallets_a_promising_wallet_reads_deeper_after_scans_before_the_registry():
+    """Owner, 2026-10-14: "I need more wallets". Production's funnel: 813
+    wallets stuck at EARLY_EVIDENCE and 1,272 histories PARTIAL, because a
+    registry read is one 3-page pass and a Discovery read stops at 9 -- a
+    wallet winning so far rarely got the positions a verdict needs. A
+    PROMISING wallet (stored verdict EARLY_EVIDENCE or better, realised > 0,
+    off the roster, no hard veto -- a "not yet" DO_NOT_FOLLOW is NOT a hard
+    veto) is marked by `promising_sweep` and read deeper: first among
+    background reads, ahead of the registry's first reads, behind every
+    scan; 5 pages a pass to the 60-page ceiling an opened wallet gets. The
+    hour is not widened: promising reads take at most half of it, then wait
+    together while the rest of the line reads, and the worker clamps a
+    pass to what the share has left. /health counts the line."""
+    import asyncio
+    import time
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb
+    import app
+    now = int(time.time())
+    P, N, L, V, X, G, R, S = (k + k.lower() * 43 for k in "PNLVXGRS")
+
+    def verdict(w, ev, realised, follow=None, basis=None, concerns=None):
+        engine.execute(
+            "INSERT INTO wallet_verdicts(chain,wallet,evidence_state,"
+            "realised_usd,follow_state,follow_basis,concerns,"
+            "graded_positions,quality_version,assessed_at) "
+            "VALUES('solana',?,?,?,?,?,?,?,?,?)",
+            (w, ev, realised, follow, basis,
+             engine.encode(concerns) if concerns else None, 9, 3, now),
+            write=True)
+    verdict(P, "EARLY_EVIDENCE", 500.0)                     # promising
+    verdict(N, "MEASURED", 900.0, "DO_NOT_FOLLOW",          # "not yet":
+            "insufficient_evidence")                        # still promising
+    verdict(L, "EARLY_EVIDENCE", -100.0)                    # losing so far
+    verdict(V, "MEASURED", 900.0, "DO_NOT_FOLLOW", "bad_record")
+    verdict(X, "EARLY_EVIDENCE", 100.0, concerns=["POOR"])
+    verdict(G, "MEASURED", 900.0)                           # already good
+    engine.execute("INSERT INTO wallet_roster(chain,wallet,entered_at,"
+                   "updated_at) VALUES('solana',?,?,?)", (G, now, now),
+                   write=True)
+    wb._bg_pages.clear()
+    wb._promising_pages.clear()
+    with _with_env(BACKFILL_SOLANA_PAGES_PER_HOUR=None,
+                   BACKFILL_MAX_TOTAL_PAGES=None,
+                   PROMISING_BACKFILL_MAX_PAGES=None):
+        # P was read once by the registry sweep and stopped there.
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
+            "requested_by,requested_ts,finished_ts,pages,provider,detail) "
+            "VALUES('solana',?,?,4,?,'registry',?,?,3,'helius',?)",
+            (P, wb.PARTIAL, wb.REGISTRY_REASON, now - 9000, now - 8000,
+             engine.encode({"provider": "helius", "more_history": "exists",
+                            "resume": "stopped: one bounded pass"})),
+            write=True)
+        wb.request("solana", R, priority=4, reason=wb.REGISTRY_REASON,
+                   requested_by="registry", dormant=False)
+        wb.request("solana", S, priority=3, reason="discovery run #9",
+                   requested_by="discovery", dormant=False, scan=True)
+        engine.execute("UPDATE wallet_backfills SET requested_ts=? WHERE "
+                       "wallet=?", (now - 5000, R), write=True)
+
+        moved = wb.promising_sweep(now=now)
+        p, n = wb.get("solana", P), wb.get("solana", N)
+        check("the sweep reopens P's stopped read and queues never-read N",
+              (moved, p["requested_by"], p["priority"], p["next_run_ts"],
+               "resume" in (engine.decode(p["detail"]) or {}),
+               n["state"], n["requested_by"]),
+              (2, wb.PROMISING_BY, wb.PROMISING_PRIORITY, now, False,
+               wb.QUEUED, wb.PROMISING_BY))
+        check("losing, vetoed, POOR and roster wallets are not promising",
+              [w for w in (L, V, X, G) if wb.get("solana", w)], [])
+        health = app._provider_health()["backfill"]["promising"]
+        check("/health counts the promising line",
+              (health["queued"], health["population"]["promising"],
+               health["population"]["never_read"],
+               health["population"]["resume"]), (2, 2, 1, 1))
+        check("it reads 5 a pass", wb.pass_pages(p), wb.PROMISING_PASS_PAGES)
+
+        order = []
+        for _ in range(4):
+            job = wb.next_job(now=now + 1) or {}
+            order.append(job.get("wallet"))
+            engine.execute("UPDATE wallet_backfills SET state='COMPLETE' "
+                           "WHERE wallet=?", (job.get("wallet"),), write=True)
+        check("the fresh scan first; then the promising reads -- the resume "
+              "too -- ahead of the older registry first read",
+              order, [S, N, P, R])
+
+        # The depth: P resumes on past Discovery's ceiling; a registry read
+        # stops after its one pass.
+        for who in (P, R):
+            engine.execute(
+                "UPDATE wallet_backfills SET state='PARTIAL', pages=12, "
+                "next_run_ts=?, reached_start=0, cursor=NULL WHERE wallet=?",
+                (now, who), write=True)
+            txs = [_sol_swap(f"{who[:4]}{i}", now - 100 * (i + 1), who,
+                             "Tok" + "q" * 41, "buy", 1.0, 10)
+                   for i in range(3)]
+            _, restore = _patch_backfill({None: ([txs[0]], "c1"),
+                                          "c1": ([txs[1]], "c2"),
+                                          "c2": ([txs[2]], None)})
+            try:
+                with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                               SOLSCAN_API_KEY=None):
+                    asyncio.run(wb.run("solana", who, pages=1))
+            finally:
+                restore()
+        p, r = wb.get("solana", P), wb.get("solana", R)
+        pd, rd = engine.decode(p["detail"]), engine.decode(r["detail"])
+        check("the promising read continues to its own ceiling; the "
+              "registry read stops after one pass",
+              (p["state"], p["next_run_ts"] is not None,
+               pd.get("promising_depth"), r["next_run_ts"],
+               "one bounded pass" in (rd.get("resume") or "")),
+              ("PARTIAL", True, wb.promising_ceiling(), None, True))
+        check("the ceiling is the opened wallet's, not Discovery's",
+              (wb.promising_ceiling(), wb.max_total_pages()), (60, 60))
+        check("its page was a background page, counted in both the hour "
+              "and the promising share",
+              (wb.background_room(), wb.promising_room()),
+              (40 - 2, wb.promising_pages_per_hour() - 1))
+
+        # THE SHARE: spent, promising reads wait together and the worker
+        # reads the rest of the line; with two pages left, a pass reads two.
+        wb._bg_pages.clear()
+        wb._promising_pages[:] = [(time.time(),
+                                   wb.promising_pages_per_hour())]
+        check("half the hour, and the share spent holds promising reads only",
+              (wb.promising_pages_per_hour(), wb.background_room(),
+               wb._promising_held(wb.get("solana", P)),
+               wb._promising_held(wb.get("solana", R))),
+              (20, 40, True, False))
+        engine.execute("UPDATE wallet_backfills SET state='PARTIAL', "
+                       "next_run_ts=? WHERE wallet=?", (now, P), write=True)
+        engine.execute("UPDATE wallet_backfills SET state='QUEUED', "
+                       "next_run_ts=? WHERE wallet=?", (now, R), write=True)
+        ran = []
+        real_run = wb.run
+
+        def worker_once():
+            stop = asyncio.Event()
+
+            async def run_once(chain, wallet, **kw):
+                ran.append((wallet, kw.get("pages")))
+                stop.set()
+                return {"state": wb.COMPLETE}
+            wb.run = run_once
+            try:
+                with _with_env(HELIUS_API_KEY=None, ZERION_API_KEY=None,
+                               SOLSCAN_API_KEY=None):
+                    asyncio.run(asyncio.wait_for(
+                        wb.worker(poll=0.01, stop=stop), 60))
+            finally:
+                wb.run = real_run
+        worker_once()
+        check("the worker parks the promising read and reads the registry's",
+              (ran, wb.get("solana", P)["next_run_ts"] > now),
+              ([(R, wb.REGISTRY_PASS_PAGES)], True))
+        ran.clear()
+        engine.execute("UPDATE wallet_backfills SET state='COMPLETE' WHERE "
+                       "wallet=?", (R,), write=True)
+        engine.execute("UPDATE wallet_backfills SET next_run_ts=? WHERE "
+                       "wallet=?", (now, P), write=True)
+        wb._promising_pages[:] = [(time.time(),
+                                   wb.promising_pages_per_hour() - 2)]
+        worker_once()
+        check("with two pages of the share left, the pass reads two",
+              ran, [(P, 2)])
+
+
 def test_a_dormant_backfill_reads_history_older_than_a_year():
     """The 2026-10-14 brief: "for dormant wallets reconstruct as much
     historical trading history as configured providers allow, including
@@ -13114,7 +13492,9 @@ def test_a_scans_own_wallets_are_queued_past_the_cap_and_read_newest_first():
             WB.SCAN_LINE_MAX = keep
     finally:
         personal.tracked_addresses = real_tracked
-    src = inspect.getsource(WB._make_scan_room)
+    # The drop itself lives in `_drop_oldest` since winner walks' rows go
+    # first (the "more wallets" review); `_make_scan_room` decides which.
+    src = inspect.getsource(WB._drop_oldest)
     check("SELECT, then DELETE by key -- Postgres has no DELETE ... LIMIT",
           ("DELETE FROM wallet_backfills WHERE chain=? AND wallet=?" in src,
            src.index("SELECT") < src.index("DELETE")), (True, True))
@@ -15208,6 +15588,491 @@ def test_the_outcome_filter_means_the_column_on_screen():
           "horizon" in inspect.signature(api.alerts).parameters, True)
 
 
+def _rv_winner(now, token=None):
+    """A fresh store holding one Solana 5x winner watch (the "more wallets"
+    review's tests)."""
+    from data import engine
+    from services import top_traders as TT
+    _fresh_store().setup()
+    TT._ACTIVE.clear()
+    engine.execute(
+        "INSERT INTO token_watches(chain,token,symbol,reason,status,"
+        "started_at,milestone,milestone_at,latest_mc,current_liquidity,"
+        "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("solana", token or _TT_MINT, "WINR", "TRACKED_WALLET_BUY",
+         "WATCHING", now - 7200, "5x", now - 60, 900_000.0, 80_000.0, now,
+         now), write=True)
+
+
+async def _rv_small_cap(chain, token):
+    """The alpha loop's market reader, a verified sub-$50M cap: pool 30."""
+    return {"marketCap": 820_000.0, "priceUsd": 0.00082,
+            "source": "dexscreener"}
+
+
+def _rv_walk_stub(txs, calls, *, listing=None, refuse_before=False,
+                  refuse_all=False, refuse_parse=None):
+    """`_tt_stub`, with the signature list and the refusals in the test's
+    hands: `refuse_before` refuses the SECOND signature call (the first
+    says more history exists), `refuse_all` every one, `refuse_parse(chunk)`
+    the parse calls it says. Every parsed chunk is kept in calls["chunks"].
+    Returns restore()."""
+    from providers import solana_history as sh
+    from providers.core import Result, OK as ROK, RATE_LIMITED as RRL
+    restore = _tt_stub(txs, calls=calls)
+    by_sig = {t["signature"]: t for t in txs}
+    sigs = listing if listing is not None else [
+        {"signature": t["signature"], "blockTime": t["timestamp"],
+         "err": None} for t in txs]
+    calls.setdefault("chunks", [])
+    no = lambda: Result(RRL, None, provider="helius",
+                        why="Helius 429 after retries")
+
+    async def sig_block(addr, *, before=None, limit=1000):
+        calls["sig"] = calls.get("sig", 0) + 1
+        if refuse_all or (before and refuse_before):
+            return no()
+        if before:
+            return Result(ROK, {"sigs": [], "more": False}, provider="helius")
+        return Result(ROK, {"sigs": sigs, "more": bool(refuse_before)},
+                      provider="helius")
+
+    async def parse(chunk):
+        calls["parse"] = calls.get("parse", 0) + 1
+        calls["chunks"].append(list(chunk))
+        if refuse_parse and refuse_parse(chunk):
+            return no()
+        return Result(ROK, {"txs": [by_sig[s] for s in chunk if s in by_sig]},
+                      provider="helius")
+    sh.signature_block, sh.parse_page = sig_block, parse
+    return restore
+
+
+def test_review_more_wallets_a_refused_signature_call_is_failed_and_the_retry_walks_the_launch_only():
+    """The adversarial review of "more wallets", defects 2 and 4. A winner
+    walk whose SECOND signature call was refused returned OK with
+    `reached_start` False -- and the excavation recorded a FINAL PARTIAL,
+    "the launch was not reached within 1,000 signatures": a refusal
+    reported as a budget limit, and the first buyers lost for good. It is
+    FAILED now (retried after 6h), with the refusal named; the traders the
+    walk did read are kept. And the retry, whose traders are recorded,
+    walks the LAUNCH only (<= 31 calls, no second run) -- not the whole
+    40-call walk again."""
+    import asyncio
+    import time as _t
+    os.environ.pop("HELIUS_API_KEY", None)
+    from data import engine
+    from services import wallet_import as WI
+    now = int(_t.time())
+    txs, who = _tt_history()
+    _rv_winner(now)
+
+    def watch():
+        return engine.one("SELECT excavation, excavation_attempts, "
+                          "excavation_why FROM token_watches WHERE token=?",
+                          (_TT_MINT,)) or {}
+
+    def n(sql):
+        return engine.scalar(sql, (_TT_MINT,), default=0)
+    calls: dict = {}
+    restore = _rv_walk_stub(txs, calls, refuse_before=True)
+    try:
+        first = asyncio.run(WI.excavation_pass(now=now,
+                                               market_for=_rv_small_cap))
+    finally:
+        restore()
+    w = watch()
+    check("a refused signature call mid-walk is FAILED, never a final "
+          "PARTIAL, and says it was a refusal",
+          (first["states"], w.get("excavation"),
+           "refused before the launch" in (w.get("excavation_why") or ""),
+           "not a budget limit" in (w.get("excavation_why") or "")),
+          ({"FAILED": 1}, "FAILED", True, True))
+    check("no first buyer from a walk short of the launch; its traders kept",
+          (n("SELECT COUNT(*) FROM winner_buyers WHERE token=?"),
+           n("SELECT COUNT(*) FROM wallet_plays WHERE token=? AND "
+             "source='TOP_TRADERS' AND role='trader'") > 0,
+           n("SELECT COUNT(*) FROM discovery_runs WHERE token=? AND "
+             "status='done'")),
+          (0, True, 1))
+    check("retried after the window, not before",
+          ([r["token"] for r in WI.due_winners(5, now=now + 60)],
+           [r["token"] for r in WI.due_winners(
+               5, now=now + WI.EXCAVATE_RETRY_S + 60)]),
+          ([], [_TT_MINT]))
+
+    # Six hours on: the first walk is no longer a "recent" walk any ask
+    # could reuse -- the retry knows its traders from the WINNER walk.
+    engine.execute("UPDATE discovery_runs SET started_at=started_at-? "
+                   "WHERE token=?", (WI.EXCAVATE_RETRY_S, _TT_MINT),
+                   write=True)
+    calls = {}
+    restore = _rv_walk_stub(txs, calls)
+    try:
+        again = asyncio.run(WI.excavation_pass(
+            now=now + WI.EXCAVATE_RETRY_S + 60, market_for=_rv_small_cap))
+    finally:
+        restore()
+    w = watch()
+    check("the retry walks the launch only: one signature call, one parse "
+          "page, no second run",
+          (again["walks"], calls.get("sig"), calls.get("parse"),
+           n("SELECT COUNT(*) FROM discovery_runs WHERE token=?"),
+           again["calls"] <= WI.EXCAVATE_SIG_CALLS + WI.EXCAVATE_LAUNCH_PAGES),
+          ({"launch_only": 1}, 1, 1, 1, True))
+    first_buyers = [r["wallet"] for r in engine.query(
+        "SELECT wallet FROM winner_buyers WHERE token=? ORDER BY buy_rank",
+        (_TT_MINT,)) or []]
+    check("and records the first buyers, in launch order; the second dig",
+          (w.get("excavation"), w.get("excavation_attempts"),
+           first_buyers[:3], len(first_buyers)),
+          ("OK", 2, [who["A"], who["B"], who["C"]], 39))
+
+
+def test_review_more_wallets_the_winner_walk_parses_the_launch_first():
+    """The review, defect 4: the winner walk parsed its NEWEST slice before
+    the earliest, so one refused newest page broke the walk before the
+    launch was parsed -- FAILED, and 6h later a full re-walk. The launch is
+    what the excavation cannot get anywhere else, so it is parsed FIRST
+    (`walk_solana(earliest_first=True)`): a refused newest page now costs
+    the traders' completeness, never the first buyers."""
+    import asyncio
+    import time as _t
+    os.environ.pop("HELIUS_API_KEY", None)
+    from data import engine
+    from services import wallet_import as WI
+    now = int(_t.time())
+    txs, who = _tt_history()
+    t0 = 1_760_000_000
+    real = sorted(txs, key=lambda t: -t["timestamp"])
+    sig = lambda t: {"signature": t["signature"], "blockTime": t["timestamp"],
+                     "err": None}
+    sells = [t for t in real if t["timestamp"] >= t0 + 6000]
+    buys = [t for t in real if t["timestamp"] < t0 + 6000]
+    # Newest first: the sells, 200 signatures that parse to nothing, then the
+    # launch's buys. One parse page a slice, so the walk leaves a gap.
+    filler = [{"signature": f"sF{i}", "blockTime": t0 + 5000 - i,
+               "err": None} for i in range(200)]
+    listing = [sig(t) for t in sells] + filler + [sig(t) for t in buys]
+    sold = {t["signature"] for t in sells}
+    _rv_winner(now)
+    calls: dict = {}
+    restore = _rv_walk_stub(txs, calls, listing=listing,
+                            refuse_parse=lambda c: bool(sold & set(c)))
+    try:
+        with _with_env(TOPTRADERS_NEWEST_PAGES="1",
+                       TOPTRADERS_EARLIEST_PAGES="1"):
+            out = asyncio.run(WI.excavation_pass(now=now,
+                                                 market_for=_rv_small_cap))
+    finally:
+        restore()
+    chunks = calls.get("chunks") or [[]]
+    w = engine.one("SELECT excavation, excavation_why FROM token_watches "
+                   "WHERE token=?", (_TT_MINT,)) or {}
+    first = [r["wallet"] for r in engine.query(
+        "SELECT wallet FROM winner_buyers WHERE token=? ORDER BY buy_rank",
+        (_TT_MINT,)) or []]
+    check("the launch slice is parsed first",
+          ("sA1" in chunks[0], bool(sold & set(chunks[0]))), (True, False))
+    check("a refused newest page no longer loses the first buyers",
+          (out["states"], w.get("excavation"), first[:2], len(first),
+           "a later page was refused" in (w.get("excavation_why") or "")),
+          ({"OK": 1}, "OK", [who["A"], who["B"]], 39, True))
+
+
+def test_review_more_wallets_a_winner_walked_minutes_ago_walks_only_its_launch():
+    """The review, defect 9: the winner walk always re-read the newest
+    slice (`fresh=True`), even when the same token's top traders had been
+    walked minutes earlier at the same or a wider pool. That walk answers
+    the traders, so the winner walks its LAUNCH only -- no second run,
+    no second ranking."""
+    import asyncio
+    import time as _t
+    os.environ.pop("HELIUS_API_KEY", None)
+    from data import engine
+    from services import top_traders as TT, wallet_import as WI
+    now = int(_t.time())
+    txs, who = _tt_history()
+    _rv_winner(now)
+    calls: dict = {}
+    restore = _rv_walk_stub(txs, calls)
+    try:
+        st = TT.start("solana", _TT_MINT, source="TELEGRAM")
+        asyncio.run(TT.execute(st["run_id"], "solana", _TT_MINT))
+        out = asyncio.run(WI.excavation_pass(now=now,
+                                             market_for=_rv_small_cap))
+    finally:
+        restore()
+    check("a /toptraders walk five minutes old answers the traders: the "
+          "winner walks the launch only, and opens no run of its own",
+          (out["walks"], out["states"],
+           engine.scalar("SELECT COUNT(*) FROM discovery_runs WHERE token=?",
+                         (_TT_MINT,), default=0),
+           engine.scalar("SELECT COUNT(*) FROM winner_buyers WHERE token=?",
+                         (_TT_MINT,), default=0)),
+          ({"launch_only": 1}, {"OK": 1}, 1, 39))
+
+
+def test_review_more_wallets_a_winner_the_key_keeps_refusing_is_given_up_with_the_reason():
+    """The review, defect 5: anything not final retried every 6h for ever,
+    so a winner the shared key kept refusing was walked (40 calls, each up
+    to 6 HTTP requests) four times a day with no end, and the budget note
+    left retries out. Digs are counted per winner; after
+    EXCAVATE_MAX_ATTEMPTS the winner is GAVE_UP -- final -- with the
+    reason, and never dug again."""
+    import asyncio
+    import time as _t
+    os.environ.pop("HELIUS_API_KEY", None)
+    from data import engine
+    from services import wallet_import as WI
+    now = int(_t.time())
+    txs, _ = _tt_history()
+    _rv_winner(now)
+    states = []
+    calls: dict = {}
+    restore = _rv_walk_stub(txs, calls, refuse_all=True)
+    try:
+        for i in range(WI.EXCAVATE_MAX_ATTEMPTS):
+            got = asyncio.run(WI.excavation_pass(
+                now=now + i * (WI.EXCAVATE_RETRY_S + 60),
+                market_for=_rv_small_cap))
+            states.append(list(got["states"]))
+    finally:
+        restore()
+    w = engine.one("SELECT excavation, excavation_attempts, excavation_why "
+                   "FROM token_watches WHERE token=?", (_TT_MINT,)) or {}
+    check("refused three times, then given up on the fourth dig",
+          [s[0] for s in states][-1], WI.GAVE_UP)
+    check("final, counted, with its reason",
+          (w.get("excavation"), w.get("excavation_attempts"),
+           (w.get("excavation_why") or "").startswith(
+               f"gave up after {WI.EXCAVATE_MAX_ATTEMPTS} attempts"),
+           WI.due_winners(5, now=now + 100 * WI.EXCAVATE_RETRY_S)),
+          (WI.GAVE_UP, WI.EXCAVATE_MAX_ATTEMPTS, True, []))
+
+
+def test_review_more_wallets_health_counts_launch_walks_and_each_winners_traders_once():
+    """The review, defect 8: `winners_excavated` counted an EVM PARTIAL --
+    a read of the bot's own stored trades, not a launch walk -- and
+    `traders_from_winners` summed every winner walk's `qualified`, so a
+    winner walked twice counted its traders twice. Solana launch walks
+    only (EVM beside it), and ONE walk per winner: its newest finished."""
+    import time as _t
+    from data import engine
+    from services import top_traders as TT, top_traders_queue as Q
+    from services import wallet_discovery as WD, wallet_import as WI
+    import app
+    now = int(_t.time())
+    _rv_winner(now)
+    evm = "0x" + "ab" * 20
+    engine.execute("UPDATE token_watches SET excavation='OK', "
+                   "excavated_at=? WHERE token=?", (now, _TT_MINT),
+                   write=True)
+    engine.execute(
+        "INSERT INTO token_watches(chain,token,symbol,reason,status,"
+        "started_at,milestone,milestone_at,latest_mc,current_liquidity,"
+        "excavation,excavated_at,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        ("base", evm, "EVMW", "TRACKED_WALLET_BUY", "WATCHING", now - 7200,
+         "5x", now - 60, 900_000.0, 80_000.0, "PARTIAL", now, now, now),
+        write=True)
+    for qualified, queued, source in ((10, 8, Q.WINNER), (12, 9, Q.WINNER),
+                                      (30, 30, "TELEGRAM")):
+        rid = TT.open_run("solana", _TT_MINT, source=source)
+        WD.finish_run(rid, counts={"qualified": qualified,
+                                   "enriched": queued})
+    # The production path: the pass reads the day, /health serves memory.
+    import asyncio
+    asyncio.run(WI.excavation_pass(now=now))
+    today = (app._winner_excavation() or {}).get("today") or {}
+    check("Solana launch walks only, EVM's stored-trade reads beside them",
+          (today.get("winners_excavated"), today.get("evm_from_stored_trades")),
+          (1, 1))
+    check("one walk per winner -- its newest -- and never a typed walk",
+          (today.get("winner_walks"), today.get("traders_from_winners"),
+           today.get("traders_queued")), (1, 12, 9))
+
+
+def test_review_more_wallets_winner_walks_stay_out_of_scan_history_contracts_and_scans_coverage():
+    """The review, defect 3 ("the dashboard is a complete mess"): each
+    winner attempt opened a TOPTRADERS run with no request row, so the
+    default Scan History listed one "Winner excavation" row per attempt
+    (failed ones too), a winner token nobody scanned joined Discovery's
+    contract list as walk-only, and the ops "scans" check read fresh with
+    nobody scanning. Winner walks stay out of all three; the TOPTRADERS
+    filter still lists them and a run page still opens by id."""
+    import time as _t
+    from data import engine
+    from services import top_traders as TT, top_traders_queue as Q
+    from services import wallet_discovery as WD
+    from ops import coverage as COV
+    now = int(_t.time())
+    _fresh_store().setup()
+    scanned = "Scnd" + "s" * 40
+    old = now - 3 * 86400
+    holder = WD.start_run("solana", scanned, source="TELEGRAM")
+    WD.finish_run(holder, counts={})
+    engine.execute("UPDATE discovery_runs SET started_at=? WHERE id=?",
+                   (old, holder), write=True)
+    walks = []
+    for tok in (_TT_MINT, scanned):
+        rid = TT.open_run("solana", tok, source=Q.WINNER)
+        WD.finish_run(rid, counts={"qualified": 5})
+        walks.append(rid)
+    default = [r["id"] for r in WD.runs_page(order="desc")["rows"]]
+    walks_only = [r["id"] for r in WD.runs_page(source="TOPTRADERS")["rows"]]
+    check("default Scan History leaves winner walks out; the TOPTRADERS "
+          "filter lists them; a walk still opens by id",
+          (default, sorted(walks_only), (WD.run(walks[0]) or {}).get("id")),
+          ([holder], sorted(walks), walks[0]))
+    rows = WD.recent_contracts()["rows"]
+    check("the contract list is what somebody scanned, its walks uncounted",
+          ([r["token"] for r in rows], [r.get("walks") for r in rows],
+           [r["token"] for r in WD.all_scanned_contracts()]),
+          ([scanned], [0], [scanned]))
+    check("the ops scans check reads the person's scan, three days old",
+          (COV.by_area(now)["scans"]["state"],
+           COV.by_area(now)["scans"].get("last"),
+           COV.by_chain(now)["solana"]["scans"]["state"]),
+          (COV.STALE, old, COV.STALE))
+
+
+def test_owner_more_wallets_a_winners_one_walk_records_first_buyers_and_top_traders():
+    """Owner, 2026-10-14, beside the Good wallets page: "only these two? ...
+    and I need more wallets". The excavation of a 5x+ winner read its
+    launch for the first 50 buyers and nothing else -- the token's TOP
+    TRADERS, the wallets that actually made money on a winner, were never
+    found unless somebody happened to /scan it. Now the SAME walk (one
+    signature walk, one set of parses -- never a second walk) is a
+    top-traders walk with the excavation's signature budget: its traders
+    are ranked by `rank`'s pool rules and recorded as plays (role trader),
+    join All wallets and the backfill's scan line, and its earliest slice
+    still gives the first buyers. A walk that never reached the launch
+    still records its traders and no buyer. /health counts the day."""
+    import asyncio
+    import time as _t
+    os.environ.pop("HELIUS_API_KEY", None)
+    from data import engine
+    from services import top_traders as TT, top_traders_queue as Q
+    from services import wallet_discovery as WD, wallet_import as WI
+    import app
+    now = int(_t.time())
+    txs, who = _tt_history()
+
+    def winner():
+        _fresh_store().setup()
+        TT._ACTIVE.clear()
+        engine.execute(
+            "INSERT INTO token_watches(chain,token,symbol,reason,status,"
+            "started_at,milestone,milestone_at,latest_mc,current_liquidity,"
+            "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", _TT_MINT, "WINR", "TRACKED_WALLET_BUY", "WATCHING",
+             now - 7200, "5x", now - 60, 900_000.0, 80_000.0, now, now),
+            write=True)
+    reads = []
+
+    async def market_for(chain, token):
+        reads.append(token)
+        return {"marketCap": 820_000.0, "priceUsd": 0.00082,
+                "source": "dexscreener"}
+
+    def plays(source, role):
+        return {r["wallet"]: r for r in engine.query(
+            "SELECT wallet, rank, entry_rank FROM wallet_plays WHERE token=? "
+            "AND source=? AND role=?", (_TT_MINT, source, role)) or []}
+
+    # 1. The launch is NOT reached inside the signature budget: the traders
+    # the walk read are still recorded; no first buyer is.
+    winner()
+    calls: dict = {}
+    restore = _tt_stub(txs, more=True, calls=calls)
+    keep_budget = WI.EXCAVATE_SIG_CALLS
+    WI.EXCAVATE_SIG_CALLS = 1
+    try:
+        asyncio.run(WI.excavation_pass(now=now, market_for=market_for))
+    finally:
+        WI.EXCAVATE_SIG_CALLS = keep_budget
+        restore()
+    check("a walk short of the launch: PARTIAL, no first buyer, traders kept",
+          ((engine.one("SELECT excavation FROM token_watches WHERE token=?",
+                       (_TT_MINT,)) or {}).get("excavation"),
+           engine.scalar("SELECT COUNT(*) FROM winner_buyers WHERE token=?",
+                         (_TT_MINT,), default=0),
+           len(plays("TOP_TRADERS", "trader")) > 0),
+          ("PARTIAL", 0, True))
+
+    # 2. The launch reached: ONE walk answers both questions.
+    winner()
+    calls = {}
+    reads.clear()
+    restore = _tt_stub(txs, calls=calls)
+    try:
+        out = asyncio.run(WI.excavation_pass(now=now, market_for=market_for))
+        again = asyncio.run(WI.excavation_pass(now=now + 60,
+                                               market_for=market_for))
+    finally:
+        restore()
+    check("ONE walk: one signature walk, one parse, one market read",
+          (calls.get("sig"), calls.get("parse"), reads), (1, 1, [_TT_MINT]))
+    check("and never a second: the winner is dug once",
+          (out["states"], again["looked"]), ({"OK": 1}, 0))
+    runs = engine.query("SELECT * FROM discovery_runs WHERE token=?",
+                        (_TT_MINT,)) or []
+    ctx = engine.decode(runs[0]["token_context"]) if runs else {}
+    st = (engine.decode(runs[0]["stages"]) or {}).get("top_traders") or {} \
+        if runs else {}
+    cov = st.get("coverage") or {}
+    check("its own walk run, asked from the winner excavation, at the "
+          "excavation's signature budget and the top-traders parse budget",
+          (len(runs), runs[0]["source"] if runs else None,
+           ctx.get("asked_from"), cov.get("signature_call_budget"),
+           cov.get("parse_budget"), (st.get("pool") or {}).get("basis")),
+          (1, "TOPTRADERS", Q.WINNER, WI.EXCAVATE_SIG_CALLS,
+           TT.walk_budget(TT.CANDIDATES)["newest_pages"]
+           + TT.walk_budget(TT.CANDIDATES)["earliest_pages"],
+           "verified_mcap"))
+    check("at most 40 Helius calls a winner (30 signature + 10 parse)",
+          WI.EXCAVATE_SIG_CALLS + cov.get("parse_budget", 99), 40)
+    first = engine.query("SELECT wallet FROM winner_buyers WHERE token=? "
+                         "ORDER BY buy_rank", (_TT_MINT,)) or []
+    order = [r["wallet"] for r in first]
+    check("the first buyers, in launch order, the exchange left out",
+          (order[:4], _TT_BINANCE in order, len(order)),
+          ([who["A"], who["B"], who["C"], who["E"]], False, 39))
+    # A walk with an unread gap between its slices: first buyers come from
+    # the EARLIEST slice only -- the newest slice's buyers came after the
+    # gap and are not "first".
+    gap = {"txs": txs, "earliest_sigs": ["sA1", "sB1", "sC1", "sD1"],
+           "coverage": {"unread_transactions": 5000}}
+    check("across an unread gap, only the earliest slice's buyers are first",
+          [l["wallet"] for l in WI._first_buyers(gap, _TT_MINT)],
+          [who["A"], who["B"], who["C"]])
+    traders = plays("TOP_TRADERS", "trader")
+    early = plays("WINNER_EXCAVATION", "early_buyer")
+    check("the top traders are plays (role trader), ranked on the token",
+          (len(traders), out["traders"], runs[0]["qualified"],
+           traders.get(who["A"], {}).get("rank")),
+          (len(traders), len(traders), len(traders), 1))
+    check("beside the early-buyer plays, from the same walk",
+          (len(early), early.get(who["A"], {}).get("entry_rank")), (39, 1))
+    line = engine.scalar(
+        "SELECT COUNT(*) FROM wallet_backfills WHERE requested_by='discovery' "
+        "AND priority=3 AND state='QUEUED'", default=0)
+    check("and every trader is in the backfill's scan line",
+          (line, out["traders_queued"]), (len(traders), len(traders)))
+    WD._DISCOVERED_CACHE.clear()
+    found = {r["wallet"]: r for r in (WD.discovered_wallets(
+        chain="solana", found_as="trader", limit=200) or {}).get("rows") or []}
+    check("and on All wallets, found as a trader",
+          (who["A"] in found, found.get(who["A"], {}).get("found_as")),
+          (True, "trader"))
+    today = (app._winner_excavation() or {}).get("today") or {}
+    check("/health counts the day: winners excavated, traders added, queued",
+          (today.get("winners_excavated"), today.get("traders_from_winners"),
+           today.get("traders_queued")),
+          (1, len(traders), len(traders)))
+
+
 def test_a_winner_is_excavated_once_and_repeat_early_buyers_become_candidates():
     """The loop's growth step was built and never called.
 
@@ -15283,9 +16148,13 @@ def test_a_winner_is_excavated_once_and_repeat_early_buyers_become_candidates():
             asyncio.run(WI.excavation_pass(now=now))
         finally:
             TT.walk_solana, TT.legs_of = real_walk, real_legs
-        check("one walk, for the launch only, paced",
-              [(m, k.get("newest"), k.get("pause_s")) for m, k in walks],
-              [(win, 0, WI.EXCAVATE_PAUSE_S)])
+        # ONE walk, to the launch AND the newest slice (owner, 2026-10-14:
+        # "I need more wallets" -- the same walk ranks the top traders).
+        check("one walk, to the launch and the newest slice, paced",
+              [(m, k.get("newest"), k.get("sig_budget"), k.get("pause_s"))
+               for m, k in walks],
+              [(win, TT.walk_budget(TT.CANDIDATES)["newest_pages"],
+                WI.EXCAVATE_SIG_CALLS, WI.EXCAVATE_PAUSE_S)])
         rows = e.query("SELECT wallet, buy_rank, source FROM winner_buyers "
                        "WHERE token=? ORDER BY buy_rank", (win,)) or []
         check("its first 50 buyers are recorded, in launch order",
@@ -57072,15 +57941,22 @@ def test_a_play_is_one_row_per_wallet_token_source_and_repeats_are_found():
         return {"state": tt.OK, "why": None, "txs": [{"x": 1}],
                 "coverage": {"reached_start": True, "provider_calls": 2,
                              "signatures_seen": 90}}
-    real = (tt.walk_solana, tt.legs_of)
-    tt.walk_solana = fake_walk
+    # The winner's walk now ranks its traders too (owner, 2026-10-14): with
+    # no SOL price for these hours its buys are unpriced, so nobody ranks
+    # and no price provider is called from a test.
+    from providers import prices as _pp
+
+    async def no_prices(chain, timestamps):
+        return {}
+    real = (tt.walk_solana, tt.legs_of, _pp.native_prices)
+    tt.walk_solana, _pp.native_prices = fake_walk, no_prices
     tt.legs_of = lambda txs, mint: [
         {"wallet": w, "side": "buy", "ts": now - 5000 + i, "sol": 2.0}
         for i, w in enumerate(early)]
     try:
         asyncio.run(WI.excavation_pass(now=now))
     finally:
-        tt.walk_solana, tt.legs_of = real
+        tt.walk_solana, tt.legs_of, _pp.native_prices = real
     eb = engine.one("SELECT * FROM wallet_plays WHERE token=? AND wallet=?",
                     (win, A))
     check("the excavation recorded an early buy: entry only, P&L NULL not 0",
@@ -60610,7 +61486,7 @@ def test_health_reports_the_top_traders_queue_and_the_alpha_loop_drains_it():
     loop = _alpha_loop_src()
     check("the wallet-alpha loop drains it, after the excavation's own walk",
           ("_ttq.drain()" in loop,
-           loop.index("_wi.excavation_pass()") < loop.index("_ttq.drain()")),
+           loop.index("_wi.excavation_pass(") < loop.index("_ttq.drain()")),
           (True, True))
     _st_reset()
 

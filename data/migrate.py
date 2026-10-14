@@ -183,6 +183,10 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # One excavation per winner; see the schema comment.
     ("token_watches", "ADD COLUMN excavated_at INT_"),
     ("token_watches", "ADD COLUMN excavation TEXT_"),
+    # Digs per winner, capped, and the last outcome's reason (the "more
+    # wallets" review: a failing winner retried every 6h for ever).
+    ("token_watches", "ADD COLUMN excavation_attempts INT_"),
+    ("token_watches", "ADD COLUMN excavation_why TEXT_"),
     # ---- verdicts ---- the separate verdict dimensions; see the schema.
     ("wallet_verdicts", "ADD COLUMN follow_state TEXT_"),
     ("wallet_verdicts", "ADD COLUMN follow_basis TEXT_"),

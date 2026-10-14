@@ -2297,10 +2297,14 @@ CREATE TABLE IF NOT EXISTS token_watches (
   outcome           TEXT_,
   chat_id           INT_,
   -- When this winner's first buyers were last dug for, and how it went
-  -- (OK | PARTIAL | FAILED | RATE_LIMITED | UNSUPPORTED): one excavation
-  -- per winner, retried only after a failure.
+  -- (OK | PARTIAL | FAILED | RATE_LIMITED | UNSUPPORTED | GAVE_UP): one
+  -- excavation per winner, retried only after a failure, and only up to
+  -- `wallet_import.EXCAVATE_MAX_ATTEMPTS` digs (the count, and the last
+  -- outcome's reason, beside it).
   excavated_at      INT_,
   excavation        TEXT_,
+  excavation_attempts INT_,
+  excavation_why    TEXT_,
   created_at        INT_ NOT NULL,
   updated_at        INT_ NOT NULL,
   UNIQUE (chain, token)

@@ -241,6 +241,8 @@ def pass_pages(job: dict) -> int:
     room and `max_pages()` cut it further (the worker applies both)."""
     if is_dormant_job(job):
         return DORMANT_PASS_PAGES
+    if is_promising_job(job):
+        return PROMISING_PASS_PAGES
     if job.get("requested_by") == "discovery":
         return DISCOVERY_PASS_PAGES
     if job.get("requested_by") == "registry":
@@ -291,6 +293,56 @@ SCAN_LINE_WHERE = ("state='QUEUED' AND priority=3 "
                    "AND requested_by='discovery'")
 _scan_line = {"dropped": 0}
 
+# A WINNER WALK'S TRADERS ARE IN THE SCAN LINE, BEHIND EVERY PERSON (the
+# adversarial review of "more wallets"). The winner excavation walks a 5x+
+# token's top traders on the alpha loop's clock -- nobody asked -- and
+# queued up to ~90 wallets (~160 above a $50M cap) as the NEWEST scan, so a
+# /scan somebody ran 15 minutes earlier waited hours behind them, and at
+# SCAN_LINE_MAX `_make_scan_room` dropped that person's unread wallets.
+# Their rows carry WINNER_REASON at the head of `reason` (after the dormant
+# prefix, when there is one) and:
+#   * `next_job` sorts them behind every other priority-3 row;
+#   * at a full line a winner request drops only ANOTHER winner row, else it
+#     is NOT_QUEUED; a person's request drops a winner row first;
+#   * a winner request never re-marks a row a person's scan is waiting on.
+WINNER_REASON = "winner walk"
+
+
+def _winner_args() -> tuple:
+    """LIKE args matching a winner row's `reason`, dormant or not."""
+    return (WINNER_REASON + "%", f"{DORMANT_REASON}: {WINNER_REASON}%")
+
+
+#: A winner walk's row, as SQL over `wallet_backfills` (`_winner_args`).
+WINNER_ROW_SQL = ("(COALESCE(reason,'') LIKE ? OR "
+                  "COALESCE(reason,'') LIKE ?)")
+
+
+def is_winner_row(row: dict | None) -> bool:
+    reason = str((row or {}).get("reason") or "")
+    return (reason.startswith(WINNER_REASON)
+            or reason.startswith(f"{DORMANT_REASON}: {WINNER_REASON}"))
+
+
+def _strip_winner(reason) -> str:
+    """A winner row's reason without the mark (and without the dormant
+    prefix, which `request` puts back): what a person's claim keeps."""
+    r = str(reason or "")
+    if r.startswith(f"{DORMANT_REASON}: "):
+        r = r[len(DORMANT_REASON) + 2:]
+    if r.startswith(WINNER_REASON):
+        r = r[len(WINNER_REASON):].lstrip(": ")
+    return r or "history"
+
+
+def _line_full_why(winner: bool, tail: str) -> str:
+    if winner:
+        return (f"the scan line is full ({SCAN_LINE_MAX} waiting) and no "
+                f"other winner walk's unread wallet can make room -- a walk "
+                f"nobody asked for never pushes out a person's scan; {tail}")
+    return (f"the scan line is full ({SCAN_LINE_MAX} waiting) and every one "
+            f"of them has been read before or is tracked; {tail}")
+
 
 @safe(0)
 def scan_line_waiting() -> int:
@@ -300,7 +352,7 @@ def scan_line_waiting() -> int:
         default=0) or 0)
 
 
-def _make_scan_room() -> bool:
+def _make_scan_room(*, winner: bool = False) -> bool:
     """True when the scan line can take one more wallet -- at once when it
     is under SCAN_LINE_MAX, otherwise after dropping its OLDEST row that has
     never run and is neither a tracked nor a dormant wallet's. False when
@@ -308,12 +360,24 @@ def _make_scan_room() -> bool:
     dormant): the request is then refused out loud rather than growing the
     line past its ceiling.
 
+    A WINNER walk's rows go first (nobody asked for them), and a `winner`
+    request may drop nothing else: a person's queued wallet is never pushed
+    out by a walk nobody asked for (`WINNER_REASON`).
+
     SELECT, then DELETE by key: Postgres has no DELETE ... LIMIT. The DELETE
     repeats the never-run guard, so a row the worker claimed in between is
     left alone and the next candidate is tried.
     """
     if scan_line_waiting() < SCAN_LINE_MAX:
         return True
+    if _drop_oldest(only_winner=True):
+        return True
+    return False if winner else _drop_oldest(only_winner=False)
+
+
+def _drop_oldest(*, only_winner: bool) -> bool:
+    """Drop the scan line's oldest droppable row (see `_make_scan_room`),
+    a winner walk's only when `only_winner`. True when one went."""
     try:
         import personal
         tracked = sorted(personal.tracked_addresses(None))
@@ -329,18 +393,24 @@ def _make_scan_room() -> bool:
     # literal percents for Postgres.
     not_dormant = " AND COALESCE(reason,'') NOT LIKE ?"
     dorm = DORMANT_REASON + "%"
+    # A dormant winner row is already out (not_dormant), so one pattern.
+    only = " AND COALESCE(reason,'') LIKE ?" if only_winner else ""
+    only_args = (WINNER_REASON + "%",) if only_winner else ()
     oldest = engine.query(
         f"SELECT chain, wallet FROM wallet_backfills WHERE {SCAN_LINE_WHERE} "
-        f"AND started_ts IS NULL AND finished_ts IS NULL{not_dormant}{skip} "
-        f"ORDER BY requested_ts ASC, wallet ASC LIMIT 5",
-        (dorm, *tracked)) or []
+        f"AND started_ts IS NULL AND finished_ts IS NULL{not_dormant}{only}"
+        f"{skip} ORDER BY requested_ts ASC, wallet ASC LIMIT 5",
+        (dorm, *only_args, *tracked)) or []
     for r in oldest:
         if engine.affected(
                 f"DELETE FROM wallet_backfills WHERE chain=? AND wallet=? AND "
                 f"{SCAN_LINE_WHERE} AND started_ts IS NULL "
-                f"AND finished_ts IS NULL{not_dormant}",
-                (r["chain"], r["wallet"], dorm)):
+                f"AND finished_ts IS NULL{not_dormant}{only}",
+                (r["chain"], r["wallet"], dorm, *only_args)):
             _scan_line["dropped"] += 1
+            if only_winner:
+                _scan_line["dropped_winner"] = (
+                    _scan_line.get("dropped_winner", 0) + 1)
             return True
     return False
 
@@ -611,16 +681,19 @@ def dormant_sweep(limit: int = DORMANT_SWEEP_BATCH,
         rows = _rows_for(ch, wallets)
         # 1. Every existing read of a dormant wallet carries the mark: its
         # next pass has no age bound and the dormant ceiling. `||` is
-        # portable; the reason is TEXT on both backends.
+        # portable; the reason is TEXT on both backends. A promising mark
+        # goes in the same write: a dormant read is never also a promising
+        # one (`is_promising_job`; the "more wallets" review).
         stale = [w for w, r in rows.items() if not is_dormant_job(r)]
         for i in range(0, len(stale), 500):
             part = stale[i:i + 500]
             marked += engine.affected(
                 f"UPDATE wallet_backfills SET reason=? || COALESCE(reason, "
-                f"'history') WHERE chain=? AND wallet IN "
+                f"'history'), requested_by=CASE WHEN requested_by=? THEN "
+                f"NULL ELSE requested_by END WHERE chain=? AND wallet IN "
                 f"({','.join('?' for _ in part)}) AND COALESCE(reason,'') "
-                f"NOT LIKE ?", (f"{DORMANT_REASON}: ", ch, *part,
-                                DORMANT_REASON + "%")) or 0
+                f"NOT LIKE ?", (f"{DORMANT_REASON}: ", PROMISING_BY, ch,
+                                *part, DORMANT_REASON + "%")) or 0
         for w in wallets:
             r = rows.get(w)
             cov = history_coverage(r)
@@ -695,6 +768,327 @@ def dormant_health() -> dict:
             "sweep_every_s": DORMANT_SWEEP_EVERY,
             "sweep_batch": DORMANT_SWEEP_BATCH,
             "day_budget_share": DORMANT_DAY_BUDGET_SHARE}
+
+
+# PROMISING WALLETS READ DEEPER (owner, 2026-10-14: "I need more wallets").
+# Production's roster funnel: 2,656 wallets judged, 813 stuck at
+# EARLY_EVIDENCE (5-14 graded positions) and 1,272 histories PARTIAL -- a
+# registry read is ONE 3-page pass and a Discovery read stops at 9 pages, so
+# a wallet winning so far often never gets the positions a verdict needs.
+# The depth goes where it pays: a wallet whose STORED verdict is already
+# promising (`promising_sql`: EARLY_EVIDENCE or better with a positive
+# realised record, not on the roster, no hard veto -- Worth watching is
+# inside it) is marked `requested_by = PROMISING_BY` by `promising_sweep`
+# and then:
+#   * goes FIRST among background reads (`next_job`), ahead of the
+#     registry's first reads -- but after every scan (tier 3) and every
+#     investigation / tracked wallet / inbox candidate (tiers 0-2), which
+#     the tiers already put first;
+#   * reads PROMISING_PASS_PAGES a pass and resumes to `promising_ceiling()`
+#     (the 60 pages an opened wallet gets, not Discovery's 9) inside the
+#     ordinary age bound: legs older than the price history (CoinGecko demo
+#     365 days, Alchemy ~200+) are UNPRICED and cannot grade a position, so
+#     reading past it would spend pages for no verdict. A dormant wallet
+#     keeps the dormant rule (no age bound, its own ceiling).
+# THE HOUR IS NOT WIDENED. Every page is still a background page under
+# `solana_background_pages_per_hour`, inside FIRST_READ_RESERVE (the last
+# pages of each hour still go to never-read wallets), and promising reads
+# may take at most PROMISING_SHARE of the hour (`promising_room`): past it
+# they wait together (`_park_promising`) and the rest of the line -- dormant
+# reads, the registry -- gets the remainder. Priority moves which wallet
+# gets the hour, never how many pages it has.
+PROMISING_BY = "promising"
+PROMISING_PRIORITY = 4
+PROMISING_PASS_PAGES = 5
+#: The share of the hourly background allowance promising reads may take.
+PROMISING_SHARE = 0.5
+PROMISING_SWEEP_EVERY = 30 * 60
+PROMISING_SWEEP_BATCH = 12
+#: The most promising verdicts one sweep reads (a bound; a cut is said).
+PROMISING_SCAN_MAX = 5000
+PROMISING_REASON = "promising: a deeper read of a winning record so far"
+#: The lowest evidence rung a promising wallet may stand on.
+PROMISING_FLOOR = "EARLY_EVIDENCE"
+#: What `promising_sweep` calls each promising wallet's read, in the order
+#: /health lists them.
+PROMISING_KINDS = ("never_read", "mark", "resume", "queued", "scan",
+                   "running", "own_depth", "dormant", "complete", "ceiling",
+                   "end", "failed")
+_promising_pages: list = []       # (ts, pages) of promising Helius pages
+_promising_state: dict = {"measured_at": None, "population": None,
+                          "queued": 0, "marked": 0, "resumed": 0,
+                          "demoted": 0, "dormant_cleared": 0, "cut": False,
+                          "why": None}
+
+
+def promising_ceiling() -> int:
+    """The page ceiling of a promising read: PROMISING_BACKFILL_MAX_PAGES,
+    by default the ordinary ceiling an opened wallet resumes to
+    (`max_total_pages`), never below Discovery's."""
+    return max(_int_env("PROMISING_BACKFILL_MAX_PAGES", max_total_pages()),
+               discovery_max_total_pages())
+
+
+def promising_pages_per_hour() -> int:
+    """Background pages an hour promising reads may take."""
+    return max(1, int(solana_background_pages_per_hour() * PROMISING_SHARE))
+
+
+def promising_room(now: float | None = None) -> int:
+    """Pages left in this hour's promising share."""
+    now = now or time.time()
+    _promising_pages[:] = [(t, n) for t, n in _promising_pages
+                           if now - t < 3600]
+    return max(0, promising_pages_per_hour()
+               - sum(n for _, n in _promising_pages))
+
+
+def is_promising_job(job: dict | None) -> bool:
+    """A read marked promising -- and NOT dormant. A dormant read keeps the
+    dormant rule (no age bound, its own ceiling, its own pass), so a
+    promising mark that outlived the wallet going dormant is inert: the
+    adversarial review found such a read held by `_promising_held`, parked
+    by `_park_promising` and charged to the promising share, while the sweep
+    counted it "dormant" and never cleared the mark."""
+    return ((job or {}).get("requested_by") == PROMISING_BY
+            and not is_dormant_job(job))
+
+
+def _promising_where() -> tuple[str, tuple]:
+    """`is_promising_job` as SQL over `wallet_backfills` (and its args)."""
+    return ("requested_by=? AND COALESCE(reason,'') NOT LIKE ?",
+            (PROMISING_BY, DORMANT_REASON + "%"))
+
+
+def promising_sql() -> tuple[str, list]:
+    """(where, args): a PROMISING wallet, over stored verdicts aliased `v`.
+
+    EARLY_EVIDENCE or better, a positive realised record so far (unknown is
+    not a profit), not already on the roster, and none of the HARD vetoes
+    (`wallet_roster.HARD_VETO_SQL`, `judge`'s vetoes from the roster's ONE
+    set of parts -- never restated here). The roster's "not yet" veto
+    (DO_NOT_FOLLOW on insufficient_evidence: one hit in a tiny sample, or
+    data too thin to trust) is deliberately NOT one: missing history is not
+    negative performance, and a deeper read is exactly what answers "not
+    yet". Worth watching (`wallet_roster.watch_sql`) is inside this set.
+    Which wallets get pages first -- never whether a wallet is good."""
+    from services import wallet_quality as _wq, wallet_roster as _wr
+    rungs = list(_wq.EVIDENCE_STATES[_wq.EVIDENCE_RANK[PROMISING_FLOOR]:])
+    return (f"v.evidence_state IN ({','.join('?' * len(rungs))}) "
+            f"AND v.realised_usd > 0 AND {_wr.HARD_VETO_SQL} "
+            f"AND NOT {_wr.ON_ROSTER_SQL}", rungs)
+
+
+def _waiting(row: dict) -> bool:
+    """A read that has a turn coming: what `next_job` will pick up."""
+    state = row.get("state")
+    return (state in (QUEUED, RATE_LIMITED)
+            or (state == PARTIAL and row.get("next_run_ts") is not None)
+            or (state == FAILED and int(row.get("attempts") or 0)
+                < MAX_ATTEMPTS))
+
+
+def _promising_kind(row: dict | None) -> str:
+    """One promising wallet's read as one of PROMISING_KINDS: what the
+    sweep does with it ("never_read" queue, "mark" a waiting read, "resume"
+    a stopped one) or why it does nothing."""
+    if not row:
+        return "never_read"
+    if is_dormant_job(row):
+        return "dormant"              # deeper still, by the dormant rule
+    if int(row.get("priority") or 5) <= RESUME_UP_TO_PRIORITY:
+        return "own_depth"            # opened or tracked: resumes on its own
+    state = row.get("state")
+    if state == RUNNING:
+        return "running"
+    if is_promising_job(row) and _waiting(row):
+        return "queued"
+    if int(row.get("priority") or 5) == 3 and _waiting(row):
+        return "scan"                 # the scan tier reads it first
+    if state == PARTIAL and row.get("next_run_ts") is None:
+        detail = row.get("detail") or {}
+        if isinstance(detail, str):
+            detail = engine.decode(detail) or {}
+        if detail.get("more_history") == "unavailable":
+            return "end"
+        if int(row.get("pages") or 0) >= promising_ceiling():
+            return "ceiling"
+        return "resume"
+    if _waiting(row):
+        return "mark"
+    if state == COMPLETE:
+        return "complete"
+    return "failed"
+
+
+def promising_sweep(limit: int = PROMISING_SWEEP_BATCH,
+                    now: int | None = None) -> int:
+    """Mark, resume and queue promising wallets' history reads (see above),
+    best record first. Returns how many reads it moved into the promising
+    line. Solana only: the hourly allowance it lives inside is Helius's."""
+    t = int(now or _now())
+    try:
+        from audit.known_services import is_service as _svc
+    except Exception:                                        # noqa: BLE001
+        _svc = None
+    from services import wallet_quality as _wq
+    where, args = promising_sql()
+    rows = engine.query(
+        "SELECT v.wallet AS wallet, v.evidence_state AS evidence_state, "
+        "v.graded_positions AS graded_positions, v.realised_usd AS "
+        "realised_usd FROM wallet_verdicts v WHERE v.chain='solana' AND "
+        f"{where} LIMIT ?", (*args, PROMISING_SCAN_MAX)) or []
+    cut = len(rows) >= PROMISING_SCAN_MAX
+    rows = [r for r in rows if r.get("wallet")
+            and not (_svc and _svc("solana", r["wallet"]))]
+    # Best record first: the rung, then the graded sample, then the money.
+    rows.sort(key=lambda r: (-_wq.EVIDENCE_RANK.get(r["evidence_state"], 0),
+                             -int(r.get("graded_positions") or 0),
+                             -float(r.get("realised_usd") or 0),
+                             r["wallet"]))
+    reads = _rows_for("solana", [r["wallet"] for r in rows])
+    counts = {k: 0 for k in PROMISING_KINDS}
+    todo: list = []
+    for r in rows:
+        kind = _promising_kind(reads.get(r["wallet"]))
+        counts[kind] += 1
+        if kind in ("never_read", "mark", "resume"):
+            todo.append((kind, r["wallet"]))
+    # A DORMANT read never keeps a promising mark (the "more wallets"
+    # review): the dormant rule reads it deeper still, and the mark would
+    # hold it to the promising share. `is_promising_job` already ignores it;
+    # this clears it, whatever made the wallet dormant after it was marked.
+    undormant = engine.affected(
+        "UPDATE wallet_backfills SET requested_by=NULL WHERE chain='solana' "
+        "AND requested_by=? AND COALESCE(reason,'') LIKE ?",
+        (PROMISING_BY, DORMANT_REASON + "%")) or 0
+    # A read marked promising whose wallet left the set (a deeper read
+    # showed a losing record, or it joined the roster) loses the mark: one
+    # more pass at most, under the ordinary one-pass rule. Only on a whole
+    # read -- a cut list would demote wallets it never reached.
+    demoted = 0
+    if not cut:
+        keep = {r["wallet"] for r in rows}
+        live = (QUEUED, PARTIAL, FAILED, RATE_LIMITED)
+        marked = engine.query(
+            "SELECT wallet FROM wallet_backfills WHERE chain='solana' AND "
+            "requested_by=? AND state IN (?,?,?,?)",
+            (PROMISING_BY, *live)) or []
+        for m in marked:
+            if m["wallet"] not in keep:
+                demoted += engine.affected(
+                    "UPDATE wallet_backfills SET requested_by=NULL WHERE "
+                    "chain='solana' AND wallet=? AND requested_by=? AND "
+                    "state IN (?,?,?,?)",
+                    (m["wallet"], PROMISING_BY, *live)) or 0
+    _promising_state.update(
+        measured_at=t, cut=cut, demoted=demoted, dormant_cleared=undormant,
+        population={"promising": len(rows), **counts})
+    room = BACKGROUND_QUEUE_CAP // 2
+    done = {"never_read": 0, "mark": 0, "resume": 0}
+    why = None
+    n = 0
+    for kind, w in todo:
+        if n >= limit:
+            break
+        # requested_ts orders the promising line: best record first, and
+        # earlier sweeps' wallets before later ones.
+        stamp = t + n
+        if kind == "never_read":
+            # A NEW background job is held to half the cap, like every
+            # sweep's -- a backlog must never block a scan's wallets.
+            if queued_background() >= room:
+                why = (f"the background line is at half its cap ({room}); "
+                       f"never-read promising wallets wait")
+                continue
+            got = request("solana", w, priority=PROMISING_PRIORITY,
+                          reason=PROMISING_REASON, requested_by=PROMISING_BY)
+            if got.get("state") == NOT_QUEUED:
+                why = got.get("why")
+                continue
+            moved = 1
+        elif kind == "mark":
+            moved = engine.affected(
+                "UPDATE wallet_backfills SET requested_by=?, reason=?, "
+                "priority=?, requested_ts=? WHERE chain='solana' AND wallet=? "
+                "AND state<>? AND COALESCE(priority, 5) >= ? "
+                "AND COALESCE(reason, '') NOT LIKE ?",
+                (PROMISING_BY, PROMISING_REASON, PROMISING_PRIORITY, stamp,
+                 w, RUNNING, PROMISING_PRIORITY, DORMANT_REASON + "%")) or 0
+        else:
+            row = reads.get(w) or {}
+            detail = engine.decode(row.get("detail")) or {}
+            detail.pop("resume", None)
+            moved = engine.affected(
+                "UPDATE wallet_backfills SET requested_by=?, reason=?, "
+                "priority=?, requested_ts=?, next_run_ts=?, detail=? WHERE "
+                "chain='solana' AND wallet=? AND state=? AND "
+                "next_run_ts IS NULL",
+                (PROMISING_BY, PROMISING_REASON, PROMISING_PRIORITY, stamp, t,
+                 engine.encode(detail), w, PARTIAL)) or 0
+        if moved:
+            done[kind] += 1
+            n += 1
+    _promising_state.update(queued=done["never_read"], marked=done["mark"],
+                            resumed=done["resume"], why=why)
+    return n
+
+
+def _promising_held(job: dict) -> bool:
+    """A promising Solana read in an hour whose promising share is spent."""
+    return (job.get("chain") == "solana" and is_promising_job(job)
+            and int(job.get("priority") or 5) >= 3
+            and promising_room() <= 0)
+
+
+@safe(None)
+def _park_promising(until: int) -> None:
+    """Hold back every promising read together while the share is spent,
+    so the next job `next_job` picks is the rest of the line's."""
+    prom, prom_args = _promising_where()
+    engine.execute(
+        f"UPDATE wallet_backfills SET next_run_ts=? WHERE chain='solana' "
+        f"AND {prom} AND COALESCE(priority, 5) >= 3 "
+        "AND state IN (?,?,?,?) AND (state=? OR next_run_ts IS NOT NULL) "
+        "AND COALESCE(next_run_ts, 0) < ?",
+        (until, *prom_args, QUEUED, PARTIAL, FAILED, RATE_LIMITED, QUEUED,
+         until), write=True)
+
+
+def promising_health() -> dict:
+    """The promising deep reads on /health, counts only: how many are
+    waiting for their turn NOW (a store read), the population as the last
+    sweep measured it (None until a sweep ran in this process -- not
+    measured, never zero), and the limits they run under."""
+    try:
+        prom, prom_args = _promising_where()
+        rows = engine.query(
+            "SELECT state, next_run_ts, attempts FROM wallet_backfills "
+            f"WHERE {prom}", prom_args) or []
+        by_state: dict | None = {}
+        for r in rows:
+            by_state[r["state"]] = by_state.get(r["state"], 0) + 1
+        queued = sum(1 for r in rows if _waiting(r))
+    except Exception:                                        # noqa: BLE001
+        by_state, queued = None, None
+    pop = _promising_state.get("population")
+    return {"queued": queued, "reads_by_state": by_state,
+            "population": pop,
+            "measured_at": _promising_state.get("measured_at"),
+            "measured_why": (None if pop else
+                             "measured by the promising sweep, which has "
+                             "not run in this process yet -- not zero"),
+            "last_pass": {k: _promising_state.get(k) for k in (
+                "queued", "marked", "resumed", "demoted", "dormant_cleared",
+                "cut", "why")},
+            "floor": PROMISING_FLOOR,
+            "order": "after every scan; first among background reads",
+            "ceiling_pages": promising_ceiling(),
+            "pass_pages": PROMISING_PASS_PAGES,
+            "pages_per_hour": promising_pages_per_hour(),
+            "pages_left_this_hour": promising_room(),
+            "sweep_every_s": PROMISING_SWEEP_EVERY,
+            "sweep_batch": PROMISING_SWEEP_BATCH}
 
 
 # A TRACKED WALLET'S NEWEST HISTORY IS RE-READ ON A CLOCK (owner, 2026-10-10:
@@ -1127,7 +1521,7 @@ def history_coverage(row: dict | None, *, chain: str | None = None,
 def request(chain: str, wallet: str, *, priority: int = 5,
             reason: str | None = None, requested_by: str | None = None,
             force: bool = False, dormant: bool | None = None,
-            scan: bool = False) -> dict:
+            scan: bool = False, winner: bool = False) -> dict:
     """Queue (or re-prioritise) a backfill. Returns the job's status.
 
     Asking again never creates a second job. A queued job is raised to the
@@ -1146,6 +1540,11 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     cap; the scan line's own ceiling bounds it instead (SCAN_LINE_MAX).
     Nothing else changes: the priority, REFRESH_AFTER and the hourly
     allowance are the same as any background read's.
+
+    `winner` (with `scan`) is a trader a WINNER walk found -- nobody asked
+    (`WINNER_REASON`): its row sorts behind every person's scan, it may
+    drop only another winner row from a full line, and it never re-marks a
+    row a person's scan is already waiting on.
     """
     chain = (chain or "").lower()
     if chain not in CHAINS:
@@ -1155,6 +1554,26 @@ def request(chain: str, wallet: str, *, priority: int = 5,
         return {"state": FAILED, "why": "no wallet address"}
     now = _now()
     row = get(chain, addr)
+    # The exemption holds only for a row the scan line COUNTS (below).
+    scan = (bool(scan) and not force and int(priority) == 3
+            and requested_by == "discovery")
+    winner = bool(winner) and scan
+    if (winner and row and not is_winner_row(row) and _waiting(row)
+            and int(row.get("priority") or 5) <= 3):
+        # A person's scan (or an opened / tracked wallet) is already
+        # waiting on this read: a walk nobody asked for leaves it exactly
+        # as it is -- marked, it would sort behind every other scan.
+        return {**status(chain, addr), "requeued": False,
+                "why": "already waiting for a read somebody asked for"}
+    if winner:
+        reason = f"{WINNER_REASON}: {reason or 'history'}"
+    elif row and is_winner_row(row):
+        # A person's scan (or a promotion) claims a winner walk's row: it
+        # stops being a winner row. Anything else keeps the mark.
+        if scan or int(priority) < 3:
+            reason = reason or _strip_winner(row.get("reason"))
+        else:
+            reason = row.get("reason")
     if dormant is None and not is_dormant_job(row):
         try:
             from data import registry as _reg
@@ -1169,6 +1588,10 @@ def request(chain: str, wallet: str, *, priority: int = 5,
         reason = str(reason or (row or {}).get("reason") or "history")
         if not reason.startswith(DORMANT_REASON):
             reason = f"{DORMANT_REASON}: {reason}"
+        if requested_by == PROMISING_BY:
+            # Never both: a dormant read keeps the dormant rule
+            # (`is_promising_job`).
+            requested_by = None
     cap = BACKGROUND_QUEUE_CAP * (2 if dormant else 1)
     # THE CAP LIVES HERE, SO EVERY PRODUCER OBEYS IT.
     #
@@ -1189,19 +1612,16 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     # A SCAN'S OWN WALLET IS NOT REFUSED (the 2026-10-09 brief): the scan
     # line has its own ceiling, checked where the row would join it. The
     # exemption holds only for a row the line COUNTS (`SCAN_LINE_WHERE`:
-    # priority 3, requested by Discovery), so that ceiling always bounds it.
-    scan = (bool(scan) and not force and int(priority) == 3
-            and requested_by == "discovery")
+    # priority 3, requested by Discovery -- `scan`, worked out above), so
+    # that ceiling always bounds it.
     if (not row and int(priority) >= 3 and not force and not scan
             and queued_background() >= cap):
         return {"state": NOT_QUEUED, "chain": chain, "wallet": addr,
                 "why": (f"{queued_background()} background reads are "
                         f"already waiting; this one is not queued yet")}
-    if not row and scan and not _make_scan_room():
+    if not row and scan and not _make_scan_room(winner=winner):
         return {"state": NOT_QUEUED, "chain": chain, "wallet": addr,
-                "why": (f"the scan line is full ({SCAN_LINE_MAX} waiting) and "
-                        f"every one of them has been read before or is "
-                        f"tracked; this one is not queued yet")}
+                "why": _line_full_why(winner, "this one is not queued yet")}
     if not row:
         engine.execute(
             "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
@@ -1241,10 +1661,10 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     # re-stamped, and a tracked or opened one (priority 1-2) never joins it.
     in_line = (state == QUEUED and int(row.get("priority") or 5) == 3
                and row.get("requested_by") == "discovery")
-    if scan and best == 3 and not in_line and not _make_scan_room():
+    if (scan and best == 3 and not in_line
+            and not _make_scan_room(winner=winner)):
         return {**status(chain, addr), "requeued": False,
-                "why": (f"the scan line is full ({SCAN_LINE_MAX} waiting); "
-                        f"this one keeps what it has")}
+                "why": _line_full_why(winner, "this one keeps what it has")}
     engine.execute(
         # A request that is not itself a refresh clears the refresh marker:
         # `worker` reads `requested_by` to cut a run to one page, and a full
@@ -1313,6 +1733,7 @@ def next_job(now: int | None = None) -> dict | None:
     """
     now = now or _now()
     tier, tier_args = _tier_sql()
+    prom, prom_args = _promising_where()
     return engine.one(
         "SELECT * FROM wallet_backfills WHERE "
         "((state=? AND COALESCE(next_run_ts,0)<=?) OR (state=? AND attempts<? AND "
@@ -1334,15 +1755,31 @@ def next_job(now: int | None = None) -> dict | None:
         # bucket the order below still holds. Tiers 0-2 (investigation,
         # tracked, candidate) still come before every scan. Integer
         # division on both backends: `requested_ts` is an integer column.
+        #
+        # A PROMISING read first inside its tier (owner, 2026-10-14: "I
+        # need more wallets"), AHEAD of the first-read rule: a promising
+        # wallet is nearly always a resume, and behind every never-read
+        # registry wallet it would never get its turn. Never ahead of a
+        # scan -- that is the tier, above -- and the last pages of each hour
+        # still go to never-read wallets (FIRST_READ_RESERVE holds resumes
+        # back), and promising reads stop at their share (`promising_room`).
+        # A dormant read is never promising (`_promising_where`).
+        #
+        # A WINNER walk's traders behind EVERY other scan (the "more
+        # wallets" review), before the newest-bucket rule: nobody asked for
+        # them, and as the newest bucket they read ahead of a /scan run 15
+        # minutes earlier.
         f"ORDER BY {tier} ASC, priority ASC, "
+        f"CASE WHEN priority = 3 AND {WINNER_ROW_SQL} THEN 1 ELSE 0 END ASC, "
         "CASE WHEN priority = 3 THEN -(COALESCE(requested_ts, 0) / 600) "
         "ELSE 0 END ASC, "
+        f"CASE WHEN {prom} THEN 0 ELSE 1 END ASC, "
         "CASE WHEN state=? THEN 1 ELSE 0 END ASC, "
         "CASE WHEN reason LIKE ? THEN 0 ELSE 1 END ASC, "
         "requested_ts ASC LIMIT 1",
         (QUEUED, now, FAILED, MAX_ATTEMPTS, now, RATE_LIMITED, now, RUNNING,
-         now - STALE_RUNNING, PARTIAL, now, *tier_args, PARTIAL,
-         DORMANT_REASON + "%"))
+         now - STALE_RUNNING, PARTIAL, now, *tier_args, *_winner_args(),
+         *prom_args, PARTIAL, DORMANT_REASON + "%"))
 
 
 @safe(None)
@@ -2442,6 +2879,9 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     if (chain == "solana" and priority >= 3 and pages and not refresh
             and provider_used == "helius"):
         _bg_pages.append((time.time(), int(pages)))
+        if is_promising_job(row):
+            # And against the promising share of that hour.
+            _promising_pages.append((time.time(), int(pages)))
     rebuild_positions(chain, addr, touched)
     await _name_tokens(chain, touched)
     elapsed = round(time.time() - t0, 2)
@@ -2511,6 +2951,21 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                 resume_at = now + RESUME_AFTER
                 detail["more_history"] = "exists"
                 detail["resume"] = "continues automatically (dormant: read deepest)"
+        elif is_promising_job(row) and priority > RESUME_UP_TO_PRIORITY:
+            # A promising wallet reads on to the depth an opened wallet gets
+            # (`promising_ceiling`), inside the age bound; the hour and its
+            # promising share pace it (`promising_sweep`).
+            ceiling = promising_ceiling()
+            detail["promising_depth"] = ceiling
+            detail["more_history"] = "exists"
+            if total_pages >= ceiling:
+                detail["resume"] = (f"older history exists; stopped at the "
+                                    f"{ceiling}-page ceiling for a promising "
+                                    "wallet (PROMISING_BACKFILL_MAX_PAGES)")
+            else:
+                resume_at = now + RESUME_AFTER
+                detail["resume"] = ("continues automatically (promising: "
+                                    "read deeper)")
         elif row.get("requested_by") == "discovery" and priority > RESUME_UP_TO_PRIORITY:
             # A Discovery top wallet keeps reading, older each pass, until its
             # history covers the longest record window (the age bound) or it
@@ -2586,6 +3041,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     last_registry = 0.0
     last_refresh = 0.0
     last_dormant = 0.0
+    last_promising = 0.0
     try:
         if n := await supply_catchup():
             print(f"[backfill] recorded supply for {n} tokens")
@@ -2634,6 +3090,16 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                     print(f"[backfill] dormant sweep queued {queued}")
             except Exception as e:                           # noqa: BLE001
                 print("[backfill dormant sweep]", type(e).__name__,
+                      str(e)[:100])
+        # Promising wallets read deeper (PROMISING_SWEEP_EVERY), on their
+        # own clock, in a thread: one read of the stored verdicts.
+        if time.time() - last_promising >= PROMISING_SWEEP_EVERY:
+            last_promising = time.time()
+            try:
+                if queued := await asyncio.to_thread(promising_sweep):
+                    print(f"[backfill] promising sweep queued {queued}")
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill promising sweep]", type(e).__name__,
                       str(e)[:100])
         # Tracked wallets' newest page, on its own clock and at the top, not
         # in the idle branch: a queue that is never empty (a scan backlog)
@@ -2701,6 +3167,12 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                 pass
             await asyncio.sleep(poll)
             continue
+        if _promising_held(job):
+            # The promising share of this hour is spent: every promising
+            # read waits together, and the rest of the line goes on.
+            _park_promising(_now() + HELD_BACK_RETRY)
+            await asyncio.sleep(poll)
+            continue
         if _held_back(job):
             if _fallback_ok(job):
                 # The hour's Helius allowance is spent, so this pass goes to
@@ -2728,6 +3200,8 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                     and int(job.get("priority") or 5) >= 3):
                 pages = max(1, min(background_room(), max_pages(),
                                    pass_pages(job)))
+                if is_promising_job(job):
+                    pages = max(1, min(pages, promising_room()))
             elif skip:
                 # Not Helius pages, so not the Helius allowance. Zerion's own
                 # daily budget and its reserve are what bound this.
@@ -2865,10 +3339,17 @@ def metrics(window: int = 86400) -> dict:
         # The scan line and its ceiling. `dropped_since_start` counts
         # never-read scan rows taken off a full line by this process.
         "scan_line": {"waiting": scan_line_waiting(), "max": SCAN_LINE_MAX,
-                      "dropped_since_start": _scan_line["dropped"]},
+                      "dropped_since_start": _scan_line["dropped"],
+                      # Of those, winner walks' rows (nobody asked for
+                      # them; they go first, `_make_scan_room`).
+                      "dropped_winner_rows_since_start":
+                          _scan_line.get("dropped_winner", 0)},
         # Dormant wallets' whole-history reads (`dormant_sweep`): coverage
         # over the whole dormant population as the last sweep measured it.
         "dormant": dormant_health(),
+        # Promising wallets' deeper reads (`promising_sweep`): how many wait
+        # for their turn, and the population the last sweep measured.
+        "promising": promising_health(),
         "oldest_queued_s": (now - oldest["t"]) if oldest.get("t") else None,
         "by_state": by_state,
         "finished_24h": len(done),

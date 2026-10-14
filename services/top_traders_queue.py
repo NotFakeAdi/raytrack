@@ -52,9 +52,33 @@ SCAN, DISCOVERY = "SCAN", "DISCOVERY"
 #: scan's traders on All wallets (`wallet_discovery._discovery_traders`).
 SCAN_TRADERS, DISCOVERY_TRADERS = "SCAN_TRADERS", "DISCOVERY_TRADERS"
 TRADERS_ORIGINS = (SCAN_TRADERS, DISCOVERY_TRADERS)
+#: The winner excavation's walk (owner, 2026-10-14: "I need more wallets"):
+#: a 5x+ winner's ONE walk records its first buyers AND its top traders,
+#: and those traders are found wallets like a scan's -- All wallets and the
+#: scan line (`wallet_import.excavate_winner`).
+WINNER = "WINNER_EXCAVATION"
+#: Walks with NO request row whose traders still join All wallets
+#: (`wallet_discovery._discovery_traders`). A typed /toptraders walk is not
+#: one of them.
+ALL_WALLETS_ORIGINS = (*TRADERS_ORIGINS, WINNER)
+#: NOT a winner walk, as SQL over `discovery_runs` (one arg,
+#: `not_winner_walk`). A winner walk is the alpha loop's, nobody asked for
+#: it, so it stays out of default Scan History, Discovery's contract list
+#: and the ops "scans" freshness check (the adversarial review of "more
+#: wallets": one "Winner excavation" row per attempt, failed ones included,
+#: and a scans check reading fresh with no person scanning). The TOPTRADERS
+#: filter still lists it and its run page still opens by id.
+NOT_WINNER_WALK_SQL = ("(COALESCE(source,'DASHBOARD')<>'TOPTRADERS' OR "
+                       "COALESCE(CAST(token_context AS TEXT),'') NOT LIKE ?)")
+
+
+def not_winner_walk() -> tuple[str, tuple]:
+    """(where, args): `NOT_WINNER_WALK_SQL` and its argument."""
+    return NOT_WINNER_WALK_SQL, (f'%"{WINNER}"%',)
 ORIGIN_LABELS = {SCAN: "/scan", DISCOVERY: "Discovery",
                  SCAN_TRADERS: "/scan traders",
                  DISCOVERY_TRADERS: "Discovery (traders)",
+                 WINNER: "Winner excavation",
                  "TELEGRAM": "/toptraders", "DASHBOARD": "Top Traders page"}
 
 #: Seconds between one walk finishing and the next queued one starting: the

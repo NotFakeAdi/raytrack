@@ -1528,6 +1528,13 @@ def _run_where(chain=None, token=None, source=None, telegram_id=None,
             "(COALESCE(source,'DASHBOARD')<>'TOPTRADERS' OR NOT EXISTS "
             "(SELECT 1 FROM top_traders_requests q "
             "WHERE q.walk_run_id = discovery_runs.id))")
+        # Nor a WINNER walk (the "more wallets" review): the alpha loop's,
+        # nobody asked for it, and every attempt -- failed ones too -- was a
+        # "Winner excavation" row. The TOPTRADERS filter still lists it.
+        from services.top_traders_queue import not_winner_walk
+        nw, nw_args = not_winner_walk()
+        where.append(nw)
+        args.extend(nw_args)
     if telegram_id is not None:
         where.append("telegram_id=?")
         args.append(int(telegram_id))
@@ -1835,7 +1842,13 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
     traders`, Discovery's "Top traders only"): it is a walk with no request
     row, asked from SCAN_TRADERS / DISCOVERY_TRADERS (its token context's
     `asked_from`), and its traders are Discovery's like a scan's. A typed
-    /toptraders walk stays out, as before."""
+    /toptraders walk stays out, as before.
+
+    So does a WINNER's walk (owner, 2026-10-14: "I need more wallets"): the
+    excavation of a 5x+ winner ranks its top traders in the same walk that
+    finds its first buyers (`wallet_import.excavate_winner`), asked from
+    `top_traders_queue.WINNER` -- every origin in `ALL_WALLETS_ORIGINS`."""
+    from services.top_traders_queue import ALL_WALLETS_ORIGINS
     where = ["p.source=?", "p.role=?"]
     args: list = ["TOP_TRADERS", "trader"]
     if chain:
@@ -1844,6 +1857,8 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
     if token:
         where.append("p.token=?")
         args.append(token)
+    likes = " OR ".join("CAST(token_context AS TEXT) LIKE ?"
+                        for _ in ALL_WALLETS_ORIGINS)
     rows = engine.query(
         "SELECT p.chain, p.wallet, p.token, p.symbol, p.rank, p.realised_usd, "
         "p.unrealised_usd, p.total_usd, p.pnl_basis, p.still_holding, "
@@ -1851,12 +1866,10 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
         "p.updated_at, p.evidence FROM wallet_plays p JOIN (SELECT DISTINCT chain AS qc, "
         "token AS qt FROM top_traders_requests WHERE walk_run_id IS NOT NULL "
         "UNION SELECT chain AS qc, token AS qt FROM discovery_runs WHERE "
-        "COALESCE(source,'DASHBOARD')='TOPTRADERS' AND "
-        "(CAST(token_context AS TEXT) LIKE ? OR "
-        "CAST(token_context AS TEXT) LIKE ?)) "
+        f"COALESCE(source,'DASHBOARD')='TOPTRADERS' AND ({likes})) "
         "q ON q.qc = p.chain AND q.qt = p.token WHERE "
         + " AND ".join(where),
-        ('%"SCAN_TRADERS"%', '%"DISCOVERY_TRADERS"%', *args)) or []
+        (*(f'%"{o}"%' for o in ALL_WALLETS_ORIGINS), *args)) or []
     out: dict = {}
     tokens: dict = {}
     for r in rows:
@@ -2385,6 +2398,14 @@ def _contract_groups(source: str | None) -> tuple[str, list]:
     if source:
         where.append("COALESCE(source,'DASHBOARD')=?")
         args.append(source.upper())
+    if (source or "").upper() != "TOPTRADERS":
+        # A WINNER walk is not a contract anybody scanned (the "more
+        # wallets" review): it added walk-only rows to the list and a walk
+        # to a scanned contract's count. Asked for by name, walks are walks.
+        from services.top_traders_queue import not_winner_walk
+        nw, nw_args = not_winner_walk()
+        where.append(nw)
+        args.extend(nw_args)
     clause = " AND ".join(where)
     return (f"SELECT chain AS gc, token AS gt, "
             f"MAX(CASE WHEN {_IS_WALK} THEN NULL ELSE id END) AS sid, "

@@ -158,14 +158,49 @@ watch's own state (`watch_state`) apart from `market_state`.
 
 `wallet_import.excavation_pass` runs on the wallet-alpha clock: a watch at
 5x+ with liquidity >= $25K and cap >= $100K is dug ONCE
-(`token_watches.excavation`), one per pass, through `top_traders.walk_solana`
-with `newest=0`, `earliest=1`, `pause_s=0.5` (<= 31 Helius calls at <= 2/s).
-Solana reads the LAUNCH first, never `trades`: stored buyers are mostly our
-own tracked wallets that bought later, and `record_buyers` keeps the lowest
-rank, so a stored-first pass would stamp them #1 for good. A walk that did
-not reach the first signature is PARTIAL and records nothing; a refused one
-retries after 6h. Every buyer is evidence (`winner_buyers`); only wallets
-early in ANOTHER winner become candidates (`propose_from_winners`).
+(`token_watches.excavation`), one per pass. Solana reads the LAUNCH first,
+never `trades`: stored buyers are mostly our own tracked wallets that
+bought later, and `record_buyers` keeps the lowest rank, so a stored-first
+pass would stamp them #1 for good. Every buyer is evidence
+(`winner_buyers`); only wallets early in ANOTHER winner become candidates
+(`propose_from_winners`).
+- **One walk, two answers (owner, 2026-10-14: "I need more wallets").**
+  The walk is a TOP-TRADERS walk: `excavate_winner` opens a TOPTRADERS run
+  asked from `top_traders_queue.WINNER` (`start(fresh=True)`, pool from
+  ONE read of the loop's `market_for` -> `pool_for`; none handed = 30 with
+  why) and runs `top_traders.execute(sig_budget=30, keep_walk=True,
+  pause_s=0.5)`: <= 30 signature + 6 + 4 parse = 40 Helius calls (45 at
+  the 100 pool), against 31 + a separate 20-call walk. Its traders are
+  `rank`ed, recorded as plays (role trader), join All wallets
+  (`_discovery_traders` reads `ALL_WALLETS_ORIGINS`) and the scan line
+  (`adopt`) even when the launch was not reached; the first buyers come
+  from the walk's EARLIEST slice only (`_first_buyers`: `earliest_sigs`
+  when the walk left an unread gap). The bar stays 5x: there is no 3x
+  milestone (2x | 5x | 10x | 20x) and on 2026-10-14 every Helius call on
+  the shared key was rate-limited.
+- **The review's rules (each with a `test_review_more_wallets_*`).**
+  How a walk ends is `_launch_outcome`: `coverage.stopped` is set ONLY by
+  a refusal, so short of the launch with a stop -> FAILED (retried), with
+  no stop -> PARTIAL (final, history beyond the budget) -- a refusal was a
+  final "not reached within 1,000 signatures". The launch slice is parsed
+  FIRST (`walk_solana(earliest_first=True)`, `earliest_complete`): a
+  refused newest page costs the traders' completeness, not the buyers.
+  Traders already recorded (a finished winner walk of the token, any age
+  -- `_winner_walk_done`; or `recent_run` at >= the pool) -> LAUNCH ONLY
+  (`_launch_walk`: newest 0, earliest 1, <= 31 calls, no run). Digs are
+  counted (`token_watches.excavation_attempts`/`excavation_why`); at
+  `EXCAVATE_MAX_ATTEMPTS` (4) -> GAVE_UP, final, with the reason. Worst
+  case stated at the constant: 144 walks a day x 40 (45) calls, each up
+  to 6 HTTP requests. A winner walk's traders sort BEHIND every person's
+  scan and never push one out (`wallet_backfill.WINNER_REASON`, see
+  `providers.md`), and winner walks are out of default Scan History,
+  `_contract_groups` and the ops "scans" check
+  (`top_traders_queue.not_winner_walk`; the TOPTRADERS filter and
+  `run(id)` still show them). /health `state.winner_excavation.today`:
+  `winners_excavated` = SOLANA OK/PARTIAL only (`evm_from_stored_trades`
+  beside it), `traders_from_winners` / `traders_queued` from each
+  winner's NEWEST finished walk (never summed across retries), `walks`
+  on the pass; None before the first pass, not zero.
 
 **Candidates are triaged on the DASHBOARD, never in Telegram (`.396`).**
 `wallet_alpha_alerts.announce_pass` (deleted on the 2026-10-09 brief) used to post a card for every PENDING
@@ -315,7 +350,8 @@ Discovery's run page leads with exactly these (the 2026-10-14 report).
   wallet is good by its verdict, and leftover PENDING rows age out (14d).
 - **Each scan once in Scan History.** With no `source` filter, `_run_where`
   leaves out a TOPTRADERS walk linked to a scan (`top_traders_requests.
-  walk_run_id`); a typed /toptraders walk stays, the TOPTRADERS filter
+  walk_run_id`) and every WINNER walk (`not_winner_walk`); a typed
+  /toptraders walk stays, the TOPTRADERS filter
   lists every walk, and a walk still opens by id on its run page
   (`/admin/discovery?run=`; an old Top traders `?run=` link redirects).
 - **"The latest run of a contract" is its latest HOLDER SCAN** (the
@@ -601,7 +637,10 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   announced AS GOOD, never in the "+N", never counted as good; since the
   2026-10-14 spec the roster card's NEW section names the best NEWLY
   JUDGED ones under "worth watching" (👁️), and that is all. A veto added
-  to `judge` goes in `VETO_SQL` too; the tier test holds them together.
+  to `judge` goes in `veto_sql`'s parts too (`VETO_SQL` and the promising
+  read's `HARD_VETO_SQL` share them); the tier test and
+  `test_review_more_wallets_promising_reads_take_their_vetoes_from_the_roster`
+  hold them together.
 - **How a wallet was found never decides good** (same spec). `judge` /
   `is_good` / `watch_sql` read stored verdict columns only -- no
   `found_as`, `found_reason`, play, candidate or registry source; a test

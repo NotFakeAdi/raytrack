@@ -75,26 +75,110 @@ SOURCE = "WINNER_EXCAVATION"
 EXCAVATE_MILESTONES = ("5x", "10x", "20x")
 EXCAVATE_MIN_LIQ_USD = 25_000.0
 EXCAVATE_MIN_MC_USD = 100_000.0
-#: The walk's budget: signature calls of 1,000 looking for the launch, then
-#: ONE parse page of its first 100 transactions -- 31 Helius calls at most.
+#: The walk's signature budget: calls of 1,000 looking for the launch. The
+#: parse pages are the top-traders walk's own (`top_traders.walk_budget`:
+#: the newest 600 and the earliest 400 transactions; 900 + 600 above a
+#: verified $50M cap), because ONE walk now answers both questions -- who
+#: bought first, and who made the most (owner, 2026-10-14: "I need more
+#: wallets"). 30 + 6 + 4 = 40 Helius calls at most (45 on the large pool),
+#: against 31 for the launch alone plus 20 for a separate traders walk.
+#:
+#: THE BAR STAYS AT 5x. There is no 3x milestone (`token_watches.milestone`
+#: is 2x | 5x | 10x | 20x), so lowering it means 2x -- every watch that
+#: doubled once -- and on 2026-10-14 production's Helius counter read 2,749
+#: calls, all 2,749 rate-limited, on the key the webhooks share (40
+#: background pages an hour = ~1,920 history calls a day). A winner walk is
+#: NOT counted in that allowance (like a /scan's walk), so a wider bar would
+#: be pure extra load on a key already refusing every call.
 EXCAVATE_SIG_CALLS = 30
-EXCAVATE_PAGES = 1
+#: The LAUNCH-ONLY walk's parse pages: the earliest 100 transactions. A
+#: winner whose top traders are already recorded -- by an earlier winner
+#: walk of the same token (a retry), or by any walk of it in the last
+#: `top_traders.REUSE_SECONDS` at the same or a wider pool -- walks only to
+#: its launch: <= 30 + 1 = 31 Helius calls (~130 credits), never the full
+#: 40-call walk again (the "more wallets" review).
+EXCAVATE_LAUNCH_PAGES = 1
 #: Seconds between consecutive Helius calls, so a walk runs at no more than
 #: 2 a second on the free key's 10 that the wallet webhooks also use.
 EXCAVATE_PAUSE_S = 0.5
 #: A walk that failed or was refused is tried again after this, never sooner.
 EXCAVATE_RETRY_S = 6 * 3600
-#: Winners dug per pass, serially: one walk is ~16s at the pause above.
+#: Digs per winner, then GAVE_UP with the reason (`token_watches.
+#: excavation_attempts` / `excavation_why`). Uncapped, a winner the key kept
+#: refusing was walked every 6h for ever (the "more wallets" review).
+#:
+#: THE WORST CASE, said: ONE winner per 10-minute pass is 144 walks a day,
+#: each up to 40 logical Helius calls (45 at the 100 pool; 31 for a
+#: launch-only retry) -- 6,480 a day at the very most -- and each logical
+#: call may be up to 6 HTTP requests when the client retries its own 429s.
+#: The cap bounds what one winner costs (4 digs: <= 45 + 3 x 45 if every
+#: walk is refused before ranking, <= 45 + 3 x 31 once its traders are
+#: recorded); the pass bounds the day. A walk is awaited inline on the
+#: wallet-alpha loop and holds the one walk slot while it runs.
+EXCAVATE_MAX_ATTEMPTS = 4
+GAVE_UP = "GAVE_UP"
+#: Winners dug per pass, serially: one walk is ~25s at the pause above.
 EXCAVATE_PER_PASS = 1
 #: Outcomes that are final for a winner: one excavation per token.
-DONE = ("OK", "PARTIAL", "UNSUPPORTED")
+DONE = ("OK", "PARTIAL", "UNSUPPORTED", GAVE_UP)
+#: SOLANA outcomes where the launch walk actually ran: what "excavated"
+#: counts. An EVM PARTIAL is a read of the bot's own stored trades, not a
+#: launch walk, and /health counts it apart (`today_counts`).
+EXCAVATED = ("OK", "PARTIAL")
 
 _LAST: dict = {}
 
 
 def last_pass() -> dict:
-    """What the last excavation pass did, for /health."""
+    """What the last excavation pass did, for /health -- with `today`, the
+    day's counts as the pass last read them from the store."""
     return dict(_LAST)
+
+
+def today_counts(now: int | None = None) -> dict:
+    """Today's (UTC) growth from winners, from the store. Counts only; a
+    failed read is None with its why -- never zeros.
+
+    * `winners_excavated`: SOLANA winners whose launch walk ran today
+      (`token_watches.excavated_at`, outcomes OK / PARTIAL). An EVM
+      PARTIAL is a read of the bot's own stored trades, not a launch walk:
+      `evm_from_stored_trades`, beside it, never inside it (the review).
+    * `traders_from_winners` / `traders_queued`: the (token, wallet) pairs
+      ranked and recorded as plays, and put in the backfill's scan line, by
+      today's winner walks -- ONE walk per winner, its newest finished one,
+      so a winner walked twice is never counted twice. Not a claim that
+      each wallet is new to RayTrack (a known wallet's play is updated)."""
+    t = int(now or _now())
+    day0 = t - t % 86400
+    try:
+        from services.top_traders_queue import WINNER
+        sol: dict = {}
+        evm: dict = {}
+        for r in engine.query(
+                "SELECT chain, excavation, COUNT(*) AS n FROM token_watches "
+                "WHERE excavated_at >= ? GROUP BY chain, excavation",
+                (day0,)) or []:
+            side = sol if r["chain"] == "solana" else evm
+            k = str(r["excavation"])
+            side[k] = side.get(k, 0) + int(r["n"])
+        walks = engine.one(
+            "SELECT COUNT(*) AS n, SUM(qualified) AS traders, "
+            "SUM(enriched) AS queued FROM discovery_runs WHERE id IN ("
+            "SELECT MAX(id) FROM discovery_runs WHERE source='TOPTRADERS' "
+            "AND status='done' AND started_at >= ? AND "
+            "CAST(token_context AS TEXT) LIKE ? GROUP BY chain, token)",
+            (day0, f'%"{WINNER}"%')) or {}
+    except Exception as e:                                   # noqa: BLE001
+        return {"day_start": day0, "winners_excavated": None,
+                "why": f"could not be read ({type(e).__name__})"}
+    return {"day_start": day0,
+            "winners_excavated": sum(sol.get(s, 0) for s in EXCAVATED),
+            "by_state": sol,
+            "evm_from_stored_trades": evm.get("PARTIAL", 0),
+            "evm_by_state": evm,
+            "winner_walks": int(walks.get("n") or 0),
+            "traders_from_winners": int(walks.get("traders") or 0),
+            "traders_queued": int(walks.get("queued") or 0)}
 
 
 def due_winners(limit: int = EXCAVATE_PER_PASS,
@@ -106,7 +190,8 @@ def due_winners(limit: int = EXCAVATE_PER_PASS,
     try:
         return engine.query(
             f"SELECT id, chain, token, milestone, latest_mc, peak_mc, "
-            f"current_liquidity, excavation FROM token_watches "
+            f"current_liquidity, excavation, excavation_attempts "
+            f"FROM token_watches "
             f"WHERE milestone IN ({ms}) "
             f"AND COALESCE(current_liquidity, 0) >= ? "
             f"AND COALESCE(latest_mc, peak_mc, 0) >= ? "
@@ -120,8 +205,120 @@ def due_winners(limit: int = EXCAVATE_PER_PASS,
         return []
 
 
-async def excavate_winner(chain: str, token: str) -> dict:
-    """The first 50 buyers of one winner, from the launch itself.
+async def _winner_pool(chain: str, token: str, market_for) -> dict:
+    """The winner walk's pool, by the top-traders rule (`top_traders.
+    pool_for`: 30, or 100 above a VERIFIED current $50M cap), from ONE read
+    of the caller's `market_for` -- the wallet-alpha loop's full chain
+    (DexScreener -> Jupiter -> GeckoTerminal, never Helius). No reader (a
+    test, a bare call) or a failed read is the 30 pool with its reason,
+    never a guess."""
+    from services import top_traders as TT
+    if market_for is None:
+        return TT.default_pool("the winner excavation was handed no market "
+                               "reader, so no market cap was read")
+    try:
+        m = await market_for(chain, token)
+        return TT.pool_for(m or None, read_at=_now())
+    except Exception as e:                                   # noqa: BLE001
+        out = TT.pool_for(None, read_at=None)
+        out["why"] = f"market cap could not be read ({type(e).__name__})"
+        return out
+
+
+def _first_buyers(walk: dict, token: str) -> list:
+    """The launch's first buy legs, one per wallet, in launch order -- from
+    the walk's EARLIEST slice only when the walk left an unread gap between
+    its two slices (the newest slice's buyers came after the gap and are not
+    "first"); every leg when it read the whole history."""
+    from services import top_traders as TT
+    cov = walk.get("coverage") or {}
+    legs = [l for l in TT.legs_of(walk.get("txs"), token)
+            if l.get("side") == "buy"]
+    if cov.get("unread_transactions"):
+        early = set(walk.get("earliest_sigs") or ())
+        legs = [l for l in legs if l.get("sig") in early]
+    seen, first = set(), []
+    for leg in sorted(legs, key=lambda l: int(l.get("ts") or 0)):
+        if leg["wallet"] not in seen:
+            seen.add(leg["wallet"])
+            first.append(leg)
+    infra = TT._infrastructure([l["wallet"] for l in first])
+    return [l for l in first if l["wallet"] not in infra][:FIRST_N]
+
+
+def _winner_walk_done(chain: str, token: str) -> int | None:
+    """The newest FINISHED winner walk of this token (any age): its traders
+    are already ranked and recorded, so a retry walks the launch only."""
+    try:
+        from services.top_traders_queue import WINNER
+        row = engine.one(
+            "SELECT id FROM discovery_runs WHERE source='TOPTRADERS' AND "
+            "chain=? AND token=? AND status='done' AND "
+            "CAST(token_context AS TEXT) LIKE ? ORDER BY id DESC LIMIT 1",
+            (chain, token, f'%"{WINNER}"%')) or {}
+        return int(row["id"]) if row.get("id") else None
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+async def _launch_walk(chain: str, token: str) -> dict:
+    """The launch only: the excavation's signature budget and ONE parse page
+    of the earliest 100 transactions, under the one walk slot."""
+    from services import top_traders as TT
+    key = (chain, token)
+    TT._ACTIVE.add(key)
+    try:
+        return await TT.walk_solana(
+            token, newest=0, earliest=EXCAVATE_LAUNCH_PAGES,
+            sig_budget=EXCAVATE_SIG_CALLS, pause_s=EXCAVATE_PAUSE_S)
+    finally:
+        TT._ACTIVE.discard(key)
+
+
+def _launch_outcome(walk: dict) -> tuple[str, str | None, bool]:
+    """(state, why, launch_read) of one walk, for the excavation.
+
+    A REFUSAL IS NEVER A BUDGET (the "more wallets" review). `walk_solana`
+    sets `coverage.stopped` only when a call was refused; a signature walk
+    that ran out of budget leaves it None. So a walk short of the launch is
+    PARTIAL (final: history remains beyond the budget) only with no stop;
+    refused part way it is FAILED and retried -- reported as "not reached
+    within 1,000 signatures", the refusal had lost the first buyers for
+    good. Reached, the launch counts as read when the walk read everything
+    or parsed its whole EARLIEST slice (`earliest_complete`, parsed first);
+    a newest page refused after it costs the traders' completeness, not the
+    first buyers."""
+    from services import top_traders as TT
+    if walk.get("state") != TT.OK:
+        return (walk.get("state") or "FAILED", walk.get("why"), False)
+    cov = walk.get("coverage") or {}
+    stopped = cov.get("stopped")
+    if not cov.get("reached_start"):
+        if stopped:
+            return ("FAILED",
+                    f"the signature walk was refused before the launch "
+                    f"({stopped}) -- not a budget limit; retried after "
+                    f"{EXCAVATE_RETRY_S // 3600}h", False)
+        return ("PARTIAL",
+                f"the launch was not reached within "
+                f"{cov.get('signatures_seen') or 0:,} signatures, so its "
+                f"first buyers are not known", False)
+    if cov.get("unread_transactions") and not walk.get("earliest_complete"):
+        return ("FAILED",
+                f"the launch was reached but its first transactions were "
+                f"not all parsed ({stopped or 'not read'}), so its first "
+                f"buyers are not known yet", False)
+    if stopped:
+        return ("OK", f"first buyers recorded; a later page was refused "
+                      f"({stopped}), so the traders are ranked from what "
+                      f"was read", True)
+    return ("OK", None, True)
+
+
+async def excavate_winner(chain: str, token: str, *,
+                          market_for=None) -> dict:
+    """The first 50 buyers of one winner, from the launch itself -- and its
+    TOP TRADERS, from the same walk.
 
     SOLANA READS THE LAUNCH, NOT OUR TRADE TABLE, FIRST. `trades` holds what
     the bot saw -- tracked wallets' buys, mostly -- so "the first buyers we
@@ -130,9 +327,25 @@ async def excavate_winner(chain: str, token: str) -> dict:
     stored-first pass would stamp them as buyers #1-#5 for good. The mint's
     own history is walked to its first signature (bounded, paced) and only
     a walk that REACHED it is recorded as first buyers; one that did not is
-    PARTIAL and records nothing, because the earliest slice of a partial
+    PARTIAL and records no buyer, because the earliest slice of a partial
     walk is not the launch. Stored trades are the fallback -- and all there
     is on EVM, where no free source lists a token's first swaps.
+
+    ONE WALK, TWO ANSWERS (owner, 2026-10-14: "I need more wallets"). The
+    walk is a top-traders walk (`top_traders.execute`, its own TOPTRADERS
+    run asked from `top_traders_queue.WINNER`) with the excavation's
+    signature budget, so the token's top traders by P&L -- `rank`'s pool
+    rules, the same as /scan's -- are recorded as plays (role trader), join
+    All wallets and go into the backfill's scan line (`adopt`), whether or
+    not the launch was reached: a partial walk's traders are still the
+    traders it read. The first buyers come from that walk's earliest slice,
+    which is parsed FIRST (`earliest_first`): one refused newest page no
+    longer loses the launch. A winner whose traders are already recorded --
+    an earlier winner walk of it finished (a retry), or any walk of it in
+    the last `top_traders.REUSE_SECONDS` at the same or a wider pool --
+    walks the LAUNCH ONLY (`_launch_walk`, <= 31 calls), with no new run.
+    How a walk ends is `_launch_outcome`: a refusal is FAILED (retried),
+    never a final PARTIAL.
 
     Every buyer is recorded as evidence (`winner_buyers`); only wallets that
     were early in ANOTHER winner too become candidates
@@ -141,14 +354,16 @@ async def excavate_winner(chain: str, token: str) -> dict:
     ch = (chain or "").strip().lower()
     tok = norm_address(chain, token)
     out = {"chain": ch, "token": tok, "state": None, "why": None,
-           "from_history": 0, "from_trades": 0, "candidates": 0, "calls": 0}
+           "from_history": 0, "from_trades": 0, "candidates": 0, "calls": 0,
+           "traders": 0, "traders_queued": 0, "walk_run_id": None,
+           "walk": None, "traders_from_run": None}
     if ch == "solana":
-        from services import top_traders as TT
+        from services import top_traders as TT, top_traders_queue as Q
+        busy = {"state": "BUSY", "why": "another history walk is running"}
         if TT.busy():
             # Not an outcome: nothing was tried, so nothing is recorded and
             # the next pass asks again.
-            out["state"], out["why"] = "BUSY", "another history walk is running"
-            return out
+            return {**out, **busy}
         from audit import helius_quota as HQ
         from providers import solana_history as SH
         qk = HQ.label_for(SH._key())
@@ -159,39 +374,47 @@ async def excavate_winner(chain: str, token: str) -> dict:
             # the pass after the probe digs it.
             out["state"], out["why"] = "QUOTA", HQ.reason(qk)
             return out
-        key = (ch, tok)
-        TT._ACTIVE.add(key)
-        try:
-            walk = await TT.walk_solana(
-                tok, newest=0, earliest=EXCAVATE_PAGES,
-                sig_budget=EXCAVATE_SIG_CALLS, pause_s=EXCAVATE_PAUSE_S)
-        finally:
-            TT._ACTIVE.discard(key)
-        cov = walk.get("coverage") or {}
-        out["calls"] = int(cov.get("provider_calls") or 0)
-        if walk.get("state") != TT.OK:
-            out["state"] = walk.get("state") or "FAILED"
-            out["why"] = walk.get("why")
-        elif not cov.get("reached_start"):
-            out["state"] = "PARTIAL"
-            out["why"] = (f"the launch was not reached within "
-                          f"{cov.get('signatures_seen') or 0:,} signatures, "
-                          f"so its first buyers are not known")
+        # Traders already recorded? Then the launch is all this needs.
+        known = _winner_walk_done(ch, tok)
+        if known is None:
+            pool = await _winner_pool(ch, tok, market_for)
+            recent = TT.recent_run(ch, tok, min_pool=TT.pool_size(pool))
+            known = (recent or {}).get("id")
+        res: dict = {}
+        if known is not None:
+            if TT.busy():
+                return {**out, **busy}
+            out["walk"], out["traders_from_run"] = "launch_only", known
+            walk = await _launch_walk(ch, tok)
         else:
-            seen, first = set(), []
-            for leg in sorted((l for l in TT.legs_of(walk.get("txs"), tok)
-                               if l.get("side") == "buy"),
-                              key=lambda l: int(l.get("ts") or 0)):
-                if leg["wallet"] not in seen:
-                    seen.add(leg["wallet"])
-                    first.append(leg)
-            infra = TT._infrastructure([l["wallet"] for l in first])
-            first = [l for l in first if l["wallet"] not in infra][:FIRST_N]
+            st = TT.start(ch, tok, source=Q.WINNER, fresh=True, pool=pool)
+            if st.get("state") == TT.BUSY:
+                # Another walk took the slot while the pool was read.
+                return {**out, **busy}
+            if st.get("state") != TT.OK or not st.get("run_id"):
+                out["state"] = "FAILED"
+                out["why"] = (st.get("why")
+                              or "the top-traders walk did not start")
+                return out
+            out["walk"], out["walk_run_id"] = "top_traders", st["run_id"]
+            res = await TT.execute(st["run_id"], ch, tok,
+                                   pause_s=EXCAVATE_PAUSE_S,
+                                   sig_budget=EXCAVATE_SIG_CALLS,
+                                   keep_walk=True, earliest_first=True)
+            walk = res.get("walk") or {}
+            if res.get("state") == TT.OK:
+                out["traders"] = len(res.get("rows") or [])
+                out["traders_queued"] = int(res.get("queued") or 0)
+        cov = walk.get("coverage") or res.get("coverage") or {}
+        out["calls"] = int(cov.get("provider_calls") or 0)
+        state, why, launch_read = _launch_outcome(walk)
+        out["state"], out["why"] = state, why or res.get("why")
+        if launch_read:
+            first = _first_buyers(walk, tok)
             out["from_history"] = U.record_buyers(ch, tok, [
                 {"wallet": l["wallet"], "ts": l.get("ts"), "rank": i,
                  "source": "helius"} for i, l in enumerate(first, start=1)])
             _record_plays(ch, tok, first)
-            out["state"] = "OK"
     else:
         # EVM: the stored trades are all there is. NOT a Solana fallback: a
         # failed walk is retried after EXCAVATE_RETRY_S, because stored
@@ -235,23 +458,44 @@ def _record_plays(chain: str, token: str, first: list) -> int:
 
 
 async def excavation_pass(limit: int = EXCAVATE_PER_PASS,
-                          now: int | None = None) -> dict:
-    """Dig the next winner(s). Bounded, serial, never raises."""
+                          now: int | None = None, *,
+                          market_for=None) -> dict:
+    """Dig the next winner(s). Bounded, serial, never raises. `market_for`
+    is the wallet-alpha loop's market reader, for the walk's pool."""
     t = int(now or _now())
     out = {"looked": 0, "dug": 0, "recorded": 0, "candidates": 0,
-           "calls": 0, "states": {}, "at": t}
+           "traders": 0, "traders_queued": 0, "calls": 0, "states": {},
+           "walks": {}, "gave_up": 0, "at": t}
     for w in due_winners(limit, now=t):
         out["looked"] += 1
         try:
-            got = await excavate_winner(w["chain"], w["token"])
+            got = await excavate_winner(w["chain"], w["token"],
+                                        market_for=market_for)
         except Exception as e:                               # noqa: BLE001
             got = {"state": "FAILED", "why": f"{type(e).__name__}: {e}"[:160]}
         st = got.get("state") or "FAILED"
+        why = got.get("why")
+        tries = int(w.get("excavation_attempts") or 0) + (st != "BUSY")
+        if st not in DONE and st != "BUSY" and tries >= EXCAVATE_MAX_ATTEMPTS:
+            # Final, with the reason (EXCAVATE_MAX_ATTEMPTS): the key kept
+            # refusing this winner, and walking it every 6h for ever was
+            # load the shared key could not afford.
+            why = (f"gave up after {tries} attempts, "
+                   f"{EXCAVATE_RETRY_S // 3600}h apart; the last was {st}"
+                   + (f": {why}" if why else ""))
+            st = GAVE_UP
+            out["gave_up"] += 1
         out["states"][st] = out["states"].get(st, 0) + 1
+        if got.get("walk"):
+            # Which walk ran: the full top-traders walk, or the launch only
+            # (its traders already recorded).
+            out["walks"][got["walk"]] = out["walks"].get(got["walk"], 0) + 1
         out["calls"] += int(got.get("calls") or 0)
         out["recorded"] += int(got.get("from_history") or 0) + int(
             got.get("from_trades") or 0)
         out["candidates"] += int(got.get("candidates") or 0)
+        out["traders"] += int(got.get("traders") or 0)
+        out["traders_queued"] += int(got.get("traders_queued") or 0)
         if st in ("BUSY", "QUOTA"):
             if st == "QUOTA":
                 out["last_why"] = str(got.get("why") or "")[:160]
@@ -259,9 +503,15 @@ async def excavation_pass(limit: int = EXCAVATE_PER_PASS,
         out["dug"] += 1
         engine.execute(
             "UPDATE token_watches SET excavated_at=?, excavation=?, "
-            "updated_at=? WHERE id=?", (t, st, t, int(w["id"])), write=True)
-        if got.get("why"):
-            out["last_why"] = str(got["why"])[:160]
+            "excavation_attempts=?, excavation_why=?, updated_at=? "
+            "WHERE id=?",
+            (t, st, tries, str(why)[:300] if why else None, t, int(w["id"])),
+            write=True)
+        if why:
+            out["last_why"] = str(why)[:160]
+    # /health's day counts, read here on the pass's clock so the health
+    # route reads memory only (`last_pass`).
+    out["today"] = today_counts(t)
     _LAST.clear()
     _LAST.update(out)
     return out

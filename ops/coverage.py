@@ -63,6 +63,18 @@ def _latest(table: str, column: str, where: str = "",
     return int(v) if v else None
 
 
+def _scan_filter() -> tuple[str, tuple]:
+    """Scans a person ran, as SQL over `discovery_runs`: never a WINNER
+    walk, which the alpha loop runs on its own clock (the "more wallets"
+    review: the "scans" check read fresh when nobody had scanned). The one
+    rule is `top_traders_queue.not_winner_walk`; unreadable, no filter."""
+    try:
+        from services.top_traders_queue import not_winner_walk
+        return not_winner_walk()
+    except Exception:                                        # noqa: BLE001
+        return "1=1", ()
+
+
 def _state(area: str, last: int | None, *, enabled: bool = True,
            supported: bool = True, now: int | None = None) -> dict:
     now = int(now or _now())
@@ -101,6 +113,7 @@ def by_chain(now: int | None = None) -> dict:
     limitation.
     """
     now = int(now or _now())
+    scans, scan_args = _scan_filter()
     out = {}
     for ch in CHAINS:
         out[ch] = {
@@ -112,7 +125,8 @@ def by_chain(now: int | None = None) -> dict:
                              now=now),
             "scans": _state("scans",
                             _latest("discovery_runs", "started_at",
-                                    "chain=?", (ch,)), now=now),
+                                    f"chain=? AND {scans}",
+                                    (ch, *scan_args)), now=now),
         }
     return out
 
@@ -121,6 +135,7 @@ def by_chain(now: int | None = None) -> dict:
 def by_area(now: int | None = None) -> dict:
     """The things that are not per chain: cohorts, the graph, outcomes."""
     now = int(now or _now())
+    scans, scan_args = _scan_filter()
     return {
         "wallet_cohorts": _state(
             "wallets", _latest("wallet_features", "computed_at"), now=now),
@@ -138,8 +153,8 @@ def by_area(now: int | None = None) -> dict:
         "performance": _state("performance",
                               _latest("alert_performance", "measured_at"),
                               now=now),
-        "scans": _state("scans", _latest("discovery_runs", "started_at"),
-                        now=now),
+        "scans": _state("scans", _latest("discovery_runs", "started_at",
+                                         scans, scan_args), now=now),
     }
 
 

@@ -130,8 +130,17 @@ first DROPS its oldest never-run, untracked row (`_make_scan_room`; SELECT
 then DELETE by key -- Postgres has no `DELETE ... LIMIT`), and refuses out
 loud when nothing can go. A dropped wallet reads "not read", which is
 true. `/health` providers.backfill `scan_line` = {waiting, max,
-dropped_since_start}. Unbounded, this exemption is the 589 -> 840 blow-up
-the cap was built to stop.
+dropped_since_start, dropped_winner_rows_since_start}. Unbounded, this
+exemption is the 589 -> 840 blow-up the cap was built to stop.
+**A WINNER walk's traders are behind every person (the "more wallets"
+review).** `top_traders.adopt` passes `request(winner=True)` for a walk
+asked from `top_traders_queue.WINNER`: the row's `reason` starts
+`WINNER_REASON` (after a dormant prefix), `next_job` sorts it behind every
+other priority-3 row (before the newest-bucket rule), a full line lets it
+drop only ANOTHER winner row (else NOT_QUEUED, said), a person's request
+drops winner rows FIRST, and it never re-marks a waiting P<=3 row a person
+asked for. A person's scan (or a promotion) claiming a winner row strips
+the mark (`_strip_winner`).
 
 **A Top-100 walk is bigger on both sides (owner, 2026-10-11).** A token
 whose CURRENT market cap is verified over $50M (`top_traders.pool_for`)
@@ -222,6 +231,33 @@ wallet gets the hour, never how many pages.
   the ceiling and the bound. LIMITATION: price history (Alchemy ~200+ days,
   CoinGecko demo 365) leaves years-old legs UNPRICED; Base/BNB depend on
   Zerion's 300 calls a day.
+
+**Promising wallets read deeper (owner, 2026-10-14: "I need more
+wallets").** `promising_sweep` (every 30 min, own clock in `worker`, in a
+thread, Solana only, `PROMISING_SWEEP_BATCH` 12) marks the reads of
+wallets whose STORED verdict is promising (`promising_sql`: evidence >=
+EARLY_EVIDENCE, `realised_usd > 0`, off the roster, no HARD veto --
+`wallet_roster.HARD_VETO_SQL`, built from `VETO_SQL`'s parts, Python twin
+`hard_veto`; a "not yet" `insufficient_evidence` DO_NOT_FOLLOW is not one;
+Worth watching is inside it) `requested_by = "promising"`, priority 4. A
+DORMANT read is never promising (`is_promising_job`, `_promising_where`):
+`request(dormant)` drops the mark, and both sweeps clear it. A stopped
+PARTIAL is resumed, a waiting P4+ read is marked, a never-read one queued
+(half-cap gate like every sweep); dormant (own rule), P<=2 (own depth)
+and waiting P3 (the scan tier) are left alone; a marked read whose wallet
+left the set loses the mark (only on an uncut read). `next_job` sorts a
+promising read FIRST inside its tier, ahead of first-read-before-resume
+(else a resume never beats the registry's first reads) -- never ahead of
+a scan (tier 3). `PROMISING_PASS_PAGES` (5) a pass, resumes to
+`promising_ceiling()` (= `BACKFILL_MAX_TOTAL_PAGES`, 60) INSIDE the age
+bound (older legs are unpriced and grade nothing). The hour is not
+widened: pages count in `_bg_pages` and FIRST_READ_RESERVE as before, and
+promising reads take at most `PROMISING_SHARE` (half) of the hour
+(`promising_room`); past it `_park_promising` parks them together and the
+worker clamps a pass to what the share has left. /health
+`providers.backfill.promising` = queued now, population by kind (None
+until a sweep ran), the share. Trade-off: dormant resumes now wait behind
+promising ones within that half.
 
 **`registry.plan` reads every cached refusal.** Etherscan's chain,
 Zerion's coverage, Solscan's plan AND Alchemy's network (`rpc:{net}`, the

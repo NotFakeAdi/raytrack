@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.435",
+        "headline": "More wallets: winners' top traders, and deep reads for the most promising",
+        "added": [
+            "When a watched token runs 5x or more, RayTrack now takes its <b>top traders "
+            "by P&amp;L</b> as well as its first buyers, in the same walk, and judges "
+            "them like every other wallet.",
+            "Wallets that are <b>close to qualifying</b> (some evidence, positive so "
+            "far, or on Worth watching) get their full history read first. A scan "
+            "you run always goes ahead of them.",
+        ],
+        "known": [
+            "These need Helius. While the Helius allowance is used up, they wait "
+            "and resume when a key with credits is set.",
+        ],
+    },
+    {
         "version": "2026.09.25.434",
         "headline": "Linked wallets: only real wallets link wallets together",
         "changed": [

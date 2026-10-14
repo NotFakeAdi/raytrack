@@ -1295,12 +1295,15 @@ async def wallet_alpha_worker() -> None:
                 print("[wallet-alpha] watches", r)
             # THE GROWTH STEP. A watch that just reached 5x+ is a winner;
             # dig its first buyers and propose the ones that were early in
-            # another winner too. One winner a pass, paced to <= 2 Helius
-            # calls a second, once per token. Its own try: a failed dig
-            # must not cost the measurement and probation below.
+            # another winner too -- and, from the SAME walk, record its top
+            # traders as found wallets (owner, 2026-10-14: "I need more
+            # wallets"). One winner a pass, paced to <= 2 Helius calls a
+            # second, once per token; `market_for` decides the walk's pool
+            # (30, or 100 over a verified $50M cap). Its own try: a failed
+            # dig must not cost the measurement and probation below.
             try:
                 from services import wallet_import as _wi
-                ex = await _wi.excavation_pass()
+                ex = await _wi.excavation_pass(market_for=market_for)
                 if ex.get("looked"):
                     print("[wallet-alpha] excavation", ex)
             except Exception as e:                           # noqa: BLE001
@@ -3686,7 +3689,8 @@ def _provider_health() -> dict:
         back = {k: q.get(k) for k in
                 ("queue_depth", "waiting_by_tier", "scan_line",
                  "oldest_queued_s", "by_state", "run_p50_s", "run_p95_s",
-                 "failure_rate_24h", "stale_running", "dormant")}
+                 "failure_rate_24h", "stale_running", "dormant",
+                 "promising")}
         # The tracked wallets' newest-page refresh: its clock and its page
         # cost beside the hourly background allowance it is not counted in.
         back["tracked_refresh"] = wallet_backfill.tracked_refresh_health()
@@ -4048,8 +4052,17 @@ def _winner_excavation() -> dict:
     """The last excavation pass, from memory: no store read on /health."""
     try:
         from services import wallet_import as _wi
-        return {**(_wi.last_pass() or {"looked": 0,
-                                       "why": "no pass has run yet"}),
+        last = _wi.last_pass() or {"looked": 0, "why": "no pass has run yet"}
+        return {**last,
+                # Today's growth from winners (UTC): SOLANA winners whose
+                # launch walk ran (EVM's stored-trade reads beside them),
+                # the traders each winner's newest walk recorded and queued
+                # (`wallet_import.today_counts`) -- as the pass last read
+                # it; before it ran, said, not zero.
+                "today": last.get("today") or {
+                    "winners_excavated": None,
+                    "why": "counted by the excavation pass, which has not "
+                           "run in this process yet -- not zero"},
                 # The three-winner candidates: how many, how many wait for
                 # a verdict, how many read MEASURED or better.
                 "offers": _wi.last_offer_pass() or None,

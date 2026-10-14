@@ -38,20 +38,25 @@ async def main():
     card = alerts.buy_card(A, TOK, 1.64, 163.0, 16_011_230.0, "PumpSwap",
                            pos, 15_270_000.0, now - 780, SOLPX)
     print(plain(card))
-    # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the venue
-    # and the token quantities are on the dashboard; the card is the event,
-    # who, ONE quote of numbers (entry MC, what it holds now in dollars, its
-    # record) and the CA; the wallet is the 📋 Copy wallet button.
-    check("the event leads", card.startswith("🟢 <b>BUY $163</b> · "), card)
+    # The tracked trade card (owner 2026-10-14, "take reference from second
+    # image"): the event with its venue, the 👤 wallet line, a SENTENCE of
+    # what happened, what it holds, the market, the links and the CA; the
+    # wallet is the 📋 Copy wallet button. No quote box.
+    check("the event leads, with its venue",
+          card.startswith("🟢 <b>BUY</b> <a ")
+          and card.splitlines()[0].endswith(" on PumpSwap"), card)
     check("the wallet is linked on line 2", A[:6] in card.splitlines()[1],
           card)
     check("wallet copyable",
           alerts.alert_buttons(-1, MINT, A)["inline_keyboard"][0][0][
               "copy_text"]["text"] == A, card)
-    check("mint copyable", f"CA <code>{MINT}</code>" in card, card)
-    check("holdings shown, in dollars", "Holds <b>$942</b>" in card, card)
+    check("mint copyable", card.splitlines()[-1] == f"<code>{MINT}</code>",
+          card)
+    check("what happened, as a sentence",
+          " swapped 1.64 SOL ($163) for 16M $OSAMA @ $0.0000102" in card, card)
+    check("holdings shown", "✊ Holds 15.3M $OSAMA" in card, card)
     check("supply share shown", "% of supply" in card, card)
-    check("one quote of numbers", card.count("<blockquote>") == 1, card)
+    check("no quote box", "<blockquote>" not in card, card)
 
     print()
     print("sell card")
@@ -69,14 +74,13 @@ async def main():
     card = alerts.sell_card(A, TOK, 3.10, 310.0, 16_011_230.0, "PumpSwap",
                             pos, 0.0, now - 780, SOLPX, change=change)
     print(plain(card))
-    # CHANGED for CARD SYSTEM v3 (owner 2026-10-10: "all these alert cards
-    # aren't looking good, unorganised, poor texting and formatting ...
-    # design it like a pro"): what it realised is line one, the multiple on
-    # what cost the Sold row, the bag closed below.
-    check("the whole bag sold is a full exit", "FULL EXIT" in card
-          and "bag closed" in card, card)
-    check("pnl computed from the ledger",
-          card.startswith("🚪 <b>FULL EXIT +$147</b>"), card)
+    # CHANGED for the tracked trade card (owner 2026-10-14): line 1 says
+    # SOLD ALL; what it realised and the multiple on what cost are the 💸
+    # line under the sentence; nothing kept is no Kept line.
+    check("the whole bag sold is a full exit",
+          card.startswith("🔴 <b>SOLD ALL</b> ") and "✊ Kept" not in card,
+          card)
+    check("pnl computed from the ledger", "💸 Realised +$147" in card, card)
     check("with its multiple on cost", "1.9x on $163 cost" in card, card)
 
     print()
@@ -85,8 +89,8 @@ async def main():
     pos2 = db.position(A, "OTHERMINT")
     card = alerts.sell_card(A, {**TOK, "mint": "OTHERMINT"}, 2.0, 200.0, 500.0,
                             "Jupiter", pos2, 0.0, None, SOLPX)
-    check("no false pnl claimed", "not known, no open bag on record" in card,
-          card)
+    check("no false pnl claimed",
+          "Realised <i>unknown, no open bag on record</i>" in card, card)
 
     print()
     # CARD STYLE v2 (the owner: "any card we get, I dont want too long info.

@@ -631,7 +631,8 @@ any, or it took profits, or transferred".
   (`_floor_inputs`: stable-paid proceeds as `usd_quote`, SOL-paid as SOL at
   the SOL price; an unread price falls back to dollars). "held" runs to the
   sale (`position_change(at=)`, `transfer_card(at=)`), a card 10+ min late
-  says "sold Xh ago", and a partial with later rows of the pair reads
+  ends "⏱ Xh late" (the trade card, `cards.md`), and a partial with later
+  rows of the pair reads
   "kept N% after this sale · traded again since", never "Still holds". The
   live transfer path records an unknown / under-5% share SUPPRESSED, so the
   catch-up never re-decides it with a later balance. A SENT row is never

@@ -17,6 +17,10 @@ VENUES = {
     "DFLOW": "DFlow", "OPENBOOK": "OpenBook", "FLUXBEAM": "FluxBeam",
     "MOONSHOT": "Moonshot", "VIRTUALS": "Virtuals", "BONKSWAP": "BonkSwap",
     "RAYDIUM_CLMM": "Raydium CLMM", "UNKNOWN": "",
+    # Not venues: a program Helius names when it names no exchange. The
+    # tracked trade card prints "on {venue}" (owner 2026-10-14) and must
+    # never say a swap happened "on System Program".
+    "SYSTEM_PROGRAM": "", "SOLANA_PROGRAM_LIBRARY": "",
 }
 
 

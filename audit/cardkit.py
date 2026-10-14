@@ -26,6 +26,12 @@ event tag (it never wraps at 40 wide), a quote for the one box of numbers,
 the test contract are in `docs/CARD_SYSTEM_V3.md` and
 `test_every_alert_card_follows_the_one_skeleton`.
 
+ONE EXCEPTION, the owner's call (2026-10-14, "take reference from second
+image"): a tracked wallet's own trade is `trade_card` -- the event, the 👤
+wallet line, a sentence of what happened, ✊/💸/📊 lines, the links and the
+CA, no quote box -- measured by `TRADE` (section "trade cards" below, and
+section 10 of the doc).
+
 IMPORTS: only the standard library and `audit.chains`, so `audit/` still
 imports nothing from data/, intel/, ai/ or services/, and nothing top-level.
 `render.py` imports this module and re-exports `esc`, `money`, `signed`,
@@ -98,6 +104,9 @@ ALERT = Budget("alert", 9, 700, 1, 0, True)
 DIGEST = Budget("digest", 12, 1100, 1, 0, True)
 OPS = Budget("ops", 10, 1200, 1, 1)
 PANEL = Budget("panel", None, 3600, 6, 1)
+# A tracked wallet's own trade (owner 2026-10-14, `trade_card`): no quote
+# box at all -- `exact` with zero quotes, so a panel creeping back fails.
+TRADE = Budget("trade", 10, 900, 0, 0, True)
 
 
 class CardBudgetError(AssertionError):
@@ -185,7 +194,6 @@ LABELS: frozenset[str] = frozenset({
     "Volume", "Buyers", "Funded", "Basis", "Not known", "Last block",
     "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry",
     "FDV",
-    "Before",   # a tracked ADD's bag before it (alerts._added_to)
     "From",     # who sent a received token (alerts.received_card)
 })
 
@@ -427,6 +435,12 @@ def _compact(n) -> str:
         s = f"{a:.2f}".rstrip("0").rstrip(".")
         return sign + s
     return sign + (f"{a:.3g}" if a else "0")
+
+
+def amount(n) -> str:
+    """"13.7M" / "2.96" / "1,274": a bare quantity, for where the unit is
+    already said beside it ("was 30.3M before", "2.96 SOL")."""
+    return _compact(n)
 
 
 def qty(n, symbol=None) -> str:
@@ -850,6 +864,205 @@ def for_room(text: str, *bits, dyor: bool = False) -> str:
     return body + "\n" + gap + "<i>" + " · ".join(new) + "</i>"
 
 
+# ------------------------------------------------------------ trade cards --
+#
+# Owner, 2026-10-14, with a tracked SELL card beside another bot's BUY card:
+# "this alerting is bad, and I cant' understand when I look at it. Fix it,
+# take reference from second image". The v3 card read "✂️ TRIM −$21" for a
+# 99% sale (a $21 trade, to anyone glancing), said its verdict twice ("poor
+# record", then "⛔ Do not follow · poor"), had no plain sentence of what
+# happened, and buried the one meta fact that mattered (5h 53m late) under
+# "group list as … · DYOR". A tracked wallet's OWN trade is now this, and the
+# owner's call overrides the v3 panel rule for it -- no quote box:
+#
+#     HEAD   {icon} <b>{EVENT}[ {pct}]</b>[ ·] {ticker link}[ on {venue}]
+#     WHO    👤 {wallet link: nickname | short}[ · {ONE quality word}]
+#
+#     BODY   {name} swapped 2.96 SOL ($318) for 23.3M $X @ $0.0000136
+#            ✊ / 💸 / 📊 lines: the position, the money, the market (2-4)
+#
+#     FOOT   💊 $X | DS | GMGN | PH | BE | Tx
+#            <code>{full CA}</code>
+#            <i>⏱ 5h 53m late</i>                      (only when it is)
+#
+# Nothing about the room: the body is the same everywhere and `alerts.
+# deliver` adds no "your list" / "group list as …" / DYOR to it.
+
+TRADE_LINE_MAX = 72
+# The sentence may run past a line and wrap -- the owner's reference does
+# ("mitchalt swapped 2.96 SOL (+fee 0.02 SOL) for 23,332,355.09 ($318.3)
+# Tailing @$0.0000136") -- but never cut: its optional price goes first at
+# TRADE_LINE_MAX, and only a pathological one (two payments, a long name, a
+# 12-letter ticker) wraps, up to this.
+TRADE_SENTENCE_MAX = 96
+TRADE_ICON = {"buy": "🟢", "sell": "🔴", "moved": "📤"}
+WHO_ICON, LINKS_ICON, LATE_ICON = "👤", "💊", "⏱"
+#: The only icons a body line may open with: what it holds, the money the
+#: event made (or did not), the market.
+BODY_ICONS = ("✊", "💸", "📊")
+#: The trading sites a trade card links per chain beyond the chain's own
+#: chart and explorer (`url`). A chain with no row gets DS and Tx only:
+#: a link that does not exist for a chain is a dead link on a true card.
+TRADE_SITES: dict[str, tuple] = {
+    "solana": (("GMGN", "https://gmgn.ai/sol/token/{}"),
+               ("PH", "https://photon-sol.tinyastro.io/en/lp/{}"),
+               ("BE", "https://birdeye.so/token/{}?chain=solana")),
+}
+
+
+def trade_head(side: str, event: str, figure: str | None = None, *, chain,
+               mint, symbol, venue: str | None = None) -> str:
+    """Line 1 of a trade card: `🔴 <b>SELL 99%</b> · $JANDI on Raydium`,
+    `🟢 <b>BUY</b> $TAILING on PumpSwap`. The " · " separates a figure from
+    the ticker; with no figure the event reads straight into it. `venue`
+    (the transaction's own, never a guess) is added only while the line
+    stays inside HEAD_MAX -- dropped, never wrapped."""
+    tag = esc(event) + (f" {figure}" if figure else "")
+    out = (f"{TRADE_ICON[side]} <b>{tag}</b>{' · ' if figure else ' '}"
+           f"{ticker_link(chain, mint, symbol)}")
+    if venue and str(venue).strip():
+        longer = f"{out} on {esc(str(venue).strip())}"
+        if width(longer) <= HEAD_MAX:
+            out = longer
+    return out
+
+
+def trade_who(*, chain, wallet, name=None, quality=None) -> str | None:
+    """`👤 {wallet link}[ · {quality}]`: the nickname (else the short
+    address) linked to the wallet's page, and at most ONE quality word --
+    none when nothing is assessed (no "not assessed": an absent word is
+    the absence)."""
+    if not wallet:
+        return None
+    tail = f" · {esc(str(quality).lower())}" if quality else ""
+    text = (clip(name, max(8, WHO_MAX - 3 - width(tail))) if name
+            else short(wallet))
+    return f"{WHO_ICON} {wallet_link(chain, wallet, text)}{tail}"
+
+
+def with_tails(line_html: str | None, *tails, limit: int = TRADE_LINE_MAX
+               ) -> str | None:
+    """`line · tail · tail`, each tail added only while the line stays
+    inside `limit`, in order, stopping at the first that would not fit --
+    so a later tail never outlives an earlier one."""
+    if not line_html:
+        return None
+    out = line_html
+    for t in tails:
+        if not t:
+            continue
+        nxt = f"{out} · {t}"
+        if width(nxt) > limit:
+            break
+        out = nxt
+    return out
+
+
+def trade_links(chain, mint, symbol=None, tx=None,
+                dashboard=None) -> str | None:
+    """`💊 $X | DS | GMGN | PH | BE | Tx | Dashboard`: the ticker (plain --
+    line 1 already links it; an unnamed token is its short CA, never "$?"),
+    every site this chain has, the transaction on its explorer, and the
+    wallet on RayTrack's dashboard -- the way in the owner asked for ("I
+    couldn't navigate", 2026-10-10), kept when the meta line went."""
+    if not mint:
+        return None
+    named = symbol is not None and str(symbol).strip().lstrip("$")
+    parts = [tick(symbol) if named else esc(short(mint)),
+             link(url(chain, "chart", mint), "DS")]
+    for label, template in TRADE_SITES.get(chains.get(chain).key, ()):
+        parts.append(link(template.format(mint), label))
+    if tx:
+        parts.append(link(url(chain, "tx", tx), "Tx"))
+    if dashboard:
+        parts.append(link(dashboard, "Dashboard"))
+    return f"{LINKS_ICON} " + " | ".join(parts)
+
+
+def late_line(seconds) -> str | None:
+    """`<i>⏱ 5h 53m late</i>`: the only meta a trade card has. The caller
+    decides when a card is late enough to say so."""
+    words = dur(seconds) if seconds is not None else None
+    return f"<i>{LATE_ICON} {words} late</i>" if words else None
+
+
+def trade_card(head_html: str, who_html: str | None, body=(), *,
+               links_html: str | None = None, mint=None,
+               late_html: str | None = None, cap: int = CAP,
+               name: str = "") -> str:
+    """The ONE way a tracked trade card is assembled: HEAD + WHO, a blank
+    line, the BODY (2-4 lines), a blank line, the FOOT (links, the CA in
+    <code>, the late line when there is one). Joined by `fit()` -- every
+    line is balanced on its own, so it can drop but never cut -- and
+    measured against TRADE exactly as `card` measures the v3 budgets."""
+    blocks = [[x for x in (head_html, who_html) if x],
+              [x for x in body if x],
+              [x for x in (links_html,
+                           f"<code>{esc(mint)}</code>" if mint else None,
+                           late_html) if x]]
+    elements: list[str] = []
+    for blk in blocks:
+        if not blk:
+            continue
+        if elements:
+            elements.append("")
+        elements.extend(blk)
+    text = fit(elements, cap)
+    problems = violations(text, TRADE)
+    if problems:
+        msg = f"[card budget] {name or TRADE.name}: " + "; ".join(problems)
+        if _strict():
+            raise CardBudgetError(msg)
+        print(msg)
+    return text
+
+
+_TRADE_CODE = re.compile(r"^<code>[^<]+</code>$")
+_TRADE_LATE = re.compile(r"^<i>" + re.escape(LATE_ICON) + r" [^<]+ late</i>$")
+
+
+def _trade_problems(s: dict) -> list[str]:
+    """The trade skeleton's own rules (the v3 panel rules do not apply)."""
+    out: list[str] = []
+    blocks = s["blocks"]
+    if len(blocks) != 3:
+        return [f"{len(blocks)} blocks, want 3 (head, body, foot)"]
+    top, body, foot = blocks
+    if len(top) != 2:
+        out.append(f"head block has {len(top)} lines, want 2")
+    if not top[0].startswith(tuple(f"{i} <b>" for i in TRADE_ICON.values())):
+        out.append("line 1 does not open with a trade icon and a bold event")
+    if emoji_count(top[0]) != 1:
+        out.append(f"{emoji_count(top[0])} emoji on line 1, want 1")
+    if len(top) > 1:
+        if not top[1].startswith(WHO_ICON + " "):
+            out.append("line 2 is not the 👤 wallet line")
+        if emoji_count(top[1]) != 1:
+            out.append(f"{emoji_count(top[1])} emoji on the wallet line")
+        if width(top[1]) > LINE_MAX:
+            out.append(f"wallet line {width(top[1])} wide > {LINE_MAX}")
+    if not 2 <= len(body) <= 4:
+        out.append(f"{len(body)} body lines, want 2 to 4")
+    for i, line in enumerate(body):
+        cap = TRADE_SENTENCE_MAX if i == 0 else TRADE_LINE_MAX
+        if width(line) > cap:
+            out.append(f"body line {width(line)} wide > {cap}: "
+                       f"{visible(line)[:30]}")
+        n = emoji_count(line)
+        if i == 0:
+            if n:
+                out.append("emoji in the sentence")
+        elif not line.startswith(tuple(f"{b} " for b in BODY_ICONS)) or n != 1:
+            out.append(f"body line without one known icon: {visible(line)[:24]!r}")
+    # Exactly: the links, the CA, and the late line only when it is late --
+    # "group list as …", "Dashboard" and "DYOR" were the clutter that hid it.
+    if not (len(foot) in (2, 3) and foot[0].startswith(LINKS_ICON + " ")
+            and emoji_count(foot[0]) == 1 and _TRADE_CODE.match(foot[1])
+            and (len(foot) == 2 or _TRADE_LATE.match(foot[2]))):
+        out.append("the foot is not the links, the CA, and ⏱ late when late")
+    return out
+
+
 _ROW_START = re.compile(r"^(?:\d+\.|" + "|".join(
     re.escape(m) for m in MARKER.values()) + r")\s")
 _CODE_ONLY = re.compile(r"^<code>[^<]*</code>$")
@@ -953,6 +1166,8 @@ def violations(text: str, budget: Budget) -> list[str]:
             out.append(f"quote spacing: {bad!r}")
     if width(s["head"]) > HEAD_MAX:
         out.append(f"line 1 is {width(s['head'])} wide > {HEAD_MAX}")
+    if budget.name == "trade":
+        out += _trade_problems(s)
     if budget.name in ("alert", "digest", "ops"):
         top = s["blocks"][0] if s["blocks"] else []
         for l in top[1:]:

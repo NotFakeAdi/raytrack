@@ -479,6 +479,18 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
             out["priced_share_before"] = (
                 min(1.0, _num((before or {}).get("priced_qty")) / b_qty)
                 if b_qty > 0 else None)
+        # The bag AFTER the buy, for the trade card's uPnL and average entry
+        # (owner 2026-10-14): its cost, the share of it that cost covers,
+        # and the average over that priced part only. A uPnL is printed
+        # only for a bag priced whole -- part of it bought unpriced has no
+        # cost, and value over a partial cost is not a profit.
+        if after and a_qty:
+            a_cost = _num(after.get("cost_usd"))
+            a_pq = _num(after.get("priced_qty"))
+            out["cost_after"] = round(a_cost, 2) if a_cost > 0 else None
+            out["priced_share_after"] = min(1.0, a_pq / a_qty)
+            out["avg_entry_after"] = (a_cost / a_pq
+                                      if a_cost > 0 and a_pq > 0 else None)
         return out
     out["kind"] = "sell"
     if not _is_open(before) or qty <= 0:

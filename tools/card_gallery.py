@@ -162,6 +162,7 @@ def measure(fx, text: str, kb: dict | None) -> dict:
     from audit import cardkit as ck
     from tools import card_fixtures as cf
     budget = {"alert": ck.ALERT, "digest": ck.DIGEST, "ops": ck.OPS,
+              "trade": ck.TRADE,
               "panel": ck.PANEL}[fx.budget]
     s = ck.shape(text)
     refuse = cf.tg_html_errors(text)
@@ -203,13 +204,15 @@ def card_html(fx, built, err: str | None) -> tuple[str, dict]:
                                for x in m["refuse"]) + "</ul></div>")
     else:
         flags.append('<div class="flag ok">Telegram accepts it</div>')
+    # A tracked trade card keeps its own contract (owner 2026-10-14).
+    contract = ("the trade skeleton (T1-T8)" if fx.budget == "trade"
+                else "the v3 skeleton (S1-S10)")
     if m["contract"]:
-        flags.append('<div class="flag red"><b>Breaks the v3 contract</b><ul>'
+        flags.append(f'<div class="flag red"><b>Breaks {contract}</b><ul>'
                      + "".join(f"<li>{html.escape(x)}</li>"
                                for x in m["contract"]) + "</ul></div>")
     elif fx.v3:
-        flags.append('<div class="flag ok">Keeps the v3 skeleton (S1-S10)'
-                     '</div>')
+        flags.append(f'<div class="flag ok">Keeps {contract}</div>')
     if m["gap"]:
         flags.append('<div class="flag amber"><b>Gap to v3</b> (closes when '
                      'it is ported)<ul>'

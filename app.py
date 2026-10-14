@@ -927,18 +927,22 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # ticked categories and USD bars decide in `alerts.deliver`.
     sigs = trackprefs.signals(side, qty=qty, held=held, pos=pos, usd=usd,
                               sol=sol, sol_px=px, change=change)
+    # The tracked TRADE card (owner 2026-10-14: "take reference from second
+    # image"): its sentence says what the leg paid or fetched as the wallet
+    # ENDED UP -- the SOL side and the stablecoin side apart, and which
+    # stablecoin (`flows`) -- and line 1 the venue the transaction names.
+    # BUY MORE / SELL 99% say what the category notes used to.
+    paid = dict(change=change, sig=leg.get("sig"),
+                stable=leg.get("usd_quote") or 0.0,
+                stable_sym=leg.get("quote_stable"))
     if side == "sell":
-        # "sold 100% of the position" was the 📌 header's tail: the card's
-        # reason line now, the same in every room (v3).
         text = alerts.sell_card(wallet, tok, sol, usd, qty, vname, pos, held,
-                                None, px, change=change, sig=leg.get("sig"),
-                                note=alerts.trade_note(sigs))
+                                None, px, **paid)
     else:
-        # The category note ("heavy DCA: 4th buy in 7d") is a fact about the
-        # trade: the card's reason line, the same in every room (v3).
+        # Why a buy alerted when BUY MORE cannot say it ("Heavy DCA · 3rd
+        # buy in 7d"): the category note, one line, the same in every room.
         text = alerts.buy_card(wallet, tok, sol, usd, qty, vname, pos, held,
-                               None, px, change=change, sig=leg.get("sig"),
-                               note=alerts.trade_note(sigs))
+                               None, px, note=alerts.trade_note(sigs), **paid)
     record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
                                  held, change)
     landed = await alerts.deliver(
@@ -2633,7 +2637,7 @@ async def _on_leg(leg: dict) -> None:
     if bag is None:
         bag = {"before": None, "after": _ledger_position(leg)}
         # Said on the card: a sell with no bag before is then a failed
-        # read, never "no open bag on record" (`alerts._plain_sell`).
+        # read, never "no open bag on record" (`alerts.sell_card`).
         leg["ledger_unread"] = True
     leg["pos_before"], leg["pos_after"] = bag["before"], bag["after"]
     covered = await _confluence(leg)

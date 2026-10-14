@@ -14,7 +14,8 @@ Status at the time of writing (branch `wt-card`):
 
 | | Cards |
 |---|---|
-| ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.sell_card` (sell / trim / take profit / full exit), `alerts.transfer_card` (moved out), `alerts.received_card` (airdrop / minted, standalone), `alerts.confluence_card` (confluence and distribution), `alerts.followup_card` (+ `followup_buttons`), `alerts.deliver` room meta for EVERY tracked card (no 📌 header, no TESTING_NOTICE), `alerts.alert_buttons` (through `cardkit.keyboard`) |
+| ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.received_card` (airdrop / minted, standalone), `alerts.confluence_card` (confluence and distribution), `alerts.followup_card` (+ `followup_buttons`), `alerts.deliver` (no 📌 header, no TESTING_NOTICE; DYOR in a crowd card's meta), `alerts.alert_buttons` (through `cardkit.keyboard`) |
+| TRADE (section 10, owner 2026-10-14) | `alerts.buy_card` (BUY / BUY MORE), `alerts.sell_card` (SELL n% / SOLD ALL), `alerts.transfer_card` (MOVED OUT n%) -- `cardkit.trade_card`, measured by `cardkit.TRADE`, no quote box, no room meta |
 | ON v3 (follow-ups, digests) | `render.tracked_multiple`, `render.followup` (+ the copy row from `followup_worker`), `render.tracking_update` (+ `render.tracking_update_keyboard`), `render.wallet_track_update` (+ the copy row from `run_wallet_tracking`), `render.roster_update_card` (+ `wallet_roster._dashboard` for its Dashboard link); `render.outcome_card` deleted (never wired) |
 | ON v3 (ops and announcements) | `render.volume_surge_card`, `render.coordinated_card` + `coordinated_keyboard` (sent by `wallet_alpha_alerts`, with their copy buttons); `ops.cards.card` (its one production use is `producers.generic_text`, emit's fallback), `incident_card`, `repaired` (✅ / 🟡 REPAIR DEGRADED), `repair_failed`, `qa_card` (OPS; `ops.telegram.qa_reply` is /qa through it); `ops.digest.backlog_card` (DIGEST); `changelog.card`, `announce.post`, `broadcast.card` + `recipients`, `intro.greeting` / `page` / `NUDGE` / `addressing_card` (the group hint is `intro.hint_section`, a section INSIDE the card), `access.locked_message`, `commands.LOCKDOWN_NOTICE` / `LOCKDOWN_LIFTED`, `helpmenu.panel` (all pages) (PANEL) |
 | ON v3 (PANEL, family 8a: command replies) | `render.price_card` (+ `price_keyboard`, no Chart button), `render.holder_card` (+ `_holder_row`), `render.summary` (/scan, with `scan_changes` as one box and `scan_top_traders_line` as a row), `render.coordination_card` (bundle / cluster deep dive), `render.wallet` (scan holder), `render.wallet_check` (all four pages), `render.dormant_picker`, `render.dormant_card`, `render.watch_offer`, `render.watch_ask_custom`, `render.watch_started`, `render.watch_already` (+ keyboard: Stop alone, last), `render.watch_list` (+ `_engine_watches` as one box), `render.tracking_panel`, `commands._settings_card` -- registered in `tools/card_fixtures.COMMAND_FIXTURES` (measured with ALERT_FIXTURES) |
@@ -439,7 +440,10 @@ wallet`); a top-up is never re-assessed, so no 💤 line of its own. A held
 clip nobody priced: `➕ <b>ADD AT LEAST $548</b>`; all unpriced: `Got
 <b>1M $HIGGS</b> · <i>unpriced</i>`.
 
-**M3. Tracked wallet buy** (`alerts.buy_card` + `alerts.deliver`)
+**M3. Tracked wallet buy** (`alerts.buy_card` + `alerts.deliver`) --
+SUPERSEDED 2026-10-14: the tracked buy, sell and moved-out cards are the
+TRADE cards of section 10 (no panel, no record, no room meta, no
+`trade_note` line). Kept as the record of the v3 port.
 ```
 🟢 <b>BUY $1.1k</b> · <a href="{chart}">$BOCCA</a>
 UncleWhale · <a href="{wallet}">EhSeHY…o7Wt</a> · inconsistent
@@ -589,7 +593,9 @@ Porting order, one family per commit, the full suite each time:
    📌 `_header` / `with_header` are gone); a crowd card gets DYOR alone and
    keeps its tracking button (a distribution's kind is "sell" but it is a
    first card). A sell's category note ("sold 100% of the position") is its
-   💡 line (`trade_note`, passed by `app._on_leg`). PENDING
+   💡 line (`trade_note`, passed by `app._on_leg`) -- all of this step
+   superseded for the tracked trade cards by section 10 (2026-10-14:
+   `deliver` adds nothing to them, `trade_note` is gone). PENDING
    `dcord/alerts.send` (drop TESTING_NOTICE, add `cardkit.wallet_line` --
    Discord has no copy buttons); `TESTING_NOTICE` stays defined for it.
 4. DONE `alerts.followup_card` (DYOR in its own meta) and
@@ -679,3 +685,95 @@ is validated: Telegram refusal risk (red), the v3 contract on converted cards
 (red), the gap to v3 on pending ones (amber). Offline: sockets are refused
 before anything is imported and the store is a temp directory. Exit status 1
 when any card would be refused or could not be rendered.
+
+---
+
+## 10. Tracked trade cards (owner 2026-10-14)
+
+Owner, with our tracked SELL card beside another bot's BUY card: "this
+alerting is bad, and I cant' understand when I look at it. Fix it, take
+reference from second image". The v3 sell read `✂️ TRIM −$21 · $Jandi` -- a
+$21 trade at a glance, for a 99% sale -- said its verdict twice (`poor
+record`, then `⛔ Do not follow · poor`), boxed ratios with no sentence of
+what happened, and hid the one meta fact that mattered (`sold 5h 53m ago`)
+between `Dashboard` and `group list as … · DYOR`. The owner's call overrides
+the v3 panel rule for these cards ONLY: a tracked single wallet's own trade
+-- `alerts.buy_card`, `alerts.sell_card`, `alerts.transfer_card`, live
+(`app.evaluate`, `app._transfer_out`) and caught up
+(`tracked_outcomes.position_pass`) -- is `cardkit.trade_card`:
+
+```
+🔴 SELL 99% · $Jandi on Raydium              line 1: icon, bold EVENT[ n%], ticker linked, venue
+👤 HBLvNQ…rRJm · poor record                 the wallet linked; ONE quality word, none if unassessed
+
+HBLvNQ…rRJm sold 8.4M $Jandi for $288        the SENTENCE, before any number
+💸 Realised −$21 · 0.9x on $309 cost · held 7m
+✊ Kept 1%
+📊 MC $34.2k at the sale · avg entry $36.7k · now $19.6k
+
+💊 $Jandi | DS | GMGN | PH | BE | Tx          each a link; only the sites the chain has
+Qb7fGETNkskcgJPNVqfbYz8H8SpNrNknH1B6faomXJG   the CA in <code>
+⏱ 5h 53m late                                italic, only when >= 10 min after the trade
+```
+
+```
+🟢 BUY $Tailing on PumpSwap
+👤 mitchalt
+
+mitchalt swapped 2.98 SOL ($318) for 23.3M $Tailing @ $0.0000136
+✊ Holds 23.3M $Tailing (2.39% of supply) · uPnL −$1
+📊 MC $13.3k
+
+💊 $Tailing | DS | GMGN | PH | BE | Tx
+HsrJz1Crk8cNWiFu9eRMYgvnVu8zzti3Rz7rWRNkpump
+```
+
+**Event words.** 🟢 `BUY` (a new position) / `BUY MORE` (the chain read
+after it, or RayTrack's open ledger bag, says it held the token before:
+"was N before"); 🔴 `SELL n%` (partial -- TAKE PROFIT and TRIM are no
+headline words, the 💸 line says profit or loss) / `SOLD ALL` (the ledger's
+verified exit only; a flat bag with an unread balance is a plain `SELL`,
+"(all RayTrack saw)", "✊ Kept balance unread"); 📤 `MOVED OUT n%`. " · "
+sits between a share and the ticker, and only there. The venue is the
+transaction's own (`enrich.venue` of Helius' `source`; "System Program" and
+UNKNOWN are no venue), dropped when line 1 would pass 40.
+
+**The sentence.** `{name} swapped {paid} for {got}[ @ {price}]` /
+`{name} sold {qty} for {proceeds}` / `{name} sent {qty} to {dest}`. Paid
+and proceeds are where the wallet ENDED UP (`flows`, net, fee in): "2.98
+SOL ($318)", "14k USDC" (the leg's `quote_stable`), "$288" when only the
+stored dollars are known (the catch-up), "7.3 SOL (USD unpriced)" when no
+SOL price was read, "an unpriced amount" for a sale nobody could price --
+never $0. The price is the trade's own (3 significant figures), dropped
+before the line passes 72. A destination is named only from evidence (a
+known exchange, "likely a cash-out"; a nickname; else the short address).
+No fee is printed: the parsed leg does not carry it apart.
+
+**The lines** (2-4 body lines, each opening with its icon): ✊ what it
+holds (`Holds q (s% of supply)[ · was q before][ · uPnL ±$]` -- uPnL on the
+ledger's bag after the buy, only when that bag was priced WHOLE and a price
+is known) or what it kept (`Kept n%[ after this sale · traded again since]`,
+nothing on a full exit, `Moved its whole bag` for a whole move -- with
+"not a sale, no proceeds"); 💸 the money (`Realised ±$ · m x on $cost cost
+· held d`, "on priced part" for a part-priced bag, `Realised unknown, …`
+with the reason -- never $0); 📊 the market (`MC $ · Liq $ · avg entry MC
+$` for a buy at its own price, "now" only when it is today's; `MC $ at the
+sale · avg entry $ · now $` for a sale; `Cost $ · ≈$ now, not proceeds` for
+a move).
+
+**No room context.** `alerts.deliver` sends these bodies exactly as built:
+no "your list", no "group list as …", no DYOR (the Dashboard is the 💊 line's last link), no
+TESTING_NOTICE. Crowd cards (confluence / distribution) keep v3 and DYOR.
+No record line: the wallet's standing is its ONE stored word ("poor
+record", "do not follow", the rung) and its dashboard page.
+
+**Contract.** `cardkit.TRADE` (10 non-blank lines, 900 visible chars,
+exactly 0 quotes, no fold) and `cardkit._trade_problems`: 3 blocks (head +
+👤 line / 2-4 body lines / links + CA + optional late line), one icon per
+line, the sentence without emoji (it may wrap, to 96), other body lines <= 72, the foot exactly
+links, CA, and "⏱ … late" when late. `tools/card_fixtures._trade_skeleton`
+(T1-T8) adds the event words, the wallet link, the sentence's verb, no room
+clutter and the v3 keyboard rules; every TRADE fixture is in
+`ALERT_FIXTURES` with `budget="trade"`. Tests:
+`test_a_tracked_sell_reads_like_the_owners_reference_not_a_ratio_wall`,
+`test_a_tracked_buy_reads_like_the_owners_reference_with_venue_and_upnl_only_when_known`.

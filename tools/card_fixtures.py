@@ -46,7 +46,13 @@ PEPE = "0x6982508145454ce325ddbe47a25d4ec3d2311933"
 EVM_BUYER = "0x28c6c06298d514db089934071355e5743bf21d60"
 EVM_TX = "0x" + "9f3a" * 16
 DASH = "https://raytrack.example"
-NAMES = {UNCLE: "UncleWhale", CALID: "calid"}
+# The owner's two screenshots (2026-10-14): our $Jandi sell and the other
+# bot's $Tailing buy (`tracked_sell("jandi")`, the Tailing buy fixture).
+JANDI = "Qb7fGETNkskcgJPNVqfbYz8H8SpNrNknH1B6faomXJG"
+JANDI_W = "HBLvNQ7wDk3mPq9XzR2sYt5uVb8nC4eF6gH1jK2LrRJm"
+TAILING = "HsrJz1Crk8cNWiFu9eRMYgvnVu8zzti3Rz7rWRNkpump"
+MITCH = "7mtcHaLt9xQwErTyUiOpAsDfGhJkLzXcVbNm4321Qw8e"
+NAMES = {UNCLE: "UncleWhale", CALID: "calid", MITCH: "mitchalt"}
 
 
 def _pool(size: int, mcap: float) -> dict:
@@ -241,39 +247,32 @@ BOCCA_TOK = {"mint": BOCCA, "symbol": "BOCCA", "name": "bocca",
 #: The pool liquidity a reading the bot already took carried (`enrich`'s
 #: DexScreener pair, else `app._leg_market`'s cached reading).
 LIQ_TOK = {**BOCCA_TOK, "liquidity": 38_000.0}
-RECORD = {"trades": 55, "tokens": 21, "realised_usd": -50_700.0,
-          "realised_state": "measured", "win_rate": 16.4, "sells": 55,
-          "graded_sells": 55}
-#: A record whose sells were not all graded (`ledger_record`'s
-#: realised_state "partial"): 25 of 80 sold out of a bag of unknown cost.
-RECORD_PARTIAL = {"trades": 140, "tokens": 31, "realised_usd": -50_700.0,
-                  "realised_state": "partial", "win_rate": 16.4,
-                  "sells": 80, "graded_sells": 55}
 DM_ROOM = {"deliver_to": 11, "chat_id": 11, "user_id": 11,
            "name": "UncleWhale"}
 GROUP_ROOM = {"deliver_to": -100, "chat_id": -100, "user_id": 7,
               "name": "my whale"}
+INCONSISTENT = {"trader_quality": "INCONSISTENT"}
+#: The BOCCA bag M3 opened: 10.09M tokens for $1.1k (entry MC $109k).
+BAG = {"qty": 10_090_000.0, "cost_usd": 1100.0, "realised_usd": 0.0,
+       "priced_qty": 10_090_000.0, "buys": 1}
+#: The SOL price `app.evaluate` read (`enrich.sol_price`).
+SOL_PX = 150.0
 
-
-def tracked_buy(*, room=DM_ROOM, state=None, names=NAMES, wallet=UNCLE,
-                tok=BOCCA_TOK, usd=1100.0, qty=10_090_000.0, held=None,
-                record=RECORD, verdict=None, change=None, note=None,
-                sol=7.3) -> tuple[str, dict]:
-    """M3 through the real delivery pieces: `alerts.buy_card`, this room's
-    meta (`cardkit.for_room` + `alerts.room_bits`) and keyboard
-    (`alerts.alert_buttons`)."""
-    import alerts
-    from audit import cardkit
-    v = {"trader_quality": "INCONSISTENT"} if verdict is None else verdict
-    with nicknames(names), public_url(), room_state(state):
-        body = alerts.buy_card(wallet, tok, sol, usd, qty, "PumpSwap", {},
-                               qty if held is None else held, None, 150.0,
-                               record=record, verdict=v or None,
-                               change=change, sig=SIG, note=note)
-        text = cardkit.for_room(body, *alerts.room_bits(room, wallet),
-                                dyor=True)
-        kb = alerts.alert_buttons(room["deliver_to"], tok["mint"], wallet)
-    return text, kb
+# The owner's two screenshots (2026-10-14). JANDI: our tracked SELL, caught
+# up 5h 53m late ("✂️ TRIM −$21 · $Jandi" over "Sold 99% for $288 · 0.9x on
+# $309 cost", "MC $34.2k at sale · $36.6k avg entry · now $19.6k", "Kept 1% ·
+# held 7m"). TAILING: the other bot's BUY the owner holds up as the model
+# ("mitchalt swapped 2.96 SOL (+fee 0.02 SOL) for 23,332,355.09 ($318.3)
+# Tailing @$0.0000136", "Holds: 23.33M (2.4%)", "MC: $13.26K").
+JANDI_TOK = {"mint": JANDI, "symbol": "Jandi", "name": "jandi",
+             "price_usd": 0.0000196, "mcap": 19_600.0, "supply": 1e9,
+             "decimals": 6}
+TAILING_TOK = {"mint": TAILING, "symbol": "Tailing", "name": "Tailing",
+               "price_usd": 0.0000136, "mcap": 13_260.0,
+               "supply": 975_000_000.0, "decimals": 6}
+POOR_DNF = {"trader_quality": "UNPROVEN", "concerns": ["POOR"],
+            "follow_state": "DO_NOT_FOLLOW", "follow_basis": "bad_record",
+            "follow_why": "poor: lifetime realised -$2.1K over 31 positions"}
 
 
 def watch_card(hit: dict, state: dict | None = "room",
@@ -302,53 +301,86 @@ def home_copy(hit: dict) -> tuple[str, dict]:
                                        hit.get("mint"), hit.get("owner"))
 
 
-INCONSISTENT = {"trader_quality": "INCONSISTENT"}
-#: The BOCCA bag M3 opened: 10.09M tokens for $1.1k (entry MC $109k).
-BAG = {"qty": 10_090_000.0, "cost_usd": 1100.0, "realised_usd": 0.0,
-       "priced_qty": 10_090_000.0, "buys": 1}
+def tracked_trade(body: str, *, wallet=UNCLE, mint=BOCCA, room=DM_ROOM,
+                  track: bool = False) -> tuple[str, dict]:
+    """A tracked TRADE card as `alerts.deliver` sends it (owner 2026-10-14):
+    the body UNCHANGED in every room -- no "your list", no "group list as
+    …", no DYOR -- and this room's keyboard (`alerts.alert_buttons`: the
+    copy row, the venues, and the tracking control on a first card only)."""
+    import alerts
+    with nicknames(NAMES):
+        kb = alerts.alert_buttons(room["deliver_to"], mint, wallet,
+                                  track=track)
+    return body, kb
+
+
+def _bag_after_buy(before: dict | None, qty: float, usd, at: int) -> dict:
+    """The ledger's bag after a buy, as `wallet_ledger.fold_bag` folds it:
+    an unpriced buy adds quantity and no cost (`priced_qty` stays)."""
+    b = dict(before or {"qty": 0.0, "cost_usd": 0.0, "priced_qty": 0.0,
+                        "realised_usd": 0.0, "buys": 0, "opened_ts": at})
+    return {**b, "qty": b["qty"] + qty,
+            "cost_usd": b["cost_usd"] + (usd or 0.0),
+            "priced_qty": b["priced_qty"] + (qty if usd else 0.0),
+            "buys": b.get("buys", 0) + 1}
+
+
+def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
+                usd=7.3 * SOL_PX, qty=10_090_000.0, held=None, verdict=None,
+                before=None, venue="PumpSwap", stable=0.0, stable_sym=None,
+                px=SOL_PX, names=None) -> tuple[str, dict]:
+    """M3 exactly as `app.evaluate` builds it: `buy_card(wallet, tok, sol,
+    usd, qty, vname, pos, held, None, px, change=, sig=, stable=,
+    stable_sym=)`, the change from the REAL `trackprefs.position_change`
+    off the ledger's bag before and after the leg, then `deliver`'s
+    keyboard. `held` is the chain balance read after the buy (None: the
+    bag after; 0.0 is an unread balance)."""
+    import alerts
+    import trackprefs
+    now = int(time.time())
+    after = _bag_after_buy(before, qty, usd, now)
+    held = after["qty"] if held is None else held
+    ch = trackprefs.position_change("buy", qty=qty, usd=usd, held=held,
+                                    before=before, after=after, at=now)
+    v = INCONSISTENT if verdict is None else verdict
+    with nicknames(NAMES if names is None else names), public_url(), \
+            room_state(state):
+        body = alerts.buy_card(wallet, tok, sol, usd, qty, venue, {}, held,
+                               None, px, verdict=v or None, change=ch,
+                               sig=SIG, stable=stable, stable_sym=stable_sym)
+        return tracked_trade(body, wallet=wallet, mint=tok["mint"],
+                             track=True)
 
 
 def tracked_add(**kw) -> tuple[str, dict]:
-    """A heavy-DCA ADD as production builds it: the change from the real
-    `trackprefs.position_change` off the ledger's bag -- M3's buy and two
-    more like it, opened two days ago -- and the chain holding that bag
-    plus this add. It was `change={"kind": "add"}` with the balance
-    defaulting to the add itself: "ADD $1.1k" beside "Holds $1.1k", a
-    state no add onto an open bag can produce."""
-    import trackprefs
+    """BUY MORE onto a bag held two days -- M3's buy and two more like it
+    -- with the price up since: the change from the real
+    `trackprefs.position_change`, the chain holding that bag plus this add,
+    and a uPnL because the whole bag was priced."""
     now = int(time.time())
     qty, usd = BAG["qty"], BAG["cost_usd"]
     before = {"qty": 3 * qty, "cost_usd": 3 * usd, "realised_usd": 0.0,
               "priced_qty": 3 * qty, "buys": 3, "opened_ts": now - 2 * 86400}
-    after = {**before, "qty": 4 * qty, "cost_usd": 4 * usd,
-             "priced_qty": 4 * qty, "buys": 4}
-    ch = trackprefs.position_change("buy", qty=qty, usd=usd, before=before,
-                                    after=after, at=now)
-    return tracked_buy(change=ch, held=after["qty"], **kw)
-
-
-def tracked_reply(text: str, room=DM_ROOM, wallet=UNCLE) -> tuple[str, dict]:
-    """A tracked reply as `alerts.deliver` sends it: this room's meta
-    (`cardkit.for_room` + `alerts.room_bits`) and the reply keyboard
-    (`alerts.alert_buttons(track=False)`: copy row and venues)."""
-    import alerts
-    from audit import cardkit
-    with nicknames(NAMES):
-        text = cardkit.for_room(text, *alerts.room_bits(room, wallet),
-                                dyor=True)
-        kb = alerts.alert_buttons(room["deliver_to"], BOCCA, wallet,
-                                  track=False)
-    return text, kb
+    # This add fills at today's price ($134k cap), above the bag's $109k.
+    sol = round(qty * 0.000134 / SOL_PX, 2)
+    return tracked_buy(before=before, held=4 * qty, sol=sol,
+                       usd=round(sol * SOL_PX, 2),
+                       tok={**BOCCA_TOK, "price_usd": 0.000134,
+                            "mcap": 134_000.0}, **kw)
 
 
 def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
-    """M4/M5 and their honest variants through `alerts.sell_card`, the
-    change read by the real `trackprefs.position_change` off a ledger bag."""
+    """M4/M5 and their honest variants through `alerts.sell_card`, with the
+    LIVE webhook's arguments (`app.evaluate`: the leg's SOL, the SOL price)
+    -- or the CATCH-UP's (`tracked_outcomes._catch_up_sell`: no SOL, no
+    price, the stored trade's dollars) for the late ones -- the change read
+    by the real `trackprefs.position_change` off a ledger bag."""
     import alerts
     import trackprefs
     now = int(time.time())
     before = {**BAG, "opened_ts": now - 3 * 3600}
-    at, late = now, False
+    at, late, live = now, False, True
+    wallet, tok, venue = UNCLE, BOCCA_TOK, "PumpSwap"
     if kind == "take_profit":
         qty, usd, held = 3_531_500.0, 805.0, 6_558_500.0
         after = {"qty": held, "cost_usd": 715.0, "realised_usd": 420.0}
@@ -368,10 +400,22 @@ def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
         after = {"qty": 0.0, "cost_usd": 0.0, "realised_usd": 400.0,
                  "closed_ts": now}
     elif kind == "late":
-        at, late = now - 2 * 3600, True
+        at, late, live = now - 2 * 3600, True, False
         before["opened_ts"] = at - 3 * 60
-        qty, usd, held = 7_063_000.0, 1610.0, 3_027_000.0
-        after = {"qty": held, "cost_usd": 330.0, "realised_usd": 840.0}
+        qty, usd, held = 7_063_000.0, 1610.0, None
+        after = {"qty": 3_027_000.0, "cost_usd": 330.0, "realised_usd": 840.0}
+    elif kind == "jandi":
+        # The owner's screenshot, caught up (`_catch_up_sell`): the sale is
+        # the pair's newest row, so the balance NOW stands in for after it.
+        wallet, tok, venue, live = JANDI_W, JANDI_TOK, "Raydium", False
+        at = now - (5 * 3600 + 53 * 60)
+        b_qty = 288.0 / 0.0000342 / 0.99
+        before = {"qty": b_qty, "cost_usd": 309.0 / 0.99,
+                  "priced_qty": b_qty, "realised_usd": 0.0, "buys": 1,
+                  "opened_ts": at - 7 * 60}
+        qty, usd, held = 0.99 * b_qty, 288.0, 0.01 * b_qty
+        after = {"qty": held, "cost_usd": 309.0 / 0.99 - 309.0,
+                 "priced_qty": held, "realised_usd": -21.0}
     else:                                   # no OPEN bag on record
         before, after = None, None
         qty, usd, held = 2_844_000.0, 310.0, 5_281_000.0
@@ -379,26 +423,22 @@ def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
                                     before=before, after=after, at=at)
     if late:
         ch["traded_since"] = True
+    sol = (usd / SOL_PX) if (live and usd) else 0.0
     with nicknames(NAMES), public_url():
-        body = alerts.sell_card(UNCLE, BOCCA_TOK, 0.0, usd, qty, "PumpSwap",
-                                {}, held or 0.0, None, 150.0, record=RECORD,
+        body = alerts.sell_card(wallet, tok, sol, usd, qty, venue, {},
+                                held or 0.0, None, SOL_PX if live else 0.0,
                                 verdict=verdict, change=ch, sig=SIG)
-    return tracked_reply(body)
+    return tracked_trade(body, wallet=wallet, mint=tok["mint"])
 
 
 def tracked_transfer(dest: str) -> tuple[str, dict]:
-    """M6 through `alerts.transfer_card`: to a known exchange with a fresh
-    stored price, to a plain wallet with no price, the whole bag to a
-    nicknamed wallet caught up late on a stale price, or -- live -- with
-    the ledger's bag after it unread (`deliver_transfer`'s cost_unread).
-
-    The late whole-bag move printed "Cost not on record" under a reply to
-    "BUY $1.1k": a bag with a cost always has one on the catch-up (it reads
-    the stored rows), so that phrase belongs to a bag bought unpriced only."""
+    """M6 exactly as `alerts.deliver_transfer` builds it: to a known
+    exchange with a fresh stored price, to a plain wallet with no price,
+    the whole bag to a nicknamed wallet caught up late on a stale price,
+    or -- live -- with the ledger's bag after it unread (`cost_unread`)."""
     import alerts
     now = int(time.time())
-    kw = dict(sig=SIG, opened_ts=now - 6 * 3600, cost_out=440.0,
-              verdict=INCONSISTENT)
+    kw = dict(sig=SIG, opened_ts=now - 6 * 3600, cost_out=440.0, at=now)
     if dest == "exchange":
         to, qty, share = BUYER, 4_036_000.0, 0.4
         kw["price"] = {"price_usd": 0.000273, "ts": now - 120}
@@ -414,8 +454,9 @@ def tracked_transfer(dest: str) -> tuple[str, dict]:
                   opened_ts=now - 30 * 3600,
                   price={"price_usd": 0.000150, "ts": now - 3 * 3600})
     with nicknames(NAMES), public_url():
-        body = alerts.transfer_card(UNCLE, BOCCA_TOK, qty, share, to, **kw)
-    return tracked_reply(body)
+        body = alerts.transfer_card(UNCLE, BOCCA_TOK, qty, share, to,
+                                    verdict=INCONSISTENT, **kw)
+    return tracked_trade(body)
 
 
 def tracked_received(case: str, *, room=DM_ROOM,
@@ -448,8 +489,9 @@ def tracked_received(case: str, *, room=DM_ROOM,
     with nicknames(NAMES), public_url(), room_state(state):
         body = alerts.received_card(UNCLE, tok, qty, kind, sender,
                                     recipients=n, **kw)
-        text = cardkit.for_room(body, *alerts.room_bits(room, UNCLE),
-                                dyor=True)
+        # `deliver` adds no room context to a single wallet's card any more
+        # (the tracked trade cards, owner 2026-10-14): the body is the text.
+        text = body
         kb = alerts.alert_buttons(room["deliver_to"], BOCCA, UNCLE,
                                   track=alerts.ck_kind_tracks(kind))
     return text, kb
@@ -639,6 +681,10 @@ DNF = {"trader_quality": "UNPROVEN", "concerns": ["DETERIORATING"],
 #: button. A crowd card: DYOR in its meta, the track button last.
 _REPLY = {"token", "single_wallet", "tracked", "reply"}
 _CROWD = {"token", "crowd", "tracked", "unsolicited"}
+#: A tracked TRADE card (owner 2026-10-14, `cardkit.trade_card`): no
+#: room context and no DYOR; a buy carries the track button, a reply not.
+_TRADE_BUY = {"token", "single_wallet", "trade", "unsolicited"}
+_TRADE_REPLY = {"token", "single_wallet", "trade", "reply"}
 
 ALERT_FIXTURES: list[Fixture] = [
     # 5A M1 -- watch first buy
@@ -815,80 +861,84 @@ ALERT_FIXTURES: list[Fixture] = [
        traits={"token", "single_wallet", "unsolicited", "home_copy"},
        wallet=DORMANT, mint=HIGGS, group="5A Watch alerts",
        renderer="ops.cards.wallet_alert"),
-    # 5A M3 -- tracked buy
-    _f("tracked buy · UncleWhale · your list",
-       lambda: tracked_buy(state=OFF), kind="buy",
-       traits={"token", "single_wallet", "unsolicited", "tracked"},
-       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
-       renderer="alerts.buy_card"),
+    # 5A M3-M6 -- the tracked TRADE cards (owner 2026-10-14: "take
+    # reference from second image"), measured by the TRADE budget: a buy is
+    # a first card (the tracking button), a sell or a move a reply.
+    _f("tracked buy · $Tailing first buy on PumpSwap (the owner's reference)",
+       lambda: tracked_buy(state=OFF, wallet=MITCH, tok=TAILING_TOK,
+                           sol=2.98, usd=round(2.98 * 106.8, 2),
+                           qty=23_332_355.09, px=106.8, verdict={}),
+       budget="trade", kind="buy", traits=_TRADE_BUY, wallet=MITCH,
+       mint=TAILING, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card", note="owner's model, not assessed"),
+    _f("tracked buy · UncleWhale, paid in SOL",
+       lambda: tracked_buy(state=OFF), budget="trade", kind="buy",
+       traits=_TRADE_BUY, wallet=UNCLE, mint=BOCCA, state=OFF,
+       group="5A Tracked wallets", renderer="alerts.buy_card"),
     _f("tracked buy · liquidity from a reading already taken",
-       lambda: tracked_buy(state=OFF, tok=LIQ_TOK), kind="buy",
-       traits={"token", "single_wallet", "unsolicited", "tracked"},
-       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
-       renderer="alerts.buy_card"),
-    _f("tracked add · heavy DCA note · group list as its own name",
-       lambda: tracked_add(room=GROUP_ROOM, state=ON,
-                           note="Heavy DCA · 4th buy in 7d"),
-       kind="add", traits={"token", "single_wallet", "unsolicited",
-                           "tracked"},
-       wallet=UNCLE, mint=BOCCA, state=ON, group="5A Tracked wallets",
-       renderer="alerts.buy_card", reply_to="🟢 BUY $1.1k · $BOCCA"),
-    _f("tracked buy · unpriced, balance unread, record unreadable",
-       lambda: tracked_buy(state=OFF, usd=None, held=0.0, record=None,
+       lambda: tracked_buy(state=OFF, tok=LIQ_TOK), budget="trade",
+       kind="buy", traits=_TRADE_BUY, wallet=UNCLE, mint=BOCCA, state=OFF,
+       group="5A Tracked wallets", renderer="alerts.buy_card"),
+    # A USDC buy moves no SOL: the leg's native side is the fee (under the
+    # trade floor, never printed as the payment) and `usd_quote` the USDC.
+    _f("tracked buy · paid in USDC",
+       lambda: tracked_buy(state=OFF, sol=0.00204, usd=14_000.0,
+                           qty=128_440_000.0, stable=14_000.0,
+                           stable_sym="USDC"),
+       budget="trade", kind="buy", traits=_TRADE_BUY, wallet=UNCLE,
+       mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card", note="never the fee"),
+    # Unpriced as it reaches a card: SOL paid with no SOL price read (a
+    # third-token payment moves no SOL and is under the alert floor).
+    _f("tracked buy · unpriced, balance unread",
+       lambda: tracked_buy(state=OFF, usd=None, px=0.0, held=0.0,
                            verdict={}, names={}),
-       kind="buy", traits={"token", "single_wallet", "unsolicited",
-                           "tracked"},
-       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       budget="trade", kind="buy", traits=_TRADE_BUY, wallet=UNCLE,
+       mint=BOCCA, state=OFF, group="5A Tracked wallets",
        renderer="alerts.buy_card", note="H1, H12"),
-    # Not assessed: a stored verdict is built from ledger trades, so a
-    # PROVEN wallet with no trade before this buy cannot happen.
-    _f("tracked buy · record none before this buy",
-       lambda: tracked_buy(state=OFF, record={"trades": 0}, verdict={}),
-       kind="buy", traits={"token", "single_wallet", "unsolicited",
-                           "tracked"},
-       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
-       renderer="alerts.buy_card", note="H12"),
-    _f("tracked buy · record partly graded",
-       lambda: tracked_buy(state=OFF, record=RECORD_PARTIAL), kind="buy",
-       traits={"token", "single_wallet", "unsolicited", "tracked"},
-       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
-       renderer="alerts.buy_card"),
+    _f("tracked buy more · onto a held bag, with uPnL",
+       lambda: tracked_add(state=ON), budget="trade", kind="buy",
+       traits=_TRADE_BUY, wallet=UNCLE, mint=BOCCA, state=ON,
+       group="5A Tracked wallets", renderer="alerts.buy_card",
+       reply_to="🟢 BUY $BOCCA on PumpSwap"),
     _f("tracked buy · a token no source names",
        lambda: tracked_buy(state=OFF, tok={**BOCCA_TOK, "symbol": ""}),
-       kind="buy", traits={"token", "single_wallet", "unsolicited",
-                           "tracked"},
-       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+       budget="trade", kind="buy", traits=_TRADE_BUY, wallet=UNCLE,
+       mint=BOCCA, state=OFF, group="5A Tracked wallets",
        renderer="alerts.buy_card"),
-    _f("tracked buy · DO NOT FOLLOW",
-       lambda: tracked_buy(state=OFF, verdict=DNF), kind="buy",
-       traits={"token", "single_wallet", "unsolicited", "tracked"},
-       wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
-       renderer="alerts.buy_card", note="H13"),
-    # 5A M4/M5 -- tracked sells (replies under the buy card)
-    *[_f(f"tracked {name} (reply)", (lambda k=k: tracked_sell(k)), kind=kind,
-         traits=_REPLY, wallet=UNCLE, mint=BOCCA, group="5A Tracked wallets",
-         renderer="alerts.sell_card", reply_to="🟢 BUY $1.1k · $BOCCA",
-         note=note)
-      for name, k, kind, note in (
-          ("take profit", "take_profit", "take_profit", ""),
-          ("trim", "trim", "trim", ""),
-          ("full exit", "exit", "exit", ""),
-          ("sell · unpriced, realised unknown", "unpriced", "sell", "H1"),
-          ("sale · balance unread, never a full exit", "unread",
-           "take_profit", "H12"),
-          ("take profit · caught up late, traded again since", "late",
-           "take_profit", ""),
-          ("sell · no open bag on record", "plain", "sell", ""))],
+    _f("tracked buy · DO NOT FOLLOW (one word, no ⛔ line)",
+       lambda: tracked_buy(state=OFF, verdict=DNF), budget="trade",
+       kind="buy", traits=_TRADE_BUY, wallet=UNCLE, mint=BOCCA, state=OFF,
+       group="5A Tracked wallets", renderer="alerts.buy_card", note="H13"),
+    # The sells reply under the buy card. The first is the owner's
+    # screenshot, caught up 5h 53m late.
+    _f("tracked sell 99% · $Jandi caught up 5h 53m late (the owner's report)",
+       lambda: tracked_sell("jandi", verdict=POOR_DNF), budget="trade",
+       kind="sell", traits=_TRADE_REPLY, wallet=JANDI_W, mint=JANDI,
+       group="5A Tracked wallets", renderer="alerts.sell_card",
+       reply_to="🟢 BUY $Jandi", note="was ✂️ TRIM −$21"),
+    *[_f(f"tracked {name} (reply)", (lambda k=k: tracked_sell(k)),
+         budget="trade", kind="sell", traits=_TRADE_REPLY, wallet=UNCLE,
+         mint=BOCCA, group="5A Tracked wallets", renderer="alerts.sell_card",
+         reply_to="🟢 BUY $BOCCA on PumpSwap", note=note)
+      for name, k, note in (
+          ("sell 35% · a profit", "take_profit", ""),
+          ("sell 20% · a loss", "trim", ""),
+          ("sold all · full exit with profit", "exit", ""),
+          ("sell · unpriced, realised unknown", "unpriced", "H1"),
+          ("sale · balance unread, never sold all", "unread", "H12"),
+          ("sell · caught up late, traded again since", "late", ""),
+          ("sell · no open bag on record", "plain", ""))],
     _f("tracked sell · no open bag on record · DO NOT FOLLOW (reply)",
-       lambda: tracked_sell("plain", verdict=DNF), kind="sell",
-       traits=_REPLY, wallet=UNCLE, mint=BOCCA, group="5A Tracked wallets",
-       renderer="alerts.sell_card", reply_to="🟢 BUY $1.1k · $BOCCA",
-       note="H13"),
-    # 5A M6 -- moved out
+       lambda: tracked_sell("plain", verdict=DNF), budget="trade",
+       kind="sell", traits=_TRADE_REPLY, wallet=UNCLE, mint=BOCCA,
+       group="5A Tracked wallets", renderer="alerts.sell_card",
+       reply_to="🟢 BUY $BOCCA on PumpSwap", note="H13"),
     *[_f(f"moved out · {name} (reply)", (lambda d=d: tracked_transfer(d)),
-         kind="transfer_out", traits=_REPLY, wallet=UNCLE, mint=BOCCA,
-         group="5A Tracked wallets", renderer="alerts.transfer_card",
-         reply_to="🟢 BUY $1.1k · $BOCCA")
+         budget="trade", kind="moved", traits=_TRADE_REPLY, wallet=UNCLE,
+         mint=BOCCA, group="5A Tracked wallets",
+         renderer="alerts.transfer_card",
+         reply_to="🟢 BUY $BOCCA on PumpSwap")
       for name, d in (("to a known exchange", "exchange"),
                       ("to a wallet, no stored price", "wallet"),
                       ("whole bag to a named wallet, late, stale price",
@@ -1150,11 +1200,113 @@ def tg_html_errors(text: str) -> list[str]:
     return errs
 
 
+#: Line 1 of a tracked TRADE card: the icon, the bold event (and its share),
+#: the ticker linked to its chart, the venue when the transaction named one.
+_TRADE_HEAD = re.compile(
+    r'^(?P<i>\S+) <b>(?P<t>[^<]+)</b>(?P<sep> · | )<a href="[^"]+">[^<]+</a>'
+    r'(?: on [^<]+)?$')
+_TRADE_EVENTS = {"buy": ("BUY", "BUY MORE"), "sell": ("SELL", "SOLD ALL"),
+                 "moved": ("MOVED OUT",)}
+_TRADE_VERB = {"buy": " swapped ", "sell": " sold ", "moved": " sent "}
+#: F4 without 👤: the trade card's wallet line is the owner's call.
+_TRADE_F = {**F_PATTERNS,
+            "F4 retired emoji": re.compile("[📌🪙🎯◆🏅🔵🟠⚪⚫❔]")}
+
+
+def _trade_skeleton(text: str, keyboard: dict | None, fx: Fixture) -> list:
+    """Every way a tracked TRADE card breaks its own contract (owner
+    2026-10-14, docs/CARD_SYSTEM_V3.md "Tracked trade cards"): T1 Telegram
+    HTML, T2 the TRADE budget and skeleton (`cardkit.violations`), T3 line 1
+    (icon, event word, " · " only beside a share), T4 the 👤 line links the
+    wallet, T5 the sentence says what happened, T6 the CA once and NOTHING
+    about the room (no DYOR, no Dashboard, no "your list" / "group list"),
+    T7 the keyboard (the v3 S8/S9 rules), T8 the retired words and figures
+    (F1-F11, minus 👤) and empty space."""
+    from audit import cardkit as ck
+    out = [f"T1 {e}" for e in tg_html_errors(text)]
+    out += [f"T2 {v}" for v in ck.violations(text, ck.TRADE)]
+    lines = text.split("\n")
+    blocks = ck.shape(text)["blocks"]
+    m = _TRADE_HEAD.match(lines[0])
+    if not m:
+        out.append("T3 line 1 is not `{icon} <b>{EVENT}</b> {ticker}[ on …]`")
+    else:
+        if m.group("i") != ck.TRADE_ICON.get(fx.kind or ""):
+            out.append(f"T3 icon {m.group('i')} is not {fx.kind}'s")
+        tag = m.group("t")
+        word = re.sub(r"\s+(?:&lt;)?\d+%$", "", tag)
+        if word not in _TRADE_EVENTS.get(fx.kind or "", ()):
+            out.append(f"T3 event {tag!r} is not a {fx.kind} word")
+        if (m.group("sep") == " · ") != (word != tag):
+            out.append("T3 ' · ' must sit beside a share, and only there")
+    if fx.wallet:
+        href = ck.url("solana", "address", fx.wallet)
+        if len(lines) < 2 or not lines[1].startswith(ck.WHO_ICON + " ") \
+                or f'href="{href}"' not in lines[1]:
+            out.append("T4 line 2 does not link the wallet")
+    body = blocks[1] if len(blocks) > 1 else []
+    if not body or _TRADE_VERB.get(fx.kind or "", "?") not in ck.visible(
+            body[0]):
+        out.append("T5 the body does not open with the sentence")
+    foot = blocks[-1] if blocks else []
+    if fx.mint and (text.count(f"<code>{fx.mint}</code>") != 1
+                    or f"<code>{fx.mint}</code>" not in foot):
+        out.append("T6 the CA is not once, in the foot")
+    for word in ("DYOR", "your list", "group list"):
+        if word in text:
+            out.append(f"T6 room clutter on a trade card: {word!r}")
+    # The Dashboard is a LINK on the 💊 line (the owner's "I couldn't
+    # navigate"), never a meta-line word.
+    if any("Dashboard" in ln and not ln.startswith("💊 ")
+           for ln in text.splitlines()):
+        out.append("T6 Dashboard outside the 💊 links line")
+    rows = (keyboard or {}).get("inline_keyboard") or []
+    copy = [b.get("copy_text", {}).get("text") for b in (rows[0] if rows
+                                                         else [])]
+    if fx.wallet and fx.wallet not in copy:
+        out.append("T7 row 0 does not copy the wallet")
+    if fx.mint and fx.mint not in copy:
+        out.append("T7 row 0 does not copy the CA")
+    if len(rows) > 3:
+        out.append(f"T7 {len(rows)} keyboard rows > 3")
+    for r in rows:
+        if r and max(ck.btn_width(b.get("text")) for b in r) * len(r) > 34:
+            out.append(f"T7 a row truncates: {[b.get('text') for b in r]}")
+        for b in r:
+            if len(str(b.get("callback_data") or "").encode()) > 64:
+                out.append("T7 a callback over 64 bytes")
+            if b.get("url") and any(w in b.get("text", "")
+                                    for w in ("Chart", "Dashboard")):
+                out.append(f"T7 a {b['text']} button repeats a link")
+            if "🛑" in b.get("text", ""):
+                out.append("T7 a destructive button on an alert")
+    labels = [b.get("text") for b in (rows[-1] if rows else [])]
+    want = expected_track_label(fx.state)
+    if "unsolicited" in fx.traits and want and labels != [want]:
+        out.append(f"T7 last row {labels}, want [{want!r}]")
+    if "reply" in fx.traits and any(t in _TRACK_LABEL.values()
+                                    for t in labels):
+        out.append("T7 a track button on a reply")
+    for name, rx in _TRADE_F.items():
+        if rx.search(text):
+            out.append(f"T8 {name}: {rx.search(text).group(0)!r}")
+    for line in lines[1:]:
+        bare = re.sub(r"<code>.*?</code>|<a [^>]*>.*?</a>", "", line)
+        for w in re.findall(r"(?<!\$)\b[A-Z]{3,}\b", ck.visible(bare)):
+            if w not in ck.CAPS_OK:
+                out.append(f"T8 F10 CAPS word below line 1: {w}")
+    out += [f"T8 empty space: {p}" for p in empty_space(text)]
+    return out
+
+
 def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
     """Every way one card breaks the v3 contract (S1-S10 in
-    docs/CARD_SYSTEM_V3.md); [] when it keeps it."""
+    docs/CARD_SYSTEM_V3.md); [] when it keeps it. A tracked TRADE card is
+    measured by its own contract (`_trade_skeleton`), never by v3's."""
     from audit import cardkit as ck
     from audit import chains
+    if fx.budget == "trade":
+        return _trade_skeleton(text, keyboard, fx)
     budget = {"alert": ck.ALERT, "digest": ck.DIGEST, "ops": ck.OPS,
               "panel": ck.PANEL}[fx.budget]
     out = [f"S1 {e}" for e in tg_html_errors(text)]
@@ -1196,7 +1348,11 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
             out.append("S7 the CA line is not once, in the foot")
     if s["meta"] is not None and ck.emoji_count(s["meta"]):
         out.append("S7 emoji in the meta line")
-    if {"tracked", "crowd"} & fx.traits:
+    # DYOR rides on a CROWD card's meta. A single wallet's card gets no room
+    # context from `deliver` any more (the tracked trade cards, owner
+    # 2026-10-14), so the airdrop / mint card carries none either.
+    if "crowd" in fx.traits or ("tracked" in fx.traits
+                                and "single_wallet" not in fx.traits):
         if text.count("DYOR") != 1 or "DYOR" not in lines[-1]:
             out.append("S7 DYOR is not once, in the last line")
     rows = (keyboard or {}).get("inline_keyboard") or []

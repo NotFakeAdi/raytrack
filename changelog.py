@@ -16,6 +16,21 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.427",
+        "headline": "Tracked wallet alerts rewritten: what happened, in one plain sentence",
+        "changed": [
+            "<b>Tracked buys and sells</b> now read like a sentence: \"🟢 BUY $X on "
+            "PumpSwap\", then \"mitchalt swapped 2.98 SOL ($318) for 23.3M $X @ "
+            "$0.0000136\", what it holds and its uPnL, and the market cap.",
+            "Sells say <b>SELL 99%</b> or <b>SOLD ALL</b> (no more \"TRIM −$21\"), "
+            "then the realised profit or loss and how long it was held.",
+            "One quality word on the wallet line (no separate \"Do not follow\" "
+            "line), a links line (DS · GMGN · PH · BE · Tx · Dashboard) and the CA "
+            "to copy. A late card says \"⏱ 5h 53m late\" and nothing else.",
+            "The venue and price per token appear only when the transaction carries them.",
+        ],
+    },
+    {
         "version": "2026.09.25.426",
         "headline": "Dashboard redesign: one consistent look, tables that scroll properly",
         "changed": [

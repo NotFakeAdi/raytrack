@@ -8,7 +8,7 @@ Formatting rules learned from live use:
   * Say where a number comes from. Holdings are read from chain; cost basis
     is only what this bot has watched, and is labelled as such.
 """
-import html, sys, time, httpx
+import math, sys, time, httpx
 import config as _config
 from config import TELEGRAM_TOKEN, CHAT_IDS
 from audit.render import money as _r_money, token_price as _r_price, nickname
@@ -247,8 +247,9 @@ def alert_buttons(chat_id: int, mint: str, wallet: str | None = None, *,
     row: the copy row FIRST ("at least let me copy the buyer"; a crowd card
     has no one wallet, so the CA alone), then the trade venues -- Jupiter /
     Photon / BullX -- then ONE button with this room's tracking state
-    (`cardkit.track_button`). The chart and the dashboard are text links on
-    the card (the ticker and the meta line), never buttons that repeat them.
+    (`cardkit.track_button`). The chart is a text link on the card (the
+    ticker; on a trade card the 💊 links line too), never a button that
+    repeats it.
     A reply (`track=False`: a sell, a take profit, an exit, a move) carries
     no tracking control -- the first card of the position does. Wrapped: a
     keyboard is never worth the card, so a piece that fails leaves the copy
@@ -265,20 +266,6 @@ def alert_buttons(chat_id: int, mint: str, wallet: str | None = None, *,
         raise
     except Exception:                                        # noqa: BLE001
         return {"inline_keyboard": [copy] if copy else []}
-
-
-def room_bits(r: dict, wallet: str | None) -> list[str]:
-    """This ROOM's context for a CARD SYSTEM v3 card's meta line: whose list
-    ("your list" in a DM, "group list" in a group -- a group list alerts the
-    group, .176) and, when the person's own name for the wallet differs from
-    the name the card already shows, " as {name}". Replaces the v2 "📌"
-    header line, which pushed the event off the notification."""
-    room = "your list" if r.get("chat_id") == r.get("user_id") else "group list"
-    name = " ".join(str(r.get("name") or "").split())
-    shown = nickname(wallet) if wallet else None
-    if name and name != shown:
-        room += f" as {name}"
-    return [room]
 
 
 async def deliver(client: httpx.AsyncClient, text: str, mint: str,
@@ -486,16 +473,14 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                     reply_to = entries().get(int(to))
             except Exception:                                # noqa: BLE001
                 reply_to = None
-        # CARD SYSTEM v3, every tracked card: ONE body in every room, and
-        # this ROOM's context -- whose list, as what name -- with DYOR in
-        # the italic meta line (`cardkit.for_room`). The v2 "📌" header line
-        # pushed the event off the notification, and TESTING_NOTICE was a
-        # second footer. A crowd card names its members on its own rows, so
-        # it gets DYOR alone -- and keeps its tracking button: it is a
-        # first card, never a reply (a distribution's kind is "sell").
+        # ONE body in every room. A crowd card (v3) gets DYOR in its meta
+        # line (`cardkit.for_room`) -- and keeps its tracking button: it is
+        # a first card, never a reply (a distribution's kind is "sell"). A
+        # single wallet's trade card (`cardkit.trade_card`, owner
+        # 2026-10-14) gets NOTHING added: "group list as … · DYOR" was the
+        # clutter that buried "5h 53m late", the one meta fact it keeps.
         text = (kit.for_room(body, dyor=True)
-                if members or kind in CROWD_KINDS
-                else kit.for_room(body, *room_bits(r, wallet), dyor=True))
+                if members or kind in CROWD_KINDS else body)
         payload = {"chat_id": to, "text": text,
                    "parse_mode": "HTML", "disable_web_page_preview": True,
                    "reply_markup": alert_buttons(
@@ -541,58 +526,6 @@ def _mc_at(price: float, tok: dict) -> float | None:
         return None
 
 
-def ledger_record(wallet: str, chain: str = "solana", *,
-                  sig: str | None = None) -> dict | None:
-    """The wallet's record from the ledger, for the WHY line of its card.
-
-    `sig` is the transaction the card announces: the webhook ingests the
-    leg (`app._record_leg`) BEFORE the card is built, so a first buy read
-    "Record 1 trade · 1 token" -- the card's own event counted as its
-    history. With `sig`, the trade and token counts are of every OTHER
-    trade. `realised_state` and `sells` ride along: a record whose sells
-    were not all graded is said to be over its graded sells only.
-
-    It read `store.get(wallet)` -- the legacy registry, which nothing outside
-    tests writes -- so the stats line was either absent or a SOL figure from a
-    file no live path updates. `services.wallet_ledger` is the one place
-    trades become money, the same book /wallet, /walletcheck and the
-    dashboard read. ONE replay per alert (not per recipient): `app` builds the
-    card once and `deliver` fans it out.
-
-    None when the ledger could not be read -- a failed read, said as one, and
-    never rendered as an empty record.
-    """
-    try:
-        from services import wallet_ledger as _wl
-        book = _wl.ledger(chain, wallet)
-        if not book or "totals" not in book:
-            return None
-        hz = (_wl.horizons(book, wanted=("all",)) or {}).get("all") or {}
-    except Exception:                                        # noqa: BLE001
-        return None
-    t = book.get("totals") or {}
-    trades, tokens = t.get("trades") or 0, t.get("tokens")
-    graded = hz.get("graded_sells") or 0
-    sells, state = hz.get("sells") or 0, hz.get("realised_state")
-    if sig:
-        rows = book.get("trades") or []
-        others = [x for x in rows if x.get("tx_hash") != sig]
-        trades, tokens = len(others), len({x.get("token") for x in others})
-        # The card's own sell out of no open bag is ungraded: left in, it
-        # read "Record 1 trade · 2 sells ungraded" beside its own event.
-        own = sum(1 for x in rows
-                  if x.get("tx_hash") == sig and x.get("side") == "sell")
-        if own:
-            sells = max(graded, sells - own)
-            state = ("not_measured" if not sells else
-                     "measured" if graded >= sells else "partial")
-    return {"trades": trades, "tokens": tokens,
-            "realised_usd": hz.get("realised_usd"),
-            "realised_state": state,
-            "win_rate": hz.get("win_rate"),
-            "sells": sells, "graded_sells": graded}
-
-
 def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
     """The wallet's STORED quality verdict, for the event headline (§46).
 
@@ -616,72 +549,10 @@ def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
 #
 # Owner, 2026-10-10, about every alert card: "all these alert cards aren't
 # looking good, unorganised, poor texting and formatting ... design it like
-# a pro". Every tracked card is `cardkit.card`: line 1 the event and its
-# figure, the WHO line (the short address linked, the stored quality word),
-# at most one reason, ONE quote of numbers, the CA, and the italic meta line
-# `deliver` adds this room's context to. The grammar, the number words and
-# the honest phrases are docs/CARD_SYSTEM_V3.md; what left a card (the
-# 30-day record, venues, quantities) is on the dashboard's wallet page.
-
-
-def _none_before(event: str, v: dict | None) -> str:
-    """The Record row's words when the ledger holds no trade but the one
-    the card announces: "none before this buy", and how much history that
-    covers, from the STORED verdict's coverage -- the whole history read,
-    a backfill read in part (nothing to add: what it read had none), or
-    nothing before tracking read (no verdict says otherwise)."""
-    v = v or {}
-    head = f"none before this {event}"
-    if v.get("history_complete"):
-        return f"{head}, whole history read"
-    if v.get("coverage_mode") == "backfilled":
-        return head
-    return f"{head}, older history unread"
-
-
-def _ledger_row(rec: dict | None, v: dict | None = None,
-                event: str = "buy") -> str:
-    """The Record row for a tracked wallet: what RayTrack's ledger has of it.
-
-    Three different statements, never merged: the record could not be read;
-    RayTrack has no trade on record before this one (which is not "no
-    history": `_none_before` says how much was read, from the stored
-    verdict `v`); or the measured record, with its denominator ("9 of 55
-    sells won") -- "graded sells" when some sells could not be graded
-    (`realised_state` partial: unpriced, or out of a bag of unknown cost),
-    so a partial figure is never the whole record. A realised of exactly 0
-    is not printed as +$0. `event` is "buy" or "sell": the card's own."""
-    if rec is None:
-        return kit.row("Record", missing="could not be read just now")
-    trades = int(rec.get("trades") or 0)
-    if not trades:
-        return kit.row("Record", missing=_none_before(event, v))
-    graded = int(rec.get("graded_sells") or 0)
-    partial = rec.get("realised_state") == "partial"
-    won = (f"{round(rec['win_rate'] * graded / 100)} of {graded}"
-           f"{' graded' if partial else ''} sells won"
-           if rec.get("win_rate") is not None and graded else None)
-    ungraded = int(rec.get("sells") or 0) - graded
-    left = (f"{ungraded} sell{'' if ungraded == 1 else 's'} ungraded"
-            if partial and ungraded > 0 else None)
-    amt = kit.usd_signed(rec.get("realised_usd"))
-    if amt is not None:
-        out, tails = kit.row("Record", amt), (won, left)
-    else:
-        tokens = rec.get("tokens")
-        out = kit.row("Record", f"{trades} trade{'' if trades == 1 else 's'}")
-        tails = (f"{tokens} token{'' if tokens == 1 else 's'}"
-                 if tokens else None, won, left)
-    # In order, at most two, stopping at the first that would wrap: "N sells
-    # ungraded" qualifies the win figure, so it never outlives it.
-    n = 0
-    for t in tails:
-        if not t:
-            continue
-        if n == 2 or kit.width(f"{out} · {t}") > kit.LINE_MAX:
-            break
-        out, n = f"{out} · {t}", n + 1
-    return out
+# a pro". The follow-up and the crowd cards are `cardkit.card` (the event,
+# the WHO line, ONE quote of numbers, the CA, the italic meta line); the
+# grammar is docs/CARD_SYSTEM_V3.md. A tracked wallet's OWN trade is the
+# owner's later call (2026-10-14, below): `cardkit.trade_card`.
 
 
 def _quality(v: dict | None) -> str | None:
@@ -707,134 +578,6 @@ def _tracked_who(wallet: str, v: dict | None, *, entry: bool = True) -> str:
                   phrase=phrase, quality=_quality(v), assessed=True)
 
 
-def trade_note(signals: dict | None) -> str | None:
-    """The one category note worth a reason line ("heavy DCA: 4th buy in
-    7d", "position +80%") from `trackprefs.signals`, as the card's 💡 line.
-    A fact about the TRADE, so it goes in the body every room reads (CARD
-    SYSTEM v3) -- not in a per-room header. "new position" is never one:
-    BUY already says it."""
-    for k, s in (signals or {}).items():
-        note = (s or {}).get("note")
-        if note and k != "new_position":
-            text = str(note).replace(": ", " · ")
-            return text[:1].upper() + text[1:]
-    return None
-
-
-def _added_to(change: dict | None, sym) -> str | None:
-    """An ADD's Before row: the ledger's open bag this buy added to --
-    `Before 30.3M $BOCCA · $3.3k cost · held 2d`. An ADD panel was a
-    BUY's, so the gallery's "ADD $1.1k" sat beside "Holds $1.1k" -- the
-    add alone, as if nothing was held. The cost is the ledger's cost of
-    the bag's PRICED part (`fold_bag`), printed only when that is the
-    whole bag and always as "cost", never a position value (the .415 trap:
-    a stored cost beside an alert's one buy read as three numbers that
-    cannot all be true). "held" runs to the add (`at`)."""
-    ch = change or {}
-    b_qty = ch.get("held_before")
-    if not b_qty:
-        return None
-    ps = ch.get("priced_share_before")
-    cost = (f"{_r_money(ch['cost_before'])} cost"
-            if ch.get("cost_before") and ps is not None and ps >= 0.999
-            else None)
-    held_for = _held_words(ch.get("opened_ts"), ch.get("at"))
-    return _render._with_tails(kit.row("Before", kit.qty(b_qty, sym)), cost,
-                               f"held {held_for}" if held_for else None)
-
-
-def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
-             venue: str, pos: dict, held: float, seen_ts: int | None,
-             sol_px: float, record: dict | None | bool = False,
-             verdict: dict | None | bool = False, *,
-             change: dict | None = None, sig: str | None = None,
-             note: str | None = None) -> str:
-    """A tracked wallet's buy, CARD SYSTEM v3 (owner 2026-10-10: "design it
-    like a pro"): line 1 the event and its size, line 2 who (nickname or
-    phrase, the short address linked to its wallet page, the stored quality
-    word), the one reason when there is one, then ONE quote of numbers --
-    the entry MC, what it holds now, its record from the ledger -- and the
-    CA. `alerts.deliver` adds this ROOM's context to the italic last line
-    ("your list · DYOR", `cardkit.for_room`); the body is the same for every
-    room. The buyer's full address is the 📋 Copy wallet button.
-
-    "ADD" only when RayTrack's own ledger held an open bag before this buy
-    (`change`, from `trackprefs.position_change`) -- prior history it cannot
-    verify is a BUY -- and an ADD says what it added to (`_added_to`, the
-    first row to go when the panel is full). `record` is
-    `ledger_record(wallet, sig=sig)`; left out, it is read here, without the
-    buy this card announces. `verdict` is `stored_verdict(wallet)`,
-    likewise: it is the quality word (and the Record row's coverage), and a
-    DO NOT FOLLOW finding takes the reason line and drops the Record row.
-    `note` is `trade_note(signals)`. `pos` (the legacy running
-    view) and `venue` are no longer printed: the SOL-only cost misread every
-    stablecoin buy, and the venue is on the dashboard. Unpriced is never
-    "$0": line 1 loses its figure and the Got row says what was bought.
-    """
-    mint = tok.get("mint") or ""
-    sym = tok.get("symbol")
-    # The trade's OWN price; none when it was unpriced -- the current price
-    # would print today's cap as the entry.
-    price = (float(usd) / qty) if (usd and qty) else None
-    kind = "add" if (change or {}).get("kind") == "add" else "buy"
-    v = stored_verdict(wallet) if verdict is False else verdict
-    dnf = _render._follow_finding(v)
-    mc, now = (_mc_at(price, tok) if price else None), tok.get("mcap")
-    liq = f"Liq {_r_money(tok['liquidity'])}" if tok.get("liquidity") else None
-    if mc:
-        moved = (f"now {_r_money(now)}"
-                 if now and abs(float(now) / mc - 1) > 0.05 else None)
-        mc_row = kit.row("MC", _r_money(mc), liq, moved, qualifier="at entry")
-    elif now:
-        # "entry not priced" only when it was not: a priced buy with no
-        # supply to cap it at printed "BUY $1.1k" above "entry not priced"
-        # (the rule `_sale_mc_row` already keeps).
-        mc_row = kit.row("MC", _r_money(now),
-                         None if price else "entry not priced",
-                         qualifier="now")
-    else:
-        mc_row = kit.row("MC", missing="unavailable")
-    got = None
-    if not usd:
-        got = kit.row("Got", kit.qty(qty, sym) if qty else None,
-                     "<i>unpriced</i>",
-                     f"paid {sol:.3g} SOL" if sol else None,
-                     missing="unpriced")
-    # Read from chain after the trade; 0.0 is an unread balance, never "holds
-    # nothing" -- a wallet that just bought holds what it bought. A share
-    # under 0.005% is "&lt;0.01%", never "0.00%" beside a held bag.
-    share = None
-    if held > 0 and tok.get("supply"):
-        pct = 100 * held / float(tok["supply"])
-        share = ("&lt;0.01% of supply" if 0 < pct < 0.005
-                 else f"{pct:.2f}% of supply")
-    if held > 0 and tok.get("price_usd"):
-        holds = kit.row("Holds", _r_money(held * tok["price_usd"]), share)
-    elif held > 0:
-        holds = kit.row("Holds", kit.qty(held, sym), share)
-    else:
-        holds = kit.row("Holds", missing="balance unread")
-    rec = ledger_record(wallet, sig=sig) if record is False else record
-    reason = (_render._do_not_follow_line(v) if dnf
-              else kit.why("reason", html.escape(kit.clip(note, kit.LINE_MAX - 3)))
-              if note else None)
-    rows = _render._trim_rows(
-        [("mc", mc_row), ("got", got),
-         ("before", _added_to(change, sym) if kind == "add" else None),
-         ("holds", holds),
-         ("record", None if dnf else _ledger_row(rec, v))],
-        ("before",))
-    return kit.card(
-        kit.head(kind, _r_money(usd) if usd else None, chain="solana",
-                mint=mint, symbol=sym),
-        top=[_tracked_who(wallet, v), reason],
-        panel_html=kit.panel(*rows),
-        foot=[kit.ca(mint),
-              kit.meta(chain="solana", tx=sig,
-                      dashboard=dashboard_url(wallet=wallet))],
-        budget=kit.ALERT, cap=ALERT_CAP, name="buy_card")
-
-
 def _held_words(opened_ts, at) -> str | None:
     """How long THIS bag was held: from when it opened (the ledger's
     `opened_ts`) TO THE EVENT (`at`, chain time). Reported (review of the
@@ -848,22 +591,9 @@ def _held_words(opened_ts, at) -> str | None:
         return None
 
 
-#: A position update this much older than its event says how old it is in
-#: its meta line, so a caught-up card is never read as live.
+#: A card this much older than its event says how late it is (`_late_line`),
+#: so a caught-up card is never read as live.
 LATE_AFTER_S = 10 * 60
-
-
-def _late_words(at, verb: str) -> str | None:
-    """"sold 2h ago" for a card built LATE_AFTER_S or more after the event
-    (`at`, chain time) -- a meta-line bit (CARD SYSTEM v3: lateness is
-    context, never a row); None for a live card."""
-    if not at:
-        return None
-    try:
-        age = time.time() - int(at)
-    except (TypeError, ValueError):
-        return None
-    return f"{verb} {kit.dur(age)} ago" if age >= LATE_AFTER_S else None
 
 
 def _realised_missing(ch: dict, usd) -> str:
@@ -880,234 +610,6 @@ def _realised_missing(ch: dict, usd) -> str:
     if not ch.get("cost_out"):
         return "unknown, no cost on record for this bag"
     return "unknown, the ledger stored it unpriced"
-
-
-def _sale_mc_row(tok: dict, price, avg_entry=None) -> str | None:
-    """`MC $231k at sale · $109k avg entry · now $4.1M`. A cap only from a
-    price x supply -- the sale's own, the bag's average entry -- never
-    today's passed off as either: today's is a tail when it has moved, or
-    the value (with "sale not priced") when the sale had no price."""
-    entry = _mc_at(avg_entry, tok) if avg_entry else None
-    sale = _mc_at(price, tok) if price else None
-    now = tok.get("mcap") or None
-    was = f"{_r_money(entry)} avg entry" if entry else None
-    if sale:
-        moved = (f"now {_r_money(now)}"
-                 if now and abs(float(now) / sale - 1) > 0.05 else None)
-        return _render._with_tails(
-            kit.row("MC", _r_money(sale), qualifier="at sale"), was, moved)
-    if now:
-        return _render._with_tails(
-            kit.row("MC", _r_money(now), qualifier="now"), was,
-            None if price else "sale not priced")
-    return None
-
-
-def _position_update(ch: dict, tok: dict, usd, qty, price) -> tuple:
-    """(line-1 kind, line-1 figure, rows, meta bits) of a POSITION UPDATE --
-    a sell out of a bag RayTrack's ledger saw open (owner, 2026-10-10: "send
-    the update where its being tracked as well in form of reply cards, well
-    formatted").
-
-    Line 1 says what it realised: TAKE PROFIT +$420 / TRIM −$20 / FULL EXIT
-    +$100. A sale whose realised is unknown carries no figure (FULL EXIT,
-    or SELL with its share) and a Realised row says which half is missing
-    -- never $0. Then what it sold (the share, for what, the multiple on
-    cost), the MC story, and what it kept. FULL EXIT only when the balance
-    was READ empty (`trackprefs.position_change`): a flat ledger bag with
-    an unread balance is "Kept balance unread" -- the wallet may hold
-    tokens from before tracking (release review: a failed read was a FULL
-    EXIT). A caught-up sale whose ledger already holds a LATER row of the
-    pair (`traded_since`) keeps its share as history -- "Kept 70% after
-    this sale", "traded again since" in the meta -- never "still holds"."""
-    kind, share = ch.get("kind"), ch.get("share")
-    r = ch.get("realised")
-    # A realised that rounds to the cent is still measured, not unknown.
-    fig = kit.usd_signed(r) or ("+&lt;$1" if r is not None else None)
-    priced_kind = kind in trackprefs.EXIT_CHANGES
-    whole = kind == "exit"
-    flat_unread = bool(ch.get("ledger_flat") and ch.get("balance_unread"))
-    if priced_kind:
-        head_kind, head_fig = kind, fig
-    else:
-        head_kind = "sell"
-        head_fig = kit.share(100 * share) if share is not None else None
-    if whole:
-        what = "all"
-    elif flat_unread:
-        what = "all RayTrack saw"
-    elif priced_kind and share is not None:
-        what = kit.share(100 * share)
-    else:
-        what = kit.qty(qty, tok.get("symbol")) if qty else None
-    sold = kit.row("Sold", what, missing="amount unknown",
-                   qualifier=f"for {_r_money(usd)}" if usd else None)
-    if not usd:
-        sold = _render._with_tails(sold, "<i>unpriced</i>")
-    elif ch.get("multiple"):
-        # The multiple ON WHAT COST (the owner's screenshot: an exit at
-        # 0.1x, -$146 on $168 -- the cost is what makes $22 of proceeds a
-        # big event); the shorter form when the row would wrap. Part of the
-        # sale out of tokens with no cost on record (`backed_share`): the
-        # multiple and the realised are the PRICED part's, so no cost figure
-        # sits beside the whole proceeds -- "Sold 35% for $805 · 1.0x on
-        # $385 cost" was $805 over $385, 2.1x, in the same row.
-        m = kit.mult(ch["multiple"])
-        cost = ch.get("cost_out")
-        backed = ch.get("backed_share")
-        opts = ((f"{m} on priced part",)
-                if backed is not None and backed < 0.999
-                else (f"{m} on {_r_money(cost)} cost" if cost else None,
-                      f"{m} on cost"))
-        sold = next((f"{sold} · {t}" for t in opts
-                     if t and kit.width(f"{sold} · {t}") <= kit.LINE_MAX),
-                    sold)
-    realised = (None if fig is not None
-                else kit.row("Realised", missing=_realised_missing(ch, usd)))
-    held_for = _held_words(ch.get("opened_ts"), ch.get("at"))
-    held_tail = f"held {held_for}" if held_for else None
-    bits: list = []
-    if whole:
-        kept = (kit.row("Held", held_for, "bag closed") if held_for
-                else kit.row("Kept", "nothing", "bag closed"))
-    elif flat_unread:
-        kept = kit.row("Kept", None, held_tail, missing="balance unread")
-    elif share is not None:
-        later = bool(ch.get("traded_since"))
-        kept = kit.row("Kept", kit.share(100 * max(0.0, 1.0 - share)),
-                       held_tail,
-                       qualifier="after this sale" if later else None)
-        if later:
-            bits.append("traded again since")
-    else:
-        kept = kit.row("Held", held_for) if held_for else None
-    rows = [sold, realised,
-            _sale_mc_row(tok, price, ch.get("avg_entry_usd")), kept]
-    return head_kind, head_fig, rows, bits
-
-
-def _plain_sell(ch: dict, tok: dict, usd, qty, held, price, rec,
-                dnf: bool, v: dict | None = None) -> tuple:
-    """(line-1 figure, rows) of a sell out of a bag RayTrack never saw
-    open: no cost, so no P&L is claimed -- the Cost row says why, and only
-    what is known: the ledger could not be read (`ledger_unread`: a store
-    failure was printed as "opened before tracking", a fact about the bag),
-    else no OPEN bag on record -- true of a bag from before tracking, of
-    tokens that arrived by transfer or airdrop, and of a ledger whose
-    earlier bag of the token CLOSED (so never "no buy on record"). Line 1
-    carries the share of what the chain held (`position_change`, from the
-    balance read after it) or, without one, the dollar size; unpriced
-    carries neither and the Sold row says so. What it kept is the balance
-    read after the sale: 0.0 is unread unless the ledger says the read
-    worked (`balance_unread` False) -- unknown is never "kept nothing". The
-    wallet's Record closes the panel unless a DO NOT FOLLOW finding took the
-    reason line; at most four rows, what it kept going first."""
-    share = ch.get("share")
-    sym = tok.get("symbol")
-    fig = (kit.share(100 * share) if share is not None
-           else _r_money(usd) if usd else None)
-    sold = kit.row("Sold", kit.qty(qty, sym) if qty else None,
-                   None if usd else "<i>unpriced</i>",
-                   qualifier=(f"for {_r_money(usd)}"
-                              if usd and share is not None else None),
-                   missing="amount unknown")
-    if held and held > 0:
-        kept = kit.row("Kept", kit.qty(held, sym))
-    elif ch.get("balance_unread"):
-        kept = kit.row("Kept", missing="balance unread")
-    elif ch.get("balance_unread") is False:
-        kept = kit.row("Kept", "nothing")
-    else:
-        kept = None
-    cost = kit.row("Cost", missing=(
-        "not known, the ledger could not be read" if ch.get("ledger_unread")
-        else "not known, no open bag on record"))
-    rows = _render._trim_rows(
-        [("sold", sold), ("mc", _sale_mc_row(tok, price)), ("kept", kept),
-         ("cost", cost),
-         ("record", None if dnf else _ledger_row(rec, v, "sell"))],
-        ("kept", "mc"))
-    return fig, rows
-
-
-def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
-              venue: str, pos: dict, held: float, seen_ts: int | None,
-              sol_px: float, record: dict | None | bool = False,
-              verdict: dict | None | bool = False, *,
-              change: dict | None = None, sig: str | None = None,
-              note: str | None = None) -> str:
-    """A tracked wallet's sell, CARD SYSTEM v3 (owner 2026-10-10: "design it
-    like a pro"), read from RayTrack's own LEDGER of the position (`change`
-    = `trackprefs.position_change`). The ONE renderer of a sell: the live
-    webhook (`app.evaluate`) and the position catch-up (`services/
-    tracked_outcomes.position_pass`) both build it here, so a late card can
-    never drift from a live one.
-
-    Line 1 the event and its figure, line 2 who (`_tracked_who`; a sell is
-    never "dormant"), at most one reason -- a DO NOT FOLLOW finding, else
-    the trade's category note (`trade_note`: "Sold 100% of the position"
-    when only the legacy view knew the share) -- ONE quote of numbers, the
-    CA; `alerts.deliver` adds this room's context to the meta line. A
-    POSITION UPDATE (a bag the ledger saw open) is `_position_update`; a
-    sell with no ledger bag before it claims no P&L (`_plain_sell`) and
-    carries the wallet's Record (`record`, a ledger replay read only for
-    it). The legacy `db.position` forgot a buy after seven days and costed
-    in SOL only (a USDC-paid buy read as profit at +0.0%): `pos`, `venue`,
-    `sol`, `seen_ts` and `sol_px` are no longer printed. `held` is the
-    balance read after the sell, 0.0 when unread (`change["balance_unread"]`
-    says which)."""
-    mint = tok.get("mint") or ""
-    ch = change or {}
-    kind = ch.get("kind") or "sell"
-    share = ch.get("share")
-    price = (float(usd) / qty) if (usd and qty) else None
-    v = stored_verdict(wallet) if verdict is False else verdict
-    dnf = _render._follow_finding(v)
-    reason = _render._do_not_follow_line(v) if dnf else None
-    if ch.get("held_before") and (kind in trackprefs.EXIT_CHANGES
-                                  or share is not None):
-        head_kind, fig, rows, bits = _position_update(ch, tok, usd, qty,
-                                                      price)
-    else:
-        # Without the sell just recorded: the webhook ingests the leg
-        # before the card, so it counted itself as the wallet's record.
-        rec = ledger_record(wallet, sig=sig) if record is False else record
-        head_kind, bits = "sell", []
-        fig, rows = _plain_sell(ch, tok, usd, qty, held, price, rec, dnf, v)
-        if not reason and note:
-            reason = kit.why("reason", kit.esc(kit.clip(note,
-                                                        kit.LINE_MAX - 3)))
-    return kit.card(
-        kit.head(head_kind, fig, chain="solana", mint=mint,
-                 symbol=tok.get("symbol")),
-        top=[_tracked_who(wallet, v, entry=False), reason],
-        panel_html=kit.panel(*rows),
-        foot=[kit.ca(mint),
-              kit.meta(chain="solana", tx=sig,
-                       dashboard=dashboard_url(wallet=wallet),
-                       bits=[_late_words(ch.get("at"), "sold"), *bits])],
-        budget=kit.ALERT, cap=ALERT_CAP, name="sell_card")
-
-
-def _destination(counterparty) -> str:
-    """The reason line of a MOVED OUT card: where it went, named only from
-    evidence -- a known exchange (likely a cash-out), the address's ONE
-    nickname, else its short form linked to its page -- and, unless it went
-    to an exchange, that a transfer is not a sale (no proceeds, nothing
-    realised). Reported: "...or transferred or anything like that"."""
-    if not counterparty:
-        return kit.why("reason", "A transfer, not a sale")
-    try:
-        from audit import known_services as _ks
-        service = _ks.is_service("solana", counterparty)
-    except Exception:                                        # noqa: BLE001
-        service = False
-    if service:
-        return kit.why("reason", "To a known exchange · likely a cash-out")
-    cnick = nickname(counterparty)
-    to = (kit.esc(kit.clip(cnick, 18)) if cnick
-          else kit.wallet_link("solana", counterparty))
-    return kit.why("reason", f"To {to} · a transfer, not a sale")
 
 
 def _value_words(price: dict | None, qty) -> list[str]:
@@ -1129,56 +631,539 @@ def _value_words(price: dict | None, qty) -> list[str]:
     return [f"{val} {when}, not proceeds", f"{val}, not proceeds"]
 
 
+# ------------------------------------------------- TRACKED TRADE CARDS --
+#
+# Owner, 2026-10-14, a tracked SELL card beside another bot's BUY card:
+# "this alerting is bad, and I cant' understand when I look at it. Fix it,
+# take reference from second image". The v3 sell read
+#
+#     ✂️ TRIM −$21 · $Jandi             <- a $21 trade? it was a 99% sale
+#     Wallet · HBLvNQ…rRJm · poor record
+#     ⛔ Do not follow · poor            <- the verdict, said twice
+#     ▌Sold 99% for $288 · 0.9x on $309 cost   <- ratios, no sentence
+#     … · sold 5h 53m ago · group list as … · DYOR   <- the lateness, buried
+#
+# Every tracked single-wallet trade is now `cardkit.trade_card`: the event
+# in words (BUY, BUY MORE, SELL 99%, SOLD ALL, MOVED OUT 40%), ONE quality
+# word, a plain sentence of what happened ("… swapped 2.96 SOL ($318) for
+# 23.3M $X @ $0.0000136"), the position / money / market in a line each,
+# the links, the CA, and "⏱ 5h 53m late" only when it is. The honesty
+# rules are the same ones the v3 card kept: unpriced is never $0, unknown
+# realised is said as unknown and why, a failed balance read is never
+# SOLD ALL, "held" runs to the event.
+
+
+def _trade_quality(v: dict | None) -> str | None:
+    """The ONE quality word on a trade card's 👤 line, the most decisive
+    stored finding first: "poor record" (the POOR concern), "do not follow"
+    (a DO NOT FOLLOW found on the record or the address -- once, as a word,
+    never a second ⛔ line), else the stored rung ("inconsistent",
+    "proven"). None with no verdict: nothing assessed is no word at all."""
+    v = v or {}
+    if "POOR" in (v.get("concerns") or []) and not _render._verdict_good(v):
+        return "poor record"
+    if _render._follow_finding(v):
+        return "do not follow"
+    q = v.get("trader_quality")
+    return str(q).replace("_", " ").lower() if q else None
+
+
+def _trade_who(wallet: str, v: dict | None) -> str | None:
+    return kit.trade_who(chain="solana", wallet=wallet, name=nickname(wallet),
+                         quality=_trade_quality(v))
+
+
+def _trade_name(wallet: str) -> str:
+    """The sentence's subject, PLAIN text: the wallet's one nickname
+    (clipped), else its short address. The 👤 line links it."""
+    name = nickname(wallet)
+    return kit.esc(kit.clip(name, 18)) if name else kit.short(wallet)
+
+
+def _money_words(sol, stable, stable_sym, usd) -> str:
+    """What a trade paid or fetched, as the wallet ENDED UP (`flows`: net,
+    fee in, a wrap never counted twice): "2.96 SOL ($318)", "1.4k USDC",
+    "2.96 SOL + 1.4k USDC ($1.7k)", "$288" when only the dollars are known
+    (a stored trade, the catch-up), "an unpriced amount" when nobody could
+    price it -- never "$0". A SOL side under the trade floor is the fee,
+    never the payment; a SOL side with no SOL price read is said in SOL."""
+    import flows
+    sol, stable = float(sol or 0.0), float(stable or 0.0)
+    parts = []
+    if sol >= flows.MIN_TRADE_SOL:
+        parts.append(f"{kit.amount(sol)} SOL")
+    if stable >= flows.MIN_TRADE_USD:
+        parts.append(f"{kit.amount(stable)} {kit.esc(stable_sym)}" if stable_sym
+                     else f"{_r_money(stable)} in stables")
+    if not parts:
+        return _r_money(usd) if usd else "an unpriced amount"
+    words = " + ".join(parts)
+    # Stables alone ARE dollars: no bracket repeating them. A SOL side with
+    # no SOL price read is the quantity alone, said to be unpriced.
+    if sol >= flows.MIN_TRADE_SOL:
+        words += f" ({_r_money(usd)})" if usd else " (USD unpriced)"
+    return words
+
+
+def _price_words(price) -> str | None:
+    """"@ $0.0000136": the trade's OWN price per token, or None -- today's
+    price is never passed off as the fill."""
+    try:
+        p = float(price or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if p < 1e-12:
+        return None
+    if p >= 0.01:
+        return f"@ {kit.esc(_r_price(p))}"
+    # Three significant figures, never scientific: "$0.0000136", where the
+    # price card's ten decimals printed "$0.000013642".
+    places = -math.floor(math.log10(p)) + 2
+    return "@ $" + f"{p:.{places}f}".rstrip("0").rstrip(".")
+
+
+def _sentence(*words, optional: str | None = None) -> str:
+    """One plain sentence from its parts; the `optional` last part (a buy's
+    price) only while the line stays inside `cardkit.TRADE_LINE_MAX` --
+    Telegram wraps a long sentence, but the price is the part to lose."""
+    out = " ".join(w for w in words if w)
+    if optional and kit.width(f"{out} {optional}") <= kit.TRADE_LINE_MAX:
+        out = f"{out} {optional}"
+    return out
+
+
+def _supply_share(held: float, tok: dict) -> str | None:
+    """"1.01% of supply"; under 0.005% "&lt;0.01% of supply", never "0.00%"
+    beside a held bag."""
+    try:
+        supply = float(tok.get("supply") or 0.0)
+    except (TypeError, ValueError):
+        return None
+    if not (held > 0 and supply > 0):
+        return None
+    pct = 100 * held / supply
+    return ("&lt;0.01% of supply" if pct < 0.005 else f"{pct:.2f}% of supply")
+
+
+def _held_before(held: float, qty: float, ch: dict) -> float | None:
+    """What the wallet held just BEFORE this buy, or None for a new
+    position. The chain balance read after it decides when it was read
+    (before = after - this buy; under `NEW_POSITION_DUST` of the buy is
+    none -- the rule `trackprefs.signals` names a new position by); with
+    the balance unread, RayTrack's own ledger bag (an "add"). Unknown
+    history is never announced as a held bag: no read and no open ledger
+    bag is a BUY."""
+    dust = float(qty or 0.0) * trackprefs.NEW_POSITION_DUST
+    if held > 0 and qty:
+        b = held - float(qty)
+        if b > dust:
+            return b
+        if b >= -dust:
+            return None                  # the chain read: none before it
+        # A balance under the buy itself contradicts the read; the ledger
+        # decides then, as it does when the balance was not read at all.
+    if ch.get("kind") == "add" and ch.get("held_before"):
+        return float(ch["held_before"])
+    return None
+
+
+def _upnl_words(ch: dict, tok: dict) -> str | None:
+    """"uPnL −$2" on the LEDGER's bag after the buy -- its quantity at
+    today's price minus its cost -- only when that bag was priced whole
+    (`priced_share_after`) and a price is known. A bag with an unpriced
+    part has no cost for that part: value over a partial cost is not a
+    profit, and no uPnL is said at all."""
+    a_qty, cost = ch.get("held_after"), ch.get("cost_after")
+    ps, p = ch.get("priced_share_after"), tok.get("price_usd")
+    try:
+        if not (a_qty and cost and p) or ps is None or float(ps) < 0.999:
+            return None
+        v = float(a_qty) * float(p) - float(cost)
+    except (TypeError, ValueError):
+        return None
+    return "uPnL flat" if abs(v) < 0.5 else f"uPnL {kit.signed(v)}"
+
+
+def _late_words(at, verb: str) -> str | None:
+    """"received 2h ago" for a v3 card built LATE_AFTER_S or more after the
+    event (`at`, chain time) -- a meta-line bit; None for a live card. Kept
+    for the airdrop / mint card (`received_card`, still v3) when the trade
+    cards moved to `_late_line`: the merge dropped it and that card raised
+    NameError, so no airdrop or mint card could be sent."""
+    if not at:
+        return None
+    try:
+        age = time.time() - int(at)
+    except (TypeError, ValueError):
+        return None
+    return f"{verb} {kit.dur(age)} ago" if age >= LATE_AFTER_S else None
+
+
+def _late_line(at) -> str | None:
+    """`<i>⏱ 5h 53m late</i>` for a card built LATE_AFTER_S or more after
+    its event (`at`, chain time); None for a live card."""
+    if not at:
+        return None
+    try:
+        age = time.time() - int(at)
+    except (TypeError, ValueError):
+        return None
+    return kit.late_line(age) if age >= LATE_AFTER_S else None
+
+
+def _moved_cap(mc, now) -> str | None:
+    """"now $19.6k" when today's cap has moved more than 5% from `mc`."""
+    try:
+        return (f"now {_r_money(now)}"
+                if now and mc and abs(float(now) / float(mc) - 1) > 0.05
+                else None)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def _buy_market(tok: dict, price, ch: dict) -> str | None:
+    """`📊 MC $109k · Liq $38.0k · avg entry MC $95k`: the cap at the buy's
+    OWN price (price x supply) -- today's, said as "now", only for a buy
+    with no price; the pool's liquidity when a reading carried it, never a
+    default; and for BUY MORE the bag's average entry cap over its PRICED
+    part (`avg_entry_after`)."""
+    mc = _mc_at(price, tok) if price else None
+    now = tok.get("mcap") or None
+    liq = f"Liq {_r_money(tok['liquidity'])}" if tok.get("liquidity") else None
+    avg = (_mc_at(ch["avg_entry_after"], tok)
+           if ch.get("kind") == "add" and ch.get("avg_entry_after") else None)
+    entry = f"avg entry MC {_r_money(avg)}" if avg else None
+    if mc:
+        return kit.with_tails(f"📊 MC {_r_money(mc)}", liq, entry,
+                              _moved_cap(mc, now))
+    if now:
+        return kit.with_tails(f"📊 MC {_r_money(now)} now", liq, entry)
+    return None
+
+
+def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
+             venue: str, pos: dict, held: float, seen_ts: int | None,
+             sol_px: float, record: dict | None | bool = False,
+             verdict: dict | None | bool = False, *,
+             change: dict | None = None, sig: str | None = None,
+             stable: float = 0.0, stable_sym: str | None = None,
+             note: str | None = None) -> str:
+    """A tracked wallet's buy, as the owner's reference reads (2026-10-14):
+
+        🟢 BUY $Tailing on PumpSwap          (BUY MORE onto a held bag)
+        👤 mitchalt · inconsistent
+
+        mitchalt swapped 2.98 SOL ($318) for 23.3M $Tailing @ $0.0000136
+        ✊ Holds 23.3M $Tailing (2.39% of supply) · uPnL −$1
+        📊 MC $13.3k · Liq $9.1k
+
+        💊 $Tailing | DS | GMGN | PH | BE | Tx
+        <code>{CA}</code>
+
+    `sol` / `stable` / `stable_sym` are the leg's own payment (`flows`:
+    where the wallet ENDED UP; `usd` None is unpriced, never $0). BUY MORE
+    when the wallet held the token before (`_held_before`: the chain read,
+    else the ledger's open bag); "was N before" says how much. The uPnL is
+    the ledger's bag after the buy (`change`, `trackprefs.position_change`)
+    -- only priced whole, only with a price. `venue` is the transaction's
+    own (`enrich.venue`), never a guess. `held` is the chain balance read
+    after the buy; 0.0 is UNREAD, never "holds nothing". `verdict` is
+    `stored_verdict(wallet)`, read here when left out: the ONE quality word.
+    `pos`, `seen_ts`, `sol_px` and `record` are no longer printed: the
+    legacy SOL-only view misread every stablecoin buy, and the wallet's
+    record is its quality word here and its page on the dashboard."""
+    mint = tok.get("mint") or ""
+    sym = tok.get("symbol")
+    ch = change or {}
+    held, qty = float(held or 0.0), float(qty or 0.0)
+    # The trade's OWN price; none when it was unpriced -- the current price
+    # would print today's cap as the entry.
+    price = (float(usd) / qty) if (usd and qty) else None
+    v = stored_verdict(wallet) if verdict is False else verdict
+    before = _held_before(held, qty, ch)
+    got = kit.qty(qty, sym) if qty else "an unknown amount"
+    sentence = _sentence(_trade_name(wallet), "swapped",
+                         _money_words(sol, stable, stable_sym, usd),
+                         f"for {got}", optional=_price_words(price))
+    if held > 0:
+        share = _supply_share(held, tok)
+        holds = f"✊ Holds {kit.qty(held, sym)}" + (f" ({share})" if share
+                                                    else "")
+    else:
+        holds = "✊ Holds <i>balance unread</i>"
+    holds = kit.with_tails(
+        holds, f"was {kit.amount(before)} before" if before else None,
+        _upnl_words(ch, tok))
+    return kit.trade_card(
+        kit.trade_head("buy", "BUY MORE" if before else "BUY", chain="solana",
+                       mint=mint, symbol=sym, venue=venue),
+        _trade_who(wallet, v),
+        # `note` (`trade_note`): why a BUY MORE fired -- "Heavy DCA · 3rd
+        # buy in 7d" is not something BUY MORE says on its own.
+        [sentence, holds, _buy_market(tok, price, ch),
+         f"💡 {kit.esc(note)}" if note else None],
+        links_html=kit.trade_links("solana", mint, sym, sig,
+                                   dashboard=dashboard_url(wallet=wallet)),
+        mint=mint,
+        late_html=_late_line(ch.get("at")), cap=ALERT_CAP, name="buy_card")
+
+
+def trade_note(signals: dict | None) -> str | None:
+    """The one category note worth a line on a BUY ("Heavy DCA · 3rd buy
+    in 7d", "Position +80%") from `trackprefs.signals`. "new position" is
+    never one: BUY already says it. Sells carry none: SELL n% / SOLD ALL
+    say what "sold 100% of the position" used to."""
+    for k, s in (signals or {}).items():
+        note = (s or {}).get("note")
+        if note and k != "new_position":
+            text = str(note).replace(": ", " · ")
+            return text[:1].upper() + text[1:]
+    return None
+
+
+def _sale_market(tok: dict, price, avg_entry=None) -> str | None:
+    """`📊 MC $34.2k at the sale · avg entry $36.6k · now $19.6k`. A cap
+    only from a price x supply -- the sale's own, the bag's average entry
+    -- never today's passed off as either: today's is a tail when it has
+    moved, or the lead (with "sale not priced") when the sale had none."""
+    entry = _mc_at(avg_entry, tok) if avg_entry else None
+    sale = _mc_at(price, tok) if price else None
+    now = tok.get("mcap") or None
+    was = f"avg entry {_r_money(entry)}" if entry else None
+    if sale:
+        return kit.with_tails(f"📊 MC {_r_money(sale)} at the sale", was,
+                              _moved_cap(sale, now))
+    if now:
+        return kit.with_tails(f"📊 MC {_r_money(now)} now", was,
+                              None if price else "sale not priced")
+    if entry:
+        return f"📊 Avg entry MC {_r_money(entry)}"
+    return None
+
+
+def _realised_line(ch: dict, usd) -> str:
+    """`💸 Realised −$21 · 0.9x on $309 cost · held 7m`: what THIS sale
+    realised from the ledger's bag (`trackprefs.position_change`), its
+    multiple ON WHAT COST (the owner's 0.1x exit of $168 is what makes $22
+    of proceeds a big event), and how long the bag was held -- to the sale.
+    Part of the sale out of tokens with no cost on record (`backed_share`):
+    the multiple is the priced part's and no cost sits beside the whole
+    proceeds ("1.0x on $385 cost" beside $805 was 2.1x). Unknown is said
+    as unknown and why (`_realised_missing`), never $0."""
+    r = ch.get("realised")
+    # A realised that rounds to the cent is still measured, not unknown.
+    fig = kit.usd_signed(r) or ("+&lt;$1" if r is not None else None)
+    held_for = _held_words(ch.get("opened_ts"), ch.get("at"))
+    held_tail = f"held {held_for}" if held_for else None
+    if fig is None:
+        return kit.with_tails(
+            f"💸 Realised <i>{kit.esc(_realised_missing(ch, usd))}</i>",
+            held_tail)
+    m = kit.mult(ch.get("multiple"))
+    cost, backed = ch.get("cost_out"), ch.get("backed_share")
+    if not m:
+        opts: tuple = ()
+    elif backed is not None and backed < 0.999:
+        opts = (f"{m} on priced part",)
+    else:
+        opts = tuple(o for o in (f"{m} on {_r_money(cost)} cost" if cost
+                                 else None, f"{m} on cost") if o)
+    line = f"💸 Realised {fig}"
+    line = next((f"{line} · {o}" for o in opts
+                 if kit.width(f"{line} · {o}") <= kit.TRADE_LINE_MAX), line)
+    return kit.with_tails(line, held_tail)
+
+
+def _kept_pct(share) -> str | None:
+    """The share LEFT after a sale or a move, rounded before it is worded:
+    a 99% sale is qty / (held + qty) in floats, and 1 - 0.9900000000000001
+    printed "Kept &lt;1%" under "SELL 99%"."""
+    return kit.share(round(100 * max(0.0, 1.0 - float(share)), 6))
+
+
+def _sold_pct(share) -> str | None:
+    """The headline share sold: "99%", "&lt;1%" -- and never "100%" for a
+    sale that left anything (99.6% rounds up; SOLD ALL is the exit's)."""
+    if share is None:
+        return None
+    pct = 100 * float(share)
+    return "99%" if 99 <= pct < 100 else kit.share(pct)
+
+
+def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
+              venue: str, pos: dict, held: float, seen_ts: int | None,
+              sol_px: float, record: dict | None | bool = False,
+              verdict: dict | None | bool = False, *,
+              change: dict | None = None, sig: str | None = None,
+              stable: float = 0.0, stable_sym: str | None = None) -> str:
+    """A tracked wallet's sell, read from RayTrack's own LEDGER of the
+    position (`change` = `trackprefs.position_change`). The ONE renderer of
+    a sell: the live webhook (`app.evaluate`) and the position catch-up
+    (`services/tracked_outcomes.position_pass`) both build it here, so a
+    late card can never drift from a live one. As the owner's reference
+    reads (2026-10-14):
+
+        🔴 SELL 99% · $Jandi on Raydium      (SOLD ALL on a verified exit)
+        👤 HBLvNQ…rRJm · poor record
+
+        HBLvNQ…rRJm sold 8.4M $Jandi for 1.92 SOL ($288)
+        💸 Realised −$21 · 0.9x on $309 cost · held 7m
+        ✊ Kept 1%
+        📊 MC $34.2k at the sale · avg entry $36.6k · now $19.6k
+
+        💊 $Jandi | DS | GMGN | PH | BE | Tx
+        <code>{CA}</code>
+        <i>⏱ 5h 53m late</i>
+
+    SOLD ALL only for the ledger's verified exit (open before, flat after,
+    the chain READ holding no more). A flat ledger bag with the balance
+    unread is a plain SELL with "Kept balance unread" -- never SOLD ALL:
+    the wallet may hold tokens from before tracking. TAKE PROFIT and TRIM
+    are no headline words: the Realised line says profit or loss. A sell
+    out of no bag RayTrack saw open claims no P&L ("Realised unknown, no
+    open bag on record" -- or "the ledger could not be read", a failed read
+    said as one) and keeps what the chain read after it. A caught-up sale
+    whose pair has a LATER ledger row keeps its share as history ("Kept 70%
+    after this sale · traded again since"), never "still holds". `held` is
+    the balance read after the sell, 0.0 when unread
+    (`change["balance_unread"]` says which). `pos`, `seen_ts`, `sol_px`
+    and `record` are no longer printed."""
+    mint = tok.get("mint") or ""
+    sym = tok.get("symbol")
+    ch = change or {}
+    kind = ch.get("kind") or "sell"
+    share = ch.get("share")
+    qty = float(qty or 0.0)
+    price = (float(usd) / qty) if (usd and qty) else None
+    v = stored_verdict(wallet) if verdict is False else verdict
+    flat_unread = bool(ch.get("ledger_flat") and ch.get("balance_unread"))
+    opened = bool(ch.get("held_before")) and (
+        kind in trackprefs.EXIT_CHANGES or share is not None)
+    if kind == "exit":
+        event, fig = "SOLD ALL", None
+    else:
+        event, fig = "SELL", None if flat_unread else _sold_pct(share)
+    sold = kit.qty(qty, sym) if qty else "an unknown amount"
+    if flat_unread:
+        # The whole bag RayTrack saw -- the wallet may hold more from before
+        # tracking, which is why this is not SOLD ALL.
+        sold += " (all RayTrack saw)"
+    sentence = _sentence(_trade_name(wallet), "sold", sold,
+                         f"for {_money_words(sol, stable, stable_sym, usd)}")
+    if opened:
+        if kind == "exit":
+            kept = None
+        elif flat_unread:
+            kept = "✊ Kept <i>balance unread</i>"
+        elif share is not None:
+            later = bool(ch.get("traded_since"))
+            kept = (f"✊ Kept {_kept_pct(share)}"
+                    + (" after this sale · traded again since" if later
+                       else ""))
+        else:
+            kept = None
+        body = [_realised_line(ch, usd), kept,
+                _sale_market(tok, price, ch.get("avg_entry_usd"))]
+    else:
+        held = float(held or 0.0)
+        if held > 0:
+            kept = f"✊ Kept {kit.qty(held, sym)}"
+        elif ch.get("balance_unread"):
+            kept = "✊ Kept <i>balance unread</i>"
+        elif ch.get("balance_unread") is False:
+            kept = "✊ Kept nothing"
+        else:
+            kept = None
+        why = ("unknown, the ledger could not be read" if ch.get("ledger_unread")
+               else "unknown, no open bag on record")
+        body = [f"💸 Realised <i>{why}</i>", kept, _sale_market(tok, price)]
+    return kit.trade_card(
+        kit.trade_head("sell", event, fig, chain="solana", mint=mint,
+                       symbol=sym, venue=venue),
+        _trade_who(wallet, v), [sentence, *body],
+        links_html=kit.trade_links("solana", mint, sym, sig,
+                                   dashboard=dashboard_url(wallet=wallet)),
+        mint=mint,
+        late_html=_late_line(ch.get("at")), cap=ALERT_CAP, name="sell_card")
+
+
+def _destination_words(counterparty) -> str | None:
+    """Where the tokens went, as the sentence says it -- named only from
+    evidence: a known exchange (likely a cash-out), the address's ONE
+    nickname, else its short form linked to its page. None when the
+    transfer named no counterparty. Reported: "...or transferred or
+    anything like that"."""
+    if not counterparty:
+        return None
+    try:
+        from audit import known_services as _ks
+        service = _ks.is_service("solana", counterparty)
+    except Exception:                                        # noqa: BLE001
+        service = False
+    if service:
+        return "a known exchange, likely a cash-out"
+    cnick = nickname(counterparty)
+    return (kit.esc(kit.clip(cnick, 18)) if cnick
+            else kit.wallet_link("solana", counterparty))
+
+
 def transfer_card(wallet: str, tok: dict, qty: float, share: float,
                   counterparty: str | None, *, price: dict | None = None,
                   sig: str | None = None, opened_ts: int | None = None,
                   cost_out: float | None = None, at: int | None = None,
                   verdict: dict | None | bool = False,
                   cost_unread: bool = False) -> str:
-    """📤 MOVED OUT, CARD SYSTEM v3: a tracked wallet sent a token it holds
-    to another address -- a position update, a reply to the room's entry
-    card when it has one (`alerts.deliver`). The ONE renderer for the live
-    transfer feed and the position catch-up.
+    """📤 MOVED OUT: a tracked wallet sent a token it holds to another
+    address -- a position update, a reply to the room's entry card when it
+    has one (`alerts.deliver`). The ONE renderer for the live transfer
+    feed and the position catch-up. As the owner's reference reads:
 
-    NOT a sale: no proceeds, nothing realised. `share` is the QUANTITY share
-    of the bag it moved (the caller skips the card when that cannot be
-    known) -- line 1, and what it kept on the Sent row. The destination is
-    the reason line (`_destination`). `cost_out` is what the moved part
-    COST in the ledger's bag; a dollar value only from a STORED price
-    (`price` = the latest snapshot row), with its age, said to be not
-    proceeds. `at` is when the transfer happened: "held" is measured to it
-    (a caught-up card is built hours later), and a late card says how late
-    in its meta. `verdict` is `stored_verdict(wallet)`, read here when left
-    out: the WHO line's quality word. `cost_unread`: the bag before had a
-    cost and the bag after could not be read, so the moved part's cost is
-    "not read just now" -- never "not on record", a failed write stated as
-    a fact about the bag (`_realised_missing`'s after_unread, for sells)."""
+        📤 MOVED OUT 40% · $BOCCA
+        👤 UncleWhale · inconsistent
+
+        UncleWhale sent 4M $BOCCA to 9xQeWv…VFin
+        ✊ Kept 60% · not a sale, no proceeds · held 6h
+        📊 Cost $440 · ≈$1.1k now, not proceeds
+
+    NOT a sale: no proceeds, nothing realised. `share` is the QUANTITY
+    share of the bag it moved (the caller skips the card when that cannot
+    be known); the whole bag is "Moved its whole bag" -- the ledger's, so
+    never "kept nothing" on an unread balance. `cost_out` is what the
+    moved part COST in the ledger's bag; a dollar value only from a STORED
+    price (`price` = the latest snapshot row), with its age, said to be
+    not proceeds. `cost_unread`: the bag before had a cost and the bag
+    after could not be read -- "not read just now", never "not on record".
+    `at` is when the transfer happened: "held" runs to it, and a card 10+
+    minutes late says so."""
     mint = tok.get("mint") or ""
     sym = tok.get("symbol")
     v = stored_verdict(wallet) if verdict is False else verdict
-    kept = (None if share >= 0.999
-            else f"{kit.share(100 * max(0.0, 1.0 - share))} kept")
+    dest = _destination_words(counterparty)
+    sentence = (f"{_trade_name(wallet)} sent {kit.qty(qty, sym)} to {dest}"
+                if dest else f"{_trade_name(wallet)} sent {kit.qty(qty, sym)} "
+                             "out")
+    held_for = _held_words(opened_ts, at)
+    kept = ("✊ Moved its whole bag" if share >= 0.999
+            else f"✊ Kept {_kept_pct(share)}")
+    kept = kit.with_tails(kept, "not a sale, no proceeds",
+                          f"held {held_for}" if held_for else None)
     cost = None
     phrases = _value_words(price, qty)
     if cost_out or phrases or cost_unread:
-        cost = kit.row("Cost", _r_money(cost_out) if cost_out else None,
-                       missing=("not read just now" if cost_unread
-                                else "not on record"))
+        cost = ("📊 Cost " + (_r_money(cost_out) if cost_out else
+                             "<i>not read just now</i>" if cost_unread
+                             else "<i>not on record</i>"))
         cost = next((f"{cost} · {p}" for p in phrases
-                     if kit.width(f"{cost} · {p}") <= kit.LINE_MAX), cost)
-    held_for = _held_words(opened_ts, at)
-    return kit.card(
-        kit.head("transfer_out", kit.share(100 * share), chain="solana",
-                 mint=mint, symbol=sym),
-        top=[_tracked_who(wallet, v, entry=False),
-             _destination(counterparty)],
-        panel_html=kit.panel(kit.row("Sent", kit.qty(qty, sym), kept), cost,
-                             kit.row("Held", held_for) if held_for else None),
-        foot=[kit.ca(mint),
-              kit.meta(chain="solana", tx=sig,
-                       dashboard=dashboard_url(wallet=wallet),
-                       bits=[_late_words(at, "moved")])],
-        budget=kit.ALERT, cap=ALERT_CAP, name="transfer_card")
+                     if kit.width(f"{cost} · {p}") <= kit.TRADE_LINE_MAX),
+                    cost)
+    return kit.trade_card(
+        kit.trade_head("moved", "MOVED OUT", _sold_pct(share),
+                       chain="solana", mint=mint, symbol=sym),
+        _trade_who(wallet, v), [sentence, kept, cost],
+        links_html=kit.trade_links("solana", mint, sym, sig,
+                                   dashboard=dashboard_url(wallet=wallet)),
+        mint=mint,
+        late_html=_late_line(at), cap=ALERT_CAP, name="transfer_card")
 
 
 def trade_record(tok: dict, sig: str | None, usd, qty, venue: str | None,

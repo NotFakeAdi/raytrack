@@ -41,6 +41,11 @@ from __future__ import annotations
 from audit.watch import STABLE_MINTS, WSOL
 from config import QUOTE_MINTS
 
+
+def _stable_symbol(mint: str) -> str:
+    """USDC or USDT -- the only two `STABLE_MINTS` -- as a card says it."""
+    return "USDC" if mint.startswith("EPjF") else "USDT"
+
 # Below this, a "payment" is the network fee and the rent for an associated
 # token account (0.00204 SOL), not a purchase. A claim that creates an ATA
 # spends real lamports and would otherwise be recorded as a buy of whatever it
@@ -263,6 +268,11 @@ def read(tx: dict, wallets) -> dict:
                  if who == w and m not in QUOTE_MINTS and q}
         got = {m: q for m, q in moved.items() if q > 0}
         gave = {m: -q for m, q in moved.items() if q < 0}
+        # Which stablecoin paid (or was paid), so the tracked card can say
+        # "1.4k USDC" rather than a dollar figure of unknown denomination.
+        # Both at once is None: the card then says "in stables".
+        stables = {_stable_symbol(m) for (who, m), q in flow.items()
+                   if who == w and m in STABLE_MINTS and q}
 
         traded = tx_type not in NON_TRADE_TYPES
         paid = sol <= -MIN_TRADE_SOL or usd <= -MIN_TRADE_USD
@@ -272,6 +282,8 @@ def read(tx: dict, wallets) -> dict:
             return {"sig": sig, "wallet": w, "mint": mint, "side": side,
                     "sol": max(0.0, -sol if side == "buy" else sol),
                     "usd_quote": max(0.0, -usd if side == "buy" else usd),
+                    "quote_stable": (next(iter(stables))
+                                     if len(stables) == 1 else None),
                     "qty": qty, "venue": venue, "ts": ts, "slot": slot,
                     "unpriced": unpriced, "type": tx_type}
 
@@ -358,7 +370,7 @@ def read(tx: dict, wallets) -> dict:
                 "sig": sig, "ts": ts,
                 "src": other if net > 0 else w,
                 "dst": w if net > 0 else other,
-                "asset": "USDC" if mint.startswith("EPjF") else "USDT",
+                "asset": _stable_symbol(mint),
                 "amount": abs(net), "usd": value,
                 "kind": "funding_in" if net > 0 else "funding_out",
                 "signer": signer, "tx_type": tx_type, "source": venue,

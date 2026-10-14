@@ -120,6 +120,22 @@ what is still on v2 -- is `docs/CARD_SYSTEM_V3.md`.
 `python tools/card_gallery.py` draws every card as Telegram does and flags
 refusals in red. A new card goes in the registry or it has not shipped.
 
+**TRACKED TRADE CARDS (owner 2026-10-14, "this alerting is bad, and I cant'
+understand when I look at it ... take reference from second image").** A
+tracked single wallet's own trade -- `alerts.buy_card` / `sell_card` /
+`transfer_card`, live and caught up -- is `cardkit.trade_card`, NOT the v3
+panel: line 1 `{🟢|🔴|📤} <b>{BUY|BUY MORE|SELL n%|SOLD ALL|MOVED OUT n%}</b>
+{ticker}[ on {venue}]`, `👤 {wallet link}[ · ONE quality word]`, a SENTENCE
+("… swapped 2.98 SOL ($318) for 23.3M $X @ $0.0000136"), ✊/💸/📊 lines, then
+`💊 $X | DS | GMGN | PH | BE | Tx`, `<code>CA</code>` and `<i>⏱ 5h 53m
+late</i>` only when late. No quote box, no record line, no "⛔ Do not
+follow" line (it is the 👤 word), and `deliver` adds NOTHING to it -- no
+room, no DYOR; the Dashboard is the last link on the 💊 line (crowd cards keep v3 + DYOR). TAKE PROFIT /
+TRIM are not headline words ("✂️ TRIM −$21" read as a $21 trade for a 99%
+sale). Budget `cardkit.TRADE`, contract `_trade_problems` + fixtures'
+`_trade_skeleton`; fixtures carry `budget="trade"`. Full spec:
+`docs/CARD_SYSTEM_V3.md` section 10.
+
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local
 named `ck` in `alerts.deliver` is the card KIND: the module is `kit` there.

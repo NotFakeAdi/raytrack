@@ -2,8 +2,11 @@
 // since its last checkup, read from the chain through the backfill's own
 // newest-pages pass and summed by the one ledger (`services/wallet_checkup`).
 //
-// The header carries the button; ONE compact panel under the figure strip
-// carries the result. The rules it follows are the page's:
+// The summary card carries the button; ONE panel under the card carries the
+// result, in the order the UX pass (2026-10-14) asks of every page: the
+// CONCLUSION first (what changed since when), the evidence under it, what
+// is missing in one line, and how the chain was read collapsed. The rules
+// it follows are the page's:
 //   * a figure the checkup could not produce is LEFT OUT, never a zero --
 //     and when the chain was NOT read (Helius quota exhausted, no provider,
 //     the worker already reading it) that leads the panel, above anything
@@ -16,6 +19,7 @@
 import { useState } from "react";
 import { ApiError, api } from "../lib/api";
 import { toast } from "../lib/toast";
+import { Icon } from "../lib/icons";
 import { Badge, Panel, TokenLink, ago, num, stamp, usd } from "../lib/ui";
 
 type Rec = { state?: string | null; win_rate?: number | null; graded?: number | null;
@@ -88,10 +92,12 @@ export function checkupPath(chain: string, address: string): string {
   return `/wallets/${chain}/${address}/checkup`;
 }
 
-/** Run recent checkup: one POST, answered at once; the panel polls while it runs. */
-export function CheckupButton({ chain, address, status, onStarted }: {
+/** Run recent checkup: one POST, answered at once; the panel polls while it
+ *  runs. `className` and `icon`: the summary card draws it as one of its two
+ *  equal actions, with its icon (the UX pass, 2026-10-14). */
+export function CheckupButton({ chain, address, status, onStarted, className, icon }: {
   chain: string; address: string; status: CheckupStatus | null | undefined;
-  onStarted: () => void;
+  onStarted: () => void; className?: string; icon?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const running = status?.running === true;
@@ -108,11 +114,13 @@ export function CheckupButton({ chain, address, status, onStarted }: {
     }
   }
   return (
-    <button onClick={() => void go()} disabled={busy || running} aria-busy={running || busy}
+    <button className={className} onClick={() => void go()} disabled={busy || running}
+            aria-busy={running || busy}
             title={"Read what is new on the chain since this wallet's last checkup"
               + (pages ? ` (at most ${pages} pages of 100 transactions)` : "")
               + " and summarise it from the ledger. Never changes Good-wallets membership."}>
-      {running || busy ? "Checking…" : "Run recent checkup"}
+      {icon && <Icon name="clock" size={18} />}
+      <span>{running || busy ? "Checking…" : "Run recent checkup"}</span>
     </button>
   );
 }
@@ -134,6 +142,28 @@ const STATE_WORD: Record<string, string> = {
   COMPLETE: "checked", PARTIAL: "partly checked", BLOCKED: "not checked",
   BUSY: "not checked", FAILED: "failed", INTERRUPTED: "interrupted", RUNNING: "checking",
 };
+
+/**
+ * Why the chain was not (fully) read, as ONE plain sentence for the banner,
+ * from the result's own fields. The server's `why` is the diagnostic --
+ * "no provider can read solana's history on this plan (helius: neither
+ * HELIUS_BACKFILL_API_KEY nor HELIUS_API_KEY is set; solscan: ...)" led
+ * the panel on a phone (the UX review, 2026-10-14) -- so it goes under
+ * "How this checkup read the chain", collapsed, or, for a read that got
+ * part of the way, in the Missing line, where what was not covered is said.
+ */
+function plainWhy(r: CheckupResult): string {
+  const f = r.fetch;
+  if (r.state === "BUSY") return "Another read of this wallet's history was already running";
+  if (r.state === "BLOCKED") {
+    if (f?.quota) return "The Helius allowance is used up";
+    if (f?.retry_at) return "This hour's checkup reads are used up";
+    if ((r.why ?? "").includes("CHECKUP_PAGES_PER_HOUR=0")) return "Checkup reads are switched off";
+    return "No history provider can read this chain right now";
+  }
+  if (r.state === "FAILED") return "The history read failed";
+  return "Only part of the period was read";
+}
 
 /** Where the next checkup starts, in words -- the server decided it. */
 function nextStart(r: CheckupResult): string {
@@ -183,7 +213,67 @@ function rate(r: Rec): string | null {
   return r?.state === "measured" && r.win_rate != null ? `${r.win_rate.toFixed(0)}%` : null;
 }
 
-/** ONE compact panel: progress while it runs, then the last checkup. */
+// NEVER "First bought" (the fifth review): five rounds found five more
+// paths -- a kept PARTIAL checkup, an EVM baseline from older pages, a
+// refresh short of the mark -- on which `full` was true over a stretch
+// nobody read. A checkup reads five pages; it cannot vouch for a first
+// buy, so it always says what it can: the first buy ON RECORD. Claiming
+// less than was read is allowed; claiming more never is.
+const KINDS: [keyof NonNullable<CheckupResult["positions"]>, string][] = [
+  ["opened", "First buy on record"],
+  ["added", "Bought more"], ["reduced", "Reduced"], ["closed", "Closed"]];
+
+/**
+ * THE CONCLUSION, first: how many trades the period held, in the server's
+ * own period words ("since the last checkup", "since its history was last
+ * read"), and what they did to positions. Drawn only for a checkup that
+ * READ the chain: a blocked one is never "no new trades" -- its banner
+ * leads instead -- and a partial one is a floor ("at least N").
+ */
+function Conclusion({ chain, r }: { chain: string; r: CheckupResult }) {
+  const n = r.activity?.trades ?? 0;
+  const basis = r.period?.basis ?? "";
+  const since = basis.startsWith("since");
+  // A partial read is a FLOOR: "at least N" (QA: "104 trades in what was
+  // read" when the provider returned nothing and the 104 were the store's).
+  const partial = r.state !== "COMPLETE";
+  const what = n > 0
+    ? `${partial ? "At least " : ""}${num(n)} ${since ? "new " : ""}trade${n === 1 ? "" : "s"}`
+    : `No ${since ? "new " : ""}trades${partial ? " found" : ""}`;
+  const head = basis ? `${what} ${since ? basis : `in ${basis}`}` : what;
+  const period = r.period;
+  const pos = r.positions;
+  const counts = pos?.counts ?? {};
+  const shown = KINDS.filter(([k]) => (counts[k as string] ?? 0) > 0);
+  return (
+    <div className="ck-lead">
+      <p className="ck-head">{head}</p>
+      {period?.since_ts ? (
+        <p className="ck-line ck-muted">
+          {r.first ? "First checkup · " : ""}
+          {/* One edge when both fall in the same minute ("08:41 → 08:41"
+              read like a stuck clock in QA). */}
+          {when(period.since_ts) === when(period.until_ts ?? r.finished_at)
+            ? when(period.since_ts)
+            : `${when(period.since_ts)} → ${when(period.until_ts ?? r.finished_at)}`}
+        </p>
+      ) : r.first ? <p className="ck-line ck-muted">First checkup</p> : null}
+      {shown.length > 0 && (
+        <p className="ck-line ck-changed">
+          {shown.map(([k, label], i) => (
+            <span key={k as string}>
+              {i > 0 && " · "}<b>{label}</b>{" "}
+              <Tokens chain={chain} rows={pos?.[k] as Pos[]} count={counts[k as string]} />
+            </span>
+          ))}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** ONE panel: progress while it runs, then the last checkup -- conclusion,
+ *  evidence, what is missing, and how it was read (collapsed). */
 export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | null | undefined }) {
   if (!s || !s.ok) return null;
   const r = s.result;
@@ -201,20 +291,34 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
 
   const act = r?.activity;
   const ch = r?.change;
-  const pos = r?.positions;
-  const counts = pos?.counts ?? {};
-  const figs: { k: string; label: string; value: React.ReactNode; hint?: string }[] = [];
-  if (r && act) {
-    figs.push({ k: "trades", label: "Trades", value: `${num(act.trades ?? 0)}`,
-                hint: `${num(act.buys ?? 0)} buys · ${num(act.sells ?? 0)} sells, from the ledger over the period` });
-    if (act.realised_usd != null) {
-      figs.push({ k: "rp", label: "Realised in period", value: signed(act.realised_usd),
-                  hint: "profit taken on sells in the period whose cost was seen"
-                    + (act.ungraded_sells ? ` · ${num(act.ungraded_sells)} sells had no known cost` : "") });
-    }
-  }
   const rc = ch?.realised;
-  if (rc?.change != null) {
+  const figs: { k: string; label: string; value: React.ReactNode; hint?: string }[] = [];
+  // A checkup that did NOT read the chain has no period of its own: its
+  // figures are what the store already held, said "on record", never "in
+  // period" (the UX review, 2026-10-14: a blocked first checkup printed the
+  // whole stored record as "Realised in period +$12.0K").
+  const read = r?.checked === true;
+  const stored = read ? "" : " · from what RayTrack had already recorded; the chain was not read";
+  if (r && act && (act.trades ?? 0) > 0) {
+    // The count is the conclusion's; the evidence splits it.
+    figs.push({ k: "trades", label: read ? "Buys · sells" : "Buys · sells on record",
+                value: `${num(act.buys ?? 0)} · ${num(act.sells ?? 0)}`,
+                hint: `${num(act.trades ?? 0)} trades from the ledger over the period${stored}` });
+  }
+  // The realised CHANGE is a tile of its own only when it says something
+  // the period's realised does not: with no older trade read since, the
+  // ledger's total moves by exactly the period's profit, and two adjacent
+  // tiles both read +$105 (the same review).
+  const sameMove = rc?.change != null && act?.realised_usd != null
+    && usd(rc.change) === usd(act.realised_usd);
+  if (r && act?.realised_usd != null) {
+    figs.push({ k: "rp", label: read ? "Realised in period" : "Realised on record", value: signed(act.realised_usd),
+                hint: (read ? "profit taken on sells in the period whose cost was seen" : "profit taken on recorded sells whose cost was seen")
+                  + (act.ungraded_sells ? ` · ${num(act.ungraded_sells)} sells had no known cost` : "")
+                  + (sameMove && rc ? ` · the ledger's realised total moved the same, ${usd(rc.before)} → ${usd(rc.after)}` : "")
+                  + stored });
+  }
+  if (rc?.change != null && !sameMove) {
     figs.push({ k: "rc", label: "Realised P&L change", value: signed(rc.change),
                 hint: `${ch?.basis ?? ""}: ${usd(rc.before)} → ${usd(rc.after)} (the ledger's realised total)` });
   }
@@ -235,27 +339,28 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
                 hint: stamp(r.last_activity_ts) });
   }
 
-  // NEVER "First bought" (the fifth review): five rounds found five more
-  // paths -- a kept PARTIAL checkup, an EVM baseline from older pages, a
-  // refresh short of the mark -- on which `full` was true over a stretch
-  // nobody read. A checkup reads five pages; it cannot vouch for a first
-  // buy, so it always says what it can: the first buy ON RECORD. Claiming
-  // less than was read is allowed; claiming more never is.
   const hist = r?.coverage?.history;
-  const kinds: [keyof NonNullable<CheckupResult["positions"]>, string][] = [
-    ["opened", "First buy on record"],
-    ["added", "Bought more"], ["reduced", "Reduced"], ["closed", "Closed"]];
-  const shownKinds = kinds.filter(([k]) => (counts[k as string] ?? 0) > 0);
   const forms = Object.entries(r?.form ?? {})
     .map(([h, f]) => ({ h, before: rate(f.before), after: rate(f.after), why: f.after?.why }))
     .filter((x) => x.after);
   const v = r?.verdict;
   const tq = v?.after?.trader_quality as string | undefined;
   const was = v?.before?.trader_quality as string | undefined;
-  // Every gap and provider failure, whatever the state: the banner prints
-  // only `why` (the first of them), and a PARTIAL / BLOCKED / FAILED
-  // result dropped the rest (review).
-  const missing = (r?.coverage?.missing ?? []).filter((m) => m !== r?.why);
+  // Every gap and provider failure, whatever the state: a PARTIAL /
+  // BLOCKED / FAILED result dropped all but its `why` (review). A gap that
+  // only names the `why` with its provider ("helius: Helius quota
+  // exhausted") is the same fact -- said once (seen in QA). The banner says
+  // `plainWhy`; the server's own `why` leads this line for a read that got
+  // part of the way (it says what was not covered), and sits in the
+  // collapsed technical detail for one that did not read at all.
+  const rest = (r?.coverage?.missing ?? []).filter((m) => m !== r?.why)
+    .filter((m) => !(r?.why && m.endsWith(`: ${r.why}`)));
+  const missing = r?.checked && r.why && r.state !== "COMPLETE"
+    ? [r.why.replace(/\.$/, ""), ...rest] : rest;
+  // A realised / unrealised change the server left out says why, never a
+  // silent gap where the figure was -- in the ONE missing line.
+  const rcGap = !!(rc && rc.change == null && rc.why && rc.after != null);
+  const ucGap = !!(uc && uc.change == null && uc.after != null);
   const f = r?.fetch;
 
   return (
@@ -276,26 +381,21 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
           {r.finished_at ? ` ${stamp(r.finished_at)}` : ""}):
         </p>
       )}
+      {/* A checkup that did not read (or read part) LEADS with that: a
+          blocked one never reads "nothing new". */}
       {r && r.state !== "COMPLETE" && (
         <p className="gap-note warn ck-line">
           <b>{r.checked ? "Partly checked." : "Not checked."}</b>
-          {r.why ? ` ${r.why.replace(/\.$/, "")}.` : ""}
-          {f?.quota && f.retry_at ? ` The key is asked again from ${stamp(f.retry_at)}.` : ""}
+          {` ${plainWhy(r)}.`}
+          {f?.retry_at ? (f.quota ? ` The key is asked again from ${stamp(f.retry_at)}.`
+            : ` The next read is allowed from ${stamp(f.retry_at)}.`) : ""}
           {nextStart(r)}
           {!r.checked && " Below is only what RayTrack had already recorded."}
         </p>
       )}
       {r && (
         <>
-          {period && (
-            <p className="ck-line ck-muted">
-              {r.first ? "First checkup — " : ""}{period.basis}
-              {period.since_ts
-                ? ` (${when(period.since_ts)} → ${when(period.until_ts ?? r.finished_at)})`
-                : ""}
-              {r.first && ch?.basis ? `; money change is ${ch.basis}` : ""}.
-            </p>
-          )}
+          {r.checked && <Conclusion chain={chain} r={r} />}
           {figs.length > 0 && (
             <div className="ck-figs">
               {figs.map((x) => (
@@ -305,30 +405,6 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
                 </div>
               ))}
             </div>
-          )}
-          {/* A realised change the server left out (older history read
-              since the last checkup moved the total too) says why, never
-              a silent gap where the figure was. */}
-          {rc && rc.change == null && rc.why && rc.after != null && (
-            <p className="ck-line ck-muted">
-              Realised total now {usd(rc.after)}; no change shown: {rc.why}.
-            </p>
-          )}
-          {uc && uc.change == null && uc.after != null && (
-            <p className="ck-line ck-muted">
-              Unrealised now {usd(uc.after)}{uc.if_still_held ? " if still held" : ""}
-              {uc.why ? `; no change shown: ${uc.why}` : ""}.
-            </p>
-          )}
-          {shownKinds.length > 0 && (
-            <p className="ck-line">
-              {shownKinds.map(([k, label], i) => (
-                <span key={k as string}>
-                  {i > 0 && " · "}<b>{label}</b>{" "}
-                  <Tokens chain={chain} rows={pos?.[k] as Pos[]} count={counts[k as string]} />
-                </span>
-              ))}
-            </p>
           )}
           {forms.length > 0 && (
             <p className="ck-line">
@@ -349,32 +425,67 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
               {v?.roster?.note ? `${tq ? " · " : ""}${v.roster.note}` : ""}
             </p>
           )}
-          <p className="ck-line ck-muted">
-            {f && (f.pages ?? 0) > 0
-              // `seen` is the signatures the pages listed -- the ones already
-              // read are compared, never parsed -- so it is not "read N".
-              ? `Read ${num(f.pages)} page${f.pages === 1 ? "" : "s"} · ${num(f.seen ?? 0)} signatures checked`
-                + (f.provider ? ` · ${f.provider}` : "")
-                + (f.caught_up ? " · caught up with the last read" : "")
-              : "The chain was not read"}
-            {r.recorded && (r.recorded.new ?? 0) > 0
-              ? ` · ${num(r.recorded.new)} trades newly recorded`
-                + (r.recorded.older ? ` (${num(r.recorded.older)} older history)` : "")
-              : ""}
-            {missing.length > 0 ? ` · not covered: ${missing.join("; ")}` : ""}
-          </p>
-          {/* How much of the history the ledger holds, and when this
-              checkup ran: both were in the payload and never shown. */}
-          <p className="ck-line ck-muted">
-            {hist?.from_ts
-              ? `History read ${when(hist.from_ts)} → ${when(hist.to_ts)}`
-                // Never "its whole history" (the same review): the stretches
-                // the read names are said; completeness is never claimed.
-                + (!hist.full && hist.why ? ` · ${hist.why}` : "")
-              : hist?.why ? `History: ${hist.why}` : ""}
-            {r.started_at ? `${hist?.from_ts || hist?.why ? " · " : ""}Started ${stamp(r.started_at)}` : ""}
-            {r.started_at && r.elapsed_s != null ? `, took ${num(r.elapsed_s)}s` : ""}
-          </p>
+          {/* What is missing, in ONE line: a change the server left out
+              (with its why) and every gap the read did not cover. */}
+          {(rcGap || ucGap || missing.length > 0) && (
+            <p className="ck-line ck-muted ck-gaps">
+              <b>Missing</b>{" "}
+              {rcGap && rc && (
+                <span>Realised total now {usd(rc.after)}; no change shown: {rc.why}.</span>
+              )}
+              {ucGap && uc && (
+                <span>
+                  Unrealised now {usd(uc.after)}{uc.if_still_held ? " if still held" : ""}
+                  {uc.why ? `; no change shown: ${uc.why}` : ""}.
+                </span>
+              )}
+              {missing.length > 0 && <span>{`Not covered: ${missing.join("; ")}.`}</span>}
+            </p>
+          )}
+          {/* HOW it was read, collapsed: the pages, the period's basis,
+              the history the ledger holds and when this checkup ran --
+              technical detail, said on demand. */}
+          <details className="ck-tech">
+            <summary>How this checkup read the chain</summary>
+            {!r.checked && r.why && (
+              <p className="ck-line ck-muted">Not read: {r.why.replace(/\.$/, "")}.</p>
+            )}
+            <p className="ck-line ck-muted">
+              {f && (f.pages ?? 0) > 0
+                // `seen` is the signatures the pages listed -- the ones
+                // already read are compared, never parsed -- so it is not
+                // "read N".
+                ? `Read ${num(f.pages)} page${f.pages === 1 ? "" : "s"} · ${num(f.seen ?? 0)} signatures checked`
+                  + (f.provider ? ` · ${f.provider}` : "")
+                  + (f.caught_up ? " · caught up with the last read" : "")
+                : "The chain was not read"}
+              {r.recorded && (r.recorded.new ?? 0) > 0
+                ? ` · ${num(r.recorded.new)} trades newly recorded`
+                  + (r.recorded.older ? ` (${num(r.recorded.older)} older history)` : "")
+                : ""}
+            </p>
+            {period && (
+              <p className="ck-line ck-muted">
+                {r.first ? "First checkup — " : ""}{period.basis}
+                {period.since_ts
+                  ? ` (${when(period.since_ts)} → ${when(period.until_ts ?? r.finished_at)})`
+                  : ""}
+                {r.first && ch?.basis ? `; money change is ${ch.basis}` : ""}.
+                {r.state === "COMPLETE" ? nextStart(r) : ""}
+              </p>
+            )}
+            <p className="ck-line ck-muted">
+              {hist?.from_ts
+                ? `History read ${when(hist.from_ts)} → ${when(hist.to_ts)}`
+                  // Never "its whole history" (the same review): the
+                  // stretches the read names are said; completeness is
+                  // never claimed.
+                  + (!hist.full && hist.why ? ` · ${hist.why}` : "")
+                : hist?.why ? `History: ${hist.why}` : ""}
+              {r.started_at ? `${hist?.from_ts || hist?.why ? " · " : ""}Started ${stamp(r.started_at)}` : ""}
+              {r.started_at && r.elapsed_s != null ? `, took ${num(r.elapsed_s)}s` : ""}
+            </p>
+          </details>
         </>
       )}
     </Panel>

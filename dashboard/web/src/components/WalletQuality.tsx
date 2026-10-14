@@ -53,6 +53,15 @@ export function followWord(f: { state?: string | null; basis?: string | null } |
   return word(f.state);
 }
 
+/** A DO NOT FOLLOW the record decided (a bad record, not a trader) -- never
+ *  the thin-data "not yet". The ONE reading the summary card's chip and its
+ *  "Why it matters" sentence both take (the UX review, 2026-10-14: a 0%,
+ *  -$4.8K wallet's card read a grey "unproven" while its follow verdict
+ *  said do not follow, several screens down on a phone). */
+export function refusesFollow(f: { state?: string | null; basis?: string | null } | null | undefined): boolean {
+  return f?.state === "DO_NOT_FOLLOW" && f.basis !== "insufficient_evidence";
+}
+
 export function followTone(f: { state?: string | null; basis?: string | null } | null | undefined): Tone {
   if (!f?.state) return "muted";
   if (f.state === "DO_NOT_FOLLOW" && f.basis === "insufficient_evidence") return "muted";
@@ -373,17 +382,79 @@ function Provenance({ q, generatedAt }: { q: Intel["quality"]; generatedAt?: num
 
 // --------------------------------------------------- the page's WHY block --
 
+/** How many of `whyLines` the summary card's "Why it matters" sentence
+ *  takes; the Why block lists the ones after them, so no reason is said
+ *  twice on one screen. */
+export const MATTERS_LINES = 3;
+
+/** "52 closed positions": the SIZE of the record, never a reason it is
+ *  good. The summary card's "Completed positions" figure says it; as the
+ *  first reason it read "Notable for 8 closed positions" on a 0%-win-rate
+ *  wallet, and a promotion's "40 closed positions" sat over a Why block
+ *  reading "52 closed positions" (the UX review, 2026-10-14). */
+const COUNT_LINE = /^\d[\d,]*\s+closed positions?$/i;
+
 /**
- * WHY, on the page: at most four reasons -- the roster's stored reason
- * first when the wallet is on it, then the engine's checkable evidence --
- * any concerns, and the four verdicts that decide (follow, trader quality,
- * lifetime vs recent form, characteristics), each opening to its why on
- * hover. The owner, 2026-10-14, of a bullet list, eleven chips and two
- * panels of tiles: "precise info needed, it's raw". Every other verdict,
- * with its full reasoning, is `QualityPanel` in Full analysis. A verdict
- * that was never reached draws no chip here -- never a NOT MEASURED badge.
+ * The page's reasons, in order: the roster's stored reason first when the
+ * wallet is on it, then the engine's checkable evidence. The roster's
+ * reason is often the engine's own lines joined with "; " -- seen in the
+ * browser as one long bullet repeating the three under it -- so it is split
+ * into its clauses and each is said once. ONE list for the summary card's
+ * "Why it matters" (the first `MATTERS_LINES`) and the Why block (the rest).
+ *
+ * A member UNDER THE RULE gets no promotion reasons here: they are what was
+ * true when it joined ("positive expectancy +$200/trade" over today's
+ * -$354), and listed as reasons they read as today's. The roster chip's
+ * hover keeps them. A bare position count is never a reason (`COUNT_LINE`).
  */
-export function WalletWhy({ q }: { q: Intel["quality"] }) {
+export function whyLines(q: Intel["quality"]): string[] {
+  const reasons: string[] = [];
+  const lapsed = q?.roster?.warnings?.some((w) => w.kind === "lapsed");
+  const roster = q?.roster?.good && !lapsed && q.roster.reason ? q.roster.reason.split(/;\s*/) : [];
+  for (const r of [...roster, ...(q?.why_notable ?? [])]) {
+    const line = r.trim();
+    if (line && !COUNT_LINE.test(line) && !reasons.includes(line)) reasons.push(line);
+  }
+  return reasons;
+}
+
+/** The concern a "code: detail" reason names (the follow verdict's and a
+ *  lapse's why: "poor: expectancy -$600/position over 8 graded
+ *  positions"), and the reason in words: "poor record — expectancy ...". */
+const REASON_CODES: Record<string, string> = {
+  poor: "POOR", inconsistent: "INCONSISTENT", deteriorating: "DETERIORATING", "one hit": "ONE_HIT",
+};
+export function reasonWords(line: string): { text: string; code?: string } {
+  const m = /^([a-z][a-z ]*):\s*(.+)$/.exec(line.trim());
+  if (!m) return { text: line.trim() };
+  const code = REASON_CODES[m[1]];
+  return code ? { text: `${m[1]} record — ${m[2]}`, code } : { text: `${m[1]} — ${m[2]}` };
+}
+
+/** What the summary card already said: how many of `whyLines` its "Why it
+ *  matters" took, the concerns it named, and which verdict its ONE chip
+ *  is (the follow or the trader-quality word, when it is one of those). */
+export type Said = { lines: number; concerns: string[]; verdict?: "follow" | "trader" | null };
+
+/**
+ * WHY, on the page: the reasons the summary card did not already say (at
+ * most four), any concerns, and the four verdicts that decide (follow,
+ * trader quality, lifetime vs recent form, characteristics), each opening
+ * to its why on hover. The owner, 2026-10-14, of a bullet list, eleven
+ * chips and two panels of tiles: "precise info needed, it's raw". Every
+ * other verdict, with its full reasoning, is `QualityPanel` in Full
+ * analysis. A verdict that was never reached draws no chip here -- never a
+ * NOT MEASURED badge.
+ *
+ * `said` (the UX pass, 2026-10-14): what the summary card already said --
+ * its first `said.lines` reasons, the concerns it named, that nothing
+ * notable is proven yet, and the verdict its chip is -- so this block
+ * starts after them and says no reason, concern or verdict twice (the UX
+ * review: a "Concerns: low confidence" sentence sat over a "low
+ * confidence" chip; "do not follow" was the card's chip, its sentence AND
+ * a chip here).
+ */
+export function WalletWhy({ q, said = null }: { q: Intel["quality"]; said?: Said | null }) {
   if (!q || !q.evidence_state) {
     return (
       <Panel title="Why">
@@ -394,15 +465,10 @@ export function WalletWhy({ q }: { q: Intel["quality"] }) {
       </Panel>
     );
   }
-  // The roster's stored reason is often the engine's own lines joined with
-  // "; " -- seen in the browser as one long bullet repeating the three under
-  // it -- so it is split into its clauses and each is said once.
-  const reasons: string[] = [];
-  const roster = q.roster?.good && q.roster.reason ? q.roster.reason.split(/;\s*/) : [];
-  for (const r of [...roster, ...(q.why_notable ?? [])]) {
-    const line = r.trim();
-    if (line && !reasons.includes(line) && reasons.length < 4) reasons.push(line);
-  }
+  // At most four, after the ones the summary card said.
+  const from = said?.lines ?? 0;
+  const reasons = whyLines(q).slice(from, from + 4);
+  const concerns = (q.concerns ?? []).filter((c) => !said?.concerns.includes(c));
   const next = q.why_not?.evidence;
   const lq = q.lifetime_quality?.state;
   const form = q.recent_form?.state;
@@ -412,16 +478,16 @@ export function WalletWhy({ q }: { q: Intel["quality"] }) {
         <ul className="q-notable wd-why">
           {reasons.map((r) => <li key={r} title={r}>{r}</li>)}
         </ul>
-      ) : (
+      ) : said ? null : (
         <p className="muted small">
           Nothing notable is proven yet
           {next?.next ? ` — ${word(next.next)} needs: ${(next.missing ?? []).slice(0, 2).join("; ")}` : ""}.
         </p>
       )}
-      {!!q.concerns?.length && (
+      {!!concerns.length && (
         <p className="wd-concerns">
-          <span className="muted small">Concerns</span>{" "}
-          <ConcernChips codes={q.concerns} detail={q.concern_detail} />
+          <span className="muted small">{concerns.length < (q.concerns ?? []).length ? "Other concerns" : "Concerns"}</span>{" "}
+          <ConcernChips codes={concerns} detail={q.concern_detail} />
         </p>
       )}
       {q.excluded_from_rankings && (
@@ -430,12 +496,12 @@ export function WalletWhy({ q }: { q: Intel["quality"] }) {
         </p>
       )}
       <div className="wd-verdicts">
-        {q.follow?.state && (
+        {q.follow?.state && said?.verdict !== "follow" && (
           <span><i>Follow</i>
             <VerdictChip label="Follow" state={q.follow.state} text={followWord(q.follow)}
                          tone={followTone(q.follow)} why={q.follow.why} /></span>
         )}
-        {q.trader_quality && (
+        {q.trader_quality && said?.verdict !== "trader" && (
           <span><i>Trader</i>
             <VerdictChip label="Trader quality" state={q.trader_quality}
                          tone={QUALITY_TONES.quality[q.trader_quality]}

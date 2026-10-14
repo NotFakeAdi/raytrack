@@ -278,25 +278,59 @@ cumulative, not realtime ... you really think I am gonna read this long to
 see a wallet? hell na").** This SUPERSEDES the `.180` rule ("the layout is
 the owner's choice -- do not redesign it"); the owner asked for the
 redesign. For EVERY wallet, in order (`test_the_wallet_page_is_one_concise_screen`):
-- ONE header card: name (editable), chain, address + copy, the verdict word
-  -- the GOOD-ROSTER label when on it (`quality.roster`, from
-  `wallet_roster.membership`, the table the Good tab reads), else trader
-  quality, never "not good" -- the follow word, seen/last trade; actions
-  Track, Run recent checkup (`CheckupButton`; its result is ONE panel
-  under the figure strip, `RecentCheckup.tsx`, see `services.md`), Copy
-  link, Explorer and ONE `•••` menu (`MoreMenu`,
-  `useAnchorPopover`: lifecycle, monitor, export, compare, pin). Found
-  because is ONE line inside it (`FoundLine`); "last seen on" joins that
-  line only when the latest sighting differs.
-- ONE figure strip (`WalletKpis`), MEASURED tiles only -- a figure the
-  record cannot produce is LEFT OUT, never a "not read" tile; lifetime
-  figures only while the lifetime row is measured; win rates and PF /
-  best-trade share are the Good list's own records
-  (`performance.records` = `wallet_overview.records_from`, which
-  `_build_records` calls too). One muted `ConfidenceLine` under it; a
-  second line only for a reconciliation kind where numbers genuinely
-  differ. The flex strip GROWS its last row (an auto-fit grid leaves holes).
-- Why (`WalletWhy`: <= 4 reasons, the roster's first; concerns; the
+- ONE SUMMARY CARD (the UX pass, 2026-10-14, modelled on the owner's
+  reference 164.png; it REPLACED the header card + figure strip,
+  `test_ux_the_wallet_profile_is_one_summary_card_...`): overline, name
+  (editable), chain · behaviour (`STYLE_WORDS`, UNKNOWN left out) · tracked
+  / lifecycle as words, address + copy, seen/last trade; ONE verdict chip
+  top right -- the GOOD-ROSTER label when on it (`quality.roster`, from
+  `wallet_roster.membership`, the table the Good tab reads) with "under
+  the rule now" beside it when lapsed, "removed by you", "do not follow"
+  when the RECORD decided it (`refusesFollow`: never the thin-data "not
+  yet"), else trader quality, never "not good" -- ONE decision, `chipOf`;
+  the chip's verdict carries its reasons on hover and the Why block leaves
+  it out (`Said.verdict`); Copy
+  link, Explorer and ONE `•••` menu (`MoreMenu`, `useAnchorPopover`:
+  lifecycle, monitor, export, compare, pin). A dormant wallet's
+  `DormantLine` leads the figures inside it. Then `WalletKpis`: a 2x2 of
+  KEY figures -- realised P&L, ONE win rate with its window (longest
+  measured of 90D/60D/30D, the others beneath; none measured -> the
+  LIFETIME record, labelled so), completed positions "N
+  across M tokens" (M = `graded_tokens`, only when every closed position
+  was graded), evidence quality -- and every other measured figure in ONE
+  quiet line (portfolio + read age, total / "P&L if still held", PF,
+  expectancy, best-trade share, median hold). MEASURED only: a figure the
+  record cannot produce is LEFT OUT, never a "not read" tile; with no
+  money figure one line says so. Win rates and PF / best-trade share are
+  the Good list's own records (`performance.records` =
+  `wallet_overview.records_from`, which `_build_records` calls too). One
+  muted `ConfidenceLine` under them. Beside them (stacked under 880px):
+  "Why it matters" = ONE sentence (`mattersOf`), conclusion first: removed
+  by you; a lapse and its ONE reason (no promotion reasons -- they are the
+  roster chip's hover, and `whyLines` drops them for a lapsed member);
+  "Do not follow: <first reason>" for a refused follow; else the first
+  `MATTERS_LINES` of `whyLines` ("notable: ..." -- a bare "N closed
+  positions" is never a reason, `COUNT_LINE`). It returns what it SAID
+  (`Said`: lines, concerns named) and the Why block starts after it: no
+  reason, concern or verdict twice on one screen. Two EQUAL actions --
+  Track wallet and Run recent checkup (`CheckupButton`; the press opens
+  its ONE panel under the card and scrolls it into view when it is below
+  the fold or under the sticky bar, whose bottom edge is MEASURED at the
+  press into `--stuck-top` -- never a copied 56px / 104px;
+  `RecentCheckup.tsx`, see `services.md`).
+  Found because is ONE quiet line UNDER the card (`FoundLine`); "last seen
+  on" joins it only when the latest sighting differs.
+- The Recent checkup panel leads with the CONCLUSION (`Conclusion`: "N new
+  trades since the last checkup" in the server's period words, "at least"
+  on a partial read, the position moves) -- after the not-read banner,
+  never instead of it -- then the figures, form and verdict, ONE
+  "Missing" line, and how the chain was read in a collapsed `.ck-tech`.
+  The banner is ONE plain sentence (`plainWhy`, from the result's fields);
+  the server's `why` (env-var names and all) leads Missing for a partial
+  read and sits in `.ck-tech` for one that did not read. An unread
+  checkup's figures are "on record", never "in period"; the realised
+  CHANGE tile is drawn only when it differs from the period's realised.
+- Why (`WalletWhy`: <= 4 reasons after the ones the card said; concerns; the
   follow / trader / lifetime chips, no chip for an unreached verdict) beside
   Windows (`WalletWindows`: 7D/30D/90D/1Y/Lifetime, measured rows with a
   close only); open positions (`OpenPositions`: priced bags with a known

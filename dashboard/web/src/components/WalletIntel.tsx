@@ -220,18 +220,38 @@ export function DormantLine({ chain, d }: { chain: string; d: Intel["dormant"] |
 
 // ------------------------------------------------------------ the figures --
 
-const WIN_TILES: [string, string][] = [["30d", "30D"], ["60d", "60D"], ["90d", "90D"]];
+// The Good list's three windows, LONGEST first: the card names ONE window
+// in its label ("Win rate · 90D", the reference's) and says the others
+// beneath it, so no measured window is dropped. With none of the three
+// measured, the LIFETIME record (`records.all`, the same rule and floor)
+// leads instead, labelled so: QA Smart Money's card had no win rate at all
+// while the Windows block under it read "Lifetime 78% of 51" (the UX
+// review, 2026-10-14).
+const WIN_TILES: [string, string][] = [["90d", "90D"], ["60d", "60D"], ["30d", "30D"]];
+const WIN_FALLBACK: [string, string] = ["all", "Lifetime"];
+
+const cap1 = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
 /**
- * ONE strip of equal tiles, MEASURED figures only. The owner, 2026-10-14:
- * "if u cant fetch then simply eliminate it" -- a figure the ledger cannot
- * produce is LEFT OUT, never a tile reading "not read", and the line under
- * the strip (`ConfidenceLine`) says how much of the record was read.
+ * THE SUMMARY CARD'S FIGURES (the UX pass, 2026-10-14, modelled on the
+ * owner's reference 164.png: "a 2x2 of key figures"). Four KEY figures --
+ * realised P&L, ONE win rate with its window, completed positions "N across
+ * M tokens" and the evidence quality -- and every other measured figure in
+ * ONE quiet line under them (the portfolio with its read age, the total,
+ * profit factor, expectancy, best-trade share, median hold). It replaced a
+ * strip of nine equal tiles under a separate header card, where nothing
+ * said which number mattered.
+ *
+ * MEASURED figures only. The owner, 2026-10-14: "if u cant fetch then
+ * simply eliminate it" -- a figure the ledger cannot produce is LEFT OUT,
+ * never a tile reading "not read", and the line under it
+ * (`ConfidenceLine`) says how much of the record was read. With no money
+ * figure at all the card says so in one line instead of drawing zeros.
  *
  * Lifetime figures come from the ledger's lifetime row only while it is
  * measured (a truncated book is refused, not shown). The win rates and the
  * consistency ratios are the Good list's own records
- * (`wallet_overview.records_from`), so this strip and the list the wallet
+ * (`wallet_overview.records_from`), so this card and the list the wallet
  * was opened from cannot print two win rates.
  *
  * Unknown is not zero, and a bag nobody saw sold is not a bag still held:
@@ -243,22 +263,25 @@ const WIN_TILES: [string, string][] = [["30d", "30D"], ["60d", "60D"], ["90d", "
  * months ago. And a closed count is a finding only where RayTrack sees the
  * exits: an alerted-buys wallet's "0 closed" was never measured (`mode`).
  */
-export function WalletKpis({ f, p, mode }: {
+export function WalletKpis({ f, p, q, mode }: {
   f: Intel["financials"] | undefined; p: Intel["performance"] | undefined;
-  mode?: string | null;
+  q?: Intel["quality"]; mode?: string | null;
 }) {
   const all = p?.horizons?.all;
   const life = all?.state === "measured" ? all : undefined;
   const lifeRec = p?.records?.lifetime as LifeRecord | undefined;
   const consistent = lifeRec?.state === "measured" ? lifeRec : undefined;
   const verified = f?.holding_verified === true;
-  const money = (v: number) => <span className={v >= 0 ? "ok" : "bad"}>{usd(v)}</span>;
+  const money = (v: number) => (
+    <span className={v >= 0 ? "ok" : "bad"}>{v > 0 ? "+" : ""}{usd(v)}</span>
+  );
+  // `key`: one of the card's four; the rest go in the quiet line.
   const tiles: { k: string; label: string; value: React.ReactNode; hint?: string;
-                 sub?: React.ReactNode }[] = [];
+                 sub?: React.ReactNode; key?: boolean }[] = [];
   const port = f?.portfolio;
-  // The balance read's age is IN the tile, not only in a hover: an old
+  // The balance read's age is IN the figure, not only in a hover: an old
   // read looked current (the owner: "not realtime if not valid"). Past
-  // the read's own freshness it says "stale" in the tile.
+  // the read's own freshness it says "stale" there.
   const readAge = port?.read_at
     ? <span className="wd-kpi-sub">
         {port.fresh === false && <b className="warn">stale · </b>}read {ago(port.read_at)} ago
@@ -272,7 +295,8 @@ export function WalletKpis({ f, p, mode }: {
                  hint: "at least — a floor over the holdings that could be priced, not a total" });
   }
   if (life?.realised_usd != null) {
-    tiles.push({ k: "realised", label: "Realised P&L", value: money(life.realised_usd),
+    tiles.push({ k: "realised", key: true, label: "Realised P&L", value: money(life.realised_usd),
+                 sub: <span className="wd-kpi-sub">lifetime · {num(life.graded_sells ?? 0)} of {num(life.sells)} sells priced</span>,
                  hint: `lifetime, every priced sell · ${num(life.graded_sells ?? 0)} of ${num(life.sells)} sells with a known cost`
                    + (f?.unbacked_proceeds_usd
                      ? ` · ${usd(f.unbacked_proceeds_usd)} more came back from tokens whose cost was never known — proceeds, not profit`
@@ -285,17 +309,23 @@ export function WalletKpis({ f, p, mode }: {
       : { k: "total", label: "P&L if still held", value: money(life.total_pnl_usd),
           hint: `realised + ${usd(life.unrealised_usd)} ${f?.unrealised_label ?? "value if still held"}. ${f?.holding_note ?? "RayTrack has not verified that this wallet still holds these bags."}` });
   }
-  const wins = WIN_TILES
-    .map(([h, label]) => ({ label, r: p?.records?.[h] as WindowRecord | undefined }))
+  const winRecord = ([h, label]: [string, string]) =>
+    ({ label, r: p?.records?.[h] as WindowRecord | undefined });
+  const wins = WIN_TILES.map(winRecord)
     .filter((x) => x.r?.state === "measured" && x.r.win_rate != null);
+  if (!wins.length) {
+    const life = winRecord(WIN_FALLBACK);
+    if (life.r?.state === "measured" && life.r.win_rate != null) wins.push(life);
+  }
   if (wins.length) {
+    const [lead, ...others] = wins;
     tiles.push({
-      k: "win", label: "Win rate",
-      value: (
-        <span className="wd-wins">
-          {wins.map(({ label, r }) => (
-            <span key={label}><i>{label}</i>{r!.win_rate!.toFixed(0)}%</span>
-          ))}
+      k: "win", key: true, label: `Win rate · ${lead.label}`,
+      value: `${lead.r!.win_rate!.toFixed(0)}%`,
+      sub: (
+        <span className="wd-kpi-sub">
+          of {num(lead.r!.graded ?? 0)} completed
+          {others.map(({ label, r }) => ` · ${label} ${r!.win_rate!.toFixed(0)}%`).join("")}
         </span>
       ),
       hint: wins.map(({ label, r }) => `${label}: ${r!.why}`).join("\n"),
@@ -314,9 +344,25 @@ export function WalletKpis({ f, p, mode }: {
   // an unknown mode or an alerted-buys wallet needs a close it has seen.
   const exitsSeen = !!mode && mode !== "alerted_buys_only";
   if (life && ((life.closed_positions ?? 0) > 0 || (exitsSeen && life.tokens > 0))) {
-    tiles.push({ k: "closed", label: "Closed · tokens",
-                 value: `${num(life.closed_positions ?? 0)} · ${num(life.tokens)}`,
-                 hint: `${num(life.graded_positions ?? 0)} completed positions with a fully priced result, over ${num(life.tokens)} tokens traded` });
+    const closed = life.closed_positions ?? 0;
+    const graded = life.graded_positions ?? 0;
+    // "N across M tokens" only when M counts the tokens of those same N:
+    // `graded_tokens` is over the GRADED positions, so it is said beside
+    // the closed count only when every completed position was graded.
+    const across = closed > 0 && graded === closed && life.graded_tokens != null
+      ? life.graded_tokens : null;
+    tiles.push({ k: "closed", key: true, label: "Completed positions",
+                 value: across != null
+                   ? `${num(closed)} across ${num(across)} token${across === 1 ? "" : "s"}`
+                   : num(closed),
+                 sub: across != null ? undefined : (
+                   <span className="wd-kpi-sub">
+                     {closed > 0
+                       ? `${num(graded)} with a fully priced result`
+                       : `${num(life.tokens)} token${life.tokens === 1 ? "" : "s"} traded, none closed`}
+                   </span>
+                 ),
+                 hint: `${num(graded)} completed positions with a fully priced result, over ${num(life.tokens)} tokens traded` });
   }
   if (consistent?.outlier_share_pct != null) {
     tiles.push({ k: "best", label: "Best-trade share",
@@ -327,16 +373,48 @@ export function WalletKpis({ f, p, mode }: {
     tiles.push({ k: "hold", label: "Median hold", value: dur(life.median_hold_seconds),
                  hint: "per completed position" });
   }
+  // The evidence rung is a verdict ABOUT the record (how much of it there
+  // is), so it is said even when no money figure is -- "Insufficient" is a
+  // measured state, never a zero.
+  if (q?.evidence_state) {
+    const ev = q.evidence;
+    tiles.push({ k: "evidence", key: true, label: "Evidence quality",
+                 value: cap1(words(q.evidence_state)),
+                 hint: [...(ev?.why ?? []),
+                        ev?.next ? `next: ${words(ev.next)}${ev.why_not?.length ? ` — needs ${ev.why_not.slice(0, 2).join("; ")}` : ""}` : ""]
+                   .filter(Boolean).join("\n") || undefined });
+  }
   if (!tiles.length) return null;
+  const keyTiles = tiles.filter((t) => t.key);
+  const rest = tiles.filter((t) => !t.key);
+  const moneyShown = keyTiles.some((t) => t.k !== "evidence");
   return (
     <div className="wd-kpis">
-      {tiles.map((t) => (
-        <div className="wd-kpi" key={t.k} title={t.hint}>
-          <span className="wd-kpi-label">{t.label}</span>
-          <span className="wd-kpi-value">{t.value}</span>
-          {t.sub}
+      {!!keyTiles.length && (
+        <div className="wd-figs">
+          {keyTiles.map((t) => (
+            <div className="wd-fig" key={t.k} title={t.hint}>
+              <span className="wd-fig-label">{t.label}</span>
+              <span className="wd-fig-value">{t.value}</span>
+              {t.sub}
+            </div>
+          ))}
         </div>
-      ))}
+      )}
+      {!moneyShown && (
+        <p className="wd-none">
+          No realised P&amp;L, win rate or completed position is measured for this wallet yet.
+        </p>
+      )}
+      {!!rest.length && (
+        <p className="wd-more">
+          {rest.map((t) => (
+            <span key={t.k} title={t.hint}>
+              <i>{t.label}</i> <b>{t.value}</b>{t.sub}
+            </span>
+          ))}
+        </p>
+      )}
     </div>
   );
 }

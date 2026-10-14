@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.446",
+        "headline": "The wallet page opens with one summary card",
+        "changed": [
+            "A wallet's page now starts with one card: the wallet, its chain and style, ONE verdict, four key figures (realised P&amp;L, win rate with its window, completed positions across tokens, evidence quality), why it matters in one sentence, and two buttons: Track wallet and Run recent checkup. Figures RayTrack has not measured are left out, never shown as 0.",
+            "The Recent checkup panel leads with what changed since the last check, says in one plain sentence what it could not read, and keeps technical details folded away.",
+        ],
+    },
+    {
         "version": "2026.09.25.445",
         "headline": "All wallets and Good wallets: the useful columns first",
         "changed": [

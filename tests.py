@@ -1909,14 +1909,18 @@ def test_owner_run_recent_checkup_is_a_post_and_a_get_on_the_wallet_page():
     comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
                    encoding="utf-8").read()
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    head = page[page.index('<div className="detail-actions">'):
+    # 2026-10-14, the UX pass (ux_brief.md, wallet profile): the header card
+    # and the figure strip became ONE summary card; the button is one of
+    # its two equal actions and the panel opens under the card.
+    head = page[page.index('<div className="detail-head wd-sum">'):
                 page.index('<section id="found"')]
-    check("the header carries Run recent checkup",
+    check("the summary card carries Run recent checkup",
           "<CheckupButton" in head, True)
-    check("ONE result panel, right under the figure strip",
-          (page.count('<section id="checkup">'),
-           page.index('<section id="money">')
-           < page.index('<section id="checkup">')
+    check("ONE result panel, under the card's figures and its Found line",
+          (page.count('<section id="checkup"'),
+           page.index('<section id="money"')
+           < page.index('<section id="found"')
+           < page.index('<section id="checkup"')
            < page.index('<section id="quality">')), (1, True))
     check("the button POSTs the route; the panel reads its GET",
           ("api.post" in comp, "/checkup" in comp,
@@ -1933,6 +1937,132 @@ def test_owner_run_recent_checkup_is_a_post_and_a_get_on_the_wallet_page():
     check("the page names the server's constants, never a typed page count",
           ("rules?.pages" in comp, bool(re.search(r"\b5 pages\b", comp))),
           (True, False))
+
+
+def test_ux_the_recent_checkup_panel_leads_with_what_changed():
+    """The UX pass, 2026-10-14 (ux_brief.md, the wallet profile: "Recent
+    checkup panel: conclusion first (what changed since <date>), the
+    evidence below, missing data in one line, technical detail
+    collapsed"). The panel led with the period's basis sentence and a row
+    of tiles, and ended with two lines of pages, signatures and history
+    stretches. Now: a checkup that did not read leads with that (never "no
+    new trades"); one that read leads with what changed in the SERVER's
+    period words -- "N new trades since the last checkup" (a partial read
+    is a floor, "at least N") and the position moves; then the figures,
+    recent form and verdict; ONE "Missing" line; and how the chain was read
+    inside a collapsed <details>."""
+    import inspect
+    import io
+    from services import wallet_checkup as CK
+    comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
+                   encoding="utf-8").read()
+    # THE CALL: the conclusion keys "new" on the server's own basis words.
+    src = inspect.getsource(CK._checkup)
+    check("the server's period words start with 'since' where trades are new",
+          ('basis = "since the last checkup"' in src,
+           '"since its history was last read" if mark' in src), (True, True))
+    panel = comp[comp.index("export function CheckupPanel"):]
+    order = [panel.index(s) for s in (
+        '{r.checked ? "Partly checked." : "Not checked."}',
+        "{r.checked && <Conclusion chain={chain} r={r} />}",
+        '<div className="ck-figs">', "<b>Recent form</b>", "<b>Verdict</b>",
+        '<p className="ck-line ck-muted ck-gaps">', '<details className="ck-tech">',
+        "Read ${num(f.pages)} page", "History read ${when(hist.from_ts)}")]
+    check("not-read banner, conclusion, evidence, ONE missing line, then the "
+          "technical detail collapsed",
+          order == sorted(order), True)
+    lead = comp[comp.index("function Conclusion"):comp.index("export function CheckupPanel")]
+    check("the conclusion: N new trades in the server's words, a partial read a floor",
+          ('const since = basis.startsWith("since");' in lead, '"At least "' in lead,
+           '<p className="ck-head">{head}</p>' in lead, "KINDS.filter(" in lead),
+          (True, True, True, True))
+    # 2026-10-14, the UX review (W2-7): an unread checkup's figures are
+    # "on record", never "in period".
+    check("the count is the conclusion's; the figures split it, never repeat it",
+          ('label: read ? "Buys · sells" : "Buys · sells on record"' in panel,
+           'label: "Trades"' in panel), (True, False))
+    check("a gap the banner already names is not said twice",
+          ".filter((m) => !(r?.why && m.endsWith(`: ${r.why}`)))" in panel, True)
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("the conclusion and the collapsed detail are styled, tokens only",
+          all(s in css for s in (".ck-head {", ".ck-tech > summary {", ".ck-gaps > span + span::before")),
+          True)
+
+
+def test_ux_review_the_checkup_banner_is_plain_and_unread_figures_are_on_record():
+    """The UX review of the wallet profile (2026-10-14), W2-3 and W2-7.
+    W2-3: with no provider the PRIMARY banner text was the provider
+    diagnostic verbatim -- "Not checked. no provider can read solana's
+    history on this plan (helius: neither HELIUS_BACKFILL_API_KEY nor
+    HELIUS_API_KEY is set; solscan: SOLSCAN_API_KEY is not set; ...)" --
+    where the brief asks for technical detail collapsed. The banner now says
+    ONE plain sentence decided from the result's own fields (`plainWhy`);
+    the server's why is under "How this checkup read the chain" for a
+    checkup that did not read, and leads the Missing line for one that read
+    part of the way. W2-7: a blocked first checkup labelled the whole
+    stored record "Realised in period +$12.0K", and a checkup that read
+    printed "Realised in period +$105" beside "Realised P&L change +$105".
+    An unread checkup's figures are "on record"; the change tile is drawn
+    only when it differs from the period's realised."""
+    import io
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_checkup as CK
+    _fresh_store()
+    CK.reset_for_tests()
+    now = int(time.time())
+    W = "CkPlain" + "p" * 37
+    for i in range(2):
+        tok = f"CkPlainTok{i}" + "t" * 34
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"ckp{i}b", wallet=W, token=tok,
+                                side="buy", qty=10, usd=100, ts=now - (9 - i) * 86400,
+                                source="t"))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"ckp{i}s", wallet=W, token=tok,
+                                side="sell", qty=10, usd=180, ts=now - (8 - i) * 86400,
+                                source="t"))
+    spawned = []
+    CK.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        CK.start("solana", W, now=now)
+        _checkup_run(spawned, {"HELIUS_API_KEY": None, "HELIUS_BACKFILL_API_KEY": None,
+                               "ZERION_API_KEY": None, "SOLSCAN_API_KEY": None})
+        r = CK.status("solana", W)["result"]
+    finally:
+        CK.SPAWN = None
+        CK.reset_for_tests()
+    # THE CALL: the fields `plainWhy` decides from are the ones a no-provider
+    # checkup stores, and its why is the env-var diagnostic the banner must
+    # not lead with.
+    check("no provider: BLOCKED, not read, no quota, no retry time, the diagnostic names env vars",
+          (r["state"], r["checked"], r["fetch"]["quota"], r["fetch"]["retry_at"],
+           "HELIUS_API_KEY" in (r["why"] or "")),
+          (CK.BLOCKED, False, False, None, True))
+    check("and the figures it prints are the store's, not a period it read",
+          (r["activity"]["trades"] > 0, r["activity"]["realised_usd"] is not None),
+          (True, True))
+    comp = io.open("dashboard/web/src/components/RecentCheckup.tsx", encoding="utf-8").read()
+    plain = comp[comp.index("function plainWhy"):comp.index("/** Where the next checkup starts")]
+    panel = comp[comp.index("export function CheckupPanel"):]
+    banner = panel[panel.index('{r && r.state !== "COMPLETE" && ('):panel.index("{r && (\n")]
+    check("the banner says ONE plain sentence, never the server's diagnostic",
+          ("{` ${plainWhy(r)}.`}" in banner, "r.why" in banner,
+           'return "No history provider can read this chain right now";' in plain,
+           'if (f?.quota) return "The Helius allowance is used up";' in plain,
+           '"CHECKUP_PAGES_PER_HOUR=0"' in plain), (True, False, True, True, True))
+    tech = panel[panel.index('<details className="ck-tech">'):]
+    check("the diagnostic is in the collapsed detail for an unread checkup, and leads "
+          "the Missing line for a partial one",
+          ("{!r.checked && r.why && (" in tech, "Not read: {r.why" in tech,
+           'r?.checked && r.why && r.state !== "COMPLETE"' in panel,
+           "[r.why.replace(/\\.$/, \"\"), ...rest]" in panel), (True, True, True, True))
+    check("an unread checkup's figures say 'on record', never 'in period'",
+          ("const read = r?.checked === true;" in panel,
+           'label: read ? "Realised in period" : "Realised on record"' in panel),
+          (True, True))
+    check("the realised change is a tile only when it says something the period's does not",
+          ("usd(rc.change) === usd(act.realised_usd)" in panel,
+           "if (rc?.change != null && !sameMove) {" in panel), (True, True))
 
 
 def test_review_checkup_a_deferred_verdict_stays_due_so_the_next_roster_pass_moves_the_wallet():
@@ -2373,11 +2503,15 @@ def test_review_checkup_the_panel_shows_every_gap_its_history_and_when_it_ran():
     from services import wallet_checkup as CK
     comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
                    encoding="utf-8").read()
+    # 2026-10-14, the UX pass (ux_brief.md): the gaps are the panel's ONE
+    # "Missing" line now, no longer a tail on the read line -- still every
+    # one of them, in every state.
     check("every missing line but the banner's why, in every state",
           ("(r?.coverage?.missing ?? []).filter((m) => m !== r?.why)" in comp,
            'r.state === "COMPLETE" ? ` · not covered' in comp,
-           "` · not covered: ${missing.join(\"; \")}`" in comp),
-          (True, False, True))
+           "{`Not covered: ${missing.join(\"; \")}.`}" in comp,
+           "{missing.length > 0 && <span>" in comp),
+          (True, False, True, True))
     check("one muted line: the history read and when the checkup ran",
           ("History read ${when(hist.from_ts)} → ${when(hist.to_ts)}" in comp,
            "Started ${stamp(r.started_at)}" in comp,
@@ -40079,7 +40213,14 @@ def test_the_wallet_page_is_one_concise_screen():
     columns; linked wallets in brief, each funder's kind as a tag; and
     everything else in ONE collapsed Full analysis, each block left out
     when nothing in it was measured. A scanned whale's Entry MC is still
-    never the cap at the scan ($910K where it bought at $250K)."""
+    never the cap at the scan ($910K where it bought at $250K).
+
+    2026-10-14, the UX pass (ux_brief.md, the wallet profile, modelled on
+    the owner's reference 164.png): the header card and the figure strip
+    are ONE summary card -- ONE verdict chip (the follow word is the Why
+    block's), the key figures in a 2x2 with the rest in one quiet line,
+    "Why it matters" in one sentence, Track wallet and Run recent checkup
+    as two equal actions -- and Found because is one quiet line UNDER it."""
     import inspect
     import io
     import time
@@ -40136,14 +40277,16 @@ def test_the_wallet_page_is_one_concise_screen():
     lw = io.open("dashboard/web/src/components/LinkedWallets.tsx", encoding="utf-8").read()
     full = page.index('<details className="wd-full"')
     # The owner's master prompt (2026-10-14, section 9) added ONE Recent
-    # checkup panel right under the figure strip, drawn once a checkup ran.
+    # checkup panel, drawn once a checkup ran. 2026-10-14, the UX pass
+    # (ux_brief.md): the summary card holds the dormancy line and the
+    # figures; Found because is one line UNDER the card, then the checkup.
     order = [page.index(s) for s in (
-        '<section id="found"', '<section id="dormancy">', '<section id="money">',
-        '<section id="checkup">',
+        '<div className="detail-head wd-sum">', '<section id="dormancy"',
+        '<section id="money"', '<section id="found"', '<section id="checkup"',
         '<section id="quality">', '<section id="windows">', '<section id="holdings">',
         '<section id="results">', '<section id="linked">')]
-    check("top to bottom: header + Found because, dormancy, figures, the recent "
-          "checkup, why, windows, positions, wins/losses, links -- then Full analysis",
+    check("top to bottom: the summary card (dormancy, figures), Found because, the "
+          "recent checkup, why, windows, positions, wins/losses, links -- then Full analysis",
           order == sorted(order) and order[-1] < full, True)
     check("everything else is inside the ONE collapsed Full analysis",
           all(page.index(f'<section id="{s}">') > full for s in (
@@ -40153,9 +40296,10 @@ def test_the_wallet_page_is_one_concise_screen():
           ('className="section-jump"' in page, "Most recently seen" in comp,
            'className="fin-hero"' in page, 'className="holding-cards"' in comp,
            "<FinancialSnapshot" in page, "<TopHoldings" in page), (False,) * 6)
-    head = page[page.index('<div className="detail-actions">'):page.index('<section id="found"')]
+    # 2026-10-14, the UX pass: the header is the summary card.
+    head = page[page.index('<div className="detail-head wd-sum">'):page.index('<section id="found"')]
     menu = page[page.index("function MoreMenu"):page.index("export default function WalletDetail")]
-    check("the header's actions are Track, Run recent checkup (section 9), Copy "
+    check("the card's actions are Track, Run recent checkup (section 9), Copy "
           "link, Explorer and ONE menu",
           ("setTrackOpen(true)" in head, "<CheckupButton" in head,
            'label="Copy link"' in head, "Explorer ↗" in head,
@@ -40165,6 +40309,9 @@ def test_the_wallet_page_is_one_concise_screen():
                                   "<ExportMenu", "/admin/compare", "<PinButton")), True)
     check("and none of them sits in the header row itself",
           any(s in head for s in ("<StatusControl", "<ExportMenu", "<PinButton")), False)
+    # 2026-10-14, the UX review (W2-1): ONE decision (`chipOf`) names the
+    # chip, and a DO NOT FOLLOW the record decided comes before trader
+    # quality (`test_ux_review_the_card_leads_with_do_not_follow_...`).
     check("the verdict word is the roster's label when on it, else trader quality",
           ("if (q?.roster?.good)" in page, "good · {lower(q.roster.label)" in page,
            "{lower(q.trader_quality)}" in page), (True, True, True))
@@ -40191,10 +40338,15 @@ def test_the_wallet_page_is_one_concise_screen():
           ('x.h?.state === "measured"' in win,
            '["7d", "7D"], ["30d", "30D"], ["90d", "90D"], ["1y", "1Y"], ["all", "Lifetime"]' in q),
           (True, True))
-    why = q[q.index("export function WalletWhy"):q.index("const WINDOWS")]
+    # 2026-10-14, the UX pass: the reasons are ONE list (`whyLines`); the
+    # summary card says the first of them and Why lists up to four after.
+    why = q[q.index("export function whyLines"):q.index("const WINDOWS")]
+    # 2026-10-14, the UX review (W2-6): a member UNDER the rule lists no
+    # promotion reasons (what was true when it joined read as today's), and
+    # a bare position count is never a reason.
     check("Why: at most four reasons, the roster's first, and the deciding verdicts",
-          ("reasons.length < 4" in why,
-           "q.roster?.good && q.roster.reason ? q.roster.reason.split(" in why,
+          ("whyLines(q).slice(from, from + 4)" in why,
+           "q?.roster?.good && !lapsed && q.roster.reason ? q.roster.reason.split(" in why,
            why.count("<VerdictChip"), "<CharacteristicChips" in why), (True, True, 3, True))
     check("linked wallets: one line, the five strongest direct links, a funder's kind as a tag",
           ("const SHOWN = 5;" in lw, "direct.slice(0, SHOWN)" in lw, "f.label || f.kind" in lw,
@@ -40213,6 +40365,289 @@ def test_the_wallet_page_is_one_concise_screen():
           ("one concise screen" in rules,
            "The wallet page's layout is the owner's choice -- do not redesign it" in rules),
           (True, False))
+
+
+def test_ux_the_wallet_profile_is_one_summary_card_of_measured_figures_and_two_equal_actions():
+    """The UX pass, 2026-10-14 (ux_brief.md, the wallet profile; the owner's
+    reference 164.png, "one calm card"): the page "too often exposes raw
+    backend information without ... prioritising it or making the next
+    action obvious". The wallet page led with a header card AND a strip of
+    nine equal tiles. It now leads with ONE summary card: name (editable) +
+    "Solana · <behaviour>" + ONE verdict chip (the roster label, "under the
+    rule now" beside it when lapsed); a 2x2 of MEASURED key figures
+    (realised P&L, win rate with its window, completed positions "N across
+    M tokens", evidence quality), the rest in one quiet line and left out
+    when unknown; "Why it matters" in one sentence; Track wallet and Run
+    recent checkup as two EQUAL actions (the press opens the checkup panel
+    and scrolls it into view); provenance one quiet line under the card."""
+    import io
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    W, N = "UxCard" + "c" * 38, "UxNone" + "n" * 38
+    for i in range(6):
+        tok = f"UxTok{i}" + "t" * 38
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"uxc{i}b", wallet=W, token=tok,
+                                side="buy", qty=100, usd=100, ts=now - (40 - i) * 86400,
+                                source="t"))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"uxc{i}s", wallet=W, token=tok,
+                                side="sell", qty=100, usd=150 if i % 3 else 80,
+                                ts=now - (39 - i) * 86400, source="t"))
+    repo.ingest_trade(Trade(chain="solana", tx_hash="uxn1", wallet=N,
+                            token="UxTokN" + "t" * 38, side="buy", qty=10, usd=100,
+                            ts=now - 86400, source="t"))
+    doc, none = wt.intelligence("solana", W), wt.intelligence("solana", N)
+    life = doc["performance"]["horizons"]["all"]
+    # THE CALL: the card's figures are what the ONE document carries.
+    check("the document carries every figure the 2x2 reads: realised, completed "
+          "positions and the tokens of those same positions, the evidence rung",
+          (life["state"], life["realised_usd"], life["closed_positions"],
+           life["graded_positions"], life["graded_tokens"],
+           doc["quality"]["evidence_state"], doc["quality"]["behaviour"]),
+          ("measured", 160.0, 6, 6, 6, "EARLY_EVIDENCE", "SWING"))
+    check("a wallet with one buy has no realised, no closed count it could see "
+          "and no measured win rate -- the card leaves all three out",
+          (none["performance"]["horizons"]["all"]["realised_usd"],
+           none["profile"]["coverage_mode"],
+           any((r or {}).get("state") == "measured"
+               for h, r in none["performance"]["records"].items()
+               if h in ("30d", "60d", "90d"))),
+          (None, "alerted_buys_only", False))
+
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    card = page[page.index('<div className="detail-head wd-sum">'):page.index('<section id="found"')]
+    check("ONE card: the overline, the name, chain · style, ONE verdict chip",
+          ('<span className="wd-over">Wallet profile</span>' in card,
+           "<Chain chain={w.chain} />" in card, "STYLE_WORDS[q.behaviour]" in page,
+           card.count("<VerdictWord q={q} />"), "followWord" in page),
+          (True, True, True, 1, False))
+    check("the figures are IN the card, from the one document",
+          ('<section id="money" className="wd-sum-figs">' in card,
+           "<WalletKpis f={w.financials} p={w.performance} q={q}" in card,
+           "<ConfidenceLine" in card), (True, True, True))
+    kpis = comp[comp.index("export function WalletKpis"):comp.index("const DIFFER_KINDS")]
+    check("a 2x2 of key figures: realised, ONE win rate with its window, completed "
+          "positions, evidence quality -- the rest in one quiet line",
+          ('label: "Realised P&L"' in kpis, "label: `Win rate · ${lead.label}`" in kpis,
+           'label: "Completed positions"' in kpis, 'label: "Evidence quality"' in kpis,
+           kpis.count("key: true"), 'className="wd-figs"' in kpis,
+           'className="wd-more"' in kpis), (True, True, True, True, 4, True, True))
+    check("'N across M tokens' only when M counts the tokens of those N",
+          "closed > 0 && graded === closed && life.graded_tokens != null" in kpis, True)
+    check("no money figure: one line says so, never zeros",
+          ("No realised P&amp;L, win rate or completed position is measured" in kpis,
+           "!moneyShown &&" in kpis), (True, True))
+    # 2026-10-14, the UX review (W2-2): the Why block is told WHAT the card
+    # said (`said`: how many reasons, which concerns), not only that it did.
+    check("Why it matters: ONE sentence from the page's one reason list, and the "
+          "Why block starts after it",
+          ("<h2>Why it matters</h2>" in card, "const matters = mattersOf(q);" in page,
+           "whyLines(q).slice(0, MATTERS_LINES)" in page,
+           "<WalletWhy q={q} said={matters && { ...matters, verdict: verdictSaid }} />" in page,
+           "const from = said?.lines ?? 0;" in q), (True,) * 5)
+    matters = page[page.index("function mattersOf"):page.index("/**", page.index("function mattersOf"))]
+    check("worded by standing: removed by the owner first, then a lapsed member, "
+          "nothing proven said as that",
+          ("Removed from Good wallets by you" in matters, "Still on Good wallets until you remove it" in matters,
+           "Nothing notable is proven yet" in matters,
+           matters.index("r?.removed") < matters.index("lapsed")), (True, True, True, True))
+    # QA: "Notable for 7 closed positions." headed a 0%-win-rate wallet. The
+    # first fix appended "Concerns: ..." to it; 2026-10-14, the UX review
+    # (W2-1/W2-2) superseded that: the card LEADS with "Do not follow" and
+    # the concerns are the Why block's chips, said once
+    # (`test_ux_review_the_card_leads_with_do_not_follow_and_says_each_reason_once`).
+    check("never kinder than the record: a refused follow leads, the concerns are said once",
+          ("refusesFollow(q.follow)" in matters, "Do not follow" in matters,
+           "Concerns: ${concerns.join" in matters), (True, True, False))
+    acts = card[card.index('<div className="detail-actions wd-acts">'):]
+    check("two EQUAL actions: Track wallet and Run recent checkup, one class, one size",
+          (acts.count('className="wd-act"'), "setTrackOpen(true)" in acts,
+           "<CheckupButton" in acts,
+           ".detail-actions.wd-acts { margin: auto 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css),
+          (2, True, True, True))
+    check("the press opens the panel under the card and scrolls it into view",
+          ("onStarted={() => { setCkAsked(true); ck.reload(); }}" in card,
+           'el.scrollIntoView({ behavior: scrollBehavior(), block: "start" })' in page,
+           page.index('<section id="found"') < page.index('<section id="checkup"')),
+          (True, True, True))
+    check("provenance is one quiet line under the card",
+          ('<section id="found" className="wd-prov">' in page, ".wd-prov {" in css),
+          (True, True))
+
+
+def _tsx_regex(src, name):
+    """A JS regex literal assigned to `name` in a TSX source, compiled in
+    Python (the patterns used here are in the common subset)."""
+    import re
+    m = re.search(name + r"\s*=\s*/(.+?)/([a-z]*);", src)
+    return re.compile(m.group(1), re.I if "i" in m.group(2) else 0)
+
+
+def test_ux_review_the_card_leads_with_do_not_follow_and_says_each_reason_once():
+    """The UX review of the wallet profile (2026-10-14):
+    W2-1 -- a 0%-win-rate, -$4.8K wallet whose follow verdict was DO NOT
+    FOLLOW showed ONE grey "unproven" chip and "Why it matters: Notable for
+    8 closed positions. Concerns: ..."; the deciding verdict was only in the
+    Why block, several screens down on a phone. The card now leads with it:
+    the chip says "do not follow" and the sentence starts "Do not follow:"
+    with its first reason -- for a record the engine decided, never the
+    thin-data "not yet". A closed-position COUNT is never a reason.
+    W2-2 -- the concerns were said twice (the sentence, then the chips): the
+    Why block now leaves out what the sentence named.
+    W2-6 -- a lapsed member's sentence ran to ~55 words (three promotion
+    reasons, the lapse, the engine's why, a hint) beside a Why block whose
+    "52 closed positions" contradicted "promoted for 40": it says the lapse
+    and its one reason, and the promotion reasons stay on the chip's hover."""
+    import io
+    import re
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_roster as WR
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    P = "UxPoor" + "p" * 38
+    for i in range(6):
+        tok = f"UxPoorTok{i}" + "t" * 35
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"uxp{i}b", wallet=P, token=tok,
+                                side="buy", qty=100, usd=100, ts=now - (40 - i) * 86400,
+                                source="t"))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"uxp{i}s", wallet=P, token=tok,
+                                side="sell", qty=100, usd=40, ts=now - (39 - i) * 86400,
+                                source="t"))
+    q = wt.intelligence("solana", P)["quality"]
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    wq = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
+    count_line = _tsx_regex(wq, "const COUNT_LINE")
+    reason = re.compile(r"^([a-z][a-z ]*):\s*(.+)$")
+    codes = wq[wq.index("const REASON_CODES"):wq.index("export function reasonWords")]
+    # THE CALL: the engine's own words for a losing record are the shapes the
+    # page parses -- a DO NOT FOLLOW on the record, "poor: <detail>" first,
+    # and the bare count as the only "reason".
+    check("a losing record: DO NOT FOLLOW decided by the record, POOR first",
+          (q["follow"]["state"], q["follow"]["basis"], "POOR" in q["concerns"],
+           q["follow"]["why"][0].startswith("poor: ")),
+          ("DO_NOT_FOLLOW", "bad_record", True, True))
+    check("its only 'notable' line is the count, which the page never calls a reason",
+          (q["why_notable"], all(bool(count_line.match(x)) for x in q["why_notable"])),
+          (["6 closed positions"], True))
+    m = reason.match(q["follow"]["why"][0])
+    check("the page parses the follow reason into its concern and words",
+          (m.group(1), "poor: \"POOR\"" in codes), ("poor", True))
+    # A member whose record turned bad: the lapse's why is the stored follow
+    # why, in the same shape.
+    G = _roster_wallet("UxLapse", 1)
+    _verdict_wallet_trades(G, now)
+    WR.build(now=now - 10)
+    WR.observe("solana", G, _roster_put(G, _roster_q("PROVEN")), now=now - 5)
+    WR.observe("solana", G, _roster_put(G, _roster_q("PROMISING", **_ROSTER_BAD), mark="2:2"),
+               now=now)
+    warn = (wt.intelligence("solana", G)["quality"]["roster"]["warnings"] or [{}])[0]
+    check("a lapsed member's warning carries a 'code: detail' why the page can lead with",
+          (warn.get("kind"), reason.match(warn.get("why") or "").group(1)),
+          ("lapsed", "inconsistent"))
+
+    verdict = page[page.index("function chipOf"):page.index("function MoreMenu")]
+    check("the chip: roster, removed, then a refused follow, then trader quality",
+          (verdict.index("q?.roster?.good") < verdict.index("q?.roster?.removed")
+           < verdict.index("refusesFollow(q?.follow)") < verdict.index("q?.trader_quality"),
+           ">\n        do not follow\n" in verdict), (True, True))
+    check("and the Why block leaves out the verdict the chip already says",
+          ('const verdictSaid = kind === "follow" || kind === "trader" ? kind : null;' in page,
+           '{q.follow?.state && said?.verdict !== "follow" && (' in wq,
+           '{q.trader_quality && said?.verdict !== "trader" && (' in wq), (True, True, True))
+    check("one reading of 'refused': a record's DO NOT FOLLOW, never the thin-data 'not yet'",
+          'return f?.state === "DO_NOT_FOLLOW" && f.basis !== "insufficient_evidence";' in wq,
+          True)
+    matters = page[page.index("function mattersOf"):page.index("/**", page.index("function mattersOf"))]
+    check("Why it matters leads with 'Do not follow' and its first reason, after a "
+          "removal and a lapse, before any 'notable'",
+          (matters.index("r?.removed") < matters.index("if (lapsed)")
+           < matters.index("refusesFollow(q.follow)") < matters.index('"notable: "'),
+           "text: `Do not follow${why ?" in matters, "reasonWords(q.follow.why[0])" in matters,
+           "notable for " in matters, "Concerns:" in matters), (True, True, True, False, False))
+    check("a lapsed member: the lapse and ONE reason, no promotion reasons in the sentence",
+          ("reasonWords(lapsed.why.split(/;\\s*/)[0])" in matters,
+           '"promoted for "' in matters), (True, False))
+    why = wq[wq.index("export function whyLines"):wq.index("const REASON_CODES")]
+    check("the reason list: no bare count, no promotion reasons for a lapsed member",
+          ("!COUNT_LINE.test(line)" in why, "q?.roster?.good && !lapsed && q.roster.reason" in why),
+          (True, True))
+    block = wq[wq.index("export function WalletWhy"):wq.index("const WINDOWS")]
+    check("the Why block leaves out the reasons and the concerns the card said",
+          ("const from = said?.lines ?? 0;" in block,
+           "(q.concerns ?? []).filter((c) => !said?.concerns.includes(c))" in block,
+           "<ConcernChips codes={concerns}" in block, "<ConcernChips codes={q.concerns}" in block),
+          (True, True, True, False))
+
+
+def test_ux_review_the_card_falls_back_to_the_lifetime_win_rate():
+    """The UX review of the wallet profile (2026-10-14), W2-5: a wallet whose
+    30/60/90D records were not measured drew NO win rate in the card's 2x2,
+    while the Windows block under it read "Lifetime 78% of 51" (QA Smart
+    Money). The brief asks for "win rate with its window": with none of the
+    three measured, the lifetime record leads, labelled "Lifetime"."""
+    import io
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    W = "UxOld" + "o" * 39
+    for i in range(6):
+        tok = f"UxOldTok{i}" + "t" * 36
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"uxo{i}b", wallet=W, token=tok,
+                                side="buy", qty=100, usd=100, ts=now - (200 - i) * 86400,
+                                source="t"))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"uxo{i}s", wallet=W, token=tok,
+                                side="sell", qty=100, usd=150 if i % 3 else 80,
+                                ts=now - (199 - i) * 86400, source="t"))
+    rec = wt.intelligence("solana", W)["performance"]["records"]
+    # THE CALL: the document the card reads has no measured 90/60/30D and a
+    # measured lifetime record under the key the fallback names.
+    check("no recent window measured, the lifetime record measured with a win rate",
+          ([rec[h]["state"] == "measured" for h in ("90d", "60d", "30d")],
+           rec["all"]["state"], rec["all"]["win_rate"] is not None, rec["all"]["graded"]),
+          ([False, False, False], "measured", True, 6))
+    comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    kpis = comp[comp.index("const WIN_TILES"):comp.index("const DIFFER_KINDS")]
+    check("the card's win rate falls back to the lifetime record, only when no window leads",
+          ('const WIN_FALLBACK: [string, string] = ["all", "Lifetime"];' in kpis,
+           "if (!wins.length) {" in kpis, "winRecord(WIN_FALLBACK)" in kpis,
+           'life.r?.state === "measured" && life.r.win_rate != null' in kpis,
+           "label: `Win rate · ${lead.label}`" in kpis), (True,) * 5)
+
+
+def test_ux_review_the_pressed_checkup_lands_under_the_measured_top_bar():
+    """The UX review of the wallet profile (2026-10-14), W2-4: the checkup
+    panel's scroll margin copied the top bar's height in as literals (56px,
+    and 104px for the two-row phone bar) and the actions were a literal
+    48px -- "tokens only", and the day `.topbar` changes the pressed panel
+    lands under the sticky bar again. The bar's bottom edge is MEASURED at
+    the press and handed to the panel's scroll margin."""
+    import io
+    import re
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("the page measures the sticky bar at the press and hands it to the panel",
+          ('document.querySelector(".topbar")?.getBoundingClientRect().bottom' in page,
+           'el.style.setProperty("--stuck-top", `${Math.round(bar)}px`);' in page,
+           "(top < bar || top > window.innerHeight * 0.6)" in page), (True, True, True))
+    ck = re.findall(r"\.wd-ck \{[^}]*\}", css)
+    check("the scroll margin is the measured bar plus a space token, no copied height",
+          (ck, any(re.search(r"\b\d+px\b", x.replace("0px", "")) for x in ck)),
+          ([".wd-ck { scroll-margin-top: calc(var(--stuck-top, 0px) + var(--sp-4)); }"], False))
+    act = css[css.index("button.wd-act {"):css.index("}", css.index("button.wd-act {"))]
+    check("the two actions are sized from the control scale",
+          ("min-height: calc(var(--control-h) * 1.5)" in act, "48px" in act), (True, False))
 
 
 def test_an_open_tab_says_when_the_server_has_moved_on():
@@ -55971,7 +56406,9 @@ def test_the_wallet_page_shows_the_engine_without_moving_the_owners_layout():
     panels and the charts are in Full analysis -- still one document."""
     import io
     page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
-    i = {s: page.index(f'<section id="{s}">') for s in
+    # 2026-10-14, the UX pass (ux_brief.md): the figures' section is inside
+    # the summary card and carries a class, so the id is matched alone.
+    i = {s: page.index(f'<section id="{s}"') for s in
          ("money", "quality", "windows", "holdings", "results", "verdicts",
           "metrics", "charts", "details")}
     full = page.index('<details className="wd-full"')
@@ -66456,10 +66893,12 @@ def test_review_all_wallets_says_its_sort_and_reads_whole_on_a_phone():
     check("the docstring says what the counts are now",
           ("counts the whole set" in doc, "OTHER filters" in doc), (False, True))
     css = _css_code()
-    phone = re.search(r"@container page \(max-width: 560px\) \{(.*?)\n\}", css, re.S)
+    # EVERY phone block, not the first: the wallet profile's card (.446)
+    # added its own `@container page (max-width: 560px)` block above this one.
+    phones = re.findall(r"@container page \(max-width: 560px\) \{(.*?)\n\}", css, re.S)
     check("on a phone the Verdict summary is two by two, never cut",
-          (phone is not None and ".dw-verdicts > .filter-group > .tabs" in phone.group(1)
-           and "grid-template-columns: repeat(2, minmax(0, 1fr))" in phone.group(1),
+          (any(".dw-verdicts > .filter-group > .tabs" in b
+               and "grid-template-columns: repeat(2, minmax(0, 1fr))" in b for b in phones),
            '<div className="dw-verdicts">' in dw), (True, True))
     check("the actions hold the right edge, so Open lines up on a tracked row",
           '{ key: "actions", label: "", align: "right",' in dw, True)

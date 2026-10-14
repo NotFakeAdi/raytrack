@@ -616,7 +616,7 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    are :where() groups with no specificity, so each member's own rule keeps
    its layout and padding -- and the TILE group comes second, so a card
    that sits inside a panel (`.panel .stat`) is drawn as a tile. */
-:where(.stat, .kpi, .wcard, .cand, .candidate, .lifecycle-step, .tw-card, .quick-act, .wd-kpi) {
+:where(.stat, .kpi, .wcard, .cand, .candidate, .lifecycle-step, .tw-card, .quick-act) {
   background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg);
   box-shadow: var(--shadow); }
 :where(.panel .stat, .stats.tight > .field, .evidence-figures .stat, .wcard-cell,
@@ -2077,38 +2077,93 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 
 /* THE WALLET PAGE, on one concise screen (owner, 2026-10-14: "it's exactly
    what I need but it's too scattered ... you really think I am gonna read
-   this long to see a wallet?"). One header card with the Found-because
-   line inside it, one strip of figure cards that wraps by GROWING the last
-   row (flex, never an auto-fit grid, which leaves empty slots), blocks in
-   pairs that share one height, and everything else in Full analysis. */
-.wd-head { align-items: flex-start; }
-.wd-id { min-width: 0; flex: 1 1 420px; }
-.wd-meta { margin-top: 6px; font-size: var(--fs-sm); color: var(--muted);
-  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
-.wd-found-row { flex-basis: 100%; margin: 0; padding-top: 10px;
-  border-top: 1px solid var(--line-soft); }
-.wd-found { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
-  font-size: var(--fs-md); }
+   this long to see a wallet?"): one summary card, the Found-because line
+   under it, blocks in pairs that share one height, and everything else in
+   Full analysis.
+   THE SUMMARY CARD (the UX pass, 2026-10-14, modelled on the owner's
+   reference 164.png: "one calm card"): identity and ONE verdict chip on
+   top; the key figures in a 2x2 beside "Why it matters" and two EQUAL
+   actions (stacked under 880px of page). Its figures are type, not tiles:
+   a 2x2 with three measured figures leaves a quiet gap inside the card,
+   never a bordered hole. */
+.detail-head.wd-sum { display: flex; flex-direction: column; align-items: stretch;
+  gap: var(--sp-4); padding: var(--sp-5) var(--sp-6) var(--sp-5) calc(var(--sp-6) + var(--sp-0)); }
+.wd-sum-top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-3) var(--sp-5); }
+.wd-id { min-width: 0; flex: 1 1 380px; }
+.wd-over { display: block; margin-bottom: var(--sp-1); font-size: var(--fs-xs);
+  font-weight: var(--fw-semibold); color: var(--muted); text-transform: uppercase;
+  letter-spacing: var(--ls-overline); }
+.wd-sub { margin: var(--sp-1h) 0 0; display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--sp-1) var(--sp-2); font-size: var(--fs-md); font-weight: var(--fw-medium);
+  color: var(--dim); }
+.wd-sub > span:not(.chip)::before { content: "·"; margin-right: var(--sp-2); color: var(--muted); }
+.wd-meta { margin-top: var(--sp-1h); font-size: var(--fs-sm); color: var(--muted);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-1h); }
+.wd-sum-aside { margin-left: auto; display: flex; flex-direction: column; align-items: flex-end;
+  gap: var(--sp-2); }
+.wd-verdict { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--sp-1h); }
+.wd-tools { display: flex; align-items: center; gap: var(--sp-1); }
+.wd-sum-line > .wd-line { margin: 0; }
+.wd-sum-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-5);
+  padding-top: var(--sp-4); border-top: 1px solid var(--line-soft); }
+.wd-sum-figs { min-width: 0; }
+.wd-sum-side { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0; }
+@container page (min-width: 880px) {
+  .wd-sum-body { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: var(--sp-6); }
+  .wd-sum-side { padding-left: var(--sp-6); border-left: 1px solid var(--line-soft); }
+}
+@container page (max-width: 560px) {
+  .detail-head.wd-sum { padding: var(--sp-4) var(--sp-4) var(--sp-4) calc(var(--sp-4) + var(--sp-0)); }
+  .wd-sum-aside { margin-left: 0; align-items: flex-start; }
+  .wd-verdict { justify-content: flex-start; }
+}
+.wd-bf { margin: 0 0 var(--sp-3); }
+.wd-figs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-5); }
+.wd-fig { display: flex; flex-direction: column; gap: var(--sp-0); min-width: 0; }
+.wd-fig-label { font-size: var(--fs-sm); color: var(--muted); }
+.wd-fig-value { font-size: var(--fs-num); font-weight: var(--fw-bold); line-height: var(--lh-tight);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* After the base rule it overrides (a container query of equal
+   specificity placed earlier would lose): a phone's 2x2 is two narrow
+   columns, and "Early evidence" at the desktop size broke onto two lines. */
+@container page (max-width: 560px) { .wd-fig-value { font-size: var(--fs-xl); } }
+.wd-none { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); color: var(--muted); }
+/* Every other measured figure, in ONE quiet line under the 2x2. */
+.wd-more { margin: var(--sp-4) 0 0; display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-4);
+  font-size: var(--fs-sm); color: var(--dim); }
+.wd-more i { font-style: normal; color: var(--muted); }
+.wd-more b { font-weight: var(--fw-semibold); color: var(--text); font-variant-numeric: tabular-nums; }
+.wd-matters h2 { margin: 0 0 var(--sp-1h); font-size: var(--fs-md); font-weight: var(--fw-semibold);
+  color: var(--text); text-transform: none; letter-spacing: normal; }
+.wd-matters p { margin: 0; font-size: var(--fs-base); line-height: var(--lh-base); color: var(--dim);
+  overflow-wrap: anywhere; }
+/* The two EQUAL actions (the reference): one size, one surface, icon and
+   word -- neither is THE primary, so neither is the accent fill. */
+.detail-actions.wd-acts { margin: auto 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3); }
+button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-content: center; gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3); font-size: var(--fs-md); white-space: normal; text-align: center; }
+/* Provenance: ONE quiet line under the card, not a card of its own. */
+.wd-prov { margin: calc(var(--sp-2) - var(--gap)) var(--sp-1) var(--gap); }
+.wd-found { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-sm); color: var(--dim); }
+/* The press scrolls the panel into view below the sticky top bar: the
+   bar's bottom edge is MEASURED at the press (`--stuck-top`, set by the
+   page -- one row on a desktop, two on a phone), never a copied height. */
+.wd-ck { scroll-margin-top: calc(var(--stuck-top, 0px) + var(--sp-4)); }
 .wd-found-k { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--muted);
   text-transform: uppercase; letter-spacing: var(--ls-tag); }
 .wd-found-link { font-size: var(--fs-sm); }
 .wd-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
   margin: 0 0 var(--gap); }
 .panel .wd-line { margin: 0 0 10px; }
-.wd-kpis { display: flex; flex-wrap: wrap; gap: 8px; }
-.wd-kpis > .wd-kpi { flex: 1 1 auto; min-width: 96px; display: flex; flex-direction: column;
-  gap: 3px; padding: 10px 12px; }
+.wd-kpis { min-width: 0; }
 .wd-kpi-label { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis; }
-.wd-kpi-value { font-size: var(--fs-lg); font-weight: var(--fw-bold);
-  font-variant-numeric: tabular-nums; white-space: nowrap; }
-/* The basis a tile's value stands on, IN the tile (the balance read's
-   age): a hover alone let an old portfolio read look current. */
-.wd-kpi-sub { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
-.wd-wins { display: inline-flex; gap: 10px; }
-.wd-wins i { font-style: normal; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
-  color: var(--muted); margin-right: 3px; }
-.wd-conf { margin: 6px 2px var(--gap); font-size: var(--fs-sm); color: var(--muted); }
+/* The basis a figure's value stands on, WITH the figure (the balance
+   read's age): a hover alone let an old portfolio read look current. */
+.wd-kpi-sub { font-size: var(--fs-xs); color: var(--muted); }
+.wd-conf { margin: var(--sp-2) 0 0; font-size: var(--fs-sm); color: var(--muted); }
 .wd-conf p { margin: 0; }
 /* Two lines, never one with an ellipsis: a reconciliation statement or a
    reason cut at one line hid the very number it was there to show. */
@@ -2151,6 +2206,16 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .ck-line { margin: 0 0 6px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .ck-line:last-child { margin-bottom: 0; }
 .ck-muted { color: var(--muted); }
+/* The conclusion leads (the UX pass): what changed, in one line of figure
+   type, the period and the position moves under it. */
+.ck-lead { margin: 0 0 var(--sp-3); }
+.ck-head { margin: 0 0 var(--sp-1); font-size: var(--fs-lg); font-weight: var(--fw-semibold);
+  color: var(--text); overflow-wrap: anywhere; }
+.ck-changed { margin-top: var(--sp-1h); }
+.ck-gaps > span + span::before { content: " · "; }
+.ck-tech { margin-top: var(--sp-2); }
+.ck-tech > summary { cursor: pointer; width: fit-content; font-size: var(--fs-sm); color: var(--muted); }
+.ck-tech[open] > summary { margin-bottom: var(--sp-1h); color: var(--dim); }
 .wd-verdicts i { font-style: normal; font-size: var(--fs-xs); color: var(--muted); }
 .wd-mc { white-space: nowrap; }
 .wd-rest { margin: 8px 2px 0; display: flex; flex-wrap: wrap; gap: 4px 16px;

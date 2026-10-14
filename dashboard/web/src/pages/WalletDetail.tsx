@@ -8,16 +8,21 @@
 // scattered ... you really think I am gonna read this long to see a wallet?
 // hell na." So the page is, in order, for EVERY wallet:
 //
-//   1  ONE header card      name, chain, address, the verdict and follow
-//                           words, when it was seen; Track · Run recent
-//                           checkup · Copy link · Explorer · ONE ••• menu;
-//                           "Found because" as one line under it
-//   2  the figure strip     equal tiles, MEASURED figures only, and one
-//                           muted line of how much of the record they read;
-//                           under it ONE Recent checkup panel, only once a
-//                           checkup ran (owner, 2026-10-14, section 9)
-//   3  Why · Windows        four reasons and the four verdicts that decide;
-//                           measured windows only
+//   1  ONE summary card     (the UX pass, 2026-10-14, modelled on the
+//                           owner's reference 164.png; it replaced the
+//                           header card AND the figure strip) name, chain ·
+//                           style, address, ONE verdict chip, when it was
+//                           seen; the key figures in a 2x2, MEASURED only,
+//                           the rest in one quiet line, one muted line of
+//                           how much of the record they read; "Why it
+//                           matters" in one sentence; Track wallet and Run
+//                           recent checkup as two equal actions; Copy link
+//                           · Explorer · ONE ••• menu
+//   2  Found because        one quiet line under the card; then ONE Recent
+//                           checkup panel, only once a checkup ran (owner,
+//                           2026-10-14, section 9) -- the press opens it
+//   3  Why · Windows        the reasons the card did not say and the four
+//                           verdicts that decide; measured windows only
 //   4  Open positions       priced bags in a table; the rest in ONE line
 //   5  Wins & losses        one table, five best and five worst
 //   6  Linked wallets       a line and the strongest direct links
@@ -39,8 +44,8 @@ import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletA
 import { WalletTrackPanel } from "../components/WalletTrackPanel";
 import { TrackWalletModal } from "../components/TrackWalletModal";
 import {
-  QUALITY_TONES, QualityPanel, WalletCharts, WalletMetrics, WalletRecency, WalletWhy,
-  WalletWindows, followTone, followWord,
+  MATTERS_LINES, QUALITY_TONES, QualityPanel, WalletCharts, WalletMetrics, WalletRecency,
+  WalletWhy, WalletWindows, reasonWords, refusesFollow, whyLines, type Said,
 } from "../components/WalletQuality";
 import { ForwardReturns } from "../components/ForwardReturns";
 import { TradeQuality } from "../components/TradeQuality";
@@ -55,6 +60,7 @@ import { PinButton } from "../components/Workspace";
 import { Meter } from "../lib/charts";
 import { Term } from "../lib/glossary";
 import { Icon } from "../lib/icons";
+import { scrollBehavior } from "../lib/motion";
 import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
   AlertHistory, Behaviour, BehaviourChangePanel, ConfidenceLine, Coverage,
@@ -89,6 +95,88 @@ const SHOWN_SCORES = ["smart_money", "trader", "bot", "whale", "kol_like",
 
 const lower = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
+/** The behaviour label (`intel/style.behaviour`) as the summary card's
+ *  sub-line says it: "Solana · Swing trader" (the reference). UNKNOWN is
+ *  left out -- an undecided label is not a style. */
+const STYLE_WORDS: Record<string, string> = {
+  SWING: "Swing trader", MOMENTUM: "Momentum trader", POSITION: "Position trader",
+  SCALPER: "Scalper", SNIPER: "Sniper", ACCUMULATOR: "Accumulator",
+  DISTRIBUTOR: "Distributor", MIXED: "Mixed style",
+};
+
+/** Reasons as ONE sentence ("a, b and c."), optionally led by a few words
+ *  that say what they are reasons FOR. */
+function sentence(lines: string[], lead = ""): string {
+  const xs = lines.map((l) => l.trim().replace(/[.;,\s]+$/, "")).filter(Boolean);
+  if (!xs.length) return "";
+  const body = lead + (xs.length > 1
+    ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs[0]);
+  return `${body.charAt(0).toUpperCase()}${body.slice(1)}.`;
+}
+
+/** A sentence's first letter in capitals. */
+const cap = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+
+/**
+ * WHY IT MATTERS, in one sentence (the UX pass, 2026-10-14, the reference
+ * 164.png), worded by where the wallet stands, its conclusion FIRST:
+ *   - removed by the owner: that, then the record's first reasons;
+ *   - a member under the rule: the lapse and its ONE reason, nothing else
+ *     (the review: a 55-word sentence of three promotion reasons, the
+ *     lapse, the engine's why and a hint, under "I'm not going to read this
+ *     long"; the promotion reasons are the roster chip's hover);
+ *   - a DO NOT FOLLOW the record decided (`refusesFollow`): "Do not follow"
+ *     and its first reason. The review: a 0%, -$4.8K wallet read "Notable
+ *     for 8 closed positions. Concerns: poor ..." under a grey "unproven"
+ *     chip -- a conclusion kinder than its record, the deciding verdict
+ *     several screens down;
+ *   - otherwise the first `MATTERS_LINES` of the page's ONE reason list
+ *     (`whyLines`: the roster's reason first, never a bare position count).
+ * With no reason proven it says so, with what the next rung needs. The
+ * Why block below starts after what this said (`said`): no reason and no
+ * concern twice on one screen. A failed engine read draws nothing here:
+ * the Why block says it, once.
+ */
+function mattersOf(q: Intel["quality"]): (Said & { text: string }) | null {
+  if (!q?.evidence_state) return null;
+  const lines = whyLines(q).slice(0, MATTERS_LINES);
+  const r = q.roster;
+  if (r?.removed) {
+    const said = sentence(lines, "its record: ");
+    return {
+      text: `Removed from Good wallets by you${r.removed.at ? ` ${ago(r.removed.at)} ago` : ""}`
+        + `${r.removed.note ? ` (${r.removed.note})` : ""}; it stays off until you add it back.`
+        + (said ? ` ${said}` : ""),
+      lines: lines.length, concerns: [] };
+  }
+  const lapsed = r?.good ? r.warnings?.find((x) => x.kind === "lapsed") : undefined;
+  if (lapsed) {
+    // A day, not a timestamp to the second: it is a sentence, not a log.
+    const since = lapsed.since ? new Date(lapsed.since * 1000).toLocaleDateString(
+      [], { month: "short", day: "numeric", year: "numeric" }) : "";
+    const why = lapsed.why ? reasonWords(lapsed.why.split(/;\s*/)[0]) : null;
+    return {
+      text: `${cap(lapsed.text || "no longer meets the rule")}${since ? ` since ${since}` : ""}`
+        + `${why ? `: ${why.text.replace(/[.;,\s]+$/, "")}` : ""}. Still on Good wallets until you remove it.`,
+      lines: 0, concerns: why?.code ? [why.code] : [] };
+  }
+  if (refusesFollow(q.follow)) {
+    const why = q.follow?.why?.[0] ? reasonWords(q.follow.why[0]) : null;
+    return {
+      text: `Do not follow${why ? `: ${why.text.replace(/[.;,\s]+$/, "")}` : ""}.`,
+      lines: 0, concerns: why?.code ? [why.code] : [] };
+  }
+  // The roster's reason says why it is ON Good wallets; the engine's
+  // `why_notable` why it is notable -- each sentence says which it is.
+  const said = sentence(lines, r?.good ? "on Good wallets: " : "notable: ");
+  if (said) return { text: said, lines: lines.length, concerns: [] };
+  const next = q.why_not?.evidence;
+  return {
+    text: `Nothing notable is proven yet${next?.next
+      ? ` — ${lower(next.next)} needs: ${(next.missing ?? []).slice(0, 2).join("; ")}` : ""}.`,
+    lines: 0, concerns: [] };
+}
+
 /**
  * The investigation context for this visit.
  *
@@ -115,13 +203,29 @@ function useFrom(): string | undefined {
 }
 
 /**
- * The header's verdict word: the GOOD-ROSTER label when the wallet is on
- * the roster (the word the Good wallets tab prints, from the same table),
- * else its trader quality. Never "not good": a wallet off the roster, or a
- * roster read that failed, shows what the engine measured, nothing more.
+ * The summary card's ONE verdict chip, top right: the GOOD-ROSTER label
+ * when the wallet is on the roster (the word the Good wallets tab prints,
+ * from the same table) with its "under the rule now" warning beside it,
+ * else -- when the record decided DO NOT FOLLOW (`refusesFollow`, the one
+ * reading "Why it matters" leads with too) -- "do not follow", else its
+ * trader quality. Never "not good": a wallet off the roster, or a roster
+ * read that failed, shows what the engine measured, nothing more. Any
+ * other follow word is the Why block's (the card had two chips reading
+ * "unproven" and "follow: unproven" side by side); the UX review,
+ * 2026-10-14: a 0%, -$4.8K wallet's only chip was a grey "unproven".
+ * The chip carries its verdict's reasons on hover, and the Why block
+ * leaves that verdict out (`chipOf` -> `Said.verdict`): said once.
  */
+function chipOf(q: Intel["quality"]): "roster" | "removed" | "follow" | "trader" | null {
+  if (q?.roster?.good) return "roster";
+  if (q?.roster?.removed) return "removed";
+  if (refusesFollow(q?.follow)) return "follow";
+  return q?.trader_quality ? "trader" : null;
+}
+
 function VerdictWord({ q }: { q: Intel["quality"] }) {
-  if (q?.roster?.good) {
+  const kind = chipOf(q);
+  if (kind === "roster" && q?.roster) {
     // A member whose record no longer meets the rule is still a member
     // (membership is permanent): said beside the word, never instead of it.
     const warn = q.roster.warnings?.[0];
@@ -139,7 +243,7 @@ function VerdictWord({ q }: { q: Intel["quality"] }) {
       </>
     );
   }
-  if (q?.roster?.removed) {
+  if (kind === "removed" && q?.roster?.removed) {
     return (
       <Badge tone="muted"
              title={`Removed from Good Wallets by hand ${ago(q.roster.removed.at)} ago${q.roster.removed.note ? `: ${q.roster.removed.note}` : ""}. Never re-added by itself; Add back is in the ••• menu.`}>
@@ -147,10 +251,21 @@ function VerdictWord({ q }: { q: Intel["quality"] }) {
       </Badge>
     );
   }
-  if (!q?.trader_quality) return null;
+  if (kind === "follow") {
+    return (
+      <Badge tone="bad" title={["Follow: do not follow", ...(q?.follow?.why ?? [])].join("\n")}>
+        do not follow
+      </Badge>
+    );
+  }
+  if (kind !== "trader" || !q?.trader_quality) return null;
+  const tq = q.quality;
   return (
     <Badge tone={QUALITY_TONES.quality[q.trader_quality] ?? "muted"}
-           title="trader quality, from the ledger's own figures">
+           title={[`Trader quality: ${lower(q.trader_quality)}, from the ledger's own figures`,
+                   ...(tq?.why ?? []),
+                   tq?.why_not?.length ? `${tq.next ? `for ${lower(tq.next)}` : "missing"}: ${tq.why_not.join("; ")}` : ""]
+             .filter(Boolean).join("\n")}>
       {lower(q.trader_quality)}
     </Badge>
   );
@@ -322,6 +437,29 @@ export default function WalletDetail() {
     ckSeen.current = { path: ckPath, fin: ckFin };
     if (seen && seen.path === ckPath && ckFin && ckFin !== seen.fin) d.reload();
   }, [ckFin, ckPath, d]);
+  // The press OPENS the panel below the card (the UX pass, 2026-10-14:
+  // "the checkup panel opens below / scrolls into view"). Scrolled only
+  // when its top is not already in the upper part of the window -- on a
+  // phone the card fills the screen and the panel would open unseen; on a
+  // desktop it is already in view and the card stays put.
+  const ckShown = !!(ckRunning || ck.data?.result || ck.data?.state === "INTERRUPTED");
+  const [ckAsked, setCkAsked] = useState(false);
+  useEffect(() => {
+    if (!ckAsked || !ckShown) return;
+    setCkAsked(false);
+    const el = document.getElementById("checkup");
+    const top = el?.getBoundingClientRect().top;
+    // The sticky top bar's bottom edge, MEASURED at the press: it is one
+    // row on a desktop and two on a phone, and a height copied into the
+    // stylesheet (56px / 104px) would land the panel under the bar again
+    // the day the bar changes (the UX review, 2026-10-14). `.wd-ck`'s
+    // scroll margin is this plus a space token.
+    const bar = Math.max(0, document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0);
+    if (el && top != null && (top < bar || top > window.innerHeight * 0.6)) {
+      el.style.setProperty("--stuck-top", `${Math.round(bar)}px`);
+      el.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+    }
+  }, [ckAsked, ckShown]);
 
 
   useVisit("wallet", chain && address ? `/admin/wallets/${chain}/${address}` : null,
@@ -361,135 +499,179 @@ export default function WalletDetail() {
         const link = explorer(w.chain, "addr", w.address);
         const reload = () => { d.reload(); dossier.reload(); };
         const lastTrade = w.financials?.last_trade_ts;
+        const style = q?.behaviour ? STYLE_WORDS[q.behaviour] : undefined;
+        const matters = mattersOf(q);
+        // The verdict the card's chip already says, so the Why block
+        // leaves it out (follow or trader quality; the roster words are
+        // not one of the Why block's chips).
+        const kind = chipOf(q);
+        const verdictSaid = kind === "follow" || kind === "trader" ? kind : null;
+        // What the wallet IS to us, said quietly on the sub-line beside its
+        // chain and style: the card carries ONE verdict chip (the reference),
+        // so tracked / watcher / lifecycle are words, not more chips.
+        const roles: { k: string; text: string; title?: string }[] = [];
+        if (p.tracked) {
+          roles.push({ k: "tracked", title: "Every swap this wallet makes is streamed to RayTrack",
+                       text: `tracked${p.tracked.tier ? ` · ${p.tracked.tier}-tier` : ""}` });
+        }
+        if (status !== "OBSERVED") {
+          roles.push({ k: "status", text: status.toLowerCase(),
+                       title: "Its lifecycle status; moves are in the ••• menu" });
+        }
+        if (watcher.status === "active" && status !== "WATCHER") {
+          roles.push({ k: "watcher", text: "watcher on" });
+        }
 
         return (
           <>
-            <div className="detail-head wd-head">
-              <div className="wd-id">
-                {/* The title slot names the wallet when it has a name;
-                    the full address stays on the line below, so the
-                    identity is never hidden behind a label. */}
-                <h1 className={nick ? "wallet-title" : "mono"}>
-                  {nick ?? short(w.address, 10, 8)}
-                  <NicknameEditor address={w.address} showLabel />
-                </h1>
-                <div className="addr">
-                  <Chain chain={w.chain} />
-                  <code>{w.address}</code>
-                  <Copy value={w.address} />
-                  <VerdictWord q={q} />
-                  {/* Named as the follow verdict unless it names itself:
-                      seen in the browser, an UNPROVEN trader beside an
-                      UNPROVEN follow read as one word printed twice. */}
-                  {q?.follow?.state && (
-                    <Badge tone={followTone(q.follow)} title={(q.follow.why ?? []).join("\n") || undefined}>
-                      {/follow/.test(followWord(q.follow))
-                        ? followWord(q.follow) : `follow: ${followWord(q.follow)}`}
-                    </Badge>
-                  )}
-                  {status !== "OBSERVED" && (
-                    <Badge tone={status === "WATCHER" ? "ok" : "info"}>{status.toLowerCase()}</Badge>
-                  )}
-                  {p.tracked && (
-                    <Badge tone="ok" title="Every swap this wallet makes is streamed to RayTrack">
-                      tracked{p.tracked.tier ? ` · ${p.tracked.tier}-tier` : ""}
-                    </Badge>
-                  )}
-                  {watcher.status === "active" && <Badge tone="ok">watcher</Badge>}
+            {/* THE SUMMARY CARD (the UX pass, 2026-10-14, modelled on the
+                owner's reference 164.png: "one calm card"). It REPLACES the
+                header card and the figure strip under it: identity and ONE
+                verdict chip; the key figures in a 2x2, MEASURED only, every
+                other measured figure in one quiet line; "Why it matters" in
+                one sentence; two equal actions, Track wallet and Run recent
+                checkup; Copy link, Explorer and the ••• menu for the rest.
+                Found because is one quiet line UNDER it. */}
+            <div className="detail-head wd-sum">
+              <div className="wd-sum-top">
+                <div className="wd-id">
+                  <span className="wd-over">Wallet profile</span>
+                  {/* The title slot names the wallet when it has a name;
+                      the full address stays on the line below, so the
+                      identity is never hidden behind a label. */}
+                  <h1 className={nick ? "wallet-title" : "mono"}>
+                    {nick ?? short(w.address, 10, 8)}
+                    <NicknameEditor address={w.address} showLabel />
+                  </h1>
+                  <p className="wd-sub">
+                    <Chain chain={w.chain} />
+                    {style && (
+                      <span title={(q?.behaviour_detail?.evidence ?? []).join("\n") || undefined}>
+                        {style}
+                      </span>
+                    )}
+                    {roles.map((x) => <span key={x.k} title={x.title}>{x.text}</span>)}
+                  </p>
+                  <div className="addr">
+                    <code>{w.address}</code>
+                    <Copy value={w.address} />
+                  </div>
+                  <div className="wd-meta"
+                       title={`RayTrack first saw it ${stamp(p.first_observed)}; last ${stamp(p.last_observed)}${p.age_basis ? ` · age: ${p.age_basis}` : ""}`}>
+                    {seenWords(p.first_observed, p.last_observed)}
+                    {lastTrade ? ` · last trade ${ago(lastTrade)} ago` : ""}
+                    {p.age_seconds != null ? ` · ${dur(p.age_seconds)} old` : ""}
+                    {p.tx_count != null ? ` · ${num(p.tx_count)}${p.tx_count_exact ? "" : "+"} txs` : ""}
+                    {(p.labels ?? []).slice(0, 2).map((l) => (
+                      <span key={`${l.label}:${l.source}`} className="qchip"
+                            title={l.source === "tracked as"
+                              ? "The name somebody saved this wallet under in their own list"
+                              : `per ${l.source}`}>
+                        {l.source === "tracked as" ? `tracked as ${l.label}` : l.label}
+                      </span>
+                    ))}
+                  </div>
                 </div>
-                <div className="wd-meta"
-                     title={`RayTrack first saw it ${stamp(p.first_observed)}; last ${stamp(p.last_observed)}${p.age_basis ? ` · age: ${p.age_basis}` : ""}`}>
-                  {seenWords(p.first_observed, p.last_observed)}
-                  {lastTrade ? ` · last trade ${ago(lastTrade)} ago` : ""}
-                  {p.age_seconds != null ? ` · ${dur(p.age_seconds)} old` : ""}
-                  {p.tx_count != null ? ` · ${num(p.tx_count)}${p.tx_count_exact ? "" : "+"} txs` : ""}
-                  {(p.labels ?? []).slice(0, 2).map((l) => (
-                    <span key={`${l.label}:${l.source}`} className="qchip"
-                          title={l.source === "tracked as"
-                            ? "The name somebody saved this wallet under in their own list"
-                            : `per ${l.source}`}>
-                      {l.source === "tracked as" ? `tracked as ${l.label}` : l.label}
-                    </span>
-                  ))}
+                <div className="wd-sum-aside">
+                  <div className="wd-verdict"><VerdictWord q={q} /></div>
+                  <div className="wd-tools">
+                    <Copy value={`${window.location.origin}/admin/wallets/${w.chain}/${w.address}`}
+                          label="Copy link" />
+                    {link && (
+                      <a className="button-link ghost tiny" href={link} target="_blank" rel="noreferrer">Explorer ↗</a>
+                    )}
+                    <MoreMenu chain={w.chain} address={w.address} status={status}
+                              watcher={watcher.status} label={nick ?? short(w.address, 6, 4)}
+                              roster={q?.roster} onDone={reload} />
+                  </div>
                 </div>
               </div>
-              <div className="detail-actions">
-                {/* Owner section 39: [Track] opens the small in-page
-                    modal and tracks through the ONE service. */}
-                <button className="primary" aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>Track</button>
-                {trackOpen && (
-                  <TrackWalletModal chain={w.chain} address={w.address}
-                                    onClose={() => setTrackOpen(false)}
-                                    onTracked={() => d.reload()} />
-                )}
-                {/* Owner section 9: what changed since the last checkup.
-                    Its result is ONE panel under the figure strip. */}
-                <CheckupButton chain={w.chain} address={w.address} status={ck.data}
-                               onStarted={() => ck.reload()} />
-                <Copy value={`${window.location.origin}/admin/wallets/${w.chain}/${w.address}`}
-                      label="Copy link" />
-                {link && (
-                  <a className="button-link" href={link} target="_blank" rel="noreferrer">Explorer ↗</a>
-                )}
-                <MoreMenu chain={w.chain} address={w.address} status={status}
-                          watcher={watcher.status} label={nick ?? short(w.address, 6, 4)}
-                          roster={q?.roster} onDone={reload} />
+
+              {/* A dormant wallet's evidence LEADS its figures (hardening
+                  brief, Part 22), in one line; the full panel is in Full
+                  analysis. Every clause is left out when not recorded. */}
+              {w.dormant?.applies && (
+                <section id="dormancy" className="wd-sum-line">
+                  <DormantLine chain={w.chain} d={w.dormant} />
+                </section>
+              )}
+
+              <div className="wd-sum-body">
+                <section id="money" className="wd-sum-figs">
+                  {/* What the ledger is waiting on, said above the numbers
+                      it explains -- a figure left out beside a running read
+                      is a different fact from one left out with none. */}
+                  {bf && bfState && bfState !== "COMPLETE" && (
+                    <p className="gap-note wd-bf">
+                      {reading ? (
+                        <>
+                          <b>Reading this wallet's history</b> ({bfState.toLowerCase()}
+                          {bf.provider ? ` · ${bf.provider}` : ""}
+                          {bf.tx_seen ? ` · ${bf.tx_seen.toLocaleString()} transactions so far` : ""}).
+                          The figures fill in as it lands; this page re-checks every 10s.
+                        </>
+                      ) : bfState === "PARTIAL" ? (
+                        <>
+                          <b>History read part-way</b>
+                          {bf.tx_seen ? ` — ${bf.tx_seen.toLocaleString()} transactions, ${(bf.trades_new ?? 0).toLocaleString()} trades recorded` : ""}.
+                          {bf.stopped ? ` ${bf.stopped}.` : ""} Figures cover what was read.
+                        </>
+                      ) : bfState === "FAILED" || bfState === "RATE_LIMITED" ? (
+                        <><b>History read {bfState === "RATE_LIMITED" ? "rate-limited" : "failed"}</b>
+                          {bf.error ? ` — ${bf.error}` : ""}. It retries on its own.</>
+                      ) : (
+                        <><b>History not read yet.</b> Figures are what alerts recorded.</>
+                      )}
+                    </p>
+                  )}
+                  <WalletKpis f={w.financials} p={w.performance} q={q}
+                              mode={w.profile?.coverage_mode ?? q?.coverage_mode} />
+                  <ConfidenceLine f={w.financials} p={w.performance} q={q} r={w.reconciliation} />
+                </section>
+                <div className="wd-sum-side">
+                  {matters && (
+                    <div className="wd-matters">
+                      <h2>Why it matters</h2>
+                      <p>{matters.text}</p>
+                    </div>
+                  )}
+                  {/* Two EQUAL actions (the reference). Track opens the
+                      small in-page modal and tracks through the ONE service
+                      (owner section 39); Run recent checkup (section 9)
+                      opens its ONE panel under the card. */}
+                  <div className="detail-actions wd-acts">
+                    <button className="wd-act" aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>
+                      <Icon name="usercheck" size={18} />
+                      <span>{p.tracked ? "Tracking settings" : "Track wallet"}</span>
+                    </button>
+                    <CheckupButton className="wd-act" icon chain={w.chain} address={w.address}
+                                   status={ck.data}
+                                   onStarted={() => { setCkAsked(true); ck.reload(); }} />
+                  </div>
+                  {trackOpen && (
+                    <TrackWalletModal chain={w.chain} address={w.address}
+                                      onClose={() => setTrackOpen(false)}
+                                      onTracked={() => d.reload()} />
+                  )}
+                </div>
               </div>
-              <section id="found" className="wd-found-row">
-                <FoundLine chain={w.chain} d={w.discovery_context} />
-              </section>
             </div>
 
-            {/* What the ledger is waiting on, said above the numbers it
-                explains -- a figure left out beside a running read is a
-                different fact from one left out with none. */}
-            {bf && bfState && bfState !== "COMPLETE" && (
-              <p className="gap-note wd-line">
-                {reading ? (
-                  <>
-                    <b>Reading this wallet's history</b> ({bfState.toLowerCase()}
-                    {bf.provider ? ` · ${bf.provider}` : ""}
-                    {bf.tx_seen ? ` · ${bf.tx_seen.toLocaleString()} transactions so far` : ""}).
-                    The figures fill in as it lands; this page re-checks every 10s.
-                  </>
-                ) : bfState === "PARTIAL" ? (
-                  <>
-                    <b>History read part-way</b>
-                    {bf.tx_seen ? ` — ${bf.tx_seen.toLocaleString()} transactions, ${(bf.trades_new ?? 0).toLocaleString()} trades recorded` : ""}.
-                    {bf.stopped ? ` ${bf.stopped}.` : ""} Figures cover what was read.
-                  </>
-                ) : bfState === "FAILED" || bfState === "RATE_LIMITED" ? (
-                  <><b>History read {bfState === "RATE_LIMITED" ? "rate-limited" : "failed"}</b>
-                    {bf.error ? ` — ${bf.error}` : ""}. It retries on its own.</>
-                ) : (
-                  <><b>History not read yet.</b> Figures are what alerts recorded.</>
-                )}
-              </p>
-            )}
-
-            {/* A dormant wallet's evidence leads (hardening brief, Part 22),
-                in one line; the full panel is in Full analysis. */}
-            {w.dormant?.applies && (
-              <section id="dormancy">
-                <DormantLine chain={w.chain} d={w.dormant} />
-              </section>
-            )}
-
-            <section id="money">
-              <WalletKpis f={w.financials} p={w.performance}
-                          mode={w.profile?.coverage_mode ?? q?.coverage_mode} />
-              <ConfidenceLine f={w.financials} p={w.performance} q={q} r={w.reconciliation} />
+            {/* Provenance, ONE quiet line under the card: what RayTrack saw,
+                where and when ("last seen on" only when it differs). */}
+            <section id="found" className="wd-prov">
+              <FoundLine chain={w.chain} d={w.discovery_context} />
             </section>
 
-            {(ckRunning || ck.data?.result || ck.data?.state === "INTERRUPTED") && (
-              <section id="checkup">
+            {ckShown && (
+              <section id="checkup" className="wd-ck">
                 <CheckupPanel chain={w.chain} s={ck.data} />
               </section>
             )}
 
             <div className="wd-pair">
               <section id="quality">
-                <WalletWhy q={q} />
+                <WalletWhy q={q} said={matters && { ...matters, verdict: verdictSaid }} />
               </section>
               <section id="windows">
                 <WalletWindows p={w.performance} />

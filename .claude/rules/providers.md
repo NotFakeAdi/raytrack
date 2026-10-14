@@ -31,6 +31,7 @@ this table.
 **The backfill is bounded, idempotent and checkpointed.**
 - Bounded: `BACKFILL_MAX_PAGES` (default 6) pages per run and
   `BACKFILL_MAX_DAYS` (default 365). Nothing follows counterparties.
+  EXCEPT a dormant read (below): no age bound, a page ceiling instead.
 - Idempotent: every row it writes has a natural key, so a page read twice
   adds nothing.
 - Checkpointed: `newest_ref` stops a re-run at what it already read, and
@@ -51,7 +52,13 @@ this table.
 COMPLETE, FAILED and RATE_LIMITED.
 - `reached_start` means everything inside the bound was read.
   `detail.age_bounded` says the cut was the bound, not the wallet's first
-  transaction.
+  transaction; `detail.age_bound_ts` is WHERE (`coverage_start` reads it,
+  never today's setting) and `detail.bound_ts` the bound each pass used
+  (None = none). An age-bounded read is COMPLETE and NOT whole history:
+  `wallet_backfill.full_history` is the ONE "whole history" predicate
+  (`wallet_terminal.history_complete` calls it) and `history_coverage`
+  the one describer (from/to dates, why it stopped, missing data,
+  unpriced trades; a row never requested is "not read yet", never empty).
 - Coverage (`coverage_start`) feeds `_observed_from`. A wallet read to its
   first transaction has every period COMPLETE (`history_complete`); a
   PARTIAL one is judged only over the window it read.
@@ -182,13 +189,39 @@ due whatever its `attempts`: counting 429s against MAX_ATTEMPTS had
 dropped 132 wallets for good. `/health` providers.backfill
 `waiting_by_tier` is the line.
 
-**Dormant wallets read deepest (section 21).** A read whose `reason` starts
-`dormant` (set by `request(dormant=True)`, or found by
-`registry.known_dormant`, and kept across later requests) goes first among
+**Dormant wallets read deepest (section 21; full history, the 2026-10-14
+brief).** A read whose `reason` starts `dormant` (set by
+`request(dormant=True)`, or found by `registry.known_dormant` -- asked at
+EVERY priority now -- and kept across later requests) goes first among
 background reads after never-read wallets, reads `DORMANT_PASS_PAGES` (5) a
-pass, resumes to `DORMANT_BACKFILL_MAX_PAGES` (30), and may queue to twice
-`BACKGROUND_QUEUE_CAP`. The hourly allowance and FIRST_READ_RESERVE are
-UNCHANGED: priority moves which wallet gets the hour, never how many pages.
+pass, resumes to `dormant_ceiling()` = max(`DORMANT_BACKFILL_MAX_PAGES`
+(200), `BACKFILL_MAX_TOTAL_PAGES`) at every priority (counted past
+`detail.reopened.base_pages`), and may queue to twice `BACKGROUND_QUEUE_CAP`.
+It has NO age bound (`DORMANT_BACKFILL_MAX_DAYS`, 0 = none). At the ceiling
+it is PARTIAL, "older history exists" -- never COMPLETE without the first
+transaction. A dormant RESUME on a day-budgeted provider (Zerion: Base/BNB
+history) waits while under half the day is left (`_day_budget_low`). The
+hourly allowance and FIRST_READ_RESERVE are UNCHANGED: priority moves which
+wallet gets the hour, never how many pages.
+- **`dormant_sweep`** (every 30 min, own clock in `worker`, in a thread,
+  only under HALF the cap, `DORMANT_SWEEP_BATCH` 8, exchanges skipped) over
+  `registry.dormant_population()`: marks every dormant wallet's existing
+  read dormant, queues never-read ones (P4, `requested_by="dormant_sweep"`),
+  then `reopen_dormant`s legacy age-bounded reads (re-walked from the
+  NEWEST transaction: the stored cursor skipped the crossing page's dropped
+  half; `newest_ts`/`newest_ref`/`cursor` cleared, `oldest_ts` kept; state
+  PARTIAL with a turn, so it is a resume behind never-read wallets and
+  under FIRST_READ_RESERVE), then stopped PARTIALs under today's ceiling,
+  then reads FAILED for a day. A reopened read is demoted to background
+  (priority >= 4) and its `requested_by` reset (a tracked-refresh marker
+  would cut it to one page). Reopened PARTIALs are not in
+  `queued_background()`; the batch (8 per 30 min) is their bound.
+- `_make_scan_room` never drops a dormant read (`reason NOT LIKE ?`).
+- /health `providers.backfill.dormant`: the population's coverage as the
+  last sweep measured it (None until it ran -- not zero), reads by state,
+  the ceiling and the bound. LIMITATION: price history (Alchemy ~200+ days,
+  CoinGecko demo 365) leaves years-old legs UNPRICED; Base/BNB depend on
+  Zerion's 300 calls a day.
 
 **Alchemy pages by `pageKey`.** The cursor is JSON (per direction: key,
 done, `again`; plus `below`, the block floor already released). "from" and

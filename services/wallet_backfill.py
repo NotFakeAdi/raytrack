@@ -154,8 +154,15 @@ def discovery_max_total_pages() -> int:
 #   * goes first among background reads of its kind (`next_job`), after
 #     never-read wallets (first reads still beat resumes);
 #   * reads DORMANT_PASS_PAGES a pass (5, against Discovery's 3);
-#   * resumes up to `dormant_max_total_pages()` (30 = ~3,000 Solana
-#     transactions, against Discovery's 9), whoever queued it;
+#   * resumes up to `dormant_ceiling()` (200 pages = ~20,000 Solana
+#     transactions, against Discovery's 9), whoever queued it and at EVERY
+#     priority -- an opened (1) or tracked (2) dormant wallet used to fall
+#     into the generic 60-page rule, so the ceiling did not follow dormancy;
+#   * is NOT cut at BACKFILL_MAX_DAYS (the 2026-10-14 brief: "reconstruct
+#     as much historical trading history as configured providers allow,
+#     including years ago"). `dormant_max_days()` is 0 = no age bound;
+#     the bound each read used is stored (`detail.bound_ts`) so coverage
+#     never recomputes it from today's setting;
 #   * may queue past BACKGROUND_QUEUE_CAP, up to twice it.
 #
 # WHAT DOES NOT CHANGE: the hourly Helius allowance. Every dormant page is
@@ -163,18 +170,70 @@ def discovery_max_total_pages() -> int:
 # (40 pages ~ 48 Helius calls an hour) and the FIRST_READ_RESERVE inside it.
 # Helius answers ~35% of the shared key's calls with a rate limit on a bad
 # hour, and the same key carries the webhooks, so the priority moves WHICH
-# wallet gets the hour's pages, never how many there are. A 30-page dormant
-# read costs ~36 Helius calls over its life, spread over at least an hour.
+# wallet gets the hour's pages, never how many there are. A 200-page
+# dormant read costs ~240 Helius calls over its life, spread over at least
+# five hours of the background allowance -- the ceiling is what bounds the
+# store growth and the time, never an unlimited crawl. On a DAY-budgeted
+# provider (Zerion, 300 calls a day: Base and BNB history) a dormant RESUME
+# also waits while under half the day is left (`_day_budget_low`), so the
+# deep reads never take what scans and investigations need.
 DORMANT_REASON = "dormant"        # `reason` prefix that marks a dormant read
 DORMANT_PASS_PAGES = 5
+#: A dormant resume on a day-budgeted provider runs only while more than
+#: this share of the provider's day is left.
+DORMANT_DAY_BUDGET_SHARE = 0.5
 
 
 def dormant_max_total_pages() -> int:
-    return _int_env("DORMANT_BACKFILL_MAX_PAGES", 30)
+    return _int_env("DORMANT_BACKFILL_MAX_PAGES", 200)
+
+
+def dormant_ceiling() -> int:
+    """The page ceiling of a dormant read at any priority: its own, and
+    never below the ordinary one an opened wallet would get."""
+    return max(dormant_max_total_pages(), max_total_pages())
+
+
+def dormant_max_days() -> int:
+    """How far back a dormant read goes, in days. 0 (the default) is no age
+    bound: the read stops at the wallet's first transaction or the page
+    ceiling. `_int_env` cannot express 0, so this reads it itself."""
+    try:
+        return max(0, int(os.environ.get("DORMANT_BACKFILL_MAX_DAYS") or 0))
+    except ValueError:
+        return 0
+
+
+def _bound_for(row: dict | None, now: int) -> int | None:
+    """The oldest timestamp this read keeps, or None for no age bound."""
+    if is_dormant_job(row):
+        days = dormant_max_days()
+        return None if days <= 0 else now - days * 86400
+    return now - max_days() * 86400
 
 
 def is_dormant_job(job: dict | None) -> bool:
     return str((job or {}).get("reason") or "").startswith(DORMANT_REASON)
+
+
+def _day_budget_low(job: dict) -> bool:
+    """A dormant RESUME whose provider has a daily call budget (Zerion: 300,
+    40 kept for investigations) waits while under DORMANT_DAY_BUDGET_SHARE
+    of the day is left: 200 pages a wallet would otherwise spend the whole
+    day on one Base wallet. First reads and investigations are not held."""
+    if (not is_dormant_job(job) or int(job.get("priority") or 5) < 3
+            or job.get("state") != PARTIAL):
+        return False
+    prov_name = (engine.decode(job.get("detail")) or {}).get("provider")
+    try:
+        from providers import registry
+        prov = registry.PROVIDERS.get(prov_name or "")
+        budget = prov.day_budget if prov else None
+        left = prov.remaining() if prov else None
+    except Exception:                                        # noqa: BLE001
+        return False
+    return bool(budget and left is not None
+                and left < budget * DORMANT_DAY_BUDGET_SHARE)
 
 
 def pass_pages(job: dict) -> int:
@@ -244,9 +303,10 @@ def scan_line_waiting() -> int:
 def _make_scan_room() -> bool:
     """True when the scan line can take one more wallet -- at once when it
     is under SCAN_LINE_MAX, otherwise after dropping its OLDEST row that has
-    never run and is not a tracked wallet's. False when nothing could go
-    (every waiting row has run before, or is tracked): the request is then
-    refused out loud rather than growing the line past its ceiling.
+    never run and is neither a tracked nor a dormant wallet's. False when
+    nothing could go (every waiting row has run before, or is tracked or
+    dormant): the request is then refused out loud rather than growing the
+    line past its ceiling.
 
     SELECT, then DELETE by key: Postgres has no DELETE ... LIMIT. The DELETE
     repeats the never-run guard, so a row the worker claimed in between is
@@ -261,15 +321,25 @@ def _make_scan_room() -> bool:
         tracked = []
     skip = (f" AND wallet NOT IN ({','.join('?' * len(tracked))})"
             if tracked else "")
+    # NEVER A DORMANT WALLET'S READ (the 2026-10-14 brief: dormant wallets
+    # are kept for good, whatever their quality). A scan's dormant holder
+    # waiting for its deep read was the line's oldest row like any other,
+    # and dropping it left the one wallet that most needs its past unread.
+    # A bound parameter, not a literal '%': `engine.to_pyformat` doubles
+    # literal percents for Postgres.
+    not_dormant = " AND COALESCE(reason,'') NOT LIKE ?"
+    dorm = DORMANT_REASON + "%"
     oldest = engine.query(
         f"SELECT chain, wallet FROM wallet_backfills WHERE {SCAN_LINE_WHERE} "
-        f"AND started_ts IS NULL AND finished_ts IS NULL{skip} "
-        f"ORDER BY requested_ts ASC, wallet ASC LIMIT 5", tuple(tracked)) or []
+        f"AND started_ts IS NULL AND finished_ts IS NULL{not_dormant}{skip} "
+        f"ORDER BY requested_ts ASC, wallet ASC LIMIT 5",
+        (dorm, *tracked)) or []
     for r in oldest:
         if engine.affected(
                 f"DELETE FROM wallet_backfills WHERE chain=? AND wallet=? AND "
                 f"{SCAN_LINE_WHERE} AND started_ts IS NULL "
-                f"AND finished_ts IS NULL", (r["chain"], r["wallet"])):
+                f"AND finished_ts IS NULL{not_dormant}",
+                (r["chain"], r["wallet"], dorm)):
             _scan_line["dropped"] += 1
             return True
     return False
@@ -342,6 +412,289 @@ def registry_sweep(limit: int = REGISTRY_SWEEP_BATCH) -> int:
             break
         n += 1
     return n
+
+
+# EVERY DORMANT WALLET'S WHOLE HISTORY, AS FAR AS THE PROVIDERS GO (the
+# 2026-10-14 brief: "for dormant wallets reconstruct as much historical
+# trading history as configured providers allow, including years ago ...
+# never mark partial history complete"). Dormant reads existed only when
+# some other producer happened to ask -- a scan, the registry sweep, an
+# investigation -- so an EVM wallet dormant-alerted months ago, or one
+# known dormant only from a verdict, was never read, and every read made
+# before the age bound was lifted stayed cut at 365 days for good.
+#
+# `dormant_sweep`, every DORMANT_SWEEP_EVERY on its own clock in `worker`,
+# over `registry.dormant_population()` (THE definition of a dormant wallet,
+# shared with `known_dormant` and the Dormant page):
+#   1. marks every dormant wallet's existing read dormant (`reason`), so its
+#      next pass has no age bound and the dormant ceiling;
+#   2. queues never-read dormant wallets (priority 4, below every scan);
+#   3. reopens reads cut at the old age bound (`reopen_dormant`), then
+#      resumes reads stopped short of today's dormant ceiling, then retries
+#      reads that failed more than a day ago.
+# Bounded on every side: DORMANT_SWEEP_BATCH a pass, only while the
+# background queue is under HALF its cap (like `registry_sweep`, so a
+# dormant backlog never blocks a scan's wallets), exchanges skipped, every
+# Solana page still under the hourly allowance, every Zerion resume under
+# `_day_budget_low`. What it measured is /health providers.backfill.dormant.
+DORMANT_SWEEP_EVERY = 30 * 60
+DORMANT_SWEEP_BATCH = 8
+DORMANT_SWEEP_PRIORITY = 4
+DORMANT_SWEEP_BY = "dormant_sweep"
+DORMANT_SWEEP_REASON = "full history"
+#: A failed dormant read is retried no sooner than this after it failed.
+DORMANT_RETRY_FAILED_AFTER = 86400
+_dormant_state: dict = {"measured_at": None, "coverage": None,
+                        "queued": 0, "reopened": 0, "resumed": 0,
+                        "retried": 0, "marked": 0, "why": None}
+
+#: How each dormant wallet's history stands, one word per wallet: the
+#: classes the Dormant page and /health count (`coverage_class`).
+COVERAGE_CLASSES = ("full", "partial", "age_bounded", "rereading", "queued",
+                    "failed", "not_read")
+
+
+def coverage_class(cov: dict | None) -> str:
+    """One `history_coverage` answer as one of COVERAGE_CLASSES."""
+    if not cov:
+        return "not_read"
+    if cov.get("full"):
+        return "full"
+    state = cov.get("state")
+    if state == NOT_STARTED:
+        return "not_read"
+    if cov.get("age_bounded"):
+        return "age_bounded"
+    if cov.get("reopened") and state != COMPLETE:
+        return "rereading"
+    if state == FAILED:
+        return "failed"
+    if not cov.get("pages") and state in (QUEUED, RUNNING, RATE_LIMITED):
+        return "queued"
+    return "partial"
+
+
+def _dormant_reason(reason) -> str:
+    reason = str(reason or "history")
+    return (reason if reason.startswith(DORMANT_REASON)
+            else f"{DORMANT_REASON}: {reason}")
+
+
+def _reopen_kind(row: dict, now: int) -> str | None:
+    """What `reopen_dormant` would do with this read, or None.
+
+    "age_bound": cut at the old age bound -- re-walked from the newest
+    transaction, because the stored cursor points past the crossing
+    page's dropped older half (resuming from it would leave a silent gap).
+    "resume": PARTIAL, stopped (no resume time) below today's dormant
+    ceiling, and not because the provider had nothing older.
+    "retry": FAILED for good more than DORMANT_RETRY_FAILED_AFTER ago."""
+    detail = row.get("detail") or {}
+    if isinstance(detail, str):
+        detail = engine.decode(detail) or {}
+    state = row.get("state")
+    if state == RUNNING:
+        return None
+    if detail.get("age_bounded"):
+        return "age_bound"
+    if state == PARTIAL and row.get("next_run_ts") is None:
+        if detail.get("more_history") == "unavailable":
+            return None
+        base = int((detail.get("reopened") or {}).get("base_pages") or 0)
+        if int(row.get("pages") or 0) - base >= dormant_ceiling():
+            return None
+        return "resume"
+    if (state == FAILED and int(row.get("attempts") or 0) >= MAX_ATTEMPTS
+            and int(row.get("finished_ts") or 0)
+            < now - DORMANT_RETRY_FAILED_AFTER):
+        return "retry"
+    return None
+
+
+@safe(False)
+def reopen_dormant(chain: str, wallet: str, now: int | None = None) -> bool:
+    """Put a dormant wallet's stopped read back in the line. True when it
+    was re-queued (`_reopen_kind` says which way), False when there was
+    nothing to reopen (no read, whole history read, running, waiting its
+    turn already, at today's ceiling).
+
+    Always a BACKGROUND read afterwards (priority 4 or below): an old
+    investigation's priority 1 would otherwise crawl 200 pages outside the
+    hourly allowance. A tracked wallet is still tier 1 at pick time
+    (`_tier_sql`). `requested_by` is reset, so a row last queued by the
+    tracked refresh is not cut to its one page."""
+    chain = (chain or "").lower()
+    addr = norm_address(chain, wallet)
+    row = get(chain, addr)
+    if not row:
+        return False
+    t = int(now or _now())
+    kind = _reopen_kind(row, t)
+    if not kind:
+        return False
+    detail = engine.decode(row.get("detail")) or {}
+    priority = max(int(row.get("priority") or 5), DORMANT_SWEEP_PRIORITY)
+    reason = _dormant_reason(row.get("reason"))
+    if kind == "age_bound":
+        cut = coverage_start({**row, "detail": detail})
+        for k in ("stopped", "age_bounded", "age_bound_ts", "more_history",
+                  "resume"):
+            detail.pop(k, None)
+        detail["reopened"] = {"at": t, "why": "dormant: age bound lifted",
+                              "base_pages": int(row.get("pages") or 0),
+                              "cut_at": cut,
+                              "newest_ts": row.get("newest_ts")}
+        # `oldest_ts` stays: it is what the earlier read proves, and the
+        # re-walk only ever moves it older. `newest_ts` is cleared with
+        # `newest_ref`, so the walk's first page sets both again -- kept,
+        # a walk finding nothing newer would never set the mark, and every
+        # later run would re-walk the whole history from the top.
+        # PARTIAL with a turn, not QUEUED: the wallet HAS history, so its
+        # re-walk is a resume -- after never-read wallets in `next_job` and
+        # held back under FIRST_READ_RESERVE, like every other resume.
+        return bool(engine.affected(
+            "UPDATE wallet_backfills SET state=?, priority=?, reason=?, "
+            "requested_by=?, requested_ts=?, next_run_ts=?, reached_start=0, "
+            "cursor=NULL, newest_ref=NULL, newest_ts=NULL, attempts=0, "
+            "error=NULL, detail=? WHERE chain=? AND wallet=? AND state<>?",
+            (PARTIAL, priority, reason, DORMANT_SWEEP_BY, t, t,
+             engine.encode(detail), chain, addr, RUNNING)))
+    detail.pop("resume", None)
+    if kind == "resume":
+        return bool(engine.affected(
+            "UPDATE wallet_backfills SET priority=?, reason=?, requested_by=?, "
+            "next_run_ts=?, detail=? WHERE chain=? AND wallet=? AND state=? "
+            "AND next_run_ts IS NULL",
+            (priority, reason, DORMANT_SWEEP_BY, t, engine.encode(detail),
+             chain, addr, PARTIAL)))
+    return bool(engine.affected(
+        "UPDATE wallet_backfills SET state=?, priority=?, reason=?, "
+        "requested_by=?, requested_ts=?, next_run_ts=?, attempts=0 "
+        "WHERE chain=? AND wallet=? AND state=?",
+        (QUEUED, priority, reason, DORMANT_SWEEP_BY, t, t, chain, addr,
+         FAILED)))
+
+
+def _rows_for(chain: str, wallets: list) -> dict:
+    """{wallet: wallet_backfills row} for many wallets of one chain."""
+    out: dict = {}
+    for i in range(0, len(wallets), 500):
+        part = wallets[i:i + 500]
+        for r in engine.query(
+                "SELECT * FROM wallet_backfills WHERE chain=? AND wallet IN "
+                f"({','.join('?' for _ in part)})", (chain, *part)) or []:
+            out[r["wallet"]] = r
+    return out
+
+
+def dormant_sweep(limit: int = DORMANT_SWEEP_BATCH,
+                  now: int | None = None) -> int:
+    """Mark, queue and reopen dormant wallets' history reads (see above).
+    Returns how many reads it put in the line."""
+    from data import registry as _reg
+    t = int(now or _now())
+    try:
+        from audit.known_services import is_service as _svc
+    except Exception:                                        # noqa: BLE001
+        _svc = None
+    pop = _reg.dormant_population() or {}
+    by_chain: dict = {}
+    for (ch, w), info in pop.items():
+        if ch in CHAINS and w and not (_svc and _svc(ch, w)):
+            by_chain.setdefault(ch, {})[w] = info
+    never: list = []
+    reopen: dict = {"age_bound": [], "resume": [], "retry": []}
+    counts = {k: 0 for k in COVERAGE_CLASSES}
+    marked = 0
+    for ch, members in by_chain.items():
+        wallets = sorted(members)
+        rows = _rows_for(ch, wallets)
+        # 1. Every existing read of a dormant wallet carries the mark: its
+        # next pass has no age bound and the dormant ceiling. `||` is
+        # portable; the reason is TEXT on both backends.
+        stale = [w for w, r in rows.items() if not is_dormant_job(r)]
+        for i in range(0, len(stale), 500):
+            part = stale[i:i + 500]
+            marked += engine.affected(
+                f"UPDATE wallet_backfills SET reason=? || COALESCE(reason, "
+                f"'history') WHERE chain=? AND wallet IN "
+                f"({','.join('?' for _ in part)}) AND COALESCE(reason,'') "
+                f"NOT LIKE ?", (f"{DORMANT_REASON}: ", ch, *part,
+                                DORMANT_REASON + "%")) or 0
+        for w in wallets:
+            r = rows.get(w)
+            cov = history_coverage(r)
+            counts[coverage_class(cov)] += 1
+            if not r:
+                never.append((-(members[w].get("last_ts") or 0), ch, w))
+                continue
+            kind = _reopen_kind(r, t)
+            if kind:
+                reopen[kind].append((int(r.get("finished_ts") or 0), ch, w))
+    _dormant_state.update(
+        measured_at=t, marked=marked,
+        coverage={"population": sum(len(m) for m in by_chain.values()),
+                  **counts})
+    room = BACKGROUND_QUEUE_CAP // 2
+    n = 0
+    if queued_background() >= room:
+        _dormant_state.update(queued=0, reopened=0, resumed=0, retried=0,
+                              why=(f"the background line is at half its cap "
+                                   f"({room}); nothing queued this pass"))
+        return 0
+    queued = 0
+    for _, ch, w in sorted(never):
+        if n >= limit or queued_background() >= room:
+            break
+        got = request(ch, w, priority=DORMANT_SWEEP_PRIORITY, dormant=True,
+                      reason=DORMANT_SWEEP_REASON,
+                      requested_by=DORMANT_SWEEP_BY)
+        if got.get("state") == NOT_QUEUED:
+            break
+        n += 1
+        queued += 1
+    done = {"age_bound": 0, "resume": 0, "retry": 0}
+    for kind in ("age_bound", "resume", "retry"):
+        for _, ch, w in sorted(reopen[kind]):
+            if n >= limit or queued_background() >= room:
+                break
+            if reopen_dormant(ch, w, now=t):
+                n += 1
+                done[kind] += 1
+    _dormant_state.update(queued=queued, reopened=done["age_bound"],
+                          resumed=done["resume"], retried=done["retry"],
+                          why=None)
+    return n
+
+
+def dormant_health() -> dict:
+    """The dormant history reads on /health: what the last sweep measured
+    over the whole dormant population (None until a sweep ran in this
+    process -- not measured, never zero), the reads by state now, and the
+    limits they run under."""
+    try:
+        by_state = {r["state"]: int(r["n"]) for r in engine.query(
+            "SELECT state, COUNT(*) AS n FROM wallet_backfills WHERE "
+            "reason LIKE ? GROUP BY state", (DORMANT_REASON + "%",)) or []}
+    except Exception:                                        # noqa: BLE001
+        by_state = None
+    cov = _dormant_state.get("coverage")
+    return {"population": (cov or {}).get("population"),
+            "coverage": cov, "measured_at": _dormant_state.get("measured_at"),
+            "measured_why": (None if cov else
+                             "measured by the dormant sweep, which has not "
+                             "run in this process yet -- not zero"),
+            "reads_by_state": by_state,
+            "last_pass": {k: _dormant_state.get(k) for k in (
+                "queued", "reopened", "resumed", "retried", "marked", "why")},
+            "ceiling_pages": dormant_ceiling(),
+            "pass_pages": DORMANT_PASS_PAGES,
+            "max_days": dormant_max_days() or None,
+            "age_bound": ("none" if not dormant_max_days()
+                          else f"{dormant_max_days()} days"),
+            "sweep_every_s": DORMANT_SWEEP_EVERY,
+            "sweep_batch": DORMANT_SWEEP_BATCH,
+            "day_budget_share": DORMANT_DAY_BUDGET_SHARE}
 
 
 # A TRACKED WALLET'S NEWEST HISTORY IS RE-READ ON A CLOCK (owner, 2026-10-10:
@@ -613,6 +966,13 @@ def coverage_start(row: dict | None) -> int | None:
     detail = row.get("detail") or {}
     if isinstance(detail, str):
         detail = engine.decode(detail) or {}
+    # The bound the read ACTUALLY used, stored by `run` since the dormant
+    # bound was lifted: recomputing it from today's BACKFILL_MAX_DAYS
+    # moved an old cut whenever the setting changed. Legacy rows (no
+    # `age_bound_ts`) fall back to the old arithmetic.
+    if detail.get("age_bound_ts") and (detail.get("stopped") == "age_bound"
+                                       or detail.get("age_bounded")):
+        return int(detail["age_bound_ts"])
     if detail.get("stopped") == "age_bound" and row.get("finished_ts"):
         return int(row["finished_ts"]) - max_days() * 86400
     if row.get("oldest_ts"):
@@ -622,6 +982,145 @@ def coverage_start(row: dict | None) -> int | None:
     if row.get("reached_start") and row.get("finished_ts"):
         return int(row["finished_ts"])
     return None
+
+
+def full_history(d: dict | None) -> bool:
+    """Was this wallet's WHOLE history read -- to its first transaction,
+    not to an age bound or a page ceiling?
+
+    THE ONE PREDICATE. The raw state cannot answer it: an age-bounded read
+    is COMPLETE (everything inside the bound was read) and its history is
+    still not whole. `wallet_terminal.history_complete` and every coverage
+    cell (`history_coverage`) read this, so no surface can call a partial
+    read complete. Takes a status/row (with `detail`, decoded or not) or
+    the profile's backfill dict (`reached_start`, `age_bounded`)."""
+    if not d:
+        return False
+    detail = d.get("detail") or {}
+    if isinstance(detail, str):
+        detail = engine.decode(detail) or {}
+    bounded = bool(d.get("age_bounded") or detail.get("age_bounded"))
+    return bool(d.get("reached_start")) and not bounded
+
+
+def _day_of(ts) -> str:
+    try:
+        return time.strftime("%Y-%m-%d", time.gmtime(int(ts)))
+    except (TypeError, ValueError, OverflowError):
+        return "an unknown date"
+
+
+def history_coverage(row: dict | None, *, chain: str | None = None,
+                     trades: int | None = None,
+                     unpriced: int | None = None,
+                     providers: list | None = None) -> dict:
+    """How much of one wallet's history is read, in words a cell can print.
+
+    {state, from_ts, to_ts, full, pages, tx_seen, trades_new, more_history,
+    bound_ts, why, missing: [..], trades, unpriced_trades}. `row` is a
+    `wallet_backfills` row or a `status()` dict; None means no read was
+    ever requested -- "not read yet", never "no history". `trades` /
+    `unpriced` are the wallet's recorded trades and how many carry no USD
+    (a leg with no native price within 2h is UNPRICED, never $0).
+    `providers` is the history plan (`registry.plan(chain, "history")`)
+    when the caller has it: with nothing usable the cell names why, with
+    the env var, instead of "not read yet".
+
+    Never says "whole" unless `full_history` does. Only describes: no
+    arithmetic of its own beyond `coverage_start`.
+    """
+    missing: list = []
+    out = {"state": NOT_STARTED, "from_ts": None, "to_ts": None,
+           "full": False, "pages": 0, "tx_seen": 0, "trades_new": 0,
+           "more_history": None, "bound_ts": None, "age_bounded": False,
+           "reopened": False, "why": "not read yet",
+           "missing": missing, "trades": trades,
+           "unpriced_trades": unpriced}
+    if trades and unpriced:
+        missing.append(f"{unpriced} of {trades} trades unpriced: no native "
+                       "price within 2h of the trade")
+    unusable = [p for p in (providers or []) if not p.get("usable")]
+    if providers is not None and len(unusable) == len(providers):
+        names = "; ".join(f"{p.get('provider')}: {p.get('why') or 'unavailable'}"
+                          for p in unusable) or "none configured"
+        nobody = (f"no provider can read {chain or 'this chain'}'s history "
+                  f"on this plan ({names})")
+    else:
+        nobody = None
+    if not row:
+        if nobody:
+            out["why"] = nobody
+            missing.append(nobody)
+        else:
+            missing.append("history not read yet")
+        return out
+    detail = row.get("detail") or {}
+    if isinstance(detail, str):
+        detail = engine.decode(detail) or {}
+    state = row.get("state") or NOT_STARTED
+    full = full_history({**row, "detail": detail})
+    reopened = detail.get("reopened") or {}
+    out.update(
+        state=state, from_ts=coverage_start({**row, "detail": detail}),
+        to_ts=row.get("newest_ts") or reopened.get("newest_ts"), full=full,
+        pages=int(row.get("pages") or 0), tx_seen=int(row.get("tx_seen") or 0),
+        trades_new=int(row.get("trades_new") or 0),
+        more_history=detail.get("more_history"),
+        bound_ts=detail.get("bound_ts"),
+        age_bounded=bool(detail.get("age_bounded")),
+        reopened=bool(reopened))
+    frm = out["from_ts"]
+    if full:
+        out["why"] = "read to its first transaction"
+        return out
+    if detail.get("age_bounded"):
+        cut = _day_of(frm) if frm else "the age bound"
+        out["why"] = (f"read back to {cut}, where the age bound cut it; "
+                      "older history exists")
+        missing.append(f"history before {cut}")
+        return out
+    if reopened and state in (QUEUED, RUNNING, PARTIAL, RATE_LIMITED):
+        out["why"] = ("was cut at the old age bound; re-reading from the "
+                      "newest transaction to the first"
+                      + (f" (back to {_day_of(frm)} so far)" if frm else ""))
+        missing.append("history before "
+                       + (_day_of(frm) if frm else "the old bound"))
+        return out
+    if state == FAILED:
+        out["why"] = f"read failed: {row.get('error') or 'no reason recorded'}"
+        missing.append("history: the read failed")
+        return out
+    if state == RATE_LIMITED:
+        nxt = row.get("next_run_ts")
+        out["why"] = ("rate limited; retries"
+                      + (f" at {time.strftime('%Y-%m-%d %H:%M', time.gmtime(int(nxt)))} UTC"
+                         if nxt else " later"))
+        missing.append("history: waiting on a rate-limited provider")
+        return out
+    if state in (QUEUED, RUNNING) and not out["pages"]:
+        out["why"] = "queued" if state == QUEUED else "reading now"
+        missing.append("history not read yet")
+        return out
+    if nobody and not out["pages"]:
+        out["why"] = nobody
+        missing.append(nobody)
+        return out
+    back = f"read back to {_day_of(frm)}" if frm else "partly read"
+    resume = str(detail.get("resume") or "")
+    if detail.get("more_history") == "unavailable":
+        out["why"] = (f"{back}; the provider returned nothing older, so the "
+                      "first transaction is not confirmed")
+        missing.append("history before " + (_day_of(frm) if frm else "it")
+                       + " (unconfirmed)")
+    elif "ceiling" in resume:
+        out["why"] = f"{back}; {resume}"
+        missing.append("history before " + (_day_of(frm) if frm else "it"))
+    else:
+        out["why"] = (f"{back}; older history exists"
+                      + ("; continues automatically"
+                         if row.get("next_run_ts") else ""))
+        missing.append("history before " + (_day_of(frm) if frm else "it"))
+    return out
 
 
 @safe({"state": FAILED, "why": "the store would not take the request"})
@@ -637,8 +1136,10 @@ def request(chain: str, wallet: str, *, priority: int = 5,
     backfill, not two.
 
     `dormant` marks a dormant wallet's read (see DORMANT_REASON). None asks
-    the registry, for background requests only -- a caller that already
-    knows (a Discovery run, before its sightings are written) says so.
+    the registry (`known_dormant`) at EVERY priority -- an opened or
+    tracked dormant wallet used to miss the mark, and with it the lifted
+    age bound and the dormant ceiling. A caller that already knows (a
+    Discovery run, before its sightings are written) says so.
 
     `scan` is a wallet a scan just found (a /scan or Discovery run's kept
     holders, a top-30 walk's traders). It is NOT refused by the background
@@ -654,7 +1155,7 @@ def request(chain: str, wallet: str, *, priority: int = 5,
         return {"state": FAILED, "why": "no wallet address"}
     now = _now()
     row = get(chain, addr)
-    if dormant is None and int(priority) >= 3:
+    if dormant is None and not is_dormant_job(row):
         try:
             from data import registry as _reg
             dormant = bool(_reg.known_dormant(chain, [addr]))
@@ -1832,7 +2333,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     error = None
     limited = False
     caught_up = False
-    bound = now - max_days() * 86400
+    # None for a dormant read: no age bound (`dormant_max_days`, 0 = none).
+    bound = _bound_for(row, now)
 
     for p in registry.plan(chain, "history"):
         if p["provider"] in skip:
@@ -1866,8 +2368,10 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
             caught_up = caught_up or bool(page.get("caught_up"))
             read = page["read"]
             # Keep only what is inside the age bound. Older history exists
-            # and is deliberately not read: the bound is the contract.
-            if page.get("oldest") and page["oldest"] < bound:
+            # and is deliberately not read: the bound is the contract. A
+            # dormant read has none (`_bound_for`): its past is the point.
+            if (bound is not None and page.get("oldest")
+                    and page["oldest"] < bound):
                 for k in ("legs", "transfers", "funding"):
                     read[k] = [x for x in read[k] if (x.get("ts") or 0) >= bound]
                 stopped = "age_bound"
@@ -1883,7 +2387,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                 if page.get("newest_block"):
                     newest_block = page["newest_block"]
             if page.get("oldest") and (not oldest or page["oldest"] < oldest):
-                oldest = max(page["oldest"], bound)
+                oldest = (page["oldest"] if bound is None
+                          else max(page["oldest"], bound))
             if page.get("phase") == "old":
                 new_cursor = page.get("cursor")
                 if not new_cursor:
@@ -1947,6 +2452,12 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         # Kept for good, unlike `stopped`: a later incremental run stops for
         # no reason at all, and the history is still cut at the bound.
         detail["age_bounded"] = True
+        # WHERE it was cut, as the read saw it: `coverage_start` used to
+        # recompute this from today's BACKFILL_MAX_DAYS.
+        detail["age_bound_ts"] = bound
+    if not refresh:
+        # The bound this pass used; None = no age bound (a dormant read).
+        detail["bound_ts"] = bound
     attempts = int(row.get("attempts") or 1)
     retry = now + min(3600, 120 * (2 ** max(0, attempts - 1)))
     # Whether there is more, said explicitly. A PARTIAL resumes until the
@@ -1964,14 +2475,21 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         if not seen:
             detail["more_history"] = "unavailable"
             detail["resume"] = "stopped: the last pass read nothing new"
-        elif is_dormant_job(row) and priority > RESUME_UP_TO_PRIORITY:
+        elif is_dormant_job(row):
             # A dormant wallet reads deeper than a Discovery one, whoever
-            # queued it (DORMANT_REASON); the hourly allowance still paces it.
-            detail["dormant_depth"] = dormant_max_total_pages()
-            if total_pages >= dormant_max_total_pages():
+            # queued it (DORMANT_REASON) and at EVERY priority -- an opened
+            # dormant wallet used to fall to the generic 60-page rule below.
+            # The hourly allowance still paces the background ones. Pages a
+            # reopened read (`reopen_dormant`) had read before it was
+            # reopened are not counted twice: it re-walks them first.
+            ceiling = dormant_ceiling()
+            base = int((detail.get("reopened") or {}).get("base_pages") or 0)
+            detail["dormant_depth"] = ceiling
+            if total_pages - base >= ceiling:
                 detail["more_history"] = "exists"
-                detail["resume"] = (f"stopped at the {dormant_max_total_pages()}-page "
-                                    "ceiling for a dormant wallet; opening it reads further")
+                detail["resume"] = (f"older history exists; stopped at the "
+                                    f"{ceiling}-page ceiling for a dormant "
+                                    "wallet (DORMANT_BACKFILL_MAX_PAGES)")
             else:
                 resume_at = now + RESUME_AFTER
                 detail["more_history"] = "exists"
@@ -2048,6 +2566,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     last_profile = 0.0
     last_registry = 0.0
     last_refresh = 0.0
+    last_dormant = 0.0
     try:
         if n := await supply_catchup():
             print(f"[backfill] recorded supply for {n} tokens")
@@ -2085,6 +2604,18 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                     print(f"[backfill] registry sweep queued {queued}")
             except Exception as e:                           # noqa: BLE001
                 print("[backfill registry sweep]", type(e).__name__, str(e)[:100])
+        # Every dormant wallet's whole history (DORMANT_SWEEP_EVERY), on its
+        # own clock beside the registry's and under the same half-cap gate.
+        # In a thread: it reads the whole dormant population, and the
+        # event loop carries the webhook.
+        if time.time() - last_dormant >= DORMANT_SWEEP_EVERY:
+            last_dormant = time.time()
+            try:
+                if queued := await asyncio.to_thread(dormant_sweep):
+                    print(f"[backfill] dormant sweep queued {queued}")
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill dormant sweep]", type(e).__name__,
+                      str(e)[:100])
         # Tracked wallets' newest page, on its own clock and at the top, not
         # in the idle branch: a queue that is never empty (a scan backlog)
         # would otherwise never refresh anybody (TRACKED_REFRESH_EVERY).
@@ -2138,6 +2669,19 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             await asyncio.sleep(poll)
             continue
         skip: set = set()
+        if _day_budget_low(job):
+            # A deep dormant resume on Zerion's day budget waits for the
+            # next day's calls rather than taking a scan's or an
+            # investigation's (`_day_budget_low`). Just this job, an hour.
+            try:
+                engine.execute("UPDATE wallet_backfills SET next_run_ts=? "
+                               "WHERE chain=? AND wallet=?",
+                               (_now() + 3600, job["chain"], job["wallet"]),
+                               write=True)
+            except Exception:                                # noqa: BLE001
+                pass
+            await asyncio.sleep(poll)
+            continue
         if _held_back(job):
             if _fallback_ok(job):
                 # The hour's Helius allowance is spent, so this pass goes to
@@ -2303,6 +2847,9 @@ def metrics(window: int = 86400) -> dict:
         # never-read scan rows taken off a full line by this process.
         "scan_line": {"waiting": scan_line_waiting(), "max": SCAN_LINE_MAX,
                       "dropped_since_start": _scan_line["dropped"]},
+        # Dormant wallets' whole-history reads (`dormant_sweep`): coverage
+        # over the whole dormant population as the last sweep measured it.
+        "dormant": dormant_health(),
         "oldest_queued_s": (now - oldest["t"]) if oldest.get("t") else None,
         "by_state": by_state,
         "finished_24h": len(done),

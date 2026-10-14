@@ -173,8 +173,20 @@ def prune_stale_candidates(now: int | None = None) -> int:
     proposed again with its whole history. PROMOTED rows are a decision
     somebody made and are kept; REJECTED rows go 14 days after the
     rejection (.396).
+
+    NEVER A DORMANT WALLET'S ROW (the 2026-10-14 brief: "a bad dormant
+    stays in dormant history and must NOT be deleted by any cleanup /
+    retention / pruning"). `registry.known_dormant` decides, batched per
+    chain like `prune_wallet_plays`; the rest go by key (SELECT, then
+    DELETE by id -- Postgres has no DELETE ... LIMIT).
+
+    The other bounds here are the dormant decision too, and need no
+    exemption: `forward_returns` and `entry_outcomes` are capped per
+    wallet, never by age, and are derived from `trades`, which no pass
+    deletes; `wallet_plays` already skips dormant wallets.
     """
     import time as _time
+    from . import registry
     cutoff = int(now or _time.time()) - CANDIDATE_STALE_S
     # Undecided and untouched by a new winner; or REJECTED on the dashboard
     # more than 14 days ago (.396). A rejected wallet early in another
@@ -182,13 +194,26 @@ def prune_stale_candidates(now: int | None = None) -> int:
     # verdict on it is not.
     where = ("(state IN ('PENDING','OFFERED') AND updated_at < ?) OR "
              "(state = 'REJECTED' AND COALESCE(decided_at, updated_at) < ?)")
-    n = int(engine.scalar(
-        f"SELECT COUNT(*) AS n FROM wallet_candidates WHERE {where}",
-        (cutoff, cutoff), default=0) or 0)
-    if n:
-        engine.execute(f"DELETE FROM wallet_candidates WHERE {where}",
-                       (cutoff, cutoff), write=True)
-    return n
+    rows = engine.query(
+        f"SELECT id, chain, address FROM wallet_candidates WHERE {where}",
+        (cutoff, cutoff)) or []
+    by: dict = {}
+    for r in rows:
+        by.setdefault(r["chain"], set()).add(r["address"])
+    dormant = set()
+    for chain, ws in by.items():
+        ws = sorted(ws)
+        for i in range(0, len(ws), 500):
+            part = ws[i:i + 500]
+            # None = a dormant source could not be read: keep the batch.
+            got = registry.dormant_among(chain, part)
+            dormant |= {(chain, w) for w in (part if got is None else got)}
+    ids = [r["id"] for r in rows
+           if (r["chain"], r["address"]) not in dormant]
+    for i in range(0, len(ids), 500):
+        engine.executemany("DELETE FROM wallet_candidates WHERE id=?",
+                           [(x,) for x in ids[i:i + 500]])
+    return len(ids)
 
 
 @safe(0)
@@ -249,8 +274,11 @@ def prune_wallet_plays(max_rows: int | None = None) -> int:
     for chain, ws in by.items():
         ws = sorted(ws)
         for i in range(0, len(ws), 500):
-            dormant |= {(chain, w) for w in
-                        (registry.known_dormant(chain, ws[i:i + 500]) or {})}
+            part = ws[i:i + 500]
+            # None = a dormant source could not be read: a failed read is
+            # not a finding that nobody is dormant, so the batch is kept.
+            got = registry.dormant_among(chain, part)
+            dormant |= {(chain, w) for w in (part if got is None else got)}
     ids = [r["id"] for r in rows
            if (r["chain"], r["wallet"]) not in dormant][:extra]
     for i in range(0, len(ids), 500):

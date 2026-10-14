@@ -190,6 +190,10 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallet_verdicts", "ADD COLUMN lifetime_quality TEXT_"),
     ("wallet_verdicts", "ADD COLUMN recent_form TEXT_"),
     ("wallet_verdicts", "ADD COLUMN activity_state TEXT_"),
+    # Sticky dormancy: the first / newest assessment that called the wallet
+    # DORMANT, kept after the characteristic goes (see the schema comment).
+    ("wallet_verdicts", "ADD COLUMN dormant_first_at INT_"),
+    ("wallet_verdicts", "ADD COLUMN dormant_last_at INT_"),
 
     # ---- metrics ---- entry quality per buy (section 14), persistence
     # (17), exit efficiency, and the aggregate's version; see the schema.
@@ -284,6 +288,16 @@ DATA_BACKFILLS: list[tuple[str, str]] = [
      "LOWER(COALESCE(alert_type,'')) LIKE '%fresh%' "
      "OR LOWER(COALESCE(CAST(labels AS TEXT),'')) LIKE '%fresh%' "
      "THEN 1 ELSE 0 END WHERE is_fresh IS NULL"),
+    #
+    # Sticky dormancy for verdicts stored before the columns existed: a row
+    # whose CURRENT characteristics say DORMANT was dormant at `assessed_at`.
+    # A wallet that already traded out of it before this ran is not
+    # recoverable from this table (other sources in `registry.known_dormant`
+    # may still hold it). Cast for JSONB, as above.
+    ("backfill_verdict_dormant_marks",
+     "UPDATE wallet_verdicts SET dormant_first_at = assessed_at, "
+     "dormant_last_at = assessed_at WHERE dormant_first_at IS NULL "
+     "AND CAST(characteristics AS TEXT) LIKE '%\"DORMANT\"%'"),
 ]
 
 

@@ -6,6 +6,13 @@
 // never retired. Each row names the evidence that put it on its side (its
 // graded re-entries, and what the ledger says it is as a trader) and, when
 // it is unproven, what would decide it.
+//
+// The 2026-10-14 brief adds HOW MUCH OF ITS PAST IS READ: dormant wallets'
+// history is read with no age bound, and the "History read" column says
+// what the backfill actually covered -- "whole history" only when the read
+// reached the wallet's first transaction (the server's one predicate),
+// otherwise back to which date, why it stopped and what is missing. A row
+// never read says so; it is never shown as an empty history.
 
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
@@ -45,18 +52,78 @@ interface Row {
   realised_usd: number | null;
   profit_factor: number | null;
   last_trade_ts: number | null;
+  /** Why RayTrack calls it dormant, one line per source. */
+  dormant_why: string[];
+  /** How much of its past the backfill read; null when that could not be read. */
+  history: History | null;
+  history_why?: string;
 }
+
+interface History {
+  state: string;
+  from_ts: number | null;
+  to_ts: number | null;
+  full: boolean;
+  pages: number;
+  why: string;
+  missing: string[];
+  trades: number | null;
+  unpriced_trades: number | null;
+}
+
+type Coverage = Record<string, number>;
 
 interface Payload {
   rows: Row[];
   total: number;
   side: string;
   counts: Record<string, number>;
+  labels?: Record<string, string>;
+  coverage?: Record<string, Coverage>;
+  coverage_read?: boolean;
   examined: number;
   unexamined: number;
   ledger_read: boolean;
   rule: Record<string, string>;
   note: string;
+}
+
+const day = (ts: number) => new Date(ts * 1000).toISOString().slice(0, 10);
+
+/** One coverage line, every class named -- 0 is a count here (each wallet
+ *  was examined), never a missing reading. */
+function coverageLine(c: Coverage | undefined): string | null {
+  if (!c) return null;
+  const parts = [
+    `${num(c.full)} whole history`,
+    `${num(c.partial)} partial`,
+    `${num(c.age_bounded)} cut at the age bound`,
+    `${num(c.rereading)} re-reading past the old bound`,
+    `${num(c.queued)} queued`,
+    `${num(c.not_read)} not read yet`,
+    `${num(c.failed)} failed`,
+  ];
+  if (c.unreadable) parts.push(`${num(c.unreadable)} coverage unreadable`);
+  return parts.join(" · ");
+}
+
+function HistoryCell({ r }: { r: Row }) {
+  const h = r.history;
+  if (!h) return <DataState state="unknown" note={r.history_why ?? "Coverage could not be read this time."} />;
+  if (h.state === "NOT_STARTED") return <DataState state="not_measured" note={h.why} />;
+  if (!h.pages && !h.full) {
+    return <VerdictChip label="History read" state={h.state} tone="muted" why={[h.why]} missing={h.missing} />;
+  }
+  return (
+    <span className="stack">
+      <VerdictChip label="History read" state={h.full ? "whole history" : "partial"}
+                   tone={h.full ? "ok" : "warn"} why={[h.why]} missing={h.missing} />
+      <span className="small muted">
+        {h.from_ts ? `${h.full ? "since" : "back to"} ${day(h.from_ts)}` : "no date read"}
+        {h.unpriced_trades ? ` · ${num(h.unpriced_trades)} of ${num(h.trades)} unpriced` : ""}
+      </span>
+    </span>
+  );
 }
 
 const VERDICT_TONE: Record<string, "ok" | "bad" | "warn" | "muted"> = {
@@ -85,12 +152,16 @@ export default function DormantSplit({ side, chain }: {
         </span>
       ) },
     { key: "verdict", label: "Verdict",
-      hint: "Hover for the evidence that decided it, and what is still missing.",
+      hint: "Hover for the evidence that decided it, why RayTrack calls it dormant, and what is still missing.",
       cell: (r) => (
         <VerdictChip label="Dormant split" state={r.verdict}
                      tone={VERDICT_TONE[r.verdict]}
-                     why={r.decided_by} missing={r.missing} />
+                     why={[...r.decided_by, ...(r.dormant_why ?? []).map((w) => `dormant: ${w}`)]}
+                     missing={r.missing} />
       ) },
+    { key: "history", label: "History read",
+      hint: "How much of this wallet's past the backfill has read. Whole history only when the read reached its first transaction; hover for why it stopped and what is missing.",
+      cell: (r) => <HistoryCell r={r} /> },
     { key: "reentries", label: "Re-entries", align: "right",
       hint: "Dormant sightings, and how many had their outcome graded.",
       cell: (r) => <span>{num(r.sightings)} <span className="muted">· {num(r.graded)} graded</span></span> },
@@ -133,7 +204,7 @@ export default function DormantSplit({ side, chain }: {
     <>
       <StaleNote reads={[{ what: "the dormant split", ...live }]} />
       <Panel
-        title={side === "proven" ? `Good / proven dormants · ${num(c.proven)}` : `Bad / unproven dormants · ${num(c.unproven)}`}
+        title={`${live.data?.labels?.[side] ?? (side === "proven" ? "Good / Proven Dormants" : "Bad / Unproven Dormants")} · ${num(side === "proven" ? c.proven : c.unproven)}`}
         note={live.data?.note}
         actions={<>
           <ExportMenu label="Export" run={(fmt) => {
@@ -162,6 +233,13 @@ export default function DormantSplit({ side, chain }: {
               {live.data.unexamined ? `, ${num(live.data.unexamined)} older ones not in this pass` : ""}.
               {!live.data.ledger_read && " The ledger could not be read this time; sides rest on re-entries alone."}
             </p>
+            {live.data.coverage_read === false ? (
+              <p className="small muted">History coverage could not be read this time.</p>
+            ) : coverageLine(live.data.coverage?.[side]) && (
+              <p className="small muted">
+                <b>History read:</b> {coverageLine(live.data.coverage?.[side])}.
+              </p>
+            )}
           </div>
         )}
         <Body live={live} rows={8}

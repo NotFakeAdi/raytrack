@@ -3520,7 +3520,7 @@ def _provider_health() -> dict:
         back = {k: q.get(k) for k in
                 ("queue_depth", "waiting_by_tier", "scan_line",
                  "oldest_queued_s", "by_state", "run_p50_s", "run_p95_s",
-                 "failure_rate_24h", "stale_running")}
+                 "failure_rate_24h", "stale_running", "dormant")}
         # The tracked wallets' newest-page refresh: its clock and its page
         # cost beside the hourly background allowance it is not counted in.
         back["tracked_refresh"] = wallet_backfill.tracked_refresh_health()

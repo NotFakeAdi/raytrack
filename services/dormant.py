@@ -522,9 +522,95 @@ def _split_decide(c: dict, q: dict | None) -> dict:
             "missing": missing if verdict == "UNPROVEN" else []}
 
 
+#: The owner's names for the two sides (the 2026-10-14 brief).
+SPLIT_LABELS = {"proven": "Good / Proven Dormants",
+                "unproven": "Bad / Unproven Dormants"}
+
+
+def _population_rows(chain: str | None, base: list,
+                     failed: list) -> tuple[list, dict]:
+    """Every dormant wallet `registry.dormant_population` knows that has no
+    graded-sighting row in `base`, as a cohort-shaped row with nothing
+    graded -- and {(chain, wallet): why lines} for every member.
+
+    THE SAME POPULATION `known_dormant` PROTECTS. The split used to list
+    only wallets with an alert_intel dormancy check, so a wallet a scan
+    classed dormant, one tagged dormant on a watch, or one the quality
+    engine called DORMANT was protected from retirement yet appeared on
+    neither tab -- and a wallet the page listed could be outside the
+    protection. One definition now (`registry._dormant_evidence`)."""
+    from data import registry
+    pop = registry.dormant_population(chain, failed=failed) or {}
+    have = {(c["chain"], norm_address(c["chain"], c["wallet"])) for c in base}
+    extra = []
+    for (ch, w), info in pop.items():
+        if (ch, norm_address(ch, w)) in have:
+            continue
+        kind, rule = _classify(0, None, None)
+        extra.append({"chain": ch, "wallet": w, "reentries": 0,
+                      "capital_usd": None, "capital_known": 0,
+                      "last_ts": int(info.get("last_ts") or 0),
+                      "longest_gap_sec": None, "best_confidence": None,
+                      "graded": 0, "median_pct": None, "mean_pct": None,
+                      "positive_rate": None, "best_pct": None,
+                      "worst_pct": None, "cohort": kind, "rule": rule})
+    return extra, {k: list(v.get("why") or []) for k, v in pop.items()}
+
+
+def _coverage_for(rows: list) -> bool:
+    """Attach `history` -- how much of each wallet's past is read
+    (`wallet_backfill.history_coverage`) -- to every examined row, in two
+    batched reads per chain. False when they could not be read: each row
+    then carries history None and says so, never "not read"."""
+    from providers import registry as providers
+    from services import wallet_backfill as bf
+    by_chain: dict = {}
+    for r in rows:
+        by_chain.setdefault(r["chain"], []).append(r)
+    try:
+        for ch, group in by_chain.items():
+            addrs = sorted({norm_address(ch, r["wallet"]) for r in group})
+            jobs, counts = {}, {}
+            for i in range(0, len(addrs), 500):
+                part = addrs[i:i + 500]
+                marks = ",".join("?" for _ in part)
+                for j in engine.query(
+                        "SELECT * FROM wallet_backfills WHERE chain=? AND "
+                        f"wallet IN ({marks})", (ch, *part)) or []:
+                    jobs[j["wallet"]] = j
+                for c in engine.query(
+                        "SELECT wallet, COUNT(*) AS n, SUM(CASE WHEN usd IS "
+                        "NULL THEN 1 ELSE 0 END) AS unpriced FROM trades "
+                        f"WHERE chain=? AND wallet IN ({marks}) "
+                        "GROUP BY wallet", (ch, *part)) or []:
+                    counts[c["wallet"]] = (int(c["n"] or 0),
+                                           int(c["unpriced"] or 0))
+            try:
+                plan = providers.plan(ch, "history")
+            except Exception:                                # noqa: BLE001
+                plan = None
+            for r in group:
+                a = norm_address(ch, r["wallet"])
+                n, u = counts.get(a, (0, 0))
+                r["history"] = bf.history_coverage(
+                    jobs.get(a), chain=ch, trades=n, unpriced=u,
+                    providers=plan)
+                r["history_class"] = bf.coverage_class(r["history"])
+    except Exception:                                        # noqa: BLE001
+        for r in rows:
+            r["history"] = None
+            r["history_class"] = "unreadable"
+            r["history_why"] = "coverage could not be read this time"
+        return False
+    return True
+
+
 def _split_build(chain: str | None) -> dict:
     now = _now()
     base = _cohort_rows(chain, SPLIT_HORIZON)
+    failed: list = []
+    extra, why_of = _population_rows(chain, base, failed)
+    base += extra
     base.sort(key=lambda x: -(x.get("last_ts") or 0))
     examined, skipped = base[:SPLIT_CAP], base[SPLIT_CAP:]
     verdicts: dict = {}
@@ -569,19 +655,41 @@ def _split_build(chain: str | None) -> dict:
             **d,
             "sightings": c["reentries"], "graded": c["graded"],
             "median_pct": c["median_pct"], "positive_rate": c["positive_rate"],
-            "cohort": c["cohort"], "last_sighting_ts": c["last_ts"],
+            # A wallet known dormant only from a scan, a tag, a verdict or
+            # a cleanup run has had no re-entry: its newest evidence is
+            # `last_evidence_ts`, never shown as a "last re-entry".
+            "cohort": c["cohort"],
+            "last_sighting_ts": c["last_ts"] if c["reentries"] else None,
+            "last_evidence_ts": c["last_ts"] or None,
             "longest_gap_days": (round(c["longest_gap_sec"] / DAY, 1)
                                  if c.get("longest_gap_sec") else None),
             "best_confidence": c.get("best_confidence"),
             "capital_usd": c["capital_usd"],
+            # Why RayTrack calls it dormant, one line per source.
+            "dormant_why": why_of.get(
+                (c["chain"], norm_address(c["chain"], c["wallet"])))
+            or why_of.get((c["chain"], c["wallet"])) or [],
             **{k: (q or {}).get(k) for k in (
                 "evidence_state", "trader_quality", "concerns",
                 "characteristics", "behaviour", "data_confidence",
                 "why_notable", "closed_positions", "realised_usd",
                 "profit_factor", "last_trade_ts")},
         })
+    coverage_read = _coverage_for(rows)
     return {"rows": rows, "built_at": now, "examined": len(examined),
-            "unexamined": len(skipped), "ledger_read": verdicts is not None}
+            "unexamined": len(skipped), "ledger_read": verdicts is not None,
+            "coverage_read": coverage_read, "sources_failed": failed}
+
+
+def _coverage_summary(rows: list) -> dict:
+    """{class: count} over `rows`, every class present (0 is a count here:
+    each row WAS examined), plus `total`."""
+    from services import wallet_backfill as bf
+    out = {k: 0 for k in (*bf.COVERAGE_CLASSES, "unreadable")}
+    for r in rows:
+        out[r.get("history_class") or "unreadable"] += 1
+    out["total"] = len(rows)
+    return out
 
 
 def _split_order(r: dict):
@@ -592,9 +700,9 @@ def _split_order(r: dict):
     if r["side"] == "proven":
         return (0, -_wq.QUALITY_RANK.get(r.get("trader_quality") or "", -1),
                 -(r.get("median_pct") if r.get("median_pct") is not None
-                  else -1e9), -(r.get("last_sighting_ts") or 0))
+                  else -1e9), -(r.get("last_evidence_ts") or 0))
     return (SPLIT_VERDICTS.index(r["verdict"]), 0, 0,
-            -(r.get("last_sighting_ts") or 0))
+            -(r.get("last_evidence_ts") or 0))
 
 
 def split(*, chain: str | None = None, side: str = "proven",
@@ -626,9 +734,17 @@ def split(*, chain: str | None = None, side: str = "proven",
             counts["conflicting"] += 1
         elif r["verdict"] == "UNPROVEN":
             counts["no_evidence"] += 1
+    every = built["rows"]
+    coverage = {"all": _coverage_summary(every),
+                **{s: _coverage_summary([r for r in every if r["side"] == s])
+                   for s in SPLIT_SIDES}}
+    failed = built.get("sources_failed") or []
     return {
         "rows": rows[offset:offset + limit], "total": len(rows),
-        "side": side, "counts": counts,
+        "side": side, "counts": counts, "labels": dict(SPLIT_LABELS),
+        "coverage": coverage,
+        "coverage_read": built.get("coverage_read", True),
+        "sources_failed": failed,
         "examined": built["examined"], "unexamined": built["unexamined"],
         "ledger_read": built["ledger_read"], "built_at": built["built_at"],
         "rule": {
@@ -647,7 +763,16 @@ def split(*, chain: str | None = None, side: str = "proven",
                  "or retired. "
                  + (f"{built['unexamined']} older dormant wallets were not "
                     f"examined in this pass (the {SPLIT_CAP} most recently "
-                    "sighted were)." if built["unexamined"] else "")),
+                    "sighted were). " if built["unexamined"] else "")
+                 + ("History coverage is what the backfill has actually "
+                    "read: 'whole history' only when a read reached the "
+                    "wallet's first transaction; dormant reads have no age "
+                    "bound and resume to the dormant page ceiling."
+                    if built.get("coverage_read", True) else
+                    "History coverage could not be read this time.")
+                 + (f" Could not read these dormant sources: "
+                    f"{', '.join(failed)} -- wallets known only from them "
+                    "are missing from this pass." if failed else "")),
     }
 
 

@@ -107,20 +107,30 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         realised_usd: float | None = None, realised_state: str | None = None,
         graded_positions: int | None = None, coverage: dict | None = None,
         now: int | None = None) -> bool:
-    """Store one wallet's verdict, replacing the previous one whole."""
+    """Store one wallet's verdict, replacing the previous one whole --
+    except the sticky dormancy marks, which only ever move forward.
+
+    `dormant_first_at` / `dormant_last_at` are the one part a refresh never
+    blanks (the 2026-10-11 brief: dormant wallets are kept for good). The
+    DORMANT characteristic goes the moment a wallet trades again, and it was
+    the only place a quality-engine-only dormant wallet was recorded, so
+    the next assessment silently took away every protection
+    `registry.known_dormant` gives -- retirement, cleanup, plays pruning,
+    the deep history read."""
     ch = (chain or "").strip().lower()
     addr = norm_address(ch, wallet)
     cov = coverage or {}
     t = int(now or time.time())
     follow = q.get("follow") or {}
+    dormant_at = t if "DORMANT" in (q.get("characteristics") or []) else None
     return engine.execute(
         "INSERT INTO wallet_verdicts(chain,wallet,evidence_state,"
         "trader_quality,signal_quality,data_confidence,characteristics,"
         "concerns,behaviour,why,realised_usd,realised_state,graded_positions,"
         "coverage_mode,history_complete,evidence_mark,quality_version,"
         "assessed_at,follow_state,follow_basis,follow_why,lifetime_quality,"
-        "recent_form,activity_state) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "recent_form,activity_state,dormant_first_at,dormant_last_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain, wallet) DO UPDATE SET "
         "evidence_state=excluded.evidence_state, "
         "trader_quality=excluded.trader_quality, "
@@ -141,7 +151,13 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         "follow_why=excluded.follow_why, "
         "lifetime_quality=excluded.lifetime_quality, "
         "recent_form=excluded.recent_form, "
-        "activity_state=excluded.activity_state",
+        "activity_state=excluded.activity_state, "
+        # Forward only: the first mark is kept, the newest moves, and an
+        # assessment without DORMANT clears neither.
+        "dormant_first_at=COALESCE(wallet_verdicts.dormant_first_at, "
+        "excluded.dormant_first_at), "
+        "dormant_last_at=COALESCE(excluded.dormant_last_at, "
+        "wallet_verdicts.dormant_last_at)",
         (ch, addr, q.get("evidence_state"), q.get("trader_quality"),
          q.get("signal_quality"), q.get("data_confidence"),
          engine.encode(list(q.get("characteristics") or [])),
@@ -155,7 +171,8 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
          follow.get("state"), follow.get("basis"), follow_line(q),
          (q.get("lifetime_quality") or {}).get("state"),
          (q.get("recent_form") or {}).get("state"),
-         (q.get("activity") or {}).get("state")), write=True)
+         (q.get("activity") or {}).get("state"), dormant_at, dormant_at),
+        write=True)
 
 
 @safe({})

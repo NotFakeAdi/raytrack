@@ -11464,6 +11464,337 @@ def test_the_disk_reading_is_not_measured_on_every_page_load():
     check("the reason is recorded where the cost was",
           "Command Centre" in src[max(0, i - 900):i], True)
 
+def _dorm_pages(who, tok, stamps):
+    """One Solana swap per page, newest first, at the given timestamps."""
+    txs = [_sol_swap(f"{who[:5]}{i}", ts, who, tok, "buy", 1.0, 10)
+           for i, ts in enumerate(stamps)]
+    pages = {}
+    for i, tx in enumerate(txs):
+        pages[None if i == 0 else f"c{i}"] = (
+            [tx], f"c{i + 1}" if i + 1 < len(txs) else None)
+    return pages
+
+
+def test_a_dormant_backfill_reads_history_older_than_a_year():
+    """The 2026-10-14 brief: "for dormant wallets reconstruct as much
+    historical trading history as configured providers allow, including
+    years ago". Every read was cut at BACKFILL_MAX_DAYS (365) whoever it was
+    for, so a dormant wallet's trades from two and three years ago -- the
+    ones that made it worth watching -- were dropped and the read was called
+    COMPLETE. A dormant read has no age bound now and stores the bound it
+    used (None); an ordinary read is still cut there, and says where."""
+    import asyncio
+    import time
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb
+    from services import wallet_terminal as wt
+    now = int(time.time())
+    yr = 365 * 86400
+    D, O, TOK = "Ddeep" + "d" * 39, "Odeep" + "o" * 39, "Tdeep" + "t" * 39
+    stamps = (now - 100, now - 2 * yr, now - 3 * yr)
+    with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                   SOLSCAN_API_KEY=None, BACKFILL_MAX_DAYS=None,
+                   DORMANT_BACKFILL_MAX_DAYS=None):
+        check("a dormant read has no age bound by default",
+              wb.dormant_max_days(), 0)
+        wb.request("solana", D, priority=1, reason="opened", dormant=True)
+        wb.request("solana", O, priority=1, reason="opened", dormant=False)
+        for who in (D, O):
+            _, restore = _patch_backfill(_dorm_pages(who, TOK, stamps))
+            try:
+                asyncio.run(wb.run("solana", who))
+            finally:
+                restore()
+    d, o = wb.status("solana", D), wb.status("solana", O)
+
+    def trades(w):
+        return engine.scalar("SELECT COUNT(*) AS n FROM trades WHERE wallet=?",
+                             (w,), default=0)
+    check("every leg of the dormant wallet is written, three years back",
+          trades(D), 3)
+    check("read to its first transaction: COMPLETE, no age bound, whole",
+          (d["state"], d["reached_start"], d["detail"].get("age_bounded"),
+           "bound_ts" in d["detail"], d["detail"].get("bound_ts"),
+           wb.full_history(d)),
+          ("COMPLETE", True, None, True, None, True))
+    check("its coverage runs from its oldest trade, not from a bound",
+          d["coverage_start_ts"], now - 3 * yr)
+    check("an ordinary read is still cut at the age bound", trades(O), 1)
+    check("and says so: age bounded at the bound it stored, never whole",
+          (o["state"], o["detail"].get("age_bounded"),
+           o["coverage_start_ts"] == o["detail"].get("age_bound_ts"),
+           wb.full_history(o)), ("COMPLETE", True, True, False))
+    check("the wallet page's 'whole history' reads the same predicate",
+          (wt.history_complete({"coverage_mode": wt.COVERAGE_BACKFILLED,
+                                "backfill": {"reached_start": True,
+                                             "age_bounded": True}}),
+           wt.history_complete({"coverage_mode": wt.COVERAGE_BACKFILLED,
+                                "backfill": {"reached_start": True,
+                                             "age_bounded": False}})),
+          (False, True))
+
+
+def test_a_dormant_read_stopped_at_its_ceiling_is_partial_never_complete():
+    """Never mark partial history complete (the 2026-10-14 brief). A dormant
+    read that hits its page ceiling is PARTIAL with older history named as
+    existing -- and the ceiling follows dormancy at EVERY priority: an
+    opened (priority 1) dormant wallet used to fall into the generic rule
+    and stop at its ceiling instead. When the ceiling is raised, the
+    dormant sweep resumes the stopped read."""
+    import asyncio
+    import time
+    _fresh_store()
+    from services import wallet_backfill as wb
+    now = int(time.time())
+    D, O, TOK = "Dceil" + "d" * 39, "Oceil" + "o" * 39, "Tceil" + "t" * 39
+    stamps = tuple(now - 100 * (i + 1) for i in range(4))
+
+    def one_pass(who):
+        _, restore = _patch_backfill(_dorm_pages(who, TOK, stamps))
+        try:
+            return asyncio.run(wb.run("solana", who))
+        finally:
+            restore()
+    with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                   SOLSCAN_API_KEY=None, BACKFILL_MAX_PAGES="1",
+                   BACKFILL_MAX_TOTAL_PAGES="1",
+                   DORMANT_BACKFILL_MAX_PAGES="2"):
+        check("the dormant ceiling is its own, never below the ordinary one",
+              wb.dormant_ceiling(), 2)
+        wb.request("solana", D, priority=1, reason="opened", dormant=True)
+        wb.request("solana", O, priority=1, reason="opened", dormant=False)
+        first_d, first_o = one_pass(D), one_pass(O)
+        check("at priority 1 the ordinary read stops at ITS ceiling",
+              (first_o["state"], first_o["next_run_ts"]), ("PARTIAL", None))
+        check("while the dormant one is scheduled to read on",
+              (first_d["state"], first_d["next_run_ts"] is not None),
+              ("PARTIAL", True))
+        second = one_pass(D)
+        dd = second["detail"]
+        check("at its ceiling it is PARTIAL, older history exists, no resume",
+              (second["state"], second["reached_start"], dd["more_history"],
+               second["next_run_ts"], "older history exists" in dd["resume"]),
+              ("PARTIAL", False, "exists", None, True))
+        cov = wb.history_coverage(wb.get("solana", D))
+        check("so it is never whole, and its coverage says what is missing",
+              (wb.full_history(second), cov["full"], wb.coverage_class(cov),
+               "older history exists" in cov["why"], bool(cov["missing"])),
+              (False, False, "partial", True, True))
+        check("nothing to reopen while it is at today's ceiling",
+              wb.reopen_dormant("solana", D, now=now), False)
+    with _with_env(DORMANT_BACKFILL_MAX_PAGES="5"):
+        check("a raised ceiling: the dormant sweep resumes it",
+              wb.reopen_dormant("solana", D, now=now), True)
+        row = wb.get("solana", D)
+        check("as a background read on its own clock",
+              (row["next_run_ts"], row["priority"] >= wb.DORMANT_SWEEP_PRIORITY,
+               row["requested_by"]),
+              (now, True, wb.DORMANT_SWEEP_BY))
+
+
+def test_coverage_start_uses_the_bound_the_read_used_not_todays_setting():
+    """`coverage_start` recomputed an age-bound cut from TODAY's
+    BACKFILL_MAX_DAYS, so changing the setting moved every old read's
+    coverage -- a read cut at 365 days claimed 30 days, or 3,650. The read
+    stores its own cut now (`age_bound_ts`); a row written before that
+    keeps the old arithmetic."""
+    import time
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as wb
+    now = int(time.time())
+    W, L = "Cvst" + "w" * 40, "Cvlg" + "w" * 40
+    cut = now - 365 * 86400
+    for w, detail in ((W, {"stopped": "age_bound", "age_bounded": True,
+                           "age_bound_ts": cut}),
+                      (L, {"stopped": "age_bound", "age_bounded": True})):
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,"
+            "requested_ts,finished_ts,oldest_ts,reached_start,pages,detail) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", w, "COMPLETE", 1, now, now, cut, 1, 3,
+             engine.encode(detail)), write=True)
+    with _with_env(BACKFILL_MAX_DAYS="30"):
+        check("the stored cut, whatever today's setting says",
+              wb.status("solana", W)["coverage_start_ts"], cut)
+        check("a legacy row keeps the old arithmetic",
+              wb.status("solana", L)["coverage_start_ts"], now - 30 * 86400)
+
+
+def test_an_age_bounded_dormant_read_is_reopened_and_reads_the_rest():
+    """Reads made before the age bound was lifted stayed cut at 365 days for
+    good: a COMPLETE row is never read again past its start, and its stored
+    cursor points past the half of the crossing page the bound threw away,
+    so resuming from it would leave a silent gap. The dormant sweep reopens
+    such a read from the NEWEST transaction (cursor and marks cleared), the
+    re-walk writes nothing twice, and the newest mark is set again so the
+    next run reads only what is newer."""
+    import asyncio
+    import time
+    _fresh_store()
+    from data import engine, wallet_verdicts as V
+    from services import wallet_backfill as wb
+    now = int(time.time())
+    yr = 365 * 86400
+    W, TOK = "Ropen" + "w" * 39, "Ropet" + "t" * 39
+    pages = _dorm_pages(W, TOK, (now - 100, now - 2 * yr, now - 3 * yr))
+    V.put("solana", W, {"characteristics": ["DORMANT"]}, evidence_mark="t",
+          now=now - 86400)
+
+    def run_once():
+        _, restore = _patch_backfill(pages)
+        try:
+            with _with_env(HELIUS_API_KEY="h", ZERION_API_KEY=None,
+                           SOLSCAN_API_KEY=None, BACKFILL_MAX_DAYS=None):
+                return asyncio.run(wb.run("solana", W))
+        finally:
+            restore()
+    # The legacy read: an ordinary reason, cut at the bound.
+    wb.request("solana", W, priority=1, reason="opened", dormant=False)
+    legacy = run_once()
+    check("the legacy read was cut at the age bound",
+          (legacy["state"], legacy["detail"].get("age_bounded")),
+          ("COMPLETE", True))
+    queued = wb.dormant_sweep(now=now)
+    row = wb.get("solana", W)
+    detail = engine.decode(row["detail"]) or {}
+    check("the sweep reopens it", queued, 1)
+    check("from the top: start, cursor and newest mark cleared",
+          (row["reached_start"], row["cursor"], row["newest_ref"],
+           row["newest_ts"]), (0, None, None, None))
+    check("as a RESUME with its turn now -- it has history, so it waits "
+          "behind never-read wallets like any resume",
+          (row["state"], row["next_run_ts"], wb.next_job(now=now)["wallet"]),
+          ("PARTIAL", now, W))
+    check("marked dormant, a background read, with what it proved kept",
+          (wb.is_dormant_job(row), row["priority"] >= wb.DORMANT_SWEEP_PRIORITY,
+           row["oldest_ts"] is not None, "age_bounded" in detail,
+           (detail.get("reopened") or {}).get("base_pages")),
+          (True, True, True, False, legacy["pages"]))
+    check("while it re-reads, the coverage says so",
+          wb.coverage_class(wb.history_coverage(row)), "rereading")
+    done = run_once()
+    check("the re-walk reads the rest: COMPLETE, whole history",
+          (done["state"], wb.full_history(done)), ("COMPLETE", True))
+    check("every leg once -- the re-read page added nothing",
+          engine.scalar("SELECT COUNT(*) AS n FROM trades WHERE wallet=?",
+                        (W,), default=0), 3)
+    check("coverage now runs to the first transaction",
+          done["coverage_start_ts"], now - 3 * yr)
+    check("and the newest mark is set again",
+          bool(wb.get("solana", W)["newest_ref"]), True)
+    wb._bg_pages[:] = []          # the re-walk's pages were this test's
+
+
+def test_the_dormant_sweep_queues_dormants_without_full_history_within_half_the_cap():
+    """Dormant reads existed only when another producer happened to ask, so
+    a wallet dormant-alerted months ago, or known dormant only from a
+    verdict, was never read. The sweep reads THE dormant population
+    (`registry.dormant_population`): never-read wallets queued at priority
+    4 with a dormant reason, a wallet whose whole history is read left
+    alone, an exchange skipped, and never past half the background cap so
+    a dormant backlog cannot block a scan. The worker calls it, and /health
+    says what it measured."""
+    import inspect
+    import time
+    import app
+    _fresh_store()
+    from data import engine, wallet_verdicts as V
+    from services import wallet_backfill as wb
+    now = int(time.time())
+    EXCH = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+    FULL = "Swfull" + "f" * 38
+    never = [f"Swnew{i}" + "n" * 38 for i in range(5)]
+    for w in (EXCH, FULL, *never):
+        V.put("solana", w, {"characteristics": ["DORMANT"]}, evidence_mark="t",
+              now=now - 86400)
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
+        "requested_ts,finished_ts,oldest_ts,reached_start,pages,detail) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        ("solana", FULL, "COMPLETE", 4, "dormant: full history", now, now,
+         now - 900 * 86400, 1, 9, engine.encode({"stopped": "history_start"})),
+        write=True)
+    keep = wb.BACKGROUND_QUEUE_CAP
+    try:
+        wb.BACKGROUND_QUEUE_CAP = 6
+        got = wb.dormant_sweep(now=now)
+    finally:
+        wb.BACKGROUND_QUEUE_CAP = keep
+    rows = {r["wallet"]: r for r in engine.query(
+        "SELECT wallet, state, priority, reason, requested_by FROM "
+        "wallet_backfills") or []}
+    check("never-read dormant wallets are queued -- up to half the cap", got, 3)
+    queued = [rows[w] for w in never if w in rows]
+    check("at priority 4, marked dormant, by the dormant sweep",
+          {(r["priority"], r["reason"].startswith("dormant"),
+            r["requested_by"]) for r in queued},
+          {(4, True, wb.DORMANT_SWEEP_BY)})
+    check("a wallet whose whole history is read is left as it is",
+          rows[FULL]["state"], "COMPLETE")
+    check("an exchange is never queued", EXCH in rows, False)
+    m = wb.metrics()["dormant"]
+    check("/health says what the sweep measured over the population",
+          (m["population"], m["coverage"]["full"], m["coverage"]["not_read"],
+           m["ceiling_pages"], m["age_bound"]),
+          (6, 1, 5, wb.dormant_ceiling(), "none"))
+    check("and the health route copies it",
+          '"dormant"' in inspect.getsource(app._provider_health), True)
+    src = inspect.getsource(wb.worker)
+    check("the worker runs the sweep on its own clock, in a thread",
+          "to_thread(dormant_sweep)" in src
+          and "DORMANT_SWEEP_EVERY" in src, True)
+
+
+def test_a_dormant_wallets_queued_read_is_never_dropped_from_a_full_scan_line():
+    """A scan's dormant holder waiting for its deep read was the scan line's
+    oldest row like any other, and a full line DELETED it to make room --
+    the one wallet that most needs its past (the 2026-10-14 brief: dormant
+    wallets are kept for good). `_make_scan_room` drops only an ordinary
+    never-run row, and refuses out loud when only dormant ones remain."""
+    import time
+    import personal
+    _fresh_store()
+    from data import engine
+    from services import wallet_backfill as WB
+    now = int(time.time())
+    real = personal.tracked_addresses
+    keep = WB.SCAN_LINE_MAX
+    DORM, PLAIN = "Sldorm" + "d" * 38, "Slplan" + "p" * 38
+
+    def add(w, reason, age):
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
+            "requested_by,requested_ts,next_run_ts) VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", w, "QUEUED", 3, reason, "discovery", now - age,
+             now - age), write=True)
+
+    def scan(w):
+        return WB.request("solana", w, priority=3, reason="discovery run #9",
+                          requested_by="discovery", scan=True, dormant=False)
+    try:
+        personal.tracked_addresses = lambda *_a, **_k: set()
+        WB.SCAN_LINE_MAX = 2
+        add(DORM, "dormant: discovery run #1", 900)
+        add(PLAIN, "discovery run #2", 600)
+        check("the new scan wallet is queued",
+              scan("Slnew1" + "n" * 38)["state"], WB.QUEUED)
+        check("by dropping the ordinary row, not the older dormant one",
+              (WB.get("solana", PLAIN), bool(WB.get("solana", DORM))),
+              (None, True))
+        engine.execute("UPDATE wallet_backfills SET reason=? WHERE wallet=?",
+                       ("dormant: discovery run #9", "Slnew1" + "n" * 38),
+                       write=True)
+        refused = scan("Slnew2" + "n" * 38)
+        check("a line of dormant reads refuses out loud",
+              (refused["state"], bool(WB.get("solana", DORM))),
+              (WB.NOT_QUEUED, True))
+    finally:
+        personal.tracked_addresses = real
+        WB.SCAN_LINE_MAX = keep
+
+
 def test_the_pages_read_keys_their_routes_actually_send():
     """Six findings with one shape: a page declaring a key, a route
     never sending it, and nothing in between to notice.
@@ -13867,6 +14198,97 @@ def test_every_wallet_tab_with_a_dataset_can_export_it():
                   'p.delete("offset")' in src, True)
 
 
+def test_no_retention_or_cleanup_pass_deletes_a_bad_dormant_wallet():
+    """The 2026-10-14 brief: "a bad dormant stays in dormant history and
+    must NOT be deleted by any cleanup/retention/pruning". A BAD dormant
+    wallet -- re-entries that lost, a POOR ledger -- goes through every pass
+    that deletes or excludes: the whole retention run, the stale-candidate
+    prune (which deleted its 14-day-old candidate row without asking),
+    the plays prune, a cleanup preview and apply, and a full scan line
+    making room. Every row about it is still there, it is never excluded,
+    and the Dormant page still lists it as BAD. An ordinary wallet beside
+    it loses its derived rows, which proves the passes ran."""
+    import time as _t
+    import personal
+    from data import engine, plays as P, repo, retention
+    from data import wallet_verdicts as V
+    from services import dormant, wallet_backfill as WB, wallet_cleanup as wc
+    _fresh_store()
+    _w388_reset()
+    now = int(_t.time())
+    B, X = "Rbad" + "b" * 40, "Rord" + "x" * 40
+    for k in range(3):
+        aid = _w388_alert(B, f"RTok{k}" + "1" * 39, ["dormant_7d"],
+                          dormancy=80.0)
+        repo.record_performance(aid, "24h", price_usd=0.002 * 0.5,
+                                trigger_price=0.002)
+    _q_wallet(B, [(f"RZ{i}", 1000.0, 300.0, 90 - i * 5, 89 - i * 5)
+                  for i in range(7)], now)
+    V.put("solana", B, {"characteristics": ["DORMANT"]}, evidence_mark="t",
+          now=now - 3600)
+    for w in (B, X):
+        engine.execute(
+            "INSERT INTO wallet_candidates(chain,address,state,created_at,"
+            "updated_at) VALUES(?,?,?,?,?)",
+            ("solana", w, "PENDING", now - 30 * 86400, now - 20 * 86400),
+            write=True)
+        P.record("solana", f"RPly{w[:4]}" + "p" * 36, P.TOP_TRADERS,
+                 [{"wallet": w, "realised_usd": 5.0}], role=P.TRADER,
+                 now=now - 300 * 86400)
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
+        "requested_by,requested_ts,next_run_ts) VALUES(?,?,?,?,?,?,?,?)",
+        ("solana", B, "QUEUED", 3, "dormant: discovery run #1", "discovery",
+         now - 900, now - 900), write=True)
+    tables = {"wallet_observations": "wallet", "alert_intel": "wallet",
+              "trades": "wallet", "wallet_backfills": "wallet",
+              "wallet_verdicts": "wallet", "wallet_candidates": "address",
+              "wallet_plays": "wallet", "wallets": "address"}
+
+    def counts(w):
+        return {t: engine.scalar(f"SELECT COUNT(*) AS n FROM {t} WHERE "
+                                 f"{col}=?", (w,), default=0)
+                for t, col in tables.items()}
+    before = counts(B)
+    check("the fixture holds a row about it in every table",
+          all(v > 0 for v in before.values()), True)
+
+    real, keep, pause = personal.tracked_addresses, WB.SCAN_LINE_MAX, \
+        wc.CHUNK_PAUSE_S
+    try:
+        personal.tracked_addresses = lambda *_a, **_k: set()
+        WB.SCAN_LINE_MAX = 1
+        wc.CHUNK_PAUSE_S = 0
+        retention.run_all()
+        retention.prune_stale_candidates(now=now)
+        retention.prune_wallet_plays(max_rows=0)
+        wc.preview(by="alice", wait=True)
+        wc.apply(by="bob")
+        room = WB._make_scan_room()
+    finally:
+        personal.tracked_addresses = real
+        WB.SCAN_LINE_MAX = keep
+        wc.CHUNK_PAUSE_S = pause
+    check("every row about the bad dormant wallet survived every pass",
+          counts(B), before)
+    check("its scan-line read was not dropped to make room",
+          (room, WB.get("solana", B)["state"]), (False, "QUEUED"))
+    check("it was never excluded from anything",
+          engine.scalar("SELECT ranking_flag FROM wallet_classes WHERE "
+                        "wallet=?", (B,)) in (None, "ACTIVE"), True)
+    check("while the ordinary wallet's stale candidate and play went",
+          (engine.scalar("SELECT COUNT(*) AS n FROM wallet_candidates WHERE "
+                         "address=?", (X,), default=0),
+           engine.scalar("SELECT COUNT(*) AS n FROM wallet_plays WHERE "
+                         "wallet=?", (X,), default=0)), (0, 0))
+    _w388_reset()
+    rows = {r["wallet"]: r for r in
+            dormant.split(side="unproven", limit=200)["rows"]}
+    check("and the Dormant page still lists it as BAD",
+          (rows.get(B) or {}).get("verdict"), "BAD")
+    _w388_reset()
+
+
 def test_the_boot_reclaim_never_blocks_the_health_route():
     """The .256 deploy answered HTTP 502 for its whole reclaim window.
 
@@ -14845,6 +15267,79 @@ def test_the_retired_engines_cannot_refill_the_volume():
           "drop_retired_tables()" in run, True)
     check("the pass hands reclaimed pages back to the volume",
           "incremental_reclaim()" in run, True)
+
+
+def test_known_dormant_and_the_dormant_page_agree_on_who_is_dormant():
+    """Two definitions of "dormant wallet" had drifted. The Dormant page
+    listed every wallet with an alert_intel dormancy check, while
+    `known_dormant` -- what retirement, cleanup, retention and the deep
+    history read ask -- read alert types, Discovery and watch tags only. So
+    a wallet the page listed could be retired, and a wallet a scan classed
+    dormant (or the quality engine, or a cleanup run) appeared on neither
+    Good nor Bad. One evidence reader now feeds both: six sources, and a
+    dormant whale a scan found with no alert lands on Bad / Unproven
+    saying why."""
+    import time as _t
+    from data import engine, registry, universe as U, wallet_verdicts as V
+    from services import dormant
+    _fresh_store()
+    _w388_reset()
+    now = int(_t.time())
+    W = {k: f"Agr{k[:4]}" + "a" * (41 - len(k[:4])) for k in (
+        "alert", "intel", "disc", "tag", "verd", "clean", "none")}
+    registry.observe("solana", W["alert"], source="WATCH_ALERT",
+                     alert_type="dormant", token="AgrTok" + "1" * 38,
+                     observed_at=now - 400)
+    _w388_alert(W["intel"], "AgrTkI" + "1" * 38, ["whale"], dormancy=70.0)
+    registry.observe("solana", W["disc"], source=registry.WALLET_DISCOVERY,
+                     token="AgrTkD" + "1" * 38, observed_at=now - 300,
+                     evidence={"category": "dormant_whale",
+                               "groups": ["whales", "dormant"], "run_id": 7})
+    wid = U.open_watch("solana", "AgrTkT" + "1" * 38,
+                       reason=U.TRACKED_WALLET_BUY)
+    U.join_watch(wid, "solana", "AgrTkT" + "1" * 38, W["tag"], usd=10,
+                 tags=["dormant"])
+    V.put("solana", W["verd"], {"characteristics": ["DORMANT"]},
+          evidence_mark="t", now=now - 200)
+    engine.execute(
+        "INSERT INTO wallet_classes(chain,wallet,class,classified_at,dormant,"
+        "dormant_why,derivation_version) VALUES(?,?,?,?,?,?,?)",
+        ("solana", W["clean"], "insufficient", now - 100, 1,
+         "quiet against its own rhythm", 1), write=True)
+    registry.observe("solana", W["none"], source="WATCH_ALERT",
+                     alert_type="whale", token="AgrTkN" + "1" * 38)
+    dormant_six = {W[k] for k in W if k != "none"}
+    pop = registry.dormant_population("solana")
+    check("every source puts its wallet in the population, and only those",
+          {w for (_c, w) in pop}, dormant_six)
+    check("each named by the source that found it",
+          {k: pop[("solana", W[k])]["sources"] for k in W if k != "none"},
+          {"alert": ["alert"], "intel": ["alert_intel"],
+           "disc": ["discovery"], "tag": ["watch_tag"], "verd": ["verdict"],
+           "clean": ["cleanup"]})
+    check("known_dormant -- what protects a wallet -- answers the same set",
+          set(registry.known_dormant("solana", list(W.values()))),
+          dormant_six)
+    proven = dormant.split(side="proven", limit=200)
+    unproven = dormant.split(side="unproven", limit=200)
+    listed = {r["wallet"] for r in proven["rows"] + unproven["rows"]}
+    check("and the Dormant page lists exactly that set",
+          (listed, proven["total"] + unproven["total"], proven["examined"]),
+          (dormant_six, 6, 6))
+    scan = {r["wallet"]: r for r in unproven["rows"]}.get(W["disc"]) or {}
+    check("a dormant whale a scan found, with no alert, is Bad / Unproven",
+          (scan.get("side"), scan.get("verdict"),
+           unproven["labels"]["unproven"]),
+          ("unproven", "UNPROVEN", "Bad / Unproven Dormants"))
+    check("and says why it is dormant",
+          any("Discovery run #7 classed it dormant_whale" in x
+              for x in scan.get("dormant_why") or []), True)
+    # Found driving the page: its Discovery sighting printed under "Last
+    # re-entry" -- a re-entry that never happened.
+    check("with no re-entry claimed, only its newest dormant evidence",
+          (scan.get("sightings"), scan.get("last_sighting_ts"),
+           scan.get("last_evidence_ts")), (0, None, now - 300))
+    _w388_reset()
 
 
 def test_a_floor_never_claims_an_unmeasured_wallet_scored_zero():
@@ -29630,6 +30125,62 @@ def test_the_backfill_worker_runs_the_urgent_job_first_and_survives_a_crash():
           ("FAILED", True, True))
     check("and the loop carried on to the next job",
           wb.get("solana", a)["state"], "COMPLETE")
+
+
+def test_dormancy_seen_in_a_verdict_is_permanent():
+    """The 2026-10-14 brief: dormant wallets are retained permanently,
+    whatever their quality. A wallet only the quality engine had called
+    DORMANT lost the mark the moment it traded again -- `characteristics`
+    is replaced whole on every assessment -- and with it every protection
+    `registry.known_dormant` gives (no machine retirement, no cleanup
+    exclusion, plays kept, the deep history read). The verdict keeps
+    `dormant_first_at` / `dormant_last_at` now, forward only, and verdicts
+    stored before the columns existed are seeded once by migrate."""
+    import time as _t
+    e, U = _universe_sandbox()
+    from data import migrate, registry, wallet_verdicts as V
+    now = int(_t.time())
+    W, P, OLD = "Vprm" + "w" * 40, "Vpln" + "p" * 40, "Vold" + "o" * 40
+    V.put("solana", W, {"characteristics": ["DORMANT"]}, evidence_mark="a",
+          now=now - 900)
+    V.put("solana", W, {"characteristics": ["CONSISTENT_TRADER"]},
+          evidence_mark="b", now=now - 300)
+    V.put("solana", P, {"characteristics": []}, evidence_mark="a", now=now)
+    row = e.one("SELECT characteristics, dormant_first_at, dormant_last_at "
+                "FROM wallet_verdicts WHERE wallet=?", (W,))
+    check("the characteristic went with the new assessment",
+          "DORMANT" in (e.decode(row["characteristics"]) or []), False)
+    check("but the dormant marks stayed",
+          (row["dormant_first_at"], row["dormant_last_at"]),
+          (now - 900, now - 900))
+    V.put("solana", W, {"characteristics": ["DORMANT"]}, evidence_mark="c",
+          now=now - 60)
+    row = e.one("SELECT dormant_first_at, dormant_last_at FROM "
+                "wallet_verdicts WHERE wallet=?", (W,))
+    check("the first mark is kept, the newest moves forward",
+          (row["dormant_first_at"], row["dormant_last_at"]),
+          (now - 900, now - 60))
+    check("so the wallet is still known dormant, and only it",
+          sorted(registry.known_dormant("solana", [W, P])), [W])
+    for a in (W, P):
+        U.upsert_wallet("solana", a, source="discovery")
+        U.set_wallet_status("solana", a, U.PROBATION, why="found")
+    check("the machine cannot retire it",
+          U.set_wallet_status("solana", W, U.RETIRED, why="x", actor="system"),
+          False)
+    check("while an ordinary wallet still retires",
+          U.set_wallet_status("solana", P, U.RETIRED, why="x", actor="system"),
+          True)
+    # A verdict stored before the columns existed: seeded once by migrate.
+    e.execute("INSERT INTO wallet_verdicts(chain,wallet,characteristics,"
+              "assessed_at,quality_version) VALUES(?,?,?,?,?)",
+              ("solana", OLD, e.encode(["DORMANT"]), now - 5000, 1),
+              write=True)
+    sql = dict(migrate.DATA_BACKFILLS)["backfill_verdict_dormant_marks"]
+    e.execute(sql, write=True)
+    check("an older DORMANT verdict is seeded from when it was assessed",
+          (e.one("SELECT dormant_first_at FROM wallet_verdicts WHERE wallet=?",
+                 (OLD,)) or {}).get("dormant_first_at"), now - 5000)
 
 
 def test_a_finished_history_read_refreshes_that_wallets_verdict_and_the_roster():
@@ -45664,6 +46215,122 @@ def _w388_reset():
 
 
 @_restores_admin_env
+def test_the_dormant_split_shows_each_wallets_history_coverage():
+    """The 2026-10-14 brief: "the Dormant page shows the two categories
+    (Good/Proven vs Bad/Unproven) with coverage" -- and "never mark partial
+    history complete; record actual date coverage and missing data". Each
+    split row carries what the backfill actually read: whole history ONLY
+    for a read that reached the first transaction; a partial read, a read
+    cut at the old age bound, a wallet never read and a failed read each
+    say so, with the unpriced trades counted. The summary covers every
+    examined wallet, the route and the export carry it, and the page reads
+    it under the owner's category names."""
+    import io
+    import time as _t
+    from data import engine, registry
+    from services import dormant, wallet_export as WX
+    client, h = _admin_client("w418-coverage.db")
+    _w388_reset()
+    now = int(_t.time())
+    W = {k: f"Cov{k}" + "c" * (41 - len(k)) for k in (
+        "full", "part", "aged", "none", "fail")}
+    for k, w in W.items():
+        registry.observe("solana", w, source="WATCH_ALERT", alert_type="dormant",
+                         token="CovTok" + "1" * 38, observed_at=now - 500)
+
+    def job(w, state, *, pages, reached, detail, oldest=None, nxt=None,
+            error=None):
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
+            "requested_ts,finished_ts,next_run_ts,pages,oldest_ts,newest_ts,"
+            "reached_start,error,detail) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("solana", w, state, 4, "dormant: full history", now, now, nxt,
+             pages, oldest, now - 600 if pages else None, 1 if reached else 0,
+             error, engine.encode(detail)), write=True)
+    job(W["full"], "COMPLETE", pages=9, reached=True, oldest=now - 900 * 86400,
+        detail={"stopped": "history_start", "more_history": "none",
+                "bound_ts": None})
+    job(W["part"], "PARTIAL", pages=5, reached=False, oldest=now - 200 * 86400,
+        nxt=now + 600, detail={"more_history": "exists",
+                               "resume": "continues automatically"})
+    job(W["aged"], "COMPLETE", pages=4, reached=True, oldest=now - 365 * 86400,
+        detail={"stopped": "age_bound", "age_bounded": True,
+                "age_bound_ts": now - 365 * 86400})
+    job(W["fail"], "FAILED", pages=0, reached=False,
+        detail={}, error="helius: 500")
+    for i, usd in enumerate((100.0, None, 50.0)):
+        _q_trade(W["full"], "CovTrd" + "1" * 38, "buy", usd,
+                 now - (800 - i) * 86400, i)
+    from providers import registry as providers
+    from services import wallet_backfill as wb
+    with _with_env(HELIUS_API_KEY=None, HELIUS_BACKFILL_API_KEY=None,
+                   ZERION_API_KEY=None, SOLSCAN_API_KEY=None):
+        nobody = wb.history_coverage(None, chain="solana",
+                                     providers=providers.plan("solana",
+                                                              "history"))
+    check("with no provider configured, a never-read wallet names the key",
+          ("no provider can read solana's history" in nobody["why"],
+           "HELIUS_API_KEY" in nobody["why"], nobody["full"]),
+          (True, True, False))
+    with _with_env(HELIUS_API_KEY="h"):
+        rows = {r["wallet"]: r for side in ("proven", "unproven")
+                for r in dormant.split(side=side, limit=200)["rows"]}
+    hist = {k: rows[W[k]]["history"] for k in W}
+    check("whole history only for the read that reached its first transaction",
+          {k: hist[k]["full"] for k in W},
+          {"full": True, "part": False, "aged": False, "none": False,
+           "fail": False})
+    check("each says what it is",
+          {k: rows[W[k]]["history_class"] for k in W},
+          {"full": "full", "part": "partial", "aged": "age_bounded",
+           "none": "not_read", "fail": "failed"})
+    check("with the dates it covers",
+          (hist["full"]["from_ts"], hist["aged"]["from_ts"],
+           hist["none"]["from_ts"]),
+          (now - 900 * 86400, now - 365 * 86400, None))
+    check("and what is missing: older history, the failed read, nothing read",
+          (any("history before" in m for m in hist["part"]["missing"]),
+           "read failed" in hist["fail"]["why"],
+           hist["none"]["why"]), (True, True, "not read yet"))
+    check("unpriced trades are counted, never priced at $0",
+          (hist["full"]["trades"], hist["full"]["unpriced_trades"],
+           any("1 of 3 trades unpriced" in m for m in hist["full"]["missing"])),
+          (3, 1, True))
+    got = dormant.split(side="unproven")
+    cov = got["coverage"]
+    check("the summary covers every examined wallet, by side",
+          (cov["all"]["total"], cov["all"]["full"], cov["all"]["partial"],
+           cov["all"]["age_bounded"], cov["all"]["not_read"],
+           cov["all"]["failed"],
+           cov["proven"]["total"] + cov["unproven"]["total"]),
+          (5, 1, 1, 1, 1, 1, 5))
+    r = client.get("/admin/api/intel/dormant/split?side=unproven",
+                   headers=h).json()
+    check("the route carries the rows' coverage, the labels and the summary",
+          ("history" in (r["rows"] or [{}])[0], r["labels"],
+           r["coverage"]["all"]["total"]),
+          (True, {"proven": "Good / Proven Dormants",
+                  "unproven": "Bad / Unproven Dormants"}, 5))
+    body, _media, _name = WX.render("dormant_split", "csv",
+                                    WX.gather_dormant_split(side="unproven"))
+    head = body.splitlines()[0]
+    check("the export names the coverage columns",
+          all(x in head for x in ("whole history read", "missing data",
+                                  "history from", "unpriced trades",
+                                  "why dormant")), True)
+    comp = io.open("dashboard/web/src/components/DormantSplit.tsx",
+                   encoding="utf-8").read()
+    check("the panel reads each row's history and the server's labels",
+          ("r.history" in comp, "labels?.[side]" in comp,
+           "coverage?.[side]" in comp), (True, True, True))
+    page = io.open("dashboard/web/src/pages/Dormant.tsx", encoding="utf-8").read()
+    check("the tabs carry the owner's category names",
+          ('"Good / Proven dormants"' in page,
+           '"Bad / Unproven dormants"' in page), (True, True))
+    _w388_reset()
+
+
+@_restores_admin_env
 def test_the_dormant_split_classifies_every_dormant_wallet_and_says_why():
     """Section 21: GOOD / PROVEN dormants against BAD / UNPROVEN dormants.
     Every dormant wallet lands on exactly one side -- the two tabs add up to
@@ -46456,6 +47123,13 @@ def test_wallet_and_walletcheck_show_the_stored_verdict():
     finally:
         engine.query = real_q
         Q.assess, Q.iter_wallets = real_assess, real_iter
+    # CHANGED DELIBERATELY (the 2026-10-14 brief): /walletcheck's history
+    # request now asks `known_dormant` at every priority, and one of its
+    # sources is the verdict's sticky dormancy mark. That is a dormancy
+    # check, not a verdict read, so it is not counted here.
+    def verdict_reads(sqls):
+        return [s for s in sqls if "dormant_first_at IS NOT NULL" not in s]
+    v_reads, wc_reads = verdict_reads(v_reads), verdict_reads(wc_reads)
     check("each command reads the verdict once, batched",
           (len(v_reads), len(wc_reads), "IN (" in v_reads[0]), (1, 1, True))
     check("and neither ever runs assess()", built["n"], 0)

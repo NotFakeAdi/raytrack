@@ -2447,7 +2447,33 @@ DORMANT_SPLIT_COLUMNS = [
     ("realised_usd", "realised PnL $ (closed positions)"),
     ("profit_factor", "profit factor"), ("why_notable", "why notable"),
     ("last_trade_ts", "last trade"),
+    # Why it is dormant, and how much of its past the backfill has read
+    # (the 2026-10-14 brief: "record actual date coverage and missing
+    # data"). Empty when coverage could not be read -- never "no".
+    ("dormant_why", "why dormant"),
+    ("last_evidence_ts", "newest dormant evidence"),
+    ("history_state", "history read"),
+    ("history_from_ts", "history from"), ("history_to_ts", "history to"),
+    ("history_full", "whole history read"),
+    ("history_why", "coverage"), ("history_missing", "missing data"),
+    ("trades", "trades recorded"), ("unpriced_trades", "unpriced trades"),
 ]
+
+
+def _history_cells(row: dict) -> dict:
+    """The split row's `history` flattened into the export's columns."""
+    h = row.get("history")
+    if not h:
+        return {"history_why": row.get("history_why")
+                or "coverage could not be read"}
+    return {"history_state": h.get("state"),
+            "history_from_ts": h.get("from_ts"),
+            "history_to_ts": h.get("to_ts"),
+            "history_full": "yes" if h.get("full") else "no",
+            "history_why": h.get("why"),
+            "history_missing": _joined(h.get("missing")),
+            "trades": h.get("trades"),
+            "unpriced_trades": h.get("unpriced_trades")}
 
 
 @safe({"rows": [], "meta": {}})
@@ -2464,17 +2490,23 @@ def gather_dormant_split(*, chain=None, side: str | None = None,
         for r in got.get("rows") or []:
             x = dict(r)
             for k in ("decided_by", "missing", "concerns", "characteristics",
-                      "why_notable"):
+                      "why_notable", "dormant_why"):
                 x[k] = _joined(r.get(k))
+            x.update(_history_cells(r))
             rows.append(x)
     rows = rows[:cap]
     total = sum(counts.get(s, 0) for s in sides)
+    cov = (got.get("coverage") or {}).get(
+        side if side in _dm.SPLIT_SIDES else "all") or {}
     return {"rows": rows, "meta": {
         "kind": "dormant_split", "chain": chain, "side": side or "both",
         "wallets": len(rows), "total_matching": total,
         "complete": len(rows) >= total,
         "capped_at": cap if total > len(rows) else None,
         "unexamined": got.get("unexamined"),
+        # One line: how much of these wallets' history is read.
+        "coverage": ("; ".join(f"{k} {v}" for k, v in cov.items()
+                               if k != "total") or None),
         "rule": " | ".join(f"{k}: {v}" for k, v in (got.get("rule") or {}).items()),
         "generated_at": int(time.time())}}
 

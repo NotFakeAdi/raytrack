@@ -77,7 +77,8 @@ backticks exists.
 | File | Owns |
 |---|---|
 | `services/wallet_ledger.py` | THE place trades become money: positions, realised/unrealised, horizons, outcomes, replay |
-| `services/wallet_backfill.py` | Bounded, idempotent history backfill of any investigated wallet; the priority queue and its worker |
+| `services/wallet_backfill.py` | Bounded, idempotent history backfill of any investigated wallet; the priority queue and its worker. Dormant reads: no age bound, `dormant_ceiling()`, `dormant_sweep` / `reopen_dormant`; `full_history` (the one whole-history predicate) and `history_coverage` |
+| `services/dormant.py` | Dormant wallets from the durable record: sightings, re-entry cohorts, and the Good / Proven vs Bad / Unproven split over the whole dormant population, each row with its history coverage. Never deletes |
 | `services/wallet_terminal.py` | The wallet investigation document, every section built from one ledger read |
 | `intel/positions.py` | Weighted-average-cost replay (`build`, `replay`) |
 | `services/wallet_intel.py` | Leaderboard, dossier, candidate queue, alpha feed |
@@ -102,7 +103,7 @@ backticks exists.
 | `services/token_intel.py` | Token consensus and early-buyer cohorts, from recorded trades |
 | `services/signal_review.py` | Alert postmortems (evidence only) and leader/follower patterns |
 | `services/coverage.py` | What the store can and cannot answer, per component |
-| `data/registry.py` | Permanent wallet record (sightings, why we know it) |
+| `data/registry.py` | Permanent wallet record (sightings, why we know it). THE dormant definition: `_dormant_evidence` behind `known_dormant`, `dormant_among` (None on a failed read) and `dormant_population` |
 | `data/nicknames.py` | THE wallet nickname store (`wallet_nicknames`), held in process; `render.NICKNAME` and `dashboard/web/src/lib/nicknames.ts` read it |
 | `services/metric_methods.py` | One sentence per metric on how it is computed (provenance hovers, column hints) |
 | `intel/trust.py` | How much to believe our own conclusions about a wallet |
@@ -144,7 +145,7 @@ backticks exists.
 | `data/repo.py` | The only writer (`ingest_trade`, `record_flow`, `record_funding`, `measured_sql`) |
 | `data/models.py` | One shape per fact; `norm_address` (EVM lower-cased, Solana never) |
 | `data/cursors.py` | Named job cursors (`pattern_cursors` table, name kept on purpose): `relations:funding`, `funding:flags`, `nansen:*` |
-| `data/retention.py` | Every bound, the retired-table DROP (`schema.DROPPED_TABLES`), the incremental reclaim |
+| `data/retention.py` | Every bound, the retired-table DROP (`schema.DROPPED_TABLES`), the incremental reclaim. No pass deletes a dormant wallet's rows |
 | `data/usage.py`, `data/tracking.py`, `data/performance.py`, `data/daily_report.py` | Provider cost, subscriptions, outcomes, 24h report state |
 
 ## Admin dashboard

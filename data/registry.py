@@ -295,6 +295,128 @@ def discovery_evidence(chain: str, wallets: list, *,
 #: type and tags ("dormant"), and Discovery's category ("dormant_whale"...).
 _DORMANT = "dormant"
 
+#: A ceiling on one read of the whole dormant population (`dormant_population`).
+#: Far above production's size; past it the reader says it was capped.
+DORMANT_POPULATION_MAX = 50000
+
+#: The evidence sources, in the order a wallet's first `why` is taken from.
+DORMANT_SOURCES = ("alert", "discovery", "watch_tag", "alert_intel",
+                   "verdict", "cleanup")
+
+
+def _day(ts) -> str:
+    try:
+        return time.strftime("%Y-%m-%d", time.gmtime(int(ts)))
+    except (TypeError, ValueError):
+        return "an unknown date"
+
+
+def _dormant_evidence(chain: str | None, addrs: list | None,
+                      limit: int, failed: list | None = None) -> list:
+    """[(chain, wallet, source, why, ts)] -- every piece of evidence that
+    RayTrack has called a wallet dormant, over `addrs` of one chain, or over
+    the whole store (`addrs` None; `chain` optional).
+
+    THE ONE DEFINITION (the 2026-10-11 brief: "dormant wallets must be
+    retained permanently, regardless of quality"). Two readings had
+    drifted: the Dormant page listed every alert_intel dormancy check while
+    `known_dormant` read only alert types, Discovery and tags -- so a wallet
+    the page listed could be retired, cleaned up or read shallow, and a
+    Discovery-only or verdict-only dormant never reached the page. Both now
+    read this.
+
+    Six sources, each read on its own so one that fails (a store migrated
+    before a column existed) does not hide the other five:
+      * alert      -- a sighting whose alert type names dormancy;
+      * discovery  -- a Discovery sighting whose category or groups name it;
+      * watch_tag  -- a tracked buy tagged dormant at the time;
+      * alert_intel-- an alert's frozen dormancy check (the Dormant page's
+                      own base: every one the page lists stays protected);
+      * verdict    -- the quality engine called it DORMANT, ever (the
+                      sticky `wallet_verdicts.dormant_first_at`);
+      * cleanup    -- a cleanup run classed it dormant.
+
+    JSON columns are pre-filtered with CAST(.. AS TEXT) LIKE -- valid on both
+    backends; a bare LIKE on JSONB is an error on Postgres -- and DECODED to
+    confirm, so "dormant" inside some other string never counts.
+    """
+    out: list = []
+
+    def scope(c_col: str, w_col: str) -> tuple[str, list]:
+        where, args = [], []
+        if chain:
+            where.append(f"{c_col}=?")
+            args.append(chain)
+        if addrs is not None:
+            where.append(f"{w_col} IN ({','.join('?' for _ in addrs)})")
+            args += list(addrs)
+        return "".join(f" AND {w}" for w in where), args
+
+    def read(src: str, sql: str, args: list) -> list:
+        try:
+            return engine.query(sql, tuple(args) + (int(limit),)) or []
+        except Exception:                                    # noqa: BLE001
+            # Said, never silent: a reader that lists the population
+            # (`dormant_population(failed=)`) prints which source it lacks.
+            if failed is not None:
+                failed.append(src)
+            return []
+
+    s, a = scope("chain", "wallet")
+    for r in read("alert",
+            "SELECT chain, wallet, MAX(alert_type) AS alert_type, "
+            "MAX(observed_at) AS ts FROM wallet_observations WHERE "
+            f"alert_type IS NOT NULL AND LOWER(alert_type) LIKE ?{s} "
+            "GROUP BY chain, wallet LIMIT ?", [f"%{_DORMANT}%", *a]):
+        out.append((r["chain"], r["wallet"], "alert",
+                    f"a {r['alert_type']} alert named it", r.get("ts")))
+    for r in read("discovery",
+            "SELECT chain, wallet, evidence, observed_at AS ts FROM "
+            "wallet_observations WHERE source=? AND "
+            f"CAST(evidence AS TEXT) LIKE ?{s} "
+            "ORDER BY observed_at DESC LIMIT ?",
+            [WALLET_DISCOVERY, f"%{_DORMANT}%", *a]):
+        ev = engine.decode(r.get("evidence")) or {}
+        cat = str(ev.get("category") or "")
+        if _DORMANT in cat or _DORMANT in (ev.get("groups") or []):
+            out.append((r["chain"], r["wallet"], "discovery",
+                        f"Discovery run #{ev.get('run_id')} classed it "
+                        f"{cat or 'dormant'}", r.get("ts")))
+    for r in read("watch_tag",
+            "SELECT chain, wallet, tags, COALESCE(last_action_ts, "
+            "first_buy_ts) AS ts FROM token_watch_wallets WHERE tags IS NOT "
+            f"NULL AND CAST(tags AS TEXT) LIKE ?{s} LIMIT ?",
+            [f'%"{_DORMANT}"%', *a]):
+        if _DORMANT in (engine.decode(r.get("tags")) or []):
+            out.append((r["chain"], r["wallet"], "watch_tag",
+                        "it bought a watched token while dormant",
+                        r.get("ts")))
+    for r in read("alert_intel",
+            "SELECT chain, wallet, MAX(computed_at) AS ts, "
+            "MAX(dormancy_confidence) AS conf FROM alert_intel WHERE "
+            f"dormancy_confidence IS NOT NULL AND wallet IS NOT NULL{s} "
+            "GROUP BY chain, wallet LIMIT ?", a):
+        conf = r.get("conf")
+        out.append((r["chain"], r["wallet"], "alert_intel",
+                    "an alert's dormancy check scored it"
+                    + (f" {float(conf):.0f}/100" if conf is not None else ""),
+                    r.get("ts")))
+    for r in read("verdict",
+            "SELECT chain, wallet, dormant_first_at, dormant_last_at FROM "
+            f"wallet_verdicts WHERE dormant_first_at IS NOT NULL{s} LIMIT ?",
+            a):
+        out.append((r["chain"], r["wallet"], "verdict",
+                    "the quality engine called it DORMANT (first "
+                    f"{_day(r.get('dormant_first_at'))})",
+                    r.get("dormant_last_at")))
+    for r in read("cleanup",
+            "SELECT chain, wallet, dormant_why, classified_at AS ts FROM "
+            f"wallet_classes WHERE dormant=1{s} LIMIT ?", a):
+        out.append((r["chain"], r["wallet"], "cleanup",
+                    r.get("dormant_why") or "a cleanup run classed it dormant",
+                    r.get("ts")))
+    return out
+
 
 @safe({})
 def known_dormant(chain: str, wallets: list, *, limit: int = 5000) -> dict:
@@ -302,52 +424,74 @@ def known_dormant(chain: str, wallets: list, *, limit: int = 5000) -> dict:
 
     Spec section 21: dormant wallets are permanent -- good or bad they stay,
     classified -- so anything that retires, deletes or deprioritises a
-    wallet asks this first. ONE function, because the probation judge and
-    the history backfill both need the answer and two copies of "is this a
-    dormant wallet" would drift (CLAUDE.md, "two places deciding one fact").
+    wallet asks this first. ONE function, because the probation judge, the
+    cleanup, retention and the history backfill all need the answer and two
+    copies of "is this a dormant wallet" would drift (CLAUDE.md, "two
+    places deciding one fact"). `dormant_population` reads the same
+    evidence (`_dormant_evidence`) for the whole store.
 
     Generous on purpose: wrongly keeping a wallet costs a row; wrongly
-    retiring a dormant one breaks the rule. The evidence, any of:
-      * a sighting whose alert type names dormancy (the judge's verdict);
-      * a Discovery sighting whose category or groups name it;
-      * a tracked buy tagged dormant at the time (`token_watch_wallets`).
-    JSON columns are decoded here, never LIKE'd -- they are JSONB on
-    Postgres, where LIKE is an error.
+    retiring a dormant one breaks the rule.
     """
     addrs = sorted({norm_address(chain, w) for w in wallets or [] if w})
     if not addrs:
         return {}
-    marks = ",".join("?" for _ in addrs)
+    found: dict = {}
+    for i in range(0, len(addrs), 500):
+        for ch, w, src, why, _ts in _dormant_evidence(
+                chain, addrs[i:i + 500], int(limit)):
+            found.setdefault(w, {})[src] = found.get(w, {}).get(src) or why
+    return {w: next(by[s] for s in DORMANT_SOURCES if s in by)
+            for w, by in found.items()}
+
+
+def dormant_among(chain: str, wallets: list, *,
+                  limit: int = 5000) -> set | None:
+    """The dormant subset of `wallets` (normalised), or None when ANY
+    evidence source could not be read.
+
+    For callers about to DELETE or RETIRE: `known_dormant` answers {} on a
+    failed read, and a failed read is not a finding that nobody is dormant
+    -- on None the caller keeps everything it asked about. Same evidence
+    as `known_dormant`."""
+    try:
+        addrs = sorted({norm_address(chain, w) for w in wallets or [] if w})
+        failed: list = []
+        out: set = set()
+        for i in range(0, len(addrs), 500):
+            out |= {w for _ch, w, *_ in _dormant_evidence(
+                chain, addrs[i:i + 500], int(limit), failed)}
+        return None if failed else out
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+@safe({})
+def dormant_population(chain: str | None = None, *,
+                       limit: int = DORMANT_POPULATION_MAX,
+                       failed: list | None = None) -> dict:
+    """{(chain, wallet): {"why": [..], "sources": [..], "last_ts"}} -- every
+    wallet RayTrack has ever called dormant, on every chain (or one), from
+    the same evidence as `known_dormant`.
+
+    `why` holds one line per source, in DORMANT_SOURCES order; `last_ts` is
+    the newest timestamp any source carries (None when none does). Each
+    source is capped at `limit` rows, far above production's size. A
+    source that could not be read is appended to `failed` when given -- a
+    failed read is not an empty one."""
     out: dict = {}
-    for r in engine.query(
-            f"SELECT wallet, alert_type, source, evidence "
-            f"FROM wallet_observations WHERE chain=? AND wallet IN ({marks}) "
-            f"AND (alert_type IS NOT NULL OR source=?) "
-            f"ORDER BY observed_at DESC LIMIT ?",
-            (chain, *addrs, WALLET_DISCOVERY, int(limit))) or []:
-        w = r["wallet"]
-        if w in out:
+    for ch, w, src, why, ts in _dormant_evidence(
+            (chain or "").lower() or None, None, int(limit), failed):
+        if not ch or not w:
             continue
-        if _DORMANT in str(r.get("alert_type") or "").lower():
-            out[w] = f"a {r['alert_type']} alert named it"
-            continue
-        if r.get("source") == WALLET_DISCOVERY:
-            ev = engine.decode(r.get("evidence")) or {}
-            cat = str(ev.get("category") or "")
-            if _DORMANT in cat or _DORMANT in (ev.get("groups") or []):
-                out[w] = (f"Discovery run #{ev.get('run_id')} classed it "
-                          f"{cat or 'dormant'}")
-    rest = [a for a in addrs if a not in out]
-    if rest:
-        marks = ",".join("?" for _ in rest)
-        for r in engine.query(
-                f"SELECT wallet, token, tags FROM token_watch_wallets "
-                f"WHERE chain=? AND wallet IN ({marks}) AND tags IS NOT NULL "
-                f"LIMIT ?", (chain, *rest, int(limit))) or []:
-            if r["wallet"] in out:
-                continue
-            if _DORMANT in (engine.decode(r.get("tags")) or []):
-                out[r["wallet"]] = "it bought a watched token while dormant"
+        d = out.setdefault((ch, w), {"why": {}, "last_ts": None})
+        d["why"].setdefault(src, why)
+        if ts:
+            d["last_ts"] = max(int(ts), d["last_ts"] or 0)
+    for d in out.values():
+        by = d.pop("why")
+        d["sources"] = [s for s in DORMANT_SOURCES if s in by]
+        d["why"] = [by[s] for s in d["sources"]]
     return out
 
 

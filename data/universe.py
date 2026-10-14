@@ -142,7 +142,10 @@ def set_wallet_status(chain: str, address: str, to_status: str, *,
     # other than "system") can still decide otherwise, and it is recorded.
     if to_status == RETIRED and actor == "system":
         from . import registry
-        if registry.known_dormant(ch, [addr]):
+        # None: a dormancy source could not be read -- not a finding that
+        # the wallet is not dormant, so the machine does not retire it.
+        known = registry.dormant_among(ch, [addr])
+        if known is None or addr in known:
             return False
     now = _now()
     row = engine.one(

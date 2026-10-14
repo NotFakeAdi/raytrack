@@ -2104,6 +2104,13 @@ CREATE TABLE IF NOT EXISTS wallet_verdicts (
   lifetime_quality  TEXT_,
   recent_form       TEXT_,
   activity_state    TEXT_,
+  -- STICKY DORMANCY (the 2026-10-11 brief: dormant wallets are kept for
+  -- good, whatever their quality). `characteristics` is replaced whole on
+  -- every assessment, so a wallet that traded again lost its DORMANT mark
+  -- and with it every protection `registry.known_dormant` gives. The first
+  -- and newest assessment that called it DORMANT; never cleared by `put`.
+  dormant_first_at  INT_,
+  dormant_last_at   INT_,
   PRIMARY KEY (chain, wallet)
 )"""
 

@@ -260,9 +260,11 @@ def _backfill(chain: str, addr: str) -> dict | None:
 
 def history_complete(prof: dict) -> bool:
     """Did a backfill read this wallet's WHOLE history -- to its first
-    transaction, not to an age bound? Then no period is short of evidence."""
-    bf = prof.get("backfill") or {}
-    return (bool(bf.get("reached_start")) and not bf.get("age_bounded")
+    transaction, not to an age bound? Then no period is short of evidence.
+    The backfill half is `wallet_backfill.full_history`, the one predicate
+    every "whole history" claim reads (the Dormant page's coverage too)."""
+    from services import wallet_backfill
+    return (wallet_backfill.full_history(prof.get("backfill"))
             and prof.get("coverage_mode") == COVERAGE_BACKFILLED)
 
 

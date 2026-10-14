@@ -185,7 +185,26 @@ only raises the history read of 3-winner candidates with no verdict.
 `promote_ready` was deleted (the 2026-10-09 brief): it read `wallet_metrics`,
 which exists only for wallets already in the universe, so it never ran. `retention.prune_stale_candidates` deletes
 undecided rows untouched 14 days and REJECTED rows 14 days after rejection;
-`winner_buyers` keeps the evidence, so a wallet can come back.
+`winner_buyers` keeps the evidence, so a wallet can come back. NEVER a
+dormant wallet's row (the 2026-10-14 brief: a bad dormant is never
+deleted by any pass): `registry.dormant_among` per chain, and a dormancy
+source that could not be read keeps the whole batch (`prune_wallet_plays`
+and the machine-retirement floor in `data/universe.py` do the same).
+
+### Dormant wallets: one population, two named sides (the 2026-10-14 brief)
+
+`registry._dormant_evidence` is THE definition (alert type, Discovery
+category/groups, watch tag, alert_intel dormancy check, the verdict's
+sticky `dormant_first_at`, `wallet_classes.dormant`); `known_dormant`,
+`dormant_among` and `dormant_population` all read it, so what the Dormant
+page lists is what retirement, cleanup, retention and the deep history read
+protect. `services/dormant.split` covers the whole population (wallets with
+no graded sighting join with nothing graded), names the sides
+`SPLIT_LABELS` (Good / Proven Dormants, Bad / Unproven Dormants), and puts
+`wallet_backfill.history_coverage` on every examined row plus a per-side
+`coverage` summary -- two batched reads per chain inside the 10-minute
+cache, no new clock. A population-only row has `last_sighting_ts` None
+(it never re-entered) and its newest evidence in `last_evidence_ts`.
 
 ### Top Traders from Plays
 

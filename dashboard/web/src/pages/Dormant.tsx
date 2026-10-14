@@ -390,8 +390,8 @@ export default function Dormant() {
 
       <div className="filters wrap">
         <Tabs value={view} onChange={setView}
-              options={[["sightings", "Sightings"], ["proven", "Good / proven"],
-                        ["unproven", "Bad / unproven"], ["best", "Best"], ["good", "Good"],
+              options={[["sightings", "Sightings"], ["proven", "Good / Proven dormants"],
+                        ["unproven", "Bad / Unproven dormants"], ["best", "Best"], ["good", "Good"],
                         ["bad", "Bad"], ["all", "All wallets"], ["classified", "Classified"]]} />
         {view !== "sightings" && (
           <span className="note">System intelligence watch — not anybody's tracked wallets.</span>

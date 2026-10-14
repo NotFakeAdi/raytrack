@@ -16,6 +16,26 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.421",
+        "headline": "Dormant wallets are kept for good, with their full history",
+        "changed": [
+            "<b>Dormant</b> has two named lists, <b>Good / Proven Dormants</b> and "
+            "<b>Bad / Unproven Dormants</b>, covering every wallet RayTrack has ever "
+            "called dormant — from alerts, scans, watches or the quality engine.",
+            "<b>A dormant wallet is never deleted</b>, good or bad: retention, "
+            "candidate and plays pruning, cleanup and the scan queue all leave it alone.",
+            "<b>Full history</b>: dormant wallets are read past the one-year limit, "
+            "paced by the provider allowance. Each one says how far back the read "
+            "got, what is missing and how many trades could not be priced; "
+            "\"whole history\" only when the read reached its first transaction.",
+        ],
+        "known": [
+            "Trades from years ago are often unpriced (price history goes back "
+            "about a year), so their cost and P&amp;L stay unknown, never $0. Deep "
+            "reads on Base and BNB are slow on free provider plans.",
+        ],
+    },
+    {
         "version": "2026.09.25.420",
         "headline": "Scan modes: notable holders, top traders, or both",
         "added": [

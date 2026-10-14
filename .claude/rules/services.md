@@ -380,6 +380,11 @@ inbox all call `track()` and write the same `personal` entry (categories
 in a tracking room IS the owner's Track; anyone else's /add elsewhere is
 `save()` -- their own list, exactly as before. An explicit name from the
 dashboard or an admin is the canonical nickname; a member's never is.
+- **Every `personal` reader walks `_lists()`, a snapshot, never `_db`.**
+  Writers hold `_lock`; readers (workers, the webhook loop) do not, and a
+  concurrent /add mid-walk raised "dictionary changed size", which
+  `wallet_terminal.tracked_of` swallowed to None: a tracked wallet judged
+  untracked. A test fails on any other function iterating `_db`.
 - **Rooms come from configuration, never a typed id.**
   `personal.tracking_rooms()` = `CHAT_IDS` + `config.GODFATHER_CHAT_ID`;
   the routes 400 on anything else, and `wallet_tracking` (the scheduled
@@ -604,6 +609,19 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   {address}`, which swallowed it) -- COUNTS ONLY, "not measured yet in this
   process" (+ the previous process's stored pass) before the first, never
   zeros. Measured: 3,000 wallets / 145K trades in ~5 s (+0.1 s a batch).
+  The adversarial review's rules, each with its test: the conditions are
+  the WHOLE ladder up to the rung (`_quality_ladder`, `_evidence_ladder`;
+  lifetime drops `form_`), the measured rung is read from
+  `QUALITY_GATES["CONSISTENT"]["evidence"]`, never typed; the veto is
+  `wallet_roster.veto` (judge's ONE rule); `would_be_good_if_quiet_judged_
+  lifetime` = silent AND not good AND unvetoed, held equal to B's added;
+  same-chain batches of `ROSTER_FUNNEL_BATCH` (20 -- a batch's fetchall
+  holds the store's one lock beside the webhook's writes) walked in GLOBAL
+  evidence order, and a book over `ROSTER_FUNNEL_MAX_TRADES` (by its stored
+  `evidence_mark` count) is never read; a failed coverage / context read
+  (`iter_wallets`' `read`) and a refused book are counted apart, in no
+  tally; a raised pass retries in `RETRY_S`; every cut reason is kept;
+  /health carries the exception's NAME only.
 - **Run check now** (`services/wallet_check.py`, POST `/wallets/check`):
   never-read observed SOLANA wallets, newest sighting first, up to
   `QUEUE_MAX` and only into the scan line's FREE room (never via

@@ -44727,7 +44727,10 @@ def test_wallet_pages_hide_chains_their_feature_cannot_serve_and_say_why():
     check("the tabs offer only chains whose feature works",
           ('return !feature || !st || st === "OK" || st === "UNKNOWN";' in tabs,
            "<ChainNote support={support} />" in tabs,
-           "offered.length <= 1 && !stray) return null" in tabs),
+           # One chain: no strip -- by the list's ROWS when it counts them
+           # (the roster-funnel review), else by the chains offered.
+           "only ? only.length <= 1 : offered.length <= 1" in tabs
+           and "oneList && !stray) return null" in tabs),
           (True, False, True))
     check("a chain the URL carries and the page does not offer stays lit, saying why",
           ("const stray = current && !offered.includes(current)" in tabs,
@@ -60089,6 +60092,7 @@ def test_roster_funnel_runs_once_after_boot_then_daily_in_a_thread():
     """Never on a request path and never twice at once: `kick` starts a
     daemon thread only when due -- the boot delay first, then a day after
     the last try -- and returns at once."""
+    import json
     import time as _t
     from services import roster_funnel as RF
     _fresh_store()
@@ -60246,13 +60250,30 @@ def test_roster_funnel_review_reads_the_whole_ladder_and_sets_failed_reads_apart
                "_wr.veto(" in inspect.getsource(RF.scenario),
                'elif real["veto"]:' in inspect.getsource(RF._Tally.add)),
               (True, True, True, True))
-        x = None
+        x = g_sleep = None
         for _a, g in Q.iter_wallets("solana", [W["sleeper"]], now=now):
-            x = RF.inputs(g)
-        x["infra"] = {"excluded_from_rankings": True,
-                      "why": "exchange hot wallet"}
+            x, g_sleep = RF.inputs(g), g
+        infra = {"excluded_from_rankings": True, "why": "exchange hot wallet"}
+        x["infra"] = infra
         check("the funnel's veto for infrastructure is not_a_trader (its own "
               "copy missed it)", RF.scenario(x)["veto"], "not_a_trader")
+
+        # 2. The would-be count was `silent` itself: a vetoed sleeper (here
+        # infrastructure) counted as "would be good". Two silent sleepers,
+        # one vetoed: one would be good, and that IS B's own "added".
+        tables = {n: RF._scenario_tables(s)
+                  for n, (s, _w) in RF._cf_words().items()}
+        tl = RF._Tally(list(tables))
+        vetoed_sleep = dict(g_sleep, quality=dict(g_sleep["quality"],
+                                                  infrastructure=infra))
+        for i, g in enumerate((g_sleep, vetoed_sleep)):
+            tl.add(("solana", f"s{i}"), RF.examine(g, tables), None, False)
+        d = tl.dormancy
+        check("2: silent AND not good AND unvetoed -- equal to B's added",
+              (d["silent"], d["vetoed"], d["already_good"],
+               d["would_be_good_if_quiet_judged_lifetime"],
+               d["quiet_route_adds"], tl.cf[RF.QUIET_CF]["added"],
+               tl.quiet_added), (2, 1, 0, 1, 1, 1, 1))
 
         # 4a. Same-chain batches, ordered by the global rank of their first
         # row: a cut after two batches drops solana4 AND base5.

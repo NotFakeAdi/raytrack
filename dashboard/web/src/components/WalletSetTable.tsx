@@ -437,14 +437,14 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
             {r.good_label ? <span><Badge tone="ok">{word(r.good_label)}</Badge></span>
               : <span className="muted small">on the roster</span>}
             {r.good_why && <span className="small set-why" title={r.good_why}>{r.good_why}</span>}
-            {prov && <span className="gw-prov" title="How RayTrack found it -- never what made it good">{prov}</span>}
+            {prov && <span className="gw-prov" title="How RayTrack found it — never what made it good">{prov}</span>}
             <RosterWarnings warnings={r.good_warnings} />
           </span>
         );
       } },
     { key: "win_rate", label: `Win rate ${sel.toUpperCase()}`, abbr: `WR ${sel.toUpperCase()}`,
       align: "right",
-      hint: `Completed positions closed in the selected window (${sel.toUpperCase()}) that made money, from the ledger; the other two windows small beneath. Sorts by the selected window. A dash: not enough completed trades in that window (hover for why) -- never 0%.`,
+      hint: `Completed positions closed in the selected window (${sel.toUpperCase()}) that made money, from the ledger; the other two windows small beneath. Sorts by the selected window. A dash: not enough completed trades in that window (hover for why) — never 0%.`,
       sort: (r) => rateOf(recOf(r, sel)),
       cell: (r) => {
         const x = recOf(r, sel);
@@ -496,7 +496,7 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
         </span>
       ) },
     { key: "consistency", label: "Consistency",
-      hint: "Profit factor, and how much of the profit the best trade carries -- a wallet living on one lucky trade is not consistent.",
+      hint: "Profit factor, and how much of the profit the best trade carries — a wallet living on one lucky trade is not consistent.",
       sort: (r) => (r.lifetime?.state === "measured" ? r.lifetime.outlier_share_pct : null),
       cell: (r) => {
         const life = r.lifetime;
@@ -516,7 +516,7 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       } },
     behaviour,
     { key: "characteristics", label: "Characteristics", abbr: "Traits",
-      hint: "What the wallet is (dormant, freshie, whale, rich) -- never how good it is.",
+      hint: "What the wallet is (dormant, freshie, whale, rich) — never how good it is.",
       cell: (r) => (r.characteristics?.length
         ? <CharacteristicChips labels={r.characteristics} />
         : <span className="muted">—</span>) },

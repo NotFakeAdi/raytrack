@@ -226,7 +226,7 @@ def _build_records(chain: str, addrs: list) -> dict:
                 gone = {"state": "unavailable",
                         "why": "its ledger could not be read"}
                 out[a] = {**{h: {**_win_record(None, h), **gone}
-                             for h in WIN_HORIZONS},
+                             for h in (*WIN_HORIZONS, "all")},
                           "lifetime": {**_life_record(None), **gone},
                           "last_trade_ts": None}
                 continue
@@ -235,6 +235,10 @@ def _build_records(chain: str, addrs: list) -> dict:
                              observed_from=c.get("observed_from"),
                              history_complete=bool(c.get("history_complete")))
             out[a] = {**records_from(hz),
+                      # The recorded history's win rate, by the same rule:
+                      # All wallets' Performance cell falls back to it when
+                      # 90D is not measured (the wallet page's "Lifetime").
+                      "all": _win_record(hz.get("all"), "all"),
                       "last_trade_ts": (book.get("totals") or {}).get(
                           "last_trade_ts")}
     return out

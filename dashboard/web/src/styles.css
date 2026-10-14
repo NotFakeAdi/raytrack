@@ -333,12 +333,21 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
 
 /* The page header. `.sub` is a subtitle UNDER the title, never a sentence
    squeezed beside it, and it stops at a readable measure: some pages had
-   four-line paragraphs running the full width of a 1,800px column. */
+   four-line paragraphs running the full width of a 1,800px column.
+   `max-width` CLAMPS `flex-basis`, so 100% alone left an 88ch item that
+   fit beside the title and its button (All wallets' purpose sat to the
+   right of Run check now): the right margin takes the rest of the row. */
 .page-head { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap;
   margin: 2px 0 var(--sp-5); }
 .page-head > h1 { order: 0; }
 .page-head > .sub { order: 5; flex-basis: 100%; max-width: 88ch; color: var(--dim);
+  margin-right: max(0px, 100% - 88ch); margin-bottom: 0;
   font-size: var(--fs-md); line-height: var(--lh-base); margin-top: -4px; }
+/* The purpose line's tip opens under the LINE, from its left edge: from
+   the icon at the end of a wrapped line it ran 100px past a phone's edge. */
+.page-head > .sub { position: relative; }
+.page-head > .sub > .note-tip { position: static; vertical-align: text-bottom; }
+.page-head > .sub > .note-tip > .note-pop { left: 0; top: calc(100% + 6px); }
 .page-head .spacer { flex: 1; order: 1; }
 .page-head > :not(h1):not(.sub):not(.spacer) { order: 2; }
 .spacer { flex: 1; }
@@ -854,6 +863,14 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
   max-width: 100%; min-width: 0; }
 .filter-row { display: flex; gap: 10px 14px; align-items: center; flex-wrap: wrap; width: 100%; }
 .filter-row + .filter-row { padding-top: 10px; border-top: 1px solid var(--line-soft); }
+/* All observed's advanced filters, folded (the 2026-10-14 UX brief): one
+   quiet line until opened, then the same rows as before. */
+details.more-filters { width: 100%; padding-top: 10px; border-top: 1px solid var(--line-soft); }
+details.more-filters > summary { cursor: pointer; width: max-content; font-size: var(--fs-sm);
+  color: var(--dim); font-weight: var(--fw-medium); }
+details.more-filters > summary:hover { color: var(--text); }
+details.more-filters > .filter-row { margin-top: 10px; }
+details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid var(--line-soft); }
 
 /* ----------------------------------------------------------------- charts */
 
@@ -2689,6 +2706,41 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
    word per line beside eleven columns. */
 .gw-why { min-width: 26ch; }
 .gw-actions { display: inline-flex; gap: 4px; align-items: center; flex-wrap: nowrap; }
+/* Good wallets' roster line (the 2026-10-14 UX brief): the figures lead,
+   the words beside them stay quiet; a warning count keeps its colour. */
+.gw-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px;
+  margin: 0 0 var(--sp-4); font-size: var(--fs-md); color: var(--dim); }
+.gw-summary b { font-size: var(--fs-lg); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; }
+.gw-summary > span:not(.warn):not(.muted) > b { color: var(--text); }
+.gw-summary-note { flex-basis: 100%; }
+/* All wallets (the 2026-10-14 UX brief): six columns, one row of filters.
+   The filters sit in the panel as a plain row -- a bordered band inside a
+   bordered panel read as a second box of chips. A cell the record cannot
+   fill is BLANK with its why on hover, so it still has a target. */
+.dw-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px;
+  margin: 0 0 var(--sp-3); }
+.dw-filters select { max-width: 200px; }
+.dw-verdicts { min-width: 0; max-width: 100%; }
+/* The Verdict strip IS the page's summary, so on a phone it is read whole
+   (the review, 2026-10-14: at 375 its last option sat cut behind the
+   scroll fade): the label above, the four options two by two. A fixed
+   grid, never a ragged wrap, so the lit option keeps its place. */
+@container page (max-width: 560px) {
+  .dw-verdicts { width: 100%; }
+  .dw-verdicts > .filter-group { flex-wrap: wrap; width: 100%; }
+  .dw-verdicts > .filter-group > .tabs { display: grid; width: 100%;
+    grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
+  .dw-verdicts > .filter-group > .tabs > button { height: auto; min-height: 28px;
+    white-space: normal; }
+}
+.dw-wallet { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+.dw-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+.dw-roles { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 24ch; }
+.dw-perf { display: inline-flex; flex-direction: column; align-items: flex-end;
+  line-height: 1.25; white-space: nowrap; }
+.dw-perf > b { font-variant-numeric: tabular-nums; }
+.dw-blank { display: inline-block; min-width: 4ch; min-height: 1em; cursor: help; }
 button.danger-text { color: var(--bad); }
 button.danger-text:hover { color: var(--bad); background: var(--bad-soft); }
 .roster-who { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; }

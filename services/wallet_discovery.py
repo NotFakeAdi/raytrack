@@ -2162,7 +2162,16 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     for a NOT_JUDGED one, and `group`, the Type groups of its scan-time
     category. `verdict` (all / good / not_good / not_judged) and `group`
     (all / whales / rich / dormants / freshies) filter on the server like
-    `found_as`; `verdict_counts` counts the whole set by `verdict_state`.
+    `found_as`. Each filter's counts are over the rows the OTHER filters
+    keep (`_discovered_page`): `verdict_counts`, by `verdict_state`, under
+    found-as and type -- None when found-as is TRACKED and who is tracked
+    could not be read (unknown, never three zeros).
+
+    A page (a `limit` up to `_RECORDS_PAGE_MAX`, the route's cap -- never
+    the export's 5,000) also carries `win_records`: the 90D and lifetime POSITION win rate from
+    the ledger now (`wallet_overview.window_records`, the Good list's and
+    the wallet page's one record), so the list and the page it opens print
+    one win rate.
     """
     fa = found_as if found_as in FOUND_AS else "all"
     vf = verdict if verdict in VERDICT_FILTERS else "all"
@@ -2217,7 +2226,8 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
         "WHERE (chain, wallet) IN ({marks}) GROUP BY chain, wallet", pairs)}
     realised = {(p["chain"], p["wallet"]): p for p in _pairs_query(
         "SELECT chain, wallet, SUM(realised_usd) AS realised, "
-        "SUM(CASE WHEN closed_ts IS NULL AND qty > 0 THEN 1 ELSE 0 END) AS open "
+        "SUM(CASE WHEN closed_ts IS NULL AND qty > 0 THEN 1 ELSE 0 END) AS open, "
+        "SUM(sells) AS sells "
         "FROM positions WHERE (chain, wallet) IN ({marks}) "
         "GROUP BY chain, wallet", pairs)}
     history = {(b["chain"], b["wallet"]): b["state"] for b in _pairs_query(
@@ -2249,6 +2259,11 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
                              if t.get("n") and p.get("realised") is not None
                              else None),
             "open_positions": p.get("open"),
+            # Sales over its positions: 0 is "buys only so far" (All
+            # wallets says so -- a buys-only wallet's realised is not a $0
+            # outcome); None with no position row (unknown).
+            "sells": (int(p["sells"]) if t.get("n") and p.get("sells")
+                      is not None else None),
             "history": hist,
             "verdict_state": state,
             "verdict_why": (vs.get("verdict_reason")
@@ -2412,52 +2427,82 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
     """One page of the ordered list under the found-as, verdict and type
     filters. The cache holds the whole ordered set per (chain, order); the
     filters are applied here, so a filter change costs no rebuild and the
-    total is the filtered set's. `counts` and `verdict_counts` are the
-    whole set's. `counts` is per exact `found_as`; `found_counts` per way
-    found, inclusive (a holder+watch wallet counts once under each) -- the
-    numbers the Found as chips show, the rows each filter lists."""
+    total is the filtered set's. `counts` is the whole set's, per exact
+    `found_as`. The counts each filter SHOWS are over the rows the OTHER
+    filters keep (the 2026-10-14 UX pass, when the page first drew them):
+    `found_counts` per way found, inclusive (a holder+watch wallet counts
+    once under each), and `tracked_count`, under the verdict and type
+    filters; `verdict_counts` under found-as and type -- so "Good · 6"
+    lists six, never the good wallets of a source the list is not showing.
+    With no filter set every one of them is the whole set's."""
     counts = {HOLDER: 0, TRADER: 0, BOTH: 0}
-    found_counts = {p: 0 for p in FOUND_PARTS}
-    verdict_counts = {GOOD: 0, NOT_GOOD: 0, NOT_JUDGED: 0}
     for x in ordered:
         fa = x.get("found_as") or HOLDER
         counts[fa] = counts.get(fa, 0) + 1
-        for p in fa.split("+"):
-            if p in found_counts:
-                found_counts[p] += 1
-        st = x.get("verdict_state") or NOT_JUDGED
-        verdict_counts[st] = verdict_counts.get(st, 0) + 1
     mine = _tracked_pairs({x.get("chain") for x in ordered})
+    tracked_error = None
+
+    def by_found(x) -> bool:
+        if found_as in FOUND_PARTS:
+            # Inclusive: "holder" lists every wallet found as a holder,
+            # those also found as a trader or by a /watch alert included.
+            return found_as in (x.get("found_as") or HOLDER).split("+")
+        if found_as == TRACKED:
+            # Unreadable: no rows and an error (below) -- read as "nobody
+            # tracks anything" this would be an empty list under a filter
+            # that promised the tracked ones.
+            return mine is not None and (x.get("chain"), x["wallet"]) in mine
+        return True
+
+    def by_verdict(x) -> bool:
+        return (verdict not in VERDICT_FILTERS
+                or x.get("verdict_state") == VERDICT_FILTERS[verdict])
+
+    def by_group(x) -> bool:
+        return (group not in GROUP_FILTERS
+                or GROUP_FILTERS[group] in (x.get("group") or ()))
+
+    if found_as == TRACKED and mine is None:
+        tracked_error = ("who is tracked could not be read, so the "
+                         "tracked wallets cannot be listed")
+    found_counts = {p: 0 for p in FOUND_PARTS}
+    verdict_counts = {GOOD: 0, NOT_GOOD: 0, NOT_JUDGED: 0}
+    tracked_n = 0
+    rows = []
+    for x in ordered:
+        f, v, g = by_found(x), by_verdict(x), by_group(x)
+        if v and g:
+            for p in (x.get("found_as") or HOLDER).split("+"):
+                if p in found_counts:
+                    found_counts[p] += 1
+            if mine is not None and (x.get("chain"), x["wallet"]) in mine:
+                tracked_n += 1
+        if f and g:
+            st = x.get("verdict_state") or NOT_JUDGED
+            verdict_counts[st] = verdict_counts.get(st, 0) + 1
+        if f and v and g:
+            rows.append(x)
     # How many of the listed wallets somebody tracks; None when who is
     # tracked could not be read -- unknown, never 0.
-    tracked_count = (None if mine is None else
-                     sum(1 for x in ordered
-                         if (x.get("chain"), x["wallet"]) in mine))
-    tracked_error = None
-    if found_as in FOUND_PARTS:
-        # Inclusive: "holder" lists every wallet found as a holder, those
-        # also found as a trader or by a /watch alert included.
-        rows = [x for x in ordered
-                if found_as in (x.get("found_as") or HOLDER).split("+")]
-    elif found_as == TRACKED:
-        if mine is None:
-            # Read as "nobody tracks anything" this would be an empty list
-            # under a filter that promised the tracked ones.
-            rows = []
-            tracked_error = ("who is tracked could not be read, so the "
-                             "tracked wallets cannot be listed")
-        else:
-            rows = [x for x in ordered
-                    if (x.get("chain"), x["wallet"]) in mine]
-    else:
-        rows = ordered
-    if verdict in VERDICT_FILTERS:
-        rows = [x for x in rows
-                if x.get("verdict_state") == VERDICT_FILTERS[verdict]]
-    if group in GROUP_FILTERS:
-        rows = [x for x in rows if GROUP_FILTERS[group] in (x.get("group") or ())]
+    tracked_count = None if mine is None else tracked_n
     page = [dict(x) for x in rows[offset:offset + limit]]
+    # The TRACKED role on each row (the 2026-10-14 UX brief: Found as shows
+    # tracked beside how it was found, and Track becomes "tracked") from the
+    # same read as the chip's count; None when it could not be read --
+    # unknown, never "not tracked".
+    for x in page:
+        x["tracked"] = (None if mine is None
+                        else (x.get("chain"), x["wallet"]) in mine)
     _attach_found_from(page)
+    # A PAGE asks for at most the route's cap; the export asks for 5,000
+    # and never replays a ledger per row.
+    records_error = (_attach_win_records(page)
+                     if limit <= _RECORDS_PAGE_MAX else None)
+    if found_as == TRACKED and mine is None:
+        # The review (2026-10-14): every row failed `by_found`, so the
+        # strip read "Good · 0 · Not good · 0 · Not judged yet · 0" beside
+        # the error -- an unknown shown as zero. Unknown is None.
+        verdict_counts = None
     return {"rows": page, "total": len(rows),
             "orders": list(DISCOVERED_ORDERS), "found_as": found_as,
             "found_as_options": list(FOUND_AS), "counts": counts,
@@ -2468,7 +2513,43 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
             "verdict": verdict, "verdict_options": ["all", *VERDICT_FILTERS],
             "group": group, "group_options": ["all", *GROUP_FILTERS],
             "verdict_counts": verdict_counts,
+            **({"records_error": records_error} if records_error else {}),
             **({"error": tracked_error} if tracked_error else {})}
+
+
+#: The win records are read for a PAGE -- the route's own cap -- never for
+#: an export's 5,000 rows (a ledger replay per wallet).
+_RECORDS_PAGE_MAX = 200
+#: The windows the Performance cell reads: 90D, else the recorded history.
+WIN_RECORD_WINDOWS = ("90d", "all")
+
+
+def _attach_win_records(rows: list) -> str | None:
+    """Each page row's `win_records` -- {"90d": rec, "all": rec}, the
+    POSITION win rate over 90 days before NOW and over the recorded history
+    -- from `wallet_overview.window_records`, the cache the Good list and
+    the wallet page read (the review, 2026-10-14: the cell showed the
+    verdict's STORED 90D, so a stale verdict and the page it opened gave
+    two win rates for one wallet). A row with no trade reads nothing (None:
+    nothing to measure); a failed batch leaves its rows None and returns
+    why, once -- never "no trades"."""
+    from services import wallet_overview as _wo
+    by: dict = {}
+    for r in rows:
+        r["win_records"] = None
+        if r.get("trades"):
+            by.setdefault(r.get("chain") or "", []).append(r)
+    error = None
+    for ch, part in by.items():
+        got = _wo.window_records(ch, [r["wallet"] for r in part])
+        if got is None:
+            error = "the win rates could not be read"
+            continue
+        for r in part:
+            e = got.get(norm_address(ch, r["wallet"]))
+            r["win_records"] = ({w: e.get(w) for w in WIN_RECORD_WINDOWS}
+                                if e else None)
+    return error
 
 
 def _tracked_pairs(chains) -> set | None:

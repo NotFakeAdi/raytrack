@@ -439,8 +439,19 @@ NOT_GOOD (a verdict, not on the roster) / NOT_JUDGED with `verdict_why`
 (not read yet / read, no trades / read, waiting for its verdict / read
 failed -- a failed read is never a finding), and `group` (`groups_of` of
 the scan-time category; a trader no scan kept has none). `verdict` and
-`group` filter after the cache like `found_as`; `verdict_counts` counts the
-whole set; `wallet_export.gather_discovered` passes both (its `**_ignored`
+`group` filter after the cache like `found_as`; each filter's counts
+(`verdict_counts` keyed by `verdict_state`, `found_counts`,
+`tracked_count`) are over the rows the OTHER filters keep -- the whole set
+with none set (the 2026-10-14 UX pass:
+`test_ux_all_wallets_counts_each_filter_over_the_rows_the_others_keep`);
+`verdict_counts` is None when found-as TRACKED cannot be read (never three
+zeros). Page rows carry `tracked` (None unreadable), `sells` (0 = buys
+only; None with no position row) and -- for a `limit` up to the route's
+cap, never the export's -- `win_records` {90d, all} from
+`wallet_overview.window_records`, the Good list's and the wallet page's
+record (the review: the verdict's STORED 90D disagreed with the page it
+opened; a failed read is `records_error`, rows None);
+`wallet_export.gather_discovered` passes both (its `**_ignored`
 would otherwise swallow them). `run(id)["wallet_check"]` (`run_check`,
 stored reads only) counts one run: found = kept holders + traders not
 already holders; read / waiting / failed / not_queued add up to found;

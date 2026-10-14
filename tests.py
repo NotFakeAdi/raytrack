@@ -55897,15 +55897,19 @@ def test_all_wallets_filters_reach_the_export():
                           "group": ["dormants", "whales"]}],
                 "total": 1, "counts": {"holder": 1, "trader": 0,
                                        "holder+trader": 0},
-                "verdict_counts": {"good": 0, "not_good": 0,
-                                   "not_judged": 1}}
+                # The real reader's keys (`verdict_state`): this stub
+                # said "good" / "not_judged", which no writer produces, and
+                # the page read the same wrong keys for weeks (the
+                # 2026-10-14 UX pass).
+                "verdict_counts": {"GOOD": 0, "NOT_GOOD": 0,
+                                   "NOT_JUDGED": 1}}
     real = WD.discovered_wallets
     WD.discovered_wallets = stub
     try:
         page = client.get("/admin/api/discovery/wallets?verdict=not_judged"
                           "&group=whales&found_as=holder", headers=h)
         check("the page's route serves the filtered reader",
-              (page.status_code, page.json()["verdict_counts"]["not_judged"]),
+              (page.status_code, page.json()["verdict_counts"]["NOT_JUDGED"]),
               (200, 1))
         check("passing Verdict and Type to it",
               {k: asked[-1].get(k) for k in ("verdict", "group", "found_as")},
@@ -66078,6 +66082,388 @@ def test_all_wallets_filters_good_and_type_on_the_server():
            out["meta"]["group"]), ([w["G"]], "good", "whales"))
     _st_reset()
 
+def test_ux_all_wallets_is_six_columns_one_filter_row_and_blank_cells_say_why():
+    """The 2026-10-14 UX brief, All wallets: the page "exposes raw backend
+    information without explaining it". Default columns in the owner's
+    order -- wallet (name, short address, chain dot), how it was found and
+    its role (holder / top trader / /watch / TRACKED, every source on its one
+    row), the verdict (its why on hover), recent activity, the performance
+    figure (realised USD, the ledger's win rate when measured), Track
+    / Open -- and everything else one tick away in Columns. A cell the record
+    cannot fill is BLANK with its why on hover ("if u cant fetch then simply
+    eliminate it"), never "not read" down a column. The filters are ONE row
+    of labelled controls; the long purpose paragraph is one line + a tip.
+    Through the real reader (`discovered_wallets`, the page's route) over a
+    run the bot's writers recorded: every field the cells read is on the
+    row, the win rates ARE the ledger's record (2026-10-14 review: no longer
+    the verdict's stored snapshot -- see
+    `test_review_all_wallets_win_rate_is_the_ledger_record_the_wallet_page_reads`),
+    and the role is read per page (unknown when who is tracked could not be
+    read)."""
+    import io
+    import re
+    import personal
+    from services import wallet_discovery as wd
+    from services import wallet_overview as wo
+    rid, wid, w = _good_scan_fixture()
+    real = personal.tracked_addresses
+    personal.tracked_addresses = lambda chain="solana": (
+        {w["G"]} if chain == "solana" else set())
+    try:
+        got = wd.discovered_wallets(chain="solana", limit=200)
+        by = {r["wallet"]: r for r in got["rows"]}
+        check("the TRACKED role rides each row from the chip's own read",
+              {k: by[w[k]]["tracked"] for k in "GBT"},
+              {"G": True, "B": False, "T": False})
+        recs = wo.window_records("solana", [w["G"], w["B"]])
+        check("the win rates are the ledger's record (the Good list's), never 0%",
+              [by[x]["win_records"] for x in (w["G"], w["B"])],
+              [{h: recs[x][h] for h in ("90d", "all")} for x in (w["G"], w["B"])])
+        check("G's 45 closed positions measure a win rate; T has no trade to read",
+              (by[w["G"]]["win_records"]["90d"]["state"],
+               by[w["G"]]["win_records"]["90d"]["win_rate"] is not None,
+               by[w["T"]]["win_records"]),
+              ("measured", True, None))
+        cells = ("tracked", "win_records", "sells", "found_at", "last_trade_ts",
+                 "last_seen", "realised_usd", "trades", "verdict_state",
+                 "verdict_warnings", "history_complete")
+        check("every field the six cells read is on the real row",
+              [k for k in cells if k not in by[w["G"]]], [])
+
+        def refuse(chain="solana"):
+            raise RuntimeError("personal store unreadable")
+        personal.tracked_addresses = refuse
+        check("unreadable: the role is unknown on every row, never 'not tracked'",
+              {r["tracked"] for r in wd.discovered_wallets(
+                  chain="solana", limit=200)["rows"]}, {None})
+    finally:
+        personal.tracked_addresses = real
+        wd._DISCOVERED_CACHE.clear()
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    dw = src("components/DiscoveredWallets.tsx")
+    body = dw.split("const columns: Column<Row>[] = [", 1)[1].split("\n  ];\n", 1)[0]
+    cols = [(e.split('"', 1)[0], "secondary: true" in e.split("\n", 1)[0])
+            for e in re.split(r'\n    \{ key: "', body)[1:]]
+    check("six columns by default, in the owner's order",
+          [k for k, sec in cols if not sec],
+          ["wallet", "found_as", "verdict", "activity", "realised", "actions"])
+    check("the rest is one tick away in Columns, before the actions",
+          [k for k, sec in cols if sec],
+          ["why", "found", "worth", "position", "trades", "history"])
+    check("under a new chooser id, so an old saved choice hides nothing",
+          'tableId="discovered-wallets-v2"' in dw, True)
+    check("a cell it cannot fill is blank with its why, never 'not read'",
+          ('<span className="muted small">not read</span>' in dw,
+           '"cost unknown"' in dw, dw.count("<Blank why="),
+           'title={why} aria-label={why}' in dw),
+          (False, False, 6, True))
+    check("the cells read those fields",
+          [k for k in ("r.tracked", "r.win_records", "r.sells", "r.found_at",
+                       "r.last_trade_ts", "r.last_seen", "r.realised_usd")
+           if k not in dw], [])
+    check("ONE row of labelled filters: Verdict, Found as, Type",
+          ('<div className="dw-filters">' in dw,
+           dw.index('<Segmented label="Verdict"')
+           < dw.index('<FilterSelect label="Found as"')
+           < dw.index('<FilterSelect label="Type"')), (True, True))
+    check("Track on a row nobody tracks; tracked is said in Found as",
+          ("{!r.tracked && <TrackButton" in dw, ">tracked</Badge>" in dw),
+          (True, True))
+    page = src("pages/Wallets.tsx")
+    head = page.split('<div className="page-head">', 1)[1].split("</div>", 1)[0]
+    sub = head.split('<p className="sub">', 1)[1].split("</p>", 1)[0]
+    check("the purpose is ONE short line, the rest in its tip",
+          (len(sub.split("{", 1)[0].strip()) < 100, "<NoteTip text={ABOUT} />" in sub,
+           "Being listed is not a qualification" in head,
+           "Being listed is not a qualification" in page), (True, True, False, True))
+    # 2026-10-14 review: `open={advanced > 0 || undefined}` closed the fold
+    # under the user; the state is the user's now
+    # (`test_review_all_wallets_more_filters_fold_is_never_closed_by_code`).
+    check("All observed folds its advanced filters, open when one is set",
+          ('<details className="more-filters" open={foldOpen}' in page,
+           "useState(advanced > 0)" in page,
+           page.index('<details className="more-filters"') < page.index('<label>Show</label>')
+           < page.index("</details>")), (True, True, True))
+    css = _css_code()
+    check("the classes the page uses are defined",
+          [c for c in (".dw-filters {", ".dw-blank {", ".dw-roles {", ".dw-perf {",
+                       ".dw-dot {", ".dw-wallet {", "details.more-filters {") if c not in css],
+          [])
+    check("a page's purpose sits UNDER its title: max-width clamps the basis",
+          bool(re.search(r"\.page-head > \.sub \{[^}]*margin-right: max\(0px, 100% - 88ch\)",
+                         css)), True)
+
+
+def test_ux_all_wallets_counts_each_filter_over_the_rows_the_others_keep():
+    """The 2026-10-14 UX pass drew the Verdict counts for the first time --
+    and found the page had never shown them: it read `verdict_counts.good`
+    while the server keys them by `verdict_state` (GOOD / NOT_GOOD /
+    NOT_JUDGED), a field-name mismatch that renders as missing data. Drawn,
+    a count must be the rows its option lists: "Good · 6" under Found as =
+    top traders listed the good wallets of every source. Through the real
+    reader: each filter's counts are over the rows the OTHER filters keep;
+    with none set they are the whole set's, as before."""
+    import io
+    import re
+    from services import wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+
+    def page(**k):
+        return wd.discovered_wallets(chain="solana", limit=200, **k)
+    every = page()
+    check("no filter: the whole set's counts, as before",
+          (every["verdict_counts"], every["found_counts"]),
+          ({wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5},
+           {"holder": 6, "trader": 2, "watch": 0}))
+    traders = page(found_as="trader")
+    check("Found as = top traders: the verdicts of the traders only",
+          (traders["verdict_counts"], traders["total"]),
+          ({wd.GOOD: 1, wd.NOT_GOOD: 0, wd.NOT_JUDGED: 1}, 2))
+    good = page(verdict="good")
+    check("Verdict = good: the ways the good wallets were found",
+          (good["found_counts"], good["total"]),
+          ({"holder": 1, "trader": 1, "watch": 0}, 1))
+    whales = page(group="whales")
+    check("Type = whale narrows both strips",
+          (whales["verdict_counts"], whales["found_counts"]),
+          ({wd.GOOD: 1, wd.NOT_GOOD: 0, wd.NOT_JUDGED: 1},
+           {"holder": 2, "trader": 1, "watch": 0}))
+    check("and every count is the rows its option lists",
+          [page(found_as="trader", verdict=v)["total"]
+           for v in ("good", "not_good", "not_judged")],
+          [traders["verdict_counts"][s] for s in (wd.GOOD, wd.NOT_GOOD, wd.NOT_JUDGED)])
+    _st_reset()
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    keys = dict(re.findall(r'(\w+): "(GOOD|NOT_GOOD|NOT_JUDGED)"',
+                           dw.split("const VERDICT_STATE", 1)[1].split("};", 1)[0]))
+    check("the page reads the server's keys",
+          (keys, "vc[VERDICT_STATE[k]]" in dw, "keyof VerdictCounts]" in dw),
+          ({"good": wd.GOOD, "not_good": wd.NOT_GOOD, "not_judged": wd.NOT_JUDGED},
+           True, False))
+
+
+def test_review_all_wallets_more_filters_fold_is_never_closed_by_code():
+    """The adversarial review of the 2026-10-14 UX pass (W1-01): All
+    observed's More filters was `<details open={advanced > 0 || undefined}>`.
+    When the count of set filters went back to 0 -- WHALE on then off,
+    clearing Signals to retype it, Data quality back to Any -- React took the
+    attribute away and the fold snapped shut under the user; the focus fell
+    to BODY and the next keystroke went nowhere. The fold's state is the
+    user's: open at first when a filter is set, opened by code only when the
+    count goes 0 -> N (a saved view, a URL), never closed by code, and the
+    user's own toggle kept."""
+    import io
+    import re
+    page = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
+    code = "\n".join(ln for ln in page.splitlines()
+                     if not ln.strip().startswith(("//", "*", "{/*")))
+    check("the fold reads local state, never the filter count",
+          ('<details className="more-filters" open={foldOpen}' in code,
+           "open={advanced" in code), (True, False))
+    check("the user's toggle is kept",
+          "onToggle={(e) => setFoldOpen(e.currentTarget.open)}" in page, True)
+    check("code only ever OPENS it, and only on 0 -> N",
+          (re.findall(r"setFoldOpen\((true|false)\)", code),
+           "if (foldSeen === 0 && advanced > 0) setFoldOpen(true);" in code,
+           "useState(advanced > 0)" in code), (["true"], True, True))
+
+
+def test_review_all_wallets_cells_never_deny_what_the_row_carries():
+    """The review (W1-02, W1-05). A top trader the walk found minutes
+    earlier has no registry sighting yet: its Recent activity was blank,
+    "no sighting with a time", beside its own found time -- Activity falls
+    back to `found_at`. The Performance blank said "none of its closed
+    positions has a known cost" of a buys-only wallet with no closed
+    position: a wallet with buys and no recorded sale says "buys only" (a
+    finding -- never "$0", never a blank), from the row's `sells` (0 from
+    its positions; None when its trades built none -- unknown). And "not a
+    top wallet" is a classification, said as itself, never a blank cell."""
+    import io
+    import time as _t
+    from data import repo
+    from data.models import Trade
+    from services import wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+    # E (read, no trades) buys once through the bot's writer: its trade
+    # builds a position row, and it has sold nothing.
+    repo.ingest_trade(Trade(chain="solana", tx_hash="review-w1-e-buy",
+                            wallet=w["E"], token="ReviewTok" + "r" * 35,
+                            side="buy", qty=100.0, usd=50.0, price_usd=0.5,
+                            ts=int(_t.time()) - 3600, source="helius"))
+    wd._DISCOVERED_CACHE.clear()
+    by = {r["wallet"]: r for r in
+          wd.discovered_wallets(chain="solana", limit=200)["rows"]}
+    check("a buys-only wallet carries sells = 0 from its position row",
+          (by[w["E"]]["trades"], by[w["E"]]["sells"]), (1, 0))
+    check("trades with no position row: its sells are unknown, never 0",
+          (by[w["B"]]["trades"], by[w["B"]]["sells"]), (2, None))
+    check("a wallet with no trade has no sells figure", by[w["Q"]]["sells"], None)
+    check("the walk's trader carries the time it was found",
+          (by[w["T"]]["last_trade_ts"], bool(by[w["T"]]["found_at"])), (None, True))
+    _st_reset()
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    act = dw.split("function Activity(", 1)[1].split("\n}\n", 1)[0]
+    perf = dw.split("function Performance(", 1)[1].split("\n}\n", 1)[0]
+    check("Activity falls back to the found time, and its blank denies nothing",
+          ("if (r.found_at)" in act, "found {ago(r.found_at)} ago" in act,
+           "no sighting with a time" in act), (True, True, False))
+    check("buys only is said, before any $ figure, from the row's sells",
+          ("r.sells === 0" in perf, "buys only" in perf,
+           perf.index("r.sells === 0") < perf.index("usd(r.realised_usd)"),
+           "none of its closed positions has a known cost" in dw), (True, True, True, False))
+    check("not a top wallet is a classification, never a blank",
+          ('>not a top wallet</span>' in dw, '<Blank why="Not a top wallet' in dw),
+          (True, False))
+
+
+def test_review_all_wallets_verdict_counts_are_unknown_not_zero_when_tracked_is_unreadable():
+    """The review (W1-03), new with the per-filter counts: Found as =
+    tracked with the tracking store unreadable made every row fail the
+    found-as test, so the strip read "All · 0 · Good · 0 · Not good · 0 ·
+    Not judged yet · 0" beside the error -- an unknown shown as zero.
+    `verdict_counts` is None then, and the page draws the options without
+    counts (still offered: None is not an older server's absent key)."""
+    import io
+    import personal
+    from services import wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+    real = personal.tracked_addresses
+
+    def refuse(chain="solana"):
+        raise RuntimeError("personal store unreadable")
+    personal.tracked_addresses = refuse
+    try:
+        got = wd.discovered_wallets(chain="solana", limit=200, found_as="tracked")
+        check("unreadable + Found as = tracked: counts unknown, never zeros",
+              (got["verdict_counts"], got["tracked_count"], got["total"],
+               bool(got.get("error"))), (None, None, 0, True))
+        every = wd.discovered_wallets(chain="solana", limit=200)
+        check("any way: the verdict counts need no tracking read",
+              every["verdict_counts"], {wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5})
+    finally:
+        personal.tracked_addresses = real
+        wd._DISCOVERED_CACHE.clear()
+    _st_reset()
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    check("absent = an older server (options disabled); null = unknown (no counts)",
+          ("const noVerdicts = !!live.data && vc === undefined;" in dw,
+           "const n = !vc ? null" in dw), (True, True))
+
+
+def test_review_all_wallets_win_rate_is_the_ledger_record_the_wallet_page_reads():
+    """The review (W1-04). The Performance cell showed the verdict's STORED
+    90D -- 90 days before the verdict was written -- while Good wallets and
+    the wallet page recompute from the ledger over 90 days before now: a
+    stale verdict gave the list and the page it opens two win rates for one
+    wallet, and the cell showed no date. The page rows now carry
+    `win_records` from `wallet_overview.window_records` -- the Good list's
+    and the wallet page's one record -- labelled 90D or Lifetime (the site's
+    word, said as the recorded history when that is partial), the record's
+    own sentence on hover (a refused window is not "too few"). A page reads
+    them; the export never replays a ledger per row; a failed read is said
+    once and never read as "no trades"."""
+    import io
+    import time as _t
+    from data import engine
+    from services import wallet_discovery as wd, wallet_overview as wo
+    rid, wid, w = _good_scan_fixture()
+    now = int(_t.time())
+    # The verdict is written; G then loses ten positions in the last 20
+    # days, so the stored 90D is stale.
+    for i in range(10):
+        _q_trade(w["G"], f"Lz{i}", "buy", 1000.0, now - (20 - i) * 86400, 900 + i)
+        _q_trade(w["G"], f"Lz{i}", "sell", 100.0, now - (19 - i) * 86400, 900 + i)
+    wo.clear_cache()
+    wd._DISCOVERED_CACHE.clear()
+    try:
+        stored = engine.one("SELECT win_rate_90d_pct FROM wallet_verdicts "
+                            "WHERE wallet=?", (w["G"],))["win_rate_90d_pct"]
+        row = {r["wallet"]: r for r in
+               wd.discovered_wallets(chain="solana", limit=50)["rows"]}[w["G"]]
+        rec = wo.window_records("solana", [w["G"]])[w["G"]]
+        check("the cell's 90D and Lifetime are the ledger's record now",
+              row["win_records"], {"90d": rec["90d"], "all": rec["all"]})
+        check("which is not the stale stored snapshot",
+              (stored is not None, row["win_records"]["90d"]["state"],
+               round(row["win_records"]["90d"]["win_rate"]) != round(stored)),
+              (True, "measured", True))
+        check("Lifetime is the recorded history's record, by the same rule",
+              (rec["all"]["horizon"], rec["all"]["state"],
+               "its recorded history" in rec["all"]["why"]), ("all", "measured", True))
+        export = wd.discovered_wallets(chain="solana", limit=5000)
+        check("the export (5,000 rows) never replays a ledger per row",
+              any("win_records" in r for r in export["rows"]), False)
+        real = wo.window_records
+        wo.window_records = lambda ch, ws: None
+        try:
+            bad = wd.discovered_wallets(chain="solana", limit=50)
+        finally:
+            wo.window_records = real
+        check("a failed read: said once, each row unknown (never 'no trades')",
+              (bad.get("records_error"),
+               {r["wallet"]: r["win_records"] for r in bad["rows"]}[w["G"]]),
+              ("the win rates could not be read", None))
+    finally:
+        wo.clear_cache()
+        wd._DISCOVERED_CACHE.clear()
+    _st_reset()
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    wr = dw.split("function winRate(", 1)[1].split("\n}\n", 1)[0]
+    check("the cell reads the ledger record, never the stored snapshot",
+          ("r.win_records" in wr, "win_rate_90d_pct" in dw, "verdict_at" in dw),
+          (True, False, False))
+    check("labelled 90D / Lifetime, the record's own why on hover",
+          ("· Lifetime" in wr, "all time" in dw, "d90.why" in wr,
+           "Not shown for 90D" in wr, "r.history_complete === false" in wr),
+          (True, False, True, True, True))
+
+
+def test_review_all_wallets_says_its_sort_and_reads_whole_on_a_phone():
+    """The review (W1-06, W1-07). The table note always said "newest found
+    first", also under a Performance sort -- it names the list's order now.
+    User-facing copy printed a literal ' -- ' where the site writes an em
+    dash. `discovered_wallets`' docstring still said the counts were the
+    whole set's. At 375 the Verdict strip -- the page's summary -- had its
+    last option cut behind the scroll fade: two by two on a phone. And a
+    tracked row (no Track) moved Open into Track's place: the actions hold
+    the right edge."""
+    import io
+    import re
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    page = io.open("dashboard/web/src/pages/Wallets.tsx", encoding="utf-8").read()
+    wst = io.open("dashboard/web/src/components/WalletSetTable.tsx",
+                  encoding="utf-8").read()
+    svc = io.open("services/wallet_discovery.py", encoding="utf-8").read()
+    note = dw.split("note={`", 1)[1].split("`}", 1)[0]
+    check("the table note names the order the list is in",
+          ("ORDER_WORDS[order]" in note, "newest found first" in note), (True, False))
+    words = re.findall(r'(\w+): "[^"]+ first"',
+                       dw.split("const ORDER_WORDS", 1)[1].split("};", 1)[0])
+    keys = re.findall(r'"(\w+)"', dw.split("serverSort={{", 1)[1]
+                      .split("keys: [", 1)[1].split("]", 1)[0])
+    check("every sort the table offers has its words", sorted(words), sorted(keys))
+    strings = [s for src in (dw, wst) for s in re.findall(
+        r'(?:hint|title|note|why)(?::|=)\s*\{?[`"]([^`"]*)[`"]', src)]
+    about = page.split("const ABOUT =", 1)[1].split(";\n", 1)[0]
+    check("user-facing copy writes the em dash, never ' -- '",
+          [s for s in strings + [about] if " -- " in s], [])
+    doc = svc.split("def discovered_wallets(", 1)[1].split('"""', 2)[1]
+    check("the docstring says what the counts are now",
+          ("counts the whole set" in doc, "OTHER filters" in doc), (False, True))
+    css = _css_code()
+    phone = re.search(r"@container page \(max-width: 560px\) \{(.*?)\n\}", css, re.S)
+    check("on a phone the Verdict summary is two by two, never cut",
+          (phone is not None and ".dw-verdicts > .filter-group > .tabs" in phone.group(1)
+           and "grid-template-columns: repeat(2, minmax(0, 1fr))" in phone.group(1),
+           '<div className="dw-verdicts">' in dw), (True, True))
+    check("the actions hold the right edge, so Open lines up on a tracked row",
+          '{ key: "actions", label: "", align: "right",' in dw, True)
+
 
 def test_a_run_counts_the_good_wallets_its_scan_found():
     """The 2026-10-09 brief: "now we run another wallet check on that once
@@ -70319,6 +70705,40 @@ def test_good_wallets_lists_only_the_roster_and_worth_watching_is_its_own_resear
               ([W(3)], sorted([W(1), W(2)]), {"good": 2, "watch": 1}))
     finally:
         personal.tracked_addresses = real_tracked
+
+@_restores_admin_env
+def test_ux_good_wallets_leads_with_one_line_and_the_roster_figures():
+    """The 2026-10-14 UX brief, Good wallets: the title and ONE line of
+    purpose with the rule one hover away, then the roster in figures (N
+    good, M not tracked yet, K under the rule now -- kept, warned) before the
+    owner's table, its 30D / 60D / 90D selector, the always-visible
+    scrollbars and the docked Columns panel, untouched. No new toggle.
+    Through the roster route the line reads: every figure it draws is on the
+    payload, and a count that could not be read is said, never 0."""
+    import io
+    from services import wallet_roster as WR
+    client, h = _admin_client("ux-good.db")
+    WR.build()
+    got = client.get("/admin/api/wallets/roster", headers=h).json()
+    check("the roster read carries every figure the line draws",
+          [k for k in ("good", "not_tracked", "lapsed", "baseline") if k not in got], [])
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    page = src("pages/GoodWallets.tsx")
+    head = page.split('<div className="page-head">', 1)[1].split("</div>", 1)[0]
+    check("the title, one line of purpose and the rule on hover",
+          ("<h1>Good wallets</h1>" in head, '<p className="sub">' in head,
+           "<NoteTip text={RULE} />" in head), (True, True, True))
+    header = page.split("function Header(", 1)[1].split("\nfunction ", 1)[0]
+    check("the roster line: figures first, unreadable said, the lapsed apart",
+          ('<div className="gw-summary">' in header, "<b>{num(d.good)}</b>" in header,
+           "<b>{num(d.not_tracked)}</b> not tracked yet" in header,
+           "could not be read" in header, "d.lapsed ?" in header,
+           'to="/admin/worth-watching"' in header), (True,) * 6)
+    check("no new toggle: the one control is still the win-rate window",
+          (page.count("<Segmented"), page.count("useLive<"), "box={good ? true" in
+           src("components/WalletSetTable.tsx")), (1, 1, True))
+    check("the line's classes are defined",
+          [c for c in (".gw-summary {", ".gw-summary-note {") if c not in _css_code()], [])
 
 
 def test_the_good_wallets_page_answers_the_owners_asks_on_screen():

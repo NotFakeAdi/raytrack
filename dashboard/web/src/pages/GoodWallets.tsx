@@ -56,7 +56,7 @@ import { Segmented } from "../components/Segmented";
 import { type CheckStatus } from "../components/WalletCheck";
 import WalletSetTable from "../components/WalletSetTable";
 import { REFRESH, type Live, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, Panel, StaleNote, WalletLink, ago, num } from "../lib/ui";
+import { Badge, Body, Chain, NoteTip, Panel, StaleNote, WalletLink, ago, num } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
 
 interface RosterEvent {
@@ -213,31 +213,38 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
   );
 }
 
-/** "N good wallets, M not tracked yet", and the baseline when changes are
- *  not being announced. A count that could not be read says so. */
+/** The roster in one line, figures first (the 2026-10-14 UX brief: the
+ *  conclusion, then the evidence): N good, M not tracked yet, K under the
+ *  rule now (kept, warned), and the baseline when changes are not being
+ *  announced. A count that could not be read says so -- never 0. */
 function Header({ d }: { d: Roster | null }) {
   if (!d) return null;
   if (d.ok === false) {
     return <p className="muted small">The good-wallet roster could not be read{d.reason ? `: ${d.reason}` : "."}</p>;
   }
-  const good = d.good == null ? "The good-wallet count could not be read"
-    : `${num(d.good)} good wallet${d.good === 1 ? "" : "s"}`;
-  const open = d.not_tracked == null ? (d.good == null ? "" : ", not-tracked count could not be read")
-    : `, ${num(d.not_tracked)} not tracked yet`;
-  // Members under the rule today: kept, each warned on its row. Said only
-  // when there are some; unreadable says nothing rather than "0".
-  const lapsed = d.lapsed ? `, ${num(d.lapsed)} no longer meeting the rule (kept, warned)` : "";
   return (
-    <div className="muted small">
-      <b title={RULE}>{good}{open}{lapsed}</b>
-      {" · "}<Link to="/admin/worth-watching">Worth watching</Link>
-      {" lists the promising ones that are not good yet."}
+    <div className="gw-summary">
+      {d.good == null ? <span className="muted">The good-wallet count could not be read</span>
+        : <span><b>{num(d.good)}</b> good wallet{d.good === 1 ? "" : "s"}</span>}
+      {d.not_tracked == null
+        ? (d.good == null ? null : <span className="muted">not-tracked count could not be read</span>)
+        : <span><b>{num(d.not_tracked)}</b> not tracked yet</span>}
+      {/* Members under the rule today: kept, each warned on its row. Said
+          only when there are some; unreadable says nothing rather than "0". */}
+      {d.lapsed ? (
+        <span className="warn" title="Membership is permanent: a member whose record no longer meets the rule stays, its warning on its row, until you remove it.">
+          <b>{num(d.lapsed)}</b> no longer meeting the rule (kept, warned)
+        </span>
+      ) : null}
+      <span className="spacer" />
+      <Link to="/admin/worth-watching" title="The promising wallets that are not good yet">
+        Worth watching →</Link>
       {d.baseline && d.baseline !== "LIVE" && (
-        <div className="small">
+        <span className="gw-summary-note muted small">
           The list is being rebuilt after a rules change
           {d.baseline_older ? ` (${num(d.baseline_older)} verdicts still on older rules)` : ""};
           changes are not announced until it finishes.
-        </div>
+        </span>
       )}
     </div>
   );
@@ -299,8 +306,16 @@ export default function GoodWallets() {
   // stays on All wallets).
   return (
     <>
+      {/* The title and ONE line of purpose, the rule one hover away (the
+          2026-10-14 UX brief). The next pass swaps this block for the
+          shared PageHeader. */}
       <div className="page-head">
         <h1>Good wallets</h1>
+        <p className="sub">
+          Wallets that pass RayTrack's one rule — consistent or proven traders. Only you
+          remove one.{" "}
+          <NoteTip text={RULE} />
+        </p>
       </div>
       <StaleNote reads={[{ what: "the good-wallet roster", ...roster }]} />
       <Header d={roster.data ?? null} />

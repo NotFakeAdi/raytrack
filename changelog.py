@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.445",
+        "headline": "All wallets and Good wallets: the useful columns first",
+        "changed": [
+            "<b>All wallets</b> now shows six columns by default: the wallet, how it was found (holder, top trader, from watches, tracked), its verdict, recent activity, its realised P&amp;L with win rate, and Track / Open. Everything else is one click away in Columns.",
+            "A figure RayTrack could not read is left blank with the reason on hover, instead of \"not read\" repeated down a column.",
+            "The Verdict filter shows its counts, and every filter's counts now match what it lists.",
+            "Both pages open with a one-line purpose; Good wallets leads with its roster figures (good, not tracked yet, no longer meeting the rule).",
+        ],
+    },
+    {
         "version": "2026.09.25.444",
         "headline": "Faster dashboard pages",
         "changed": [

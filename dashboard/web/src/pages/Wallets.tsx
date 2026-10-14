@@ -44,7 +44,7 @@ import {
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, StaleNote, Tabs,
+  Badge, Body, Chain, Freshly, NoteTip, Panel, StaleNote, Tabs,
   WalletLink, Worth, ago, num, usd,
 } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
@@ -65,6 +65,14 @@ const FILTER_KEYS = ["chain", "status", "tracked", "source", "search", "min_obse
   "min_tokens", "min_signal", "min_discovery", "max_bot", "quality", "min_worth"] as const;
 
 const PAGE = 100;
+
+/** What the page lists, in full: the header's tooltip. */
+const ABOUT = "Found by scans: the top holders a /scan or Discovery run kept, the top traders "
+  + "of every token one walked, and every wallet a /watch alert named — once each, every way "
+  + "it was found kept on its one row, with whether it is good, not good or not judged yet and "
+  + "why. Being listed is not a qualification: Good wallets lists the ones that pass. Opening a "
+  + "wallet reads its history if it has not been read. All observed is everything RayTrack has "
+  + "ever seen.";
 
 // §13. Dense exposes the columns a researcher wants and a scanner does not.
 // Stored per browser, not per account: it is a preference about this screen on
@@ -377,18 +385,35 @@ export default function Wallets() {
     (c) => c.key === "address" || c.key === "actions",
   );
   const columns: Column<WalletRow>[] = choice.visible;
+  // How many of the folded filters are set: the fold says so, and opens.
+  const advanced = [f.min_worth, f.quality, f.source, f.min_observations, f.min_tokens,
+                    f.min_signal, f.min_discovery, f.max_bot].filter((v) => !!v).length
+    + (f.exclude_bots ? 0 : 1);
+  // THE FOLD IS THE USER'S ONCE OPEN (the review, 2026-10-14). It was
+  // `open={advanced > 0 || undefined}`: back to 0 set filters, React took
+  // the attribute away and the fold snapped shut mid-edit -- WHALE off,
+  // or clearing Signals to retype it, closed it and dropped the focus to
+  // BODY. Now: open at first when a filter is set, opened by code ONLY
+  // when the count goes 0 -> N (a saved view, a URL), never closed by code.
+  const [foldOpen, setFoldOpen] = useState(advanced > 0);
+  const [foldSeen, setFoldSeen] = useState(advanced);
+  if (foldSeen !== advanced) {
+    setFoldSeen(advanced);
+    if (foldSeen === 0 && advanced > 0) setFoldOpen(true);
+  }
   const total = live.data?.total ?? 0;
 
   return (
     <>
+      {/* The 2026-10-14 UX brief: the title, ONE line of purpose, the
+          rest one hover away (it was a four-line paragraph beside the
+          title). The next pass swaps this block for the shared PageHeader. */}
       <div className="page-head">
         <h1>All wallets</h1>
-        <span className="sub">
-          Every wallet a scan found — its top holders worth keeping and its top traders — and
-          every wallet a /watch alert named, with whether each is good, not good, or not judged
-          yet and why. Being listed is not a qualification: Good wallets lists the ones that pass;
-          All observed is everything RayTrack has ever seen.
-        </span>
+        <p className="sub">
+          Every wallet RayTrack has found, how it found it, and whether it is good.{" "}
+          <NoteTip text={ABOUT} />
+        </p>
         <span className="spacer" />
         {/* The same Run check now as Good wallets (the 2026-10-10 report).
             No status read here -- the page keeps its clocks; a press inside
@@ -420,7 +445,6 @@ export default function Wallets() {
       {view === "discovered" ? <DiscoveredWallets chain={String(f.chain || "")} /> : (
       <>
 
-      <div className="section-head" style={{ marginTop: 18 }}><h2>Wallet database</h2></div>
       <div className="filters">
         <div className="filter-row">
           {/* "history": every wallet RayTrack observed, whose record is
@@ -453,6 +477,14 @@ export default function Wallets() {
                      options={STATUS_TABS.filter(([k]) => !k || k === "TRACKED"
                        || (STATUSES as readonly string[]).includes(k))} />
         </div>
+        {/* THE ADVANCED FILTERS, FOLDED (the 2026-10-14 UX brief: the
+            decision first, the rest on demand). Opens by itself when one of
+            them becomes set, closes only when the user closes it, and every
+            set one is also a removable chip in the row below, so a folded
+            filter is never a hidden one. */}
+        <details className="more-filters" open={foldOpen}
+                 onToggle={(e) => setFoldOpen(e.currentTarget.open)}>
+          <summary>More filters{advanced ? ` · ${advanced} set` : ""}</summary>
         <div className="filter-row">
           <span className="filter-group">
             <label>Show</label>
@@ -541,6 +573,7 @@ export default function Wallets() {
             <span className="muted small">{live.data?.bot_note}</span>
           )}
         </div>
+        </details>
         <div className="filter-row">
           <ClearFilters keys={FILTER_KEYS} labels={{ min_observations: "signals ≥",
             min_tokens: "tokens ≥", min_signal: "best signal ≥", min_discovery: "discovery ≥",

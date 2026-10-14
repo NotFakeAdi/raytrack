@@ -31,17 +31,35 @@
 // -- how each wallet was found -- plus TRACKED, a role (the listed wallets
 // somebody tracks now; the server reads it per page, `tracked_count` its
 // chip). The Top traders tab left the Wallets strip for this filter.
+//
+// THE UX PASS (owner, 2026-10-14: the site "exposes raw backend information
+// without explaining it, grouping it, prioritising it"): SIX columns by
+// default, in the owner's order -- the wallet (name, short address, a chain
+// dot), how it was found and its role (holder / top trader / /watch /
+// tracked, every source kept on its one row), its verdict (the why on
+// hover), recent activity, the performance figure (realised USD and the
+// verdict's stored win rate when measured) and Track / Open. Everything
+// else -- worth, holding, found on, trades, history -- is one tick away in
+// Columns (`secondary`, `tableId` v2 so an old saved choice cannot hide a
+// new column). A cell the record cannot fill is LEFT BLANK with its why on
+// hover ("if u cant fetch then simply eliminate it"), never "not read"
+// repeated down a column. The filters are ONE row: Verdict (the counts are
+// the page's summary: good / not good / not judged yet, each a filter),
+// then Found as and Type as labelled selects.
 
+import { useId } from "react";
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
-import { Segmented } from "./Segmented";
+import { Segmented, type SegOption } from "./Segmented";
 import { RosterWarnings, type RosterWarning } from "./RosterAction";
+import { TrackButton } from "./TrackWalletModal";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
 import { VerdictChip } from "./WalletQuality";
+import type { WindowRecord } from "./WalletSetTable";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Chain, DataState, Panel, TokenLink, WalletLink, ago, num, price, stamp, usd } from "../lib/ui";
+import { Badge, Body, DataState, Panel, TokenLink, WalletLink, ago, num, price, stamp, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 
 /** What the walk measured for the wallet ON the token it was found on. */
@@ -94,6 +112,9 @@ interface Row {
   worth_usd: number | null; position_usd: number | null; stable_usd: number | null;
   trades: number; last_trade_ts: number | null; realised_usd: number | null;
   open_positions: number | null; history: string; evidence: string | null;
+  /** Sales over its positions (0: buys only so far, said as such -- never
+   *  "$0 realised"); null with no position row. Absent on an older server. */
+  sells?: number | null;
   /** The roster's one rule on this wallet (the 2026-10-09 brief). Absent on
    *  a server that does not judge this list yet -- unknown, not "not good". */
   verdict_state?: "GOOD" | "NOT_GOOD" | "NOT_JUDGED" | null;
@@ -122,9 +143,26 @@ interface Row {
   /** The holder's scan-time group (whales / rich / dormants / freshies);
    *  traders have no size category, so none. */
   group?: string | null;
+  /** Somebody tracks it now (the TRACKED role, read per page); null when
+   *  who is tracked could not be read -- unknown, never "not tracked". */
+  tracked?: boolean | null;
+  /** The POSITION win rate over the 90 days before NOW and over the
+   *  recorded history, from the ledger (`wallet_overview.window_records`:
+   *  the Good list's and the wallet page's one record, so the list and the
+   *  page it opens print one figure). Null: no trade to measure, or the
+   *  read failed (`records_error`). Absent on an older server. */
+  win_records?: { "90d"?: WindowRecord | null; all?: WindowRecord | null } | null;
 }
 
-type VerdictCounts = { good?: number; not_good?: number; not_judged?: number };
+/** `verdict_counts` as the server writes it: keyed by `verdict_state`
+ *  (GOOD / NOT_GOOD / NOT_JUDGED), never by the filter's own key. The page
+ *  read `vc.good` and the Verdict options never showed a count (found in
+ *  the 2026-10-14 UX pass: a field-name mismatch renders as missing data). */
+type VerdictCounts = Partial<Record<"GOOD" | "NOT_GOOD" | "NOT_JUDGED", number>>;
+/** The Verdict filter's key -> the state the server counts it under. */
+const VERDICT_STATE: Record<string, keyof VerdictCounts> = {
+  good: "GOOD", not_good: "NOT_GOOD", not_judged: "NOT_JUDGED",
+};
 
 interface Page {
   rows: Row[]; total: number;
@@ -139,9 +177,12 @@ interface Page {
   /** Said by the server when a filter could not be answered (who is
    *  tracked was unreadable) -- never an empty list read as "none". */
   error?: string;
-  /** Per verdict over the list before the verdict filter; absent on a
-   *  server that does not judge this list yet. */
-  verdict_counts?: VerdictCounts;
+  /** Per verdict over the rows the other filters keep; absent on a server
+   *  that does not judge this list yet, NULL when the counts are unknown
+   *  (Found as = tracked with who is tracked unreadable) -- never zeros. */
+  verdict_counts?: VerdictCounts | null;
+  /** Said when the page's win rates could not be read. */
+  records_error?: string;
 }
 
 const PAGE = 50;
@@ -159,12 +200,27 @@ const GROUPS: [string, string][] = [
   ["all", "Any"], ["whales", "Whale"], ["rich", "Rich"], ["dormants", "Dormant"],
   ["freshies", "Freshie"],
 ];
+/** The server's sort keys, as the table note says them. */
+const ORDER_WORDS: Record<string, string> = {
+  recent: "newest found first", worth: "largest wallet worth first",
+  position: "largest holding first", trades: "most trades first",
+  realised: "highest realised P&L first",
+};
+const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const VERDICT_WORD: Record<string, [string, "ok" | "bad" | "muted"]> = {
   GOOD: ["good", "ok"], NOT_GOOD: ["not good", "bad"], NOT_JUDGED: ["not judged yet", "muted"],
 };
 
-/** The Verdict cell: good / not good / not judged yet, and WHY it is not
- *  judged. A row with no verdict field at all is unknown, never "not good". */
+/** A cell the record cannot fill: LEFT BLANK, its why on hover and to a
+ *  screen reader -- never "not read" repeated down a column (the owner,
+ *  2026-10-14: "if u cant fetch then simply eliminate it"). */
+function Blank({ why }: { why: string }) {
+  return <span className="dw-blank" title={why} aria-label={why} role="note">{" "}</span>;
+}
+
+/** The Verdict cell: good / not good / not judged yet, WHY on hover -- the
+ *  roster's label and reason, the not-judged reason, what backs it. A row
+ *  with no verdict field at all is unknown, never "not good". */
 function Verdict({ r }: { r: Row }) {
   if (!r.verdict_state) {
     return <DataState state="unknown" note="This server does not report a verdict on this list yet." />;
@@ -186,9 +242,6 @@ function Verdict({ r }: { r: Row }) {
   return (
     <span className="stack">
       <VerdictChip label="Verdict" state={w} tone={tone} why={why.length ? why : undefined} />
-      {r.verdict_state === "NOT_JUDGED" && (
-        <span className="muted small">{r.verdict_why || "no reason recorded"}</span>
-      )}
       {/* A member kept under the rule showed plain "good" here with its
           old reason (the review): its warning, as on Good wallets. */}
       {r.verdict_state === "GOOD" && <RosterWarnings warnings={r.verdict_warnings} />}
@@ -207,35 +260,157 @@ function watchTokens(w: WatchSide | null | undefined): string {
   return named.join(", ") + (more > 0 ? ` +${more} more` : "");
 }
 
-/** The "Found as" chip: holder, trader, /watch alert -- each way it was
- *  found, with the rank on each side. */
+/** The "Found as" chips: holder, trader, /watch alert -- each way it was
+ *  found, with the rank on each side -- and the TRACKED role. Quiet tags:
+ *  how a wallet was found never says whether it is good (the Verdict
+ *  column carries the colour). */
 function FoundAs({ r }: { r: Row }) {
   const parts = partsOf(r);
   const holder = parts.includes("holder");
   const trader = parts.includes("trader");
   const watch = parts.includes("watch");
   const tSym = r.trader?.symbol ? `$${r.trader.symbol}` : "its token";
+  const hSym = r.found_on?.symbol ? `$${r.found_on.symbol}` : "a scanned token";
   return (
-    <span className="stack">
+    <span className="dw-roles">
       {holder && (
-        <Badge tone="info" title="Kept as a top holder by a holder scan">
+        <Badge tone="muted" title={`Kept as a top holder of ${hSym} by a holder scan`}>
           holder{r.holder_rank != null ? ` #${r.holder_rank}` : ""}
         </Badge>
       )}
       {trader && (
-        <Badge tone={r.trader?.strong ? "ok" : "muted"}
+        <Badge tone="muted"
                title={`Top trader #${r.trader?.rank ?? "?"} of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`
                       + (r.trader?.strong ? " — a strong play" : "")
                       + ((r.trader?.tokens ?? 0) > 1 ? ` · trader on ${r.trader?.tokens} walked tokens` : "")}>
-          trader{r.trader?.rank != null ? ` #${r.trader.rank}` : ""}
+          top trader{r.trader?.rank != null ? ` #${r.trader.rank}` : ""}
         </Badge>
       )}
       {watch && (
-        <Badge tone="warn"
+        <Badge tone="muted"
                title={`Named by ${r.watch?.alerts ?? "a"} /watch alert${r.watch?.alerts === 1 ? "" : "s"} on ${watchTokens(r.watch)}`}>
           /watch{r.watch?.alerts ? ` ×${r.watch.alerts}` : ""}
         </Badge>
       )}
+      {/* A role, not a way found: somebody tracks it now. */}
+      {r.tracked && <Badge tone="info" title="Somebody tracks this wallet now; it is on the Tracked tab">tracked</Badge>}
+    </span>
+  );
+}
+
+/** Recent activity: the newest trade RayTrack holds; else the newest time
+ *  it observed the wallet (a sighting -- a scan, an alert -- never said as
+ *  a trade) or found it (the scan or walk that listed it), whichever is
+ *  later; else blank with why. The review (2026-10-14): a trader the walk
+ *  found minutes earlier has no registry sighting yet, and its cell was
+ *  blank "no sighting with a time" beside its own found time. */
+function Activity({ r }: { r: Row }) {
+  if (r.last_trade_ts) {
+    return <span title={`The newest trade RayTrack holds: ${stamp(r.last_trade_ts)}`}>traded {ago(r.last_trade_ts)} ago</span>;
+  }
+  if (r.last_seen && (!r.found_at || r.last_seen >= r.found_at)) {
+    return (
+      <span className="muted" title={`No trade recorded yet. RayTrack last observed it (a scan, an alert) ${stamp(r.last_seen)}.`}>
+        seen {ago(r.last_seen)} ago
+      </span>
+    );
+  }
+  if (r.found_at) {
+    return (
+      <span className="muted" title={`No trade recorded yet. Found ${stamp(r.found_at)} (the scan, walk or alert that listed it).`}>
+        found {ago(r.found_at)} ago
+      </span>
+    );
+  }
+  return <Blank why="No trade, sighting or find time is recorded for this wallet." />;
+}
+
+/** The win rate the LEDGER measures now (`win_records`: the Good list's
+ *  and the wallet page's one record), 90D first, else Lifetime (its
+ *  recorded history) -- each labelled with its window, the record's own
+ *  sentence on hover, and why 90D was not shown (too few graded, or the
+ *  window refused: a refusal is not a verdict). Null when neither is
+ *  measured -- never 0%, never one window under another's label. */
+function winRate(r: Row): { text: string; why: string } | null {
+  const d90 = r.win_records?.["90d"];
+  const life = r.win_records?.all;
+  if (d90?.state === "measured" && d90.win_rate != null) {
+    return { text: `${d90.win_rate.toFixed(0)}% won · 90D`, why: `90D: ${bare(d90.why)}.` };
+  }
+  if (life?.state === "measured" && life.win_rate != null) {
+    return { text: `${life.win_rate.toFixed(0)}% won · Lifetime`,
+             why: `Lifetime: ${bare(life.why)}.`
+               + (r.history_complete === false
+                 ? " Its history is not read back to its first trade, so this is the part RayTrack holds." : "")
+               + (d90?.why ? ` Not shown for 90D: ${bare(d90.why)}.` : "") };
+  }
+  return null;
+}
+
+/** A record's sentence without its own full stop (the ledger's refusal
+ *  ends with one), so a cell's hover never prints "90..". */
+const bare = (s: string) => s.replace(/[.\s]+$/, "");
+
+/** Why no win rate is shown, in the record's own words. */
+function noWinRate(r: Row, recordsError?: string): string {
+  if (!r.win_records) {
+    return recordsError ? `the win rate could not be read (${recordsError})` : "no win rate is measured";
+  }
+  const d90 = r.win_records["90d"]?.why && bare(r.win_records["90d"].why);
+  const life = r.win_records.all?.why && bare(r.win_records.all.why);
+  return `no win rate: ${[d90 && `90D, ${d90}`, life && `lifetime, ${life}`].filter(Boolean).join("; ") || "not measured"}`;
+}
+
+/** Performance: realised USD from RayTrack's own positions, and the win
+ *  rate beneath when measured. A wallet with buys and no recorded sale says
+ *  so -- a finding, never "$0" and never a blank. Neither: blank, with why. */
+function Performance({ r, recordsError }: { r: Row; recordsError?: string }) {
+  const wr = winRate(r);
+  if (!r.trades) return <Blank why="No trade recorded yet: nothing to measure." />;
+  if (r.sells === 0 && !wr) {
+    return (
+      <span className="muted small"
+            title={`RayTrack holds ${num(r.trades)} buy${r.trades === 1 ? "" : "s"} and no sale for this wallet: nothing is realised and no win rate is measured yet.`
+                   + (r.history !== "COMPLETE" ? " Its history is not read in full, so a sale may not be recorded yet." : "")}>
+        buys only
+      </span>
+    );
+  }
+  if (r.realised_usd == null && !wr) {
+    return <Blank why={`No realised figure is recorded for its ${num(r.trades)} trades yet; ${noWinRate(r, recordsError)}.`} />;
+  }
+  return (
+    <span className="dw-perf">
+      {r.realised_usd != null && (
+        <b className={r.realised_usd >= 0 ? "ok" : "bad"}
+           title={"Realised P&L over the trades RayTrack holds for this wallet: proceeds minus the cost of what was sold."
+                  + (wr ? "" : ` ${upper(noWinRate(r, recordsError))}.`)}>
+          {usd(r.realised_usd)}
+        </b>
+      )}
+      {wr && <span className="muted small" title={wr.why}>{wr.text}</span>}
+    </span>
+  );
+}
+
+/** A labelled select for a filter whose options are many: the same option
+ *  shape as `Segmented` (an option can be disabled with its reason), one
+ *  row with the Verdict strip instead of three wrapping strips. */
+function FilterSelect({ label, value, onChange, options, title }: {
+  label: string; value: string; onChange: (v: string) => void;
+  options: SegOption[]; title?: string;
+}) {
+  const id = useId();
+  return (
+    <span className="filter-group" title={title}>
+      <label htmlFor={id}>{label}</label>
+      <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+        {options.map(([v, text, why]) => (
+          <option key={v} value={v} disabled={!!why} title={why}>
+            {text}{why ? " (not offered)" : ""}
+          </option>
+        ))}
+      </select>
     </span>
   );
 }
@@ -279,25 +454,37 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   const vc = live.data?.verdict_counts;
   // A server that answered without verdicts cannot filter by them: the
   // options say so rather than returning an unfiltered list under a label.
-  const noVerdicts = !!live.data && !vc;
+  // NULL is different: the server judges, but these counts are unknown
+  // (who is tracked could not be read) -- the options stay, uncounted.
+  const noVerdicts = !!live.data && vc === undefined;
 
+  // The owner's six, in order; the rest `secondary` (in Columns), listed
+  // BEFORE the actions so a ticked column lands beside the figures.
   const columns: Column<Row>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
-        <span className="stack">
+        <span className="dw-wallet">
+          {/* The chain as a dot in its token colour, named on hover. */}
+          <i className="dw-dot" role="img" aria-label={r.chain} title={r.chain}
+             style={{ background: `var(--chain-${r.chain}, var(--muted))` }} />
           <WalletLink chain={r.chain} address={r.wallet}
                       from={r.run_id != null ? `discovery:${r.run_id}`
                         : partsOf(r).includes("trader") ? "Top Traders from Plays" : "All wallets: from watches"} />
-          <Chain chain={r.chain} />
         </span>
       ) },
     { key: "found_as", label: "Found as",
-      hint: "How the wallet was found: a top HOLDER a scan kept, one of the top TRADERS of a token a /scan or Discovery run walked, a /WATCH alert on a watched token -- or several. Why it was found, never whether it is good.",
+      hint: "How the wallet was found — a top HOLDER a scan kept, one of the top TRADERS of a token a /scan or Discovery run walked, a /WATCH alert on a watched token, or several — and TRACKED when somebody tracks it now. Why it was found, never whether it is good.",
       cell: (r) => <FoundAs r={r} /> },
     { key: "verdict", label: "Verdict",
-      hint: "Good: on the good-wallet roster (a consistent or proven trader, not marked poor, do-not-follow or not a trader). Not judged yet always says why; waiting is never not good.",
+      hint: "Good: on the good-wallet roster (a consistent or proven trader, not marked poor, do-not-follow or not a trader). Hover a verdict for why; not judged yet always says why, and waiting is never not good.",
       cell: (r) => <Verdict r={r} /> },
-    { key: "why", label: "Why",
+    { key: "activity", label: "Recent activity", abbr: "Activity",
+      hint: "The newest trade RayTrack holds for the wallet; with none, when RayTrack last saw it (a scan, an alert) or found it. Blank: no time recorded.",
+      cell: (r) => <Activity r={r} /> },
+    { key: "realised", label: "Performance", align: "right", orderKey: "realised",
+      hint: "Realised P&L over the trades RayTrack holds, and the win rate the ledger measures now (90D, else Lifetime) — the same record as Good wallets and the wallet page. Blank: nothing measured yet — never $0 or 0%.",
+      cell: (r) => <Performance r={r} recordsError={live.data?.records_error} /> },
+    { key: "why", label: "Why found", secondary: true,
       cell: (r) => r.category
         ? <Badge tone="info" title={r.because ?? ""}>{r.category.replace(/_/g, " ")}</Badge>
         : r.found_as === "watch"
@@ -321,8 +508,10 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
                 <span className="muted" title={r.trader.unrealised_why}> · open bag not marked</span>
               ) : null}
             </span>
-          : <span className="muted small" title="under $20K, and not dormant or fresh, by today's rule">not a top wallet</span> },
-    { key: "found", label: "Found on",
+          // A classification, not a cell the record cannot fill (the
+          // review, 2026-10-14): said as itself, never a blank.
+          : <span className="muted small" title="Under $20K, and not dormant or fresh, by today's rule.">not a top wallet</span> },
+    { key: "found", label: "Found on", secondary: true,
       cell: (r) => (
         <span>
           <TokenLink chain={r.chain} token={r.found_on.token} symbol={r.found_on.symbol} />
@@ -331,7 +520,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
                         r.last_seen ? `last observed ${ago(r.last_seen)} ago` : null,
                         r.found_from_text ? `found from: ${r.found_from_text}` : null]
                   .filter(Boolean).join(" · ") || undefined}>
-            {" "}· {r.found_at ? `${ago(r.found_at)} ago` : "—"}{r.runs > 1 ? ` · ${r.runs} scans` : ""}</span>
+            {r.found_at ? ` · ${ago(r.found_at)} ago` : ""}{r.runs > 1 ? ` · ${r.runs} scans` : ""}</span>
           {partsOf(r).includes("holder") && partsOf(r).includes("trader") && r.trader && r.trader.token !== r.found_on.token && (
             <div className="muted small">
               trader on <TokenLink chain={r.chain} token={r.trader.token} symbol={r.trader.symbol} />
@@ -348,29 +537,38 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
           ) : null}
         </span>
       ) },
-    { key: "worth", label: "Worth", align: "right", orderKey: "worth",
-      cell: (r) => (r.worth_usd != null ? usd(r.worth_usd) : <span className="muted small">not read</span>) },
-    { key: "position", label: "Holding", align: "right", orderKey: "position",
-      cell: (r) => (r.position_usd != null ? usd(r.position_usd) : <span className="muted small">not read</span>) },
-    { key: "trades", label: "Trades", align: "right", orderKey: "trades",
-      cell: (r) => (r.trades ? num(r.trades) : <span className="muted small">none yet</span>) },
-    { key: "realised", label: "Realised", align: "right", orderKey: "realised",
-      cell: (r) => (r.realised_usd != null
-        ? <span className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</span>
-        : <span className="muted small">{r.trades ? "cost unknown" : "—"}</span>) },
-    { key: "history", label: "History",
+    { key: "worth", label: "Worth", align: "right", orderKey: "worth", secondary: true,
+      cell: (r) => (r.worth_usd != null ? usd(r.worth_usd)
+        : <Blank why="No holder scan read this wallet's worth (a trader or /watch wallet only)." />) },
+    { key: "position", label: "Holding", align: "right", orderKey: "position", secondary: true,
+      cell: (r) => (r.position_usd != null ? usd(r.position_usd)
+        : <Blank why="No holder scan read its holding of the token it was found on." />) },
+    { key: "trades", label: "Trades", align: "right", orderKey: "trades", secondary: true,
+      cell: (r) => (r.trades ? num(r.trades) : <Blank why="No trade recorded for this wallet yet." />) },
+    { key: "history", label: "History", secondary: true,
       cell: (r) => {
         const [t, tone] = HISTORY[r.history] ?? [r.history.toLowerCase(), "muted"];
         return <Badge tone={tone}>{t}</Badge>;
       } },
-    { key: "actions", label: "", cell: (r) => <WalletRowActions chain={r.chain} address={r.wallet} /> },
+    // RIGHT-aligned (the review, 2026-10-14): a tracked row has no Track,
+    // and left-aligned its Open moved into Track's place, so the column
+    // did not line up. Open and the menu now hold the right edge.
+    { key: "actions", label: "", align: "right",
+      cell: (r) => (
+        <span className="gw-actions">
+          {/* Tracked already: said in Found as, not offered again. Unknown
+              (the tracking store did not answer) still offers Track -- the
+              modal reads the wallet's own state. */}
+          {!r.tracked && <TrackButton chain={r.chain} address={r.wallet} onTracked={() => live.reload()} />}
+          <WalletRowActions chain={r.chain} address={r.wallet} />
+        </span>
+      ) },
   ];
 
   const both = counts?.["holder+trader"] ?? 0;
   return (
     <Panel
       title={`${num(live.data?.total)} wallets found`}
-      note="Every wallet a Discovery scan kept as a top holder — freshie, dormant, whale, or $100K+ in wallet, holding or stables — the top traders of every token a /scan or Discovery run walked (a traders-only scan included), and every wallet a /watch alert named on a watched token, once each. Opening one reads its history if it has not been read."
       actions={<>
         {/* THE DEFAULT VIEW'S OWN EXPORT. The page opens here, and its
             only menu exported the OTHER view -- a file about different
@@ -387,11 +585,31 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
         <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />
       </>}
     >
-      <div className="filters wrap">
-        <Segmented label="Found as" value={foundAs} onChange={setFoundAs}
-                   title="How each wallet was found -- a scan's notable holder, one of a scanned token's top traders, a /watch alert -- each including the wallets also found another way; and tracked, the listed wallets somebody tracks now."
+      {/* ONE row of labelled controls (the 2026-10-14 UX brief, 166.jpg).
+          Verdict leads with its counts -- the page's summary, each a
+          filter; Found as and Type are selects. */}
+      <div className="dw-filters">
+        {/* `dw-verdicts`: the page's summary is read WHOLE on a phone (the
+            review, 2026-10-14: at 375 "Not judged yet · 2" sat cut behind
+            the scroll fade) -- styles.css lays it two by two there. */}
+        <div className="dw-verdicts">
+        <Segmented label="Verdict" value={verdict} onChange={setVerdict}
+                   title="Good is the Good wallets tab's rule. Not judged yet: its history is not read, or it has no trades recorded; never a bad record."
+                   options={VERDICTS.map(([k, l]) => {
+                     // All: every wallet the other filters keep (the three
+                     // counts are over those rows). No counts -- an older
+                     // server, or unknown -- draws the bare labels.
+                     const n = !vc ? null : k === "all"
+                       ? Object.values(vc).reduce((a, b) => a + (b ?? 0), 0)
+                       : vc[VERDICT_STATE[k]];
+                     return [k, n != null ? `${l} · ${num(n)}` : l,
+                             k !== "all" && noVerdicts ? "This server does not judge this list yet." : undefined];
+                   })} />
+        </div>
+        <FilterSelect label="Found as" value={foundAs} onChange={setFoundAs}
+                   title="How each wallet was found — a scan's notable holder, one of a scanned token's top traders, a /watch alert — each including the wallets also found another way; and tracked, the listed wallets somebody tracks now."
                    options={[
-                     ["all", "all"],
+                     ["all", "Any way"],
                      ["holder", fc ? `holders · ${num(fc.holder)}` : counts ? `holders · ${num(counts.holder + both)}` : "holders"],
                      ["trader", fc ? `top traders · ${num(fc.trader)}` : counts ? `top traders · ${num(counts.trader + both)}` : "top traders"],
                      ["watch", fc ? `from watches · ${num(fc.watch)}` : "from watches",
@@ -401,14 +619,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
                      ["tracked", tc != null ? `tracked · ${num(tc)}` : "tracked",
                       live.data && tc === undefined ? "This server does not filter by tracked yet." : undefined],
                    ]} />
-        <Segmented label="Verdict" value={verdict} onChange={setVerdict}
-                   title="Good is the Good wallets tab's rule. Not judged yet: its history is not read, or it has no trades recorded; never a bad record."
-                   options={VERDICTS.map(([k, l]) => {
-                     const n = k === "all" ? null : vc?.[k as keyof VerdictCounts];
-                     return [k, n != null ? `${l} · ${num(n)}` : l,
-                             k !== "all" && noVerdicts ? "This server does not judge this list yet." : undefined];
-                   })} />
-        <Segmented label="Type" value={group} onChange={setGroup}
+        <FilterSelect label="Type" value={group} onChange={setGroup}
                    title="The size or behaviour a holder was kept for at scan time. Traders have no size type."
                    options={GROUPS.map(([k, l]) => [k, l,
                      k !== "all" && noVerdicts ? "This server does not filter by type yet." : undefined])} />
@@ -427,7 +638,10 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
               : "No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here."}>
         {(d) => (
           <DataTable
-            rows={d.rows} columns={columns} dense tableId="discovered-wallets"
+            rows={d.rows} columns={columns} dense box
+            // v2: the six-column default (2026-10-14) -- a choice saved
+            // under the old eleven-column table cannot hide a new column.
+            tableId="discovered-wallets-v2"
             rowKey={(r) => `${r.chain}:${r.wallet}`}
             onRow={(r) => peek("wallet", r.chain, r.wallet)}
             serverSort={{ by: order, dir: "desc",
@@ -438,7 +652,10 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
                           // the URL or reloading the page.
                           keys: ["recent", "worth", "position", "trades", "realised"],
                           set: setOrder }}
-            note="Sorted over every wallet in the list, not just this page. Newest first by default. A trader no holder scan kept has no worth or holding read — not read, never $0."
+            // The ORDER the list is in (the review, 2026-10-14: it always
+            // said "newest found first", also under a Performance sort).
+            // "Over the whole list" is the server-sort cue's, beside it.
+            note={`${upper(ORDER_WORDS[order] ?? ORDER_WORDS.recent)}. A blank cell has its why on hover; it is never a zero.`}
           />
         )}
       </Body>

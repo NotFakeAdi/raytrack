@@ -470,6 +470,24 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   `found_as.split("+")` -- never compare it to one literal. A row with no `verdict_state` is unknown, never "not good", and
   "not judged yet" always says why. The scan page's Wallet check panel is
   drawn only when `run.wallet_check` is there; waiting is never "not good".
+- **All wallets is six columns (the 2026-10-14 UX brief;
+  `test_ux_all_wallets_is_six_columns_one_filter_row_and_blank_cells_say_why`):**
+  wallet (chain dot), Found as (+ the TRACKED role), Verdict (why on
+  hover), Recent activity (trade, else sighting or found time),
+  Performance (realised + the LEDGER's win rate, `win_records`: 90D else
+  Lifetime, the Good list's record; "buys only" when `sells` is 0), Track /
+  Open (right-aligned, so Open lines up on a tracked row); the rest
+  `secondary` under `discovered-wallets-v2`. A cell the record cannot fill
+  is `<Blank why=...>`, never "not read" -- and a FINDING ("not a top
+  wallet", "buys only") is never a blank. ONE filter row: the Verdict strip
+  (its counts are the summary; two by two on a phone, `.dw-verdicts`) then
+  Found as and Type as selects. `verdict_counts` is keyed GOOD / NOT_GOOD /
+  NOT_JUDGED (the page read `vc.good` and never drew a count); null =
+  unknown (no counts drawn), absent = an older server. The table note names
+  the current sort (`ORDER_WORDS`). All observed folds its advanced filters
+  into `details.more-filters`: open at first when one is set, opened by
+  code only on 0 -> N, never closed by code (`open={count > 0}` snapped
+  shut mid-edit; the `test_review_all_wallets_*` tests).
 - **A run page reads `run.kind` first (the 2026-10-10 "empty" report).** A
   `top_traders_walk` is headed as the walk OF its scan (`asked_by_run`, a
   link back), its tiles are `walk_counts` (traders seen / with a P&L /

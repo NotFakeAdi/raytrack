@@ -467,9 +467,9 @@ Solana only: nothing streams EVM tracked wallets.
 
 `services/wallet_roster.py` is THE definition of a good wallet (`is_good` /
 `judge`), from STORED verdict columns only: trader quality CONSISTENT+ or
-lifetime PROVEN+, vetoed by DO_NOT_FOLLOW, POOR or `not_a_trader`; no
-verdict is UNKNOWN -- never added, never removed. `wallet_roster` is a
-CATEGORY over the one wallet store (one row per good wallet), never a second
+lifetime PROVEN+ or the QUIET ROUTE, vetoed by DO_NOT_FOLLOW, POOR or
+`not_a_trader`; no verdict is UNKNOWN -- never added, never removed.
+`wallet_roster` is a CATEGORY over the one wallet store (one row per good wallet), never a second
 wallet list; leaving it deletes only that row. `refresh_verdicts` calls
 `observe` after each write, compared against the ROSTER TABLE (a previous
 verdict may be in an older rules vocabulary). The roster TABLE is what
@@ -477,12 +477,35 @@ verdict may be in an older rules vocabulary). The roster TABLE is what
 wallet check and the Good wallets tab all read it. A scan's wallet joins it
 as soon as its read lands (`wallet_backfill._verdict_after`), not when the
 10-minute sweep reaches it. Traps:
+- **The quiet route (owner, 2026-10-14, the funnel's counterfactual B:
+  "Good / Proven Dormants").** `quiet_route(v)` = `silent_form` (QUIET, or
+  DORMANT with an UNKNOWN 90 days) AND lifetime CONSISTENT+; `judge`
+  applies it AFTER the vetoes and after the trader / lifetime-PROVEN
+  routes, `route` "quiet", label "PROVEN DORMANT" (activity DORMANT) else
+  "CONSISTENT · QUIET" (card and dashboard lower-case them), reason
+  "lifetime CONSISTENT record, dormant (recent form QUIET); ...". Silence
+  only -- a WEAK / FLAT quarter never qualifies; a one-hit record is capped
+  below CONSISTENT on both ladders, so it never gets here. The vetoes are
+  the STORED follow verdict's (computed from trader quality): a quiet
+  wallet on PARTIAL data whose follow says "not yet" stays out (the funnel
+  counts them, `dormancy.silent_vetoed`). The rule is expressed ONCE, in
+  Python: every consumer reads the roster ROW (`ON_ROSTER_SQL`, so Worth
+  watching never lists a quiet-route wallet) or calls `judge`; anything
+  that hands `judge` a row must select `activity_state` too (`build`'s
+  `_VERDICT_COLS`, `wallet_discovery._VERDICT_COLS`, the funnel's
+  `_VCOLS` / `scenario` row) or a DORMANT wallet with unread 90 days is
+  judged not good and the build removes it. `went_quiet` is its
+  COMPLEMENT (`not quiet_route(v)`): a quiet-route wallet is never "went
+  quiet". `test_owner_a_proven_dormant_...`, `..._lucky_one_hit_...`.
 - **The silent baseline.** Changes are `silent=1` while any verdict the
   sweep can reach is on an older `wallet_verdicts.VERSION` (a rules-change
   wave) or before `build` reconciled the roster at this VERSION
   (`schema_meta` `wallet_roster_baseline`). Without it the first run named
   every wallet already good. A wave counts only REACHABLE verdicts
   (registry + trades), or a straggler would hold it silent for ever.
+  VERSION 3 (2026-10-14) is the 40% / 45% profitable-token line: its
+  promotions are silent events, no card
+  (`test_owner_the_rules_change_re_judges_..._silently`).
 - **Announced only when delivery ACCEPTED it** (`wallet_alpha_alerts.
   roster_update`: sent, folded or held for a digest -- not observe mode,
   not OFF, not every send failing); otherwise PENDING with the why on
@@ -501,8 +524,9 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   is the failed gate, else no reason ("now promising" says it) -- a good
   form is never named as the reason); QUIET 💤 (`went_quiet`: a REMOVED
   event whose current verdict is NOT_GOOD, unvetoed, with recent form
-  QUIET, or DORMANT with an UNKNOWN form -- CONSISTENT needs a positive
-  90-day form, so silence demotes; it is never in the head's "−N", never
+  QUIET, or DORMANT with an UNKNOWN form -- since the quiet route that
+  means its lifetime record is under CONSISTENT (with CONSISTENT+ silence
+  keeps it good); it is never in the head's "−N", never
   worded as a removal, and the wallet keeps everything; a WEAK/FLAT
   quarter, a veto or a NULL-form row is never quiet; `recent()` carries
   the same flag, so the Good wallets change log says "Went quiet", not
@@ -600,9 +624,16 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   tables and every verdict by `evidence_state` / `trader_quality` /
   `follow_verdict` + `judge` -- no arithmetic of its own; `self_check`
   counts drift from `assess`. Counterfactuals are COPIES of the gate dicts
-  (`evidence_state(gates=)` / `trader_quality(gates=)`; real callers pass
-  none); the quiet route reads `wallet_roster.silent_form`, `went_quiet`'s
-  own rule. A failed ledger read is UNREAD, never a failed gate. A daemon
+  (`evidence_state(gates=)` / `trader_quality(gates=)`) and
+  `judge(quiet=False)`; real callers pass none. A and B went LIVE
+  (2026-10-14) and are LOST checks now (`A_profitable_tokens_back` 40/45 ->
+  50/55, `B_without_quiet_route`, `E1_without_A_and_B`: `lost` = good only
+  by that decision); C, D, `E2_C_and_D` are still what-ifs. `good.by_route`
+  splits good-now by `judge`'s route; the dormancy section counts the quiet
+  route's own verdicts (`good_by_quiet_route`, `silent_vetoed` by veto:basis)
+  and `self_check.dormancy_vs_quiet_route` holds `silent_not_good_unvetoed`
+  and a quiet-route wallet outside the form-only subset at 0 (DOC_VERSION
+  2). A failed ledger read is UNREAD, never a failed gate. A daemon
   thread (`kick`, wallet-alpha loop) once after `ROSTER_FUNNEL_BOOT_DELAY_S`,
   then daily; `schema_meta` `roster_funnel`; /health `state.roster_funnel`
   and GET `/wallets/roster/funnel` (registered BEFORE `/wallets/{chain}/
@@ -613,8 +644,9 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   the WHOLE ladder up to the rung (`_quality_ladder`, `_evidence_ladder`;
   lifetime drops `form_`), the measured rung is read from
   `QUALITY_GATES["CONSISTENT"]["evidence"]`, never typed; the veto is
-  `wallet_roster.veto` (judge's ONE rule); `would_be_good_if_quiet_judged_
-  lifetime` = silent AND not good AND unvetoed, held equal to B's added;
+  `wallet_roster.veto` (judge's ONE rule); `silent_not_good_unvetoed` (was
+  `would_be_good_if_quiet_judged_lifetime`, before the route went live) is
+  held at 0;
   same-chain batches of `ROSTER_FUNNEL_BATCH` (20 -- a batch's fetchall
   holds the store's one lock beside the webhook's writes) walked in GLOBAL
   evidence order, and a book over `ROSTER_FUNNEL_MAX_TRADES` (by its stored

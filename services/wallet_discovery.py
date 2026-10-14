@@ -1928,7 +1928,9 @@ VERDICT_FIELDS = ("verdict_state", "verdict_label", "verdict_reason",
 _VERDICT_COLS = ("wallet", "evidence_state", "trader_quality",
                  "data_confidence", "concerns", "why", "coverage_mode",
                  "history_complete", "follow_state", "follow_basis",
-                 "follow_why", "lifetime_quality", "recent_form")
+                 "follow_why", "lifetime_quality", "recent_form",
+                 # `judge`'s quiet route reads it (DORMANT, 90 days unread).
+                 "activity_state")
 
 
 def _verdict_states(pairs: list, *, history: dict | None = None,

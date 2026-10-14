@@ -124,15 +124,24 @@ EVIDENCE_GATES: dict[str, dict] = {
                     "profitable_tokens_pct": 60.0, "token_share_max": 25.0},
 }
 
+#: `profitable_tokens_pct` for CONSISTENT / PROVEN is 40 / 45 (it was 50 /
+#: 55): the roster funnel measured production (owner, 2026-10-14: "only 2
+#: wallets out of those 2k ... doesnt seem right") and the share of tokens
+#: closed in profit was the gate a winning record fell at most -- of 71
+#: wallets past the profit factor, 20 kept 50%+. A trader can lose on most
+#: tokens and still win: the profit factor, the outlier and token-share caps
+#: and the 90-day form still decide CONSISTENT. NOTABLE / EXCEPTIONAL are
+#: unchanged. Moving this re-judges every stored verdict
+#: (`data/wallet_verdicts.VERSION`).
 QUALITY_GATES: dict[str, dict] = {
     "PROMISING": {"evidence": "EARLY_EVIDENCE", "expectancy_positive": True,
                   "profit_factor": 1.2, "form_not_negative": True},
     "CONSISTENT": {"evidence": "MEASURED", "expectancy_positive": True,
-                   "profit_factor": 1.5, "profitable_tokens_pct": 50.0,
+                   "profit_factor": 1.5, "profitable_tokens_pct": 40.0,
                    "outlier_max": 50.0, "token_share_max": 50.0,
                    "form_positive": True},
     "PROVEN": {"evidence": "PROVEN", "expectancy_positive": True,
-               "profit_factor": 1.8, "profitable_tokens_pct": 55.0,
+               "profit_factor": 1.8, "profitable_tokens_pct": 45.0,
                "outlier_max": 40.0, "token_share_max": 40.0,
                "drawdown_max": 60.0, "form_positive": True},
     "EXCEPTIONAL": {"evidence": "NOTABLE", "expectancy_positive": True,

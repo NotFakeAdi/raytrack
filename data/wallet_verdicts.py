@@ -48,7 +48,12 @@ from data.repo import safe
 #: every stored verdict then reads as stale and is re-assessed.
 #: 2: EXCEPTIONAL evidence, TOKEN_DEPENDENT, and the follow / lifetime /
 #: recent-form / activity columns -- a version-1 row has none of them.
-VERSION = 2
+#: 3: CONSISTENT / PROVEN profitable-token share 50% / 55% -> 40% / 45%
+#: (`wallet_quality.QUALITY_GATES`): a stored trader or lifetime quality
+#: from version 2 may be a rung too low. The wave re-judges every reachable
+#: verdict, SILENTLY (`wallet_roster.baseline`): a rules change is not news
+#: about any wallet.
+VERSION = 3
 
 #: A verdict older than this is re-assessed even with no new trade.
 TTL_SEC = 86400

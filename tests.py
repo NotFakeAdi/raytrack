@@ -59293,6 +59293,472 @@ def _roster_found(wallets, how="scan", *, token=None, symbol="BONK"):
                              symbol=symbol)
 
 
+# ------------------------------------------- the quiet route and the 40% line --
+#
+# Owner, 2026-10-14: 2 good wallets out of ~2,650 judged "doesnt seem right",
+# and the spec asked for "Good / Proven Dormants" while a lucky one-trade
+# wallet never counts as good. The roster funnel measured production and two
+# rules moved: the quiet route (counterfactual B) and the 40% / 45%
+# profitable-token line (counterfactual A).
+
+def _route_wallet(tag):
+    """44 characters, distinct by tag."""
+    return f"Route{tag}" + "r" * (38 - len(tag)) + "Z"
+
+
+def _route_book(now, wallet, rows, days_read):
+    """One wallet's round trips through the PRODUCTION writers, as
+    `_funnel_seed` does: `repo.upsert_wallet`, `repo.ingest_trade`, and a
+    COMPLETE whole-history backfill row read `days_read` back. `rows` are
+    (token, cost, proceeds, opened_days_ago, closed_days_ago)."""
+    from data import engine, repo, store as ds
+    repo.upsert_wallet("solana", wallet)
+    for n, (tok, cost, proceeds, opened, closed) in enumerate(rows):
+        for side, usd, ago in (("buy", cost, opened),
+                               ("sell", proceeds, closed)):
+            ds.repo.ingest_trade(ds.Trade(
+                chain="solana", tx_hash=f"{wallet}-{n}-{side}", wallet=wallet,
+                token=tok, side=side, qty=100.0, usd=usd,
+                price_usd=usd / 100, ts=int(now - ago * 86400),
+                source="helius"))
+    engine.execute(
+        "INSERT INTO wallet_backfills(chain,wallet,state,priority,"
+        "requested_ts,finished_ts,oldest_ts,reached_start,pages,detail) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?)",
+        ("solana", wallet, "COMPLETE", 4, now, now,
+         int(now - days_read * 86400), 1, 3, engine.encode({})), write=True)
+    return wallet
+
+
+def _dormant_rows(prefix, big_first=None):
+    """20 round trips over 10 tokens, 1000 to 800 days ago -- 16 at +30%,
+    4 at -15% -- and nothing since (the funnel's sleeper): MEASURED
+    evidence, lifetime CONSISTENT, 90-day form QUIET, DORMANT against its
+    own rhythm. `big_first` makes the first round trip that one win."""
+    return [(f"{prefix}{i % 10}", 1000.0,
+             (big_first if (i == 0 and big_first) else
+              1300.0 if i % 5 != 4 else 850.0),
+             1000 - i * 10, 998 - i * 10) for i in range(20)]
+
+
+def _share_rows(prefix, losers):
+    """Five tokens closed in profit (three +$300 round trips each) and
+    `losers` tokens closed at -$100, interleaved over the last 80 days:
+    MEASURED evidence, a positive 90-day form, profit factor 5+, no outlier
+    or token dependence -- every CONSISTENT ratio passes but, perhaps, the
+    share of tokens in profit: 7 losers is 41.7%, 8 is 38.5%."""
+    wins = [(f"{prefix}P{t}", 1300.0) for t in range(5) for _ in range(3)]
+    loss = [(f"{prefix}L{t}", 900.0) for t in range(losers)]
+    seq, wi, li = [], 0, 0
+    while wi < len(wins) or li < len(loss):
+        seq += wins[wi:wi + 2]
+        wi += 2
+        if li < len(loss):
+            seq.append(loss[li])
+            li += 1
+    return [(tok, 1000.0, out, 80 - i * 3.2, 79 - i * 3.2)
+            for i, (tok, out) in enumerate(seq)]
+
+
+def test_owner_a_proven_dormant_with_a_strong_lifetime_is_good_and_a_losing_quarter_is_not():
+    """Owner, 2026-10-14: 2 good of ~2,650 judged "doesnt seem right"; the
+    spec asked for "Good / Proven Dormants". CONSISTENT needs a POSITIVE
+    90-day form, so a wallet with a strong lifetime that went quiet could
+    never be good. THE QUIET ROUTE (counterfactual B, decided): a 90-day
+    form that is silence (`silent_form`) + lifetime CONSISTENT or better =
+    good, "proven dormant" when DORMANT, else "consistent · quiet".
+
+    Through the real writers (`repo.ingest_trade` -> `refresh_verdicts` ->
+    `observe`): the dormant joins the roster as "proven dormant", its reason
+    naming the lifetime record; the SAME lifetime with a losing quarter does
+    not -- silence only, never a weak quarter (here DETERIORATING vetoes it
+    as well, and the stored rows show a WEAK or FLAT form never takes the
+    route even unvetoed). A rebuild keeps a dormant whose 90 days were
+    unread: the build reads the activity column too."""
+    import time as _t
+    from data import engine, wallet_verdicts as V
+    from services import wallet_evaluator as WE, wallet_roster as R
+    _fresh_store()
+    now = int(_t.time())
+    D = _route_book(now, _route_wallet("Dormant"), _dormant_rows("D"), 1100)
+    K = _route_book(now, _route_wallet("Weak"), _dormant_rows("K") + [
+        (f"KW{i}", 1000.0, 850.0, 60 - i * 10, 58 - i * 10)
+        for i in range(3)], 1100)
+    R.build(now=now - 10)
+    got = WE.refresh_verdicts([("solana", D), ("solana", K)], now=now)
+    st = V.for_alert("solana", [D, K])
+    check("both judged by the verdict writer; one joins the roster",
+          (got["assessed"], got["roster"]), (2, {R.ADDED: 1}))
+    check("the dormant: lifetime CONSISTENT, no recent form, dormant -- its "
+          "trader quality under CONSISTENT, so only the quiet route holds it",
+          tuple(st[D][k] for k in ("evidence_state", "trader_quality",
+                                   "lifetime_quality", "recent_form",
+                                   "activity_state", "follow_state")),
+          ("MEASURED", "PROMISING", "CONSISTENT", "QUIET", "DORMANT",
+           "WATCH"))
+    row = engine.one("SELECT label, reason FROM wallet_roster WHERE wallet=?",
+                     (D,)) or {}
+    check("on the roster as a proven dormant, the reason naming its "
+          "lifetime record",
+          (row.get("label"), str(row.get("reason")).startswith(
+              "lifetime CONSISTENT record, dormant (recent form QUIET)"),
+           R.judge(st[D])["route"], R.LABEL_PROVEN_DORMANT.lower()),
+          (R.LABEL_PROVEN_DORMANT, True, R.ROUTE_QUIET, "proven dormant"))
+    check("the same lifetime with a losing quarter is not good, not on the "
+          "roster",
+          (st[K]["lifetime_quality"], st[K]["recent_form"],
+           R.judge(st[K])["state"], R.judge(st[K])["route"],
+           engine.scalar("SELECT COUNT(*) FROM wallet_roster WHERE wallet=?",
+                         (K,), default=0)),
+          ("CONSISTENT", "WEAK", R.NOT_GOOD, None, 0))
+
+    # The rule on stored rows (the real verdict writer), no veto anywhere.
+    W = lambda k: _roster_wallet("QuietRoute", k)
+
+    def put(k, form, act=None, lifetime="CONSISTENT"):
+        q = _roster_q("PROMISING", lifetime=lifetime, form=form,
+                      follow=("WATCH", "record", "trader quality PROMISING"))
+        return _roster_put(W(k), dict(q, activity={"state": act}) if act
+                           else q)
+    rows = {k: put(k, *a) for k, a in {
+        1: ("WEAK",), 2: ("FLAT", "DORMANT"), 3: ("QUIET", "QUIET"),
+        4: ("UNKNOWN", "DORMANT"), 5: ("UNKNOWN", "QUIET"),
+        6: ("QUIET", "DORMANT", "PROMISING")}.items()}
+    j = {k: R.judge(v) for k, v in rows.items()}
+    check("silence only: a WEAK or FLAT quarter is a record, never the route",
+          [(j[k]["state"], j[k]["label"]) for k in (1, 2)],
+          [(R.NOT_GOOD, "PROMISING")] * 2)
+    check("QUIET and not dormant reads 'consistent · quiet'; DORMANT with "
+          "its 90 days unread reads 'proven dormant'",
+          [(j[k]["state"], j[k]["label"], j[k]["route"]) for k in (3, 4)],
+          [(R.GOOD, R.LABEL_CONSISTENT_QUIET, R.ROUTE_QUIET),
+           (R.GOOD, R.LABEL_PROVEN_DORMANT, R.ROUTE_QUIET)])
+    check("unread 90 days on a wallet that is NOT dormant is unknown, never "
+          "silence; a lifetime under CONSISTENT is never carried by silence",
+          (j[5]["state"], j[6]["state"]), (R.NOT_GOOD, R.NOT_GOOD))
+    check("good BECAUSE it is quiet is never also 'went quiet'",
+          [R.went_quiet(rows[k]) for k in (3, 4)], [False, False])
+    check("observed like any verdict", R.observe("solana", W(4), rows[4]),
+          R.ADDED)
+    b = R.build(now=now + 5)
+    check("a complete rebuild keeps both quiet-route wallets (it reads the "
+          "activity)",
+          (b["removed"], engine.scalar(
+              "SELECT COUNT(*) FROM wallet_roster WHERE wallet IN (?,?)",
+              (D, W(4)), default=0)), (0, 2))
+
+
+def test_owner_a_lucky_one_hit_or_a_vetoed_quiet_wallet_is_never_good():
+    """The owner's spec beside "Good / Proven Dormants": a lucky one-trade
+    wallet never counts as good. The quiet route reads the LIFETIME ladder,
+    and a record carried by one trade is capped below CONSISTENT on BOTH
+    ladders (`trader_quality`'s ONE_HIT / OUTLIER_DEPENDENT cap), so no
+    route reaches it. Through the real writers: a dormant wallet whose best
+    trade is 93% of its profit (the outlier cap is 50%) is good by no route,
+    and neither is a single lucky trade.
+
+    And the quiet route comes AFTER the vetoes -- the same `wallet_roster.
+    veto`, nothing lifted: a quiet wallet with a lifetime CONSISTENT record
+    that is DO NOT FOLLOW (a bad record, or "not yet" on thin data), POOR or
+    not a trader is not good, never enters the roster, and is not "went
+    quiet" either (that is a verdict, not silence)."""
+    import time as _t
+    from data import wallet_verdicts as V
+    from services import wallet_evaluator as WE, wallet_roster as R
+    _fresh_store()
+    now = int(_t.time())
+    O = _route_book(now, _route_wallet("Outlier"),
+                    _dormant_rows("O", big_first=51_000.0), 1100)
+    L = _route_book(now, _route_wallet("Lucky"),
+                    [("LK0", 1000.0, 51_000.0, 900, 899)], 1100)
+    R.build(now=now - 10)
+    got = WE.refresh_verdicts([("solana", O), ("solana", L)], now=now)
+    st = V.for_alert("solana", [O, L])
+    check("the outlier is quiet and dormant, and capped on BOTH ladders by "
+          "the trade that carries it",
+          (st[O]["recent_form"], st[O]["activity_state"],
+           st[O]["trader_quality"], st[O]["lifetime_quality"],
+           "OUTLIER_DEPENDENT" in st[O]["concerns"]),
+          ("QUIET", "DORMANT", "PROMISING", "PROMISING", True))
+    check("neither the outlier nor the single lucky trade is good by any "
+          "route",
+          ([R.judge(st[w])["state"] for w in (O, L)],
+           [R.judge(st[w])["route"] for w in (O, L)], got["assessed"],
+           got["roster"], R.good_count()),
+          ([R.NOT_GOOD] * 2, [None, None], 2, {}, 0))
+
+    W = lambda k: _roster_wallet("QuietVeto", k)
+    quiet = dict(lifetime="CONSISTENT", form="QUIET")
+    cases = {
+        1: _roster_q("PROMISING", **quiet, **_ROSTER_BAD),
+        2: _roster_q("PROMISING", **quiet, concerns=["POOR"]),
+        3: _roster_q("PROMISING", **quiet, follow=(
+            "DO_NOT_FOLLOW", "not_a_trader", "not a trader: exchange hot "
+                                             "wallet")),
+        4: _roster_q("PROMISING", **quiet, follow=(
+            "DO_NOT_FOLLOW", "insufficient_evidence",
+            "not yet: data confidence PARTIAL")),
+    }
+    rows = {k: _roster_put(W(k), dict(q, activity={"state": "DORMANT"}))
+            for k, q in cases.items()}
+    check("a vetoed quiet wallet is not good, named by its veto, and never "
+          "'went quiet'",
+          [(R.judge(rows[k])["state"], R.judge(rows[k])["label"],
+            R.went_quiet(rows[k])) for k in sorted(rows)],
+          [(R.NOT_GOOD, "INCONSISTENT", False), (R.NOT_GOOD, "POOR", False),
+           (R.NOT_GOOD, "NOT A TRADER", False),
+           (R.NOT_GOOD, "NOT YET", False)])
+    check("and none of them enters the roster",
+          [R.observe("solana", W(k), rows[k]) for k in sorted(rows)]
+          + [R.good_count()], [None, None, None, None, 0])
+
+
+def test_owner_a_wallet_profitable_on_42_percent_of_its_tokens_is_now_consistent():
+    """Counterfactual A, decided (owner, 2026-10-14): the share of tokens
+    closed in profit was where winning records fell on production -- of 71
+    wallets past the profit factor, 20 kept 50%+. CONSISTENT now needs 40%
+    (was 50%) and PROVEN 45% (was 55%); NOTABLE / EXCEPTIONAL, the profit
+    factors, the outlier and token-share caps, drawdown and the evidence
+    gates are where they were. Through the real writers: a wallet
+    profitable on 5 of 12 tokens (42%) with every other CONSISTENT ratio
+    passing is CONSISTENT and on the roster; the same shape on 5 of 13
+    (38%) is PROMISING, and is not."""
+    import time as _t
+    from data import wallet_verdicts as V
+    from services import (wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+    QG, EG = Q.QUALITY_GATES, Q.EVIDENCE_GATES
+    check("the line moved -- CONSISTENT 40%, PROVEN 45% -- and nothing else",
+          (QG["CONSISTENT"]["profitable_tokens_pct"],
+           QG["PROVEN"]["profitable_tokens_pct"],
+           QG["EXCEPTIONAL"]["profitable_tokens_pct"],
+           EG["NOTABLE"]["profitable_tokens_pct"],
+           EG["EXCEPTIONAL"]["profitable_tokens_pct"],
+           QG["CONSISTENT"]["profit_factor"], QG["PROVEN"]["profit_factor"],
+           QG["CONSISTENT"]["outlier_max"], QG["CONSISTENT"]["token_share_max"],
+           QG["PROVEN"]["drawdown_max"], QG["CONSISTENT"]["evidence"]),
+          (40.0, 45.0, 60.0, 55.0, 60.0, 1.5, 1.8, 50.0, 50.0, 60.0,
+           "MEASURED"))
+    now = int(_t.time())
+    A = _route_book(now, _route_wallet("Share42"), _share_rows("A", 7), 120)
+    B = _route_book(now, _route_wallet("Share38"), _share_rows("B", 8), 120)
+    R.build(now=now - 10)
+    got = WE.refresh_verdicts([("solana", A), ("solana", B)], now=now)
+    life = {a: g["horizons"]["all"]
+            for a, g in Q.iter_wallets("solana", [A, B], now=now)}
+    check("the two books differ by one losing token: 41.7% against 38.5% "
+          "in profit, every other CONSISTENT ratio passing",
+          [(life[w]["profitable_tokens_pct"], life[w]["profit_factor"] >= 1.5,
+            life[w]["outlier_share_pct"] < 50,
+            life[w]["best_token_share_pct"] < 50) for w in (A, B)],
+          [(41.7, True, True, True), (38.5, True, True, True)])
+    check("42% fails the old 50% line and passes the new 40% one",
+          (bool(Q._check({"profitable_tokens_pct": 50.0}, life[A], "VERIFIED",
+                         "POSITIVE")),
+           Q._check(QG["CONSISTENT"], life[A], "VERIFIED", "POSITIVE",
+                    "MEASURED")), (True, []))
+    st = V.for_alert("solana", [A, B])
+    check("42% is now CONSISTENT and good; 38% is PROMISING and not",
+          [(st[w]["evidence_state"], st[w]["recent_form"],
+            st[w]["trader_quality"], R.judge(st[w])["state"])
+           for w in (A, B)],
+          [("MEASURED", "STRONG", "CONSISTENT", R.GOOD),
+           ("MEASURED", "STRONG", "PROMISING", R.NOT_GOOD)])
+    check("and the roster says the same", (got["roster"], R.good_count()),
+          ({R.ADDED: 1}, 1))
+
+
+def test_owner_worth_watching_never_lists_a_wallet_good_by_the_quiet_route():
+    """Worth watching is a research list, never a second good: the tier
+    leaves out the roster ROW (`ON_ROSTER_SQL`), so a wallet good by the
+    quiet route -- MEASURED, profitable, unvetoed: everything the watch rule
+    asks -- is on Good and never on Worth watching. A not-good profitable
+    record still is (the tier works), the two lists never overlap, and
+    `good_count` is the roster's rows and the Good list's total."""
+    import time as _t
+    from data import engine, wallet_verdicts as V
+    from services import (wallet_evaluator as WE, wallet_overview as WO,
+                          wallet_roster as R)
+    _fresh_store()
+    now = int(_t.time())
+    D = _route_book(now, _route_wallet("WatchDormant"), _dormant_rows("D"),
+                    1100)
+    B = _route_book(now, _route_wallet("Watch38"), _share_rows("B", 8), 120)
+    R.build(now=now - 10)
+    WE.refresh_verdicts([("solana", D), ("solana", B)], now=now)
+    v = V.for_alert("solana", [D])[D]
+    check("the proven dormant meets every watch condition but 'not on the "
+          "roster'",
+          (v["evidence_state"], v["realised_usd"] > 0, R.veto(v),
+           R.judge(v)["route"]), ("MEASURED", True, None, R.ROUTE_QUIET))
+    good, watch = WO.members("GOOD", limit=50), WO.members("WATCH", limit=50)
+    gw = {r["wallet"] for r in good["rows"]}
+    ww = {r["wallet"] for r in watch["rows"]}
+    check("on Good, never on Worth watching",
+          (D in gw, D in ww, [r.get("good_label") for r in good["rows"]]),
+          (True, False, [R.LABEL_PROVEN_DORMANT]))
+    check("a profitable record that is not good is still worth watching",
+          (B in ww, B in gw), (True, False))
+    check("the lists never overlap", gw & ww, set())
+    check("good_count is the roster's rows and the Good list's total",
+          (R.good_count(), engine.scalar("SELECT COUNT(*) FROM wallet_roster",
+                                         default=0), good["total"]),
+          (1, 1, 1))
+
+
+@_restores_ops_env
+def test_owner_the_rules_change_re_judges_every_reachable_verdict_silently():
+    """The 40% / 45% line changes stored trader and lifetime qualities, so
+    `wallet_verdicts.VERSION` moved (2 -> 3) and the sweep re-judges every
+    REACHABLE verdict (a registry wallet with trades). A rules change is
+    not news about any wallet: the wave is SILENT in the Home group -- the
+    wallet the new line promotes goes on the roster with a silent event and
+    no card, and the build after the wave is silent too. A verdict the
+    sweep cannot reach (no trade) never holds the wave open. Only a wallet
+    that becomes good AFTER the wave is announced -- in the quiet route's
+    words, "proven dormant" / "consistent · quiet"."""
+    import asyncio
+    import time as _t
+    from data import engine, wallet_verdicts as V
+    from ops import delivery as DEL
+    from services import (wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as R)
+    _ops_store("roster-wave.db", OPS_ROUTING_ENABLED="0")
+    now = int(_t.time())
+    A = _route_book(now, _route_wallet("Wave42"), _share_rows("A", 7), 120)
+    B = _route_book(now, _route_wallet("Wave38"), _share_rows("B", 8), 120)
+    U = _roster_wallet("Unreached", 1)
+    new = V.VERSION
+    line = {r: Q.QUALITY_GATES[r]["profitable_tokens_pct"]
+            for r in ("CONSISTENT", "PROVEN")}
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        # BEFORE the release: verdicts of the previous version on the old
+        # 50% / 55% line, and the roster built (LIVE) at that version.
+        V.VERSION = new - 1
+        Q.QUALITY_GATES["CONSISTENT"]["profitable_tokens_pct"] = 50.0
+        Q.QUALITY_GATES["PROVEN"]["profitable_tokens_pct"] = 55.0
+        try:
+            WE.refresh_verdicts([("solana", A), ("solana", B)],
+                                now=now - 100)
+            _roster_put(U, _roster_q("PROMISING"))
+            before = V.for_alert("solana", [A])[A]["trader_quality"]
+            R.build(now=now - 90)
+            was = R.baseline()["state"]
+        finally:
+            V.VERSION = new
+            for r, pct in line.items():
+                Q.QUALITY_GATES[r]["profitable_tokens_pct"] = pct
+        check("before: the 42% wallet PROMISING on the old line, nobody "
+              "good, the roster LIVE at the old version",
+              (before, R.good_count(), was), ("PROMISING", 0, R.LIVE))
+        check("the verdict version moved with the line (2 -> 3)",
+              new >= 3, True)
+        b = R.baseline(count=True)
+        check("the release opens a WAVE over the reachable verdicts only",
+              (b["state"], b["older"]), (R.WAVE, 2))
+        idle = asyncio.run(R.digest_pass(now))
+        check("nothing said while the wave waits",
+              (idle["state"], len(sink.sent)), ("NOTHING", 0))
+        got = WE.refresh_verdicts([("solana", A), ("solana", B),
+                                   ("solana", U)], now=now + 10)
+        check("the sweep re-judges every reachable verdict for the version; "
+              "the new line promotes the 42% wallet",
+              (got["reasons"], got["roster"]), ({"version": 2}, {R.ADDED: 1}))
+        vs = {r["wallet"]: r["quality_version"] for r in engine.query(
+            "SELECT wallet, quality_version FROM wallet_verdicts")}
+        check("every reachable verdict is on the new version; the one with "
+              "no trade is left as it was",
+              (vs[A], vs[B], vs[U]), (new, new, new - 1))
+        check("the promotion is recorded as a SILENT event",
+              [(e["change"], e["silent"]) for e in engine.query(
+                  "SELECT change, silent FROM wallet_roster_events "
+                  "WHERE wallet=?", (A,))], [(R.ADDED, 1)])
+        done = asyncio.run(R.digest_pass(now + 20))
+        check("the wave over, the build is silent and the roster LIVE -- and "
+              "no card was sent",
+              (done["state"], (done.get("built") or {}).get("ok"),
+               R.baseline()["state"], len(sink.sent), R.pending()),
+              ("NOTHING", True, R.LIVE, 0, []))
+
+        # AFTER the wave: a wallet that becomes good IS news.
+        D = _route_book(now, _route_wallet("WaveDormant"), _dormant_rows("D"),
+                        1100)
+        WE.refresh_verdicts([("solana", D)], now=now + 30)
+        Qw = _roster_wallet("WaveQuiet", 1)
+        _verdict_wallet_trades(Qw, now)
+        plan = {"q": dict(_roster_q("PROMISING", lifetime="CONSISTENT",
+                                    form="QUIET"), activity={"state": "QUIET"})}
+        real = Q.iter_wallets
+        Q.iter_wallets = _roster_iter(plan)
+        try:
+            WE.refresh_verdicts([("solana", Qw)], now=now + 31)
+        finally:
+            Q.iter_wallets = real
+        sent = asyncio.run(R.digest_pass(now + 40))
+        t = sink.sent[0]["text"] if sink.sent else ""
+        check("one card, the two promoted after the wave",
+              (sent["state"], sent["added"], len(sink.sent)), ("SENT", 2, 1))
+        check("in the quiet route's words",
+              ("<b>proven dormant</b>" in t, "<b>consistent · quiet</b>" in t,
+               t.splitlines()[0]),
+              (True, True, "🧭 <b>GOOD WALLETS +2</b>"))
+        check("and never the wave's promotion", A in t, False)
+    finally:
+        DEL.SENDER = None
+
+
+def test_owner_the_funnel_agrees_with_the_roster_once_the_quiet_route_is_live():
+    """The roster funnel measured A and B before they moved; live, it must
+    still agree with the roster it explains: good-now IS the roster with the
+    quiet route, `self_check` stays ok (the dormancy conditions and `judge`
+    agree both ways), `good.by_route` says how each got there, and A and B,
+    re-based as lost checks, each lose exactly the wallet that decision
+    carries -- together, both."""
+    import time as _t
+    from data import wallet_verdicts as V
+    from services import (roster_funnel as RF, wallet_evaluator as WE,
+                          wallet_roster as R)
+    _fresh_store()
+    now = int(_t.time())
+    W = {"dormant": _route_book(now, _route_wallet("FunDormant"),
+                                _dormant_rows("D"), 1100),
+         "outlier": _route_book(now, _route_wallet("FunOutlier"),
+                                _dormant_rows("O", big_first=51_000.0), 1100),
+         "share": _route_book(now, _route_wallet("FunShare42"),
+                              _share_rows("A", 7), 120)}
+    R.build(now=now - 10)
+    WE.refresh_verdicts([("solana", w) for w in W.values()], now=now)
+    saved = RF._STATE.get("last")
+    try:
+        doc = RF.run(now=now, pause_s=0)
+    finally:
+        RF._STATE["last"] = saved
+    g, d, sc = doc["good"], doc["dormancy"], doc["self_check"]
+    check("self_check stays ok: no drift, the dormancy conditions agree "
+          "with judge",
+          (sc["ok"], sc["drift"], sc["dormancy_vs_quiet_route"]),
+          (True, 0, {"in_subset": 0, "outside_subset": 0}))
+    check("good now IS the roster, quiet route included",
+          (g["replayed"], g["on_roster"], g["roster_total"], g["agrees"],
+           g["by_route"]), (2, 2, 2, True, {"quality": 1, "quiet": 1}))
+    check("the dormancy section counts the route's own verdicts",
+          (d["good_by_quiet_route"], d["silent_not_good_unvetoed"],
+           d["silent_vetoed"]), (1, 0, {}))
+    check("A and B as lost checks: each loses its one; together both; "
+          "nothing added",
+          {n: (v["added"], v["lost"]) for n, v in
+           doc["counterfactuals"].items()},
+          {"A_profitable_tokens_back": (0, 1), "B_without_quiet_route": (0, 1),
+           "C_proven_evidence_lower": (0, 0), "D_profit_factor": (0, 0),
+           "E1_without_A_and_B": (0, 2), "E2_C_and_D": (0, 0)})
+    check("measured against this verdict version",
+          (doc["rules"]["verdicts_version"], doc["version"]),
+          (V.VERSION, RF.DOC_VERSION))
+
+
 @_restores_ops_env
 def test_the_home_group_hears_new_wallets_judged_from_scans_as_one_count_not_a_card_each():
     """Owner, 2026-10-14: tell the Home group about a wallet "newly
@@ -59481,10 +59947,11 @@ def test_a_verdicts_first_judged_time_is_written_once_and_never_moved():
 @_restores_ops_env
 def test_a_good_wallet_that_went_quiet_is_not_announced_as_a_removal():
     """Owner, 2026-10-14: a dormant wallet's demotion "never deletes it ...
-    just do not announce dormant pruning as removal". CONSISTENT needs a
-    positive 90-day form, so a good wallet that stops closing positions
-    leaves the roster by SILENCE. Through the production path --
-    `refresh_verdicts` -> `observe` -> `digest_pass` -- the card says it
+    just do not announce dormant pruning as removal". A good wallet that
+    goes quiet with its LIFETIME record under CONSISTENT leaves the roster
+    while quiet (with a lifetime CONSISTENT+ record the quiet route keeps it
+    good -- `test_owner_a_proven_dormant_...`). Through the production path
+    -- `refresh_verdicts` -> `observe` -> `digest_pass` -- the card says it
     went quiet (💤), counts no '−1', never says 'now promising', and the
     wallet's verdict and trades stay."""
     import asyncio
@@ -59498,7 +59965,8 @@ def test_a_good_wallet_that_went_quiet_is_not_announced_as_a_removal():
     W = _roster_wallet("Quiet", 1)
     _verdict_wallet_trades(W, now)
     WR.build(now=now - 10)
-    plan = {"q": _roster_q("CONSISTENT", form="STRONG")}
+    plan = {"q": _roster_q("CONSISTENT", lifetime="CONSISTENT",
+                           form="STRONG")}
     real = Q.iter_wallets
     Q.iter_wallets = _roster_iter(plan)
     sink = _sink()
@@ -59508,7 +59976,8 @@ def test_a_good_wallet_that_went_quiet_is_not_announced_as_a_removal():
               ["roster"], {WR.ADDED: 1})
         asyncio.run(WR.digest_pass(now + 5))
         _verdict_wallet_trades(W, now, n=1, start=50)
-        plan["q"] = dict(_roster_q("PROMISING", form="QUIET"),
+        plan["q"] = dict(_roster_q("PROMISING", lifetime="PROMISING",
+                                   form="QUIET"),
                          activity={"state": "DORMANT"})
         check("silence took it off the roster",
               WE.refresh_verdicts([("solana", W)], now=now + 60)["roster"],
@@ -59576,6 +60045,15 @@ def test_a_vetoed_or_badly_performing_wallet_never_reads_as_quiet():
         "PROMISING", lifetime="PROVEN", form="QUIET")), False)
     check("an old row with no form is not", quiet(8, _roster_q("PROMISING")),
           False)
+    check("good BECAUSE it is quiet (a lifetime CONSISTENT record, the quiet "
+          "route) is not",
+          (quiet(9, _roster_q("PROMISING", lifetime="CONSISTENT",
+                              form="QUIET")),
+           quiet(10, _roster_q("PROMISING", lifetime="CONSISTENT",
+                               form="UNKNOWN"), "DORMANT")), (False, False))
+    check("but quiet with a lifetime under CONSISTENT is",
+          quiet(11, _roster_q("PROMISING", lifetime="PROMISING",
+                              form="QUIET"), "DORMANT"), True)
 
 
 def test_the_good_wallets_card_says_where_a_wallet_was_found_and_its_win_rate():
@@ -59782,9 +60260,11 @@ def test_the_good_wallets_update_reaches_the_home_room_not_the_tracking_groups()
 def test_a_good_wallet_is_decided_once_from_its_stored_verdict():
     """ONE definition of good, from STORED verdict columns: trader quality
     CONSISTENT / PROVEN / EXCEPTIONAL, or a PROVEN / EXCEPTIONAL lifetime (a
-    proven wallet in a weak quarter is still proven). DO NOT FOLLOW, POOR
-    and not-a-trader veto it. No verdict is UNKNOWN: not good -- and not
-    bad either, so it never knocks a wallet off the roster."""
+    proven wallet in a weak quarter is still proven), or -- since the quiet
+    route (2026-10-14) -- a lifetime CONSISTENT record whose 90-day form is
+    silence (its own tests: `test_owner_a_proven_dormant_...`). DO NOT
+    FOLLOW, POOR and not-a-trader veto it. No verdict is UNKNOWN: not good
+    -- and not bad either, so it never knocks a wallet off the roster."""
     from data import engine
     from services import wallet_roster as R
     _fresh_store()
@@ -59800,8 +60280,14 @@ def test_a_good_wallet_is_decided_once_from_its_stored_verdict():
     check("a lifetime PROVEN wallet in weak recent form is good",
           good(_roster_q("PROMISING", lifetime="PROVEN", form="WEAK"), 5),
           True)
-    check("a lifetime CONSISTENT is not enough on its own",
+    check("a lifetime CONSISTENT is not enough on its own (no silent form)",
           good(_roster_q("PROMISING", lifetime="CONSISTENT"), 6), False)
+    check("nor beside a weak quarter -- only silence takes the quiet route",
+          good(_roster_q("PROMISING", lifetime="CONSISTENT", form="WEAK"), 15),
+          False)
+    check("and with a silent 90 days it is good (the quiet route)",
+          good(_roster_q("PROMISING", lifetime="CONSISTENT", form="QUIET"),
+               16), True)
     check("DO NOT FOLLOW vetoes a PROVEN record",
           good(_roster_q("PROVEN", **_ROSTER_BAD), 7), False)
     check("and vetoes a lifetime PROVEN too",
@@ -59867,7 +60353,8 @@ def _funnel_seed(now):
     floor. Returns {name: address}.
       steady  45 positions / 15 tokens over ~175 days, trading now: PROVEN
       sleeper 20 positions / 10 tokens two to three years ago, nothing
-              since: lifetime CONSISTENT, 90-day form QUIET, not good
+              since: lifetime CONSISTENT, 90-day form QUIET, DORMANT --
+              good by the quiet route ("proven dormant") since 2026-10-14
       onehit  15 positions / 6 tokens, one +$50K trade carrying a record
               that is otherwise 14 losses: DO NOT FOLLOW
       thin    6 positions / 3 tokens: EARLY_EVIDENCE only
@@ -59919,10 +60406,11 @@ def test_the_roster_funnel_counts_why_only_two_wallets_are_good():
     history, the dormancy and the counterfactuals -- never an address.
 
     Through the real writers: the funnel's verdict for each wallet IS the
-    stored verdict, "good now" IS the roster, counterfactual B (lifetime
-    CONSISTENT counts for a quiet wallet) makes the dormant pass and no
-    what-if makes the one-hit good, the real gate tables are untouched, a
-    failed ledger read is unread (never a failed gate), a cut is said."""
+    stored verdict, "good now" IS the roster, the quiet route (counterfactual
+    B, live since 2026-10-14) holds the dormant on the roster and turning it
+    off loses exactly that one, no what-if makes the one-hit good, the real
+    gate tables are untouched, a failed ledger read is unread (never a failed
+    gate), a cut is said."""
     import copy
     import inspect
     import io
@@ -59949,7 +60437,9 @@ def test_the_roster_funnel_counts_why_only_two_wallets_are_good():
            "sleeper": ("MEASURED", "PROMISING", "CONSISTENT", "WATCH"),
            "onehit": ("MEASURED", "PROMISING", "PROMISING", "DO_NOT_FOLLOW"),
            "thin": ("EARLY_EVIDENCE", "PROMISING", "PROMISING", "WATCH")})
-    check("and the roster holds only the steady trader", R.good_count(), 1)
+    check("and the roster holds the steady trader and the proven dormant",
+          (R.good_count(), R.judge(st[W["sleeper"]])["label"]),
+          (2, R.LABEL_PROVEN_DORMANT))
 
     # The funnel's own verdict for each wallet, through the batch it uses,
     # is the stored one -- the gates are the module's, never a copy.
@@ -59983,9 +60473,10 @@ def test_the_roster_funnel_counts_why_only_two_wallets_are_good():
     check("the replay agrees with assess and its own conditions",
           (doc["self_check"]["ok"], doc["self_check"]["drift"]), (True, 0))
     g = doc["good"]
-    check("good now IS the roster for the wallets read",
+    check("good now IS the roster for the wallets read, quiet route included",
           (g["replayed"], g["on_roster"], g["stored"], g["roster_total"],
-           g["agrees"], g["why"]), (1, 1, 1, 1, True, None))
+           g["agrees"], g["why"], g["by_route"]),
+          (2, 2, 2, 2, True, None, {"quality": 1, "quiet": 1}))
     fc = {s["step"]: s["n"] for s in doc["funnel"]["consistent"]}
     check("the CONSISTENT funnel, step by step",
           (fc["examined"], fc["evidence>=EARLY_EVIDENCE"],
@@ -60006,36 +60497,38 @@ def test_the_roster_funnel_counts_why_only_two_wallets_are_good():
           {"profitable_tokens_pct": 1, "outlier_max": 1, "not_capped": 1})
     dm = doc["dormancy"]
     check("the dormant fails CONSISTENT only on its silent 90 days",
-          (dm["fail_only_form"], dm["silent"],
-           dm["would_be_good_if_quiet_judged_lifetime"]), ({"QUIET": 1}, 1, 1))
-    # The review: `would_be_proven_dormant` WAS `silent` -- already-good and
-    # vetoed wallets included, and misnamed (the quiet route makes
-    # CONSISTENT, not PROVEN). It counts the silent, not good, unvetoed
-    # ones, and equals counterfactual B's own "added" in that subset.
-    check("and the would-be count IS counterfactual B's added, renamed",
-          (dm["would_be_good_if_quiet_judged_lifetime"],
-           dm["quiet_route_adds"],
-           doc["counterfactuals"]["B_quiet_lifetime_consistent"]["added"],
+          (dm["fail_only_form"], dm["silent"], dm["dormant_activity"]),
+          ({"QUIET": 1}, 1, 1))
+    # The quiet route is live: the silent, unvetoed one IS good by it, and
+    # the dormancy conditions agree with `judge` both ways (the counts that
+    # were "would be good" are now "is good", and a gap is a bug).
+    check("and it is good BY the quiet route -- the conditions and judge agree",
+          (dm["good_by_quiet_route"], dm["already_good"], dm["silent_vetoed"],
+           dm["silent_not_good_unvetoed"],
            doc["self_check"]["dormancy_vs_quiet_route"],
-           "would_be_proven_dormant" in dm),
-          (1, 1, 1, {"in_subset": 0, "outside_subset": 0}, False))
+           "would_be_good_if_quiet_judged_lifetime" in dm),
+          (1, 1, {}, 0, {"in_subset": 0, "outside_subset": 0}, False))
     hs = doc["history"]
     check("history: who fails, on what coverage, short only on the sample",
           (hs["population"], hs["complete"], hs["by_class"],
            hs["lifetime_proven_short_only_on_counts"],
            hs["early_short_only_on_counts"]),
-          (2, 2, {"full": 2}, 1, 1))
+          (1, 1, {"full": 1}, 0, 1))
     check("the veto is counted with its concern",
           (doc["vetoes"]["do_not_follow"], doc["vetoes"]["bad_record_concerns"]
            .get("ONE_HIT")), ({"bad_record": 1}, 1))
     cf = doc["counterfactuals"]
-    check("B makes the dormant pass, and nothing else adds anybody",
+    # A and B went live (2026-10-14) and are re-based as LOST checks: the
+    # quiet route off loses the dormant, the old 50%/55% line loses nobody
+    # here (both seeds keep 80% of their tokens in profit), and no what-if
+    # makes the one-hit good.
+    check("B off loses the dormant, and nothing adds anybody",
           {n: (v["added"], v["lost"]) for n, v in cf.items()},
-          {"A_profitable_tokens": (0, 0), "B_quiet_lifetime_consistent": (1, 0),
+          {"A_profitable_tokens_back": (0, 0), "B_without_quiet_route": (0, 1),
            "C_proven_evidence_lower": (0, 0), "D_profit_factor": (0, 0),
-           "E1_A_and_B": (1, 0), "E2_A_B_and_C": (1, 0)})
+           "E1_without_A_and_B": (0, 1), "E2_C_and_D": (0, 0)})
     check("each what-if says what it moved, from the real tables",
-          "50.0% -> 40%" in cf["A_profitable_tokens"]["change"], True)
+          "40.0% -> 50%" in cf["A_profitable_tokens_back"]["change"], True)
 
     h = app._roster_funnel()
     text = json.dumps(h)
@@ -60073,7 +60566,7 @@ def test_the_roster_funnel_counts_why_only_two_wallets_are_good():
     check("a cut is said, most evidence first",
           (cut["timing"]["cut"]["by"], cut["timing"]["examined"],
            cut["timing"]["cut"]["left"], cut["good"]["replayed"]),
-          (["max"], 2, 2, 1))
+          (["max"], 2, 2, 2))
     RF._STATE.update(last=None)
 
     src = io.open("app.py", encoding="utf-8").read()
@@ -60259,8 +60752,11 @@ def test_roster_funnel_review_reads_the_whole_ladder_and_sets_failed_reads_apart
               "copy missed it)", RF.scenario(x)["veto"], "not_a_trader")
 
         # 2. The would-be count was `silent` itself: a vetoed sleeper (here
-        # infrastructure) counted as "would be good". Two silent sleepers,
-        # one vetoed: one would be good, and that IS B's own "added".
+        # infrastructure) counted as "would be good". Since the quiet route
+        # went live (2026-10-14): two silent sleepers, one vetoed -- the
+        # unvetoed one IS good by the quiet route, the vetoed one is held
+        # out and named by its veto, and turning the route off (B, now a
+        # lost check) loses exactly the one.
         tables = {n: RF._scenario_tables(s)
                   for n, (s, _w) in RF._cf_words().items()}
         tl = RF._Tally(list(tables))
@@ -60269,11 +60765,13 @@ def test_roster_funnel_review_reads_the_whole_ladder_and_sets_failed_reads_apart
         for i, g in enumerate((g_sleep, vetoed_sleep)):
             tl.add(("solana", f"s{i}"), RF.examine(g, tables), None, False)
         d = tl.dormancy
-        check("2: silent AND not good AND unvetoed -- equal to B's added",
+        check("2: silent and unvetoed IS good by the quiet route; B off "
+              "loses it",
               (d["silent"], d["vetoed"], d["already_good"],
-               d["would_be_good_if_quiet_judged_lifetime"],
-               d["quiet_route_adds"], tl.cf[RF.QUIET_CF]["added"],
-               tl.quiet_added), (2, 1, 0, 1, 1, 1, 1))
+               d["good_by_quiet_route"], d["silent_vetoed"],
+               d["silent_not_good_unvetoed"],
+               tl.cf["B_without_quiet_route"]["lost"], tl.quiet_outside),
+              (2, 1, 1, 1, {"not_a_trader": 1}, 0, 1, 0))
 
         # 4a. Same-chain batches, ordered by the global rank of their first
         # row: a cut after two batches drops solana4 AND base5.

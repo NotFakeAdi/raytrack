@@ -97,6 +97,9 @@ imported for one integer.
 - **Lifetime is not recent form.** `lifetime_quality` is the trader-quality
   ladder without the form gates; `recent_form` is the 90D word with 7D..1Y
   beside it, never substituted. `trader_quality` (alert names) is unchanged.
+  The roster reads lifetime for a SILENT form only (`wallet_roster.
+  quiet_route`: lifetime CONSISTENT+ while QUIET / DORMANT-unread);
+  CONSISTENT / PROVEN need 40% / 45% of tokens in profit since VERSION 3.
 - **`follow`: DO_NOT_FOLLOW has a basis.** `bad_record` / `not_a_trader`
   earn one glance line on the card; `insufficient_evidence` reads "not yet"
   everywhere -- thin data is not a bad record. It never holds an alert back.

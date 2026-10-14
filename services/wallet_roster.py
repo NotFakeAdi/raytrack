@@ -18,7 +18,11 @@ columns only -- never a ledger replay, never a provider:
   * GOOD     trader quality CONSISTENT, PROVEN or EXCEPTIONAL; or LIFETIME
              quality PROVEN or EXCEPTIONAL (a proven wallet in a weak
              quarter is still a proven wallet -- section 29 keeps the
-             lifetime ladder apart from recent form for exactly this);
+             lifetime ladder apart from recent form for exactly this); or
+             the QUIET ROUTE (`quiet_route`, 2026-10-14): a 90-day form
+             that is silence (`silent_form`) with a lifetime CONSISTENT+
+             record -- "proven dormant" when DORMANT, else "consistent ·
+             quiet". Silence only: a weak quarter never qualifies;
   * vetoed   by DO_NOT_FOLLOW on any basis, by a POOR concern, and above
              all by infrastructure / not-a-trader (`follow_basis`
              `not_a_trader`) -- an exchange is never a good trader;
@@ -64,10 +68,11 @@ discovered, newly promoted, and a previously good wallet demoted"):
     and its win rate beside the realised P&L;
   * DEMOTED  (🔴) a REMOVED change whose record turned (`judge`'s why, in
     words);
-  * QUIET    (💤) a REMOVED change that is a demotion by SILENCE
-    (`went_quiet`): CONSISTENT needs a positive 90-day form, and a wallet
-    with no recent closes has none. It keeps everything, is never counted
-    in the head's "−N" and is never worded as a removal;
+  * QUIET    (💤) a REMOVED change while the wallet is quiet and unvetoed
+    (`went_quiet`): its lifetime record is under CONSISTENT, so the quiet
+    route could not hold it (one with a lifetime CONSISTENT+ record stays
+    good). It keeps everything, is never counted in the head's "−N" and is
+    never worded as a removal;
   * NEW      (👁️) wallets FIRST judged since the last accepted card
     (`wallet_verdicts.first_assessed_at`) that a scan, a Discovery run, a
     top-traders walk or a winner's early buyers found (`DISCOVERY_KINDS`):
@@ -165,19 +170,58 @@ def veto(v: dict | None) -> str | None:
     return None
 
 
-def judge(v: dict | None) -> dict:
-    """{state: GOOD | NOT_GOOD | UNKNOWN, label, why} for one STORED
+#: How a GOOD verdict got there (`judge`'s `route`): trader quality
+#: CONSISTENT+, lifetime PROVEN+, or the QUIET route -- a lifetime
+#: CONSISTENT+ record whose 90-day form is silence (`quiet_route`).
+ROUTE_QUALITY, ROUTE_LIFETIME, ROUTE_QUIET = "quality", "lifetime", "quiet"
+
+#: The quiet route's labels: a DORMANT wallet (quiet against its own
+#: rhythm) is the owner's "Good / Proven Dormant"; any other silence is a
+#: consistent record that is quiet. Card and dashboard lower-case them.
+LABEL_PROVEN_DORMANT = "PROVEN DORMANT"
+LABEL_CONSISTENT_QUIET = "CONSISTENT · QUIET"
+
+
+def quiet_route(v: dict | None) -> bool:
+    """THE QUIET ROUTE (owner, 2026-10-14, decided from the roster funnel's
+    counterfactual B): a wallet whose 90-day form is SILENCE
+    (`silent_form`: QUIET, or DORMANT with no readable 90 days) is judged on
+    its LIFETIME ladder -- lifetime CONSISTENT or better qualifies, no
+    positive 90-day form needed. CONSISTENT trader quality needs a POSITIVE
+    90-day form, and a wallet with no recent closes has none, so before
+    this every good wallet that went quiet fell off the roster and a proven
+    dormant -- the wallet this product exists to catch waking up -- could
+    never be on it. Silence only: a WEAK or FLAT quarter is a record and
+    never qualifies. Vetoes are `judge`'s and apply first; a lucky one-trade
+    record is capped below CONSISTENT on both ladders, so it never gets here.
+
+    `judge` and `went_quiet` both read this, so a wallet good BECAUSE it is
+    quiet with a strong lifetime is never also "went quiet"."""
+    v = v or {}
+    return (silent_form(v.get("recent_form"), v.get("activity_state"))
+            and _rank(v.get("lifetime_quality"), "CONSISTENT"))
+
+
+def judge(v: dict | None, *, quiet: bool = True) -> dict:
+    """{state: GOOD | NOT_GOOD | UNKNOWN, label, why, route} for one STORED
     verdict row. `label` is the quality word a card prints (the verdict's
-    own vocabulary); `why` one short reason, never invented."""
+    own vocabulary); `why` one short reason, never invented; `route` how a
+    GOOD verdict got there (ROUTE_*), None otherwise.
+
+    GOOD = trader quality CONSISTENT+ OR lifetime PROVEN+ OR the quiet
+    route (`quiet_route`), after the vetoes (`veto`). `quiet=False` turns
+    the quiet route off for the roster funnel's counterfactual only
+    (`services/roster_funnel.py`); every real caller passes nothing."""
     v = v or {}
     tq, lq = v.get("trader_quality"), v.get("lifetime_quality")
     if not tq and not lq:
-        return {"state": UNKNOWN, "label": None, "why": "not assessed yet"}
+        return {"state": UNKNOWN, "label": None, "why": "not assessed yet",
+                "route": None}
     concerns = _list(v.get("concerns"))
     follow_why = v.get("follow_why")
     vetoed = veto(v)
     if vetoed == VETO_NOT_A_TRADER:
-        return {"state": NOT_GOOD, "label": "NOT A TRADER",
+        return {"state": NOT_GOOD, "label": "NOT A TRADER", "route": None,
                 "why": follow_why or "infrastructure or a non-trading wallet"}
     if vetoed == VETO_DO_NOT_FOLLOW:
         if v.get("follow_basis") == "insufficient_evidence":
@@ -187,23 +231,36 @@ def judge(v: dict | None) -> dict:
         else:
             label = next((c for c in _wq.DO_NOT_FOLLOW_CONCERNS
                           if c in concerns), "DO NOT FOLLOW")
-        return {"state": NOT_GOOD, "label": label,
+        return {"state": NOT_GOOD, "label": label, "route": None,
                 "why": follow_why or "do not follow"}
     if vetoed == VETO_POOR:
-        return {"state": NOT_GOOD, "label": "POOR",
+        return {"state": NOT_GOOD, "label": "POOR", "route": None,
                 "why": follow_why or "a poor record"}
     if _rank(tq, "CONSISTENT"):
-        return {"state": GOOD, "label": tq,
+        return {"state": GOOD, "label": tq, "route": ROUTE_QUALITY,
                 "why": v.get("why") or follow_why or f"trader quality {tq}"}
+    form = v.get("recent_form")
     if _rank(lq, "PROVEN"):
-        form = v.get("recent_form")
         bits = [f"lifetime {lq}"
                 + (f", recent form {form}" if form else "")]
         if v.get("why"):
             bits.append(v["why"])
         return {"state": GOOD, "label": f"LIFETIME {lq}",
+                "route": ROUTE_LIFETIME, "why": "; ".join(bits)}
+    if quiet and quiet_route(v):
+        dormant = v.get("activity_state") == "DORMANT"
+        # The reason names the LIFETIME record it is judged on and the
+        # silence that put it there -- never a recent form it does not have.
+        bits = [f"lifetime {lq} record, "
+                + ("dormant" if dormant else "quiet")
+                + f" (recent form {form})"]
+        if v.get("why"):
+            bits.append(v["why"])
+        return {"state": GOOD, "route": ROUTE_QUIET,
+                "label": (LABEL_PROVEN_DORMANT if dormant
+                          else LABEL_CONSISTENT_QUIET),
                 "why": "; ".join(bits)}
-    return {"state": NOT_GOOD, "label": tq or f"LIFETIME {lq}",
+    return {"state": NOT_GOOD, "label": tq or f"LIFETIME {lq}", "route": None,
             "why": follow_why or (f"trader quality {tq} — CONSISTENT or "
                                   f"better is the line" if tq else
                                   f"lifetime {lq}, below PROVEN")}
@@ -217,23 +274,24 @@ def is_good(v: dict | None) -> tuple[bool, str]:
 
 
 def went_quiet(v: dict | None) -> bool:
-    """True when a wallet that is not good (any longer) is out because it
-    went QUIET, not because its record turned -- the one rule for the
-    card's 💤 section. CONSISTENT and above need a positive 90-day form
-    (`wallet_quality.QUALITY_GATES`), and a wallet with fewer than
-    FORM_MIN_POSITIONS closes in 90 days has none: its stored recent form
-    is QUIET. A DORMANT wallet whose 90-day form could not be read
-    (UNKNOWN) is the same silence. It keeps everything (the module
-    docstring); the card says "went quiet", never "removed".
+    """True when a wallet that is not good (any longer) left while QUIET --
+    the one rule for the card's 💤 section. Its 90-day form is silence
+    (`silent_form`) and no veto holds it, yet it is not good: since the
+    quiet route, that means its LIFETIME record is under CONSISTENT, so
+    silence could not carry it. It keeps everything (the module docstring);
+    the card says "went quiet", never "removed".
 
-    Never for a vetoed wallet (not a trader, DO NOT FOLLOW, POOR: that is a
-    verdict, not silence), never for a WEAK / FLAT form (a bad quarter is a
-    record), and never for a row from before recent form and activity were
-    stored -- unknown is not claimed as quiet."""
+    The COMPLEMENT of the quiet route, on purpose: a wallet good BECAUSE it
+    is quiet with a lifetime CONSISTENT+ record (`quiet_route`) stays on the
+    roster as "proven dormant" / "consistent · quiet" and is never called
+    gone quiet. Never for a vetoed wallet (not a trader, DO NOT FOLLOW,
+    POOR: that is a verdict, not silence), never for a WEAK / FLAT form (a
+    bad quarter is a record), and never for a row from before recent form
+    and activity were stored -- unknown is not claimed as quiet."""
     v = v or {}
     if judge(v)["state"] != NOT_GOOD:
         return False
-    if veto(v):
+    if veto(v) or quiet_route(v):
         return False
     return silent_form(v.get("recent_form"), v.get("activity_state"))
 
@@ -242,9 +300,9 @@ def silent_form(form: str | None, activity: str | None) -> bool:
     """The 90-day form is SILENCE, not a record: QUIET (fewer than
     FORM_MIN_POSITIONS closes in 90 days), or a DORMANT wallet whose 90-day
     form could not be read (UNKNOWN). A WEAK or FLAT quarter is a record and
-    never silence. The ONE rule for `went_quiet` and the roster funnel's
-    "lifetime CONSISTENT while quiet" counterfactual, so the two cannot
-    disagree about which wallets are quiet."""
+    never silence. The ONE rule for the quiet route (`quiet_route`, so
+    `judge`), `went_quiet` and the roster funnel's dormancy section, so the
+    three cannot disagree about which wallets are quiet."""
     return form == "QUIET" or (activity == "DORMANT" and form == "UNKNOWN")
 
 
@@ -267,7 +325,11 @@ def silent_form(form: str | None, activity: str | None) -> bool:
 #
 # SQL over the STORED verdict columns, alias `v`, because the lists and
 # their counts are one indexed read each; `test_worth_watching_...` holds
-# its vetoes to `judge`'s, so the two cannot drift apart.
+# its vetoes to `judge`'s, so the two cannot drift apart. The rungs `judge`
+# promotes on (trader / lifetime / the quiet route) have NO SQL twin, on
+# purpose: the tier excludes the roster ROW (`ON_ROSTER_SQL`), so a wallet
+# good by any route -- the quiet route included -- is never worth watching,
+# and a route added to `judge` needs no second copy here.
 
 #: The veto `judge` applies before any rung, as SQL. NULL-safe: a verdict
 #: with no follow verdict or no concerns is not vetoed by its absence.
@@ -423,9 +485,12 @@ def observe(chain: str, wallet: str, row: dict | None, *,
     return REMOVED
 
 
+#: Every column `judge` reads. `activity_state` is the quiet route's
+#: DORMANT half: without it the build would judge a dormant wallet with an
+#: unread 90 days not good and take it off the roster the sweep put it on.
 _VERDICT_COLS = ("chain, wallet, trader_quality, lifetime_quality, "
-                 "recent_form, follow_state, follow_basis, follow_why, "
-                 "concerns, why")
+                 "recent_form, activity_state, follow_state, follow_basis, "
+                 "follow_why, concerns, why")
 
 
 @safe({"ok": False, "why": "the store did not answer"})

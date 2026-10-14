@@ -34,8 +34,13 @@ ONE PASS, STORED READS ONLY, NO PROVIDER CALL:
     conditions and verdict disagree (both 0 or the funnel says so).
 
 COUNTERFACTUALS are COPIES of the gate dicts (`_gates`), handed to
-`evidence_state(gates=)` / `trader_quality(gates=)`. The real tables are
-never touched: a test holds them byte-equal after a pass.
+`evidence_state(gates=)` / `trader_quality(gates=)`, and the roster's own
+`judge(quiet=False)` for the quiet route. The real tables are never touched:
+a test holds them byte-equal after a pass. The first pass (2026-10-14)
+measured A (profitable tokens 50/55 -> 40/45) +1 and B (the quiet route)
++4 with nobody lost, and both went LIVE; A and B are now "lost" checks --
+the old line back, the quiet route off -- so the pass keeps saying how many
+of today's good wallets each decision carries.
 
 SET APART, never a failed gate ("a failed lookup is not a finding"): a
 failed ledger read (`unread`), a failed coverage or context read
@@ -68,8 +73,10 @@ from services import wallet_roster as _wr
 META_KEY = "roster_funnel"
 
 #: Bumped when the document's shape changes, so a reader can tell an older
-#: process's stored result apart.
-DOC_VERSION = 1
+#: process's stored result apart. 2: A and B re-based as lost checks once
+#: they went live, `good.by_route`, and the dormancy section counting the
+#: quiet route's own verdicts.
+DOC_VERSION = 2
 
 #: The floor a stored verdict must reach to be examined: the first evidence
 #: rung. Under it nothing is close to good, and replaying it is cost only.
@@ -86,10 +93,6 @@ RETRY_S = 3600
 #: A breath between batches, so a long pass never holds the store's one
 #: connection (or the GIL) for long stretches beside the webhook loop.
 PAUSE_S = 0.1
-
-#: The counterfactual that judges a quiet wallet on its lifetime ladder;
-#: the dormancy section is checked against it.
-QUIET_CF = "B_quiet_lifetime_consistent"
 
 #: The order a funnel walks the conditions in. A gate key not listed here
 #: still counts (appended after), so a rung added to a table can never be
@@ -153,12 +156,17 @@ def _gates(base: dict, patch: dict | None) -> dict:
 
 def _cf_words() -> dict:
     """Each counterfactual: what it moves (from -> to, the real values read
-    from the tables) and how. Built per pass so a rule change shows."""
+    from the tables) and how. Built per pass so a rule change shows.
+
+    A and B were measured as relaxations and went LIVE (2026-10-14); they
+    are re-based as LOST checks -- the old line back, the quiet route off --
+    whose `lost` is how many good wallets only that decision carries (their
+    `added` stays 0 unless a rule moved again). C and D are still what-ifs."""
     qc, qp = _wq.QUALITY_GATES["CONSISTENT"], _wq.QUALITY_GATES["PROVEN"]
     ep = _wq.EVIDENCE_GATES["PROVEN"]
-    a = {"quality": {"CONSISTENT": {"profitable_tokens_pct": 40.0},
-                     "PROVEN": {"profitable_tokens_pct": 45.0}}}
-    b = {"quiet_route": True}
+    a = {"quality": {"CONSISTENT": {"profitable_tokens_pct": 50.0},
+                     "PROVEN": {"profitable_tokens_pct": 55.0}}}
+    b = {"quiet_route": False}
     c = {"evidence": {"PROVEN": {"positions": 25, "tokens": 8, "days": 60,
                                  "confidence": "PARTIAL"}}}
     d = {"quality": {"CONSISTENT": {"profit_factor": 1.3}}}
@@ -175,22 +183,26 @@ def _cf_words() -> dict:
                     out[k] = v
         return out
     return {
-        "A_profitable_tokens": (a, (
-            f"profitable tokens {qc.get('profitable_tokens_pct')}% -> 40% "
-            f"for CONSISTENT and {qp.get('profitable_tokens_pct')}% -> 45% "
-            f"for PROVEN")),
-        "B_quiet_lifetime_consistent": (b, (
-            "a wallet whose 90-day form is silence (QUIET, or DORMANT with "
-            "no readable 90 days) is judged on its lifetime ladder: lifetime "
-            "CONSISTENT counts as CONSISTENT, no positive 90-day form needed")),
+        "A_profitable_tokens_back": (a, (
+            f"profitable tokens back to the old line: "
+            f"{qc.get('profitable_tokens_pct')}% -> 50% for CONSISTENT and "
+            f"{qp.get('profitable_tokens_pct')}% -> 55% for PROVEN; lost = "
+            f"good only by the lower line")),
+        "B_without_quiet_route": (b, (
+            "the quiet route off: a wallet whose 90-day form is silence "
+            "(QUIET, or DORMANT with no readable 90 days) needs trader "
+            "CONSISTENT or lifetime PROVEN again; lost = good only as "
+            "proven dormant / consistent · quiet")),
         "C_proven_evidence_lower": (c, (
             f"lifetime PROVEN evidence {ep.get('positions')}/{ep.get('tokens')}/"
             f"{ep.get('days')} (positions/tokens/days), confidence "
             f"{ep.get('confidence')} -> 25/8/60, confidence PARTIAL")),
         "D_profit_factor": (d, (
             f"profit factor {qc.get('profit_factor')} -> 1.3 for CONSISTENT")),
-        "E1_A_and_B": (both(a, b), "A and B together"),
-        "E2_A_B_and_C": (both(a, b, c), "A, B and C together"),
+        "E1_without_A_and_B": (both(a, b), (
+            "A and B undone together -- the rules before the quiet route and "
+            "the 40%/45% line; lost = what the two decisions added")),
+        "E2_C_and_D": (both(c, d), "C and D together"),
     }
 
 
@@ -199,7 +211,9 @@ def _scenario_tables(spec: dict) -> dict:
                                if spec.get("evidence") else None),
             "quality_gates": (_gates(_wq.QUALITY_GATES, spec["quality"])
                               if spec.get("quality") else None),
-            "quiet_route": bool(spec.get("quiet_route"))}
+            # The quiet route is LIVE: on unless a counterfactual turns it
+            # off (B).
+            "quiet_route": bool(spec.get("quiet_route", True))}
 
 
 # ------------------------------------------------------- one wallet --
@@ -235,7 +249,8 @@ def inputs(got: dict) -> dict:
 def scenario(x: dict, tables: dict | None = None) -> dict:
     """Every verdict the roster reads, for one wallet under one set of gate
     tables (None = the real rules), by the modules' OWN functions: evidence,
-    trader quality (form-primary), lifetime quality, follow, and `judge`."""
+    trader quality (form-primary), lifetime quality, follow, and `judge`
+    (with its quiet route unless `quiet_route` is False)."""
     t = tables or {}
     life, conf, form, flags = x["life"], x["conf"], x["form"], x["flags"]
     ev = _wq.evidence_state(life, conf, refused=x["refused"],
@@ -245,24 +260,22 @@ def scenario(x: dict, tables: dict | None = None) -> dict:
                             gates=qg)["state"]
     lq = _wq.trader_quality(life, ev["state"], conf, form, flags,
                             lifetime=True, gates=qg)["state"]
-    quality = tq
-    if (t.get("quiet_route") and _wr.silent_form(x["recent"], x["activity"])
-            and _rank(lq) > _rank(tq)):
-        quality = lq
     follow = _wq.follow_verdict(
-        quality=quality, lifetime=lq, recent=x["recent"],
+        quality=tq, lifetime=lq, recent=x["recent"],
         evidence=ev["state"], confidence=conf, flags=flags, infra=x["infra"],
         graded=life.get("graded_positions") or 0,
         closed=life.get("closed_positions") or 0, non_trader=None,
         evidence_missing=ev.get("why_not"))
-    row = {"trader_quality": quality, "lifetime_quality": lq,
+    # Every column `judge` reads, as `assess` stores them -- the activity
+    # too, the quiet route's DORMANT half.
+    row = {"trader_quality": tq, "lifetime_quality": lq,
            "concerns": [c["code"] for c in flags],
            "follow_state": follow["state"], "follow_basis": follow["basis"],
-           "recent_form": x["recent"]}
-    j = _wr.judge(row)
-    return {"evidence": ev["state"], "quality": quality, "lifetime": lq,
+           "recent_form": x["recent"], "activity_state": x["activity"]}
+    j = _wr.judge(row, quiet=t.get("quiet_route", True))
+    return {"evidence": ev["state"], "quality": tq, "lifetime": lq,
             "follow": follow["state"], "basis": follow["basis"],
-            "state": j["state"], "label": j["label"],
+            "state": j["state"], "label": j["label"], "route": j["route"],
             # The roster's ONE veto rule, never re-derived here.
             "veto": _wr.veto(row)}
 
@@ -363,10 +376,7 @@ def examine(got: dict, scenarios: dict | None = None) -> dict:
           for name, tables in (scenarios or {}).items()}
     return {"x": x, "real": real, "drift": drift, "capped": capped,
             "consistent_fails": cons, "lifetime_fails": lp,
-            "measured_fails": meas, "cf": cf,
-            # The quiet-route verdict (counterfactual B) the dormancy
-            # section is checked against -- B's own, when it was run.
-            "quiet": cf.get(QUIET_CF) or scenario(x, {"quiet_route": True})}
+            "measured_fails": meas, "cf": cf}
 
 
 # ------------------------------------------------------- aggregation --
@@ -401,23 +411,31 @@ class _Tally:
                        "by_veto": {}}
         self.vetoed_passing = {}
         self.good = {"replayed": 0, "on_roster": 0, "stored": 0,
-                     "replayed_not_on_roster": 0, "on_roster_not_replayed": 0}
+                     "replayed_not_on_roster": 0, "on_roster_not_replayed": 0,
+                     # How each replayed good wallet got there (`judge`'s
+                     # route): trader quality, lifetime PROVEN, or quiet.
+                     "by_route": {}}
         self.history = {"population": 0, "complete": 0, "incomplete": 0,
                         "by_mode": {}, "lifetime_proven_short_only_on_counts": 0,
                         "lifetime_proven_short_only_on_counts_or_confidence": 0,
                         "early_short_only_on_counts": 0}
         self.history_keys: list = []
         # Among the measured, failing the CONSISTENT ladder only on its
-        # 90-day form. `would_be_good_if_quiet_judged_lifetime` counts the
-        # silent ones that are not good and that no veto would hold under
-        # the quiet route; `quiet_route_adds` is counterfactual B's own
-        # "added" in the same subset -- `self_check` holds them equal.
+        # 90-day form -- a lifetime CONSISTENT+ record, so a silent one is
+        # the quiet route's. `good_by_quiet_route` counts the silent ones
+        # good by that route; `silent_vetoed` the silent ones a veto holds
+        # out, by veto (a DO NOT FOLLOW with its basis: "not yet" on PARTIAL
+        # data is `do_not_follow:insufficient_evidence`);
+        # `silent_not_good_unvetoed` must be 0 -- the conditions say
+        # lifetime CONSISTENT and quiet, no veto holds it, yet `judge` says
+        # not good. `self_check` holds it at 0, and `quiet_outside` (good
+        # by the quiet route OUTSIDE this subset) at 0.
         self.dormancy = {"fail_only_form": {}, "silent": 0,
                          "dormant_activity": 0, "already_good": 0,
-                         "vetoed": 0,
-                         "would_be_good_if_quiet_judged_lifetime": 0,
-                         "quiet_route_adds": 0}
-        self.quiet_added = 0
+                         "vetoed": 0, "good_by_quiet_route": 0,
+                         "silent_vetoed": {},
+                         "silent_not_good_unvetoed": 0}
+        self.quiet_outside = 0
         self.cf = {n: {"consistent": 0, "lifetime_proven": 0, "good": 0,
                        "added": 0, "lost": 0} for n in cf_names}
         self.drift = 0
@@ -484,6 +502,8 @@ class _Tally:
         self.good["stored"] += _wr.judge(stored or {})["state"] == _wr.GOOD
         self.good["replayed_not_on_roster"] += good and not on_roster
         self.good["on_roster_not_replayed"] += on_roster and not good
+        if good:
+            _inc(self.good["by_route"], real["route"] or "unknown")
 
         # Conditions among evidence >= the rung CONSISTENT requires.
         measured = _ev_rank(ev) >= _ev_rank(self.need)
@@ -528,14 +548,16 @@ class _Tally:
                     d["already_good"] += 1
                 elif real["veto"]:
                     d["vetoed"] += 1
-                # Good on the quiet route: silent, not good now, and no veto
-                # holding under that route's own verdict (a "not yet" on
-                # thin data lifts for a CONSISTENT record; a bad record or
-                # infrastructure does not).
-                if silent and not good and not r["quiet"]["veto"]:
-                    d["would_be_good_if_quiet_judged_lifetime"] += 1
-                if r["quiet"]["state"] == _wr.GOOD and not good:
-                    d["quiet_route_adds"] += 1
+                if silent and good and real["route"] == _wr.ROUTE_QUIET:
+                    d["good_by_quiet_route"] += 1
+                if silent and real["veto"]:
+                    dnf = real["veto"] == _wr.VETO_DO_NOT_FOLLOW
+                    _inc(d["silent_vetoed"],
+                         real["veto"] + (f":{real['basis']}" if dnf else ""))
+                if silent and not good and not real["veto"]:
+                    d["silent_not_good_unvetoed"] += 1
+            elif good and real["route"] == _wr.ROUTE_QUIET:
+                self.quiet_outside += 1
         elif _ev_rank(ev) >= _ev_rank(FLOOR):
             # Short of the measured rung only on the sample, while every
             # CONSISTENT ratio (form included) already passes.
@@ -543,7 +565,11 @@ class _Tally:
             rest = [k for k in r["consistent_fails"] if k != "evidence"]
             if mf and mf <= set(COUNTS) and not rest:
                 self.history["early_short_only_on_counts"] += 1
-        self.quiet_added += r["quiet"]["state"] == _wr.GOOD and not good
+        if (good and real["route"] == _wr.ROUTE_QUIET
+                and _ev_rank(ev) < _ev_rank(self.need)):
+            # The quiet route needs lifetime CONSISTENT, which needs the
+            # measured rung: one under it is the funnel disagreeing.
+            self.quiet_outside += 1
 
         for name, s in r["cf"].items():
             t = self.cf[name]
@@ -588,8 +614,8 @@ def _stored() -> dict:
 
 _VCOLS = ("v.chain AS chain, v.wallet AS wallet, v.evidence_state, "
           "v.trader_quality, v.lifetime_quality, v.follow_state, "
-          "v.follow_basis, v.follow_why, v.concerns, v.recent_form, v.why, "
-          "v.evidence_mark")
+          "v.follow_basis, v.follow_why, v.concerns, v.recent_form, "
+          "v.activity_state, v.why, v.evidence_mark")
 
 
 def _trade_count(row: dict) -> int | None:
@@ -780,14 +806,13 @@ def run(now: int | None = None, *, max_n: int | None = None,
         "the replay and the roster disagree: a stored verdict older than the "
         "wallet's newest trades (or its TTL) is re-judged by the 10-minute "
         "verdict sweep, which moves the roster; a lasting gap is a bug")
-    # The dormancy count, from the conditions, against the quiet route's
-    # own verdicts: equal inside the form-only subset, and the route adds
-    # nobody outside it. Any gap is the funnel disagreeing with itself.
+    # The dormancy conditions against the quiet route's own verdicts: inside
+    # the form-only subset a silent, unvetoed wallet IS good, and outside it
+    # the route makes nobody good. Any count is the funnel disagreeing with
+    # `judge`.
     d = tally.dormancy
-    dormancy_gap = {
-        "in_subset": (d["would_be_good_if_quiet_judged_lifetime"]
-                      - d["quiet_route_adds"]),
-        "outside_subset": tally.quiet_added - d["quiet_route_adds"]}
+    dormancy_gap = {"in_subset": d["silent_not_good_unvetoed"],
+                    "outside_subset": tally.quiet_outside}
     doc = {
         "version": DOC_VERSION,
         "measured_at": t,

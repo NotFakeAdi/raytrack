@@ -49,6 +49,17 @@ DASH = "https://raytrack.example"
 NAMES = {UNCLE: "UncleWhale", CALID: "calid"}
 
 
+def _pool(size: int, mcap: float) -> dict:
+    """A top-traders pool decision in `top_traders.pool_for`'s shape, from
+    a CURRENT reading: 100 over a verified $50M cap, else 30."""
+    words = (f"${mcap / 1e6:,.0f}M" if mcap >= 1e6 else f"${mcap / 1e3:,.0f}K")
+    return {"size": size, "basis": "verified_mcap", "state": "CURRENT",
+            "mcap_usd": float(mcap), "source": "dexscreener", "age_s": 4,
+            "threshold_usd": 50_000_000.0, "large_size": 100,
+            "why": (f"current market cap {words}, over $50M" if size > 30
+                    else f"current market cap {words} (not over $50M)")}
+
+
 @contextlib.contextmanager
 def nicknames(names: dict | None = None):
     """The ONE nickname hook (`render.NICKNAME`), set for one card."""
@@ -1841,6 +1852,7 @@ def _panel(which: str):
                 "run_id": 7, "chain": "solana", "token": HIGGS,
                 "symbol": "HIGGS", "state": "OK", "status": "done",
                 "rank_basis": "total", "candidate_cap": 30, "by_total": 3,
+                "realised_cap": 30, "pool": _pool(30, 1_100_000),
                 "excluded_count": 2, "queued": 1, "mark": mark,
                 "coverage": {"signatures_seen": 4_812,
                              "transactions_read": 4_790,
@@ -2348,7 +2360,26 @@ def _command(which: str):
                           "scanned": 50, "notable": 17, "notablePct": 13.2,
                           "flaggedPct": 23, "entryUnknown": 2},
                 "holders": [],
-                "topTraders": {"recent": False},
+                # `wallet_discovery.scan_top_traders`' answer: recent, and
+                # the pool decided from this scan's own market reading.
+                "topTraders": {"recent": False, "pool": _pool(30, 1_100_000)},
+                "diff": {"available": False,
+                         "reason": "first scan of this token in this chat"}}
+        return render.summary(data), None
+    if which == "scan_large_cap":
+        # Owner, 2026-10-11: a VERIFIED current cap over $50M walks the
+        # top 100 -- the card names the pool the walk will use.
+        data = {"token": {"mint": HIGGS, "symbol": "HIGGS",
+                          "mintedTs": now - 90 * 86400, "mintAuthority": None,
+                          "freezeAuthority": None},
+                "market": {"marketCap": 72_000_000, "liquidityUsd": 2_400_000,
+                           "priceUsd": 0.072, "source": "dexscreener"},
+                "stats": {"uniqueOwners": 18_402, "pooledPct": 21.0,
+                          "scanned": 50, "notable": 22, "notablePct": 31.0,
+                          "flaggedPct": 4, "entryUnknown": 5},
+                "holders": [],
+                "topTraders": {"recent": False,
+                               "pool": _pool(100, 72_000_000)},
                 "diff": {"available": False,
                          "reason": "first scan of this token in this chat"}}
         return render.summary(data), None
@@ -2624,6 +2655,9 @@ COMMAND_FIXTURES: list[Fixture] = [
        traits=TOKEN, mint=PEPE),
     _c("/scan · first scan here, live mint, flagged holders",
        lambda: _command("scan_first"), "render.summary", "scan",
+       traits=TOKEN, mint=HIGGS),
+    _c("/scan · verified cap over $50M: its top 100 traders",
+       lambda: _command("scan_large_cap"), "render.summary", "scan",
        traits=TOKEN, mint=HIGGS),
     _c("bundle-like group (deep dive)", lambda: _command("bundle"),
        "render.coordination_card", "bundle", traits=TOKEN, mint=HIGGS),

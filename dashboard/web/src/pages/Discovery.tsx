@@ -21,7 +21,7 @@ import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import { REFRESH, useLive, useRefresh, type Freshness } from "../lib/refresh";
 import { scrollBehavior } from "../lib/motion";
 import { useSearchParams } from "react-router-dom";
-import { Segmented } from "../components/Segmented";
+import { Segmented, type SegOption } from "../components/Segmented";
 import { WalletActions, WalletRowActions } from "../components/WalletActions";
 import { Who, type LedgerRun } from "./Scans";
 import Pager from "../components/Pager";
@@ -39,12 +39,43 @@ interface ChainOpt {
   can_discover: boolean;
   missing: string[];
 }
+/** A scan mode, served by `/discovery/vocabulary` (`modes_vocabulary`):
+ *  `chains` null = every chain Discovery runs; traders is Solana only, with
+ *  the walk's own reason for the rest. */
+interface ScanMode {
+  key: "both" | "notable" | "traders" | string;
+  label: string;
+  hint: string | null;
+  default: boolean;
+  chains: string[] | null;
+  unsupported_why: string | null;
+}
+/** The top-traders pool rule, served: the page never types its numbers. */
+interface PoolRule {
+  default: number;
+  large: number;
+  large_cap_usd: number;
+  realised_extra_max: number;
+}
 interface Vocab {
   exclusions: { code: string; label: string }[];
   labels: string[];
   sorts: string[];
   caps: { max_holders: number; max_deep: number };
   chains: ChainOpt[];
+  modes?: ScanMode[];
+  pool?: PoolRule;
+}
+
+/** A pool decision (`top_traders.pool_for`): 30, or 100 above a verified
+ *  market-cap line, with why -- a fallback always says why. */
+interface PoolDecision {
+  size: number;
+  basis: "verified_mcap" | "fallback" | "default" | string;
+  state: string | null;
+  mcap_usd: number | null;
+  source: string | null;
+  why: string | null;
 }
 interface Run {
   id: number;
@@ -127,6 +158,21 @@ interface WalletCheck {
   judged?: number | null;
   good?: number | null;
   good_wallets?: GoodRef[] | null;
+  /** Owner, 2026-10-11: the scan's mode, the split by role (inclusive: a
+   *  wallet found both ways counts in each) and the ONE outcome sentence
+   *  (`wallet_discovery._outcome`) -- never "none good" while a wallet is
+   *  still unread. Absent on an older server: nothing is drawn for it. */
+  mode?: "both" | "notable" | "traders" | string;
+  overlap?: number | null;
+  insufficient?: number | null;
+  pending?: number | null;
+  by_role?: Record<"holders" | "traders", {
+    found: number; read: number; waiting: number; failed: number;
+    not_queued: number; judged: number; good: number; insufficient: number;
+    pending: number;
+  }> | null;
+  walk?: { state: string; why: string | null } | null;
+  outcome?: { code: string; text: string; parts: string[] } | null;
 }
 
 /** One of the walk's top 30, with the wallet's STORED verdict beside it.
@@ -181,7 +227,11 @@ interface TTBlock {
   walk_run_id: number | null;
   position?: number | null;
   rows: TTRow[];
+  /** This walk's pool (the default, or the large pool above a verified cap) and the
+   *  realised winners kept beside it, at most `realised_cap`. */
   candidate_cap: number;
+  realised_cap?: number | null;
+  pool?: PoolDecision | null;
   page: string;
   symbol?: string | null;
   started_at?: number | null;
@@ -459,11 +509,38 @@ function WalletCheckPanel({ check, chain, runId, walk = false }: {
   const n = (v: number | null | undefined) => (v == null ? "?" : num(v));
   const good = check.good_wallets ?? [];
   const more = (check.good ?? 0) - good.length;
+  const out = check.outcome;
+  const roles = check.by_role;
+  const role = (k: "holders" | "traders", label: string) => {
+    const r = roles?.[k];
+    if (!r) return null;
+    return `${label}: ${num(r.found)} found · ${num(r.judged)} judged · ${num(r.good)} good`
+      + (r.pending ? ` · ${num(r.pending)} pending` : "")
+      + (r.insufficient ? ` · ${num(r.insufficient)} insufficient history` : "");
+  };
+  const roleLines = [
+    check.mode !== "traders" ? role("holders", "Notable holders") : null,
+    check.mode !== "notable" ? role("traders", "Top traders") : null,
+  ].filter(Boolean) as string[];
+  const tone = out?.code === "GOOD_FOUND" ? "ok"
+    : out?.code === "PENDING" ? "muted" : undefined;
   return (
     <Panel title="Wallet check"
            note={walk
              ? "this token's top traders: history read, then judged by the Good wallets rule"
              : "this scan's wallets: history read, then judged by the Good wallets rule"}>
+      {out && (
+        <p className="discovery-outcome">
+          <b className={tone}>{out.text}</b>
+          {out.parts?.length > 0 && <span className="muted"> · {out.parts.join(" · ")}</span>}
+        </p>
+      )}
+      {roleLines.length > 0 && (
+        <p className="small muted">
+          {roleLines.join("  |  ")}
+          {!!check.overlap && ` · ${num(check.overlap)} found as both, judged once`}
+        </p>
+      )}
       <p>
         <b>{n(check.found)} found</b>
         {(check.holders != null || check.traders != null) && (
@@ -484,18 +561,21 @@ function WalletCheckPanel({ check, chain, runId, walk = false }: {
           {good.map((g, i) => {
             const w = typeof g === "string" ? g : g.wallet;
             const c = (typeof g === "string" ? null : g.chain) || chain;
-            const why = typeof g === "string" ? null : (g.label || g.why);
+            const label = typeof g === "string" ? null : g.label;
+            const reason = typeof g === "string" ? null : g.why;
+            const shown = label || reason;
             return (
-              <span key={`${c}:${w}`}>
+              <span key={`${c}:${w}`} title={reason || undefined}>
                 {i > 0 && " · "}
                 <WalletLink chain={c} address={w} from={`discovery:${runId}`} />
-                {why && <span className="muted"> {String(why).replace(/_/g, " ").toLowerCase()}</span>}
+                {shown && <span className="muted"> {String(shown).replace(/_/g, " ").toLowerCase()}</span>}
+                {label && reason && <span className="muted small"> ({reason})</span>}
               </span>
             );
           })}
           {more > 0 && <span className="muted"> · and {num(more)} more on Good wallets</span>}
         </p>
-      ) : (
+      ) : out ? null : (
         <p className="muted small">
           {check.good == null ? "Which wallets are good could not be read."
             : check.waiting || check.not_queued
@@ -729,6 +809,19 @@ export default function Discovery() {
   }, [run, recDays, tick]);
 
   const selected = vocab?.chains.find((c) => c.key === chain);
+  // THE SCAN MODE (owner, 2026-10-11), from the served modes: notable
+  // holders + top traders (the default -- today's run), notable holders
+  // only, or top traders only. A mode the chosen chain cannot run is shown
+  // greyed with the server's own reason.
+  const modes = vocab?.modes ?? [];
+  const [scanMode, setScanMode] = useState<string>("");
+  const modeKey = scanMode || modes.find((m) => m.default)?.key || "both";
+  const modeOf = modes.find((m) => m.key === modeKey);
+  const modeWhy = (m: ScanMode | undefined) =>
+    m && m.chains && !m.chains.includes(chain)
+      ? (m.unsupported_why || `not available on ${selected?.name ?? chain}`)
+      : undefined;
+  const modeBlocked = modeWhy(modeOf);
 
   async function discover(override?: { chain: string; token: string }) {
     const token = (override?.token ?? ca).trim();
@@ -740,9 +833,13 @@ export default function Discovery() {
     setRows([]);
     setTotal(0);
     try {
-      const res = await api.post<{ run_id: number }>("/discovery/runs", {
+      // A re-run from "Previously scanned" is the default run; the box
+      // sends the mode chosen above. A traders-only run answers with the
+      // WALK's id (`kind` top_traders_walk), opened like any walk.
+      const res = await api.post<{ run_id: number; kind?: string }>("/discovery/runs", {
         chain: onChain,
         token,
+        ...(override ? {} : { mode: modeKey }),
       });
       const full = await api.get<Run>(`/discovery/runs/${res.run_id}`);
       setRun(full);
@@ -877,7 +974,7 @@ export default function Discovery() {
           <button
             className="primary"
             onClick={() => discover()}
-            disabled={busy || !ca.trim() || !selected?.can_discover}
+            disabled={busy || !ca.trim() || !selected?.can_discover || !!modeBlocked}
             title={
               busy
                 ? "A scan is already running."
@@ -892,12 +989,29 @@ export default function Discovery() {
                       + (selected?.missing?.length
                           ? `: ${selected.missing.join(", ")}`
                           : " — no holder source is configured for it.")
-                    : "Read the top holders of this contract."
+                    : modeBlocked
+                      ? `${modeOf?.label ?? "This mode"}: ${modeBlocked}`
+                      : (modeOf?.hint ? `Read ${modeOf.hint}.` : "Read the top holders of this contract.")
             }
           >
-            {busy ? "scanning holders…" : "Run holder scan"}
+            {busy ? (modeKey === "traders" ? "starting the walk…" : "scanning holders…")
+              : modeKey === "traders" ? "Read top traders" : "Run holder scan"}
           </button>
         </div>
+        {modes.length > 0 && (
+          <div className="discover-mode">
+            <Segmented label="Find" value={modeKey} onChange={setScanMode}
+                       options={modes.map((m) => [m.key, m.label, modeWhy(m)] as SegOption)}
+                       title={modeOf?.hint ?? undefined} />
+            {vocab?.pool && modeKey !== "notable" && (
+              <span className="muted small">
+                {" "}Top traders: {num(vocab.pool.default)} by default, {num(vocab.pool.large)} when
+                the current market cap is verified above {usd(vocab.pool.large_cap_usd)} —
+                more candidates, never that many good wallets.
+              </span>
+            )}
+          </div>
+        )}
 
         {/* §38: a chain that cannot answer says so, rather than returning an
             empty list that reads as "no good wallets here". */}
@@ -1467,7 +1581,7 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
           : ` — ${d.rows.length} of ${d.candidate_cap}`)
         : ""}`}
       note={byTotal
-        ? `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.candidate_cap} by realised are kept beside them` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
+        ? `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.realised_cap ?? d.candidate_cap} by realised are kept beside them` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
         : `The ${d.candidate_cap} wallets that made the most trading ${sym}, by realised P&L on it — not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`}
       actions={
         <button onClick={() => nav(d.page)}
@@ -1481,6 +1595,9 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
         {d.requested_at ? <> · {stamp(d.requested_at)}</> : null}
         {d.reused ? <> · answered by a walk of the same token read in the last half hour</> : null}
         {d.walk_run_id ? <> · walk #{d.walk_run_id}</> : null}
+        {/* Why 30 or 100 (`top_traders.pool_for`): a verified current cap,
+            or the reason it fell back to the default. */}
+        {d.pool?.why ? <> · top {num(d.pool.size ?? d.candidate_cap)}: {d.pool.why}</> : null}
       </div>
       {d.state === "queued" && (
         <div className="gap-note">

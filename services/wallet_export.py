@@ -2342,6 +2342,15 @@ DISCOVERED_COLUMNS = [
     # reader did not say.
     ("verdict_state", "good wallet verdict"), ("verdict_why", "not judged because"),
     ("group", "type"),
+    # Owner, 2026-10-11 (E): every record says why it passes or fails, in
+    # the one engine's words, how much history backs it, and where it was
+    # found -- each scan / Discovery run / walk with its run id.
+    ("verdict_label", "verdict label"), ("verdict_reason", "verdict reason"),
+    ("coverage_mode", "history coverage"),
+    ("history_complete", "history complete"),
+    ("trader_discovery_run_id", "trader found by run"),
+    ("trader_found_via", "trader found via"),
+    ("found_from_text", "found from"),
 ]
 
 
@@ -2387,6 +2396,9 @@ def gather_discovered(*, chain=None, order: str = "recent",
         x["trader_pnl_basis"] = tr.get("pnl_basis")
         x["trader_return_pct"] = tr.get("return_pct")
         x["trader_strong"] = tr.get("strong") if tr else None
+        x["trader_discovery_run_id"] = tr.get("discovery_run_id")
+        x["trader_found_via"] = tr.get("found_via")
+        x.pop("found_from", None)
         wk = x.pop("watch", None) or {}
         x["watch_tokens"] = _joined([t.get("symbol") or t.get("token")
                                      for t in wk.get("tokens") or []])

@@ -223,6 +223,10 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # (schema comment on token_candle_state), on a store that made the
     # table before the column.
     ("token_candle_state", "ADD COLUMN first_pool_ts INT_"),
+
+    # The pool a queued top-traders ask was decided at (30, or 100 above a
+    # verified $50M cap; schema comment on top_traders_requests).
+    ("top_traders_requests", "ADD COLUMN pool JSON_"),
 ]
 
 

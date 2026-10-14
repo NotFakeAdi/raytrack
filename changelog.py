@@ -16,6 +16,27 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.420",
+        "headline": "Scan modes: notable holders, top traders, or both",
+        "added": [
+            "<b>/scan CA notable</b> (holders only), <b>/scan CA traders</b> (top "
+            "traders only) and <b>/scan CA both</b>. Plain <b>/scan CA</b> works as "
+            "before: the holder card, with its top traders read in the background.",
+            "<b>Top 30 traders</b> by default, <b>top 100</b> when the token's current "
+            "market cap is verified above $50M. FDV, a stale or a missing reading "
+            "keeps it at 30, and the scan says why. 100 candidates is never 100 "
+            "good wallets: exchanges and routers are left out.",
+            "<b>Discovery</b> has a Find control for the same three modes.",
+        ],
+        "changed": [
+            "A scan's wallet check says what really happened: good wallets found "
+            "(and why), still pending, not enough history, or none from holders / "
+            "from traders / from either. An unread wallet is never called bad.",
+            "<b>All wallets</b> shows why each verdict passed or failed, when "
+            "RayTrack first and last saw the wallet, and every scan that found it.",
+        ],
+    },
+    {
         "version": "2026.09.25.419",
         "headline": "Good wallets is the curated roster, with a 30D / 60D / 90D win rate",
         "changed": [

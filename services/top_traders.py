@@ -41,7 +41,18 @@ EVM
     UNSUPPORTED with that reason -- never a list built from what happened to
     be cheap.
 
-THE 30 ARE A CANDIDATE POOL, NOT 30 GOOD WALLETS
+THE POOL IS 30, OR 100 ABOVE A VERIFIED $50M CAP (owner, 2026-10-11)
+    `pool_for` decides it from a CURRENT market reading (`market_state`):
+    over LARGE_CAP_USD ($50M) of real market cap -> LARGE_CANDIDATES (100),
+    else 30. A cap the index gave only as FDV, a stale reading, a reading
+    with no price, or no reading at all stays at 30 with the reason stored
+    on the walk (`stages.top_traders.pool`). A 100 walk reads more of the
+    history (`walk_budget`: up to 25 Helius calls, not 20) and keeps at
+    most REALISED_EXTRA_MAX realised winners beside the 100 -- more
+    candidates, never 100 good wallets: large caps bring exchanges, market
+    makers and routers, and those are left out (`_infrastructure`).
+
+THE POOL IS A CANDIDATE POOL, NOT GOOD WALLETS
     The top 30 by TOTAL P&L ON THIS TOKEN -- realised, plus the open bag
     marked at the walk's price (`_mark_of`), with the top 30 by realised
     kept beside them (`rank`) -- go through the same
@@ -75,8 +86,12 @@ from intel import positions as _positions
 OBSERVE_SOURCE = "TOP_TRADERS"
 #: What `discovery_runs.source` carries, so Scan History lists the run.
 RUN_SOURCE = "TOPTRADERS"
-#: The fixed size of the candidate pool.
+#: The default size of the candidate pool (`pool_for` may raise it).
 CANDIDATES = 30
+#: Realised winners below the total cut kept beside the pool, at most. At
+#: 30 this is today's union (top 30 by total + top 30 by realised); at 100
+#: it keeps the backfill's scan line to <= 130 new wallets per walk.
+REALISED_EXTRA_MAX = CANDIDATES
 #: What the pool is ranked by, stored on every walk: realised plus the open
 #: bag at the walk's price (the 2026-10-10 report). A walk stored before
 #: this carries no basis and was ranked by realised alone.
@@ -113,6 +128,179 @@ def newest_pages() -> int:
 def earliest_pages() -> int:
     """Parse calls for the earliest slice the signature walk reached."""
     return _env_int("TOPTRADERS_EARLIEST_PAGES", 4)
+
+
+# ------------------------------------------------------------- the pool --
+#
+# Owner, 2026-10-11: "Top 30 traders by default; Top 100 when VERIFIED
+# current market cap > $50M". Verified means a CURRENT reading
+# (`market_state.describe`: young, with a price and a cap) whose cap is a
+# market cap -- never the FDV GeckoTerminal stands in with (`capIsFdv`),
+# never a birth-time figure. Anything less stays at 30 and says why.
+
+def large_pool() -> int:
+    """The pool above the cap line (env TOPTRADERS_LARGE_POOL)."""
+    return _env_int("TOPTRADERS_LARGE_POOL", 100, lo=CANDIDATES, hi=200)
+
+
+def large_cap_usd() -> float:
+    """The verified market cap a token must be OVER for the large pool."""
+    try:
+        return float(os.environ.get("TOPTRADERS_LARGE_CAP_USD", 50_000_000))
+    except (TypeError, ValueError):
+        return 50_000_000.0
+
+
+def large_newest_pages() -> int:
+    """Parse calls for the newest slice on a large-pool walk."""
+    return _env_int("TOPTRADERS_LARGE_NEWEST_PAGES", 9)
+
+
+def large_earliest_pages() -> int:
+    """Parse calls for the earliest slice on a large-pool walk."""
+    return _env_int("TOPTRADERS_LARGE_EARLIEST_PAGES", 6)
+
+
+def _usd_words(v) -> str:
+    """$72M / $820K / $950: a cap in the words a reason prints."""
+    v = float(v)
+    for div, unit in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        if abs(v) >= div:
+            n = v / div
+            return f"${n:,.1f}{unit}".replace(".0" + unit, unit)
+    return f"${v:,.0f}"
+
+
+def pool_size(pool: dict | None) -> int:
+    """The size a stored pool decision asks for; CANDIDATES when none (a
+    walk stored before the rule was a 30 walk)."""
+    try:
+        n = int((pool or {}).get("size") or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return n if n > 0 else CANDIDATES
+
+
+def default_pool(why: str | None = None) -> dict:
+    """The 30 pool when no market cap was looked at (a bulk path, a test,
+    a walk asked before the rule): said as that, never as a cap verdict."""
+    return {"size": CANDIDATES, "basis": "default", "state": None,
+            "mcap_usd": None, "source": None, "age_s": None,
+            "threshold_usd": large_cap_usd(), "large_size": large_pool(),
+            "why": why or "no market cap was read for this walk"}
+
+
+def pool_for(market: dict | None, *, read_at: int | float | None,
+             now: float | None = None) -> dict:
+    """THE pool decision, pure: {size, basis, state, mcap_usd, source,
+    age_s, threshold_usd, large_size, why}.
+
+    `market` is an index row (`audit.market.market_for`: marketCap,
+    priceUsd, capIsFdv, source) or a scan summary (`token_summary`: mcap,
+    price, mcap_is_fdv, market_source); `read_at` is when it was read.
+    basis "verified_mcap" when the cap was verified current (either size);
+    "fallback" when it could not be, and the pool stays at CANDIDATES with
+    the reason -- the run shows it."""
+    from services import market_state as _ms
+    line = large_cap_usd()
+    out = {"size": CANDIDATES, "basis": "fallback", "state": None,
+           "mcap_usd": None, "source": None, "age_s": None,
+           "threshold_usd": line, "large_size": large_pool(), "why": None}
+    m = market if isinstance(market, dict) else None
+    if not m:
+        out.update(state=_ms.UNAVAILABLE, why="market cap could not be read")
+        return out
+
+    def num(*keys):
+        for k in keys:
+            v = m.get(k)
+            if v is None or v == "":
+                continue
+            try:
+                return float(v)
+            except (TypeError, ValueError):
+                continue
+        return None
+    mcap, price = num("marketCap", "mcap"), num("priceUsd", "price")
+    out["source"] = m.get("source") or m.get("market_source")
+    out["mcap_usd"] = mcap
+    if m.get("capIsFdv") or m.get("mcap_is_fdv"):
+        # GeckoTerminal's FDV standing in for a cap it did not report: a
+        # fully diluted figure is not the market cap the rule names.
+        out.update(state=_ms.PARTIAL, mcap_usd=None,
+                   why="the index reported FDV only, never used as market cap")
+        return out
+    if mcap is None or mcap <= 0:
+        out.update(state=_ms.PARTIAL, mcap_usd=None,
+                   why="no market cap was reported (FDV is never used)")
+        return out
+    if read_at is None:
+        out.update(state=_ms.UNAVAILABLE,
+                   why="when the market cap was read is unknown")
+        return out
+    d = _ms.describe({"ts": int(read_at), "price_usd": price,
+                      "mcap_usd": mcap, "source": out["source"]},
+                     now=now, core=("price_usd", "mcap_usd"))
+    out.update(state=d["state"], age_s=d.get("age_s"))
+    if d["state"] != _ms.CURRENT:
+        out["why"] = ("market cap not verified current: "
+                      + (d.get("why") or d["state"].lower()))
+        return out
+    out["basis"] = "verified_mcap"
+    if mcap > line:
+        out.update(size=large_pool(),
+                   why=f"current market cap {_usd_words(mcap)}, over "
+                       f"{_usd_words(line)}")
+    else:
+        out["why"] = (f"current market cap {_usd_words(mcap)} (not over "
+                      f"{_usd_words(line)})")
+    return out
+
+
+#: Seconds one market read for a typed walk may take before it stays 30.
+POOL_READ_TIMEOUT = 8.0
+
+
+async def read_pool(chain: str, token: str, *, client=None) -> dict:
+    """The pool for a walk nobody's scan has read the market for (a typed
+    walk, a traders-only scan): ONE `audit.market.market_for` call -- the
+    full chain, DexScreener -> Jupiter -> GeckoTerminal, never Helius --
+    then `pool_for`. Any failure is the 30 pool with its reason, never a
+    raise and never a guess."""
+    if chain != "solana" or (token or "").lower().startswith("0x"):
+        return default_pool("top traders read Solana only")
+    try:
+        import httpx
+        from audit import market as _market
+        if client is not None:
+            m = await asyncio.wait_for(_market.market_for(client, token),
+                                       timeout=POOL_READ_TIMEOUT)
+        else:
+            async with httpx.AsyncClient(timeout=POOL_READ_TIMEOUT) as c:
+                m = await asyncio.wait_for(_market.market_for(c, token),
+                                           timeout=POOL_READ_TIMEOUT)
+        return pool_for(m, read_at=_now())
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:                                   # noqa: BLE001
+        out = pool_for(None, read_at=None)
+        out["why"] = f"market cap could not be read ({type(e).__name__})"
+        return out
+
+
+def walk_budget(size: int | None = None) -> dict:
+    """What a walk of this pool may read: the signature calls and the two
+    parse slices. 30 is today's 10 + 6 + 4 = 20 calls; the large pool reads
+    more transactions (default 10 + 9 + 6 = 25 calls), so the extra
+    candidates are traders the walk actually saw, not the 31st-100th of
+    the same 1,000 transactions."""
+    large = int(size or CANDIDATES) > CANDIDATES
+    newest = large_newest_pages() if large else newest_pages()
+    earliest = large_earliest_pages() if large else earliest_pages()
+    return {"signature_calls": sig_calls(), "newest_pages": newest,
+            "earliest_pages": earliest, "page": PARSE_CHUNK,
+            "signature_block": SIG_BLOCK,
+            "max_calls": sig_calls() + newest + earliest}
 
 
 #: A finished run this young is shown again rather than walked again: the
@@ -744,7 +932,8 @@ def entry_exit(stats: dict, facts: dict) -> dict:
 
 
 def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
-         coverage: dict | None = None) -> dict:
+         coverage: dict | None = None,
+         realised_limit: int | None = None) -> dict:
     """Group by wallet, rebuild each position, drop infrastructure, and
     keep the top `limit` by TOTAL P&L on the token: realised plus the open
     bag marked at the walk's price (`_mark_of`, `trader_stats`) -- with the
@@ -769,7 +958,12 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
     never judged, never observed, never read -- "Strong plays: 0" on exactly
     the winning tokens, and a strong play needs a realised exit. The union
     is shown in total order; a realised winner below the total cut is kept
-    (`kept_for` "realised") and ranks after it."""
+    (`kept_for` "realised") and ranks after it.
+
+    `realised_limit` (default min(limit, REALISED_EXTRA_MAX)) bounds the
+    realised half: at 30 it is the same 30, at 100 it is still 30, so a
+    large-cap walk adds at most 130 wallets to the backfill's scan line
+    (owner, 2026-10-11: "Top 100 = more candidates, never 100 good")."""
     by: dict = {}
     for t in trades:
         by.setdefault(t["wallet"], []).append(t)
@@ -783,11 +977,13 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
              for w, ts in by.items() if w not in infra]
     measured = [s for s in stats if s["total_usd"] is not None]
     n = max(0, int(limit))
+    nr = max(0, int(min(n, REALISED_EXTRA_MAX) if realised_limit is None
+                    else realised_limit))
     by_total = sorted(measured, key=lambda s: (-s["total_usd"], s["wallet"]))
     by_realised = sorted((s for s in measured if s["realised_usd"] is not None),
                          key=lambda s: (-s["realised_usd"], s["wallet"]))
     in_total = {s["wallet"] for s in by_total[:n]}
-    keep = in_total | {s["wallet"] for s in by_realised[:n]}
+    keep = in_total | {s["wallet"] for s in by_realised[:nr]}
     top = [s for s in by_total if s["wallet"] in keep]
     for i, s in enumerate(top, 1):
         s["rank"] = i
@@ -803,6 +999,8 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
             # realised winners below that cut were kept beside them.
             "by_total": len(in_total),
             "realised_extra": len(top) - len(in_total),
+            # The two cuts this pool was made with (30 and 30, or 100 and 30).
+            "candidate_cap": n, "realised_cap": nr,
             "traders": len(by),
             "measured": len(measured),
             # Of the ranked pool: how many had a realised figure, and how
@@ -826,13 +1024,60 @@ def _run_row(run_id: int) -> dict | None:
     return r
 
 
+def _stored_pool(stages) -> dict | None:
+    st = stages if isinstance(stages, dict) else (engine.decode(stages) or {})
+    tt = st.get("top_traders") if isinstance(st, dict) else None
+    if not isinstance(tt, dict):
+        return None
+    pool = tt.get("pool")
+    if isinstance(pool, dict):
+        return pool
+    if tt.get("candidate_cap"):
+        return {"size": tt.get("candidate_cap")}
+    return None
+
+
+#: Finished walks of one token a reuse check looks through (newest first).
+_REUSE_LOOKBACK = 5
+
+
 @safe(None)
-def recent_run(chain: str, token: str, *, max_age: int = REUSE_SECONDS):
-    """The newest finished run of this token younger than `max_age`."""
-    return engine.one(
-        "SELECT id FROM discovery_runs WHERE source=? AND chain=? AND token=? "
-        "AND status='done' AND started_at>=? ORDER BY id DESC LIMIT 1",
-        (RUN_SOURCE, chain, norm_address(chain, token), _now() - max_age))
+def recent_run(chain: str, token: str, *, max_age: int = REUSE_SECONDS,
+               min_pool: int | None = None):
+    """The newest finished run of this token younger than `max_age` whose
+    pool was at least `min_pool` -- {"id", "pool"} or None.
+
+    A TOP 30 WALK NEVER ANSWERS A TOP 100 ASK (owner, 2026-10-11): reused
+    inside the half hour, a 30 walk would have handed a large cap's ask 30
+    candidates and called it done. A walk stored before the pool rule was
+    a 30 walk. A 100 walk answers a 30 ask (it holds those 30)."""
+    rows = engine.query(
+        "SELECT id, stages FROM discovery_runs WHERE source=? AND chain=? "
+        "AND token=? AND status='done' AND started_at>=? ORDER BY id DESC "
+        "LIMIT ?",
+        (RUN_SOURCE, chain, norm_address(chain, token), _now() - max_age,
+         _REUSE_LOOKBACK)) or []
+    need = int(min_pool or 0)
+    for r in rows:
+        stored = _stored_pool(r.get("stages"))
+        size = pool_size(stored)
+        if size >= need:
+            return {"id": r["id"], "pool": size,
+                    "basis": (stored or {}).get("basis")}
+    return None
+
+
+def reusable_for_any_ask(prior: dict | None) -> bool:
+    """Whether a recent walk answers an ask whose pool nobody has read yet
+    (a typed /toptraders, before its market read): a large-pool walk holds
+    any smaller pool, and a 30 walk made on a VERIFIED sub-$50M cap inside
+    the reuse window is that token's answer. A 30 walk that fell back (cap
+    unread, FDV only, stale) or predates the rule is not: the ask reads the
+    market itself and `start` decides."""
+    if not prior:
+        return False
+    return (int(prior.get("pool") or 0) >= large_pool()
+            or prior.get("basis") == "verified_mcap")
 
 
 @safe(None)
@@ -930,13 +1175,14 @@ def _play_of(r: dict, coverage: dict | None,
     }
 
 
-def _because(r: dict) -> str:
+def _because(r: dict, cap: int | None = None) -> str:
     """Why a trader was kept, in the words of what its rank was made of --
-    an unrealised-only row is never called a realised result."""
+    an unrealised-only row is never called a realised result. `cap` is the
+    walk's own pool (30, or 100 above a verified $50M cap)."""
     basis = r.get("pnl_basis")
     if r.get("kept_for") == "realised":
         return ("top realised P&L on this token (kept beside the top "
-                f"{CANDIDATES} by total)")
+                f"{int(cap or CANDIDATES)} by total)")
     if basis == "unrealised":
         return "top P&L on this token (open bag, unrealised)"
     if basis == "realised+unrealised":
@@ -946,7 +1192,7 @@ def _because(r: dict) -> str:
 
 def adopt(run_id: int, chain: str, token: str, rows: list,
           symbol: str | None = None, coverage: dict | None = None,
-          origin: dict | None = None) -> dict:
+          origin: dict | None = None, cap: int | None = None) -> dict:
     """Every candidate through the Discovery pipeline: a sighting with its
     performance on this token, a PLAY row (`data/plays.record`, role
     trader -- the Top Traders from Plays page and the repeat-trader view
@@ -990,7 +1236,7 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
         evidence = {
             "run_id": run_id, "scan_source": RUN_SOURCE, "role": "trader",
             "category": "top_trader", "rank": r.get("rank"),
-            "selected_because": [_because(r)],
+            "selected_because": [_because(r, cap)],
             "realised_usd": r.get("realised_usd"),
             "unrealised_usd": r.get("unrealised_usd"),
             "total_usd": r.get("total_usd"),
@@ -1045,12 +1291,22 @@ async def execute(run_id: int, chain: str, token: str, *,
     # Read once: the asking run (a /scan's or a Discovery run's) and the
     # door, kept on the run's context and carried onto every sighting.
     ctx = _context_of(run_id)
+    # The pool this walk was asked at (`pool_for`, decided by whoever asked
+    # and carried in the context); a walk asked without one is the 30 pool,
+    # said as "no market cap was read", never as a cap verdict.
+    pool = ctx.get("pool") if isinstance(ctx.get("pool"), dict) else None
+    pool = dict(pool) if pool else default_pool()
+    size = pool_size(pool)
+    budget = walk_budget(size)
     try:
-        walk = await walk_solana(token, pause_s=pause_s)
+        walk = await walk_solana(token, newest=budget["newest_pages"],
+                                 earliest=budget["earliest_pages"],
+                                 pause_s=pause_s)
         cov = walk["coverage"]
         if walk["state"] != OK:
             out = {"state": walk["state"], "why": walk.get("why"),
-                   "coverage": cov, "rows": []}
+                   "coverage": cov, "rows": [], "pool": pool,
+                   "candidate_cap": size}
             _wd.finish_run(run_id, counts={}, stages={"top_traders": out},
                            provider_calls=cov.get("provider_calls") or 0,
                            duration_ms=int((time.time() - began) * 1000),
@@ -1059,7 +1315,7 @@ async def execute(run_id: int, chain: str, token: str, *,
             return {"run_id": run_id, **out}
         legs = legs_of(walk["txs"], token)
         trades = await price_legs(legs)
-        ranked = rank(trades, token, coverage=cov)
+        ranked = rank(trades, token, coverage=cov, limit=size)
         # Trades are buys and sells: a transfer row is neither a trade nor
         # an "unpriced trade" (it is never priced at all).
         swaps = [t for t in trades if t["side"] in TRADE_SIDES]
@@ -1073,13 +1329,18 @@ async def execute(run_id: int, chain: str, token: str, *,
                     "mark": ranked.get("mark")})
         symbol = _symbol(chain, token)
         pipe = adopt(run_id, chain, token, ranked["rows"], symbol=symbol,
-                     coverage=cov, origin=_origin(ctx))
+                     coverage=cov, origin=_origin(ctx), cap=size)
         out = {"state": OK, "why": None, "coverage": cov,
                "rows": ranked["rows"], "measured": ranked["measured"],
                "strong": ranked.get("strong"),
                "rank_basis": ranked.get("rank_basis"),
                "by_total": ranked.get("by_total"),
                "realised_extra": ranked.get("realised_extra"),
+               # The pool this walk was made at and why, and the two cuts
+               # (`rank`): every surface prints these, never the constant.
+               "pool": pool,
+               "candidate_cap": ranked.get("candidate_cap"),
+               "realised_cap": ranked.get("realised_cap"),
                "realised_count": ranked.get("realised_count"),
                "marked": ranked.get("marked"),
                "unmeasured": ranked["unmeasured"],
@@ -1107,7 +1368,8 @@ async def execute(run_id: int, chain: str, token: str, *,
         print("[toptraders]", why)
         _wd.finish_run(run_id, counts={},
                        stages={"top_traders": {"state": FAILED, "why": why,
-                                               "rows": []}},
+                                               "rows": [], "pool": pool,
+                                               "candidate_cap": size}},
                        duration_ms=int((time.time() - began) * 1000),
                        status=_wd.FAILED, error=why)
         return {"run_id": run_id, "state": FAILED, "why": why, "rows": []}
@@ -1142,14 +1404,20 @@ def release(chain: str, token: str) -> None:
 
 def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
           identity: dict | None = None, requested_by=None,
-          fresh: bool = False, context: dict | None = None) -> dict:
-    """Open (or reuse) a run. Returns {"state", "run_id", "reused", "why"}.
+          fresh: bool = False, context: dict | None = None,
+          pool: dict | None = None) -> dict:
+    """Open (or reuse) a run. Returns {"state", "run_id", "reused", "why",
+    "pool"}.
 
     The caller decides how to run it: the dashboard spawns `execute` and
     returns at once; Telegram awaits it behind a progress message.
     `context` goes onto a NEW run's token context (the asking discovery
-    run); a reused run keeps its own.
+    run); a reused run keeps its own. `pool` (`pool_for`) is the size this
+    ask needs: a finished walk is reused only when it was walked at least
+    that wide (a 30 walk never answers a 100 ask), and a new walk carries
+    it in its context, where `execute` reads it.
     """
+    pool = dict(pool) if isinstance(pool, dict) else None
     token = (token or "").strip()
     chain = chain_of(token, chain)
     ok, why = supported(chain)
@@ -1164,21 +1432,67 @@ def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
                 "why": "that is an EVM address, not a Solana mint"}
     token = norm_address(chain, token)
     if not fresh:
-        prior = recent_run(chain, token)
+        prior = recent_run(chain, token, min_pool=pool_size(pool))
         if prior:
             return {"state": OK, "run_id": prior["id"], "reused": True,
-                    "chain": chain, "token": token}
+                    "chain": chain, "token": token, "pool": pool,
+                    "walked_pool": prior.get("pool")}
     if busy():
-        return {"state": BUSY, "chain": chain, "token": token,
+        return {"state": BUSY, "chain": chain, "token": token, "pool": pool,
                 "why": "another top-traders walk is running; one at a time "
                        "keeps the Helius key the alerts use clear"}
+    ctx = dict(context or {})
+    if pool:
+        ctx["pool"] = pool
     run_id = open_run(chain, token, source=source, identity=identity,
-                      requested_by=requested_by, context=context)
+                      requested_by=requested_by, context=ctx)
     if not run_id:
         return {"state": FAILED, "why": "the store would not open a run"}
     _ACTIVE.add((chain, token))       # claimed now, released by execute
     return {"state": OK, "run_id": run_id, "reused": False, "chain": chain,
-            "token": token}
+            "token": token, "pool": pool}
+
+
+def _needs_pool_read(chain: str, token: str, fresh: bool) -> bool:
+    """Whether a typed ask must read the market for its pool: not when a
+    recent walk already answers any ask (`reusable_for_any_ask`) -- a second
+    person asking in the half hour still costs nothing -- and never for a
+    chain or address the walk cannot read."""
+    tok = (token or "").strip()
+    if not tok or tok.lower().startswith("0x") or not supported(chain)[0]:
+        return False
+    if fresh:
+        return True
+    return not reusable_for_any_ask(
+        recent_run(chain, norm_address(chain, tok)))
+
+
+async def begin(chain: str | None, token: str, *, source: str,
+                identity: dict | None = None, requested_by=None,
+                fresh: bool = False, context: dict | None = None,
+                pool: dict | None = None) -> dict:
+    """THE background starter for a walk somebody typed (the Top Traders
+    page, a Discovery traders-only run): read the pool (`read_pool`, one
+    market read, unless the caller already decided it), `start`, and spawn
+    the walk. Returns `start`'s answer with the pool. The caller answers at
+    once; the walk runs on the loop."""
+    token = (token or "").strip()
+    ch = chain_of(token, chain)
+    ok, why = supported(ch)
+    if not ok:
+        return {"state": UNSUPPORTED, "chain": ch, "why": why}
+    if pool is None and _needs_pool_read(ch, token, fresh):
+        pool = await read_pool(ch, token)
+    st = start(ch, token, source=source, identity=identity,
+               requested_by=requested_by, fresh=fresh, context=context,
+               pool=pool)
+    if st.get("state") == OK and not st.get("reused"):
+        try:
+            spawn(st["run_id"], st["chain"], st["token"])
+        except Exception:
+            release(st["chain"], st["token"])
+            raise
+    return {**st, "pool": st.get("pool") or pool}
 
 
 def spawn(run_id: int, chain: str, token: str, *, pause_s: float = 0.0):
@@ -1268,7 +1582,17 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             job = bf.get(x["wallet"])
             if job:
                 x["backfill_state"] = job.get("state")
-    org = _origin(engine.decode(r.get("token_context")))
+    ctx = engine.decode(r.get("token_context")) or {}
+    org = _origin(ctx)
+    # The walk's OWN pool: stored on the finished walk, else the one it was
+    # asked at (a running walk), else a walk from before the rule (30).
+    pool = _stored_pool(stages) or (ctx.get("pool") if isinstance(
+        ctx.get("pool"), dict) else None)
+    cap = pool_size(pool)
+    try:
+        rcap = int(tt.get("realised_cap") or 0) or min(cap, REALISED_EXTRA_MAX)
+    except (TypeError, ValueError):
+        rcap = min(cap, REALISED_EXTRA_MAX)
     return {"run_id": r["id"], "chain": chain, "token": r.get("token"),
             "symbol": symbol, "status": status,
             # Which door the walk came through, and the Discovery run that
@@ -1283,7 +1607,12 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             "coverage": tt.get("coverage"),
             "rows": rows,
             "candidates": len(rows),
-            "candidate_cap": CANDIDATES,
+            # 30, or 100 above a verified $50M cap -- this walk's, with the
+            # reason (`pool.why`); the realised winners kept beside it are
+            # at most `realised_cap`.
+            "candidate_cap": cap,
+            "realised_cap": rcap,
+            "pool": pool or default_pool("walked before the pool rule (30)"),
             "measured": tt.get("measured"),
             # What the rank was by: "total" (realised + the open bag at the
             # walk's price) or, for a walk stored before that, "realised".
@@ -1308,16 +1637,13 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             "excluded_count": tt.get("excluded_count"),
             "observed": tt.get("observed"),
             "queued": tt.get("queued"),
-            "budget": {"signature_calls": sig_calls(),
-                       "newest_pages": newest_pages(),
-                       "earliest_pages": earliest_pages(),
-                       "page": PARSE_CHUNK, "signature_block": SIG_BLOCK},
+            "budget": walk_budget(cap),
             "note": (("Ranked by total P&L on this token only: realised, "
                       "plus the open bag valued at "
                       + _mark_words((tt.get("coverage") or {}).get("mark"))
                       + " (unrealised, said apart). "
-                      + (f"The top {CANDIDATES} by realised are kept beside "
-                         f"the top {CANDIDATES} by total. "
+                      + (f"The top {rcap} by realised are kept beside "
+                         f"the top {cap} by total. "
                          if tt.get("by_total") is not None else "")
                       if tt.get("rank_basis") == RANK_BASIS else
                       "Ranked by realised P&L on this token only (walked "
@@ -1356,12 +1682,19 @@ def runs(limit: int = 20, offset: int = 0) -> dict:
 
 async def run(chain: str | None, token: str, *, source: str = "TELEGRAM",
               identity: dict | None = None, requested_by=None,
-              fresh: bool = False) -> dict:
+              fresh: bool = False, pool: dict | None = None,
+              context: dict | None = None) -> dict:
     """Start (or reuse) and finish one run, returning the stored result
     plus the start state. What Telegram awaits behind its progress
-    message."""
+    message. With no `pool` it reads one (`read_pool`), so a typed
+    /toptraders follows the same 30/100 rule as a scan's walk."""
+    tok = (token or "").strip()
+    ch = chain_of(tok, chain)
+    if pool is None and _needs_pool_read(ch, tok, fresh):
+        pool = await read_pool(ch, tok)
     st = start(chain, token, source=source, identity=identity,
-               requested_by=requested_by, fresh=fresh)
+               requested_by=requested_by, fresh=fresh, pool=pool,
+               context=context)
     if st["state"] != OK:
         return st
     if not st.get("reused"):

@@ -384,7 +384,7 @@ export default function Wallets() {
       <div className="page-head">
         <h1>All wallets</h1>
         <span className="sub">
-          Every wallet a scan found — its top holders worth keeping and its top 30 traders — and
+          Every wallet a scan found — its top holders worth keeping and its top traders — and
           every wallet a /watch alert named, with whether each is good, not good, or not judged
           yet and why. Being listed is not a qualification: Good wallets lists the ones that pass;
           All observed is everything RayTrack has ever seen.

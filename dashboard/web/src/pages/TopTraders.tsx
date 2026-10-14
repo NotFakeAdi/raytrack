@@ -153,7 +153,12 @@ interface Run {
   coverage: Coverage | null;
   rows: Row[];
   candidates: number;
+  /** This walk's pool: 30, or 100 above a verified $50M market cap
+   *  (`pool.why` says which, or why it fell back), and the realised
+   *  winners kept beside it, at most `realised_cap`. */
   candidate_cap: number;
+  realised_cap?: number | null;
+  pool?: { size: number; basis: string; why: string | null } | null;
   measured: number | null;
   /** "total" (realised + open bag) or "realised" (a walk stored before). */
   rank_basis?: string | null;
@@ -713,7 +718,7 @@ export default function TopTraders() {
             can't even see top traders list? where is it"). */}
         <h1>Top traders</h1>
         <span className="sub">
-          The top 30 traders of every token a /scan, a Discovery run or /toptraders walked, ranked
+          The top traders of every token a /scan, a Discovery run or /toptraders walked (each walk's own pool), ranked
           by total P&amp;L on that token (realised plus the open bag, each shown apart) — sold out or
           still holding, not its holders — and a winner's first buyers. Why a wallet was found is
           kept apart from whether it is good: that comes from its own record (Good wallets).
@@ -815,7 +820,7 @@ export default function TopTraders() {
                             ? `${num(run.by_total ?? null)} + ${num(run.realised_extra)}`
                             : `${num(run.candidates)} / ${run.candidate_cap}`}
                           hint={run.rank_basis === "total"
-                            ? `${run.realised_extra ? `the top ${run.candidate_cap} by total P&L, plus ${num(run.realised_extra)} of the top ${run.candidate_cap} by realised that fell below that cut — a paper gain never pushes out a winner that sold · ` : ""}${num(run.measured)} with a P&L (${num(run.realised_count ?? null)} realised · ${num(run.marked ?? null)} with an open bag marked) · ${num(run.unmeasured)} with neither (counted, not ranked) · ${num(run.excluded_count)} infrastructure left out · ${num(run.queued)} queued for history`
+                            ? `${run.pool?.why ? `top ${run.candidate_cap}: ${run.pool.why} · ` : ""}${run.realised_extra ? `the top ${run.candidate_cap} by total P&L, plus ${num(run.realised_extra)} of the top ${run.realised_cap ?? run.candidate_cap} by realised that fell below that cut — a paper gain never pushes out a winner that sold · ` : ""}${num(run.measured)} with a P&L (${num(run.realised_count ?? null)} realised · ${num(run.marked ?? null)} with an open bag marked) · ${num(run.unmeasured)} with neither (counted, not ranked) · ${num(run.excluded_count)} infrastructure left out · ${num(run.queued)} queued for history`
                             : `${num(run.measured)} with a realised result · ${num(run.unmeasured)} without a priced sale · ${num(run.excluded_count)} infrastructure left out · ${num(run.queued)} queued for history`} />
                     <Stat label="Strong plays" value={run.strong == null ? "—" : num(run.strong)}
                           tone={run.strong ? "ok" : undefined}
@@ -835,7 +840,7 @@ export default function TopTraders() {
                       ? "No wallet has a realised result or a priced open bag on this token in what was read."
                       : "No wallet has a realised result on this token in what was read."}
                     note={`${run.rank_basis === "total"
-                      ? `Ranked by total P&L on this token only: realised plus the open bag valued at ${cov?.mark ? `${price(cov.mark.usd)} a token (${cov.mark.basis}${cov.mark.ts ? `, to ${stamp(cov.mark.ts)}` : ""})` : "the walk's price"}, each shown apart — a paper gain is never counted as realised, and never makes a play strong.${run.by_total != null ? ` The top ${run.candidate_cap} by realised are kept beside the top ${run.candidate_cap} by total.` : ""}`
+                      ? `Ranked by total P&L on this token only: realised plus the open bag valued at ${cov?.mark ? `${price(cov.mark.usd)} a token (${cov.mark.basis}${cov.mark.ts ? `, to ${stamp(cov.mark.ts)}` : ""})` : "the walk's price"}, each shown apart — a paper gain is never counted as realised, and never makes a play strong.${run.by_total != null ? ` The top ${run.realised_cap ?? run.candidate_cap} by realised are kept beside the top ${run.candidate_cap} by total.` : ""}`
                       : "Ranked by realised P&L on this token only (walked before the total)."} A strong play becomes a candidate only when the wallet's own record is measured and not poor. A blank quality column means the wallet's own history has not been read yet — it is queued — not that it is poor.`}
                   />
                 )}

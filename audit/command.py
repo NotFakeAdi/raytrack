@@ -497,7 +497,7 @@ async def quote_card(client: httpx.AsyncClient, chat_id: int, mint: str, reply, 
 
 
 async def _record(result, *, mint, chat_id, user_id, who, began, ok=True,
-                  error=None) -> None:
+                  error=None, mode: str = "both") -> None:
     """Hand a finished or failed scan to the global discovery ledger.
 
     Through a hook (`record_scan`), because audit/ imports no service. Run in
@@ -519,7 +519,7 @@ async def _record(result, *, mint, chat_id, user_id, who, began, ok=True,
             record_scan, result, source="TELEGRAM", identity=identity,
             duration_ms=int((time.time() - began) * 1000), ok=ok, error=error,
             chain=chain, token=None if result else mint,
-            diff=(result or {}).get("diff"))
+            diff=(result or {}).get("diff"), mode=mode)
     except Exception as e:                                   # noqa: BLE001
         print("[scan ledger]", type(e).__name__, str(e)[:100])
 
@@ -555,9 +555,16 @@ async def refuse_if_busy(client, chat_id: int, mint: str, reply, tg,
 
 async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
               reply_to=None, top_n: int = 50, user_id=None,
-              who: dict | None = None, view: str = "summary"):
+              who: dict | None = None, view: str = "summary",
+              mode: str = "both"):
     """Runs a scan and posts the result. `reply` and `tg` come from commands.py
     so all Telegram I/O stays in one place.
+
+    `mode` (`/scan <CA> notable|both`): "both" -- the default, plain /scan
+    exactly as before -- records the holders and asks for the top-traders
+    walk; "notable" records the holders only, and the card carries no
+    top-traders line. (A traders-only /scan is a walk, handled in
+    commands.py, and never reaches here.)
 
     `view` "B" or "K" opens the finished scan on its bundle or cluster page:
     /bundle and /cluster run the same holder read themselves when no scan of
@@ -584,7 +591,7 @@ async def run(client: httpx.AsyncClient, chat_id: int, mint: str, reply, tg,
         # ledger never got the run -- Scan History showed no Telegram scans.
         await _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
                          view=view, user_id=user_id, who=who,
-                         scan_began=scan_began)
+                         scan_began=scan_began, mode=mode)
     except asyncio.CancelledError:
         # Cancelled on purpose, by the button. The progress message is left
         # saying so by whoever pressed it -- rewriting it here would race with
@@ -623,7 +630,7 @@ async def cancel_scan(chat_id: int) -> dict:
 
 async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
                      view: str = "summary", user_id=None, who=None,
-                     scan_began: float | None = None):
+                     scan_began: float | None = None, mode: str = "both"):
     scan_began = scan_began or time.time()
     global _waiting, _running_for
 
@@ -731,7 +738,8 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
                          "keeps happening the API keys or their quotas are the place to look.")
         await _record(None, mint=mint, chat_id=chat_id, user_id=user_id,
                       who=who, began=scan_began, ok=False,
-                      error=f"timed out after {HARD_TIMEOUT // 60} minutes")
+                      error=f"timed out after {HARD_TIMEOUT // 60} minutes",
+                      mode=mode)
         return
     except Exception as e:
         _running_for = None
@@ -743,7 +751,8 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
         await _safe_edit(client, tg, chat_id, mid, f"❌ {e}")
         await _record(None, mint=mint, chat_id=chat_id, user_id=user_id,
                       who=who, began=scan_began, ok=False,
-                      error=f"{type(e).__name__}: {str(e)[:160]}")
+                      error=f"{type(e).__name__}: {str(e)[:160]}",
+                      mode=mode)
         return
 
     finished[0] = True
@@ -770,13 +779,18 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
         print("[scan diff]", type(e).__name__, str(e)[:100])
 
     # ---- scantraders ---- Whether recording this scan will ask for its
-    # token's top-30 walk (.399), through the hook: the card's one line says
-    # so, and says nothing where no walk will be asked for (EVM, off).
-    if scan_top_traders is not None:
+    # token's top-traders walk (.399), through the hook: the card's one line
+    # says so, and says nothing where no walk will be asked for (EVM, off,
+    # a "notable" scan). The hook also decides the pool from the market this
+    # scan read as it began -- 30, or 100 above a verified $50M cap -- and
+    # the recorded walk uses that decision, so the line and the walk agree.
+    if scan_top_traders is not None and mode != "notable":
         try:
             result["topTraders"] = scan_top_traders(
                 (result.get("token") or {}).get("chain") or _chain_of(result),
-                (result.get("token") or {}).get("mint") or mint)
+                (result.get("token") or {}).get("mint") or mint,
+                market=result.get("market"), read_at=int(scan_began),
+                mode=mode)
         except Exception:                                    # noqa: BLE001
             result["topTraders"] = None
 
@@ -797,7 +811,7 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
     await _safe_edit(client, tg, chat_id, mid, text, markup=kb, preview=preview)
     # After the card, never before it: the ledger must not slow the answer.
     await _record(result, mint=mint, chat_id=chat_id, user_id=user_id,
-                  who=who, began=scan_began)
+                  who=who, began=scan_began, mode=mode)
 
 
 def _chain_of(result: dict) -> str:

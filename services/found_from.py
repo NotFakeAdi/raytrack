@@ -56,7 +56,9 @@ def _marks(n: int) -> str:
 def for_wallets(chain: str, wallets: list) -> dict:
     """{wallet: {"entries": [...], "total": n, "text": "..."}}.
 
-    Each entry: {kind, label, token, symbol, rank, return_pct, at, times}.
+    Each entry: {kind, label, token, symbol, rank, return_pct, at, times,
+    run_id} -- `run_id` the newest scan / Discovery run / walk that found it
+    there (None for a sighting with no run: an alert, a manual add).
     A wallet with nothing recorded gets no key -- unknown, not "nowhere".
     A failed read leaves what the other reads found; it never raises.
     """
@@ -64,16 +66,20 @@ def for_wallets(chain: str, wallets: list) -> dict:
     found: dict = {}
 
     def add(w, kind, token=None, symbol=None, rank=None, ret=None, at=None,
-            times=1):
+            times=1, run_id=None):
         key = (kind, token)
         got = found.setdefault(w, {})
         cur = got.get(key)
         if cur is None:
             got[key] = {"kind": kind, "label": LABELS.get(kind, kind),
                         "token": token, "symbol": symbol, "rank": rank,
-                        "return_pct": ret, "at": at, "times": times or 1}
+                        "return_pct": ret, "at": at, "times": times or 1,
+                        "run_id": run_id}
             return
         cur["times"] += times or 1
+        if run_id is not None and (cur.get("run_id") is None
+                                   or run_id > cur["run_id"]):
+            cur["run_id"] = run_id
         if rank is not None and (cur["rank"] is None or rank < cur["rank"]):
             cur["rank"] = rank
         if at and (cur["at"] is None or at > cur["at"]):
@@ -90,6 +96,7 @@ def for_wallets(chain: str, wallets: list) -> dict:
                     "SELECT dw.wallet AS wallet, dr.source AS source, "
                     "dr.token AS token, MAX(dr.symbol) AS symbol, "
                     "MIN(dw.rank) AS rank, MAX(dw.observed_at) AS at, "
+                    "MAX(dr.id) AS run_id, "
                     "COUNT(*) AS n FROM discovery_wallets dw "
                     "JOIN discovery_runs dr ON dr.id = dw.run_id "
                     f"WHERE dw.chain=? AND dw.wallet IN ({m}) "
@@ -99,14 +106,15 @@ def for_wallets(chain: str, wallets: list) -> dict:
                 kind = ("scan" if (r.get("source") or "").upper() == "TELEGRAM"
                         else "discovery")
                 add(r["wallet"], kind, r.get("token"), r.get("symbol"),
-                    r.get("rank"), None, r.get("at"), r.get("n"))
+                    r.get("rank"), None, r.get("at"), r.get("n"),
+                    run_id=r.get("run_id"))
         except Exception as e:                               # noqa: BLE001
             print("[found_from discovery]", type(e).__name__, str(e)[:100])
         played: set = set()
         try:
             for r in engine.query(
                     "SELECT wallet, token, symbol, source, role, rank, "
-                    "return_pct, found_at FROM wallet_plays "
+                    "return_pct, found_at, run_id FROM wallet_plays "
                     f"WHERE chain=? AND wallet IN ({m})",
                     (chain, *part)) or []:
                 kind = ("early_buyer" if r.get("role") == "early_buyer"
@@ -114,7 +122,8 @@ def for_wallets(chain: str, wallets: list) -> dict:
                 played.add((r["wallet"], r.get("token"),
                             (r.get("source") or "").upper()))
                 add(r["wallet"], kind, r.get("token"), r.get("symbol"),
-                    r.get("rank"), r.get("return_pct"), r.get("found_at"))
+                    r.get("rank"), r.get("return_pct"), r.get("found_at"),
+                    run_id=r.get("run_id"))
         except Exception as e:                               # noqa: BLE001
             print("[found_from plays]", type(e).__name__, str(e)[:100])
         try:

@@ -44,7 +44,7 @@ COMMANDS = [
 
     # Ask about a token.
     ("price",          "price, liquidity and holders: /price <ca>"),
-    ("scan",           "who holds a token: /scan <ca>"),
+    ("scan",           "who holds a token: /scan <ca> [notable|traders|both]"),
     ("holders",        "holder count and trend: /holders <ca> 14h"),
     ("bundle",         "bundle-like groups among holders: /bundle <ca>"),
     ("cluster",        "funding clusters among holders: /cluster <ca>"),

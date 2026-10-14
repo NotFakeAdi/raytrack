@@ -1035,6 +1035,8 @@ def run(run_id: int, *, with_top_traders: bool = False,
         r["walk_counts"] = _walk_counts(r)
     else:
         r["kind"] = HOLDER_SCAN
+    # Notable holders / top traders / both (`SCAN_MODES`): what was asked.
+    r["scan_mode"] = scan_mode_of_run(r)
     if with_top_traders:
         r["top_traders"] = top_traders_of(run_id, row=r)
     if with_check:
@@ -1126,12 +1128,30 @@ def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
     walk writes, so a walk typed with /toptraders read "0 found (0
     holders, 0 traders)" directly above its 30 ranked traders. A walk that
     has not finished (or failed) has no traders to check yet: None, and
-    the panel is not drawn -- never 0."""
+    the panel is not drawn -- never 0.
+
+    THE OUTCOME (owner, 2026-10-11: "never present empty as success; never
+    call an unprocessed wallet bad"). Beside the counts:
+
+      mode        the scan's (`scan_mode_of_run`); a walk's is "traders"
+      by_role     holders / traders, INCLUSIVE (a wallet found both ways
+                  counts in each): found, read, waiting, failed,
+                  not_queued, judged, good, insufficient, pending
+      overlap     wallets found both as a holder and as a trader
+      insufficient  read with no trades + read failed + judged "NOT YET"
+                  (thin data): no verdict could be made from its history
+      pending     waiting + not queued + read and waiting for a verdict
+      walk        the trader half's state {state, why} (`_walk_status`)
+      outcome     {code, text, parts}: GOOD_FOUND > PENDING > NO_CANDIDATES
+                  > INSUFFICIENT_HISTORY > NONE_HOLDERS /
+                  NONE_TRADERS / NONE_BOTH (`_outcome`). Never a NONE_*
+                  while anything is unprocessed."""
     r = row or engine.one("SELECT id, chain, token, source, stages FROM "
                           "discovery_runs WHERE id=?", (run_id,))
     if not r:
         return None
     chain, token = r["chain"], r["token"]
+    mode = scan_mode_of_run(r)
     if (r.get("source") or "").upper() == _WALK_SOURCE:
         st = r.get("stages")
         st = st if isinstance(st, dict) else (engine.decode(st) or {})
@@ -1143,49 +1163,258 @@ def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
                          if isinstance(x, dict) and x.get("wallet")),
                         key=lambda x: (x.get("rank") is None,
                                        x.get("rank") or 0, x["wallet"]))
-        traders = list(dict.fromkeys(x["wallet"] for x in ranked))
+        all_traders = list(dict.fromkeys(x["wallet"] for x in ranked))
+        walk = {"state": "done", "why": None}
     else:
         holders = [h["wallet"] for h in engine.query(
             "SELECT wallet FROM discovery_wallets WHERE run_id=? AND chain=? "
             "AND excluded=0 ORDER BY COALESCE(rank, 999999), wallet",
             (run_id, chain)) or []]
-        plays = _discovery_traders(chain, token)
-        traders = [k[1] for k, _ in sorted(
-            plays.items(), key=lambda kv: (kv[1].get("rank") is None,
-                                           kv[1].get("rank") or 0, kv[0][1]))
-            if k[1] not in set(holders)]
+        if mode == NOTABLE:
+            # Notable holders only, as asked: the token's traders (walked
+            # by some other scan) are not this run's finding.
+            all_traders, walk = [], None
+        else:
+            plays = _discovery_traders(chain, token)
+            all_traders = [k[1] for k, _ in sorted(
+                plays.items(), key=lambda kv: (kv[1].get("rank") is None,
+                                               kv[1].get("rank") or 0,
+                                               kv[0][1]))]
+            walk = _walk_status(int(r["id"]), r)
     held = set(holders)
+    traders = [w for w in all_traders if w not in held]
+    trader_set = set(all_traders)
     found = list(dict.fromkeys(holders + traders))
     pairs = [(chain, w) for w in found]
     states = {b["wallet"]: b["state"] for b in _pairs_query(
         "SELECT chain, wallet, state FROM wallet_backfills "
         "WHERE (chain, wallet) IN ({marks})", pairs)} if pairs else {}
-    from data import wallet_verdicts as WV
-    judged = WV.for_alert(chain, found) if found else {}
-    good, _ = _good_and_judged(pairs) if pairs else ({}, set())
+    n_trades = {t["wallet"]: int(t.get("n") or 0) for t in _pairs_query(
+        "SELECT chain, wallet, COUNT(*) AS n FROM trades "
+        "WHERE (chain, wallet) IN ({marks}) GROUP BY chain, wallet",
+        pairs)} if pairs else {}
+    vs = _verdict_states(pairs,
+                         history={(chain, w): s for w, s in states.items()},
+                         trades={(chain, w): n for w, n in n_trades.items()})
+    blank = {"found": 0, "read": 0, "waiting": 0, "failed": 0,
+             "not_queued": 0, "judged": 0, "good": 0, "insufficient": 0,
+             "pending": 0}
     out = {"found": len(found), "holders": len(holders),
            "traders": len(traders), "read": 0, "waiting": 0, "failed": 0,
-           "not_queued": 0, "judged": 0, "good": 0, "good_wallets": []}
+           "not_queued": 0, "judged": 0, "good": 0, "insufficient": 0,
+           "pending": 0, "good_wallets": [], "mode": mode,
+           "pending_by": {"waiting": 0, "awaiting": 0, "not_queued": 0},
+           "overlap": len(held & trader_set),
+           "by_role": {"holders": dict(blank), "traders": dict(blank)},
+           "walk": walk}
     for w in found:
         st = states.get(w)
+        v = vs.get((chain, w)) or {}
+        state = v.get("verdict_state") or NOT_JUDGED
         if st in ("COMPLETE", "PARTIAL"):
-            out["read"] += 1
+            read_as = "read"
         elif st in ("QUEUED", "RUNNING", "RATE_LIMITED"):
-            out["waiting"] += 1
+            read_as = "waiting"
         elif st == "FAILED":
-            out["failed"] += 1
+            read_as = "failed"
         else:
-            out["not_queued"] += 1
-        if w in judged:
-            out["judged"] += 1
-        if (chain, w) in good:
-            out["good"] += 1
-            if len(out["good_wallets"]) < RUN_CHECK_NAMED:
-                out["good_wallets"].append({
-                    "chain": chain, "wallet": w,
-                    "found_as": HOLDER if w in held else TRADER,
-                    "label": good[(chain, w)]})
+            read_as = "not_queued"
+        judged = state != NOT_JUDGED
+        thin = (read_as == "failed"
+                or (read_as == "read" and not judged
+                    and not n_trades.get(w))
+                or (state == NOT_GOOD and v.get("verdict_label") == "NOT YET"))
+        pending = (not judged and (read_as in ("waiting", "not_queued")
+                                   or (read_as == "read"
+                                       and n_trades.get(w))))
+        if pending:
+            out["pending_by"]["awaiting" if read_as == "read"
+                              else read_as] += 1
+        roles = [x for x, on in (("holders", w in held),
+                                 ("traders", w in trader_set)) if on]
+        for bucket in [out] + [out["by_role"][x] for x in roles]:
+            if bucket is not out:
+                bucket["found"] += 1
+            bucket[read_as] += 1
+            bucket["judged"] += int(judged)
+            bucket["good"] += int(state == GOOD)
+            bucket["insufficient"] += int(bool(thin))
+            bucket["pending"] += int(bool(pending))
+        if state == GOOD and len(out["good_wallets"]) < RUN_CHECK_NAMED:
+            out["good_wallets"].append({
+                "chain": chain, "wallet": w,
+                "found_as": (BOTH if w in held and w in trader_set
+                             else HOLDER if w in held else TRADER),
+                "label": v.get("verdict_label"),
+                "why": v.get("verdict_reason")})
+    out["outcome"] = _outcome(out)
     return out
+
+
+#: The trader half of a scan that could not run, by its walk state.
+_WALK_UNAVAILABLE = ("unsupported", "failed", "off", "not_requested")
+
+
+def _outcome(c: dict) -> dict:
+    """THE ONE SENTENCE a finished check says (owner, 2026-10-11, F), from
+    `run_check`'s counts: {code, text, parts}. In order:
+
+      GOOD_FOUND        at least one wallet is on the roster (with the split
+                        by role, and what is still being analysed)
+      PENDING           anything waiting, never queued, read but awaiting a
+                        verdict, or the walk still queued / running
+      NO_CANDIDATES     nothing was found to judge
+      INSUFFICIENT_HISTORY  everything found was processed, none judged
+      NONE_HOLDERS / NONE_TRADERS / NONE_BOTH  everything judged, no good
+                        wallet -- only now, never while one is unprocessed
+
+    Waiting and never-queued are never counted as "not good"."""
+    mode = c.get("mode") or BOTH_MODE
+    walk = c.get("walk") or {}
+    wstate = walk.get("state")
+    roles = c.get("by_role") or {}
+    hold, trad = roles.get("holders") or {}, roles.get("traders") or {}
+    walk_pending = wstate in ("queued", "running")
+    trader_down = (mode in (TRADERS, BOTH_MODE) and wstate in _WALK_UNAVAILABLE)
+    down_part = (f"top traders unavailable: {walk.get('why') or wstate}"
+                 if trader_down else None)
+    parts: list = []
+
+    def plural(n, word):
+        return f"{n} {word}{'' if n == 1 else 's'}"
+    if c.get("good"):
+        split = []
+        if mode != TRADERS:
+            split.append(f"{hold.get('good', 0)} among notable holders")
+        if mode != NOTABLE and not trader_down:
+            split.append(f"{trad.get('good', 0)} among top traders")
+        text = f"{plural(c['good'], 'good wallet')} found"
+        if split and mode == BOTH_MODE:
+            text += " (" + ", ".join(split) + ")"
+        if c.get("pending"):
+            parts.append(f"{c['pending']} still being analysed")
+        if walk_pending:
+            parts.append("top traders still being walked")
+        if down_part:
+            parts.append(down_part)
+        return {"code": "GOOD_FOUND", "text": text, "parts": parts}
+    if c.get("pending") or walk_pending:
+        pb = c.get("pending_by") or {}
+        bits = []
+        if pb.get("waiting"):
+            bits.append(f"{pb['waiting']} queued for a history read")
+        if pb.get("awaiting"):
+            bits.append(f"{pb['awaiting']} read, waiting for a verdict")
+        if pb.get("not_queued"):
+            bits.append(f"{pb['not_queued']} not yet queued for a history "
+                        f"read")
+        if walk_pending:
+            bits.append("top traders still being walked")
+        if down_part:
+            bits.append(down_part)
+        text = (f"Analysis pending: {c['pending']} of "
+                f"{plural(c['found'], 'wallet')} not judged yet"
+                if c.get("pending") else
+                "Analysis pending: top traders are still being walked")
+        return {"code": "PENDING", "text": text, "parts": bits}
+    if not c.get("found"):
+        # (A traders-only scan whose walk could not run has no check at
+        # all -- `run_check` answers None for an unfinished or failed walk
+        # -- so the trader half's unavailability is said here as a part.)
+        what = {NOTABLE: "no notable holder was kept",
+                TRADERS: "the walk kept no top trader",
+                BOTH_MODE: "no notable holder was kept and no top trader "
+                           "was ranked"}[mode]
+        if mode == BOTH_MODE and trader_down:
+            what = "no notable holder was kept"
+            parts.append(down_part)
+        return {"code": "NO_CANDIDATES",
+                "text": f"No candidate wallets: {what}", "parts": parts}
+    if not c.get("judged"):
+        bits = []
+        if c.get("failed"):
+            bits.append(f"{c['failed']} history read"
+                        f"{'' if c['failed'] == 1 else 's'} failed")
+        thin = (c.get("insufficient") or 0) - (c.get("failed") or 0)
+        if thin > 0:
+            bits.append(f"{thin} read with no trades recorded")
+        if down_part:
+            bits.append(down_part)
+        return {"code": "INSUFFICIENT_HISTORY",
+                "text": f"Insufficient history: none of the "
+                        f"{plural(c['found'], 'wallet')} found could be "
+                        f"judged",
+                "parts": bits}
+    if c.get("insufficient"):
+        parts.append(f"{c['insufficient']} with insufficient or unavailable "
+                     f"history")
+    judged = f"{c['judged']} judged"
+    if mode == NOTABLE or (mode == BOTH_MODE and trader_down):
+        if down_part:
+            parts.append(down_part)
+        return {"code": "NONE_HOLDERS",
+                "text": f"No good wallets among notable holders ({judged})",
+                "parts": parts}
+    if mode == TRADERS:
+        return {"code": "NONE_TRADERS",
+                "text": f"No good wallets from top traders ({judged})",
+                "parts": parts}
+    return {"code": "NONE_BOTH",
+            "text": f"Neither notable holders nor top traders produced a "
+                    f"good wallet ({judged})",
+            "parts": parts}
+
+
+def _walk_status(run_id: int, r: dict) -> dict:
+    """The trader half of one holder scan, from stored rows only: {state,
+    why, walk_run_id, pool} with state not_requested / queued / running /
+    done / failed / unsupported / off. ONE reader, shared by the run's
+    wallet check and its Top traders panel (`top_traders_of`)."""
+    from services import top_traders as TT, top_traders_queue as Q
+    stages = r.get("stages")
+    stages = stages if isinstance(stages, dict) else (engine.decode(stages)
+                                                      or {})
+    link = stages.get("top_traders") if isinstance(
+        stages.get("top_traders"), dict) else {}
+    req = Q.for_run(int(run_id)) or {}
+    walk_id = req.get("walk_run_id") or link.get("run_id")
+    pool = link.get("pool") if isinstance(link.get("pool"), dict) else (
+        engine.decode(req.get("pool")) if req.get("pool") else None)
+    out = {"walk_run_id": walk_id, "pool": pool if isinstance(pool, dict)
+           else None}
+    if not link and not req:
+        return {**out, "state": "not_requested",
+                "why": "this run was recorded before scans walked their "
+                       "token's top traders (.399)"}
+    if walk_id:
+        w = engine.one("SELECT status, error, started_at FROM discovery_runs "
+                       "WHERE id=?", (int(walk_id),)) or {}
+        status = w.get("status") or "running"
+        if status == "running" and (w.get("started_at") or 0) \
+                < _now() - TT.STALE_RUNNING:
+            return {**out, "state": "failed",
+                    "why": "the walk stopped without finishing; ask again "
+                           "to walk it"}
+        state = _WALK_STATE.get(status, "running")
+        return {**out, "state": state,
+                "why": (w.get("error") or "the walk failed")
+                if state == "failed" else None}
+    state = str(req.get("state") or link.get("state") or "").upper()
+    if state in (Q.QUEUED, Q.RUNNING):
+        return {**out, "state": "queued",
+                "position": (Q.position(req) if req.get("state") == Q.QUEUED
+                             else None),
+                "why": ("waiting for the walk running now; walks go one at "
+                        "a time on the Helius key the alerts use")}
+    if state == TT.UNSUPPORTED:
+        return {**out, "state": "unsupported", "why": link.get("why")}
+    if state == "OFF":
+        return {**out, "state": "off", "why": link.get("why")}
+    if state == "NOT_REQUESTED":
+        return {**out, "state": "not_requested", "why": link.get("why")}
+    return {**out, "state": "failed",
+            "why": req.get("error") or link.get("why")
+            or "the request did not start"}
 
 
 RUN_COLUMNS = (
@@ -1233,6 +1462,9 @@ def _run_where(chain=None, token=None, source=None, telegram_id=None,
 
 def _shape_run(r: dict) -> dict:
     st = engine.decode(r.pop("stages", None)) or {}
+    r["scan_mode"] = scan_mode_of_run({"source": r.get("source"),
+                                       "stages": st if isinstance(st, dict)
+                                       else {}})
     # Older runs predate the stored counts; their stages still say it.
     if r.get("holders_read") is None:
         r["holders_read"] = st.get("stage1_holders")
@@ -1517,7 +1749,13 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
     rows, written by the walk; no second wallet list. Linked by TOKEN, not
     by walk id: a token walked again from /toptraders moves its plays to the
     newer walk, and they are still the traders of a token Discovery asked
-    about. `token` narrows it to one run's token (`run_check`)."""
+    about. `token` narrows it to one run's token (`run_check`).
+
+    A TRADERS-ONLY SCAN's walk counts too (owner, 2026-10-11: `/scan <CA>
+    traders`, Discovery's "Top traders only"): it is a walk with no request
+    row, asked from SCAN_TRADERS / DISCOVERY_TRADERS (its token context's
+    `asked_from`), and its traders are Discovery's like a scan's. A typed
+    /toptraders walk stays out, as before."""
     where = ["p.source=?", "p.role=?"]
     args: list = ["TOP_TRADERS", "trader"]
     if chain:
@@ -1531,9 +1769,14 @@ def _discovery_traders(chain: str | None, token: str | None = None) -> dict:
         "p.unrealised_usd, p.total_usd, p.pnl_basis, p.still_holding, "
         "p.return_pct, p.invested_usd, p.strong, p.run_id, p.found_at, "
         "p.updated_at, p.evidence FROM wallet_plays p JOIN (SELECT DISTINCT chain AS qc, "
-        "token AS qt FROM top_traders_requests WHERE walk_run_id IS NOT NULL) "
+        "token AS qt FROM top_traders_requests WHERE walk_run_id IS NOT NULL "
+        "UNION SELECT chain AS qc, token AS qt FROM discovery_runs WHERE "
+        "COALESCE(source,'DASHBOARD')='TOPTRADERS' AND "
+        "(CAST(token_context AS TEXT) LIKE ? OR "
+        "CAST(token_context AS TEXT) LIKE ?)) "
         "q ON q.qc = p.chain AND q.qt = p.token WHERE "
-        + " AND ".join(where), tuple(args)) or []
+        + " AND ".join(where),
+        ('%"SCAN_TRADERS"%', '%"DISCOVERY_TRADERS"%', *args)) or []
     out: dict = {}
     tokens: dict = {}
     for r in rows:
@@ -1591,13 +1834,90 @@ def _good_and_judged(pairs: list) -> tuple[dict, set]:
     roster, {(chain, wallet)} with a stored verdict) -- two batched reads,
     the roster table itself rather than a re-reading of the verdicts, so
     the Good count here is the Good wallets tab's."""
-    good = {(r["chain"], r["wallet"]): r.get("label") for r in _pairs_query(
-        "SELECT chain, wallet, label FROM wallet_roster "
-        "WHERE (chain, wallet) IN ({marks})", pairs)}
-    judged = {(r["chain"], r["wallet"]) for r in _pairs_query(
-        "SELECT chain, wallet FROM wallet_verdicts "
-        "WHERE (chain, wallet) IN ({marks})", pairs)}
+    vs = _verdict_states(pairs)
+    good = {k: v["verdict_label"] for k, v in vs.items()
+            if v["verdict_state"] == GOOD}
+    judged = {k for k, v in vs.items() if v["verdict_state"] != NOT_JUDGED}
     return good, judged
+
+
+#: The verdict fields every found-wallet surface carries (`_verdict_states`).
+VERDICT_FIELDS = ("verdict_state", "verdict_label", "verdict_reason",
+                  "evidence_state", "data_confidence", "coverage_mode",
+                  "history_complete")
+_VERDICT_COLS = ("wallet", "evidence_state", "trader_quality",
+                 "data_confidence", "concerns", "why", "coverage_mode",
+                 "history_complete", "follow_state", "follow_basis",
+                 "follow_why", "lifetime_quality", "recent_form")
+
+
+def _verdict_states(pairs: list, *, history: dict | None = None,
+                    trades: dict | None = None) -> dict:
+    """ONE ENGINE'S VIEW OF "GOOD" for found wallets (owner, 2026-10-11: "a
+    wallet never gets conflicting verdicts by discovery method").
+    {(chain, wallet): {verdict_state, verdict_label, verdict_reason,
+    evidence_state, data_confidence, coverage_mode, history_complete}} for
+    EVERY pair, from two batched reads per 400:
+
+      GOOD        on the `wallet_roster` table (the Good wallets tab's
+                  rule), label and reason the roster's own
+      NOT_GOOD    a stored verdict, not on the roster; label and reason
+                  from `wallet_roster.judge` over the stored row -- the same
+                  function that decides the roster
+      NOT_JUDGED  no verdict; the reason is `_not_judged_why` when the
+                  caller hands the backfill `history` and `trades` counts,
+                  else "not assessed yet" -- never "not good"
+
+    The verdict is keyed (chain, wallet), so a wallet found as a holder and
+    as a trader has exactly one, and every surface (All wallets, the run's
+    wallet check, the walk panel) reads it through here."""
+    out: dict = {}
+    if not pairs:
+        return out
+    roster = {(r["chain"], r["wallet"]): r for r in _pairs_query(
+        "SELECT chain, wallet, label, reason FROM wallet_roster "
+        "WHERE (chain, wallet) IN ({marks})", pairs)}
+    verdicts = {(r["chain"], r["wallet"]): r for r in _pairs_query(
+        "SELECT chain, " + ", ".join(_VERDICT_COLS) + " FROM wallet_verdicts "
+        "WHERE (chain, wallet) IN ({marks})", pairs)}
+    try:
+        from services import wallet_roster as _roster
+        judge = _roster.judge
+    except Exception:                                        # noqa: BLE001
+        judge = None
+    for key in pairs:
+        v = verdicts.get(key)
+        g = roster.get(key)
+        base = {"evidence_state": (v or {}).get("evidence_state"),
+                "data_confidence": (v or {}).get("data_confidence"),
+                "coverage_mode": (v or {}).get("coverage_mode"),
+                "history_complete": (bool(v.get("history_complete"))
+                                     if v and v.get("history_complete")
+                                     is not None else None)}
+        if g is not None:
+            out[key] = {**base, "verdict_state": GOOD,
+                        "verdict_label": g.get("label"),
+                        "verdict_reason": g.get("reason")}
+            continue
+        if v is not None:
+            row = dict(v)
+            row["concerns"] = engine.decode(row.get("concerns")) \
+                if isinstance(row.get("concerns"), str) else row.get("concerns")
+            if not isinstance(row.get("concerns"), list):
+                row["concerns"] = []
+            j = judge(row) if judge else {}
+            out[key] = {**base, "verdict_state": NOT_GOOD,
+                        "verdict_label": j.get("label"),
+                        "verdict_reason": j.get("why")}
+            continue
+        if history is not None:
+            n = int(((trades or {}).get(key) or 0))
+            why = _not_judged_why(history.get(key), n)
+        else:
+            why = "not assessed yet"
+        out[key] = {**base, "verdict_state": NOT_JUDGED,
+                    "verdict_label": None, "verdict_reason": why}
+    return out
 
 
 @safe({"rows": [], "total": 0})
@@ -1686,15 +2006,25 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     history = {(b["chain"], b["wallet"]): b["state"] for b in _pairs_query(
         "SELECT chain, wallet, state FROM wallet_backfills "
         "WHERE (chain, wallet) IN ({marks})", pairs)}
-    good, judged = _good_and_judged(pairs)
+    # The ONE verdict view (`_verdict_states`): the walk panel and a run's
+    # wallet check read the same function, so "good" cannot differ by the
+    # door a wallet came through.
+    verdicts = _verdict_states(
+        pairs, history=history,
+        trades={k: int(v.get("n") or 0) for k, v in trades.items()})
+    # When RayTrack first and last observed each wallet (the registry row).
+    seen_at = {(w["chain"], w["address"]): w for w in _pairs_query(
+        "SELECT chain, address, first_seen, last_seen FROM wallets "
+        "WHERE (chain, address) IN ({marks})", pairs)}
 
     def ledger(key) -> dict:
         t = trades.get(key) or {}
         p = realised.get(key) or {}
         n = int(t.get("n") or 0)
         hist = history.get(key) or "NOT_STARTED"
-        state = (GOOD if key in good else NOT_GOOD if key in judged
-                 else NOT_JUDGED)
+        vs = verdicts.get(key) or {}
+        state = vs.get("verdict_state") or NOT_JUDGED
+        seen = seen_at.get(key) or {}
         return {
             "trades": n,
             "last_trade_ts": t.get("last_ts"),
@@ -1704,8 +2034,19 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             "open_positions": p.get("open"),
             "history": hist,
             "verdict_state": state,
-            "verdict_why": (_not_judged_why(hist, n)
+            "verdict_why": (vs.get("verdict_reason")
                             if state == NOT_JUDGED else None),
+            # The verdict's own words, passing or failing: the roster's
+            # label and reason for GOOD, `wallet_roster.judge`'s for
+            # NOT_GOOD, the not-judged reason otherwise.
+            "verdict_label": vs.get("verdict_label"),
+            "verdict_reason": vs.get("verdict_reason"),
+            "evidence_state": vs.get("evidence_state"),
+            "data_confidence": vs.get("data_confidence"),
+            "coverage_mode": vs.get("coverage_mode"),
+            "history_complete": vs.get("history_complete"),
+            "first_seen": seen.get("first_seen"),
+            "last_seen": seen.get("last_seen"),
         }
 
     def trader_of(tp: dict | None) -> dict | None:
@@ -1739,7 +2080,13 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
                 "return_pct": tp.get("return_pct"),
                 "invested_usd": tp.get("invested_usd"),
                 "strong": bool(tp.get("strong")),
-                "found_at": tp.get("found_at"), "tokens": tp.get("tokens")}
+                "found_at": tp.get("found_at"), "tokens": tp.get("tokens"),
+                # Provenance of the play: the scan / Discovery run that
+                # asked for the walk, the door it came through, and whether
+                # the walk read the token's whole history.
+                "discovery_run_id": ev.get("discovery_run_id"),
+                "found_via": ev.get("found_via"),
+                "walk_complete": ev.get("walk_complete")}
 
     def watch_of(key) -> dict | None:
         # The tokens it was seen on by a /watch alert, newest first.
@@ -1874,13 +2221,41 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
                 if x.get("verdict_state") == VERDICT_FILTERS[verdict]]
     if group in GROUP_FILTERS:
         rows = [x for x in rows if GROUP_FILTERS[group] in (x.get("group") or ())]
-    return {"rows": rows[offset:offset + limit], "total": len(rows),
+    page = [dict(x) for x in rows[offset:offset + limit]]
+    _attach_found_from(page)
+    return {"rows": page, "total": len(rows),
             "orders": list(DISCOVERED_ORDERS), "found_as": found_as,
             "found_as_options": list(FOUND_AS), "counts": counts,
             "found_counts": found_counts,
             "verdict": verdict, "verdict_options": ["all", *VERDICT_FILTERS],
             "group": group, "group_options": ["all", *GROUP_FILTERS],
             "verdict_counts": verdict_counts}
+
+
+def _attach_found_from(rows: list) -> None:
+    """Every way RayTrack found each wallet on THIS page -- the scans,
+    Discovery runs and walks, each with its token, rank and run id
+    (`found_from.for_wallets`, a fixed number of reads per 200 per chain).
+    Page-only, never inside the cached build: a pager click reads 50
+    wallets' provenance, not the whole list's. A failed read leaves
+    `found_from` None (unknown), never []."""
+    by: dict = {}
+    for r in rows:
+        by.setdefault(r.get("chain") or "solana", []).append(r["wallet"])
+    got: dict = {}
+    try:
+        from services import found_from as _ff
+        for ch, ws in by.items():
+            for w, v in (_ff.for_wallets(ch, ws) or {}).items():
+                got[(ch, w)] = v
+        ok = True
+    except Exception as e:                                   # noqa: BLE001
+        print("[discovery] found_from", type(e).__name__, str(e)[:100])
+        ok = False
+    for r in rows:
+        v = got.get((r.get("chain") or "solana", r["wallet"]))
+        r["found_from"] = ((v or {}).get("entries") or []) if ok else None
+        r["found_from_text"] = (v or {}).get("text") if ok else None
 
 
 # The ordered list, per (chain, order). See `discovered_wallets`.
@@ -2164,8 +2539,13 @@ async def read_holders(chain: str, token: str, *, client=None) -> list:
 
 async def run_pipeline(chain: str, token: str, *, symbol=None,
                        requested_by=None, token_context=None,
-                       source: str = "DASHBOARD") -> dict:
+                       source: str = "DASHBOARD",
+                       mode: str = "both") -> dict:
     """One contract, start to finish. THE one implementation.
+
+    `mode` "both" (the default: today's run) reads the holders and asks
+    for the top-traders walk; "notable" reads the holders only. The
+    traders-only mode is a walk (`start_traders_scan`), never this.
 
     Lifted out of `dashboard/api.discovery_start` when the queue needed
     the same thing: a second copy would have been a second place to
@@ -2238,8 +2618,10 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     # A person's Discovery run is a scan: its wallets jump the backfill's
     # line. A bulk QUEUE re-scan is not, and stays under the background cap
     # -- forty-one re-scanned contracts must not refill the scan line.
+    mode = mode if mode in (BOTH_MODE, NOTABLE) else DEFAULT_MODE
     out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
-                  token_context=context, scan=(source == "DASHBOARD"))
+                  token_context=context, scan=(source == "DASHBOARD"),
+                  extra_stages={"scan_mode": mode})
     set_cost(run_id, duration_ms=(_time.time() - started) * 1000,
              provider_calls=summary.get("provider_calls"))
     # THE OTHER HALF OF THE CONTRACT (.399): its top 30 TRADERS, not only
@@ -2248,16 +2630,23 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     # here) or queued behind the walk running now. A person's Discovery
     # run asks; a bulk re-scan from the queue does not, because forty-one
     # queued contracts would be forty-one 20-call walks on the alert key.
-    if source == "DASHBOARD":
+    if mode == NOTABLE:
+        tt = {"state": "NOT_REQUESTED", "why": NOTABLE_ONLY_WHY}
+        link_top_traders(run_id, tt)
+    elif source == "DASHBOARD":
+        # The pool from the market this run's own holder read reported
+        # (`token_summary`), read as the run started.
         tt = request_top_traders(ch.key, token, discovery_run_id=run_id,
-                                 source="DISCOVERY")
+                                 source="DISCOVERY",
+                                 pool=_pool_of_market(summary,
+                                                      read_at=int(started)))
     else:
         tt = {"state": "NOT_REQUESTED",
               "why": "bulk re-scans from the queue do not walk top traders "
                      "(each walk is up to 20 Helius calls); run the "
                      "contract from Discovery or the Top Traders page"}
         link_top_traders(run_id, tt)
-    return {"ok": True, "run_id": run_id, "symbol": sym,
+    return {"ok": True, "run_id": run_id, "symbol": sym, "mode": mode,
             **(out or {"counts": {}}), "top_traders": tt}
 
 
@@ -2383,19 +2772,31 @@ def token_summary(result: dict) -> dict:
     """What the page shows above the wallet list, from the same scan."""
     tok = (result or {}).get("token") or {}
     market = (result or {}).get("market") or {}
-    return {"symbol": tok.get("symbol"), "name": tok.get("name"),
-            "mcap": market.get("marketCap") or tok.get("mcap"),
-            "liquidity": market.get("liquidityUsd"),
-            "price": market.get("priceUsd"),
-            "holders": (result or {}).get("stats", {}).get("uniqueOwners")}
+    out = {"symbol": tok.get("symbol"), "name": tok.get("name"),
+           "mcap": market.get("marketCap") or tok.get("mcap"),
+           "liquidity": market.get("liquidityUsd"),
+           "price": market.get("priceUsd"),
+           "holders": (result or {}).get("stats", {}).get("uniqueOwners"),
+           # Which index answered, and whether its "cap" was GeckoTerminal's
+           # FDV standing in: the top-traders pool is raised only on a
+           # VERIFIED market cap (`top_traders.pool_for`), never an FDV.
+           "market_source": market.get("source")}
+    if market.get("capIsFdv"):
+        out["mcap_is_fdv"] = True
+    return out
 
 
 @safe(None)
 def record_scan(result: dict | None, *, source: str, identity: dict | None = None,
                 duration_ms=None, ok: bool = True, error: str | None = None,
                 chain: str | None = None, token: str | None = None,
-                diff: dict | None = None) -> int | None:
+                diff: dict | None = None, mode: str = "both") -> int | None:
     """Put one finished (or failed) scan into the global ledger.
+
+    `mode` is the scan's (`SCAN_MODES`): "both" -- plain /scan, today's
+    behaviour -- records the holders AND asks for the token's top-traders
+    walk; "notable" records the holders and asks for no walk. (A traders-
+    only /scan never reaches here: it is a walk, `top_traders.run`.)
 
     The Telegram /scan path calls this after its card is sent, through the
     `audit.command.record_scan` hook. No provider is called here: the holders
@@ -2419,11 +2820,13 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
         # No walk for a scan that never read the token: it may not be one.
         link_top_traders(run_id, {"state": "NOT_REQUESTED",
                                   "why": "the scan did not finish"})
+        _set_scan_mode(run_id, mode)
         return run_id
+    mode = mode if mode in SCAN_MODES else DEFAULT_MODE
     holders, summary = rows_from_scan(result)
     set_token(run_id, symbol=summary.get("symbol"),
               token_context={k: v for k, v in summary.items() if v is not None})
-    extra = {}
+    extra = {"scan_mode": mode}
     if diff is not None:
         extra["diff"] = {"available": bool(diff.get("available")),
                          "reason": diff.get("reason"),
@@ -2440,12 +2843,24 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
             scan=True)
     set_cost(run_id, duration_ms=int(duration_ms or 0),
              provider_calls=summary.get("provider_calls"))
-    # AND ITS TOP 30 TRADERS (.399): "/scan is finding notable wallets, I
+    if mode == NOTABLE:
+        link_top_traders(run_id, {"state": "NOT_REQUESTED",
+                                  "why": NOTABLE_ONLY_WHY})
+        return run_id
+    # AND ITS TOP TRADERS (.399): "/scan is finding notable wallets, I
     # want it to also find top traders". This runs in a thread after the
     # card is sent, so the request is QUEUED durably and the drain starts
-    # it on the event loop -- the scan never waits on a walk.
+    # it on the event loop -- the scan never waits on a walk. The pool is
+    # the CARD's own decision (`scan_top_traders`), so the card's "top 100"
+    # and the walk can never disagree; a card that made none (no hook) is
+    # decided here from the scan's own market reading.
+    tt_line = (result or {}).get("topTraders")
+    pool = tt_line.get("pool") if isinstance(tt_line, dict) else None
+    if not isinstance(pool, dict):
+        pool = _pool_of_market((result or {}).get("market"),
+                               read_at=_now() - int((duration_ms or 0) / 1000))
     request_top_traders(chain, token, discovery_run_id=run_id,
-                        source="SCAN", identity=identity)
+                        source="SCAN", identity=identity, pool=pool)
     return run_id
 
 
@@ -2457,6 +2872,118 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
 # (`wallet_observations` sightings + `wallet_plays`), told apart by how
 # each was found (`discovered_wallets`, `found_as`). The queue and the
 # one-walk-at-a-time rule are `services/top_traders_queue`.
+
+#: THE SCAN MODES (owner, 2026-10-11: "one scan workflow for notable holders
+#: and historical traders"). DECISION: a mode-less /scan or Discovery run is
+#: "both" -- exactly today's behaviour: the holder card / run, plus the
+#: token's top-traders walk in the background. "notable" is holders only,
+#: and the walk is recorded NOT_REQUESTED with that reason. "traders" is the
+#: walk alone, no holder read: it stays a TOPTRADERS walk (never a
+#: holder-less discovery run, which every latest-run reader would read as
+#: "read 0 holders").
+BOTH_MODE, NOTABLE, TRADERS = "both", "notable", "traders"
+DEFAULT_MODE = BOTH_MODE
+SCAN_MODES = {BOTH_MODE: "Notable holders + top traders",
+              NOTABLE: "Notable holders only",
+              TRADERS: "Top traders only"}
+SCAN_MODE_HINTS = {
+    BOTH_MODE: "the token's notable holders, and its top traders walked in "
+               "the background (30, or 100 above a verified $50M market cap)",
+    NOTABLE: "the token's notable holders only; no top-traders walk",
+    TRADERS: "the token's historical top traders only (buys, sells, "
+             "realised P&L, hold), no holder read",
+}
+#: The words /scan and the dashboard accept for each mode.
+MODE_WORDS = {"both": BOTH_MODE, "all": BOTH_MODE,
+              "notable": NOTABLE, "holders": NOTABLE, "holder": NOTABLE,
+              "traders": TRADERS, "trader": TRADERS, "toptraders": TRADERS}
+NOTABLE_ONLY_WHY = "notable holders only, as asked"
+
+
+def scan_mode_of(word) -> str | None:
+    """The scan mode a typed word names: DEFAULT_MODE for none, None for a
+    word that names no mode (the caller answers with the usage)."""
+    w = str(word or "").strip().lower().lstrip("-")
+    if not w:
+        return DEFAULT_MODE
+    return MODE_WORDS.get(w)
+
+
+def modes_vocabulary() -> list:
+    """The modes the dashboard offers, from this one table: key, label,
+    hint, and the chains a mode can run on (None = every chain Discovery
+    runs; traders: Solana only, with the walk's own reason for the rest)."""
+    from services import top_traders as TT
+    return [{"key": key, "label": label, "hint": SCAN_MODE_HINTS.get(key),
+             "default": key == DEFAULT_MODE,
+             "chains": ["solana"] if key == TRADERS else None,
+             "unsupported_why": (TT.supported("evm")[1] if key == TRADERS
+                                 else None)}
+            for key, label in SCAN_MODES.items()]
+
+
+def _pool_of_market(market, *, read_at) -> dict:
+    """The top-traders pool from a market reading a scan already made."""
+    from services import top_traders as TT
+    return TT.pool_for(market, read_at=read_at)
+
+
+@safe(False)
+def _set_scan_mode(run_id: int, mode: str) -> bool:
+    """`stages.scan_mode` on a run whose stages `analyse` never wrote (a
+    failed scan)."""
+    r = engine.one("SELECT stages FROM discovery_runs WHERE id=?",
+                   (int(run_id),))
+    if r is None:
+        return False
+    st = engine.decode(r.get("stages")) or {}
+    st = st if isinstance(st, dict) else {}
+    st["scan_mode"] = mode if mode in SCAN_MODES else DEFAULT_MODE
+    return engine.execute("UPDATE discovery_runs SET stages=? WHERE id=?",
+                          (engine.encode(st), int(run_id)), write=True)
+
+
+def scan_mode_of_run(r: dict) -> str:
+    """The mode a stored run was made in: a walk is the traders half (its
+    own page); a holder scan says `stages.scan_mode`; one stored before
+    modes is "notable" when its walk was NOT_REQUESTED, else "both"."""
+    if (r.get("source") or "").upper() == _WALK_SOURCE:
+        return TRADERS
+    st = r.get("stages")
+    st = st if isinstance(st, dict) else (engine.decode(st) or {})
+    st = st if isinstance(st, dict) else {}
+    if st.get("scan_mode") in SCAN_MODES:
+        return st["scan_mode"]
+    link = st.get("top_traders") if isinstance(st.get("top_traders"),
+                                               dict) else None
+    if link and str(link.get("state") or "").upper() == "NOT_REQUESTED":
+        return NOTABLE
+    return BOTH_MODE
+
+
+async def start_traders_scan(chain: str | None, token: str, *, source: str,
+                             identity: dict | None = None,
+                             requested_by=None) -> dict:
+    """THE traders-only scan (Discovery's "Top traders only"; Telegram's
+    `/scan <CA> traders` awaits `top_traders.run` instead, behind its
+    progress message): the token's top-traders walk, started in the
+    background at the pool its verified market cap decides
+    (`top_traders.begin`). EVM is UNSUPPORTED with the walk's own reason;
+    a second walk while one runs is BUSY (one at a time). Returns `begin`'s
+    answer: {state, run_id, reused, pool, why}."""
+    from services import top_traders as TT
+    tok = (token or "").strip()
+    ch = TT.chain_of(tok, chain)
+    ok, why = TT.supported(ch)
+    if not ok:
+        return {"state": TT.UNSUPPORTED, "chain": ch, "why": why}
+    if tok.lower().startswith("0x"):
+        return {"state": TT.UNSUPPORTED, "chain": ch,
+                "why": "that is an EVM address, not a Solana mint"}
+    return await TT.begin(ch, tok, source=source, identity=identity,
+                          requested_by=requested_by,
+                          context={"mode": TRADERS})
+
 
 def scan_walks_traders() -> bool:
     """A /scan or Discovery run asks for its token's top-30 walk unless
@@ -2487,7 +3014,8 @@ def link_top_traders(run_id: int, link: dict) -> bool:
 
 def request_top_traders(chain: str | None, token: str, *,
                         discovery_run_id: int, source: str,
-                        identity: dict | None = None) -> dict:
+                        identity: dict | None = None,
+                        pool: dict | None = None) -> dict:
     """THE one way a /scan or a Discovery run asks for its token's top 30
     historical traders. Called by `record_scan` (Telegram, in a thread) and
     `run_pipeline` (the dashboard, on the event loop) after the run is
@@ -2500,11 +3028,18 @@ def request_top_traders(chain: str | None, token: str, *,
         drained one at a time (`top_traders_queue`), never dropped.
 
     The link is recorded both ways: the run's `stages.top_traders` and the
-    `top_traders_requests` row; the walk carries this run's id."""
+    `top_traders_requests` row; the walk carries this run's id.
+
+    `pool` is the asking scan's decision (`top_traders.pool_for`: 30, or
+    100 above a verified $50M cap, with its reason). It is stored on the
+    link -- the run shows the fallback reason -- and on the request row,
+    and the walk is walked at it."""
     from services import top_traders as TT, top_traders_queue as Q
     t = _now()
     out: dict = {"requested_at": t, "origin": source, "run_id": None,
                  "reused": False}
+    if isinstance(pool, dict):
+        out["pool"] = pool
     try:
         tok = (token or "").strip()
         ch = TT.chain_of(tok, chain)
@@ -2534,12 +3069,13 @@ def request_top_traders(chain: str | None, token: str, *,
         # behind them rather than taking the slot they are waiting for.
         if on_loop and not TT.busy() and not Q.waiting():
             st = TT.start(ch, tok, source=source, identity=identity,
-                          context={"discovery_run_id": int(discovery_run_id)})
+                          context={"discovery_run_id": int(discovery_run_id)},
+                          pool=pool)
             if st.get("state") == TT.OK:
                 reused = bool(st.get("reused"))
                 Q.record_started(discovery_run_id, ch, tok, origin=source,
                                  walk_run_id=st["run_id"], reused=reused,
-                                 identity=identity)
+                                 identity=identity, pool=pool)
                 if not reused:
                     try:
                         TT.spawn(st["run_id"], st["chain"], st["token"],
@@ -2561,7 +3097,7 @@ def request_top_traders(chain: str | None, token: str, *,
                 link_top_traders(discovery_run_id, out)
                 return out
         row = Q.enqueue(discovery_run_id, ch, tok, origin=source,
-                        identity=identity)
+                        identity=identity, pool=pool)
         if not row:
             out.update(state="FAILED", why="the store would not queue it")
             link_top_traders(discovery_run_id, out)
@@ -2619,7 +3155,18 @@ def _walk_block(walk_id: int, r: dict, *, holders: set) -> dict:
         row["found_as"] = BOTH if x["wallet"] in holders else TRADER
         rows.append(row)
     _attach_verdicts(rows)
+    # "Is it good" in the ONE engine's words (`_verdict_states`), the same
+    # field All wallets and the run's wallet check carry -- the raw stored
+    # verdict stays beside it as `verdict`.
+    vs = _verdict_states([(x["chain"], x["wallet"]) for x in rows])
+    for x in rows:
+        x.update(vs.get((x["chain"], x["wallet"])) or {})
     return {"state": state, "why": why, "rows": rows,
+            # This walk's own pool (30, or 100 above a verified $50M cap)
+            # and the reason, and the realised cut beside it.
+            "candidate_cap": res.get("candidate_cap") or TT.CANDIDATES,
+            "realised_cap": res.get("realised_cap"),
+            "pool": res.get("pool"),
             "symbol": res.get("symbol"), "walk_status": status,
             "started_at": res.get("started_at"),
             "finished_at": res.get("finished_at"),
@@ -2663,7 +3210,6 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
                "origin": asked, "found_via": Q.origin_label(asked),
                "requested_at": None, "queued_at": None, "reused": False,
                "walk_run_id": int(run_id), "rows": [], "is_walk": True,
-               "candidate_cap": TT.CANDIDATES,
                "page": f"/admin/top-traders?run={int(run_id)}"}
         out.update(_walk_block(int(run_id), r, holders=set()))
         return out
@@ -2675,6 +3221,7 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
     req = Q.for_run(int(run_id)) or {}
     walk_id = req.get("walk_run_id") or link.get("run_id")
     origin = req.get("origin") or link.get("origin")
+    status = _walk_status(int(run_id), r)
     out = {"discovery_run_id": int(run_id), "chain": r.get("chain"),
            "token": r.get("token"), "origin": origin,
            "found_via": Q.origin_label(origin),
@@ -2682,13 +3229,14 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
            "queued_at": link.get("queued_at"),
            "reused": bool(req.get("reused") or link.get("reused")),
            "walk_run_id": walk_id, "rows": [],
-           "candidate_cap": TT.CANDIDATES,
+           # The pool the scan ASKED at, with its reason (a fallback to 30
+           # says why); a finished walk's own pool replaces it below.
+           "pool": status.get("pool"),
+           "candidate_cap": TT.pool_size(status.get("pool")),
            "page": "/admin/top-traders" + (f"?run={walk_id}" if walk_id
                                            else "")}
     if not link and not req:
-        out.update(state="not_requested",
-                   why="this run was recorded before scans walked their "
-                       "token's top traders (.399)")
+        out.update(state="not_requested", why=status.get("why"))
         return out
     if walk_id:
         # Which of the walk's traders the scan ALSO kept as a holder, so a
@@ -2698,39 +3246,41 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
             "SELECT wallet FROM discovery_wallets WHERE run_id=? AND chain=? "
             "AND excluded=0", (int(run_id), r.get("chain"))) or []}
         out.update(_walk_block(int(walk_id), r, holders=held))
+        out["asked_pool"] = status.get("pool")
         return out
-    state = str(req.get("state") or link.get("state") or "").upper()
-    if state in (Q.QUEUED, Q.RUNNING):
-        ahead = Q.position(req) if req.get("state") == Q.QUEUED else None
-        out.update(state="queued", position=ahead,
-                   why=("waiting for the walk running now; walks go one at "
-                        "a time on the Helius key the alerts use"))
-    elif state == TT.UNSUPPORTED:
-        out.update(state="unsupported", why=link.get("why"))
-    elif state == "OFF":
-        out.update(state="off", why=link.get("why"))
-    elif state == "NOT_REQUESTED":
-        out.update(state="not_requested", why=link.get("why"))
-    else:
-        out.update(state="failed",
-                   why=req.get("error") or link.get("why")
-                   or "the request did not start")
+    out.update(state=status["state"], why=status.get("why"))
+    if status["state"] == "queued":
+        out["position"] = status.get("position")
     return out
 
 
-def scan_top_traders(chain: str | None, token: str | None) -> dict | None:
+def scan_top_traders(chain: str | None, token: str | None, *,
+                     market: dict | None = None,
+                     read_at: int | float | None = None,
+                     mode: str = "both") -> dict | None:
     """For the /scan card's one line (the `audit.command.scan_top_traders`
-    hook): whether recording this scan will ask for its token's top-30
-    walk, and whether a walk inside REUSE_SECONDS already answers it. None
-    when it will not ask (EVM, switched off) -- the card then says nothing,
-    rather than promising a read nobody will make."""
+    hook): whether recording this scan will ask for its token's top-traders
+    walk, at which pool, and whether a walk inside REUSE_SECONDS at least
+    that wide already answers it. None when it will not ask (a notable-only
+    scan, EVM, switched off) -- the card then says nothing, rather than
+    promising a read nobody will make.
+
+    `market` is the scan's own reading (`audit.market.market_for`, read as
+    the scan began: `read_at`): the pool is 100 only when it verifies a
+    current market cap over $50M (`top_traders.pool_for`), else 30 with the
+    reason. `record_scan` walks at THIS decision, so card and walk agree."""
     try:
         from services import top_traders as TT
+        if mode == NOTABLE:
+            return None
         tok = (token or "").strip()
         ch = TT.chain_of(tok, chain)
         if (not tok or not scan_walks_traders() or not TT.supported(ch)[0]
                 or tok.lower().startswith("0x")):
             return None
-        return {"recent": bool(TT.recent_run(ch, tok))}
+        pool = TT.pool_for(market, read_at=read_at)
+        return {"recent": bool(TT.recent_run(
+                    ch, norm_address(ch, tok), min_pool=TT.pool_size(pool))),
+                "pool": pool}
     except Exception:                                        # noqa: BLE001
         return None

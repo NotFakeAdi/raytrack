@@ -187,7 +187,9 @@ def _audit() -> str:
          "<b>/holders</b> &lt;ca&gt; [14h] — how many hold it, and which way "
          "that is moving",
          "<b>/scan</b> &lt;ca&gt; — who holds it, when they got in and what "
-         "they have done since",
+         "they have done since; its top traders are read in the background. "
+         "Add <code>notable</code> for holders only, <code>traders</code> "
+         "for its top traders only",
          "<b>/bundle</b> · <b>/cluster</b> &lt;ca&gt; — bundle-like groups "
          "and funding clusters among the top holders <i>(experimental)</i>"],
         ("How a scan reads", [

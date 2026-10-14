@@ -3443,7 +3443,24 @@ def discovery_vocabulary(authorization: str | None = Header(default=None)):
         "chains": [{"key": c.key, "name": c.name,
                     "can_discover": c.can(_chains.WALLET_HISTORY),
                     "missing": c.missing_signals()} for c in _chains.ALL],
+        # The scan modes (owner, 2026-10-11), from the one table: notable
+        # holders + top traders (the default, today's run), notable holders
+        # only, top traders only -- with the chains each can run on and the
+        # walk's own reason for the rest.
+        "modes": wallet_discovery.modes_vocabulary(),
+        # The top-traders pool rule, served so the page never hard-codes
+        # 30 / 100 / $50M: the large pool only above a VERIFIED cap.
+        "pool": _top_traders_pool_rule(),
     }
+
+
+def _top_traders_pool_rule() -> dict:
+    from services import top_traders as _tt
+    return {"default": _tt.CANDIDATES, "large": _tt.large_pool(),
+            "large_cap_usd": _tt.large_cap_usd(),
+            "realised_extra_max": _tt.REALISED_EXTRA_MAX,
+            "budget": {"default": _tt.walk_budget(_tt.CANDIDATES),
+                       "large": _tt.walk_budget(_tt.large_pool())}}
 
 
 @router.get("/discovery/runs")
@@ -3701,6 +3718,28 @@ async def discovery_start(request: Request,
     token = (body.get("token") or body.get("ca") or "").strip()
     if not token:
         raise HTTPException(400, "token contract address is required")
+    # THE MODE (owner, 2026-10-11): none is "both" -- today's run, holders
+    # plus the top-traders walk. "traders" is the walk alone: a TOPTRADERS
+    # run (never a holder-less discovery run), answered with the walk's id.
+    mode = wallet_discovery.scan_mode_of(body.get("mode"))
+    if mode is None:
+        raise HTTPException(400, "mode must be one of "
+                                 + ", ".join(wallet_discovery.SCAN_MODES))
+    if mode == wallet_discovery.TRADERS:
+        from services import top_traders as _tt
+        st = await wallet_discovery.start_traders_scan(
+            chain or None, token, source="DISCOVERY_TRADERS",
+            requested_by=body.get("requested_by"))
+        if st.get("state") == _tt.UNSUPPORTED:
+            raise HTTPException(422, st.get("why") or "unsupported chain")
+        if st.get("state") == _tt.BUSY:
+            raise HTTPException(409, st.get("why") or "a walk is running")
+        if st.get("state") != _tt.OK:
+            raise HTTPException(400, st.get("why") or "could not start")
+        return {"ok": True, "run_id": st["run_id"], "mode": mode,
+                "kind": wallet_discovery.TOP_TRADERS_WALK,
+                "reused": bool(st.get("reused")), "chain": st.get("chain"),
+                "token": st.get("token"), "pool": st.get("pool")}
 
     # THROUGH THE SERVICE, which the queue worker also calls. This used to
     # be written out here, and when the queue needed the same thing a
@@ -3709,7 +3748,8 @@ async def discovery_start(request: Request,
     out = await wallet_discovery.run_pipeline(
         chain, token, symbol=body.get("symbol"),
         requested_by=body.get("requested_by"),
-        token_context=body.get("token_context"), source="DASHBOARD")
+        token_context=body.get("token_context"), source="DASHBOARD",
+        mode=mode)
     if not out.get("ok"):
         raise HTTPException(int(out.get("status") or 400),
                             out.get("error") or "discovery failed")
@@ -3723,10 +3763,13 @@ async def toptraders_start(request: Request,
                            authorization: str | None = Header(default=None)):
     """Start a top-traders walk; returns the run id at once.
 
-    The walk (up to 20 Helius calls) runs in the background and the page
-    polls the GET below. A token walked in the last half hour returns that
-    run (`reused`) unless `fresh` is sent. A chain with no source for a
-    token's past swaps is refused with the reason -- never an empty list.
+    The walk (up to 20 Helius calls; 25 at the large pool) runs in the
+    background and the page polls the GET below. The pool is 30, or 100
+    when ONE market read verifies a current cap over $50M
+    (`top_traders.begin` -> `read_pool`). A token walked in the last half
+    hour at least that wide returns that run (`reused`) unless `fresh` is
+    sent. A chain with no source for a token's past swaps is refused with
+    the reason -- never an empty list.
     """
     _auth(authorization)
     from services import top_traders
@@ -3734,24 +3777,19 @@ async def toptraders_start(request: Request,
     token = (body.get("token") or body.get("ca") or "").strip()
     if not token:
         raise HTTPException(400, "token contract address is required")
-    st = top_traders.start(body.get("chain") or None, token,
-                           source="DASHBOARD",
-                           requested_by=body.get("requested_by"),
-                           fresh=bool(body.get("fresh")))
+    st = await top_traders.begin(body.get("chain") or None, token,
+                                 source="DASHBOARD",
+                                 requested_by=body.get("requested_by"),
+                                 fresh=bool(body.get("fresh")))
     if st["state"] == top_traders.UNSUPPORTED:
         raise HTTPException(422, st.get("why") or "unsupported chain")
     if st["state"] == top_traders.BUSY:
         raise HTTPException(409, st.get("why") or "a walk is running")
     if st["state"] != top_traders.OK:
         raise HTTPException(400, st.get("why") or "could not start")
-    if not st.get("reused"):
-        try:
-            top_traders.spawn(st["run_id"], st["chain"], st["token"])
-        except Exception:                                    # noqa: BLE001
-            top_traders.release(st["chain"], st["token"])
-            raise
     return {"run_id": st["run_id"], "reused": bool(st.get("reused")),
-            "chain": st["chain"], "token": st["token"]}
+            "chain": st["chain"], "token": st["token"],
+            "pool": st.get("pool")}
 
 
 @router.get("/toptraders/runs")

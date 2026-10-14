@@ -1550,14 +1550,85 @@ def _toptraders_page(run_id: int, page: int = 0) -> tuple[str, dict | None]:
                                               len(res.get("rows") or [])))
 
 
-async def _toptraders_finish(client, chat_id, mid, chain, token, identity):
+SCAN_USAGE = ("usage: <code>/scan &lt;contract address&gt; "
+              "[notable|traders|both]</code>")
+
+
+def _scan_mode(args) -> str | None:
+    """The mode `/scan <CA> [word]` asks for (`wallet_discovery.
+    scan_mode_of`): "both" with no word -- today's scan -- and None for a
+    word that names no mode. Without the store the words still parse."""
+    word = args[1] if args and len(args) > 1 else None
+    try:
+        from services import wallet_discovery as _wd
+        return _wd.scan_mode_of(word)
+    except Exception:                                        # noqa: BLE001
+        w = str(word or "").strip().lower()
+        return {"": "both", "both": "both", "notable": "notable",
+                "traders": "traders"}.get(w)
+
+
+async def _toptraders_start(client, chat_id, mid, msg, chat, uid, token,
+                            chain_word, *, source: str) -> None:
+    """ONE start for a typed top-traders walk -- `/toptraders <CA>` (source
+    TELEGRAM) and `/scan <CA> traders` (SCAN_TRADERS): the same UNSUPPORTED
+    card for EVM, the stored page for a walk the reuse rule allows
+    (`top_traders.reusable_for_any_ask`), the BUSY card while another walk
+    runs (no scan spent), then ONE scan spent, ONE market read for the pool
+    (30, or 100 above a verified $50M cap), the progress message with that
+    pool's budget, and the walk off the handler."""
+    from services import top_traders as _tt
+    tt_chain = _tt.chain_of(token, chain_word)
+    ok_, why_ = _tt.supported(tt_chain)
+    if not ok_ or (token or "").lower().startswith("0x"):
+        await reply(client, chat_id, audit_render.top_traders_card(
+            {"token": token, "chain": tt_chain, "state": _tt.UNSUPPORTED,
+             "why": why_ or "that is an EVM address, not a Solana mint"}), mid)
+        return
+    prior = _tt.recent_run(tt_chain, token)
+    if _tt.reusable_for_any_ask(prior):
+        text_, kb_ = _toptraders_page(prior["id"], 0)
+        await reply(client, chat_id, text_, mid, markup=kb_)
+        return
+    if _tt.busy():
+        await reply(client, chat_id, audit_render.top_traders_card(
+            {"token": token, "chain": tt_chain, "state": _tt.BUSY,
+             "why": "another top-traders walk is running; try again in "
+                    "a minute"}), mid)
+        return
+    allowed, left = quota.spend(chat_id, "scan")
+    if not allowed:
+        await reply(client, chat_id, quota.denied("scan"), mid)
+        return
+    pool = await _tt.read_pool(tt_chain, token, client=client)
+    sent_ = await reply(client, chat_id, audit_render.top_traders_progress(
+        token, tt_chain, _tt.walk_budget(_tt.pool_size(pool))), mid)
+    pmid = ((sent_ or {}).get("result") or {}).get("message_id")
+    _frm = msg.get("from") or {}
+    asyncio.create_task(_toptraders_finish(
+        client, chat_id, pmid, tt_chain, token, {
+            "telegram_id": uid, "username": _frm.get("username"),
+            "name": " ".join(x for x in (_frm.get("first_name"),
+                                         _frm.get("last_name")) if x)
+            or None, "chat_id": chat_id, "chat_type": chat.get("type")},
+        source=source, pool=pool))
+
+
+async def _toptraders_finish(client, chat_id, mid, chain, token, identity, *,
+                             source: str = "TELEGRAM",
+                             pool: dict | None = None):
     """The walk, off the webhook handler: it reads up to twenty Helius pages
-    and Telegram redelivers an update whose handler is still running. The
-    progress message is edited into the card, or into the reason it failed
-    -- never left saying "reading" forever."""
+    (25 at the large pool) and Telegram redelivers an update whose handler
+    is still running. The progress message is edited into the card, or
+    into the reason it failed -- never left saying "reading" forever.
+    `source` is the door (TELEGRAM for /toptraders, SCAN_TRADERS for
+    `/scan <CA> traders`: its traders join Discovery's All wallets); `pool`
+    the decision the handler already read (None: `run` reads it)."""
     try:
         from services import top_traders as _tt
-        res = await _tt.run(chain, token, source="TELEGRAM", identity=identity)
+        ctx = {"mode": "traders"} if source == "SCAN_TRADERS" else None
+        res = await _tt.run(chain, token, source=source, identity=identity,
+                            pool=pool, context=ctx)
         if res.get("start") == _tt.OK or res.get("run_id"):
             text = audit_render.top_traders_card(res, 0)
             kb = audit_render.top_traders_keyboard(
@@ -3075,43 +3146,9 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                         "usage: <code>/toptraders &lt;contract address&gt; "
                         "[chain]</code>", mid)
             return
-        from services import top_traders as _tt
-        tt_chain = _tt.chain_of(args[0], args[1] if len(args) > 1 else None)
-        ok_, why_ = _tt.supported(tt_chain)
-        if not ok_:
-            await reply(client, chat_id, audit_render.top_traders_card(
-                {"token": args[0], "chain": tt_chain, "state": _tt.UNSUPPORTED,
-                 "why": why_}), mid)
-            return
-        prior = _tt.recent_run(tt_chain, args[0])
-        if prior:
-            text_, kb_ = _toptraders_page(prior["id"], 0)
-            await reply(client, chat_id, text_, mid, markup=kb_)
-            return
-        if _tt.busy():
-            await reply(client, chat_id, audit_render.top_traders_card(
-                {"token": args[0], "chain": tt_chain, "state": _tt.BUSY,
-                 "why": "another top-traders walk is running; try again in "
-                        "a minute"}), mid)
-            return
-        allowed, left = quota.spend(chat_id, "scan")
-        if not allowed:
-            await reply(client, chat_id, quota.denied("scan"), mid)
-            return
-        budget_ = {"signature_calls": _tt.sig_calls(),
-                   "newest_pages": _tt.newest_pages(),
-                   "earliest_pages": _tt.earliest_pages(),
-                   "page": _tt.PARSE_CHUNK, "signature_block": _tt.SIG_BLOCK}
-        sent_ = await reply(client, chat_id, audit_render.top_traders_progress(
-            args[0], tt_chain, budget_), mid)
-        pmid = ((sent_ or {}).get("result") or {}).get("message_id")
-        _frm = msg.get("from") or {}
-        asyncio.create_task(_toptraders_finish(
-            client, chat_id, pmid, tt_chain, args[0], {
-                "telegram_id": uid, "username": _frm.get("username"),
-                "name": " ".join(x for x in (_frm.get("first_name"),
-                                             _frm.get("last_name")) if x)
-                or None, "chat_id": chat_id, "chat_type": chat.get("type")}))
+        await _toptraders_start(client, chat_id, mid, msg, chat, uid, args[0],
+                                args[1] if len(args) > 1 else None,
+                                source="TELEGRAM")
         return
 
     elif cmd == "scan":
@@ -3120,9 +3157,19 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # CA: Ethereum and Base contracts scan too. Fewer categories on those
         # chains -- sniper, bundle and insider have no equivalent there -- and
         # the card says which were not looked for rather than implying a pass.
-        if not args or not CA.match(args[0]):
-            await reply(client, chat_id,
-                        "usage: <code>/scan &lt;contract address&gt;</code>", mid)
+        # MODES (owner, 2026-10-11): `/scan <CA>` is "both" -- exactly the
+        # scan it always was, the holder card plus the token's top traders
+        # walked in the background. `notable` is the holders alone (no
+        # walk); `traders` is the top-traders walk alone, the /toptraders
+        # path. A second word that names no mode gets the usage, before a
+        # scan is spent.
+        scan_mode = _scan_mode(args)
+        if not args or not CA.match(args[0]) or scan_mode is None:
+            await reply(client, chat_id, SCAN_USAGE, mid)
+            return
+        if scan_mode == "traders":
+            await _toptraders_start(client, chat_id, mid, msg, chat, uid,
+                                    args[0], None, source="SCAN_TRADERS")
             return
         if await audit_cmd.refuse_if_busy(client, chat_id, args[0], reply, tg,
                                           reply_to=mid):
@@ -3146,7 +3193,8 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                               "name": " ".join(x for x in (
                                   _frm.get("first_name"), _frm.get("last_name"))
                                   if x) or None,
-                              "chat_type": chat.get("type")}))
+                              "chat_type": chat.get("type")},
+                          mode=scan_mode))
 
     elif cmd in ("trackedwallets", "tracked", "following",
                  "walletalerts", "alerts"):

@@ -223,6 +223,50 @@ trader | holder+trader (+watch, see the roster section); the filter is
 inclusive and is applied after the cached (chain, order) list, so it never
 multiplies the cache.
 
+**Scan modes: notable / traders / both (owner, 2026-10-11).**
+`wallet_discovery.SCAN_MODES` is the one vocabulary (`scan_mode_of` parses
+a word, `modes_vocabulary` feeds `/discovery/vocabulary`). DECISION: no
+word = "both" = today's behaviour exactly -- the holder card / run plus the
+background walk; the /scan card is byte-identical at 30. "notable" = the
+holders only, the link NOT_REQUESTED "notable holders only, as asked", no
+card line. "traders" = the walk ALONE, a TOPTRADERS run asked from
+`SCAN_TRADERS` (Telegram, `commands._toptraders_start`, shared with
+/toptraders: one scan spent) or `DISCOVERY_TRADERS` (`start_traders_scan`
+-> `top_traders.begin`, 422 EVM / 409 BUSY) -- never a holder-less
+discovery run (every latest-run reader would read "0 holders"). An unknown
+second word gets the usage before a scan is spent. `stages.scan_mode` is
+stored; `scan_mode_of_run` reads it (walk = traders; legacy: NOT_REQUESTED
+= notable, else both). A traders-mode walk's traders join All wallets
+(`_discovery_traders` adds walks whose context says `*_TRADERS`); a typed
+/toptraders walk stays out. LIMITATION: a traders ask while a walk runs is
+BUSY, not queued; no Telegram follow-up reports the outcome (the run page
+does; good wallets are still announced by the roster digest).
+**The pool: 30, or 100 above a VERIFIED $50M cap.** `top_traders.pool_for`
+is the one pure decision (CURRENT `market_state` reading with price and
+cap; GeckoTerminal's FDV stand-in, stale, no price, no reading -> 30 with
+`why`). /scan decides it from its own `market_for` reading in the card hook
+(`scan_top_traders(market=, read_at=)`) and `record_scan` walks at THAT
+decision (card and walk never disagree); Discovery from `token_summary`
+(`mcap_is_fdv`, `market_source`); typed walks via ONE `read_pool`. The
+pool rides the link, the request row (`top_traders_requests.pool`) and the
+walk's context; `recent_run(min_pool=)` never answers a 100 ask with a 30
+walk; queued riders walk at the widest pool (`widest_pool`, read BEFORE
+`start`); `result()` / the panels print the walk's own `candidate_cap`,
+`realised_cap` and `pool.why`, never the constant.
+**One verdict view, provenance, honest outcome.** `_verdict_states` is the
+ONE read of "good" for found wallets (roster label/reason for GOOD,
+`wallet_roster.judge` for NOT_GOOD, `_not_judged_why` otherwise): All
+wallets, the walk panel (`_walk_block`) and `run_check` all call it. Rows
+carry `verdict_label/reason`, evidence, coverage, `first_seen/last_seen`
+(the `wallets` row), the play's `discovery_run_id`/`found_via`, and -- on
+the PAGE slice only -- `found_from` (each entry with its `run_id`).
+`run_check` adds `mode`, inclusive `by_role`, `overlap`, `insufficient`
+(failed / read with no trades / "NOT YET"), `pending`, `walk`
+(`_walk_status`, shared with `top_traders_of`) and `outcome` {code, text,
+parts}: GOOD_FOUND > PENDING > NO_CANDIDATES > INSUFFICIENT_HISTORY >
+NONE_HOLDERS / NONE_TRADERS / NONE_BOTH -- never a NONE_* while anything
+is unprocessed, and waiting is never "not good".
+
 **Scan -> good wallets is ONE path (the 2026-10-09 brief).** A scan's kept
 holders and walked traders are read in the backfill's scan line (see
 `providers.md`) and judged when their read lands. Each `discovered_wallets`

@@ -126,6 +126,20 @@ true. `/health` providers.backfill `scan_line` = {waiting, max,
 dropped_since_start}. Unbounded, this exemption is the 589 -> 840 blow-up
 the cap was built to stop.
 
+**A Top-100 walk is bigger on both sides (owner, 2026-10-11).** A token
+whose CURRENT market cap is verified over $50M (`top_traders.pool_for`)
+walks the top 100: `walk_budget(100)` reads 10 signature + 9 + 6 parse
+calls (<= 25 Helius calls; env `TOPTRADERS_LARGE_NEWEST_PAGES` /
+`TOPTRADERS_LARGE_EARLIEST_PAGES` drop it back to 6/4 = 20), and `rank`
+keeps the 100 by total plus at most `REALISED_EXTRA_MAX` (30) realised
+winners -- <= 130 wallets into this scan line, where they can push older
+scans' unread wallets out (`_make_scan_room`, which then read "not read").
+Still one walk at a time, queued walks paced by `BACKGROUND_PAUSE_S`. A
+typed walk (/toptraders, `/scan <CA> traders`, the Top Traders page,
+Discovery's traders mode) spends ONE extra `market_for` call for its pool
+-- none when a recent walk already answers it -- and DexScreener refusing
+falls through Jupiter / GeckoTerminal, else 30 with the reason.
+
 **Newest scan first.** Right after the stored priority, `next_job` sorts
 priority-3 rows by 10-minute bucket of `requested_ts`, newest bucket first:
 one bucket is one scan, and the scan somebody just ran no longer waits

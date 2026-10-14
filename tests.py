@@ -12224,6 +12224,839 @@ def test_a_scans_own_wallets_are_queued_past_the_cap_and_read_newest_first():
            src.index("SELECT") < src.index("DELETE")), (True, True))
 
 
+# ---- scanmodes ----
+# Owner, 2026-10-11: one scan workflow for notable holders and historical
+# traders -- `/scan <CA> notable | traders | both` (plain /scan unchanged),
+# Top 30 by default and Top 100 above a VERIFIED $50M current market cap,
+# one quality engine whatever found the wallet, provenance on every record,
+# and an honest outcome that never presents empty as success.
+
+def _tt_market(reading):
+    """Stub the one market read a typed walk makes for its pool
+    (`top_traders.read_pool` -> `audit.market.market_for`): every call
+    answers `reading`. Returns (calls, restore)."""
+    from audit import market as _mk
+    calls = []
+    saved = _mk.market_for
+
+    async def market_for(client, mint, *a, **kw):
+        calls.append(mint)
+        return dict(reading) if reading is not None else None
+    _mk.market_for = market_for
+
+    def restore():
+        _mk.market_for = saved
+    return calls, restore
+
+
+def test_owner_plain_scan_keeps_todays_card_and_walk_while_modes_are_opt_in():
+    """Owner, 2026-10-11: "/scan <CA> notable | traders | both", with plain
+    /scan unchanged. Through the REAL router (`commands.handle`): no word is
+    "both" -- today's scan; "notable" is the holder scan alone; "traders" is
+    the top-traders walk alone (the /toptraders path: ONE scan spent, the
+    pool read once); a word that names no mode gets the usage before a scan
+    is spent. Through the real scan path (`audit.command.run`): "both" keeps
+    today's card line byte for byte and asks for the walk; "notable" prints
+    no line, asks for nothing, and its run says why."""
+    import asyncio
+    import commands
+    from audit import command as ac
+    from data import engine
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    _scan_store("scan_modes_router")
+    _st_reset()
+    say, press, sent, restore = _tg_room()
+    G = {"id": -100555077, "type": "supergroup", "title": "Room"}
+    runs, finishes, spends = [], [], []
+    real = (ac.run, commands._toptraders_finish, commands.quota.spend,
+            commands.notify.fire)
+
+    async def _nothing():
+        return None
+
+    # Recorded when the router CALLS them (each is handed to create_task,
+    # which a finished asyncio.run would cancel before its first step).
+    def fake_run(*a, **k):
+        runs.append(k.get("mode"))
+        return _nothing()
+
+    def fake_finish(*a, **k):
+        finishes.append((a, k))
+        return _nothing()
+
+    def fake_spend(chat_id, kind):
+        spends.append(kind)
+        return True, 19
+    ac.run = fake_run
+    commands._toptraders_finish = fake_finish
+    commands.quota.spend = fake_spend
+    commands.notify.fire = lambda *a, **k: None
+    calls, unstub = _tt_market({"marketCap": 820_000.0, "priceUsd": 0.00082,
+                                "source": "dexscreener"})
+    try:
+        def go(text):
+            runs.clear()
+            finishes.clear()
+            spends.clear()
+            return say(G, {"id": 77}, text)
+        go(f"/scan {_TT_MINT}")
+        check("plain /scan is 'both': today's scan, one scan spent",
+              (list(runs), list(spends), len(finishes)), (["both"], ["scan"], 0))
+        go(f"/scan {_TT_MINT} notable")
+        check("'notable' is the holder scan, holders only",
+              (list(runs), list(spends)), (["notable"], ["scan"]))
+        out = go(f"/scan {_TT_MINT} banana")
+        check("a word that names no mode gets the usage; no scan is spent",
+              (list(runs), list(spends),
+               "notable|traders|both" in out[0]["text"]), ([], [], True))
+        out = go(f"/scan {_TT_MINT} traders")
+        a, k = finishes[0]
+        check("'traders' is the walk alone: no holder scan, ONE scan spent, "
+              "its pool read once",
+              (list(runs), list(spends), k.get("source"),
+               tt.pool_size(k.get("pool")), len(calls),
+               "Reading this token's trade history" in out[-1]["text"]),
+              ([], ["scan"], "SCAN_TRADERS", 30, 1, True))
+        out = go("/scan 0x" + "ef" * 20 + " traders")
+        check("an EVM token's traders are UNSUPPORTED with the reason, nothing "
+              "spent", ("96 blocks" in out[0]["text"], list(spends),
+                        list(finishes)), (True, [], []))
+    finally:
+        (ac.run, commands._toptraders_finish, commands.quota.spend,
+         commands.notify.fire) = real
+        unstub()
+        restore()
+
+    t = int(time.time())
+    edits, asked = [], []
+    real_req = wd.request_top_traders
+
+    def spy(*a, **k):
+        asked.append(k)
+        return real_req(*a, **k)
+
+    async def fake_scan(mint, params, paint):
+        return _st_scan_result(mint, t)
+
+    async def fake_edit(client, tg, chat_id, mid, text, markup=None, preview=None):
+        edits.append(text)
+
+    async def fake_reply(client, chat_id, text, mid=None, markup=None):
+        return {"result": {"message_id": 5}}
+
+    async def no_chart(client, mint):
+        return None
+    saved = (ac.run_scan, ac._safe_edit, ac.record_scan, ac.scan_top_traders,
+             ac._scan_chart)
+    ac.run_scan, ac._safe_edit, ac._scan_chart = fake_scan, fake_edit, no_chart
+    ac.record_scan, ac.scan_top_traders = wd.record_scan, wd.scan_top_traders
+    wd.request_top_traders = spy
+    try:
+        asyncio.run(ac.run(None, -100779, _TT_MINT, fake_reply, None,
+                           user_id=5, who={}))
+        both_card = edits[-1]
+        both_run = engine.scalar("SELECT MAX(id) FROM discovery_runs")
+        n_both = len(asked)
+        nmint = "NotableMint" + "n" * 33
+        asyncio.run(ac.run(None, -100779, nmint, fake_reply, None, user_id=5,
+                           who={}, mode="notable"))
+        notable_card = edits[-1]
+        notable_run = engine.scalar("SELECT MAX(id) FROM discovery_runs")
+    finally:
+        (ac.run_scan, ac._safe_edit, ac.record_scan, ac.scan_top_traders,
+         ac._scan_chart) = saved
+        wd.request_top_traders = real_req
+    check("'both' keeps today's card line, byte for byte, and asks for the walk",
+          ("Its <b>top 30 traders</b> are being read in the background · good "
+           "wallets are reported in the home group" in both_card, n_both,
+           asked[0].get("source"), tt.pool_size(asked[0].get("pool")),
+           wd.run(both_run)["scan_mode"]), (True, 1, "SCAN", 30, "both"))
+    link = (wd.run(notable_run)["stages"] or {}).get("top_traders") or {}
+    check("'notable' prints no traders line and asks for no walk",
+          ("top 30 traders" in notable_card, len(asked), Q.for_run(notable_run)),
+          (False, 1, None))
+    check("and its run says so: NOT_REQUESTED, notable holders only, as asked",
+          (link.get("state"), link.get("why"), wd.run(notable_run)["scan_mode"],
+           wd.top_traders_of(notable_run)["state"]),
+          ("NOT_REQUESTED", "notable holders only, as asked", "notable",
+           "not_requested"))
+    check("the notable card is otherwise the same scan, ending on its CA",
+          notable_card.rstrip().split(chr(10))[-1].startswith("CA <code>"), True)
+    _st_reset()
+
+
+def test_owner_discovery_offers_notable_traders_or_both_and_each_runs_its_half():
+    """Dashboard Discovery offers the same three modes, served by the
+    vocabulary (never a TypeScript copy). POST /discovery/runs: "notable"
+    reads the holders and asks for no walk; no mode is "both" (today's run);
+    "traders" is the walk alone -- a TOPTRADERS run answered with the walk's
+    id, at the pool ONE market read decides -- and EVM is refused with the
+    walk's own reason. The traders-only walk's wallets reach All wallets as
+    traders, and its wallet check says the analysis is pending."""
+    # `_restores_admin_env` is defined further down the file: applied at
+    # call time, not as a decorator (a decorator runs at import).
+    _restores_admin_env(_scan_modes_discovery)()
+
+
+def _scan_modes_discovery():
+    import asyncio
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    client, H = _admin_client("scan_modes_dash.db")
+    _st_reset()
+    now = int(time.time())
+    voc = client.get("/admin/api/discovery/vocabulary", headers=H).json()
+    modes = {m["key"]: m for m in voc.get("modes") or []}
+    check("the vocabulary serves the three modes, both the default",
+          (sorted(modes), [k for k, m in modes.items() if m["default"]]),
+          (["both", "notable", "traders"], ["both"]))
+    check("traders is Solana only, with the walk's own reason for the rest",
+          (modes["traders"]["chains"],
+           "96 blocks" in (modes["traders"]["unsupported_why"] or "")),
+          (["solana"], True))
+    check("and the pool rule is served, never typed",
+          (voc["pool"]["default"], voc["pool"]["large"],
+           voc["pool"]["large_cap_usd"]), (30, 100, 50_000_000.0))
+    payload = _st_scan_result(_TT_MINT, now)
+    asked, spawned = [], []
+    real_req, real_read = wd.request_top_traders, wd.read_holders_and_token
+
+    def spy(*a, **k):
+        asked.append(k)
+        return real_req(*a, **k)
+
+    async def fake_read(chain, token, *, client=None):
+        return wd.rows_from_scan(payload)
+    wd.request_top_traders, wd.read_holders_and_token = spy, fake_read
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        r = client.post("/admin/api/discovery/runs", headers=H,
+                        json={"chain": "solana", "token": _TT_MINT,
+                              "mode": "notable"})
+        body = r.json()
+        check("notable: the holder run, no walk asked, the reason on the run",
+              (r.status_code, body.get("mode"), body["top_traders"]["state"],
+               len(asked), Q.for_run(body["run_id"]),
+               wd.run(body["run_id"])["scan_mode"]),
+              (200, "notable", "NOT_REQUESTED", 0, None, "notable"))
+        bad = client.post("/admin/api/discovery/runs", headers=H,
+                          json={"chain": "solana", "token": _TT_MINT,
+                                "mode": "banana"})
+        check("a mode that is none of them is refused", bad.status_code, 400)
+        evm = client.post("/admin/api/discovery/runs", headers=H,
+                          json={"chain": "ethereum", "token": "0x" + "cd" * 20,
+                                "mode": "traders"})
+        check("traders on an EVM token is refused with the walk's reason",
+              (evm.status_code, "96 blocks" in evm.text), (422, True))
+        calls, unstub = _tt_market({"marketCap": 72_000_000.0, "priceUsd": 1.2,
+                                    "source": "dexscreener"})
+        try:
+            t = client.post("/admin/api/discovery/runs", headers=H,
+                            json={"chain": "solana", "token": _TT_MINT,
+                                  "mode": "traders"})
+        finally:
+            unstub()
+        tb = t.json()
+        check("traders: the walk alone, answered with the walk's id, at the pool "
+              "its verified cap decides",
+              (t.status_code, tb.get("kind"), tb.get("mode"),
+               (tb.get("pool") or {}).get("size"), len(calls), len(spawned),
+               len(asked)),
+              (200, "top_traders_walk", "traders", 100, 1, 1, 0))
+        restore = _tt_stub(_tt_history()[0])
+        try:
+            asyncio.run(spawned[0])
+        finally:
+            restore()
+        run = client.get(f"/admin/api/discovery/runs/{tb['run_id']}",
+                         headers=H).json()
+        check("the walk opens as a walk, in traders mode, asked from Discovery",
+              (run.get("kind"), run.get("scan_mode"),
+               (run.get("token_context") or {}).get("asked_from"),
+               (run.get("top_traders") or {}).get("candidate_cap")),
+              ("top_traders_walk", "traders", "DISCOVERY_TRADERS", 100))
+        check("its check is the traders' own, and says the analysis is pending",
+              ((run.get("wallet_check") or {}).get("mode"),
+               ((run.get("wallet_check") or {}).get("outcome") or {}).get("code")),
+              ("traders", "PENDING"))
+        wd._DISCOVERED_CACHE.clear()
+        listed = client.get("/admin/api/discovery/wallets?found_as=trader"
+                            "&limit=200", headers=H).json()
+        check("its traders reach All wallets, found as trader",
+              (listed["total"] > 0,
+               all("trader" in x["found_as"].split("+") for x in listed["rows"])),
+              (True, True))
+        d = client.post("/admin/api/discovery/runs", headers=H,
+                        json={"chain": "solana", "token": _TT_MINT})
+        db_ = d.json()
+        check("no mode is 'both': holders AND the walk, asked at its own pool -- "
+              "answered by the wider walk just read",
+              (d.status_code, db_.get("mode"), asked[-1].get("source"),
+               tt.pool_size(asked[-1].get("pool")), db_["top_traders"]["state"]),
+              (200, "both", "DISCOVERY", 30, "REUSED"))
+    finally:
+        wd.request_top_traders, wd.read_holders_and_token = real_req, real_read
+        tt.SPAWN = None
+        _st_reset()
+
+
+def test_owner_pool_is_top_100_only_above_a_verified_50m_market_cap():
+    """Owner, 2026-10-11: "Top 30 traders by default; Top 100 when VERIFIED
+    current market cap > $50M" -- a CURRENT reading (`market_state`) whose
+    cap is a market cap: never an FDV, never a stale or birth-time figure.
+    Anything less stays at 30 and the run says why. Through the real /scan
+    path: the card names the pool the walk uses, and the request, the run's
+    link and the walk all carry that one decision."""
+    import asyncio
+    import commands  # noqa: F401  (installs the audit hooks)
+    from audit import command as ac
+    from data import engine
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    for k in ("TOPTRADERS_LARGE_POOL", "TOPTRADERS_LARGE_CAP_USD"):
+        os.environ.pop(k, None)
+    now = 1_760_000_000
+    big = {"marketCap": 72_000_000.0, "priceUsd": 1.2, "source": "dexscreener"}
+    p = tt.pool_for(big, read_at=now, now=now)
+    check("a current $72M cap is the 100 pool, said with its reading",
+          (p["size"], p["basis"], p["state"], "$72M" in p["why"],
+           "over $50M" in p["why"]), (100, "verified_mcap", "CURRENT", True, True))
+    edge = tt.pool_for(dict(big, marketCap=50_000_000.0), read_at=now, now=now)
+    check("exactly $50M is not OVER $50M: 30",
+          (edge["size"], "not over" in edge["why"]), (30, True))
+    fdv = tt.pool_for(dict(big, capIsFdv=True), read_at=now, now=now)
+    check("an FDV standing in for the cap stays 30, and says FDV",
+          (fdv["size"], fdv["basis"], "FDV" in fdv["why"]), (30, "fallback", True))
+    stale = tt.pool_for(big, read_at=now - 900, now=now)
+    check("a 15-minute-old reading is not current: 30, with its age",
+          (stale["size"], stale["state"], "15m old" in stale["why"]),
+          (30, "STALE", True))
+    nop = tt.pool_for({"marketCap": 72e6, "source": "dexscreener"},
+                      read_at=now, now=now)
+    check("a reading with no price is not verified", (nop["size"], nop["state"]),
+          (30, "PARTIAL"))
+    nocap = tt.pool_for({"priceUsd": 1.2}, read_at=now, now=now)
+    check("no cap reported is 30 -- never an FDV in its place",
+          (nocap["size"], "FDV is never used" in nocap["why"]), (30, True))
+    none = tt.pool_for(None, read_at=None)
+    check("no reading at all is 30, 'could not be read'",
+          (none["size"], none["why"]), (30, "market cap could not be read"))
+    summ = tt.pool_for({"mcap": 72e6, "price": 1.2, "market_source": "jupiter"},
+                       read_at=now, now=now)
+    summ_fdv = tt.pool_for({"mcap": 72e6, "price": 1.2, "mcap_is_fdv": True},
+                           read_at=now, now=now)
+    check("a scan summary (token_summary's keys) reads the same, FDV flag too",
+          (summ["size"], summ["source"], summ_fdv["size"]), (100, "jupiter", 30))
+    gecko = wd.token_summary({"market": {"marketCap": 1.0, "capIsFdv": True,
+                                         "source": "geckoterminal"}})
+    check("token_summary keeps the index and the FDV flag",
+          (gecko.get("mcap_is_fdv"), gecko.get("market_source"),
+           "mcap_is_fdv" in wd.token_summary({"market": {"marketCap": 1.0}})),
+          (True, "geckoterminal", False))
+
+    _scan_store("pool_large")
+    _st_reset()
+    t = int(time.time())
+    edits, spawned = [], []
+
+    def scan_with(market):
+        async def fake_scan(mint, params, paint):
+            res = _st_scan_result(mint, t)
+            res["market"] = market
+            return res
+        return fake_scan
+
+    async def fake_edit(client, tg, chat_id, mid, text, markup=None, preview=None):
+        edits.append(text)
+
+    async def fake_reply(client, chat_id, text, mid=None, markup=None):
+        return {"result": {"message_id": 5}}
+
+    async def no_chart(client, mint):
+        return None
+    last = "SELECT MAX(id) FROM discovery_runs WHERE source='TELEGRAM'"
+    saved = (ac.run_scan, ac._safe_edit, ac.record_scan, ac.scan_top_traders,
+             ac._scan_chart)
+    ac._safe_edit, ac._scan_chart = fake_edit, no_chart
+    ac.record_scan, ac.scan_top_traders = wd.record_scan, wd.scan_top_traders
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        ac.run_scan = scan_with(dict(big))
+        asyncio.run(ac.run(None, -100778, _TT_MINT, fake_reply, None,
+                           user_id=1, who={}))
+        big_card, big_run = edits[-1], engine.scalar(last)
+        ac.run_scan = scan_with(dict(big, capIsFdv=True))
+        asyncio.run(ac.run(None, -100778, "FdvOnlyMint" + "f" * 33, fake_reply,
+                           None, user_id=1, who={}))
+        fdv_card, fdv_run = edits[-1], engine.scalar(last)
+    finally:
+        (ac.run_scan, ac._safe_edit, ac.record_scan, ac.scan_top_traders,
+         ac._scan_chart) = saved
+    check("the large cap's card names the pool the walk will use",
+          ("Its <b>top 100 traders</b> are being read in the background"
+           in big_card, "top 30 traders" in big_card), (True, False))
+    check("an FDV-only reading keeps today's card, byte for byte",
+          "Its <b>top 30 traders</b> are being read in the background · good "
+          "wallets are reported in the home group" in fdv_card, True)
+    check("the queued request carries the card's decision",
+          tt.pool_size(engine.decode(Q.for_run(big_run)["pool"])), 100)
+    fb = wd.top_traders_of(fdv_run)
+    check("the FDV run says why it stayed at 30 (shown in the scan result)",
+          (fb["candidate_cap"], "FDV" in ((fb.get("pool") or {}).get("why") or "")),
+          (30, True))
+    out = asyncio.run(Q.drain())
+    walk = Q.for_run(big_run)["walk_run_id"]
+    ctx = engine.decode(engine.one("SELECT token_context FROM discovery_runs "
+                                   "WHERE id=?", (walk,))["token_context"])
+    check("the walk is opened at that pool",
+          (out["started"], tt.pool_size(ctx.get("pool"))), (1, 100))
+    txs, who = _tt_history()
+    restore = _tt_stub(txs)
+    try:
+        asyncio.run(spawned[0])
+    finally:
+        restore()
+        tt.SPAWN = None
+    res = tt.result(walk)
+    check("and walked at it: cap 100, the reason kept on the walk, 25 calls",
+          (res["candidate_cap"], res["pool"]["basis"], res["budget"]["max_calls"]),
+          (100, "verified_mcap", 25))
+    block = wd.top_traders_of(big_run)
+    check("the run's panel shows the walk's own pool",
+          (block["state"], block["candidate_cap"]), ("done", 100))
+    wd._DISCOVERED_CACHE.clear()
+    rows = {r["wallet"]: r for r in wd.discovered_wallets(
+        chain="solana", found_as="trader", limit=200)["rows"]}
+    a = (rows.get(who["A"]) or {}).get("trader") or {}
+    check("a walked trader's record names the /scan run that asked, and the door",
+          (a.get("discovery_run_id"), a.get("found_via")), (big_run, "/scan"))
+    _st_reset()
+
+
+def test_review_a_top_30_walk_is_never_reused_for_a_top_100_ask():
+    """A walk inside REUSE_SECONDS answers a new ask only when it was walked
+    at least that wide: reused, a 30 walk would hand a large cap's ask 30
+    candidates and call it done. A 100 walk answers a 30 ask (it holds those
+    30); a walk stored before the rule is a 30 walk. The typed Telegram
+    pre-check reuses only a walk known to answer any ask."""
+    import asyncio
+    from services import top_traders as tt
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    res, who, _ = _tt_run()               # a finished walk at the 30 pool
+    _st_reset()
+    now = int(time.time())
+    big = tt.pool_for({"marketCap": 72e6, "priceUsd": 1.2}, read_at=now)
+    small = tt.pool_for({"marketCap": 8e5, "priceUsd": 0.001}, read_at=now)
+    check("the stored walk is a 30 walk, on its verified reading",
+          (res["candidate_cap"], res["pool"]["basis"]), (30, "verified_mcap"))
+    rid = wd.start_run("solana", _TT_MINT, source="DASHBOARD")
+    wd.finish_run(rid, counts={})
+    spawned = []
+    tt.SPAWN = lambda coro: spawned.append(coro)
+
+    async def ask(pool):
+        return wd.request_top_traders("solana", _TT_MINT, discovery_run_id=rid,
+                                      source="DISCOVERY", pool=pool)
+    try:
+        got = asyncio.run(ask(big))
+        check("a scan's 100 ask beside a fresh 30 walk starts a walk -- no reuse",
+              (got["state"], got["reused"], got["run_id"] != res["run_id"],
+               len(spawned), tt.pool_size(got.get("pool"))),
+              ("RUNNING", False, True, 1, 100))
+        again = tt.start("solana", _TT_MINT, pool=small)
+        check("a 30 ask is still answered by the 30 walk",
+              (again["reused"], again["run_id"]), (True, res["run_id"]))
+        check("recent_run reads the pool",
+              (tt.recent_run("solana", _TT_MINT, min_pool=100),
+               (tt.recent_run("solana", _TT_MINT, min_pool=30) or {}).get("id")),
+              (None, res["run_id"]))
+        restore = _tt_stub(_tt_history()[0])
+        try:
+            asyncio.run(spawned[0])
+        finally:
+            restore()
+    finally:
+        tt.SPAWN = None
+    check("once walked, the 100 walk answers a 30 ask too",
+          (tt.recent_run("solana", _TT_MINT, min_pool=30) or {}).get("id"),
+          got["run_id"])
+    check("a walk stored before the rule is a 30 walk",
+          tt.pool_size(tt._stored_pool({"top_traders": {"state": "OK"}})), 30)
+    check("the typed pre-check: a 100 walk or a VERIFIED 30 answers; a 30 that "
+          "fell back, or predates the rule, does not",
+          (tt.reusable_for_any_ask({"pool": 100, "basis": "verified_mcap"}),
+           tt.reusable_for_any_ask({"pool": 30, "basis": "verified_mcap"}),
+           tt.reusable_for_any_ask({"pool": 30, "basis": "fallback"}),
+           tt.reusable_for_any_ask({"pool": 30, "basis": None}),
+           tt.reusable_for_any_ask(None)), (True, True, False, False, False))
+    _st_reset()
+
+
+def test_review_queued_riders_walk_at_the_largest_pool_asked():
+    """Every queued ask for the walked token rides the ONE walk -- and the
+    walk is walked at the WIDEST pool any of them asked (read before the
+    walk starts), so a large cap's ask behind a 30 ask still gets 100."""
+    import asyncio
+    from data import engine
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    _scan_store("riders_pool")
+    _st_reset()
+    now = int(time.time())
+    big = tt.pool_for({"marketCap": 72e6, "priceUsd": 1.2}, read_at=now)
+    small = tt.pool_for({"marketCap": 8e5, "priceUsd": 0.001}, read_at=now)
+
+    def run_row():
+        rid = wd.start_run("solana", _TT_MINT, source="TELEGRAM")
+        wd.finish_run(rid, counts={})
+        return rid
+    r1, r2, r3 = run_row(), run_row(), run_row()
+    # Recorded off the loop (as record_scan is): each waits, with its pool.
+    got = [wd.request_top_traders("solana", _TT_MINT, discovery_run_id=r,
+                                  source="SCAN", pool=p)
+           for r, p in ((r1, small), (r2, big), (r3, None))]
+    stored = [Q.for_run(r)["pool"] for r in (r1, r2, r3)]
+    check("all three wait, each with the pool it asked (none before the rule)",
+          ([g["state"] for g in got],
+           [tt.pool_size(engine.decode(s)) if s else None for s in stored]),
+          (["QUEUED"] * 3, [30, 100, None]))
+    spawned = []
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        out = asyncio.run(Q.drain())
+    finally:
+        tt.SPAWN = None
+    walks = {Q.for_run(r)["walk_run_id"] for r in (r1, r2, r3)}
+    wid = next(iter(walks))
+    ctx = engine.decode(engine.one("SELECT token_context FROM discovery_runs "
+                                   "WHERE id=?", (wid,))["token_context"])
+    check("ONE walk answers all three, at the widest pool any of them asked",
+          (out["started"], len(spawned), len(walks), tt.pool_size(ctx.get("pool"))),
+          (1, 1, 1, 100))
+    for c in spawned:
+        c.close()
+    _st_reset()
+
+
+def test_review_top_100_keeps_at_most_30_realised_extras_and_leaves_exchanges_out():
+    """Top 100 = more candidates, never 100 good wallets (owner, 2026-10-11),
+    and the backfill's scan line takes at most 130 from one walk: the 100 by
+    total P&L plus at most REALISED_EXTRA_MAX (30) realised winners below
+    that cut -- forty sellers below it are not all kept. An exchange is left
+    out and counted. At 30 the pool is today's union, unchanged."""
+    import asyncio
+    from services import top_traders as tt
+    t0 = 1_760_000_000
+    paper = [_tt_wallet(i) for i in range(120)]
+    sellers = [_tt_wallet(200 + i) for i in range(40)]
+    markers = [_tt_wallet(300 + i) for i in range(5)]
+    txs = []
+    for i, w in enumerate(paper):          # bought at $0.10 and held
+        txs.append(_tt_tx(f"pP{i}", t0 + 100 + i, w, "buy", 1000, sol=1.0))
+    for i, w in enumerate(sellers):        # +$20 realised, sold out
+        txs.append(_tt_tx(f"pS{i}a", t0 + 400 + i, w, "buy", 1000, sol=1.0))
+        txs.append(_tt_tx(f"pS{i}b", t0 + 800 + i, w, "sell", 1000, sol=1.2))
+    for i, w in enumerate(markers):        # the newest sales: the $0.30 mark
+        txs.append(_tt_tx(f"pM{i}a", t0 + 1000 + i, w, "buy", 1000, sol=1.0))
+        txs.append(_tt_tx(f"pM{i}b", t0 + 2000 + i, w, "sell", 1000, sol=3.0))
+    txs.append(_tt_tx("pX1", t0 + 50, _TT_BINANCE, "buy", 1000, sol=1.0))
+    txs.append(_tt_tx("pX2", t0 + 2100, _TT_BINANCE, "sell", 1000, sol=50.0))
+    txs.sort(key=lambda x: -x["timestamp"])
+    restore = _tt_stub(txs)
+    try:
+        trades = asyncio.run(tt.price_legs(tt.legs_of(txs, _TT_MINT)))
+    finally:
+        restore()
+    got = tt.rank(trades, _TT_MINT, limit=100)
+    kept = {r["wallet"] for r in got["rows"]}
+    check("the large pool is the top 100 by total, with its two cuts said",
+          (got["candidate_cap"], got["realised_cap"], got["by_total"]),
+          (100, 30, 100))
+    check("and at most 30 realised winners beside it -- not all forty sellers",
+          (got["realised_extra"] <= 30, len(got["rows"]) <= 130,
+           len(kept & set(sellers))), (True, True, 25))
+    check("the exchange is left out, and counted",
+          (_TT_BINANCE in kept, got["excluded_count"] >= 1), (False, True))
+    small = tt.rank(trades, _TT_MINT, limit=30)
+    check("at 30 the pool is today's union: 30 by total + 30 by realised",
+          (small["candidate_cap"], small["realised_cap"]), (30, 30))
+
+
+def test_owner_top_100_walk_budget_scales_and_stays_paced():
+    """A Top-100 walk reads more of the token's history -- 10 signature
+    calls + 9 + 6 parse calls, at most 25 Helius calls against today's 20 --
+    and a queued walk is still PACED (`BACKGROUND_PAUSE_S`), one at a time,
+    on the key the alerts use."""
+    import asyncio
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("SCAN_TOP_TRADERS", None)
+    for k in ("TOPTRADERS_LARGE_NEWEST_PAGES", "TOPTRADERS_LARGE_EARLIEST_PAGES",
+              "TOPTRADERS_NEWEST_PAGES", "TOPTRADERS_EARLIEST_PAGES",
+              "TOPTRADERS_SIG_CALLS", "TOPTRADERS_LARGE_POOL"):
+        os.environ.pop(k, None)
+    b30, b100 = tt.walk_budget(30), tt.walk_budget(100)
+    check("30 reads today's 10 + 6 + 4 = 20 calls; 100 reads 10 + 9 + 6 = 25",
+          ((b30["newest_pages"], b30["earliest_pages"], b30["max_calls"]),
+           (b100["newest_pages"], b100["earliest_pages"], b100["max_calls"])),
+          ((6, 4, 20), (9, 6, 25)))
+    _scan_store("budget_pool")
+    _st_reset()
+    now = int(time.time())
+    big = tt.pool_for({"marketCap": 72e6, "priceUsd": 1.2}, read_at=now)
+    rid = wd.start_run("solana", _TT_MINT, source="TELEGRAM")
+    wd.finish_run(rid, counts={})
+    wd.request_top_traders("solana", _TT_MINT, discovery_run_id=rid,
+                           source="SCAN", pool=big)
+    spawned, seen, calls = [], [], {}
+    real_walk = tt.walk_solana
+
+    async def spy(mint, **kw):
+        seen.append(kw)
+        return await real_walk(mint, **kw)
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    try:
+        asyncio.run(Q.drain())
+        tt.walk_solana = spy
+        restore = _tt_stub(_tt_history()[0], calls=calls)
+        try:
+            asyncio.run(spawned[0])
+        finally:
+            restore()
+    finally:
+        tt.walk_solana = real_walk
+        tt.SPAWN = None
+    kw = seen[0] if seen else {}
+    check("the queued walk reads at the large budget, PACED like every queued walk",
+          (kw.get("newest"), kw.get("earliest"), kw.get("pause_s")),
+          (9, 6, tt.BACKGROUND_PAUSE_S))
+    cov = tt.result(Q.for_run(rid)["walk_run_id"])["coverage"]
+    check("its coverage says the 15-page parse budget; the calls stay within 25",
+          (cov["parse_budget"], calls.get("sig", 0) + calls.get("parse", 0) <= 25,
+           cov["provider_calls"] <= 25), (15, True, True))
+    _st_reset()
+
+
+def test_owner_scan_outcome_never_presents_empty_as_success():
+    """Owner, 2026-10-11 (F): a finished scan says good wallets found (with
+    reasons) / none among notable holders / none from top traders / both
+    produced none / analysis pending / insufficient history -- never empty
+    as success, and never an unprocessed wallet called bad. Through
+    `run(id)["wallet_check"]` (`run_check`), the run page's own read."""
+    from data import engine
+    from services import top_traders_queue as Q, wallet_backfill as WB
+    from services import wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+    c = wd.run(rid)["wallet_check"]
+    o = c["outcome"]
+    check("a good wallet found: the split by role, and what is still pending",
+          (o["code"], o["text"], o["parts"]),
+          ("GOOD_FOUND",
+           "1 good wallet found (1 among notable holders, 1 among top traders)",
+           ["3 still being analysed"]))
+    roles = {k: (v["found"], v["judged"], v["good"], v["pending"])
+             for k, v in c["by_role"].items()}
+    check("the split is inclusive; the wallet found both ways is judged once",
+          (c["mode"], c["overlap"], c["found"], roles),
+          ("both", 1, 7, {"holders": (6, 2, 1, 2), "traders": (2, 1, 1, 1)}))
+    g = c["good_wallets"][0]
+    check("a good wallet says why it passes",
+          (g["wallet"], g["found_as"], bool(g["label"]), bool(g["why"])),
+          (w["G"], "holder+trader", True, True))
+    engine.execute("DELETE FROM wallet_roster", write=True)
+    o = wd.run_check(rid)["outcome"]
+    check("nothing good while three are unread is PENDING -- never 'none'",
+          (o["code"], o["text"], any("not yet queued" in p for p in o["parts"]),
+           any("queued for a history read" in p for p in o["parts"])),
+          ("PENDING", "Analysis pending: 3 of 7 wallets not judged yet", True,
+           True))
+    WB.request("solana", w["N"], priority=3, reason="test",
+               requested_by="discovery", scan=True)
+    for k in ("Q", "T", "N"):
+        engine.execute("UPDATE wallet_backfills SET state='COMPLETE', "
+                       "finished_ts=? WHERE wallet=?", (int(time.time()), w[k]),
+                       write=True)
+    c = wd.run_check(rid)
+    o = c["outcome"]
+    check("all processed, none good: NONE_BOTH, judged counted, thin history "
+          "said apart -- never folded into 'not good'",
+          (o["code"], o["text"].startswith("Neither notable holders nor top "
+                                           "traders produced a good wallet"),
+           "(2 judged)" in o["text"], c["pending"],
+           any("insufficient" in p for p in o["parts"])),
+          ("NONE_BOTH", True, True, 0, True))
+    wd._set_scan_mode(rid, "notable")
+    c = wd.run_check(rid)
+    check("notable holders only: the token's traders are not this run's",
+          (c["mode"], c["traders"], c["by_role"]["traders"]["found"],
+           c["outcome"]["code"],
+           c["outcome"]["text"].startswith("No good wallets among notable holders")),
+          ("notable", 0, 0, "NONE_HOLDERS", True))
+    wc = wd.run_check(wid)
+    check("the walk's own check is the traders' sentence",
+          (wc["mode"], wc["outcome"]["code"],
+           wc["outcome"]["text"].startswith("No good wallets from top traders")),
+          ("traders", "NONE_TRADERS", True))
+    tok2 = "ThinTok" + "t" * 37
+    r2 = wd.start_run("solana", tok2, source="DASHBOARD")
+    wd.analyse("solana", tok2, [{"address": w["F"], "labels": [], "usd": 3_000.0,
+                                 "rank": 1, "scan": {"worth_usd": 150_000}}],
+               run_id=r2, queue_history=False,
+               extra_stages={"scan_mode": "notable"})
+    c2 = wd.run_check(r2)
+    check("only a failed read: INSUFFICIENT_HISTORY, never 'not good'",
+          (c2["found"], c2["outcome"]["code"], c2["outcome"]["parts"]),
+          (1, "INSUFFICIENT_HISTORY", ["1 history read failed"]))
+    wd._set_scan_mode(r2, "both")
+    Q.enqueue(r2, "solana", tok2, origin=Q.DISCOVERY)
+    c2 = wd.run_check(r2)
+    check("its top traders still queued: PENDING, whatever the holders say",
+          (c2["walk"]["state"], c2["outcome"]["code"], c2["outcome"]["text"]),
+          ("queued", "PENDING",
+           "Analysis pending: top traders are still being walked"))
+    tok3 = "EmptyTok" + "e" * 36
+    r3 = wd.start_run("solana", tok3, source="DASHBOARD")
+    wd.analyse("solana", tok3, [], run_id=r3, queue_history=False,
+               extra_stages={"scan_mode": "both"})
+    wd.link_top_traders(r3, {"state": "UNSUPPORTED",
+                             "why": "no free source of past swaps"})
+    c3 = wd.run_check(r3)
+    check("nothing kept is NO_CANDIDATES -- not success, not 'no good wallets' "
+          "-- and the trader half's reason is said",
+          (c3["found"], c3["outcome"]["code"], c3["outcome"]["text"],
+           c3["outcome"]["parts"]),
+          (0, "NO_CANDIDATES", "No candidate wallets: no notable holder was kept",
+           ["top traders unavailable: no free source of past swaps"]))
+
+
+def test_owner_a_wallet_found_as_holder_and_trader_is_read_and_judged_once():
+    """Owner, 2026-10-11 (E): "a wallet never gets conflicting verdicts by
+    discovery method". A wallet found as a holder AND as a top trader is one
+    history read, one verdict, one All-wallets row (holder+trader, both
+    ranks) -- and All wallets, the walk's panel and the run's wallet check
+    each read the ONE verdict view (`_verdict_states`), so they agree. The
+    dedupe deletes no source evidence."""
+    from data import engine
+    from services import wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+    G = w["G"]
+    check("one history read and one verdict for the wallet found both ways",
+          (engine.scalar("SELECT COUNT(*) FROM wallet_backfills WHERE wallet=?",
+                         (G,)),
+           engine.scalar("SELECT COUNT(*) FROM wallet_verdicts WHERE wallet=?",
+                         (G,))), (1, 1))
+    calls = []
+    real = wd._verdict_states
+
+    def spy(pairs, **kw):
+        calls.append(len(pairs))
+        return real(pairs, **kw)
+    wd._verdict_states = spy
+    try:
+        wd._DISCOVERED_CACHE.clear()
+        listed = {r["wallet"]: r for r in wd.discovered_wallets(
+            chain="solana", limit=200)["rows"]}
+        n_list = len(calls)
+        panel = {r["wallet"]: r for r in wd.top_traders_of(rid)["rows"]}
+        n_panel = len(calls) - n_list
+        chk = wd.run_check(rid)
+        n_check = len(calls) - n_list - n_panel
+    finally:
+        wd._verdict_states = real
+    row = listed[G]
+    check("ONE row: holder+trader, with both ranks",
+          (row["found_as"], row["holder_rank"], row["trader"]["rank"]),
+          ("holder+trader", 1, 2))
+    check("All wallets, the walk panel and the run check each read the ONE view",
+          (n_list >= 1, n_panel >= 1, n_check >= 1), (True, True, True))
+    named = {x["wallet"]: x for x in chk["good_wallets"]}
+    check("and agree: GOOD, on the same label, everywhere",
+          (row["verdict_state"], panel[G]["verdict_state"], G in named,
+           row["verdict_label"] == panel[G]["verdict_label"]
+           == named.get(G, {}).get("label")), ("GOOD", "GOOD", True, True))
+    check("a holder-only and a trader-only wallet read the same way on each",
+          (listed[w["B"]]["verdict_state"], listed[w["T"]]["verdict_state"],
+           panel[w["T"]]["verdict_state"]), ("NOT_GOOD", "NOT_JUDGED", "NOT_JUDGED"))
+    check("the dedupe keeps every source row: the scan's and the walk's",
+          (engine.scalar("SELECT COUNT(*) FROM discovery_wallets WHERE wallet=? "
+                         "AND run_id=?", (G, rid)),
+           engine.scalar("SELECT COUNT(*) FROM wallet_plays WHERE wallet=?",
+                         (G,))), (1, 1))
+
+
+def test_owner_every_found_wallet_record_carries_its_provenance():
+    """Owner, 2026-10-11 (E): every wallet record exposes its canonical
+    address and chain, how and where it was found (each scan / Discovery run
+    / walk with its run id), its originating token, first and last
+    observation, holder and trader ranks, history coverage, and its verdict
+    with the reason it passes or fails -- on All wallets and in its export."""
+    from services import wallet_discovery as wd, wallet_export as WX
+    rid, wid, w = _good_scan_fixture()
+    rows = {r["wallet"]: r for r in wd.discovered_wallets(
+        chain="solana", limit=200)["rows"]}
+    g = rows[w["G"]]
+    kinds = {(e["kind"], e["run_id"]) for e in g["found_from"] or []}
+    check("found from: the Discovery run that kept it and the walk that ranked "
+          "it, each with its run id",
+          (("discovery", rid) in kinds, ("top_traders", wid) in kinds),
+          (True, True))
+    check("canonical chain + address, the originating token, both roles' ranks",
+          (g["chain"], g["wallet"], g["found_on"]["token"], g["holder_rank"],
+           g["trader"]["rank"], g["trader"]["run_id"]),
+          ("solana", w["G"], "GoodTok" + "k" * 37, 1, 2, wid))
+    check("first and last observation, from the one wallet registry",
+          (g["first_seen"] is not None, g["last_seen"] is not None,
+           (g["first_seen"] or 0) <= (g["last_seen"] or 0)), (True, True, True))
+    check("its verdict and the reason it passes, with its evidence",
+          (g["verdict_state"], bool(g["verdict_label"]), bool(g["verdict_reason"]),
+           g["evidence_state"] is not None), ("GOOD", True, True, True))
+    b = rows[w["B"]]
+    check("and the reason one fails, in the roster rule's own words",
+          (b["verdict_state"], bool(b["verdict_label"]), bool(b["verdict_reason"])),
+          ("NOT_GOOD", True, True))
+    q = rows[w["Q"]]
+    check("an unjudged wallet says why -- never a verdict",
+          (q["verdict_state"], q["verdict_label"], q["verdict_reason"]),
+          ("NOT_JUDGED", None, "history not read yet"))
+    check("history coverage rides with the verdict",
+          ("coverage_mode" in g, "history_complete" in g), (True, True))
+    head = WX.discovered_csv(WX.gather_discovered(chain="solana")).splitlines()[0]
+    check("the export carries the same provenance",
+          [x for x in ("verdict label", "verdict reason", "history coverage",
+                       "found from", "trader found by run") if x not in head], [])
+
+
+def test_dashboard_discovery_mode_control_reads_the_served_modes():
+    """The Discovery page's mode control is built from the served modes and
+    sends the one chosen; the wallet check draws the outcome sentence and
+    the split by role; the pool rule's numbers are the server's."""
+    import io
+    src = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the mode control is built from the served modes and sends the choice",
+          ("vocab?.modes" in src, "mode: modeKey" in src,
+           '<Segmented label="Find"' in src), (True, True, True))
+    check("a mode a chain cannot run is greyed with the server's reason",
+          "m.unsupported_why" in src, True)
+    check("the wallet check draws the outcome and the split by role",
+          ("out.text" in src, 'role("traders", "Top traders")' in src),
+          (True, True))
+    check("the pool rule's numbers are the server's, never typed",
+          ("vocab.pool.large_cap_usd" in src, "50M" in src, "50,000,000" in src,
+           "top 100" in src.lower()), (True, False, False, False))
+
+
 def test_the_scan_paths_ask_for_scan_reads():
     """The scan exemption is only real if the scan paths ASK for it: a guard
     nothing invokes passed its own test for four releases. A Telegram /scan
@@ -44037,12 +44870,22 @@ def _tt_history():
 
 
 def _tt_stub(txs, *, more=False, calls=None):
-    """Stub the Helius walk and the hourly SOL price. Returns restore()."""
+    """Stub the Helius walk, the hourly SOL price and the one market read a
+    typed walk makes for its pool (`top_traders.read_pool`: a small cap, so
+    the pool stays 30). Returns restore()."""
     from providers import solana_history as sh, prices as pp
     from providers.core import Result, OK as ROK
+    from audit import market as _mk
     calls = calls if calls is not None else {}
     by_sig = {t["signature"]: t for t in txs}
     saved = (sh.signature_block, sh.parse_page, pp.native_prices)
+    saved_market = _mk.market_for
+
+    async def market_for(client, mint, *a, **kw):
+        calls["market"] = calls.get("market", 0) + 1
+        return {"marketCap": 820_000.0, "priceUsd": 0.00082,
+                "source": "dexscreener"}
+    _mk.market_for = market_for
 
     async def sig_block(addr, *, before=None, limit=1000):
         calls["sig"] = calls.get("sig", 0) + 1
@@ -44066,6 +44909,7 @@ def _tt_stub(txs, *, more=False, calls=None):
 
     def restore():
         sh.signature_block, sh.parse_page, pp.native_prices = saved
+        _mk.market_for = saved_market
     return restore
 
 
@@ -44266,12 +45110,23 @@ def test_the_top_traders_get_route_never_calls_a_provider():
     spawned = []
     tt.SPAWN = lambda coro: spawned.append(coro)
     try:
-        r = client.post("/admin/api/toptraders/runs", headers=H,
-                        json={"token": _TT_MINT})
+        # The POST makes ONE market read for the pool (30, or 100 above a
+        # verified $50M cap; owner, 2026-10-11) -- never a Helius call.
+        mcalls, unstub = _tt_market({"marketCap": 820_000.0,
+                                     "priceUsd": 0.00082})
+        try:
+            r = client.post("/admin/api/toptraders/runs", headers=H,
+                            json={"token": _TT_MINT})
+        finally:
+            unstub()
         body = r.json()
         check("the POST answers with a run id before any walk",
               (r.status_code, bool(body.get("run_id")), body.get("reused"),
                len(spawned)), (200, True, False, 1))
+        check("after one market read, its pool said with the reason",
+              (len(mcalls), (body.get("pool") or {}).get("size"),
+               "not over" in ((body.get("pool") or {}).get("why") or "")),
+              (1, 30, True))
         restore = _tt_stub(txs)
         try:
             asyncio.run(spawned[0])            # the background walk, finished
@@ -54745,10 +55600,15 @@ def test_a_run_counts_the_good_wallets_its_scan_found():
            chk["read"] + chk["waiting"] + chk["failed"] + chk["not_queued"]),
           (3, 2, 1, 1, 7))
     check("judged and good", (chk["judged"], chk["good"]), (2, 1))
-    check("the good ones are named, with how they were found",
-          chk["good_wallets"],
-          [{"chain": "solana", "wallet": w["G"], "found_as": "holder",
+    # Owner, 2026-10-11 (E/F): a good wallet names BOTH roles it was found
+    # in (G is a kept holder and a walked trader) and the reason it passes.
+    check("the good ones are named, with how they were found and why",
+          [{k: g[k] for k in ("chain", "wallet", "found_as", "label")}
+           for g in chk["good_wallets"]],
+          [{"chain": "solana", "wallet": w["G"], "found_as": "holder+trader",
             "label": "CONSISTENT"}])
+    check("and the reason is the roster's own", bool(chk["good_wallets"][0]["why"]),
+          True)
     check("the walk's own run checks its traders",
           {k: wd.run(wid)["wallet_check"][k]
            for k in ("found", "holders", "traders", "good")},

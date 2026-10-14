@@ -9,8 +9,9 @@ one entry point both callers use; this module owns what happens to a request
 the moment it cannot start at once.
 
 ONE WALK AT A TIME, AND NOTHING DROPPED
-    A walk spends up to 20 Helius calls on the key the wallet webhooks run
-    on, so `top_traders` refuses a second one while one runs (BUSY). A
+    A walk spends up to 20 Helius calls (25 at the large pool: 100 above a
+    verified $50M cap, `top_traders.walk_budget`) on the key the wallet
+    webhooks run on, so `top_traders` refuses a second one while one runs (BUSY). A
     request that meets BUSY -- or that arrives off the event loop, which is
     where a Telegram /scan records itself (`asyncio.to_thread`) -- is
     written to `top_traders_requests` as QUEUED and drained:
@@ -46,7 +47,14 @@ QUEUED, RUNNING, DONE, FAILED = "QUEUED", "RUNNING", "DONE", "FAILED"
 #: Where a request came from, as the walk records it (`asked_from`) and the
 #: pages print it.
 SCAN, DISCOVERY = "SCAN", "DISCOVERY"
+#: A traders-only ask (`/scan <CA> traders`, Discovery's "Top traders only"):
+#: a walk somebody typed through the scan door, so it is listed with its
+#: scan's traders on All wallets (`wallet_discovery._discovery_traders`).
+SCAN_TRADERS, DISCOVERY_TRADERS = "SCAN_TRADERS", "DISCOVERY_TRADERS"
+TRADERS_ORIGINS = (SCAN_TRADERS, DISCOVERY_TRADERS)
 ORIGIN_LABELS = {SCAN: "/scan", DISCOVERY: "Discovery",
+                 SCAN_TRADERS: "/scan traders",
+                 DISCOVERY_TRADERS: "Discovery (traders)",
                  "TELEGRAM": "/toptraders", "DASHBOARD": "Top Traders page"}
 
 #: Seconds between one walk finishing and the next queued one starting: the
@@ -74,15 +82,18 @@ def origin_label(origin: str | None) -> str | None:
 
 @safe(None)
 def enqueue(discovery_run_id: int, chain: str, token: str, *, origin: str,
-            identity: dict | None = None) -> dict | None:
+            identity: dict | None = None,
+            pool: dict | None = None) -> dict | None:
     """One QUEUED request for this discovery run (idempotent on the run).
-    Returns the stored row, or None when the store would not take it."""
+    Returns the stored row, or None when the store would not take it.
+    `pool` is the asking scan's decision (`top_traders.pool_for`)."""
     engine.execute(
         "INSERT INTO top_traders_requests(discovery_run_id,chain,token,origin,"
-        "identity,state,requested_at) VALUES(?,?,?,?,?,?,?) "
+        "identity,state,requested_at,pool) VALUES(?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain, discovery_run_id) DO NOTHING",
         (int(discovery_run_id), chain, norm_address(chain, token), origin,
-         engine.encode(identity) if identity else None, QUEUED, _now()),
+         engine.encode(identity) if identity else None, QUEUED, _now(),
+         engine.encode(pool) if pool else None),
         write=True)
     return engine.one("SELECT * FROM top_traders_requests "
                       "WHERE discovery_run_id=?", (int(discovery_run_id),))
@@ -91,19 +102,21 @@ def enqueue(discovery_run_id: int, chain: str, token: str, *, origin: str,
 @safe(None)
 def record_started(discovery_run_id: int, chain: str, token: str, *,
                    origin: str, walk_run_id: int, reused: bool,
-                   identity: dict | None = None) -> dict | None:
+                   identity: dict | None = None,
+                   pool: dict | None = None) -> dict | None:
     """A request answered at once (a walk started, or a recent one reused):
     still a row, because the row is the link the Discovery list reads."""
     t = _now()
     engine.execute(
         "INSERT INTO top_traders_requests(discovery_run_id,chain,token,origin,"
         "identity,state,requested_at,started_at,finished_at,walk_run_id,"
-        "reused) VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+        "reused,pool) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain, discovery_run_id) DO NOTHING",
         (int(discovery_run_id), chain, norm_address(chain, token), origin,
          engine.encode(identity) if identity else None,
          DONE if reused else RUNNING, t, t, t if reused else None,
-         int(walk_run_id), 1 if reused else 0), write=True)
+         int(walk_run_id), 1 if reused else 0,
+         engine.encode(pool) if pool else None), write=True)
     return engine.one("SELECT * FROM top_traders_requests "
                       "WHERE discovery_run_id=?", (int(discovery_run_id),))
 
@@ -232,14 +245,34 @@ def waiting() -> int:
                              "WHERE state=?", (QUEUED,), default=0) or 0)
 
 
+def widest_pool(rows: list) -> dict | None:
+    """The largest pool any of these requests asked for (a request stored
+    before the rule asked 30): the one walk that answers them all is walked
+    that wide, so a large cap's ask riding behind a 30 ask still gets 100."""
+    from services import top_traders as TT
+    best = None
+    for r in rows:
+        p = r.get("pool")
+        p = engine.decode(p) if not isinstance(p, dict) else p
+        if isinstance(p, dict) and (best is None
+                                    or TT.pool_size(p) > TT.pool_size(best)):
+            best = p
+    return best
+
+
 def start_one(row: dict) -> str:
     """Start (or answer) one claimed request. Returns 'started', 'reused',
     'busy' or 'failed'. Synchronous from `top_traders.start` to the spawn,
-    so on one event loop nothing can claim the walk slot in between."""
+    so on one event loop nothing can claim the walk slot in between.
+
+    The riders are read BEFORE the walk starts, and the walk (or the walk
+    reused) is the widest pool among them all (`widest_pool`)."""
     from services import top_traders as TT
     identity = engine.decode(row.get("identity")) or None
+    riders = _riders(row["chain"], row["token"], row["id"])
+    pool = widest_pool([row, *riders])
     st = TT.start(row["chain"], row["token"], source=row.get("origin") or SCAN,
-                  identity=identity,
+                  identity=identity, pool=pool,
                   context={"discovery_run_id": int(row["discovery_run_id"])})
     t = _now()
     if st.get("state") == TT.BUSY:
@@ -253,7 +286,6 @@ def start_one(row: dict) -> str:
         return "failed"
     wid = int(st["run_id"])
     reused = bool(st.get("reused"))
-    riders = _riders(row["chain"], row["token"], row["id"])
     for r in [row, *riders]:
         if reused:
             _set(r["id"], state=DONE, walk_run_id=wid, reused=1,

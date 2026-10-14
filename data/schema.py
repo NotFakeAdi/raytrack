@@ -2446,8 +2446,13 @@ CREATE TABLE IF NOT EXISTS top_traders_requests (
   walk_run_id      INT_,
   reused           BOOL_ NOT NULL DEFAULT 0,
   error            TEXT_,
+  pool             JSON_,
   UNIQUE (chain, discovery_run_id)
 )"""
+# `pool` is the asking scan's pool decision (`top_traders.pool_for`: 30, or
+# 100 above a verified $50M market cap, with its reason). A queued ask
+# carries it so the walk that answers it -- riders included -- is walked at
+# the largest pool asked. NULL on a request stored before the rule (= 30).
 INDEXES = [
     # RayTrack 2.0. Each serves a query the engine makes on every pass: the
     # activity worker asks "is this wallet tracked", the watch worker asks

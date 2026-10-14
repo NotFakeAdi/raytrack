@@ -1331,7 +1331,14 @@ def scan_top_traders_line(tt: dict | None) -> str:
     # another one (one at a time), and the card cannot know how long.
     when = ("were read in the last half hour" if tt.get("recent")
             else "are being read in the background")
-    return (f"Its <b>top 30 traders</b> {when} · good wallets are "
+    # The pool the walk will use: 30, or 100 when the scan's own reading
+    # verified a current market cap over $50M (`top_traders.pool_for`). The
+    # card names the number the walk uses -- byte-identical to before at 30.
+    try:
+        size = int(((tt.get("pool") or {}).get("size")) or 30)
+    except (TypeError, ValueError, AttributeError):
+        size = 30
+    return (f"Its <b>top {size} traders</b> {when} · good wallets are "
             f"reported in the home group")
 
 
@@ -4911,13 +4918,14 @@ def top_traders_card(res: dict, page: int = 0) -> str:
                       basis)]
         L += [_tt_row(r, chain) for r in part]
     cap = res.get("candidate_cap") or 30
+    rcap = res.get("realised_cap") or cap
     # Kept SHORT: the notes are one element, and a card of ten long rows
     # leaves them about 800 characters before fit() drops the whole block.
     notes = [
         ("Ranked by total P&amp;L on <b>this token only</b> — realised + "
          "open bag (unrealised, " + _tt_mark_note(mk) + ")"
          # Only a walk ranked over the union says so (`by_total` stored).
-         + (f"; the top {cap} by realised stay in too."
+         + (f"; the top {rcap} by realised stay in too."
             if res.get("by_total") is not None else ".")
          if by_total else
          "Ranked by realised P&amp;L on <b>this token only</b>.")
@@ -4933,6 +4941,15 @@ def top_traders_card(res: dict, page: int = 0) -> str:
         " only if the wallet's own record is measured and not poor. Entry "
         "and exit are against the low and the high read.",
     ]
+    # The pool's basis, once (owner, 2026-10-11): 100 only above a verified
+    # $50M market cap -- more candidates, never 100 good wallets -- and a
+    # fallback to 30 says why. The common case (a verified cap under the
+    # line) says nothing: the notes are one element near its budget, and a
+    # walk from before the rule has no reason to give.
+    pool = res.get("pool") if isinstance(res.get("pool"), dict) else {}
+    if pool.get("why") and (pool.get("basis") == "fallback"
+                            or int(cap or 30) > 30):
+        notes.append(f"Top {cap}: {esc(str(pool['why']))}.")
     cv = res.get("coverage") or {}
     if cv and not cv.get("complete"):
         notes.append("Partial walk: a wallet whose trades fell outside what "

@@ -993,6 +993,11 @@ table.compare tr.group td { padding-top: 14px; }
 .discover-input select { background: var(--bg); border: 1px solid var(--line);
   color: var(--text); border-radius: 8px; padding: 0 8px; height: 38px; font-size: 13px; }
 .discover-input button { height: 38px; }
+/* The scan mode under the input (notable holders + top traders / notable
+   only / top traders only): one row, wrapping on a phone. */
+.discover-mode { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+  margin-top: 10px; }
+.discovery-outcome { margin: 0 0 6px; }
 
 /* --- rule cards (§31) --------------------------------------------------- */
 /* One rule per card rather than a table: each is a sentence to read, and a

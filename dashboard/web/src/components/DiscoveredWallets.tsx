@@ -90,6 +90,23 @@ interface Row {
   verdict_state?: "GOOD" | "NOT_GOOD" | "NOT_JUDGED" | null;
   /** Why a NOT_JUDGED wallet is waiting ("history not read yet", ...). */
   verdict_why?: string | null;
+  /** Owner, 2026-10-11 (E): the one engine's words for the verdict --
+   *  the roster's label and reason for GOOD, `wallet_roster.judge`'s for
+   *  NOT_GOOD -- how much history backs it, and when RayTrack first and
+   *  last observed the wallet. Absent on an older server. */
+  verdict_label?: string | null;
+  verdict_reason?: string | null;
+  evidence_state?: string | null;
+  coverage_mode?: string | null;
+  history_complete?: boolean | null;
+  first_seen?: number | null;
+  last_seen?: number | null;
+  /** Every scan / Discovery run / walk that found it, with run ids (page
+   *  slice only; null when the read failed -- unknown, never "nowhere"). */
+  found_from?: { kind: string; label: string; token: string | null;
+                 symbol: string | null; rank: number | null;
+                 run_id: number | null; at: number | null }[] | null;
+  found_from_text?: string | null;
   /** The holder's scan-time group (whales / rich / dormants / freshies);
    *  traders have no size category, so none. */
   group?: string | null;
@@ -134,12 +151,22 @@ function Verdict({ r }: { r: Row }) {
     return <DataState state="unknown" note="This server does not report a verdict on this list yet." />;
   }
   const [w, tone] = VERDICT_WORD[r.verdict_state] ?? [r.verdict_state.toLowerCase(), "muted"];
+  // The verdict's own words, passing or failing (`_verdict_states`), and
+  // what backs it -- in the chip's hover, no new column.
+  const backing = [r.evidence_state && `evidence ${r.evidence_state.toLowerCase()}`,
+                   r.coverage_mode && `history ${r.coverage_mode.replace(/_/g, " ")}`
+                     + (r.history_complete ? " (complete)" : "")]
+    .filter(Boolean) as string[];
   const why = r.verdict_state === "NOT_JUDGED"
     ? [r.verdict_why || "no reason recorded"]
-    : r.verdict_state === "GOOD" ? ["on the good-wallet roster"] : undefined;
+    : r.verdict_state === "GOOD"
+      ? ["on the good-wallet roster", ...(r.verdict_label ? [r.verdict_label] : []),
+         ...(r.verdict_reason ? [r.verdict_reason] : []), ...backing]
+      : [...(r.verdict_label ? [r.verdict_label] : []),
+         ...(r.verdict_reason ? [r.verdict_reason] : []), ...backing];
   return (
     <span className="stack">
-      <VerdictChip label="Verdict" state={w} tone={tone} why={why} />
+      <VerdictChip label="Verdict" state={w} tone={tone} why={why.length ? why : undefined} />
       {r.verdict_state === "NOT_JUDGED" && (
         <span className="muted small">{r.verdict_why || "no reason recorded"}</span>
       )}
@@ -175,7 +202,7 @@ function FoundAs({ r }: { r: Row }) {
       )}
       {trader && (
         <Badge tone={r.trader?.strong ? "ok" : "muted"}
-               title={`One of the top 30 traders of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`
+               title={`Top trader #${r.trader?.rank ?? "?"} of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`
                       + (r.trader?.strong ? " — a strong play" : "")
                       + ((r.trader?.tokens ?? 0) > 1 ? ` · trader on ${r.trader?.tokens} walked tokens` : "")}>
           trader{r.trader?.rank != null ? ` #${r.trader.rank}` : ""}
@@ -241,7 +268,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
         </span>
       ) },
     { key: "found_as", label: "Found as",
-      hint: "How the wallet was found: a top HOLDER a scan kept, one of the top 30 TRADERS of a token a /scan or Discovery run walked, a /WATCH alert on a watched token -- or several. Why it was found, never whether it is good.",
+      hint: "How the wallet was found: a top HOLDER a scan kept, one of the top TRADERS of a token a /scan or Discovery run walked, a /WATCH alert on a watched token -- or several. Why it was found, never whether it is good.",
       cell: (r) => <FoundAs r={r} /> },
     { key: "verdict", label: "Verdict",
       hint: "Good: on the good-wallet roster (a consistent or proven trader, not marked poor, do-not-follow or not a trader). Not judged yet always says why; waiting is never not good.",
@@ -254,7 +281,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
               {r.because ?? "named by a /watch alert"}
             </span>
         : partsOf(r)[0] === "trader"
-          ? <span className="small" title="Found by the token's top-30 walk; a holder scan never read its wallet worth">
+          ? <span className="small" title="Found by the token's top-traders walk; a holder scan never read its wallet worth">
               {r.trader?.realised_usd != null
                 ? <span className={r.trader.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.trader.realised_usd)}</span>
                 : <span className="muted" title={noRealised(r.trader).why}>{noRealised(r.trader).word}</span>}
@@ -275,7 +302,12 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
       cell: (r) => (
         <span>
           <TokenLink chain={r.chain} token={r.found_on.token} symbol={r.found_on.symbol} />
-          <span className="muted small"> · {r.found_at ? `${ago(r.found_at)} ago` : "—"}{r.runs > 1 ? ` · ${r.runs} scans` : ""}</span>
+          <span className="muted small"
+                title={[r.first_seen ? `first observed ${ago(r.first_seen)} ago` : null,
+                        r.last_seen ? `last observed ${ago(r.last_seen)} ago` : null,
+                        r.found_from_text ? `found from: ${r.found_from_text}` : null]
+                  .filter(Boolean).join(" · ") || undefined}>
+            {" "}· {r.found_at ? `${ago(r.found_at)} ago` : "—"}{r.runs > 1 ? ` · ${r.runs} scans` : ""}</span>
           {partsOf(r).includes("holder") && partsOf(r).includes("trader") && r.trader && r.trader.token !== r.found_on.token && (
             <div className="muted small">
               trader on <TokenLink chain={r.chain} token={r.trader.token} symbol={r.trader.symbol} />
@@ -314,7 +346,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   return (
     <Panel
       title={`${num(live.data?.total)} wallets found`}
-      note="Every wallet a Discovery scan kept as a top holder — freshie, dormant, whale, or $100K+ in wallet, holding or stables — the top 30 traders of every token a /scan or Discovery run walked, and every wallet a /watch alert named on a watched token, once each. Opening one reads its history if it has not been read."
+      note="Every wallet a Discovery scan kept as a top holder — freshie, dormant, whale, or $100K+ in wallet, holding or stables — the top traders of every token a /scan or Discovery run walked (a traders-only scan included), and every wallet a /watch alert named on a watched token, once each. Opening one reads its history if it has not been read."
       actions={<>
         {/* THE DEFAULT VIEW'S OWN EXPORT. The page opens here, and its
             only menu exported the OTHER view -- a file about different
@@ -357,7 +389,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
             empty={verdict !== "all" || group !== "all"
               ? "No wallet matches these filters."
               : foundAs === "trader"
-              ? "No trader yet. Every /scan or Discovery run on a Solana token walks its top 30 traders; they land here when the walk finishes."
+              ? "No trader yet. Every /scan or Discovery run on a Solana token walks its top traders; they land here when the walk finishes."
               : foundAs === "watch"
               ? "No /watch alert has named a wallet yet. When a watched token's buyer trips a judge, the wallet lands here with the token."
               : "No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here."}>

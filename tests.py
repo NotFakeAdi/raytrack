@@ -4214,8 +4214,11 @@ def test_a_used_up_helius_allowance_is_skipped_not_retried_2748_times():
               DA._helius_quota()["state"], HQ.EXHAUSTED)
         tsx = open("dashboard/web/src/pages/Health.tsx",
                    encoding="utf-8").read()
+        # 2026-10-15 (the 2026-10-14 UX brief, adopt-system): the banner is
+        # the shared provider block, in pages/OpsCommon.tsx so Providers
+        # concludes from the SAME reading; Health still draws it.
         check("and draws it as a banner",
-              ("<HeliusQuotaBanner q={live.data?.providers?.helius_quota}"
+              ("<HeliusQuotaBlocks q={live.data?.providers?.helius_quota} />"
                in tsx), True)
 
         # The cooldown runs out: ONE cheap probe, and the call does not
@@ -50467,8 +50470,11 @@ def test_a_panel_renders_what_the_route_sends_and_offers_nothing_refused():
                        if not ln.strip().startswith(("//", "{/*", "*")))
     check("and the sentence no longer says they work",
           "The buttons above still work" in qa_code, False)
+    # 2026-10-15, the UX brief's adopt-system review (L5): the sentence is
+    # a verdict block that LEADS the page, above the panel holding the
+    # buttons -- so they are "below" now.
     check("it says they are refused too",
-          "the buttons above are refused too" in qa_code, True)
+          "the Run buttons below are refused too" in qa_code, True)
     # Which is the same flag the route checks.
     import inspect
 
@@ -74421,8 +74427,10 @@ def test_ux_every_page_shares_one_header_one_set_of_state_blocks_tiles_and_bars(
     tokens = _tsx_code(f"{web}/pages/Tokens.tsx")
     # Seen in the stage's QA (a forced 503): with no list the pager said
     # "1-100 of more" and offered Next above the failure block.
+    # 2026-10-15, the adopt-system review (L4): and none for a list that
+    # fits on one page (`paged`), where it only repeated the count.
     check("Tokens draws no pager before the first answer or after a failed one",
-          ("actions={live.data\n          ? <Pager " in tokens,
+          ("actions={live.data && paged\n          ? <Pager " in tokens,
            "total={live.data.total ?? null}" in tokens), (True, True))
     health = _tsx_code(f"{web}/pages/Health.tsx")
     check("Health's purpose is the registry's sentence, not a fragment",
@@ -74548,6 +74556,349 @@ def test_ux_every_page_shares_one_header_one_set_of_state_blocks_tiles_and_bars(
           (True, True))
 
 
+def test_ux_the_monitor_and_system_pages_adopt_the_header_tiles_and_state_blocks():
+    """The 2026-10-14 UX brief, adopt-system track: the monitor and system
+    pages take the shared PageHeader, SummaryTile/SummaryRow and the state
+    blocks; Health and Providers LEAD WITH THE CONCLUSION ("All providers
+    answering" / "2 providers refusing: ...") with the raw per-provider
+    diagnostics folded. Seen in the track's QA and held here:
+      * Providers said "dexscreener refusing" over a tile reading "Cooling
+        down 0": the tiles counted `cooldown_s`, a keyless index cools down
+        by `state`. Verdict and tiles now read ONE function (`refusal`).
+      * Health said "Every part of the system is working" directly above
+        "Helius alert key has no credits left": a used-up allowance is not
+        one of the server's pipelines. Both pages conclude from ONE reading
+        of it (`heliusExhausted`, pages/OpsCommon.tsx), Providers through
+        the /health path the status bar already polls (no new clock).
+      * The Watchboard summed `rows ?? []`, so before the first answer (or
+        after a failed one) it said "0 running": unknown is not zero.
+      * A state word as a tile's figure was an 11px badge in an empty tile.
+    """
+    import re
+    web = "dashboard/web/src"
+    css = _css_code()
+    PAGES = ("Tokens", "Scans", "ScanDetail", "Watches", "Live", "Activity",
+             "Performance", "Health", "Providers", "ApiUsage", "Nansen",
+             "Coverage", "DataFoundation", "Settings", "Notifications",
+             "Database", "Users", "UserDetail", "Ops", "OpsIncidents", "OpsQA")
+    code = {p: _tsx_code(f"{web}/pages/{p}.tsx") for p in PAGES}
+
+    # 1. ONE header on every page, no hand-written one, no Stat rows.
+    for p, c in code.items():
+        check(f"{p} draws the shared header and no hand-written one",
+              ("<PageHeader" in c, 'className="page-head"' in c,
+               "<Stat " in c, 'className="kpis"' in c), (True, False, False, False))
+    # Every read a page draws through Body names itself, so a failure says
+    # "Could not load the token list", never "this panel".
+    for p, c in code.items():
+        bodies = re.findall(r"<Body live=\{[^}]+\}[^>]*>", c, re.S)
+        check(f"{p}: every Body names its read", [b for b in bodies if "what=" not in b], [])
+    # The ONE live pill is the header's: a Panel beside it drew a second.
+    for p in ("Tokens", "Live", "Settings", "Notifications", "Ops", "OpsIncidents",
+              "OpsQA", "Providers"):
+        check(f"{p}: the page's own read has one pill, in the header",
+              bool(re.search(r"<Panel[^>]*\blive=\{live\}", code[p], re.S)), False)
+    # Pages whose tiles carry the count do not repeat it beside the title.
+    for p in ("Live", "OpsIncidents", "OpsQA"):
+        check(f"{p}: the count is said once", "<HeadCount" in code[p], False)
+    check("Scan History leads to running a scan, and pages only a list it has",
+          ('primary={<Link className="button-link primary" to="/admin/discovery">' in code["Scans"],
+           "actions={live.data\n" in code["Scans"]), (True, True))
+
+    # 2. THE CONCLUSION FIRST: Health.
+    h = code["Health"]
+    check("Health: the verdict, then the Helius blocks, then the cards",
+          h.index("<Verdict") < h.index("<HeliusQuotaBlocks") < h.index("System health —"),
+          True)
+    # 2026-10-15, the brief's review (M1): the count also holds THIS
+    # dashboard's row -- `test_ux_adopt_system_review_...` holds why.
+    check("Health: the verdict counts the server's concerns AND a used-up Helius key",
+          ("const helius = heliusExhausted(live.data?.providers?.helius_quota);" in h,
+           "const count = concerns.length + helius.length + (dashBad ? 1 : 0);" in h,
+           '...helius.map(heliusKeyName)' in h), (True, True, True))
+    check("Health: problems first in the cards",
+          "[...pipelines].sort(byConcern).map(" in h, True)
+    check("Health: the raw diagnostics are folded and rendered only while open",
+          ('<details className="run-more diag" open={diag}' in h, "{diag && (" in h,
+           h.index('<details className="run-more diag"') < h.index('title="Explorers"')
+           < h.index('title="Chains"')), (True, True, True))
+
+    # 3. THE CONCLUSION FIRST: Providers, from ONE reading.
+    pv = code["Providers"]
+    check("Providers: the verdict says who is refusing, or that all answer",
+          ('`${names.length} provider${names.length === 1 ? "" : "s"} refusing: ${names.join(", ")}`' in pv,
+           '"All configured providers answering"' in pv), (True, True))
+    # 2026-10-15, the brief's review (M2): `refusal` also reads the last
+    # hour's calls, and the tiles count each SOURCE of a refusal (cooldown,
+    # plan, the hour) with that one function.
+    check("Providers: no key is 'not set up', never a refusal",
+          ("const judged = (rows ?? []).filter((p) => p.configured" in pv,
+           ".map((p) => ({ p, r: refusal(p, live.updatedAt, hour) }));" in pv), (True, True))
+    check("Providers: the tiles count with the verdict's function",
+          ("refusal(p, live.updatedAt, hour)?.from === from);" in pv,
+           'const cooling = by("cooldown");' in pv, 'const unsupported = by("plan");' in pv,
+           "(p) => p.cooldown_s);" in pv), (True, True, True, False))
+    check("Providers: each refusing provider is the shared provider block",
+          ("<ProviderFailureBlock key={p.provider} provider={p.provider}" in pv,
+           "<HeliusQuotaBlocks q={health.data?.providers?.helius_quota} />" in pv), (True, True))
+    sb = _tsx_code(f"{web}/components/StatusBar.tsx")
+    # 2026-10-15, the brief's review (M2): the same read's type also names
+    # `providers_1h`, so the path and clock are matched, not the type.
+    check("Providers reads Helius on the status bar's path AND clock: one request",
+          (bool(re.search(r'useLive<\{ providers\?: \{ helius_quota\?: HeliusQuota \};[^>]*\}>\(\s*'
+                          r'"/health", \{ interval: 20 \}\);', pv)),
+           'useLive<Health>("/health", { interval: 20 });' in sb), (True, True))
+    check("Providers: the per-provider table is folded, rendered only while open",
+          ('<details className="run-more diag" open={every}' in pv, "{every && (" in pv), (True, True))
+    oc = _tsx_code(f"{web}/pages/OpsCommon.tsx")
+    check("ONE Helius reading for both pages, its probe said as a check",
+          ("export function heliusExhausted(" in oc, "export function HeliusQuotaBlocks(" in oc,
+           "`Next check at ${clockOf(k.next_probe_at)}.`" in oc, "until={" in
+           oc[oc.index("export function HeliusQuotaBlocks("):]), (True, True, True, False))
+    check("a state as a tile's figure is the word in TONE's colour, not a badge",
+          ("const t = TONE[v] ?? \"muted\";" in oc, "value={<State" in "".join(code.values())),
+          (True, False))
+
+    # 4. UNKNOWN IS NOT ZERO, and the right block for each state.
+    lv = code["Live"]
+    check("the Watchboard waits for its first answer and never sums nothing to 0",
+          ("const rows = live.data?.watches ?? null;" in lv,
+           "value={rows ? num(rows.length) : null}" in lv, "loading={waiting}" in lv),
+          (True, True, True))
+    sd = code["ScanDetail"]
+    check("a scan with nothing to compare is insufficient evidence, not a finding",
+          ('<InsufficientBlock title="Nothing to compare yet"' in sd,
+           '<EmptyBlock title="No wallet moved enough to report between these two scans."' in sd),
+          (True, True))
+    # 2026-10-15, the brief's review (L8): the finding is `stored: 0`, never
+    # "any reason" -- a failed snapshot read sent the same reason.
+    check("a room with no stored scan is answered before Body calls it a refusal",
+          ("const none = live.data && live.data.ok === false && live.data.stored === 0" in sd,
+           sd.index("{none ? (") < sd.index("<Body live={live}")), (True, True))
+    pf = code["Performance"]
+    check("thin score bands conclude nothing; a capped matrix says what it read",
+          ("<InsufficientBlock" in pf, "<PartialBlock" in pf,
+           'missing={["the older measurements in this window"]}' in pf), (True, True, True))
+    check("Coverage: an empty table is a gap (amber), never a failure (red)",
+          'tone={empty && empty.length ? "bad"' in code["Coverage"], False)
+    check("a section the document could not read is part of the read failing",
+          code["DataFoundation"].count("<PartialBlock") == 3
+          and 'className="empty"' not in code["DataFoundation"], True)
+    check("the volume and Nansen's day are the real fraction, a bar",
+          ("<ProgressBar value={disk.used_pct}" in code["Database"],
+           "<ProgressBar value={Number(u.counters?.day_credits ?? 0)}" in code["Nansen"]),
+          (True, True))
+
+    # 5. THE COMMAND CENTRE: state blocks only, no new read.
+    ov = _tsx_code(f"{web}/pages/Overview.tsx")
+    check("the Command Centre's empties and unread sections are the shared blocks",
+          ("<EmptyBlock" in ov, "<PartialBlock" in ov, "<SummaryRow" in ov,
+           "<SummaryTile" in ov, len(re.findall(r"\buseLive\b", ov))), (True, True, False, False, 3))
+    tdc = _tsx_code(f"{web}/pages/TokenDetail.tsx")
+    check("a token's unmeasured holders are insufficient evidence, its layout kept",
+          ('<InsufficientBlock title="Holders not measured yet"' in tdc,
+           'className="empty-title"' in tdc), (True, False))
+
+    # 6. EVERY CLASS THEY USE HAS A RULE; long words wrap inside a tile.
+    for cls in ("verdict", "verdict-stack", "sb-ok", "diag-sum", "run-more.diag"):
+        check(f".{cls} is defined", bool(re.search(r"\." + re.escape(cls) + r"(?![\w-])", css)),
+              True)
+    # 2026-10-15, the brief's review (L9): `break-word` -- `anywhere` cut the
+    # name mid-line into two "words"; the review's test holds why.
+    check("a tile's basis wraps a long word instead of spilling out",
+          bool(re.search(r"\.sum-basis \{[^}]*overflow-wrap: break-word", css)), True)
+
+
+def test_ux_adopt_system_review_health_and_providers_never_conclude_past_their_reads():
+    """The 2026-10-14 UX brief, adopt-system track, the review (2026-10-15):
+      M1  Health, with /health refreshes failing: header STALE, Dashboard
+          card DEGRADED -- and the verdict, amber with an alert icon, "Every
+          part of the system is working". `count` left this dashboard's own
+          row out, so the all-clear title won whenever `overall` was HEALTHY.
+      M2  Providers said, in green, "All configured providers answering:
+          5 answering" while geckoterminal had answered 5 of 5 calls with a
+          429 (the Command Centre: RATE LIMITED). The registry's keyless rows
+          are always "ok"; nothing was measured. Answering is now read from
+          the last hour's calls on /health, with the Command Centre's ONE
+          word (`hourWord`, lib/providerhour.ts).
+      L1  The verdict drew on /providers alone, so before /health answered
+          (or if it failed) a used-up Helius key read as all answering.
+      L6  Health said the Helius key's credits were used up twice: a verdict
+          line, then the provider block under it.
+    """
+    web = "dashboard/web/src"
+    h = _tsx_code(f"{web}/pages/Health.tsx")
+    # M1: this dashboard is a part; the all-clear needs a zero count.
+    check("M1: the verdict counts this dashboard's own row",
+          ("const count = concerns.length + helius.length + (dashBad ? 1 : 0);" in h,
+           '...(dashBad ? ["This dashboard"] : [])' in h), (True, True))
+    check("M1: the all-clear only on a zero count, the icon from the count alone",
+          ('icon={count ? "alert" : "heart"}' in h, "{!count && overall === \"HEALTHY\" && (" in h,
+           "!count && !dashBad" in h), (True, True, False))
+    check("M1: a stale /health says its verdicts are the last good answer",
+          ('const lastGood = live.state === "stale";' in h,
+           "the verdicts below are the server's last good answer." in h), (True, True))
+    # L6: the Helius key is named in the title and said in full once.
+    v = h[h.index("<Verdict"):h.index("</Verdict>")]
+    check("L6: no Helius line inside the verdict (its block says it)",
+          ("helius.map((k)" in v, "credits used up" in v), (False, False))
+
+    # M2: ONE word for a provider's last hour, read by both pages.
+    ph = _tsx_code(f"{web}/lib/providerhour.ts")
+    ov = _tsx_code(f"{web}/pages/Overview.tsx")
+    pv = _tsx_code(f"{web}/pages/Providers.tsx")
+    check("M2: the Command Centre and Providers read one hour word",
+          ("export function hourWord(" in ph, "const word = hourWord(p);" in ov,
+           'bad > 0.5 ? "FAILING"' in ov, "hourWord(u)" in pv), (True, True, False, True))
+    check("M2: Providers reads the last hour on the status bar's /health read",
+          ("providers_1h?: Hour }>(\n    \"/health\", { interval: 20 });" in pv,
+           'const hour = h1 && !("error" in h1) ? h1 as Record<string, HourUsage> : null;' in pv),
+          (True, True))
+    check("M2: answering is MEASURED -- called in the last hour, and it came back",
+          ('const answering = calm.filter((p) => used(p) && hourWord(hour![p.provider]) === "OK");' in pv,
+           "const idle = calm.filter((p) => !used(p));" in pv,
+           '"Every provider called in the last hour answered"' in pv,
+           "not called in the last hour, so not judged" in pv), (True, True, True, True))
+    check("M2: a last-hour refusal or failure is a refusal, with its own tile",
+          ('if (word === "RATE LIMITED")' in pv, 'if (word === "FAILING")' in pv,
+           'const lastHour = by("hour");' in pv, 'label="Refusing calls · 1h"' in pv,
+           "value={hourKnown ? lastHour.length : null}" in pv), (True,) * 5)
+    check("M2: an unreadable hour says only what is known",
+          '"No provider is cooling down or refused by its plan"' in pv, True)
+    # L1: both reads in before the verdict.
+    check("L1: the verdict waits for /health too",
+          ('const healthIn = health.data != null || health.state === "error";' in pv,
+           "{rows && healthIn && (" in pv, "{rows && (" in pv), (True, True, False))
+
+
+def test_ux_adopt_system_review_a_floor_a_failed_read_or_a_switched_off_layer_is_said_as_such():
+    """The 2026-10-14 UX brief, adopt-system track, the review (2026-10-15),
+    L2-L9:
+      L2  Coverage counted every table not HIGH as an "Empty table" -- the
+          server's UNREAD (the count FAILED) included -- and badged the same
+          rows red "empty" under an amber tile.
+      L3  Users drew `users.length` as "N active" over a list /users caps at
+          LIMIT 100: past 100 people, the cap printed as the total.
+      L4  Tokens said one count three times ("1 found", Total tokens 1,
+          "1 row"); Activity drew a second live pill for the header's read.
+      L5  Five bare `<p className="empty">` state paragraphs on Operations,
+          Dashboard QA and Notifications -- on production, OPS off, the first
+          state sentences there.
+      L7  Incidents with OPS off: "Open 0" and "Needs a person 0" in green
+          and "Nothing has gone wrong yet", with nothing saying the layer
+          that records incidents was not running.
+      L8  Scan history with no scan open: an (i) alone under the title; and
+          a FAILED snapshot read answered "this chat has not scanned that
+          token", drawn as an empty finding.
+      L9  `overflow-wrap: anywhere` cut OPS_QA_BROWSER_ENABLED mid-line.
+      L6  Nansen out of credits said its plan notice twice.
+    """
+    import re
+    web = "dashboard/web/src"
+    code = {p: _tsx_code(f"{web}/pages/{p}.tsx") for p in (
+        "Coverage", "Users", "Tokens", "Activity", "Ops", "OpsQA", "Notifications",
+        "OpsIncidents", "ScanDetail", "Nansen", "OpsCommon")}
+
+    # L2: empty is NONE; a failed count is its own red tile and badge.
+    cv = code["Coverage"]
+    check("L2: an empty table is counted NONE, a failed count UNREAD, apart",
+          ('const empty = tables ? tables.filter((t) => t.state === "NONE") : null;' in cv,
+           'const unread = tables ? tables.filter((t) => t.state === "UNREAD") : null;' in cv,
+           't.state !== "HIGH")' in cv, '<SummaryTile label="Not counted"' in cv),
+          (True, True, False, True))
+    check("L2: the table's badge says the tiles' word in the tiles' tone",
+          ('tone={t.state === "HIGH" ? "ok" : t.state === "UNREAD" ? "bad" : "warn"}' in cv,
+           '"not counted"' in cv), (True, True))
+
+    # L3: the header reads the server's COUNT, never the capped list.
+    us = code["Users"]
+    check("L3: Users' header count is /users' total",
+          ('<HeadCount n={total} label="active" />' in us,
+           "users?.length} label" in us), (True, False))
+    ds = _fresh_store()
+    from data import record
+    from services import query_service as qs
+    for i in range(5):
+        record.command("scan", telegram_id=7000 + i, chat_id=-100, username=f"u{i}")
+    got = qs.users(limit=2, days=30)
+    check("L3: past the cap, the total is the count and the list the cap",
+          (got.get("ok"), len(got.get("users") or []), got.get("total"), got.get("limit")),
+          (True, 2, 5, 2))
+
+    # L4: one count, one pill.
+    tk = code["Tokens"]
+    check("L4: Tokens' header count only when a filter narrows the list; no lone pager",
+          ('<HeadCount n={narrowed ? total : null} label="found" />' in tk,
+           "actions={live.data && paged" in tk,
+           "const paged = offset > 0 || total == null || total > PAGE;" in tk), (True, True, True))
+    check("L4: Activity's feed draws no second pill for the header's read",
+          ("query={query} pill={false} />" in code["Activity"],
+           "{pill && (" in _tsx_code(f"{web}/components/ActivityFeed.tsx")), (True, True))
+
+    # L5 / L7: no bare state paragraph; the switch leads, as the shared block.
+    for p in ("Ops", "OpsQA", "Notifications", "OpsIncidents"):
+        check(f"L5: {p} has no hand-written state paragraph",
+              '<p className="empty">' in code[p], False)
+    oc = code["OpsCommon"]
+    check("L5/L7: ONE layer-off block, a verdict",
+          ("export function LayerOff(" in oc,
+           '<Verdict tone="muted" icon="pause" title="The operations layer is off">' in oc),
+          (True, True))
+    ops = code["Ops"]
+    check("L5: Operations leads with the switches, before its first panel",
+          ops.index("<LayerOff why={live.data.why_off} />")
+          < ops.index('title="Watching only: nothing is repaired"')
+          < ops.index('<Panel title="Supervisor"'), True)
+    qa = code["OpsQA"]
+    check("L5: Dashboard QA leads with the switch and the missing browser",
+          qa.index('title="Audits are off"')
+          < qa.index('title="No browser has checked how these pages render"')
+          < qa.index('title="Last audit"'), True)
+    check("L5: off, Notifications says the layer is off -- never 'routed and recorded'",
+          ("{d.enabled === false && <LayerOff why={d.why_off} />}" in code["Notifications"],
+           "{d.enabled !== false && !d.health.delivering" in code["Notifications"]), (True, True))
+    inc = code["OpsIncidents"]
+    check("L7: Incidents says the layer is off, and no zero is green while it is",
+          ("live.data.enabled === false && <LayerOff why={live.data.why_off} />" in inc,
+           'tone={d.health.incidents.open ? "warn" : d.enabled ? "ok" : undefined}' in inc,
+           'tone={d.health.needs_human ? "bad" : d.enabled ? "ok" : undefined}' in inc,
+           "an empty list is not a clean bill" in inc), (True, True, True, True))
+
+    # L8: no lone (i); a failed snapshot read is a refusal, not a finding.
+    sd = code["ScanDetail"]
+    check("L8: no scan open draws no note (no (i) alone under the title)",
+          bool(re.search(r"note=\{token\s*\?", sd)), True)
+    from services import scan_diff
+    TOKEN = "0x" + "cd" * 20
+    none = qs.scan_detail(-100, "base", TOKEN)
+    check("L8: a read that ANSWERED with no scan is the finding, `stored: 0`",
+          (none.get("ok"), none.get("stored"), none.get("reason")),
+          (False, 0, "this chat has not scanned that token"))
+
+    class _Refused:
+        def one(self, *a, **k):
+            raise RuntimeError("database is locked")
+        query = one
+    real = scan_diff.engine
+    scan_diff.engine = _Refused()
+    try:
+        failed = qs.scan_detail(-100, "base", TOKEN)
+    finally:
+        scan_diff.engine = real
+    check("L8: a FAILED snapshot read is a refusal, never 'has not scanned'",
+          (failed.get("ok"), "stored" in failed,
+           "has not scanned" in (failed.get("reason") or "")), (False, False, False))
+
+    # L6: the plan notice once.
+    check("L6: Nansen's plan notice is not repeated under its provider block",
+          "{u.counters?.plan_notice && !u.counters?.exhausted && (" in code["Nansen"], True)
+
+    # L9: the word moves before it breaks.
+    css = _css_code()
+    check("L9: a basis breaks a word only when a line cannot hold it",
+          (bool(re.search(r"\.sum-basis \{[^}]*overflow-wrap: break-word", css)),
+           bool(re.search(r"\.sum-basis \{[^}]*overflow-wrap: anywhere", css)),
+           bool(re.search(r"\.sum-row > \* \{[^}]*min-width: 0", css))), (True, False, True))
 def test_ux_the_wallet_and_alert_pages_adopt_the_shared_header_tiles_and_state_blocks():
     """The 2026-10-14 UX brief, stage 2 (adopt-wallets): "Every page answers,
     in this order: 1. Page title and concise purpose (one line). 2. Primary

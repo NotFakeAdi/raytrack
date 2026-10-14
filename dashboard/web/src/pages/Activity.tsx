@@ -12,7 +12,9 @@ import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import { useUrlState } from "../lib/urlstate";
 import { Segmented } from "../components/Segmented";
-import { Badge, Panel, StaleNote, Table, ago, num } from "../lib/ui";
+import { Badge, Freshly, Panel, StaleNote, Table, ago, num } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
 
 const KINDS: [string, string][] = [
   ["alert", "wallet alerts"], ["signal", "watch signals"],
@@ -107,13 +109,16 @@ export default function Activity() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Activity</h1>
-        <span className="sub">
-          The operator stream: what the bot did, with repeated provider errors
-          grouped. The curated high-value feed is Alpha.
-        </span>
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): one purpose line, the
+          pointer to Alpha one hover away, the ONE live pill for the read the
+          feed and the provider block share. */}
+      <PageHeader
+        title="Activity"
+        purpose="The operator stream: what the bot did, newest first, with repeated provider errors grouped."
+        note="Every filter narrows the server's read. The curated high-value feed is Alpha; this is everything."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
 
       <div className="filters">
        <div className="filter-row">
@@ -137,18 +142,18 @@ export default function Activity() {
        </div>
       </div>
 
-      {/* The feed below says STALE in its own strip; the provider table and
-          the disabled-filter reasons come from the SAME read and said
-          nothing, so a failed refresh left them looking current. */}
+      {/* The header's pill says STALE for this read; the provider table,
+          the feed and the disabled-filter reasons all come from it, and
+          on their own said nothing, so a failed refresh left them looking
+          current. */}
       <StaleNote reads={[{ what: "the activity read", ...live }]} />
 
       {/* And if a combination was already in the URL when the page opened,
           say so rather than showing an empty feed that reads as a quiet
           period. */}
       {voided.length > 0 && (
-        <p className="empty">
-          These filters cannot both be satisfied: {voided.join("; ")}.
-        </p>
+        <EmptyBlock title="These filters cannot both be satisfied."
+                    why={`${voided.join("; ")}. The feed below is empty for that reason, not because the period was quiet.`} />
       )}
 
       {failures.length > 0 && (
@@ -177,8 +182,12 @@ export default function Activity() {
         </Panel>
       )}
 
+      {/* `pill={false}`: the header's pill IS this read's (the same path
+          and clock, one request). The panel drew a second one, against
+          the comment above that called the header's "the ONE live pill"
+          (the brief's review, L4). */}
       <ActivityFeed limit={FEED_LIMIT} interval={FEED_EVERY} title="Events"
-                    query={query} />
+                    query={query} pill={false} />
     </>
   );
 }

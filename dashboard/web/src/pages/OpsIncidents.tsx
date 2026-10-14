@@ -9,8 +9,11 @@
 
 import { useState } from "react";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Action, Badge, Body, Panel, Stat, Table, ago, stamp } from "../lib/ui";
-import { API, State, words } from "./OpsCommon";
+import { Action, Badge, Body, Freshly, Panel, Table, ago, stamp } from "../lib/ui";
+import { API, LayerOff, State, stateValue, words } from "./OpsCommon";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface Packet {
   symptom: string; subsystem: string; detected_at: number;
@@ -34,6 +37,10 @@ interface Incident {
 }
 
 interface Doc {
+  /** OPS_ENABLED (`_doc` puts it on every /ops read): off, nothing is
+   *  recording incidents, and an empty list is not a clean bill. */
+  enabled: boolean;
+  why_off: string | null;
   incidents: Incident[];
   health: {
     incidents: { open: number; by_severity: Record<string, number> };
@@ -77,51 +84,71 @@ export default function OpsIncidents() {
   // for every state until the route grew one.
   const live = useLive<Doc>(
     `${API}/incidents${showAll ? "?scope=all" : ""}`,
-    { interval: REFRESH.steady,
-      isEmpty: (d) => !(d as Doc).incidents?.length });
+    // No `isEmpty`: with no incident every panel drew Body's one empty
+    // sentence -- three "Nothing has gone wrong yet." and no tiles -- where
+    // the State tiles ARE the conclusion (healthy, 0 open). Each list says
+    // its own empty below (seen in the 2026-10-14 UX brief's QA).
+    { interval: REFRESH.steady });
 
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>Incidents</h1>
-        <p className="sub">
-          Deduplicated on a fingerprint, so one broken thing is one row with
-          a count — not forty rows and forty messages.
-        </p>
-        <button className="ghost small" onClick={() => setShowAll((s) => !s)}>
-          {showAll ? "Open only" : "Include acknowledged"}
-        </button>
-      </header>
+      <PageHeader
+        title="Incidents"
+        purpose="What is wrong, and which of it needs a person."
+        note="Deduplicated on a fingerprint, so one broken thing is one row with a count — not forty rows and forty messages."
+        // The count is the tiles' (said once, not beside the title too).
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+        actions={
+          <button className="ghost small" onClick={() => setShowAll((s) => !s)}>
+            {showAll ? "Open only" : "Include acknowledged"}
+          </button>
+        }
+      />
 
-      <Panel title="State" live={live}>
-        <Body live={live} empty="Nothing has gone wrong yet.">
+      {/* With OPS off (production's default) this page showed "Open 0" and
+          "Needs a person 0" in green and "Nothing has gone wrong yet" beside
+          an Overall of unknown: the layer that records incidents was not
+          running, and nothing said so (the brief's review, L7). The switch
+          leads; no zero is green while nothing is looking. */}
+      {live.data && live.data.enabled === false && <LayerOff why={live.data.why_off} />}
+
+      <Panel title="State">
+        <Body live={live} what="the incident list">
           {(d) => (
-            <div className="kpis">
-              <Stat label="Overall" big value={<State value={d.health.state} />} />
-              <Stat label="Open" value={d.health.incidents.open}
-                    tone={d.health.incidents.open ? "warn" : "ok"} />
-              <Stat label="Needs a person" value={d.health.needs_human}
-                    tone={d.health.needs_human ? "bad" : "ok"}
-                    hint="things with no safe automatic repair" />
-              <Stat label="Repairs verified"
-                    value={d.health.repairs.verified ?? 0} tone="ok" />
-              <Stat label="Repairs unverified"
-                    value={(d.health.repairs.degraded ?? 0) +
-                           (d.health.repairs.failed ?? 0)}
-                    tone={(d.health.repairs.degraded ?? 0) ? "warn" : undefined}
-                    hint="an action that ran without a check confirming it" />
-            </div>
+            <SummaryRow label="Incidents at a glance" min={130}>
+              <SummaryTile label="Overall" {...stateValue(d.health.state)} />
+              <SummaryTile label="Open" value={d.health.incidents.open}
+                           tone={d.health.incidents.open ? "warn" : d.enabled ? "ok" : undefined}
+                           basis={d.enabled ? undefined : "recorded before the layer was switched off"} />
+              <SummaryTile label="Needs a person" value={d.health.needs_human}
+                           tone={d.health.needs_human ? "bad" : d.enabled ? "ok" : undefined}
+                           basis="things with no safe automatic repair" />
+              <SummaryTile label="Repairs verified"
+                           value={d.health.repairs.verified ?? 0}
+                           tone={d.health.repairs.verified ? "ok" : undefined} />
+              <SummaryTile label="Repairs unverified"
+                           value={(d.health.repairs.degraded ?? 0) +
+                                  (d.health.repairs.failed ?? 0)}
+                           tone={(d.health.repairs.degraded ?? 0) ? "warn" : undefined}
+                           basis="an action that ran without a check confirming it" />
+            </SummaryRow>
           )}
         </Body>
       </Panel>
 
       <Panel title="Needs you"
              note="§27: only what cannot be resolved safely without a person">
-        <Body live={live} empty="Nothing requires you right now.">
+        <Body live={live} what="what needs you">
           {(d) => {
             const mine = d.incidents.filter((i) => i.needs_human);
             if (!mine.length)
-              return <p className="empty">Nothing requires you right now.</p>;
+              return d.enabled
+                ? <EmptyBlock title="Nothing requires you right now."
+                              checked="every incident with no safe automatic repair" />
+                : <EmptyBlock title="Nothing on record needs a person."
+                              checked="every incident recorded before the layer was switched off"
+                              why="Nothing is recording new ones while it is off." />;
             return (
               <div>
                 {mine.map((i) => (
@@ -141,7 +168,7 @@ export default function OpsIncidents() {
                     </header>
                     {i.repair_packet
                       ? <PacketView p={i.repair_packet} />
-                      : <p className="empty">
+                      : <p className="muted small">
                           No repair packet was written for this one.
                         </p>}
                   </section>
@@ -153,8 +180,18 @@ export default function OpsIncidents() {
       </Panel>
 
       <Panel title="All incidents">
-        <Body live={live} empty="Nothing has gone wrong yet.">
-          {(d) => (
+        <Body live={live} what="the incident list">
+          {(d) => !d.incidents?.length ? (
+            d.enabled
+              ? <EmptyBlock title="Nothing has gone wrong yet."
+                            checked={showAll ? "every incident, acknowledged ones included"
+                              : "every open incident"}
+                            at={live.updatedAt} />
+              : <EmptyBlock title="No incident on record."
+                            checked={showAll ? "every incident, acknowledged ones included"
+                              : "every open incident"}
+                            why="The operations layer is off, so nothing is recording them: an empty list is not a clean bill." />
+          ) : (
             <Table
               head={["Severity", "Subsystem", "What", "State", "Seen",
                      "First", "Last", ""]}

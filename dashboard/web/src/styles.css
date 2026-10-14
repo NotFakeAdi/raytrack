@@ -686,7 +686,14 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .sum-value.bad { color: var(--bad); }
 .sum-value.muted { color: var(--muted); }
 .sum-value > .skel-row { display: block; width: 5ch; height: 0.9em; margin: 0.1em 0; }
-.sum-basis { font-size: var(--fs-sm); color: var(--muted); line-height: 1.35; }
+/* An env-var NAME in a basis is one long word: it wraps, never spills out of
+   the tile (OPS_QA_BROWSER_ENABLED at 375px). `break-word`, not `anywhere`:
+   the word first moves to a line of its own and is cut only when even that
+   cannot hold it -- `anywhere` cut it mid-line into "OPS_QA_BROWSER_ENA" /
+   "BLED", which read as two words (the brief's review, L9). The tile's
+   width comes from `.sum-row > *` (min-width: 0), never from the word. */
+.sum-basis { font-size: var(--fs-sm); color: var(--muted); line-height: 1.35;
+  overflow-wrap: break-word; }
 /* A linked tile is ONE target: the label's link stretches over the tile, and
    the term's tip sits above the stretch so it can still be hovered. */
 .sum-link { color: inherit; }
@@ -1601,6 +1608,12 @@ details.run-more > summary { cursor: pointer; padding: 8px 12px; border: 1px sol
   border-radius: var(--radius); color: var(--muted); font-size: 13px; width: fit-content; }
 details.run-more > summary:hover { color: var(--text); background: var(--hover); }
 details.run-more[open] > summary { margin-bottom: 10px; color: var(--text); }
+/* The raw diagnostics on Health and Providers (the 2026-10-14 UX brief:
+   "technical diagnostics ... only when necessary (collapsed)"): the same
+   fold, its summary saying what is inside in counted words, full width so
+   that line can be read. */
+details.run-more.diag > summary { width: auto; line-height: var(--lh-base); }
+.diag-sum { color: var(--muted); }
 
 .table-foot { display: flex; align-items: center; gap: 8px 12px; padding-top: 10px;
   font-size: var(--fs-sm); color: var(--muted); flex-wrap: wrap; }
@@ -2206,6 +2219,17 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .sb-info > .sb-icon { color: var(--info); background: var(--info-soft); }
 /* EMPTY is not a problem: no fill and a dashed edge, like `.empty-explained`. */
 .state-block.sb-empty { background: transparent; border: 1px dashed var(--line); }
+/* THE VERDICT a System page leads with (`Verdict` in pages/OpsCommon.tsx:
+   Health, Providers; the 2026-10-14 UX brief's "the conclusion first"): the
+   state-block shape at a heading's size, so "is anything wrong?" is read
+   before any card or counter. OK is the one tone the blocks never needed
+   until a page could conclude that nothing is wrong. A stack of provider
+   blocks under it keeps the page's rhythm. */
+.state-block.verdict { margin-bottom: var(--gap); padding: var(--sp-4); }
+.state-block.verdict > .sb-body > .sb-title { font-size: var(--fs-lg); }
+.state-block.sb-ok { border-color: var(--ok-line); }
+.sb-ok > .sb-icon { color: var(--ok); background: var(--ok-soft); }
+.verdict-stack { display: grid; gap: var(--sp-2); margin-bottom: var(--gap); }
 /* On the page itself rather than inside a panel (Behaviour's "cannot be
    produced yet", a tracked list whose ledgers did not answer), a block keeps
    the page's rhythm: it touched the panel under it (the adopt pass's QA,

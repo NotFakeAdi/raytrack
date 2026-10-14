@@ -20,9 +20,13 @@
 
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Freshly, Panel, Stat, Table, ago, num,
+  Badge, Body, Freshly, Panel, Table, ago, num,
 } from "../lib/ui";
 import { words } from "../lib/words";
+import { PageHeader } from "../components/PageHeader";
+import { ProviderFailureBlock } from "../components/StateBlock";
+import { ProgressBar } from "../components/ProgressBar";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 const API = "/nansen";
 
@@ -110,48 +114,55 @@ export default function Nansen() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Nansen</h1>
-        <span className="sub">
-          An optional enrichment layer. It adds evidence; it never replaces
-          this bot's own record and cannot send an alert.
-        </span>
-        <span className="spacer" />
-        <Freshly state={health.state} updatedAt={health.updatedAt}
-                 error={health.error} />
-      </div>
+      <PageHeader
+        title="Nansen"
+        purpose="The optional paid enrichment: whether it is on, what it asked for, where it disagrees."
+        note="It adds evidence; it never replaces this bot's own record and cannot send an alert. No dollar figure appears on this page: Nansen bills in credits, and the credit-to-dollar rate belongs to a plan the server cannot read."
+        meta={<Freshly state={health.state} updatedAt={health.updatedAt}
+                       error={health.error} cause={health.cause} />}
+      />
 
-      <Body live={health} rows={5}>
+      <Body live={health} rows={5} what="the Nansen layer's state">
         {(d) => (
           <>
             <Panel
               title="State"
               note="Switched off and not configured are different answers."
             >
-              <div className="stats">
-                <Stat label="Layer" big
-                      tone={d.enabled ? undefined : "warn"}
-                      value={<span>{d.enabled ? "on" : "off"}</span>}
-                      hint={d.enabled ? "requests may be made"
-                        : "no request is made"} />
-                <Stat label="Key"
-                      value={<span>{d.configured ? "set" : "not set"}</span>}
-                      hint={(d.env ?? []).join(" or ")} />
-                <Stat label="Passes" value={<span>{num(d.passes)}</span>}
-                      hint={d.last_pass_ts ? ago(d.last_pass_ts) : "none yet"} />
-                <Stat label="Errors"
-                      tone={d.errors ? "warn" : undefined}
-                      value={<span>{num(d.errors)}</span>}
-                      hint={d.last_error ?? "none"} />
-                <Stat label="Stored facts"
-                      value={<span>{num(d.ledger?.facts ?? 0)}</span>}
-                      hint={`${num(d.ledger?.labels ?? 0)} labels`} />
-              </div>
-              {!d.enabled && <p className="col-note">{d.why_off ?? d.why}</p>}
+              <SummaryRow label="The Nansen layer" min={130}>
+                <SummaryTile label="Layer"
+                             tone={d.enabled ? undefined : "warn"}
+                             value={<span>{d.enabled ? "on" : "off"}</span>}
+                             basis={d.enabled ? "requests may be made"
+                               : "no request is made"} />
+                <SummaryTile label="Key"
+                             value={<span>{d.configured ? "set" : "not set"}</span>}
+                             basis={(d.env ?? []).join(" or ")} />
+                <SummaryTile label="Passes" value={<span>{num(d.passes)}</span>}
+                             basis={d.last_pass_ts ? ago(d.last_pass_ts) : "none yet"} />
+                <SummaryTile label="Errors"
+                             tone={d.errors ? "warn" : undefined}
+                             value={<span>{num(d.errors)}</span>}
+                             basis={d.last_error ?? "none"} />
+                <SummaryTile label="Stored facts"
+                             value={<span>{num(d.ledger?.facts ?? 0)}</span>}
+                             basis={`${num(d.ledger?.labels ?? 0)} labels`} />
+              </SummaryRow>
+              {/* The provider's own state, named (the payload is Nansen's):
+                  no key is "not set up", a cooldown is "asked us to slow
+                  down" -- neither is a finding about the data. Switched off
+                  with a key set is the operator's choice, said in the
+                  server's sentence. */}
+              {!d.configured && (
+                <ProviderFailureBlock provider="Nansen" state="unavailable"
+                                      env={(d.env ?? [])[0]}
+                                      reason={d.why_off ?? d.why ?? undefined} />
+              )}
+              {d.configured && !d.enabled && <p className="col-note">{d.why_off ?? d.why}</p>}
               {!!d.cooldown_s && (
-                <p className="col-note">
-                  Cooling down for {d.cooldown_s}s after a rate limit.
-                </p>
+                <ProviderFailureBlock provider="Nansen" state="rate_limited"
+                                      reason={`Cooling down for ${d.cooldown_s}s after a rate limit. Nothing was concluded from the refusal.`}
+                                      until={Math.floor((health.updatedAt ?? Date.now()) / 1000) + d.cooldown_s} />
               )}
               <p className="col-note">{d.evidence_note}</p>
             </Panel>
@@ -200,31 +211,31 @@ export default function Nansen() {
         )}
       </Body>
 
-      <Body live={usage} rows={4}>
+      <Body live={usage} rows={4} what="what Nansen was asked for">
         {(u) => (
           <Panel
             title="What it has asked for"
             note="Requests and credits. Never a dollar figure — see below."
           >
-            <div className="stats">
-              <Stat label="Requests" big
-                    value={<span>{num(u.totals?.requests ?? 0)}</span>}
-                    hint={`last ${u.window_hours}h`} />
-              <Stat label="Answered from storage"
-                    value={<span>{num(u.totals?.cache_hits ?? 0)}</span>}
-                    hint="requests not made" />
-              <Stat label="Failed"
-                    tone={(u.totals?.failed ?? 0) ? "warn" : undefined}
-                    value={<span>{num(u.totals?.failed ?? 0)}</span>} />
-              <Stat label="Rate limited"
-                    value={<span>{num(u.totals?.rate_limited ?? 0)}</span>} />
+            <SummaryRow label="What it has asked for" min={130}>
+              <SummaryTile label="Requests"
+                           value={<span>{num(u.totals?.requests ?? 0)}</span>}
+                           basis={`last ${u.window_hours}h`} />
+              <SummaryTile label="Answered from storage"
+                           value={<span>{num(u.totals?.cache_hits ?? 0)}</span>}
+                           basis="requests not made" />
+              <SummaryTile label="Failed"
+                           tone={(u.totals?.failed ?? 0) ? "warn" : undefined}
+                           value={<span>{num(u.totals?.failed ?? 0)}</span>} />
+              <SummaryTile label="Rate limited"
+                           value={<span>{num(u.totals?.rate_limited ?? 0)}</span>} />
               {/* Credits, or an honest blank. A credit total of zero over a
                   hundred calls would be a claim that they were free. */}
-              <Stat label="Credits quoted"
-                    value={<span>{u.credits == null ? "not quoted"
-                      : u.credits.toFixed(2)}</span>}
-                    hint="by the provider, per call" />
-            </div>
+              <SummaryTile label="Credits quoted"
+                           value={<span>{u.credits == null ? "not quoted"
+                             : u.credits.toFixed(2)}</span>}
+                           basis="by the provider, per call" />
+            </SummaryRow>
             <Table
               dense
               head={["Endpoint", "Requests", "From storage", "Credits",
@@ -256,20 +267,39 @@ export default function Nansen() {
             {/* The balance the PROVIDER reports, not one this process
                 counted. It survives a restart and accounts for credits
                 spent elsewhere, which is why it is the number shown. */}
-            <div className="stats">
-              <Stat label="Credits remaining" big
-                    tone={u.counters?.exhausted ? "warn" : undefined}
-                    value={<span>{u.counters?.remaining == null
-                      ? "not yet known"
-                      : Math.round(u.counters.remaining)}</span>}
-                    hint="reported by the provider on its own responses" />
-              <Stat label="Spent today"
-                    value={<span>{Math.round(
-                      Number(u.counters?.day_credits ?? 0))}</span>}
-                    hint={`of a ${u.counters?.day_credit_ceiling
-                      ?? "—"} credit ceiling`} />
-            </div>
-            {u.counters?.plan_notice && (
+            {u.counters?.exhausted && (
+              <ProviderFailureBlock provider="Nansen" state="exhausted"
+                                    reason={u.counters.plan_notice ?? undefined}
+                                    action="Calls are skipped until the allowance resets or the plan changes." />
+            )}
+            <SummaryRow label="Credits" min={130}>
+              <SummaryTile label="Credits remaining"
+                           tone={u.counters?.exhausted ? "warn" : undefined}
+                           value={<span>{u.counters?.remaining == null
+                             ? "not yet known"
+                             : Math.round(u.counters.remaining)}</span>}
+                           basis="reported by the provider on its own responses" />
+              {/* Against the ceiling as the real fraction, only when there
+                  is a ceiling to be a fraction of. */}
+              <SummaryTile label="Spent today"
+                           value={<span>{Math.round(
+                             Number(u.counters?.day_credits ?? 0))}</span>}
+                           basis={<>
+                             {!!u.counters?.day_credit_ceiling && (
+                               <ProgressBar value={Number(u.counters?.day_credits ?? 0)}
+                                            max={u.counters.day_credit_ceiling} size="sm"
+                                            label="Credits spent today against the ceiling"
+                                            valueText={`${Math.round(Number(u.counters?.day_credits ?? 0))} of ${u.counters.day_credit_ceiling} credits`}
+                                            tone={u.counters?.exhausted ? "warn" : "accent"} />
+                             )}
+                             {`of a ${u.counters?.day_credit_ceiling
+                               ?? "—"} credit ceiling`}
+                           </>} />
+            </SummaryRow>
+            {/* Out of credits, the provider block above says this notice
+                as its reason: here too was the same text twice (the
+                brief's review, L6). */}
+            {u.counters?.plan_notice && !u.counters?.exhausted && (
               <p className="col-note">{u.counters.plan_notice}</p>
             )}
             <p className="col-note">{u.counters?.plan_note}</p>
@@ -301,19 +331,21 @@ export default function Nansen() {
         )}
       </Body>
 
-      <Body live={recon} rows={4}>
+      <Body live={recon} rows={4} what="the reconciliations">
         {(r) => (
           <Panel
             title="Where the two sources differ"
             note="Recorded, never resolved. There is no winner column."
           >
-            <div className="stats">
-              {Object.entries(r.by_state ?? {}).map(([k, n]) => (
-                <Stat key={k} label={words(k)}
-                      value={<span>{num(n)}</span>}
-                      hint={(r.meaning ?? {})[k] ?? ""} />
-              ))}
-            </div>
+            {Object.keys(r.by_state ?? {}).length > 0 && (
+              <SummaryRow label="Reconciliations by verdict" min={130}>
+                {Object.entries(r.by_state ?? {}).map(([k, n]) => (
+                  <SummaryTile key={k} label={words(k)}
+                               value={<span>{num(n)}</span>}
+                               basis={(r.meaning ?? {})[k] || undefined} />
+                ))}
+              </SummaryRow>
+            )}
             <Table
               dense
               head={["Subject", "Field", "RayTrack", "Nansen", "Verdict",

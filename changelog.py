@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.451",
+        "headline": "Health and Providers lead with the answer; every monitor page shares the header",
+        "changed": [
+            "<b>Health</b> and <b>Providers</b> now open with the conclusion (for example \"Every part of the system is working\" or \"2 providers refusing\"), with each provider's details folded underneath. A used-up Helius allowance is counted in that conclusion.",
+            "Tokens, Scan History, Watches, Watchboard, Activity, Signal Outcomes, API usage, Coverage, Settings and the other system pages share the same header and the same loading, empty and error states. A figure that has not loaded yet is never shown as 0.",
+        ],
+    },
+    {
         "version": "2026.09.25.450",
         "headline": "One page header and clear loading, empty and error states across the wallet pages",
         "changed": [

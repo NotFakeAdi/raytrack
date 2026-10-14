@@ -18,6 +18,7 @@ import { useUrlState } from "../lib/urlstate";
 import { useCrumbName } from "../components/Breadcrumbs";
 import { Segmented } from "../components/Segmented";
 import WatchButton from "../components/WatchButton";
+import { InsufficientBlock, ReadFailedBlock } from "../components/StateBlock";
 import {
   Action,
   Badge,
@@ -374,9 +375,12 @@ export default function TokenDetail() {
                 live.data?.identity?.symbol ? `$${live.data.identity.symbol}` : null);
 
   return (
-    <Body live={live}>
+    <Body live={live} what="this token">
       {(d) => {
-        if (!d.ok) return <p className="error">{d.reason ?? "Not found."}</p>;
+        // A 200 that says ok:false is the server's refusal, in its words.
+        if (!d.ok)
+          return <ReadFailedBlock what="this token" refusal={d.reason ?? "Not found."}
+                                  onRetry={live.reload} />;
         const sym = d.identity.symbol;
         const age = d.identity.first_seen
           ? { v: `${ago(d.identity.first_seen)}+`, why: "since first seen — the token may be older" }
@@ -618,7 +622,7 @@ export default function TokenDetail() {
                   </Panel>
 
                   <Panel title="Recent signals" note="Score when called, result after.">
-                    <Body live={hist} empty="No signals recorded.">
+                    <Body live={hist} what="the recent signals" empty="No signals recorded.">
                       {(h) => (
                         <Table
                           dense
@@ -735,12 +739,14 @@ export default function TokenDetail() {
                       />
                     </>
                   ) : (
-                    <div className="empty-explained">
-                      <span className="empty-title">Holders not measured yet</span>
-                      <p className="muted">
-                        Nothing has scanned this token, so holder shares are <b>not measured</b> —
-                        not zero. A <code>/scan</code> in Telegram, or a Discovery run here, stores them.
-                      </p>
+                    <div>
+                      {/* Not measured, never zero: the insufficient-evidence
+                          block draws no conclusion, then the two ways to
+                          measure it. */}
+                      <InsufficientBlock title="Holders not measured yet"
+                                         missing={["a holder scan of this token"]}
+                                         have="no scan has read its holders, so holder shares are not measured — not zero"
+                                         need={<>a <code>/scan</code> in Telegram, or a Discovery run here,</>} />
                       {/* HERE, not on another page. The link sent you
                           to Discovery to paste the address you were
                           already looking at; the scan is the same
@@ -890,13 +896,9 @@ export default function TokenDetail() {
                   </Panel>
                 )}
                 {!d.contract && d.holders?.top10_pct == null && (
-                  <div className="empty-explained">
-                    <span className="empty-title">Nothing has been read about this contract</span>
-                    <p className="muted">
-                      No contract read and no holder scan, so verification, proxy
-                      status and concentration are all <b>unknown</b> — not passed.
-                    </p>
-                  </div>
+                  <InsufficientBlock title="Nothing has been read about this contract"
+                                     missing={["a contract read", "a holder scan"]}
+                                     have="verification, proxy status and concentration are all unknown — not passed" />
                 )}
                 {d.watch && <Missing signals={d.watch.missing_signals} />}
               </>

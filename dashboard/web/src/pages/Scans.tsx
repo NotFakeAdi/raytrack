@@ -5,10 +5,12 @@
 // Discovery reads -- newest first, failed scans included. Opening a row shows
 // the STORED result; it never starts a new scan.
 
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import Pager from "../components/Pager";
 import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, short } from "../lib/ui";
+import { HeadCount, PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
 import ChainOptions from "../components/ChainOptions";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
@@ -66,24 +68,42 @@ export default function Scans() {
   if (chain) p.set("chain", chain);
   if (okOnly) p.set("ok", okOnly);
   if (source) p.set("source", source);
+  // No `isEmpty`: an empty ledger is the page's own block below (what was
+  // checked, and where a scan comes from), not Body's generic sentence.
   const live = useLive<{ scans: LedgerRun[]; total: number }>(`/scans?${p}`, {
     interval: REFRESH.steady,
-    isEmpty: (d) => !(d as { scans: LedgerRun[] }).scans?.length,
   });
-  const empty = source === "TELEGRAM"
-    ? "No Telegram scans in the last 30 days. A /scan <CA> in any chat lands here."
-    : source === "DASHBOARD"
-      ? "No dashboard scans in the last 30 days. Run one from Discovery."
-      : "No scans in the last 30 days, from Telegram or the dashboard.";
+  // The conclusion first, then what was looked at and where a scan comes
+  // from (the 2026-10-14 UX brief: an empty list says what was checked).
+  const filtered = !!(chain || okOnly);
+  const emptyTitle = filtered ? "No scan matches these filters."
+    : source === "TELEGRAM" ? "No Telegram scan in the last 30 days."
+      : source === "DASHBOARD" ? "No dashboard scan in the last 30 days."
+        : "No scan in the last 30 days.";
+  const checked = `${source === "TELEGRAM" ? "Telegram scans"
+    : source === "DASHBOARD" ? "dashboard scans"
+      : source === "TOPTRADERS" ? "top-trader walks" : "every scan, Telegram and dashboard"
+  }, last 30 days${filtered ? ", with the filters above" : ""}`;
+  const emptyWhy = source === "DASHBOARD"
+    ? "A scan run from Discovery lands here."
+    : "A /scan <CA> in any chat, or a scan from Discovery, lands here.";
 
   return (
     <>
-      <div className="page-head">
-        <h1>Scan History</h1>
-        <span className="sub">every scan — Telegram and dashboard — who asked, and what it found</span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief): the purpose is the
+          registry's, the count and the ONE live pill beside the title, and
+          the one thing this page leads to -- running a scan -- as its
+          primary action. */}
+      <PageHeader
+        title="Scan History"
+        note="Telegram /scan and dashboard scans land in the one ledger Discovery reads, failed scans included. Opening a row shows the stored result; it never starts a new scan."
+        meta={<>
+          <HeadCount n={live.data?.total} label="in 30 days" />
+          <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                   cause={live.cause} />
+        </>}
+        primary={<Link className="button-link primary" to="/admin/discovery">Scan a token</Link>}
+      />
 
       <div className="filters">
         <label>Source</label>
@@ -112,12 +132,19 @@ export default function Scans() {
         <ClearFilters keys={FILTER_KEYS} />
       </div>
 
-      <Panel title={`${num(live.data?.total)} scans`}
+      {/* The count is the header's (unknown is no count, never "— scans").
+          No pager before the first answer or over a failed one. */}
+      <Panel title="Scans · last 30 days"
              note="Opening a row shows the stored result. It never starts a new scan."
-             actions={<Pager offset={offset} limit={PAGE} total={live.data?.total ?? null}
-                             onOffset={setOffset} />}>
-        <Body live={live} empty={empty}>
-          {(d) => (
+             actions={live.data
+               ? <Pager offset={offset} limit={PAGE} total={live.data.total ?? null}
+                        onOffset={setOffset} />
+               : undefined}>
+        <Body live={live} what="the scan history">
+          {(d) => !d.scans?.length ? (
+            <EmptyBlock title={emptyTitle} checked={checked} why={emptyWhy}
+                        at={live.updatedAt} />
+          ) : (
             <Table
               head={["Run", "When", "Source", "User", "Token", "CA", "Chain", "Status",
                      "Holders read", "Notable", "Categories", "Took", "What changed"]}

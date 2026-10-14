@@ -1,6 +1,8 @@
 import { StackedBars } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, DataState, Freshly, Panel, Stat, Table, ago, num, usd } from "../lib/ui";
+import { Badge, Body, DataState, Freshly, Panel, Table, ago, num, usd } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface ProviderUsage {
   calls: number;
@@ -43,12 +45,42 @@ export default function ApiUsage() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>API Usage</h1>
-        <span className="sub">what is costing me — last 24 hours</span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      <PageHeader
+        title="API Usage"
+        purpose="What the bot's provider calls cost, and what is being refused, over the last 24 hours."
+        note="Counted from the calls the bot already made and recorded; opening this page calls no provider. Cache hits cost nothing -- live calls are the ones that count."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
+
+      {/* THE CONCLUSION FIRST (the 2026-10-14 UX brief): the totals, then
+          what is being refused, then where the calls go. The tiles sat
+          under four tables. */}
+      <Body live={live} what="the usage report" rows={3}>
+        {(d) => {
+          const c = d.cache;
+          const sources = Object.entries(d.summary?.sources ?? {});
+          return (
+            <SummaryRow label="The last 24 hours at a glance">
+              <SummaryTile label="Live calls 24h"
+                           value={num(sources.reduce((a, [, u]) => a + u.live, 0))}
+                           basis={`${num(sources.reduce((a, [, u]) => a + u.calls, 0))} calls in all, cache hits included`} />
+              <SummaryTile label="Est. spend"
+                           value={usd(sources.reduce((a, [, u]) => a + (u.est_cost ?? 0), 0) || null)}
+                           basis="providers that bill per call" />
+              <SummaryTile label="Lookups" value={num(c?.lookups)} basis="answered through the cache layer" />
+              <SummaryTile label="Hit rate"
+                           value={c?.hit_rate == null ? "—"
+                             : `${(c.hit_rate * 100).toFixed(0)}%`}
+                           tone={(c?.hit_rate ?? 0) > 0.5 ? "ok" : undefined}
+                           basis="of lookups, answered from memory" />
+              <SummaryTile label="Hot entries" value={num(c?.hot_entries)} />
+              <SummaryTile label="Refused writes" value={num(c?.refused)}
+                           basis="failures that did not overwrite good data" />
+            </SummaryRow>
+          );
+        }}
+      </Body>
 
       {/* §20. What is costing me, and what is rate-limiting me. The
           per-provider total answers neither. `purpose` is only filled where
@@ -166,9 +198,9 @@ export default function ApiUsage() {
         </Panel>
       )}
 
-      <Body live={live}>
-        {(d) => {
-          const c = d.cache;
+      {/* The same read: on a failure the block above says so once. */}
+      {live.data && (() => {
+          const d = live.data;
           const sources = Object.entries(d.summary?.sources ?? {});
           const byBucket = new Map<number, Record<string, number>>();
           for (const r of d.series ?? []) {
@@ -179,22 +211,6 @@ export default function ApiUsage() {
           const keys = [...new Set((d.series ?? []).map((r) => r.source))];
           return (
             <>
-              <div className="stats" style={{ marginBottom: 12 }}>
-                <Stat label="Lookups" value={num(c?.lookups)} big />
-                <Stat label="Hit rate" big
-                      value={c?.hit_rate == null ? "—"
-                        : `${(c.hit_rate * 100).toFixed(0)}%`}
-                      tone={(c?.hit_rate ?? 0) > 0.5 ? "ok" : undefined} />
-                <Stat label="Hot entries" value={num(c?.hot_entries)} />
-                <Stat label="Refused writes" value={num(c?.refused)}
-                      hint="failures that did not overwrite good data" />
-                <Stat label="Live calls 24h"
-                      value={num(sources.reduce((a, [, u]) => a + u.live, 0))} />
-                <Stat label="Est. spend"
-                      value={usd(sources.reduce((a, [, u]) => a + (u.est_cost ?? 0), 0) || null)}
-                      hint="providers that bill per call" />
-              </div>
-
               <Panel title="Calls per hour">
                 <StackedBars
                   buckets={[...byBucket.entries()].sort((a, b) => a[0] - b[0])
@@ -246,8 +262,7 @@ export default function ApiUsage() {
               </Panel>
             </>
           );
-        }}
-      </Body>
+        })()}
     </>
   );
 }

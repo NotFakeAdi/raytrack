@@ -905,7 +905,14 @@ def users(limit: int = 100, days: int = 30) -> dict:
     return {"ok": True, "users": engine.query(
         "SELECT telegram_id, username, first_seen, last_seen, command_count "
         "FROM users WHERE last_seen>=? ORDER BY last_seen DESC LIMIT ?",
-        (cutoff, limit))}
+        (cutoff, limit)),
+        # THE COUNT, apart from the capped list. The Users page drew
+        # `users.length` as "N active", so past `limit` it printed the cap
+        # as the total -- a floor as a total (the 2026-10-14 UX brief's
+        # review, L3). None when the count fails: no figure, never 0.
+        "total": engine.scalar(
+            "SELECT COUNT(*) AS n FROM users WHERE last_seen>=?", (cutoff,)),
+        "limit": limit}
 
 
 @_safe({"ok": False, "recent": [], "frequency": []})
@@ -1288,7 +1295,19 @@ def scan_detail(chat_id, chain: str, token: str) -> dict:
     from . import scan_diff
     latest = scan_diff.previous(chat_id, chain, token)
     if not latest:
-        return {"ok": False, "reason": "this chat has not scanned that token"}
+        # A FAILED READ IS NOT "NEVER SCANNED". `previous` is @_safe(None),
+        # so a refused store answered "this chat has not scanned that
+        # token" and the page drew it as an empty finding (the 2026-10-14
+        # UX brief's review, L8). Asked again through the read that says
+        # when it failed: only a history that ANSWERED with no scan is the
+        # finding, and it says so with `stored: 0`; anything else is a
+        # refusal with no such key.
+        seen = scan_diff.history(chat_id, chain, token, limit=1)
+        if seen.get("available") and not seen.get("scans"):
+            return {"ok": False, "stored": 0,
+                    "reason": "this chat has not scanned that token"}
+        return {"ok": False,
+                "reason": "could not read this room's stored scans of the token"}
     prior = scan_diff.previous(chat_id, chain, token, before=latest["ts"])
     # The price and the floor flag ride along too: a position move is sized
     # from the quantity at the latest scan's price, and a holder count is

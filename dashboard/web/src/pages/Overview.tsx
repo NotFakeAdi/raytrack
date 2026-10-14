@@ -23,8 +23,10 @@ import Kpi, { type Trend } from "../components/Kpi";
 import { Icon, type IconName } from "../lib/icons";
 import { REFRESH, useLive } from "../lib/refresh";
 import { packGrid } from "../lib/masonry";
+import { hourWord } from "../lib/providerhour";
 import { PinnedAndRecent } from "../components/Workspace";
 import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
+import { EmptyBlock, PartialBlock } from "../components/StateBlock";
 import {
   Badge,
   Body,
@@ -237,7 +239,7 @@ export default function Overview() {
     alerts: () => (
       <Panel title={TITLES.alerts} live={alerts}
              actions={controls("alerts", <Link to="/admin/alerts">all alerts →</Link>)}>
-        <Body live={alerts}
+        <Body live={alerts} what="the latest alerts"
               empty="No alert fired in this window. That is a quiet market or a quiet watchlist, not a failure.">
           {(a) => (
             <Table
@@ -265,7 +267,7 @@ export default function Overview() {
       <Panel title={TITLES.wallets} live={live}
              note={editing ? undefined : "Suggestions. Nothing here promotes itself — you approve."}
              actions={controls("wallets", <Link to="/admin/candidates">queue →</Link>)}>
-        <Body live={live} empty="Nothing is being suggested yet.">
+        <Body live={live} what="the suggested wallets" empty="Nothing is being suggested yet.">
           {(o) =>
             o.candidates?.length ? (
               <Table
@@ -293,11 +295,8 @@ export default function Overview() {
                 ])}
               />
             ) : (
-              <p className="empty">
-                Nothing is being suggested. Discovery value needs three
-                sightings and three graded outcomes, so the queue fills over
-                days rather than minutes.
-              </p>
+              <EmptyBlock title="Nothing is being suggested."
+                          why="Discovery value needs three sightings and three graded outcomes, so the queue fills over days rather than minutes." />
             )
           }
         </Body>
@@ -307,7 +306,7 @@ export default function Overview() {
     warnings: () => (
       <Panel title={TITLES.warnings} live={live}
              actions={controls("warnings", <Link to="/admin/health">health →</Link>)}>
-        <Body live={live} empty="">
+        <Body live={live} what="the system warnings" empty="">
           {(o) =>
             o.warnings?.length ? (
               <Table
@@ -334,11 +333,16 @@ export default function Overview() {
       <Panel title={TITLES.providers} live={live}
              note={editing ? undefined : "Last hour, from calls already made — nothing here probes a provider."}
              actions={controls("providers", <Link to="/admin/api">usage →</Link>)}>
-        <Body live={live}>
+        <Body live={live} what="the provider usage">
           {(o) => !o.providers ? (
-            <p className="muted">Usage could not be read — <DataState state="unavailable" />.</p>
+            // A section of the one /command answer came back unread: part of
+            // the read failed, which is not a count of zero.
+            <PartialBlock title="Usage could not be read" failed={["provider usage, last hour"]}
+                          note="Not a count of zero: the rest of this page was read."
+                          onRetry={live.reload} />
           ) : !Object.keys(o.providers).length ? (
-            <p className="muted">No provider was called in the last hour.</p>
+            <EmptyBlock title="No provider was called in the last hour."
+                        checked="provider calls, last hour" at={live.updatedAt} />
           ) : (
             <Table
               dense
@@ -347,10 +351,8 @@ export default function Overview() {
               rows={Object.entries(o.providers)
                 .sort((x, y) => (y[1].calls ?? 0) - (x[1].calls ?? 0))
                 .map(([name, p]) => {
-                  const calls = p.calls ?? 0;
-                  const bad = calls ? (p.failures ?? 0) / calls : 0;
-                  const word = (p.rate_limited ?? 0) > 0 ? "RATE LIMITED"
-                    : bad > 0.5 ? "FAILING" : bad > 0.1 ? "DEGRADED" : "OK";
+                  // The SAME word the Providers page concludes from.
+                  const word = hourWord(p);
                   return [
                     <b key="n">{name}</b>, num(p.calls), num(p.failures), num(p.rate_limited),
                     <Badge key="s" tone={word === "OK" ? "ok" : word === "FAILING" ? "bad" : "warn"}>{word}</Badge>,
@@ -365,11 +367,14 @@ export default function Overview() {
     activity: () => (
       <Panel title={TITLES.activity} live={live}
              actions={controls("activity", <Link to="/admin/activity">all →</Link>)}>
-        <Body live={live}>
+        <Body live={live} what="the event feed">
           {(o) => o.activity == null ? (
-            <p className="muted">The event feed could not be read — <DataState state="unavailable" />.</p>
+            <PartialBlock title="The event feed could not be read" failed={["the event feed"]}
+                          note="Not a quiet day: the rest of this page was read."
+                          onRetry={live.reload} />
           ) : !o.activity.length ? (
-            <p className="empty">Nothing has happened in the last 24 hours.</p>
+            <EmptyBlock title="Nothing has happened in the last 24 hours."
+                        checked="the event feed, last 24 hours" at={live.updatedAt} />
           ) : (
             <ul className="feed compact">
               {o.activity.map((e, i) => {
@@ -407,7 +412,7 @@ export default function Overview() {
       <Panel title={TITLES.alpha} live={live}
              note={editing ? undefined : "Only what cleared the bar. Everything else is on Activity."}
              actions={controls("alpha", <Link to="/admin/alpha">feed →</Link>)}>
-        <Body live={live} empty="Nothing has cleared the bar this week.">
+        <Body live={live} what="the alpha feed" empty="Nothing has cleared the bar this week.">
           {(o) =>
             o.alpha?.length ? (
               <ul className="feed compact">
@@ -430,7 +435,8 @@ export default function Overview() {
                 ))}
               </ul>
             ) : (
-              <p className="empty">Nothing has cleared the bar this week.</p>
+              <EmptyBlock title="Nothing has cleared the bar this week."
+                          why="Everything quieter is on Activity." at={live.updatedAt} />
             )
           }
         </Body>
@@ -448,7 +454,8 @@ export default function Overview() {
         <h1>Command Centre</h1>
         <span className="sub">What happened, what to look at, and whether anything is wrong — last {d?.hours ?? 24}h.</span>
         <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                 cause={live.cause} />
         <button className={editing ? "primary" : ""}
                 onClick={() => setEditing((e) => !e)}>
           {editing ? "Done" : "Customize"}
@@ -473,17 +480,17 @@ export default function Overview() {
       )}
 
       {d && d.ok === false && (
-        <div className="gap-note">
-          The durable store is not answering, so the counters below are absent
-          rather than zero. {d.reason}
-        </div>
+        <PartialBlock title="The durable store is not answering"
+                      failed={["the stored counters"]}
+                      note="The counters below are absent rather than zero."
+                      details={d.reason ?? null} onRetry={live.reload} />
       )}
 
       {/* Part 14: six instruments. Each is a value, a direction against the
           previous window, the age of the read, and a link to the page that
           explains it. All from the one /command response. */}
       {live.data === null && live.error ? (
-        <Body live={live}>{() => null}</Body>
+        <Body live={live} what="the Command Centre">{() => null}</Body>
       ) : (
         <section className="hero" aria-label="Key metrics">
           <Kpi icon="eye" label="Active watches" to="/admin/live" live={live}

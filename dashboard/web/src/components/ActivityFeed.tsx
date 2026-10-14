@@ -73,11 +73,15 @@ export default function ActivityFeed({
   title = "Live activity",
   compact,
   query = "",
+  pill = true,
 }: {
   limit?: number;
   interval?: number;
   title?: string;
   compact?: boolean;
+  /** The live pill on the panel. Off where the page's header already
+   *  draws the pill for this SAME read (Activity: one read, one pill). */
+  pill?: boolean;
   /** Extra filters (`&chain=…&kinds=…`), already encoded. The page that owns
    *  the filters passes the same string to its own read, so the two share
    *  one request in the live store. */
@@ -93,14 +97,17 @@ export default function ActivityFeed({
     <section className="panel feed-panel">
       <header>
         <h2>{title}</h2>
-        <Freshly
-          state={live.state}
-          updatedAt={live.updatedAt}
-          error={live.error}
-        />
+        {pill && (
+          <Freshly
+            state={live.state}
+            updatedAt={live.updatedAt}
+            error={live.error}
+          />
+        )}
       </header>
       <Body
         live={live}
+        what="the activity feed"
         empty={query
           ? "Nothing matches these filters in this window. Nothing is broken — widen the time range or clear a filter."
           : "Nothing has happened in the last 24 hours. The bot records alerts, scans, watches and provider failures here as they occur."}

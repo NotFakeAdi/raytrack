@@ -22,9 +22,12 @@ import { useState } from "react";
 import { REFRESH, useLive } from "../lib/refresh";
 import { api, ApiError } from "../lib/api";
 import {
-  Action, Badge, Body, Panel, Stat, Table, ago,
+  Action, Badge, Body, Freshly, Panel, Table, ago,
 } from "../lib/ui";
-import { API, State, words } from "./OpsCommon";
+import { API, LayerOff, State, Verdict, sentence, stateValue, words } from "./OpsCommon";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface Route {
   id: number; destination_id: number; family: string;
@@ -53,6 +56,9 @@ interface Preset {
 }
 
 interface Doc {
+  /** OPS_ENABLED (`_doc`, every /ops read). */
+  enabled?: boolean;
+  why_off?: string | null;
   configured: {
     configured: boolean; destinations: number; rules: number;
     live_rules: number; families_routed: string[];
@@ -181,11 +187,8 @@ function DestinationCard({ d, vocab, onDone }: {
       </header>
 
       {!d.authorized && (
-        <p className="empty">
-          The bot is no longer authorised for this room, so nothing can be
-          sent to it. Its history is kept so past deliveries still make
-          sense.
-        </p>
+        <EmptyBlock title="The bot is no longer authorised for this room."
+                    why="Nothing can be sent to it. Its history is kept so past deliveries still make sense." />
       )}
 
       {d.consecutive_failures > 0 && (
@@ -234,7 +237,7 @@ function DestinationCard({ d, vocab, onDone }: {
           ])}
         />
         {d.routes.length === 0 ? (
-          <p className="empty">No rules here yet.</p>
+          <EmptyBlock title="No rules here yet." checked="every route for this room" />
         ) : (
           <Table
             head={["Family", "Category", "Mode", "Floor", "Cooldown",
@@ -278,54 +281,60 @@ export default function Notifications() {
 
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>Notifications</h1>
-        <p className="sub">
-          Where each kind of signal goes. Destinations are the rooms the bot
-          is already in — there is nowhere here to type a chat id, and the
-          server refuses one.
-        </p>
-      </header>
+      <PageHeader
+        title="Notifications"
+        purpose="Where each kind of signal is delivered, and why one did or did not arrive."
+        note="Destinations are the rooms the bot is already in: there is nowhere here to type a chat id, and the server refuses one."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
 
-      <Panel title="Delivery" live={live}>
-        <Body live={live}>
+      <Panel title="Delivery">
+        <Body live={live} what="the delivery settings">
           {(d) => (
             <>
-              <div className="kpis">
-                <Stat label="Routing" big
-                      value={<State value={d.configured.configured
-                        ? "HEALTHY" : "NOT_CONFIGURED"} />}
-                      hint={d.configured.why} />
-                <Stat label="Destinations" value={d.configured.destinations} />
-                <Stat label="Live rules" value={d.configured.live_rules}
-                      hint={`${d.configured.rules} in total`} />
-                <Stat label="Facts routed" value={d.health.facts}
-                      hint="the last 24 hours" />
-                <Stat label="Messages sent" value={d.health.sent}
-                      hint={d.health.messages_per_fact !== null
-                        ? `${d.health.messages_per_fact} per fact`
-                        : undefined} />
-                <Stat label="Folded together" value={d.health.coalesced}
-                      hint="several facts carried by one card" />
-                <Stat label="Categories with a producer"
-                      value={`${d.producer_health.live} / ${d.producer_health.total}`}
-                      hint={`${d.producer_health.declared} declared, with ` +
-                            `nothing able to emit them yet`} />
-              </div>
+              <SummaryRow label="Delivery at a glance" min={130}>
+                <SummaryTile label="Routing"
+                             {...stateValue(d.configured.configured
+                               ? "HEALTHY" : "NOT_CONFIGURED")}
+                             basis={d.configured.why} />
+                <SummaryTile label="Destinations" value={d.configured.destinations} />
+                <SummaryTile label="Live rules" value={d.configured.live_rules}
+                             basis={`${d.configured.rules} in total`} />
+                <SummaryTile label="Facts routed" value={d.health.facts}
+                             basis="the last 24 hours" />
+                <SummaryTile label="Messages sent" value={d.health.sent}
+                             basis={d.health.messages_per_fact !== null
+                               ? `${d.health.messages_per_fact} per fact`
+                               : undefined} />
+                <SummaryTile label="Folded together" value={d.health.coalesced}
+                             basis="several facts carried by one card" />
+                <SummaryTile label="Categories with a producer"
+                             value={`${d.producer_health.live} / ${d.producer_health.total}`}
+                             basis={`${d.producer_health.declared} declared, with ` +
+                                   `nothing able to emit them yet`} />
+              </SummaryRow>
+              {/* An unconfigured route is not a default route: the
+                  conclusion, why nothing is being broadcast, and the next
+                  step (ops/qa.py reads this sentence as the page's
+                  legitimate empty state). */}
               {!d.configured.configured && (
-                <p className="empty">
-                  <b>Alert destinations are not configured.</b> Nothing is
-                  being broadcast in the meantime — an unconfigured route is
-                  not a default route. Pick a destination below and start
-                  from a preset.
-                </p>
+                <EmptyBlock title="Alert destinations are not configured."
+                            why="Nothing is being broadcast in the meantime — an unconfigured route is not a default route."
+                            action={<span className="muted small">Pick a destination below and start from a preset.</span>} />
               )}
-              {!d.health.delivering && d.configured.configured && (
-                <p className="empty">
-                  <b>Observe mode.</b> {d.health.why} Signals are routed and
-                  recorded, and the ledger below shows what <i>would</i> have
-                  been sent where.
-                </p>
+              {/* The shared verdict blocks, not a bare paragraph (the
+                  brief's review, L5). With the layer OFF nothing is routed
+                  or recorded at all, so "observe mode ... routed and
+                  recorded" would be a claim nothing supports: the switch
+                  is said instead. */}
+              {d.enabled === false && <LayerOff why={d.why_off} />}
+              {d.enabled !== false && !d.health.delivering && d.configured.configured && (
+                <Verdict tone="muted" icon="eye" title="Observe mode: nothing is sent">
+                  <p className="sb-line">{d.health.why ? sentence(d.health.why) : null}{" "}
+                    Signals are routed and recorded, and the ledger below shows what{" "}
+                    <i>would</i> have been sent where.</p>
+                </Verdict>
               )}
               {d.configured.families_unrouted.length > 0 && (
                 <p className="note">
@@ -343,7 +352,7 @@ export default function Notifications() {
              actions={<Action label="Re-read rooms"
                               path={`${API}/notifications/sync`} body={{}}
                               onDone={live.reload} />}>
-        <Body live={live} empty="The bot is not in any room it can send to.">
+        <Body live={live} what="the destinations" empty="The bot is not in any room it can send to.">
           {(d) => (
             <>
               {d.destinations.map((dest) => (
@@ -351,12 +360,10 @@ export default function Notifications() {
                                  onDone={live.reload} />
               ))}
               {d.destinations.length === 0 && (
-                <p className="empty">
-                  No destination is known. The bot learns them from
-                  <code> TELEGRAM_CHAT_IDS</code>,{" "}
-                  <code>TELEGRAM_ADMIN_IDS</code> and rooms that redeemed an
-                  access code. Press <i>Re-read rooms</i> after one joins.
-                </p>
+                <EmptyBlock title="No destination is known."
+                            checked={<><code>TELEGRAM_CHAT_IDS</code>, <code>TELEGRAM_ADMIN_IDS</code> and
+                              rooms that redeemed an access code</>}
+                            why={<>Press <i>Re-read rooms</i> after one joins.</>} />
               )}
               {/* THE ONE BLOCK BUILT TO WORK WITH THE DATABASE DOWN, and
                   nothing rendered it. `destinations.discovered()` reads
@@ -404,7 +411,7 @@ export default function Notifications() {
 
       <Panel title="Where would this go?"
              note="Asking does not send anything">
-        <Body live={live}>
+        <Body live={live} what="the category list">
           {(d) => (
             <>
               <div className="filters">
@@ -423,10 +430,13 @@ export default function Notifications() {
                   ))}
                 </select>
               </div>
-              <Body live={preview} empty="Nowhere.">
+              <Body live={preview} what="where this category would go" empty="Nowhere.">
                 {(p) => (
                   <Table
                     head={["Destination", "Would deliver", "Mode", "Why"]}
+                    // Said for what was asked, not the generic "Nothing
+                    // recorded yet." -- nothing here is a record.
+                    empty="No destination would receive this category."
                     rows={p.targets.map((t) => [
                       t.name || t.address,
                       t.deliver
@@ -446,7 +456,7 @@ export default function Notifications() {
       <Panel title="Ledger"
              note="Every routed signal, delivered or not, with the reason"
              live={ledger}>
-        <Body live={ledger} empty="Nothing has been routed yet.">
+        <Body live={ledger} what="the delivery ledger" empty="Nothing has been routed yet.">
           {(d) => (
             <Table
               head={["When", "Category", "Subject", "To", "State", "Why"]}

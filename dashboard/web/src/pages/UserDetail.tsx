@@ -1,8 +1,11 @@
 import { useParams } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Body, Chain, Freshly, Panel, Stat, Table, TokenLink, ago, num, stamp,
+  Body, Chain, Freshly, Panel, Table, TokenLink, ago, num, stamp,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock, ReadFailedBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { words } from "../lib/words";
 
 interface D {
@@ -34,35 +37,38 @@ export default function UserDetail() {
   const live = useLive<D>(`/users/${id}?days=90`,
                           { interval: REFRESH.slow, skip: !id });
 
+  const u = live.data?.ok ? live.data.user : null;
   return (
-    <Body live={live}>
+    <>
+    {/* The header stands outside the read: the page says whose it is (or
+        that it is a user's) while the read loads or fails. */}
+    <PageHeader
+      title={u ? (u.username ? `@${u.username}` : String(u.telegram_id)) : "User"}
+      purpose={u
+        ? <><span className="mono">{u.telegram_id}</span> · first seen {stamp(u.first_seen)}</>
+        : null}
+      meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                     cause={live.cause} />}
+    />
+    <Body live={live} what="this user's activity">
       {(d) => {
-        if (!d.ok) return <p className="error">{d.reason ?? "No such user."}</p>;
+        if (!d.ok)
+          return <ReadFailedBlock what="this user" refusal={d.reason ?? "No such user."}
+                                  onRetry={live.reload} />;
         return (
           <>
-            <div className="detail-head">
-              <div>
-                <h1>{d.user.username ? `@${d.user.username}` : d.user.telegram_id}</h1>
-                <div className="addr">
-                  <span className="mono">{d.user.telegram_id}</span>
-                  <span className="muted">first seen {stamp(d.user.first_seen)}</span>
-                </div>
-              </div>
-              <span className="spacer" />
-              <Freshly state={live.state} updatedAt={live.updatedAt}
-                       error={live.error} />
-            </div>
-
-            <div className="stats" style={{ marginBottom: 12 }}>
-              <Stat label="Commands" value={num(d.user.command_count)} big />
-              <Stat label="Scans" value={num(d.scans_total)} />
-              <Stat label="Watches started" value={num(d.watches_total)} />
-              <Stat label="Chats used" value={num(d.chats)} />
-              <Stat label="Alerts in those chats"
-                    value={num(d.alerts_in_their_chats)}
-                    hint="sent to rooms this user has typed in — not proof they read them" />
-              <Stat label="Last seen" value={`${ago(d.user.last_seen)} ago`} />
-            </div>
+            <SummaryRow label="This user at a glance">
+              <SummaryTile label="Commands" value={num(d.user.command_count)}
+                           basis="every command on record" />
+              <SummaryTile label="Scans" value={num(d.scans_total)} basis="last 90 days" />
+              <SummaryTile label="Watches started" value={num(d.watches_total)}
+                           basis="last 90 days" />
+              <SummaryTile label="Chats used" value={num(d.chats)} />
+              <SummaryTile label="Alerts in those chats"
+                           value={num(d.alerts_in_their_chats)}
+                           basis="sent to rooms this user has typed in — not proof they read them" />
+              <SummaryTile label="Last seen" value={`${ago(d.user.last_seen)} ago`} />
+            </SummaryRow>
 
             <div className="grid two">
               <Panel title="Most used commands">
@@ -104,6 +110,11 @@ export default function UserDetail() {
                 one list would invent an ordering between two tables
                 with different meanings, so they are two panels. */}
             <Panel title="Commands they ran">
+              {/* An empty record is the empty block, not a timeline row. */}
+              {!(d.recent ?? []).length ? (
+                <EmptyBlock title="No command recorded for this person."
+                            checked="the command log" />
+              ) : (
               <ul className="timeline">
                 {(d.recent ?? []).slice(0, 50).map((r, i) => (
                   <li key={i}>
@@ -113,14 +124,17 @@ export default function UserDetail() {
                     {!r.ok && <span className="bad">{r.error ?? "failed"}</span>}
                   </li>
                 ))}
-                {!(d.recent ?? []).length && (
-                  <li className="empty">Nothing recorded.</li>
-                )}
               </ul>
+              )}
             </Panel>
 
             <Panel title="Activity timeline"
                    note="What the system recorded them doing, which is not the same list as the commands above">
+              {!(d.activity ?? []).length ? (
+                <EmptyBlock title="Nothing recorded for this person."
+                            checked={<code>user_activity</code>}
+                            why="Which is different from them having done nothing: the commands above are their own record." />
+              ) : (
               <ul className="timeline">
                 {(d.activity ?? []).slice(0, 60).map((r, i) => (
                   <li key={i}>
@@ -129,18 +143,13 @@ export default function UserDetail() {
                     <span className="muted small">{r.detail ?? ""}</span>
                   </li>
                 ))}
-                {!(d.activity ?? []).length && (
-                  <li className="empty">
-                    Nothing recorded in <code>user_activity</code> for this
-                    person — which is different from them having done
-                    nothing: the commands above are their own record.
-                  </li>
-                )}
               </ul>
+              )}
             </Panel>
           </>
         );
       }}
     </Body>
+    </>
   );
 }

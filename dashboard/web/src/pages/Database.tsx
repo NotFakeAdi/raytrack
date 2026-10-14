@@ -1,5 +1,9 @@
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Freshly, Panel, Stat, Table, ago, num, stamp } from "../lib/ui";
+import { Badge, Body, Freshly, Panel, Table, ago, num, stamp } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { ReadFailedBlock } from "../components/StateBlock";
+import { ProgressBar } from "../components/ProgressBar";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 /** The volume, as the storage audit last measured it (`store.storage_report`).
  *  Every figure is optional: a reading that failed is absent, never zero. */
@@ -52,42 +56,43 @@ export default function Database() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Database</h1>
-        <span className="sub">
-          growth answers whether it is still being written to, which a row
-          count cannot
-        </span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      <PageHeader
+        title="Database"
+        purpose="The store's tables, how big they are, and whether each is still being written to."
+        note="Growth answers whether a table is still being written to, which a row count cannot: a table frozen since Tuesday is a broken writer."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
 
-      <Body live={live}>
+      <Body live={live} what="the database report">
         {(d) => {
-          if (!d.ok) return <p className="error">{d.reason}</p>;
+          // A 200 that says ok:false is the server's refusal, in its words.
+          if (!d.ok)
+            return <ReadFailedBlock what="the database" refusal={d.reason ?? "the store did not answer"}
+                                    onRetry={live.reload} />;
           const rows = Object.entries(d.tables ?? {})
             .sort((a, b) => (b[1] ?? 0) - (a[1] ?? 0));
           return (
             <>
-              <div className="stats" style={{ marginBottom: 12 }}>
-                <Stat label="Backend" value={d.backend} big />
-                <Stat label="Schema" value={num(d.schema_version)} />
-                <Stat label="Tables" value={num(rows.length)} />
-                <Stat label="Total rows" value={num(d.total_rows)} big />
+              <SummaryRow label="The store at a glance">
+                <SummaryTile label="Backend" value={d.backend} />
+                <SummaryTile label="Schema" value={num(d.schema_version)} />
+                <SummaryTile label="Tables" value={num(rows.length)} />
+                <SummaryTile label="Total rows" value={num(d.total_rows)} />
                 {/* SAYS WHAT IT COUNTS. Only tables with a named
                     timestamp column can report growth -- fourteen of the
                     schema's forty-odd -- and this summed those and called
                     it "Written today", while the table below correctly
                     showed every other table as a dash. */}
-                <Stat label="Written today"
-                      value={num(Object.values(d.growth_24h ?? {})
-                        .reduce<number>((a, v) => a + (v ?? 0), 0))}
-                      hint={d.growth_note
-                        ?? (d.growth_tables != null
-                            ? `across ${d.growth_tables} of `
-                              + `${d.growth_tables_total} tables`
-                            : undefined)} />
-              </div>
+                <SummaryTile label="Written today"
+                             value={num(Object.values(d.growth_24h ?? {})
+                               .reduce<number>((a, v) => a + (v ?? 0), 0))}
+                             basis={d.growth_note
+                               ?? (d.growth_tables != null
+                                   ? `across ${d.growth_tables} of `
+                                     + `${d.growth_tables_total} tables`
+                                   : undefined)} />
+              </SummaryRow>
 
               {d.storage && <StoragePanel s={d.storage} />}
 
@@ -128,7 +133,7 @@ function StoragePanel({ s }: { s: Storage }) {
   if (s.error) {
     return (
       <Panel title="Storage">
-        <p className="muted">The storage audit could not be read ({s.error}).</p>
+        <ReadFailedBlock what="the storage audit" refusal={s.error} />
       </Panel>
     );
   }
@@ -150,29 +155,36 @@ function StoragePanel({ s }: { s: Storage }) {
            note={notMeasured
              ? "The table audit has not run in this process yet; the disk figures are live."
              : `Tables measured ${ago(s.measured_at)} ago, daily. Disk read every 30s.`}>
-      <div className="stats" style={{ marginBottom: 12 }}>
-        <Stat label="Volume" value={<Badge tone={tone}>{disk.state ?? "unknown"}</Badge>}
-              hint={disk.used_pct != null ? `${num(disk.used_pct, 1)}% used` : undefined} />
-        <Stat label="Free" value={mb(disk.free_mb)}
-              hint={disk.total_mb != null ? `of ${mb(disk.total_mb)}` : undefined}
-              tone={tone === "ok" ? undefined : tone} />
-        <Stat label="Database file" value={mb(dbMb)}
-              hint={disk.free_pages_mb != null
-                ? `${mb(disk.free_pages_mb)} empty pages${disk.auto_vacuum ? ` · vacuum ${disk.auto_vacuum}` : ""}`
-                : undefined} />
-        <Stat label="Write-ahead log" value={mb(disk.wal_mb ?? (disk.wal_runaway === false ? 0 : null))}
-              tone={disk.wal_runaway ? "bad" : undefined}
-              hint={disk.wal_runaway
-                ? `runaway: over its ${mb(disk.wal_limit_mb)} limit`
-                : disk.wal_limit_mb != null ? `limit ${mb(disk.wal_limit_mb)}` : undefined} />
-        <Stat label="Stale database files" value={disk.stale_db_files ? num(stale.length) : "—"}
-              tone={stale.length ? "warn" : undefined}
-              hint={stale.length ? `${mb(disk.stale_db_mb)} nothing opens` : undefined} />
-        <Stat label="Duplicate keys"
-              value={notMeasured || s.duplicates_at == null ? "—" : num(found.length)}
-              tone={found.length ? "warn" : undefined}
-              hint={unmeasured ? `${unmeasured} key(s) not measured` : undefined} />
-      </div>
+      <SummaryRow label="The volume" min={130}>
+        {/* How full the volume is, as the real fraction (a full disk
+            spent a day looking like a tracking bug); no bar when the
+            reading failed, never an empty one. */}
+        <SummaryTile label="Volume" value={<Badge tone={tone}>{disk.state ?? "unknown"}</Badge>}
+                     basis={disk.used_pct != null
+                       ? <ProgressBar value={disk.used_pct} label="Volume used" size="sm" showValue
+                                      valueText={`${num(disk.used_pct, 1)}% of the volume used`}
+                                      tone={tone === "bad" ? "bad" : tone === "warn" ? "warn" : "accent"} />
+                       : undefined} />
+        <SummaryTile label="Free" value={mb(disk.free_mb)}
+                     basis={disk.total_mb != null ? `of ${mb(disk.total_mb)}` : undefined}
+                     tone={tone === "ok" ? undefined : tone} />
+        <SummaryTile label="Database file" value={mb(dbMb)}
+                     basis={disk.free_pages_mb != null
+                       ? `${mb(disk.free_pages_mb)} empty pages${disk.auto_vacuum ? ` · vacuum ${disk.auto_vacuum}` : ""}`
+                       : undefined} />
+        <SummaryTile label="Write-ahead log" value={mb(disk.wal_mb ?? (disk.wal_runaway === false ? 0 : null))}
+                     tone={disk.wal_runaway ? "bad" : undefined}
+                     basis={disk.wal_runaway
+                       ? `runaway: over its ${mb(disk.wal_limit_mb)} limit`
+                       : disk.wal_limit_mb != null ? `limit ${mb(disk.wal_limit_mb)}` : undefined} />
+        <SummaryTile label="Stale database files" value={disk.stale_db_files ? num(stale.length) : "—"}
+                     tone={stale.length ? "warn" : undefined}
+                     basis={stale.length ? `${mb(disk.stale_db_mb)} nothing opens` : undefined} />
+        <SummaryTile label="Duplicate keys"
+                     value={notMeasured || s.duplicates_at == null ? "—" : num(found.length)}
+                     tone={found.length ? "warn" : undefined}
+                     basis={unmeasured ? `${unmeasured} key(s) not measured` : undefined} />
+      </SummaryRow>
       {(stale.length > 0 || found.length > 0 || (s.unlisted_tables ?? []).length > 0) && (
         <Table
           dense

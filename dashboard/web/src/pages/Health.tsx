@@ -3,10 +3,13 @@ import { Link } from "react-router-dom";
 import { REFRESH, liveResources, liveStats, useLive } from "../lib/refresh";
 import { navSamples, navSummary } from "../lib/perf";
 import {
-  Badge, Body, Chain, Dot, Freshly, Missing, Panel, Stat, Table, num,
+  Badge, Body, Chain, Dot, Freshly, Missing, Panel, Table, num,
 } from "../lib/ui";
 import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
+import { HeliusQuotaBlocks, heliusExhausted, heliusKeyName, type HeliusQuota,
+         Verdict } from "./OpsCommon";
 
 interface Pipeline {
   name: string;
@@ -42,59 +45,10 @@ interface H {
   providers?: { helius_quota?: HeliusQuota };
 }
 
-/** /health providers.helius_quota: a Helius key's allowance, apart from an
- *  ordinary 429 burst. `env` is the variable's NAME, never its value. */
-interface HeliusQuota {
-  state: "OK" | "EXHAUSTED" | "UNKNOWN";
-  since?: number | null;
-  next_probe_at?: number | null;
-  key?: "alert" | "backfill";
-  env?: string;
-  calls_skipped?: number;
-  why?: string | null;
-  probing?: boolean;
-  keys?: Record<string, HeliusQuota>;
-}
-
-function clockOf(ts?: number | null): string | null {
-  return ts ? new Date(ts * 1000).toLocaleTimeString([], {
-    hour: "2-digit", minute: "2-digit" }) : null;
-}
-
-/**
- * The Helius allowance banner. Production, 2026-10-14: the account answered
- * "max usage reached" to 2,748 calls in forty minutes and nothing on this
- * page said why wallets had stopped being judged. Shown only while a key is
- * EXHAUSTED; it names the env var to set in Railway, never a value.
- */
-function HeliusQuotaBanner({ q }: { q?: HeliusQuota }) {
-  const out = Object.values(q?.keys ?? {}).filter(
-    (k) => k.state === "EXHAUSTED");
-  if (!out.length) return null;
-  return (
-    <Panel title="Helius credits used up"
-           note="Calls on this key are skipped, not retried, until one cheap probe call answers. Set a new key in Railway.">
-      <div className="svc-grid">
-        {out.map((k) => (
-          <ServiceCard
-            key={k.key}
-            name={`Helius ${k.key === "backfill" ? "history" : "alert"} key`}
-            status="BLOCKED"
-            why={[
-              `${k.env ?? "HELIUS_API_KEY"}: credit allowance used up`
-                + (clockOf(k.since) ? ` since ${clockOf(k.since)}` : ""),
-              k.probing ? "probing now"
-                : clockOf(k.next_probe_at)
-                  ? `next check ${clockOf(k.next_probe_at)}` : null,
-              `${num(k.calls_skipped ?? 0)} calls skipped`,
-              k.why ? `Helius said: ${k.why}` : null,
-            ].filter(Boolean).join(" · ")}
-          />
-        ))}
-      </div>
-    </Panel>
-  );
-}
+/** Problems first: BLOCKED, then DEGRADED, then everything else. */
+const RANK: Record<string, number> = { BLOCKED: 0, DEGRADED: 1 };
+const byConcern = (a: Pipeline, b: Pipeline) =>
+  (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2);
 
 /** The dashboard's own row: what this browser tab asked the server for.
  *  Read from the shared request store, so it costs no request to show. */
@@ -161,6 +115,32 @@ export default function Health() {
     ? [...live.data.pipelines, dash.pipeline]
     : null;
   const minutes = Math.max(1, (Date.now() - dash.stats.startedAt) / 60000);
+  // The raw diagnostics are folded, and rendered only while open (as the
+  // wallet page's Full analysis is): nothing below the fold measures,
+  // reveals or re-renders for a reader who did not ask for it.
+  const [diag, setDiag] = useState(false);
+
+  // THE CONCLUSION, from the same rule the server's `overall` uses (any
+  // BLOCKED, else any DEGRADED): the parts that need attention, by name.
+  // This tab's own row is the dashboard's, and is named apart from them.
+  const concerns = (live.data?.pipelines ?? [])
+    .filter((p) => p.status === "BLOCKED" || p.status === "DEGRADED")
+    .sort(byConcern);
+  const dashBad = dash.pipeline.status !== "HEALTHY";
+  const overall = live.data?.overall;
+  // A used-up Helius allowance is not one of the server's pipelines, and
+  // the verdict said "every part is working" directly above the block that
+  // said Helius had no credits left. It is named in the conclusion too.
+  const helius = heliusExhausted(live.data?.providers?.helius_quota);
+  // THIS DASHBOARD IS A PART TOO. `count` left it out, so with /health's
+  // refreshes failing the header said STALE, the Dashboard card DEGRADED,
+  // and the verdict -- amber, alert icon -- "Every part of the system is
+  // working" over the line saying the reads had failed (the 2026-10-14 UX
+  // brief's review, M1). When the server stops answering, the first thing
+  // this page says must not be that everything works.
+  const count = concerns.length + helius.length + (dashBad ? 1 : 0);
+  // The server's verdicts are its LAST GOOD answer while /health is stale.
+  const lastGood = live.state === "stale";
 
   return (
     <>
@@ -174,12 +154,48 @@ export default function Health() {
                        cause={live.cause} />}
       />
 
-      <HeliusQuotaBanner q={live.data?.providers?.helius_quota} />
+      {/* §19, and the 2026-10-14 UX brief: "is anything wrong" is why the
+          page gets opened, so it is the FIRST thing on it -- one sentence,
+          the parts by name -- before any card or counter. */}
+      {pipelines && (
+        <Verdict
+          tone={overall === "BLOCKED" || helius.length ? "bad"
+            : overall === "DEGRADED" || dashBad ? "warn"
+              : overall === "HEALTHY" ? "ok" : "muted"}
+          icon={count ? "alert" : "heart"}
+          title={count
+            ? `${count} part${count === 1 ? "" : "s"} of the system need${count === 1 ? "s" : ""} attention: ${
+                [...concerns.map((p) => p.name), ...helius.map(heliusKeyName),
+                 ...(dashBad ? ["This dashboard"] : [])].join(", ")}`
+            : overall === "HEALTHY" ? "Every part of the system is working"
+              : `System health: ${(overall ?? "unknown").toLowerCase()}`}>
+          {concerns.slice(0, 3).map((p) => (
+            <p key={p.name} className="sb-line"><b>{p.name}</b> {p.why}</p>
+          ))}
+          {concerns.length > 3 && (
+            <p className="sb-line sb-hint">and {concerns.length - 3} more below.</p>
+          )}
+          {/* A used-up Helius key is NAMED in the title only: the provider
+              block directly below says it in full, and a line here said the
+              same thing again (the review, L6). */}
+          {dashBad && (
+            <p className="sb-line"><b>This dashboard</b> {dash.pipeline.why}
+              {lastGood ? "; the verdicts below are the server's last good answer." : "."}</p>
+          )}
+          {!count && overall === "HEALTHY" && (
+            <p className="sb-line sb-hint">
+              Counted from calls already made: {live.data?.pipelines?.length ?? 0} parts and{" "}
+              {live.data?.chains?.length ?? 0} chains below, none degraded or blocked.
+            </p>
+          )}
+        </Verdict>
+      )}
 
-      {/* §19. The counters below answer "what are the numbers". This
-          answers "is anything wrong", which is why the page gets opened.
-          Every verdict is derived from a counter already on this response,
-          so the two cannot disagree. */}
+      <HeliusQuotaBlocks q={live.data?.providers?.helius_quota} />
+
+      {/* The counters below answer "what are the numbers". Every verdict is
+          derived from a counter already on this response, so the two
+          cannot disagree. Problems first. */}
       {pipelines && (
         <Panel
           title={`System health — ${live.data?.overall ?? "unknown"}`}
@@ -191,7 +207,7 @@ export default function Health() {
               table rows is the worst shape for that -- the eye has nothing to
               catch on. A card carries its own state colour. */}
           <div className="svc-grid">
-            {pipelines.map((p) => (
+            {[...pipelines].sort(byConcern).map((p) => (
               <ServiceCard key={p.name} name={p.name} status={p.status}
                            why={p.why} detail={p.detail} />
             ))}
@@ -218,7 +234,18 @@ export default function Health() {
       )}
 
       <Body live={live} what="the health report">
-        {(d) => (
+        {(d) => {
+          // What the folded diagnostics hold, counted, so the summary says
+          // whether opening them is worth it (raw counters grouped into a
+          // meaning -- the brief's own example).
+          const p1h = "error" in (d.providers_1h ?? {}) ? null
+            : Object.values(d.providers_1h as Record<string, { calls: number;
+                failures: number; rate_limited: number }>);
+          const calls = p1h ? p1h.reduce((a, u) => a + (u.calls ?? 0), 0) : null;
+          const failed = p1h ? p1h.reduce((a, u) => a + (u.failures ?? 0), 0) : null;
+          const limited = p1h ? p1h.reduce((a, u) => a + (u.rate_limited ?? 0), 0) : null;
+          const slow = (d.api_latency ?? []).filter((r) => r.p95_ms >= 1000).length;
+          return (
           <>
             {/* Conclusion-first tiles (SummaryTile): the figure, then what it
                 was counted from. A row of five balances, never a hole. */}
@@ -241,6 +268,19 @@ export default function Health() {
                            basis="enrichment only — watching never needs it" />
             </SummaryRow>
 
+            <details className="run-more diag" open={diag}
+                     onToggle={(e) => setDiag((e.target as HTMLDetailsElement).open)}>
+              <summary>
+                Diagnostics: explorers, provider calls, database load, latency,
+                this dashboard and chains
+                <span className="diag-sum">
+                  {calls == null ? " · provider usage could not be read"
+                    : ` · ${num(calls)} provider calls in the last hour, ${num(failed)} failed, ${num(limited)} rate limited`}
+                  {slow ? ` · ${slow} slow route${slow === 1 ? "" : "s"}` : ""}
+                </span>
+              </summary>
+              {diag && (
+              <>
             <div className="grid two">
               <Panel title="Explorers"
                      note="A refusal is the host having a bad minute, not a verdict on a token.">
@@ -256,16 +296,16 @@ export default function Health() {
                     ])}
                   />
                 ) : (
-                  <p className="empty">{String(d.explorers)}</p>
+                  <p className="muted">{String(d.explorers)}</p>
                 )}
-                <p className="empty">{d.market}</p>
+                <p className="muted small">{d.market}</p>
               </Panel>
 
               <Panel title="Providers, last hour"
                      actions={<Link to="/admin/api">detail →</Link>}>
                 {"error" in (d.providers_1h ?? {}) ? (
-                  <p className="empty">
-                    {(d.providers_1h as { error: string }).error}
+                  <p className="muted">
+                    Provider usage could not be read: {(d.providers_1h as { error: string }).error}
                   </p>
                 ) : (
                   <Table
@@ -292,21 +332,23 @@ export default function Health() {
                      note="Every query this process has run since it started. Slow means 250ms or more.">
                 {d.db_queries ? (
                   <>
-                    <div className="stats">
-                      <Stat label="Queries a minute" value={num(d.db_queries.per_min)} />
-                      <Stat label="Average" value={d.db_queries.avg_ms != null ? `${d.db_queries.avg_ms}ms` : "—"} />
-                      <Stat label="Slow" value={num(d.db_queries.slow)}
-                            tone={d.db_queries.slow ? "warn" : undefined} />
-                      <Stat label="Reads / writes"
-                            value={`${num(d.db_queries.reads)} / ${num(d.db_queries.writes)}`} />
-                    </div>
+                    <SummaryRow label="Database load" min={130}>
+                      <SummaryTile label="Queries a minute" value={num(d.db_queries.per_min)} />
+                      <SummaryTile label="Average" value={d.db_queries.avg_ms != null ? `${d.db_queries.avg_ms}ms` : "—"} />
+                      <SummaryTile label="Slow" value={num(d.db_queries.slow)}
+                                   tone={d.db_queries.slow ? "warn" : undefined}
+                                   basis="250ms or more" />
+                      <SummaryTile label="Reads / writes"
+                                   value={`${num(d.db_queries.reads)} / ${num(d.db_queries.writes)}`} />
+                    </SummaryRow>
                     {d.db_queries.slowest_sql && (
                       <p className="note">
                         Slowest, {d.db_queries.slowest_ms}ms: <code>{d.db_queries.slowest_sql}</code>
                       </p>
                     )}
                   </>
-                ) : <p className="empty">Not measured on this server.</p>}
+                ) : <EmptyBlock title="Not measured on this server."
+                                checked="this process's query counters" />}
               </Panel>
               <Panel title="Dashboard API latency"
                      note="Per route, over its last 200 calls. The slowest first.">
@@ -339,35 +381,33 @@ export default function Health() {
                 const rows = navSamples();
                 if (!rows.length)
                   return (
-                    <p className="empty">
-                      Nothing measured yet. Click through a few pages and come
-                      back — this records the last {25} navigations in memory
-                      and keeps none of it.
-                    </p>
+                    <EmptyBlock title="Nothing measured yet."
+                                checked="this tab's navigations"
+                                why={`Click through a few pages and come back — this records the last ${25} navigations in memory and keeps none of it.`} />
                   );
                 return (
                   <>
-                    <div className="stats" style={{ marginBottom: 10 }}>
-                      <Stat label="Render" big
-                            value={sum.render_p50 != null ? `${sum.render_p50}ms` : "—"}
-                            hint="median, click to painted" />
-                      <Stat label="To data" big
-                            value={sum.data_p50 != null ? `${sum.data_p50}ms` : "—"}
-                            hint={sum.data_p95 != null ? `p95 ${sum.data_p95}ms` : "not settled yet"}
-                            tone={sum.data_p50 != null && sum.data_p50 > 1500 ? "warn" : undefined} />
-                      <Stat label="Slowest API"
-                            value={sum.api_p50 != null ? `${sum.api_p50}ms` : "—"}
-                            hint="median of the slowest call per navigation"
-                            tone={sum.api_p50 != null && sum.api_p50 > 500 ? "warn" : undefined} />
-                      <Stat label="Render share"
-                            value={sum.render_share != null ? `${Math.round(sum.render_share * 100)}%` : "—"}
-                            hint="of the wait spent in this browser" />
-                      <Stat label="Requests a click"
-                            value={sum.requests_avg != null ? sum.requests_avg : "—"}
-                            hint={sum.cache_rate != null
-                              ? `${Math.round(sum.cache_rate * 100)}% answered from memory`
-                              : undefined} />
-                    </div>
+                    <SummaryRow label="Click latency" min={130}>
+                      <SummaryTile label="Render"
+                                   value={sum.render_p50 != null ? `${sum.render_p50}ms` : "—"}
+                                   basis="median, click to painted" />
+                      <SummaryTile label="To data"
+                                   value={sum.data_p50 != null ? `${sum.data_p50}ms` : "—"}
+                                   basis={sum.data_p95 != null ? `p95 ${sum.data_p95}ms` : "not settled yet"}
+                                   tone={sum.data_p50 != null && sum.data_p50 > 1500 ? "warn" : undefined} />
+                      <SummaryTile label="Slowest API"
+                                   value={sum.api_p50 != null ? `${sum.api_p50}ms` : "—"}
+                                   basis="median of the slowest call per navigation"
+                                   tone={sum.api_p50 != null && sum.api_p50 > 500 ? "warn" : undefined} />
+                      <SummaryTile label="Render share"
+                                   value={sum.render_share != null ? `${Math.round(sum.render_share * 100)}%` : "—"}
+                                   basis="of the wait spent in this browser" />
+                      <SummaryTile label="Requests a click"
+                                   value={sum.requests_avg != null ? sum.requests_avg : "—"}
+                                   basis={sum.cache_rate != null
+                                     ? `${Math.round(sum.cache_rate * 100)}% answered from memory`
+                                     : undefined} />
+                    </SummaryRow>
                     <p className="note">{sum.verdict}</p>
                     <Table
                       dense
@@ -398,16 +438,16 @@ export default function Health() {
 
             <Panel title="This dashboard"
                    note="Requests this browser tab made to RayTrack's own API. The dashboard never calls a provider directly.">
-              <div className="stats" style={{ marginBottom: 10 }}>
-                <Stat label="Requests" value={num(dash.stats.requests)}
-                      hint={`${(dash.stats.requests / minutes).toFixed(1)}/min since this tab opened`} />
-                <Stat label="Shared" value={num(dash.stats.coalesced)}
-                      hint="asked for while an identical request was in flight" />
-                <Stat label="From memory" value={num(dash.stats.servedCached)}
-                      hint="answered by a read another panel already made" />
-                <Stat label="Failed" value={num(dash.stats.failures)}
-                      tone={dash.stats.failures ? "warn" : undefined} />
-              </div>
+              <SummaryRow label="This dashboard's requests" min={130}>
+                <SummaryTile label="Requests" value={num(dash.stats.requests)}
+                             basis={`${(dash.stats.requests / minutes).toFixed(1)}/min since this tab opened`} />
+                <SummaryTile label="Shared" value={num(dash.stats.coalesced)}
+                             basis="asked for while an identical request was in flight" />
+                <SummaryTile label="From memory" value={num(dash.stats.servedCached)}
+                             basis="answered by a read another panel already made" />
+                <SummaryTile label="Failed" value={num(dash.stats.failures)}
+                             tone={dash.stats.failures ? "warn" : undefined} />
+              </SummaryRow>
               <Table
                 dense
                 head={["Live read", "Panels", "Every", "State", "Age"]}
@@ -435,8 +475,12 @@ export default function Health() {
                 ])}
               />
             </Panel>
+              </>
+              )}
+            </details>
           </>
-        )}
+          );
+        }}
       </Body>
     </>
   );

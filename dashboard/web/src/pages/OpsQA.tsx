@@ -14,8 +14,10 @@
 // layout sit there for a month behind a green number.
 
 import { REFRESH, useLive } from "../lib/refresh";
-import { Action, Badge, Body, Panel, Stat, Table, ago } from "../lib/ui";
-import { API, State, words } from "./OpsCommon";
+import { Action, Badge, Body, Freshly, Panel, Table, ago } from "../lib/ui";
+import { API, State, Verdict, sentence, stateValue, words } from "./OpsCommon";
+import { PageHeader } from "../components/PageHeader";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface Finding {
   id: number; route: string; viewport: number | null; kind: string;
@@ -56,17 +58,40 @@ export default function OpsQA() {
 
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>Dashboard QA</h1>
-        <p className="sub">
-          The route list comes from the dashboard's own registry, so a page
-          added this week is audited this week.
-        </p>
-      </header>
+      <PageHeader
+        title="Dashboard QA"
+        purpose="The audit this dashboard runs on itself: structure on the server, rendering in a real browser."
+        note="The route list comes from the dashboard's own registry, so a page added this week is audited this week. The two audits are reported apart and never merged: unavailable is not PASS."
+        // The count is the tiles' (said once, not beside the title too).
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
+
+      {/* THE SWITCHES FIRST, as the shared verdict block (the brief's
+          review, L5: two bare paragraphs under the tiles, and on production
+          -- OPS off by default -- the first state sentences on the page).
+          "The buttons still work" was FALSE: `/qa/run` refuses with a 409
+          when `OPS_QA_ENABLED` is not 1 -- the same flag -- so the sentence
+          sent somebody to press a button that could only return an error. */}
+      {live.data && !live.data.enabled && (
+        <Verdict tone="muted" icon="pause" title="Audits are off">
+          <p className="sb-line"><code>OPS_QA_ENABLED</code> is not 1, so nothing is
+            audited on a schedule, and the Run buttons below are refused too: they
+            run the same audit behind the same flag. Set it to 1 to use either.</p>
+        </Verdict>
+      )}
+      {live.data && !live.data.browser.available && (
+        <Verdict tone="warn" icon="eye" title="No browser has checked how these pages render">
+          <p className="sb-line">{sentence(live.data.browser.why)} The semantic result below stands on
+            its own and is not a substitute.</p>
+          <p className="sb-line sb-hint">Start a runner with{" "}
+            <code>python -m ops.qa_agent</code> on a machine that has Playwright,
+            with <code>OPS_QA_URL</code> pointing here.</p>
+        </Verdict>
+      )}
 
       <Panel
         title="Last audit"
-        live={live}
         actions={
           <>
             {/* `/qa/run` refuses with a 409 when OPS_QA_ENABLED is not
@@ -85,50 +110,30 @@ export default function OpsQA() {
           </>
         }
       >
-        <Body live={live}>
+        <Body live={live} what="the last audit">
           {(d) => (
             <>
-              <div className="kpis">
-                <Stat label="Semantic" big
-                      value={<State value={d.last_run?.state ?? "UNKNOWN"} />}
-                      hint={d.last_run
-                        ? `${d.last_run.trigger} · ${ago(d.last_run.created_at)}`
-                        : "no audit has run"} />
-                <Stat label="Browser" big
-                      value={<State value={d.browser.state} />}
-                      hint={d.browser.why} />
-                <Stat label="Routes known" value={d.routes_known}
-                      hint={`${d.targets} targets including tabs`} />
-                <Stat label="Open findings" value={d.open_findings}
-                      tone={d.open_findings ? "warn" : "ok"} />
-                <Stat label="Queued browser jobs"
-                      value={d.pending_browser_jobs}
-                      tone={d.pending_browser_jobs ? "warn" : undefined}
-                      hint="waiting for a runner to claim them" />
-              </div>
-              {!d.browser.available && (
-                <p className="empty">
-                  <b>{words(d.browser.state)}.</b> {d.browser.why}. The
-                  semantic result above stands on its own and is not a
-                  substitute: nothing has looked at how these pages render.
-                  Start a runner with{" "}
-                  <code>python -m ops.qa_agent</code> on a machine that has
-                  Playwright, with <code>OPS_QA_URL</code> pointing here.
-                </p>
-              )}
-              {/* "The buttons above still work" was FALSE. `/qa/run`
-                  refuses with a 409 when `OPS_QA_ENABLED` is not 1 -- the
-                  same flag -- so the sentence sent somebody to press a
-                  button that could only ever return an error, which is
-                  worse than saying nothing. */}
-              {!d.enabled && (
-                <p className="empty">
-                  <code>OPS_QA_ENABLED</code> is not 1, so nothing is audited
-                  on a schedule — and the buttons above are refused too:
-                  they run the same audit behind the same flag. Set it to 1
-                  to use either.
-                </p>
-              )}
+              <SummaryRow label="The last audit" min={130}>
+                <SummaryTile label="Semantic"
+                             {...stateValue(d.last_run?.state ?? "UNKNOWN")}
+                             basis={d.last_run
+                               ? `${d.last_run.trigger} · ${ago(d.last_run.created_at)}`
+                               : "no audit has run"} />
+                {/* Unavailable, the block above the panel says why in full:
+                    the same sentence here was said twice. */}
+                <SummaryTile label="Browser"
+                             {...stateValue(d.browser.state)}
+                             basis={d.browser.available ? d.browser.why : undefined} />
+                <SummaryTile label="Routes known" value={d.routes_known}
+                             basis={`${d.targets} targets including tabs`} />
+                {/* No green zero while audits are off: nothing is looking. */}
+                <SummaryTile label="Open findings" value={d.open_findings}
+                             tone={d.open_findings ? "warn" : d.enabled ? "ok" : undefined} />
+                <SummaryTile label="Queued browser jobs"
+                             value={d.pending_browser_jobs}
+                             tone={d.pending_browser_jobs ? "warn" : undefined}
+                             basis="waiting for a runner to claim them" />
+              </SummaryRow>
             </>
           )}
         </Body>
@@ -136,7 +141,7 @@ export default function OpsQA() {
 
       <Panel title="Open findings"
              note="One row per route, width and problem. The same overflow every six hours is one finding, not forty">
-        <Body live={live} empty="Nothing is open.">
+        <Body live={live} what="the open findings" empty="Nothing is open.">
           {(d) => (
             <Table
               head={["Severity", "Route", "Width", "Class", "Problem",
@@ -162,7 +167,7 @@ export default function OpsQA() {
 
       <Panel title="Navigation and routing"
              note="Where the page registry and the router disagree">
-        <Body live={live}>
+        <Body live={live} what="the navigation check">
           {(d) => {
             const c = d.consistency;
             const rows: [string, string[]][] = [
@@ -172,14 +177,14 @@ export default function OpsQA() {
             ];
             return (
               <>
-                <div className="kpis">
-                  <Stat label="Pages" value={c.pages} />
-                  <Stat label="Routes" value={c.routes} />
-                  <Stat label="Detail views" value={c.detail_views.length}
-                        hint="reached from a parent, not from the sidebar" />
-                  <Stat label="Agree" big
-                        value={<State value={c.ok ? "PASS" : "FAIL"} />} />
-                </div>
+                <SummaryRow label="Navigation and routing" min={130}>
+                  <SummaryTile label="Agree"
+                               {...stateValue(c.ok ? "PASS" : "FAIL")} />
+                  <SummaryTile label="Pages" value={c.pages} />
+                  <SummaryTile label="Routes" value={c.routes} />
+                  <SummaryTile label="Detail views" value={c.detail_views.length}
+                               basis="reached from a parent, not from the sidebar" />
+                </SummaryRow>
                 {rows.map(([label, list]) => (
                   <div className="ops-row" key={label}>
                     <b>{label}</b>
@@ -196,7 +201,7 @@ export default function OpsQA() {
       </Panel>
 
       <Panel title="Runs">
-        <Body live={live} empty="No QA run yet.">
+        <Body live={live} what="the audit runs" empty="No QA run yet.">
           {(d) => (
             <Table
               head={["When", "Kind", "Trigger", "Release", "State",

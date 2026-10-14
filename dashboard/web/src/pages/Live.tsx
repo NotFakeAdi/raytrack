@@ -16,7 +16,6 @@ import {
   Freshly,
   Missing,
   Panel,
-  Stat,
   ago,
   num,
   pct,
@@ -24,6 +23,9 @@ import {
   short,
   usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface W {
   mint: string; symbol: string | null; name: string | null; chain: string;
@@ -75,32 +77,46 @@ export default function Live() {
   // refetched a list the app was already holding. The interval is named
   // for the same reason the path is shared: a bare 10 here and a bare 15
   // there is two people guessing at one answer.
+  // No `isEmpty`: no watch running is this page's own block (where a watch
+  // comes from), not Body's generic sentence.
   const live = useLive<{ watches: W[] }>("/watches?scope=active", {
     interval: REFRESH.live,
-    isEmpty: (d) => !(d as { watches: W[] }).watches?.length,
   });
 
-  const rows = live.data?.watches ?? [];
-  const byChain = rows.reduce<Record<string, number>>((a, w) => {
+  // UNKNOWN IS NOT ZERO. The tiles summed `live.data?.watches ?? []`, so
+  // before the first answer -- and after a failed one -- the board said
+  // "0 running". Now they wait (a skeleton), or say nothing they cannot.
+  const rows = live.data?.watches ?? null;
+  const waiting = live.data === null && !live.error;
+  const byChain = (rows ?? []).reduce<Record<string, number>>((a, w) => {
     a[w.chain] = (a[w.chain] ?? 0) + 1;
     return a;
   }, {});
+  const sum = (f: (w: W) => number) => rows ? rows.reduce((a, w) => a + f(w), 0) : null;
+  const count = (k: string) => (rows ?? []).filter((w) => w.freshness === k).length;
 
   return (
     <>
-      <div className="page-head">
-        <h1>Watchboard</h1>
-        <span className="sub">every watch running right now</span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      <PageHeader
+        title="Watchboard"
+        purpose="Every watch running right now: time left, the market since the watch began, and its alerts."
+        note="Market figures are the bot's last STORED reading, each with its age; opening this page fetches nothing. Stop uses the same service function /unwatch calls, and ends the watch in every room that holds it."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
 
-      <div className="stats" style={{ marginBottom: 12 }}>
-        <Stat label="Running" value={num(rows.length)} big />
-        <Stat label="Alerts so far"
-              value={num(rows.reduce((a, w) => a + (w.alerts ?? 0), 0))} />
-        <Stat label="Rooms"
-              value={num(rows.reduce((a, w) => a + (w.rooms ?? 0), 0))} />
+      {/* The per-chain counts were a tile each -- a row that grew a tile
+          per chain. They are the Running tile's basis now: one meaning. */}
+      <SummaryRow label="The watchboard at a glance">
+        <SummaryTile label="Running" loading={waiting} value={rows ? num(rows.length) : null}
+                     basis={Object.entries(byChain).map(([c, n]) => `${c} ${n}`).join(" · ")
+                       || undefined} />
+        <SummaryTile label="Alerts so far" loading={waiting}
+                     value={num(sum((w) => w.alerts ?? 0))}
+                     basis="fired on the running watches" />
+        <SummaryTile label="Rooms" loading={waiting}
+                     value={num(sum((w) => w.rooms ?? 0))}
+                     basis="summed over the running watches" />
         {/* NOT ONE THING. `freshness !== "LIVE"` is three different
             states -- STALE (older than the window), PARTIAL (young, but a
             core field is missing) and NOT_MEASURED (never read) -- and the
@@ -108,36 +124,32 @@ export default function Live() {
             "older than ten minutes, or none yet", which describes two of
             them and misdescribes the third. §18 keeps these words apart
             precisely because they mean different work. */}
-        <Stat label="Not current"
-              value={num(rows.filter((w) => w.freshness !== "LIVE").length)}
-              tone={rows.some((w) => w.freshness === "STALE") ? "warn" : undefined}
-              hint={(() => {
-                const n = (k: string) =>
-                  rows.filter((w) => w.freshness === k).length;
-                const parts = [
-                  [n("STALE"), "older than ten minutes"],
-                  [n("PARTIAL"), "current but missing a field"],
-                  [n("NOT_MEASURED"), "never read"],
-                ].filter(([c]) => (c as number) > 0)
-                 .map(([c, w]) => `${c} ${w}`);
-                return parts.length ? parts.join(" · ")
-                                    : "every reading is current";
-              })()} />
-        {Object.entries(byChain).map(([c, n]) => (
-          <Stat key={c} label={c} value={num(n)} />
-        ))}
-      </div>
+        <SummaryTile label="Not current" loading={waiting}
+                     value={rows ? num(rows.filter((w) => w.freshness !== "LIVE").length) : null}
+                     tone={(rows ?? []).some((w) => w.freshness === "STALE") ? "warn" : undefined}
+                     basis={!rows ? undefined : (() => {
+                       const parts = [
+                         [count("STALE"), "older than ten minutes"],
+                         [count("PARTIAL"), "current but missing a field"],
+                         [count("NOT_MEASURED"), "never read"],
+                       ].filter(([c]) => (c as number) > 0)
+                        .map(([c, w]) => `${c} ${w}`);
+                       return parts.length ? parts.join(" · ")
+                                           : "every reading is current";
+                     })()} />
+      </SummaryRow>
 
       <Panel
         title="Active watches"
         note="Stop uses the same service function /unwatch calls. Stopping from here ends the watch in every room that holds it."
-        live={{ state: live.state, updatedAt: live.updatedAt, error: live.error }}
       >
-        <Body
-          live={live}
-          empty="No watch is running. Start one with /watch in Telegram, or from a token page here."
-        >
-          {(d) => (
+        <Body live={live} what="the running watches">
+          {(d) => !d.watches?.length ? (
+            <EmptyBlock title="No watch is running."
+                        checked="every room's live watches"
+                        why="Start one with /watch in Telegram, or from a token page here."
+                        at={live.updatedAt} />
+          ) : (
             <div className="cards">
               {d.watches.map((w) => (
                 <div

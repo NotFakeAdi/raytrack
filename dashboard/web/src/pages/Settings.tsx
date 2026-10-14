@@ -10,10 +10,12 @@
 // not own the safety controls, and it does not get a button for them.
 
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Panel, Stat, Table } from "../lib/ui";
+import { Badge, Body, Freshly, Panel, Table } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { Segmented } from "../components/Segmented";
 import { useTheme, type ThemePref } from "../lib/theme";
-import { API, State, words } from "./OpsCommon";
+import { API, stateValue, words } from "./OpsCommon";
 
 interface Doc {
   enabled: boolean;
@@ -82,13 +84,15 @@ export default function Settings() {
 
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>Settings</h1>
-        <p className="sub">
-          This browser's display, then what is switched on for the host. Host
-          settings are names and booleans only, and nothing here writes one.
-        </p>
-      </header>
+      {/* The shared header: the registry's purpose, the rule one hover
+          away, the ONE live pill for the host read (the Modes panel drew
+          its own). */}
+      <PageHeader
+        title="Settings"
+        note="Host settings are environment variables: names and booleans only, never a value, and nothing on this page writes one. The display choice is this browser's alone."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
 
       {/* Grouped by purpose: this browser first (the one thing here a
           click changes), then operations, the host's switches, and what no
@@ -104,46 +108,47 @@ export default function Settings() {
         </div>
       </Panel>
 
-      <Panel title="Modes" live={live}>
-        <Body live={live}>
+      <Panel title="Modes">
+        <Body live={live} what="the host's switches">
           {(d) => (
             <>
-              <div className="kpis">
-                <Stat label="Operations" big
-                      value={<State value={d.enabled ? "HEALTHY" : "OFF"} />} />
-                <Stat label="Repairing" big
-                      value={<State value={d.supervisor?.repairing
-                        ? "HEALTHY" : "OFF"} />}
-                      hint={d.supervisor
-                        ? `${d.supervisor.repairable} playbooks repair, ` +
-                          `${d.supervisor.observe_only} only observe`
-                        : "the operations layer is off"} />
+              <SummaryRow label="What the host has switched on" min={130}>
+                <SummaryTile label="Operations"
+                             {...stateValue(d.enabled ? "HEALTHY" : "OFF")}
+                             basis={d.enabled ? "OPS_ENABLED is on" : "OPS_ENABLED is off"} />
+                <SummaryTile label="Repairing"
+                             {...stateValue(d.supervisor?.repairing
+                               ? "HEALTHY" : "OFF")}
+                             basis={d.supervisor
+                               ? `${d.supervisor.repairable} playbooks repair, ` +
+                                 `${d.supervisor.observe_only} only observe`
+                               : "the operations layer is off"} />
                 {/* OFF, not a dash. These blocks are absent from the
                     payload when the layer is off, and "we did not look"
                     reads very differently from "nothing is configured" --
                     so each says which, rather than rendering an empty
                     cell that looks like a missing number. */}
-                <Stat label="Delivering" big
-                      value={<State value={!d.routing ? "OFF"
-                        : d.routing.configured ? "HEALTHY"
-                        : "NOT_CONFIGURED"} />}
-                      hint={d.routing?.why
-                        ?? "OPS_ENABLED is off, so nothing is routed"} />
-                <Stat label="Dashboard QA" big
-                      value={<State value={d.qa?.enabled
-                        ? "HEALTHY" : "OFF"} />}
-                      hint={d.qa
-                        ? (d.qa.browser.available
-                            ? "a browser is available here"
-                            : d.qa.browser.why)
-                        : "the operations layer is off"} />
-                <Stat label="Coverage" big
-                      value={<State value={d.coverage?.state ?? "OFF"} />}
-                      hint={d.coverage
-                        ? `${d.coverage.active} active, ` +
-                          `${d.coverage.stale} stale`
-                        : "the operations layer is off"} />
-              </div>
+                <SummaryTile label="Delivering"
+                             {...stateValue(!d.routing ? "OFF"
+                               : d.routing.configured ? "HEALTHY"
+                               : "NOT_CONFIGURED")}
+                             basis={d.routing?.why
+                               ?? "OPS_ENABLED is off, so nothing is routed"} />
+                <SummaryTile label="Dashboard QA"
+                             {...stateValue(d.qa?.enabled
+                               ? "HEALTHY" : "OFF")}
+                             basis={d.qa
+                               ? (d.qa.browser.available
+                                   ? "a browser is available here"
+                                   : d.qa.browser.why)
+                               : "the operations layer is off"} />
+                <SummaryTile label="Coverage"
+                             {...stateValue(d.coverage?.state ?? "OFF")}
+                             basis={d.coverage
+                               ? `${d.coverage.active} active, ` +
+                                 `${d.coverage.stale} stale`
+                               : "the operations layer is off"} />
+              </SummaryRow>
               <p className="note">
                 Alert routing, destinations and per-category delivery live on
                 the Notifications tab.
@@ -157,7 +162,7 @@ export default function Settings() {
           switch lands in the right table without a list here. */}
       <Panel title="On / off"
              note="Set on the host. This page reads them and cannot change one">
-        <Body live={live}>
+        <Body live={live} what="the host's switches">
           {(d) => (
             <SwitchTable rows={Object.entries(d.switches ?? {})
               .filter(([, v]) => typeof v === "boolean")} />
@@ -166,7 +171,7 @@ export default function Settings() {
       </Panel>
 
       <Panel title="Limits" note="Ceilings and intervals, set on the host">
-        <Body live={live}>
+        <Body live={live} what="the host's limits">
           {(d) => (
             <SwitchTable rows={Object.entries(d.switches ?? {})
               .filter(([, v]) => typeof v !== "boolean")} />
@@ -176,7 +181,7 @@ export default function Settings() {
 
       <Panel title="What never happens"
              note="At any setting, including every switch above set to 1">
-        <Body live={live}>
+        <Body live={live} what="what never happens">
           {(d) => (
             <Table
               head={["Never", "Why it is impossible rather than discouraged"]}

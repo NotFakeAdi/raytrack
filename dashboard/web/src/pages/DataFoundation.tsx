@@ -26,9 +26,12 @@
 
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Body, Freshly, Metric, Panel, Stat, Table, num,
+  Body, Freshly, Metric, Panel, Table, num,
 } from "../lib/ui";
 import { words } from "../lib/words";
+import { PageHeader } from "../components/PageHeader";
+import { PartialBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 const API = "/intel/foundation";
 
@@ -131,10 +134,9 @@ function GraphPanel({ g }: { g: Graph | null }) {
   if (!g || !Object.keys(g).length)
     return (
       <Panel title="Relationship graph">
-        <p className="empty">
-          The graph could not be read. That is not the same as an empty graph,
-          and nothing on this panel may be taken as a count of zero.
-        </p>
+        <PartialBlock title="The graph could not be read"
+                      failed={["the relationship graph"]}
+                      note="That is not the same as an empty graph, and nothing on this panel may be taken as a count of zero." />
       </Panel>
     );
 
@@ -146,31 +148,29 @@ function GraphPanel({ g }: { g: Graph | null }) {
       title="Relationship graph"
       note="Edges between wallets, and what they were derived from. An empty graph and an unread graph are different answers."
     >
-      <div className="stats">
-        <Stat
+      <SummaryRow label="The relationship graph" min={130}>
+        <SummaryTile
           label="Relationships"
-          big
           tone={empty ? "warn" : "ok"}
           value={<Metric value={g.relationships} missing="unavailable" />}
-          hint="pairs of wallets linked by evidence"
+          basis="pairs of wallets linked by evidence"
         />
-        <Stat
+        <SummaryTile
           label="Funding edges"
-          big
           value={<Metric value={g.funding_edges} missing="unavailable" />}
-          hint="transfers that could support a link"
+          basis="transfers that could support a link"
         />
-        <Stat
+        <SummaryTile
           label="Usable for a link"
           value={<WithShare n={g.usable_edges} of={g.funding_edges} />}
-          hint="the source is not a named service"
+          basis="the source is not a named service"
         />
-        <Stat
+        <SummaryTile
           label="New in 24h"
           value={<Metric value={g.new_relationships_24h} missing="unavailable" />}
-          hint="relationships written in the last day"
+          basis="relationships written in the last day"
         />
-      </div>
+      </SummaryRow>
 
       {empty && (
         <p className="lead-line">
@@ -202,19 +202,19 @@ function GraphPanel({ g }: { g: Graph | null }) {
         empty="No relationship of any kind has been written."
       />
 
-      <div className="stats">
-        <Stat
+      <SummaryRow label="Clusters" min={130}>
+        <SummaryTile
           label="Cluster snapshots"
           value={<Metric value={g.cluster_snapshots} missing="unavailable" />}
-          hint="rows written, NOT distinct groups"
+          basis="rows written, NOT distinct groups"
         />
-        <Stat
+        <SummaryTile
           label="Wallets in a cluster"
           value={<Metric value={g.distinct_clustered_wallets}
                          missing="unavailable" />}
-          hint="counted once each, however many snapshots name them"
+          basis="counted once each, however many snapshots name them"
         />
-      </div>
+      </SummaryRow>
       <p className="col-note">
         A cluster snapshot is a row, not a group: a funder that gains one child
         writes a brand new one. Both numbers are here because the snapshot
@@ -235,7 +235,9 @@ function TimingPanel({ t }: { t: Timing | null }) {
   if (!t || !Object.keys(t).length)
     return (
       <Panel title="What was watched, and what was read from history">
-        <p className="empty">The trade record could not be read.</p>
+        <PartialBlock title="The trade record could not be read"
+                      failed={["the trade record"]}
+                      note="Nothing on this panel may be taken as a count of zero." />
       </Panel>
     );
   const known = share(t.observation_time_known, t.trades);
@@ -244,30 +246,28 @@ function TimingPanel({ t }: { t: Timing | null }) {
       title="What was watched, and what was read from history"
       note="A backfilled trade and a trade the bot watched arrive are different evidence, and only one of them was knowable at the time."
     >
-      <div className="stats">
-        <Stat
+      <SummaryRow label="Trade timing" min={130}>
+        <SummaryTile
           label="Trades"
-          big
           value={<Metric value={t.trades} missing="unavailable" />}
         />
-        <Stat
+        <SummaryTile
           label="Know when we learned it"
-          big
           tone={known != null && known > 0.5 ? "ok" : "warn"}
           value={<WithShare n={t.observation_time_known} of={t.trades} />}
-          hint="stamped on write"
+          basis="stamped on write"
         />
-        <Stat
+        <SummaryTile
           label="Cannot say"
           value={<WithShare n={t.observation_time_unknown} of={t.trades} />}
-          hint="written before the column existed"
+          basis="written before the column existed"
         />
-        <Stat
+        <SummaryTile
           label="Typical delay"
           value={<span>{dur(t.median_lag_s)}</span>}
-          hint="between the chain doing it and this bot storing it"
+          basis="between the chain doing it and this bot storing it"
         />
-      </div>
+      </SummaryRow>
       <p className="col-note">{t.why}</p>
     </Panel>
   );
@@ -283,7 +283,9 @@ function OutcomePanel({ o }: { o: Outcomes | null }) {
   if (!o || !Object.keys(o).length)
     return (
       <Panel title="Results, and how many are ready to read">
-        <p className="empty">The outcome ledger could not be read.</p>
+        <PartialBlock title="The outcome ledger could not be read"
+                      failed={["the outcome ledger"]}
+                      note="Nothing on this panel may be taken as a count of zero." />
       </Panel>
     );
   return (
@@ -291,31 +293,29 @@ function OutcomePanel({ o }: { o: Outcomes | null }) {
       title="Results, and how many are ready to read"
       note="A horizon that has not elapsed has no result — not a flat one, and not a bad one."
     >
-      <div className="stats">
-        <Stat
+      <SummaryRow label="Outcomes" min={130}>
+        <SummaryTile
           label="Scheduled"
-          big
           value={<Metric value={o.horizons_scheduled} missing="unavailable" />}
-          hint="alert × horizon pairs in the window"
+          basis="alert × horizon pairs in the window"
         />
-        <Stat
+        <SummaryTile
           label="Ready to read"
-          big
           tone="ok"
           value={<WithShare n={o.mature} of={o.horizons_scheduled} />}
-          hint="elapsed, quoted, and graded"
+          basis="elapsed, quoted, and graded"
         />
-        <Stat
+        <SummaryTile
           label="Not yet"
           value={<WithShare n={o.not_measured_yet} of={o.horizons_scheduled} />}
-          hint="the clock has not run out"
+          basis="the clock has not run out"
         />
-        <Stat
+        <SummaryTile
           label="Nothing would quote it"
           value={<WithShare n={o.unreadable} of={o.horizons_scheduled} />}
-          hint="unavailable, which is not zero"
+          basis="unavailable, which is not zero"
         />
-      </div>
+      </SummaryRow>
       <p className="col-note">
         Horizons a new alert schedules: {(o.horizons ?? []).join(", ") || "—"}.
       </p>
@@ -331,26 +331,17 @@ export default function DataFoundation() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Data Foundation</h1>
-        <span className="sub">
-          Whether the record wallet intelligence is built on can be trusted —
-          and where it still cannot.
-        </span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt}
-                 error={live.error} />
-      </div>
+      <PageHeader
+        title="Data Foundation"
+        purpose="Whether the record wallet intelligence is built on can be trusted, and where it still cannot."
+        note="Nothing on this page is a result. These are counts of what this bot recorded: a page full of healthy numbers means the record is sound, not that any conclusion drawn from it is right. A number that cannot be read is never a zero."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt}
+                       error={live.error} cause={live.cause} />}
+      />
 
-      <Body live={live} rows={8}>
+      <Body live={live} rows={8} what="the data foundation report">
         {(d) => (
           <>
-            <div className="gap-note">
-              <b>Nothing on this page is a result.</b> These are counts of what
-              this bot recorded. A page full of healthy numbers means the
-              record is sound, not that any conclusion drawn from it is right.
-            </div>
-
             <GraphPanel g={d.graph} />
             <TimingPanel t={d.timing} />
             <OutcomePanel o={d.outcomes} />

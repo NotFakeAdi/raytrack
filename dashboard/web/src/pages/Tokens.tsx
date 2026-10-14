@@ -22,7 +22,7 @@ import {
   Badge, Body, Chain, DataState, Freshly, Metric, Panel, TokenLink,
   ago, num, pct, usd,
 } from "../lib/ui";
-import { PageHeader } from "../components/PageHeader";
+import { HeadCount, PageHeader } from "../components/PageHeader";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
@@ -208,6 +208,14 @@ export default function Tokens() {
   // The tiles wait for the FIRST answer with a skeleton; after a failed
   // first read each says UNKNOWN (the block below says why), never 0.
   const waiting = live.data === null && !live.error;
+  // A COUNT IS SAID ONCE (the brief's review, L4: "1 found", a Total tokens
+  // tile of 1 and "1 row" on the panel). Unfiltered, the Total tokens tile
+  // IS the list's count (both are counted on the chain shown), so the
+  // header's "found" is drawn only when a filter narrows the list below
+  // it; and the pager is drawn only when there is a page to turn to.
+  const narrowed = !!(watch || activity || q.trim() || minAlerts !== "1");
+  const total = live.data?.total ?? null;
+  const paged = offset > 0 || total == null || total > PAGE;
 
   return (
     <>
@@ -216,8 +224,12 @@ export default function Tokens() {
       <PageHeader
         title="Tokens"
         note="Market figures are the newest reading the bot already holds for each token, dimmed when stale and each with its age. Opening this page asks no provider for anything."
-        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
-                       cause={live.cause} />}
+        // ONE live pill, here: the table's panel drew a second copy of it.
+        meta={<>
+          <HeadCount n={narrowed ? total : null} label="found" />
+          <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                   cause={live.cause} />
+        </>}
         actions={<SavedViews page="tokens" />}
       />
 
@@ -276,11 +288,10 @@ export default function Tokens() {
 
       <Panel
         title="Alerted contracts"
-        live={live}
         // No pager before the first answer or after a failed one: with no
         // list it said "1–100 of more" and offered Next over the failure
         // block (seen forcing a 503, the 2026-10-14 UX brief's QA).
-        actions={live.data
+        actions={live.data && paged
           ? <Pager offset={offset} limit={PAGE}
                    total={live.data.total ?? null} onOffset={setOffset} />
           : undefined}

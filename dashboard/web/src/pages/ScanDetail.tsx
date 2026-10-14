@@ -7,8 +7,11 @@
 import { Link, useSearchParams } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
-  Badge, Body, Chain, Freshly, Panel, Stat, Table, WalletLink, num, stamp, usd,
+  Badge, Body, Chain, Freshly, Panel, Table, WalletLink, ago, num, stamp, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock, InsufficientBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface Change {
   kind: string; owner: string; usd?: number | null; was?: number | null;
@@ -24,6 +27,8 @@ interface Snap {
 }
 interface D {
   ok: boolean; reason?: string;
+  /** 0 when the read ANSWERED with no stored scan: a finding, not a refusal. */
+  stored?: number;
   latest: Snap; previous: Snap | null;
   diff: { available: boolean; reason?: string; changes: Change[];
           counts: Record<string, number>; gap_seconds?: number;
@@ -75,59 +80,94 @@ export default function ScanDetail() {
   const q = `chat_id=${encodeURIComponent(chat)}&chain=${chain}&token=${token}`;
   const live = useLive<D>(`/scans/detail?${q}`, { interval: REFRESH.fixed, skip: !token });
 
+  // The header stands outside the read (the 2026-10-14 UX brief): the page
+  // says what it is while the read loads or fails, and the subject -- the
+  // chain, the token and the room -- is its line, not a second title.
+  const head = (
+    <PageHeader
+      title="Scan history"
+      purpose={token
+        ? <><Chain chain={chain} /> <code>{token}</code> · chat {chat}</>
+        : null}
+      // No scan open: no subject, so no purpose -- and an (i) alone on its
+      // own line under the title (the review, L8). The block below says it.
+      note={token
+        ? "Recomputed from the two STORED snapshots, never by re-scanning: this shows what the room was actually told."
+        : undefined}
+      meta={token
+        ? <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                   cause={live.cause} />
+        : undefined}
+    />
+  );
+
   if (!token)
     return (
-      <p className="empty">
-        Open a scan from the <Link to="/admin/scans">scan log</Link> to see what
-        changed between that room's last two reads of a token.
-      </p>
+      <>
+        {head}
+        <EmptyBlock title="No scan is open."
+                    why="Open a scan from the scan log to see what changed between that room's last two reads of a token."
+                    action={<Link className="button-link" to="/admin/scans">Scan History</Link>} />
+      </>
     );
 
+  // ok:false with `stored: 0` is the route's finding that nothing is stored
+  // ("this chat has not scanned that token") -- an empty answer, said with
+  // what was looked at. `Body` draws every ok:false as a refusal to read,
+  // so this one is answered before it. Any other ok:false -- a reason
+  // included: a snapshot read that FAILED sent the same "has not scanned"
+  // reason until the route told the two apart (the brief's review, L8) --
+  // is the read failing, which `Body` says as the server's refusal.
+  const none = live.data && live.data.ok === false && live.data.stored === 0
+    ? live.data.reason ?? "nothing is stored" : null;
+
   return (
-    <Body live={live}>
+    <>
+    {head}
+    {none ? (
+      <EmptyBlock title="No stored scan to compare."
+                  checked="this room's stored scans of the token"
+                  why={`The server said: ${none}.`}
+                  at={live.updatedAt}
+                  action={<Link className="button-link" to="/admin/scans">Scan History</Link>} />
+    ) : (
+    <Body live={live} what="this room's scans of the token">
       {(d) => {
-        if (!d.ok) return <p className="empty">{d.reason}</p>;
         const m = d.diff?.market ?? {};
         return (
           <>
-            <div className="detail-head">
-              <div>
-                <h1>Scan history</h1>
-                <div className="addr">
-                  <Chain chain={chain} />
-                  <code>{token}</code>
-                  <span className="muted">chat {chat}</span>
-                </div>
-              </div>
-              <span className="spacer" />
-              <Freshly state={live.state} updatedAt={live.updatedAt}
-                       error={live.error} />
-            </div>
-
-            <div className="stats" style={{ marginBottom: 12 }}>
-              <Stat label="Latest scan" value={stamp(d.latest?.ts)} big />
-              <Stat label="Market cap" value={usd(d.latest?.mcap_usd)}
-                    hint={m.mcap_pct != null
-                      ? `${m.mcap_pct > 0 ? "+" : ""}${m.mcap_pct}% since last`
-                      : undefined} />
-              <Stat label="Liquidity" value={usd(d.latest?.liquidity_usd)} />
-              <Stat label="Holders" value={num(d.latest?.holder_count)} />
-              <Stat label="Notable" value={num(d.latest?.notable)}
-                    hint={`of ${num(d.latest?.scanned)} scanned`} />
-              <Stat label="Scans stored" value={num(d.history?.length)} />
-            </div>
+            <SummaryRow label="The latest scan">
+              {/* The age is the figure, the full stamp its basis: the stamp
+                  wrapped to three lines at a tile's figure size. */}
+              <SummaryTile label="Latest scan"
+                           value={d.latest?.ts ? `${ago(d.latest.ts)} ago` : null}
+                           basis={d.latest?.ts ? stamp(d.latest.ts) : undefined} />
+              <SummaryTile label="Market cap" value={usd(d.latest?.mcap_usd)}
+                           delta={{ change: m.mcap_pct,
+                                    format: (n) => `${n}%`,
+                                    vs: "since the previous scan" }} />
+              <SummaryTile label="Liquidity" value={usd(d.latest?.liquidity_usd)} />
+              <SummaryTile label="Holders" value={num(d.latest?.holder_count)} />
+              <SummaryTile label="Notable" value={num(d.latest?.notable)}
+                           basis={`of ${num(d.latest?.scanned)} scanned`} />
+              <SummaryTile label="Scans stored" value={num(d.history?.length)}
+                           basis="bounded: the oldest drop off" />
+            </SummaryRow>
 
             <Panel
               title="Changes since the previous scan"
               note={d.diff?.note}
             >
               {!d.diff?.available ? (
-                // "First scan" and "nothing changed" are different sentences.
-                <p className="empty">{d.diff?.reason}</p>
+                // "First scan" and "nothing changed" are different sentences:
+                // the first is not enough to compare (no conclusion), the
+                // second a read of both scans that found nothing.
+                <InsufficientBlock title="Nothing to compare yet"
+                                   missing={["a comparable earlier scan"]}
+                                   have={d.diff?.reason} />
               ) : !(d.diff.changes ?? []).length ? (
-                <p className="empty">
-                  No wallet moved enough to report between these two scans.
-                </p>
+                <EmptyBlock title="No wallet moved enough to report between these two scans."
+                            checked="every holder in both stored scans" />
               ) : (
                 <Table
                   head={["Change", "Wallet", "Detail"]}
@@ -179,5 +219,7 @@ export default function ScanDetail() {
         );
       }}
     </Body>
+    )}
+    </>
   );
 }

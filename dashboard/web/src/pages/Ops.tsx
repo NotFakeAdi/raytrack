@@ -11,8 +11,11 @@
 // and the repair ledger.
 
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Metric, Panel, Stat, Table, ago, num } from "../lib/ui";
-import { API, Row, State, words } from "./OpsCommon";
+import { Badge, Body, Freshly, Metric, Panel, Table, ago, num } from "../lib/ui";
+import { API, LayerOff, Row, State, Verdict, sentence, stateValue, words } from "./OpsCommon";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface Worker {
   name: string; critical: boolean; enabled: boolean; running: boolean;
@@ -83,44 +86,52 @@ export default function Ops() {
 
   return (
     <div className="page">
-      <header className="page-head">
-        <h1>Operations</h1>
-        <p className="sub">
-          What is running, what stopped, what was repaired — and, at the
-          bottom, exactly what this system may never do on its own.
-        </p>
-      </header>
+      <PageHeader
+        title="Operations"
+        purpose="What is running, what stopped, what was repaired, and what it may never do alone."
+        note="Observing and repairing are separate switches on purpose. A repair is not VERIFIED until a separate check reads the new state back."
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+      />
+
+      {/* THE SWITCHES FIRST, as the shared verdict block (the brief's
+          review, L5): with OPS off -- production's default -- the first
+          state sentence on this page was a bare paragraph under the tiles.
+          Off and watching-only are what every figure below is read in. */}
+      {live.data && !live.data.enabled && <LayerOff why={live.data.why_off} />}
+      {live.data?.enabled && !live.data.supervisor.repairing && (
+        <Verdict tone="muted" icon="eye" title="Watching only: nothing is repaired">
+          <p className="sb-line"><code>OPS_REPAIR_ENABLED</code> is not 1, so problems
+            are recorded and nothing is attempted.</p>
+        </Verdict>
+      )}
 
       <Panel title="Supervisor"
-             note="Observing and repairing are separate switches on purpose"
-             live={live}>
-        <Body live={live}>
+             note="Observing and repairing are separate switches on purpose">
+        <Body live={live} what="the operations overview">
           {(d) => (
             <>
-              <div className="kpis">
-                <Stat label="Supervisor" big
-                      value={<State value={d.supervisor.state} />} />
-                <Stat label="Passes" value={d.supervisor.passes}
-                      hint={d.supervisor.last_pass_ts
-                        ? `last ${ago(d.supervisor.last_pass_ts)}`
-                        : "none yet"} />
-                <Stat label="Workers watched"
-                      value={`${d.supervisor.workers.registered} / ${d.supervisor.workers.declared}`}
-                      hint="registered in this process / declared in the contract" />
-                <Stat label="Open incidents"
-                      value={d.supervisor.incidents.incidents.open}
-                      tone={d.supervisor.incidents.incidents.open ? "warn" : undefined} />
-                <Stat label="Needs a person"
-                      value={d.supervisor.incidents.needs_human}
-                      tone={d.supervisor.incidents.needs_human ? "bad" : "ok"} />
-              </div>
-              {!d.enabled && <p className="empty">{d.why_off}</p>}
-              {d.enabled && !d.supervisor.repairing && (
-                <p className="empty">
-                  Watching only. <code>OPS_REPAIR_ENABLED</code> is not 1, so
-                  problems are recorded and nothing is attempted.
-                </p>
-              )}
+              <SummaryRow label="The supervisor" min={130}>
+                <SummaryTile label="Supervisor"
+                             {...stateValue(d.supervisor.state)} />
+                <SummaryTile label="Passes" value={d.supervisor.passes}
+                             basis={d.supervisor.last_pass_ts
+                               ? `last ${ago(d.supervisor.last_pass_ts)}`
+                               : "none yet"} />
+                <SummaryTile label="Workers watched"
+                             value={`${d.supervisor.workers.registered} / ${d.supervisor.workers.declared}`}
+                             basis="registered in this process / declared in the contract" />
+                <SummaryTile label="Open incidents"
+                             value={d.supervisor.incidents.incidents.open}
+                             tone={d.supervisor.incidents.incidents.open ? "warn" : undefined} />
+                {/* No green zero from a layer that is not looking (the
+                    review, L7, on Incidents): off, a 0 is only what was
+                    recorded before. */}
+                <SummaryTile label="Needs a person"
+                             value={d.supervisor.incidents.needs_human}
+                             tone={d.supervisor.incidents.needs_human ? "bad"
+                               : d.enabled ? "ok" : undefined} />
+              </SummaryRow>
               {d.supervisor.last_error && (
                 <p className="note">Last error: {d.supervisor.last_error}</p>
               )}
@@ -131,11 +142,12 @@ export default function Ops() {
 
       <Panel title="Needs you"
              note="Only what the system cannot safely resolve itself. An empty list is the desired state">
-        <Body live={live} empty="Nothing needs a person.">
+        <Body live={live} what="what needs a person" empty="Nothing needs a person.">
           {(d) => (!d.needs_you?.length
-            ? <p className="empty">
-                Nothing needs a person. {d.needs_you_note}.
-              </p>
+            ? <EmptyBlock title="Nothing needs a person."
+                          why={d.needs_you_note
+                            ? `${d.needs_you_note.charAt(0).toUpperCase()}${d.needs_you_note.slice(1)}.`
+                            : undefined} />
             : <Table
                 head={["Severity", "Subsystem", "What", "Seen", "Since",
                        "State"]}
@@ -157,14 +169,13 @@ export default function Ops() {
           arrived -- had an answer nobody could see. First panel after
           the supervisor, because it is the question. */}
       <Panel title="Where alpha stops"
-             note="Four stages. The gap between two of them is the broken one — no reading of the others needed"
-             live={live}>
-        <Body live={live}>
+             note="Four stages. The gap between two of them is the broken one — no reading of the others needed">
+        <Body live={live} what="where alpha stops">
           {(d) => (
             <>
-              <div className="kpis">
-                <Stat label="Pipeline" big
-                      value={<State value={d.alpha?.state ?? "UNKNOWN"} />} />
+              <SummaryRow label="Where alpha stops" min={130}>
+                <SummaryTile label="Pipeline"
+                             {...stateValue(d.alpha?.state ?? "UNKNOWN")} />
                 {/* `?? 0` TURNED AN UNREAD COUNT INTO A MEASURED ZERO,
                     and the tone below turned it into a RED VERDICT. "We
                     could not read how many were sent" and "none were
@@ -173,32 +184,34 @@ export default function Ops() {
                     whether the pipeline is broken. `Metric` renders the
                     state instead, and the tone only judges a number that
                     exists. */}
-                <Stat label="Detected 24h"
-                      value={<Metric value={
-                        d.alpha?.detected_24h == null
-                        && d.alpha?.engine_detected_24h == null
-                          ? null
-                          : (d.alpha?.detected_24h ?? 0)
-                            + (d.alpha?.engine_detected_24h ?? 0)} />}
-                      hint={`${num(d.alpha?.engine_detected_24h ?? null)} from the `
-                            + `wallet engine · ${num(d.alpha?.detected_24h ?? null)} `
-                            + `from token watches`} />
-                <Stat label="Became an alert"
-                      value={<Metric value={d.alpha?.persisted_24h ?? null} />}
-                      hint={d.alpha?.persisted_at
-                        ? `last ${ago(d.alpha.persisted_at)}` : "none yet"} />
-                <Stat label="Routed"
-                      value={<Metric value={d.alpha?.dispatched_24h ?? null} />}
-                      hint={d.alpha?.dispatched_at
-                        ? `last ${ago(d.alpha.dispatched_at)}` : "none yet"} />
-                <Stat label="Actually sent"
-                      value={<Metric value={d.alpha?.delivered_24h ?? null} />}
-                      tone={d.alpha?.delivered_24h == null ? undefined
-                        : d.alpha.delivered_24h ? "ok" : "bad"}
-                      hint={d.alpha?.delivered_at
-                        ? `last ${ago(d.alpha.delivered_at)}` : "none yet"} />
-              </div>
-              {d.alpha?.why && <p className="note">{d.alpha.why}.</p>}
+                <SummaryTile label="Detected 24h"
+                             value={<Metric value={
+                               d.alpha?.detected_24h == null
+                               && d.alpha?.engine_detected_24h == null
+                                 ? null
+                                 : (d.alpha?.detected_24h ?? 0)
+                                   + (d.alpha?.engine_detected_24h ?? 0)} />}
+                             basis={`${num(d.alpha?.engine_detected_24h ?? null)} from the `
+                                   + `wallet engine · ${num(d.alpha?.detected_24h ?? null)} `
+                                   + `from token watches`} />
+                <SummaryTile label="Became an alert"
+                             value={<Metric value={d.alpha?.persisted_24h ?? null} />}
+                             basis={d.alpha?.persisted_at
+                               ? `last ${ago(d.alpha.persisted_at)}` : "none yet"} />
+                <SummaryTile label="Routed"
+                             value={<Metric value={d.alpha?.dispatched_24h ?? null} />}
+                             basis={d.alpha?.dispatched_at
+                               ? `last ${ago(d.alpha.dispatched_at)}` : "none yet"} />
+                <SummaryTile label="Actually sent"
+                             value={<Metric value={d.alpha?.delivered_24h ?? null} />}
+                             tone={d.alpha?.delivered_24h == null ? undefined
+                               : d.alpha.delivered_24h ? "ok" : "bad"}
+                             basis={d.alpha?.delivered_at
+                               ? `last ${ago(d.alpha.delivered_at)}` : "none yet"} />
+              </SummaryRow>
+              {/* `sentence`: the server's why can already end in a period
+                  ("Nothing can be delivered.." was on the page). */}
+              {d.alpha?.why && <p className="note">{sentence(d.alpha.why)}</p>}
             </>
           )}
         </Body>
@@ -206,7 +219,7 @@ export default function Ops() {
 
       <Panel title="Workers"
              note="Running and enabled are different columns: an optional layer that is switched off still has a task">
-        <Body live={live} empty="No worker has registered in this process.">
+        <Body live={live} what="the workers" empty="No worker has registered in this process.">
           {(d) => (
             <Table
               head={["Worker", "State", "Task", "Enabled", "Last pass",
@@ -236,7 +249,7 @@ export default function Ops() {
       <Panel title="Repairs"
              note="REPAIRED means the action ran. VERIFIED means a separate check proved it"
              live={repairs}>
-        <Body live={repairs}
+        <Body live={repairs} what="the repair ledger"
               empty="Nothing has been repaired. That is the desired state.">
           {(d) => (
             <Table
@@ -262,7 +275,7 @@ export default function Ops() {
 
       <Panel title="What it can repair"
              note="A playbook with no verification is OBSERVE ONLY and never claims a fix">
-        <Body live={live}>
+        <Body live={live} what="the playbooks">
           {(d) => (
             <Table
               head={["Playbook", "Kind", "Problem", "Action", "Verifies"]}
@@ -284,7 +297,7 @@ export default function Ops() {
 
       <Panel title="Where its authority stops"
              note="§32 and §42, as a screen rather than as a comment in the source">
-        <Body live={live}>
+        <Body live={live} what="where its authority stops">
           {(d) => (
             <div className="ops-grid">
               <section>
@@ -313,7 +326,7 @@ export default function Ops() {
       </Panel>
 
       <Panel title="Switches" note="Names and booleans. Never a value">
-        <Body live={live}>
+        <Body live={live} what="the switches">
           {(d) => (
             <Table
               head={["Variable", "Value"]}

@@ -16,9 +16,12 @@ import { HBars } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
 import { useNavigate } from "react-router-dom";
 import {
-  Body, Freshly, Panel, Sample, Signal, Stat, Table, Tabs, TokenLink, WalletLink,
+  Body, Freshly, Panel, Sample, Signal, Table, Tabs, TokenLink, WalletLink,
   ago, num, pct, short, usd,
 } from "../lib/ui";
+import { PageHeader } from "../components/PageHeader";
+import { InsufficientBlock, PartialBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import Pager from "../components/Pager";
 import { Segmented } from "../components/Segmented";
@@ -101,12 +104,16 @@ export default function Performance() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Performance</h1>
-        <span className="sub">Does a stronger signal actually perform better? Small samples are marked and never charted.</span>
-        <span className="spacer" />
-        <Freshly state={b.state} updatedAt={b.updatedAt} error={b.error} />
-      </div>
+      {/* The shared header (the 2026-10-14 UX brief). The question is the
+          purpose; the measuring rule is one hover away and in full below. */}
+      {/* The title is the registry's ("Signal Outcomes"), the name the tab
+          and the breadcrumb above it already use: the h1 said
+          "Performance" under a tab called Outcomes. */}
+      <PageHeader
+        purpose="Does a stronger signal perform better? Measured per score band and signal type."
+        note="Small samples are marked and never charted: a rate from a handful of alerts is not a finding. How each figure is measured is spelled out further down the page."
+        meta={<Freshly state={b.state} updatedAt={b.updatedAt} error={b.error} cause={b.cause} />}
+      />
 
       <div className="filters">
        <div className="filter-row">
@@ -129,7 +136,7 @@ export default function Performance() {
           <Tabs value={horizon} onChange={setHorizon} options={HORIZONS} />
         }
       >
-        <Body live={b} empty="No scored alert has been measured yet.">
+        <Body live={b} what="the score bands" empty="No scored alert has been measured yet.">
           {(d) => (
             <>
               <Table
@@ -149,11 +156,13 @@ export default function Performance() {
                 ])}
               />
               {!(d.buckets ?? []).some((r) => r.meaningful) ? (
-                <p className="empty">
-                  Not enough measured alerts in any band at {horizon} to draw a
-                  conclusion. Rates below the minimum sample are shown, and
-                  marked, rather than hidden — and nothing is charted from them.
-                </p>
+                // Thin data draws NO conclusion -- not a flat line, not a
+                // bad one: the insufficient-evidence block, never a chart.
+                <InsufficientBlock
+                  title={`Not enough measured alerts in any band at ${horizon} to conclude`}
+                  missing={["a score band with the minimum measured sample"]}
+                  have={d.measured != null ? `${num(d.measured)} measured alerts across every band` : undefined}
+                  details={null} />
               ) : (
                 // Only bands with a meaningful sample are drawn: a bar from
                 // three alerts would be the most persuasive shape on the page.
@@ -196,26 +205,31 @@ export default function Performance() {
         </ul>
       </Panel>
 
-      <Body live={m}>
+      <Body live={m} what="the signal-type matrix">
         {(d) => {
           const rows = Object.entries(d.matrix ?? {}).filter(([, hz]) => hz[horizon]);
           return (
             <>
               {d.capped && (
-                <div className="gap-note">
-                  <b>These rates are over part of the window.</b>{" "}
-                  {d.capped_why ?? "the matrix is read in bounded pages"}.
-                  Narrow the window to describe all of it.
-                </div>
+                // A number computed over part of a set is never printed as
+                // if it covered all of it: what was read, and what was not.
+                <PartialBlock
+                  title="These rates are over part of the window"
+                  read={[d.capped_why ?? (d.cap != null
+                    ? `the most recent ${num(d.cap)} measurements` : "the most recent measurements")]}
+                  missing={["the older measurements in this window"]}
+                  note="Narrow the window to describe all of it." />
               )}
-              <div className="stats" style={{ margin: "12px 0" }}>
-                {(d.totals ?? []).map((t) => (
-                  <Stat key={t.kind} label={t.kind.replace(/_/g, " ")}
-                        value={num(t.alerts)}
-                        hint={Object.entries(d.coverage[t.kind] ?? {})
-                          .map(([k, v]) => `${v} ${k}`).join(" · ")} />
-                ))}
-              </div>
+              {(d.totals ?? []).length > 0 && (
+                <SummaryRow label="Alerts measured, by signal type">
+                  {(d.totals ?? []).map((t) => (
+                    <SummaryTile key={t.kind} label={t.kind.replace(/_/g, " ")}
+                                 value={num(t.alerts)}
+                                 basis={Object.entries(d.coverage[t.kind] ?? {})
+                                   .map(([k, v]) => `${v} ${k}`).join(" · ") || undefined} />
+                  ))}
+                </SummaryRow>
+              )}
               <Panel title={`By signal type · ${horizon}`} note={d.note}>
                 <Table
                   head={["Signal", "Sample", "Median", "Average", "Positive",
@@ -245,10 +259,13 @@ export default function Performance() {
       <Panel
         title={`The signals behind these numbers${kind ? ` · ${kind.replace(/_/g, " + ")}` : ""}`}
         note={`Newest first, last 90 days. Outcome is the price return at ${horizon}; open a row for the alert, its token and its wallet.`}
-        actions={<Pager offset={drillOff} limit={DRILL} total={drill.data?.total ?? null}
-                        onOffset={setDrillOff} />}
+        actions={drill.data
+          ? <Pager offset={drillOff} limit={DRILL} total={drill.data.total ?? null}
+                   onOffset={setDrillOff} />
+          : undefined}
       >
-        <Body live={drill} empty="No alert matches these filters in the last 90 days.">
+        <Body live={drill} what="the signals behind these numbers"
+              empty="No alert matches these filters in the last 90 days.">
           {(d) => (
             <Table
               head={["When", "Signal", "Token", "Lead wallet", "Score", "Entry MC",

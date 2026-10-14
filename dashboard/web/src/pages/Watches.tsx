@@ -6,6 +6,7 @@ import {
   Action, Body, Chain, Countdown, Freshly, Missing, Panel, Table, TokenLink,
   Tabs, ago, num, stamp, usd,
 } from "../lib/ui";
+import { HeadCount, PageHeader } from "../components/PageHeader";
 
 interface W {
   mint: string; symbol: string | null; chain: string; until: number;
@@ -62,16 +63,24 @@ export default function Watches() {
     isEmpty: (d) => !(d as { tracking: unknown[] }).tracking?.length,
   });
 
+  // The ONE live pill names the read the open tab shows: on Tracking it
+  // reported the watch list, a read that tab skips.
+  const shown = scope === "tracking" ? subs : live;
+  const count = scope === "tracking" ? subs.data?.tracking?.length
+    : scope === "active" ? live.data?.watches?.length : undefined;
+
   return (
     <>
-      <div className="page-head">
-        <h1>Watches</h1>
-        <span className="sub">
-          buttons here call the same service functions the Telegram commands do
-        </span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
-      </div>
+      <PageHeader
+        title="Watches"
+        purpose="Every token watch: running now, tracking subscriptions, and every watch ever."
+        note="Buttons here call the same service functions the Telegram commands do. Watching says when a wallet trips a signal on a token; tracking keeps checking it and reports what happens after."
+        meta={<>
+          <HeadCount n={count} label={scope === "tracking" ? "subscriptions" : "running"} />
+          <Freshly state={shown.state} updatedAt={shown.updatedAt} error={shown.error}
+                   cause={shown.cause} />
+        </>}
+      />
 
       <Tabs value={scope} onChange={setScope}
             options={[["active", "Running now"],
@@ -81,7 +90,9 @@ export default function Watches() {
       {scope === "tracking" && (
         <Panel title="Tracking subscriptions"
                note="The only recurring provider spend in the bot. A subscription with no lookups reads only rows already written and costs nothing.">
-          <Body live={subs} empty="Nobody is tracking anything. Nothing recurring is being spent.">
+          <Body live={subs} what="the tracking subscriptions"
+                empty="Nobody is tracking anything. Nothing recurring is being spent."
+                checked="every tracking subscription, in every room">
             {(d) => (
               <Table
                 head={["Token", "Chain", "Chat", "State", "Ends in", "Every",
@@ -126,9 +137,13 @@ export default function Watches() {
       {scope !== "tracking" && (
       <Panel title={scope === "active" ? "Running now" : "Watch history"}>
         <Body live={live}
+              what={scope === "active" ? "the running watches" : "the watch history"}
               empty={scope === "active"
                 ? "No watch is running."
-                : "No watch history stored yet."}>
+                : "No watch history stored yet."}
+              checked={scope === "active"
+                ? "every room's live watches"
+                : "every watch the store has recorded, running or ended"}>
           {(d) =>
             scope === "active" ? (
               <Table

@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.438",
+        "headline": "Good Wallets is a permanent roster: only you remove a wallet",
+        "changed": [
+            "A wallet on <b>Good Wallets stays there</b>. If its record weakens it "
+            "keeps its place with a warning (\"no longer meets the rule since …\"), "
+            "and the Home group is no longer told it was demoted.",
+            "<b>Remove</b> (on the list and on the wallet's page) asks first, names "
+            "the wallet and takes an optional note. A removed wallet is never added "
+            "back automatically; <b>Add back</b> is under \"Removed by you\".",
+            "The Good table's win rate follows the <b>30D / 60D / 90D</b> selector "
+            "(value and sort), with the other two windows under it.",
+            "Top traders is now a filter in All wallets (holders · top traders · "
+            "from watches · tracked) instead of its own tab.",
+        ],
+    },
+    {
         "version": "2026.09.25.437",
         "headline": "The dashboard has a Light theme",
         "added": [

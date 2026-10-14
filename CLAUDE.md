@@ -176,6 +176,7 @@ sends. **Destructive buttons ask first** and name what will go.
   - A checkbox that cannot fire must not exist.
   - `unknown` is not `holding`.
   - Compare the scan snapshot, THEN capture it.
+  - Good-wallet membership is permanent: nothing automatic removes one.
 - **Dashboard** (`dashboard.md`):
   - Two same-tick URL writes both start from the stale URL. Use the keys
     `useUrlState` already clears (`offset`, `page`).

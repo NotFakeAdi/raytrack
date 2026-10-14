@@ -332,13 +332,18 @@ def prune_roster_events(now: int | None = None) -> int:
     Only the CHANGE LOG goes: the roster row, the wallet, its verdict and
     every trade stay, so a dormant wallet loses nothing by this. A change
     still unannounced after six months goes too -- a card about it would
-    be news about last season, not an update."""
+    be news about last season, not an update.
+
+    The OWNER's manual removals and add-backs (`kind` 'manual', master
+    prompt 6.2) are KEPT: they are the record of who changed membership,
+    when and why, bounded by the owner's own clicks."""
     import time as _time
     cutoff = int(now or _time.time()) - ROSTER_EVENTS_KEEP_S
+    where = "ts < ? AND (kind IS NULL OR kind <> 'manual')"
     n = int(engine.scalar("SELECT COUNT(*) AS n FROM wallet_roster_events "
-                          "WHERE ts < ?", (cutoff,), default=0) or 0)
+                          f"WHERE {where}", (cutoff,), default=0) or 0)
     if n:
-        engine.execute("DELETE FROM wallet_roster_events WHERE ts < ?",
+        engine.execute(f"DELETE FROM wallet_roster_events WHERE {where}",
                        (cutoff,), write=True)
     return n
 

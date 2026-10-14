@@ -2147,12 +2147,25 @@ def gather_inbox(*, view: str = "qualified", chain=None,
         "error": got.get("error"), "generated_at": int(time.time())}}
 
 
+def _roster_warning(warns) -> str | None:
+    """A member's stored warnings as one cell, in the roster's own words
+    (`wallet_roster.warning_text`); blank when there is none."""
+    if not warns:
+        return None
+    from services import wallet_roster as _wr
+    return _wr.warning_text(warns)
+
+
 CHARACTERISTIC_COLUMNS = [
     ("chain", "chain"), ("wallet", "address"), ("nickname", "nickname"),
     # Good wallets / Worth watching (the 2026-10-10 report): which tier and
     # why, and the roster's quality word. Blank on a characteristic list.
     ("tier", "tier"), ("tier_why", "why this tier"),
     ("good_label", "roster quality"),
+    # A member kept on Good wallets UNDER the rule, or in a weak quarter
+    # (`wallet_roster.warnings`): the file had no warning column, so a
+    # lapsed member read as one meeting the rule (the review).
+    ("good_warning", "warning (kept on Good wallets)"),
     # Good wallets' sections (the 2026-10-14 report): how RayTrack found the
     # wallet -- top trader / notable holder / other -- display only.
     ("found_label", "found as"), ("also_holder", "also a notable holder"),
@@ -2228,6 +2241,7 @@ def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
                 "best_token_share_pct")
         x["characteristics"] = _joined(r.get("characteristics"))
         x["concerns"] = _joined(r.get("concerns"))
+        x["good_warning"] = _roster_warning(x.pop("good_warnings", None))
         x["why_stored"] = _joined(r.get("why"))
         x.pop("why", None)
         x["assessed_ts"] = r.get("assessed_at")
@@ -2352,6 +2366,7 @@ DISCOVERED_COLUMNS = [
     # the one engine's words, how much history backs it, and where it was
     # found -- each scan / Discovery run / walk with its run id.
     ("verdict_label", "verdict label"), ("verdict_reason", "verdict reason"),
+    ("verdict_warning", "verdict warning (kept on Good wallets)"),
     ("coverage_mode", "history coverage"),
     ("history_complete", "history complete"),
     ("trader_discovery_run_id", "trader found by run"),
@@ -2404,6 +2419,7 @@ def gather_discovered(*, chain=None, order: str = "recent",
         x["trader_strong"] = tr.get("strong") if tr else None
         x["trader_discovery_run_id"] = tr.get("discovery_run_id")
         x["trader_found_via"] = tr.get("found_via")
+        x["verdict_warning"] = _roster_warning(x.pop("verdict_warnings", None))
         x.pop("found_from", None)
         wk = x.pop("watch", None) or {}
         x["watch_tokens"] = _joined([t.get("symbol") or t.get("token")
@@ -2419,7 +2435,11 @@ def gather_discovered(*, chain=None, order: str = "recent",
         "verdict": got.get("verdict") or extra.get("verdict", "all"),
         "group": got.get("group") or extra.get("group", "all"),
         "wallets": len(rows), "total_matching": total,
-        "complete": total is not None and len(rows) >= total,
+        # A filter the reader could not answer (who is tracked unreadable)
+        # is an incomplete file that says why, never an empty "none".
+        "complete": (total is not None and len(rows) >= total
+                     and not got.get("error")),
+        **({"error": got["error"]} if got.get("error") else {}),
         "capped_at": cap if total is not None and total > len(rows) else None,
         "generated_at": int(time.time())}}
 
@@ -2438,6 +2458,7 @@ def discovered_xlsx(bundle: dict) -> bytes:
 DORMANT_SPLIT_COLUMNS = [
     ("chain", "chain"), ("wallet", "wallet"), ("side", "side"),
     ("verdict", "verdict"), ("decided_by", "decided by"),
+    ("roster_warning", "Good wallets warning"),
     ("missing", "missing to decide"),
     ("sightings", "dormant re-entries"), ("graded", "graded re-entries"),
     ("median_pct", "median re-entry outcome %"),
@@ -2498,6 +2519,8 @@ def gather_dormant_split(*, chain=None, side: str | None = None,
             for k in ("decided_by", "missing", "concerns", "characteristics",
                       "why_notable", "dormant_why"):
                 x[k] = _joined(r.get(k))
+            x["roster_warning"] = _roster_warning(
+                x.pop("roster_warnings", None))
             x.update(_history_cells(r))
             rows.append(x)
     rows = rows[:cap]

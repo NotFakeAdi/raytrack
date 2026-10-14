@@ -15,20 +15,24 @@
 // good it is, so the evidence and the trader verdict sit beside the label
 // with their reasons -- never a single score.
 //
-// THE GOOD LAYOUT (the 2026-10-11 spec, `layout="good"`): the owner's twelve
-// columns in the owner's order -- wallet, chain, quality verdict, win rate
-// for the selected window, completed trades and tokens, realised P&L,
-// consistency, behaviour, characteristics, data confidence, recent activity,
-// Track -- and every other column `secondary` (in COLUMNS, hidden by
-// default). The win rate is the server's: `horizon` goes to the list AND the
-// export, and the record each row carries is the ledger's position win rate
-// for that window, or the reason there is none (never a 0%).
+// THE GOOD LAYOUT (`layout="good"`; the master prompt of 2026-10-14,
+// section 7, which supersedes the same day's "every column visible, no
+// selector"): the owner's columns in the owner's order -- wallet, chain,
+// why it is good (+ how it was found, + any warning), win rate for the
+// SELECTED window (the page's 30D / 60D / 90D selector: value AND sort,
+// the other two small beneath), realised P&L, trades and tokens,
+// consistency, behaviour, characteristics, last activity, actions (Track /
+// Open / Remove) -- and every other column `secondary` (in COLUMNS, hidden
+// by default). The win rate is the server's: `horizon` goes to the list
+// AND the export, and every row carries each window's record -- the
+// ledger's position win rate, or the reason there is none (never a 0%).
 
 import type { ReactNode } from "react";
 import ChainTabs, { type FeatureKey } from "./ChainTabs";
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
+import { RosterButton, RosterWarnings, type RosterWarning } from "./RosterAction";
 import { Segmented } from "./Segmented";
 import { TrackButton } from "./TrackWalletModal";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
@@ -38,7 +42,7 @@ import { filterParams } from "../lib/intel";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, DataState, type State, Panel, Prov, StaleNote, WalletLink,
-  Worth, ago, num, usd,
+  Worth, ago, num, short, usd,
 } from "../lib/ui";
 import { useUrlFilters, useUrlNumber } from "../lib/urlstate";
 
@@ -132,6 +136,15 @@ export interface SetRow {
   found_group?: "top_traders" | "holders" | "other" | string | null;
   found_label?: string | null;
   also_holder?: boolean;
+  /** A top trader's best play (`wallet_overview._play_view`): the token,
+   *  its rank "of" the walk's ranked count; `plays` the distinct tokens it
+   *  was a top trader on. */
+  play?: { token: string | null; symbol: string | null; rank: number | null;
+           of: number | null } | null;
+  plays?: number | null;
+  /** GOOD: the member's stored warnings (`wallet_roster.warnings`) --
+   *  membership is permanent, a verdict under the rule is said here. */
+  good_warnings?: RosterWarning[] | null;
 }
 
 export interface SetPayload {
@@ -364,79 +377,115 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
     { key: "actions", label: "", cell: trackCell },
   ];
 
-  // GOOD: ONE compact table, every column visible -- no chooser, no window
-  // selector (the owner, 2026-10-14: "minimize everything and fill with
-  // information which is useful ... winrate etc. it's gonna be wallet
-  // specific ... everything has to be visible when I open the actual wallet
-  // category"). Each row carries its own 30D / 60D / 90D win rate from the
-  // same cached ledger read; the chain is a dot in the wallet cell, the
-  // characteristics ride with the last trade, and the rest of the verdict is
-  // one click away on the wallet's page.
-  const WR_WINDOWS = ["30d", "60d", "90d"];
+  // GOOD (master prompt, 2026-10-14, section 7): the owner's columns, in
+  // the owner's order -- wallet + nickname, chain, why it is good (with how
+  // it was found: "top trader on $X (#3 of 30)", and any warning: a member
+  // under the rule STAYS, said here), win rate for the SELECTED window (the
+  // other two small beneath; the selection drives the value AND the sort),
+  // realised P&L, completed trades + tokens, consistency, behaviour,
+  // characteristics, last activity, actions (Track / Open / Remove). The
+  // secondary metrics are one tick away in Columns (`secondary`, `tableId`).
+  const WR_WINDOWS = (d?.horizons?.length ? d.horizons : ["30d", "60d", "90d"]);
+  const sel = horizon && WR_WINDOWS.includes(horizon) ? horizon : WR_WINDOWS[0];
   const recOf = (r: SetRow, h: string): WindowRecord | null | undefined =>
     r.records?.[h] ?? (h === (d?.horizon ?? "") ? r.record : undefined);
+  const rateOf = (x: WindowRecord | null | undefined) =>
+    (x?.state === "measured" && x.win_rate != null ? x.win_rate : null);
+  // How the wallet was found, in words -- display only, the server's one
+  // decision (`found_groups`), never what made it good.
+  const provenance = (r: SetRow): string | null => {
+    if (r.found_group === "top_traders") {
+      const p = r.play;
+      const tok = p?.symbol ? `$${p.symbol}` : p?.token ? short(p.token, 4, 4) : null;
+      if (!tok) return "a top trader of a scanned token";
+      const rank = p?.rank != null ? ` (#${p.rank}${p.of != null ? ` of ${p.of}` : ""})` : "";
+      const more = (r.plays ?? 0) > 1 ? ` · +${(r.plays ?? 1) - 1} more` : "";
+      return `top trader on ${tok}${rank}${more}`;
+    }
+    if (r.found_group === "holders") return "a notable holder a scan kept";
+    return null;
+  };
+  const goodActions = (r: SetRow) => (
+    <span className="gw-actions">
+      {/* Tracked already: said, not offered again. Unknown (the tracking
+          store did not answer) still offers Track. */}
+      {r.tracked ? <Badge tone="ok">tracked</Badge>
+        : <TrackButton chain={r.chain} address={r.wallet} onTracked={() => live.reload()} />}
+      {/* The owner's order: Track / Open / Remove. */}
+      <WalletRowActions chain={r.chain} address={r.wallet} />
+      <RosterButton chain={r.chain} address={r.wallet} mode="remove"
+                    onDone={() => live.reload()} />
+    </span>
+  );
   const goodColumns: Column<SetRow>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
         <span className="stack">
           <WalletLink chain={r.chain} address={r.wallet} from={from} />
-          <span className="row">
-            <Chain chain={r.chain} />
-            {/* Found both ways: listed once, under Top traders. */}
-            {r.also_holder && <Badge tone="info" title="A holder scan also kept it as a notable holder">also a holder</Badge>}
-          </span>
+          {/* Found both ways: listed once, under Top traders. */}
+          {r.also_holder && <span><Badge tone="info" title="A holder scan also kept it as a notable holder">also a holder</Badge></span>}
         </span>
       ) },
+    { key: "chain", label: "Chain",
+      cell: (r) => <Chain chain={r.chain} /> },
     { key: "verdict", label: "Why it's good",
-      hint: "The roster's quality word and the stored reason it qualified.",
-      cell: (r) => (
-        <span className="stack">
-          {r.good_label ? <span><Badge tone="ok">{word(r.good_label)}</Badge></span>
-            : <span className="muted small">on the roster</span>}
-          {r.good_why && <span className="small set-why" title={r.good_why}>{r.good_why}</span>}
-        </span>
-      ) },
-    { key: "win_rate", label: "Win rate 30D · 60D · 90D", abbr: "Win rate",
-      hint: "Completed positions closed in each window that made money, from the ledger. A dash: not enough completed trades in that window (hover for why) -- never 0%.",
-      sort: (r) => {
-        const x = recOf(r, "30d");
-        return x?.state === "measured" ? x.win_rate : null;
-      },
-      cell: (r) => (
-        <span className="wr-trio">
-          {WR_WINDOWS.map((h) => {
-            const x = recOf(r, h);
-            const ok = x?.state === "measured" && x.win_rate != null;
-            return (
-              <span key={h} className="wr-one"
-                    title={ok ? `${h.toUpperCase()}: ${num(x!.winning)} won, ${num(x!.losing)} lost`
-                      : `${h.toUpperCase()}: ${x?.why || d?.record_error || "not measured"}`}>
-                <span className="muted small">{h.toUpperCase()}</span>
-                {ok ? <b className={x!.win_rate! >= 50 ? "ok" : ""}>{x!.win_rate!.toFixed(0)}%</b>
-                  : <span className="muted">—</span>}
-              </span>
-            );
-          })}
-        </span>
-      ) },
-    { key: "realised", label: "Realised", align: "right",
-      hint: "Realised P&L in the last 30 days (the ledger now) and over the whole recorded history (the stored verdict). Unknown is never $0.",
+      hint: "The roster's quality word and the stored reason it qualified, how it was found (display only: how a wallet was found never makes it good), and any warning. Membership is permanent: a wallet whose record no longer meets the rule stays, warned, until it is removed by hand.",
+      cell: (r) => {
+        const prov = provenance(r);
+        return (
+          <span className="stack gw-why">
+            {r.good_label ? <span><Badge tone="ok">{word(r.good_label)}</Badge></span>
+              : <span className="muted small">on the roster</span>}
+            {r.good_why && <span className="small set-why" title={r.good_why}>{r.good_why}</span>}
+            {prov && <span className="gw-prov" title="How RayTrack found it -- never what made it good">{prov}</span>}
+            <RosterWarnings warnings={r.good_warnings} />
+          </span>
+        );
+      } },
+    { key: "win_rate", label: `Win rate ${sel.toUpperCase()}`, abbr: `WR ${sel.toUpperCase()}`,
+      align: "right",
+      hint: `Completed positions closed in the selected window (${sel.toUpperCase()}) that made money, from the ledger; the other two windows small beneath. Sorts by the selected window. A dash: not enough completed trades in that window (hover for why) -- never 0%.`,
+      sort: (r) => rateOf(recOf(r, sel)),
+      cell: (r) => {
+        const x = recOf(r, sel);
+        const v = rateOf(x);
+        return (
+          <span className="wr-main"
+                title={v != null ? `${sel.toUpperCase()}: ${num(x!.winning)} won, ${num(x!.losing)} lost of ${num(x!.graded)} graded`
+                  : `${sel.toUpperCase()}: ${x?.why || d?.record_error || "not measured"}`}>
+            {v != null ? <b className={v >= 50 ? "ok" : ""}>{v.toFixed(0)}%</b>
+              : <span className="muted">—</span>}
+            <span className="wr-others">
+              {WR_WINDOWS.filter((h) => h !== sel).map((h) => {
+                const o = rateOf(recOf(r, h));
+                return (
+                  <span key={h} title={o != null ? undefined : (recOf(r, h)?.why || "not measured")}>
+                    {h.toUpperCase()} {o != null ? `${o.toFixed(0)}%` : "—"}
+                  </span>
+                );
+              })}
+            </span>
+          </span>
+        );
+      } },
+    { key: "realised", label: "Realised P&L", abbr: "Realised", align: "right",
+      hint: "Realised P&L over the whole recorded history (the stored verdict), and in the selected window beneath (the ledger now). Unknown is never $0.",
       sort: (r) => r.realised_usd ?? null,
       cell: (r) => {
-        const x = recOf(r, "30d");
+        const x = recOf(r, sel);
         return (
           <span className="stack">
             {r.realised_usd != null
               ? <b className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</b>
               : <span className="muted">—</span>}
             <span className="muted small">
-              {x?.realised_usd != null ? `30D ${usd(x.realised_usd)}` : "30D —"}
+              {x?.realised_usd != null ? `${sel.toUpperCase()} ${usd(x.realised_usd)}` : `${sel.toUpperCase()} —`}
             </span>
           </span>
         );
       } },
-    { key: "trades", label: "Trades", align: "right",
-      hint: "Completed positions whose result is known, over the recorded history, and the tokens they were in.",
+    { key: "trades", label: "Trades · tokens", abbr: "Trades", align: "right",
+      hint: "Completed positions whose result is known, over the recorded history, and the distinct tokens they were in.",
       sort: (r) => r.graded_positions ?? null,
       cell: (r) => (
         <span className="stack">
@@ -465,16 +514,30 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
           </span>
         );
       } },
-    { key: "activity", label: "Last trade", align: "right",
-      hint: "The newest recorded trade, and what the wallet is (dormant, whale...) -- never how good it is.",
+    behaviour,
+    { key: "characteristics", label: "Characteristics", abbr: "Traits",
+      hint: "What the wallet is (dormant, freshie, whale, rich) -- never how good it is.",
+      cell: (r) => (r.characteristics?.length
+        ? <CharacteristicChips labels={r.characteristics} />
+        : <span className="muted">—</span>) },
+    { key: "activity", label: "Last activity", abbr: "Last trade", align: "right",
+      hint: "The newest recorded trade.",
       sort: (r) => r.last_trade_ts ?? null,
-      cell: (r) => (
-        <span className="stack">
-          <span>{r.last_trade_ts ? `${ago(r.last_trade_ts)} ago` : <span className="muted">—</span>}</span>
-          {r.characteristics?.length ? <CharacteristicChips labels={r.characteristics} /> : null}
-        </span>
-      ) },
-    { key: "actions", label: "", cell: trackCell },
+      cell: (r) => (r.last_trade_ts ? <span>{ago(r.last_trade_ts)} ago</span>
+        : <span className="muted">—</span>) },
+    { key: "actions", label: "", cell: goodActions },
+    // Secondary: one tick away in Columns, never drawn by default.
+    { ...evidence, secondary: true },
+    { ...quality, secondary: true },
+    { ...confidence, secondary: true },
+    { ...follow, secondary: true },
+    { ...worth, secondary: true },
+    { key: "good_since", label: "Good since", align: "right", secondary: true,
+      hint: "When it joined the roster.",
+      sort: (r) => r.good_since ?? null,
+      cell: (r) => (r.good_since ? `${ago(r.good_since)} ago` : <span className="muted">—</span>) },
+    { ...firstTx, secondary: true },
+    { ...observations, secondary: true },
   ];
 
   return (
@@ -519,10 +582,11 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
               rows={p.rows}
               columns={good ? goodColumns : setColumns}
               dense
-              // Good: every column is shown, so no chooser (no tableId) --
-              // "everything has to be visible when I open" it.
+              // Good: the owner's columns drawn, the secondary metrics in
+              // the chooser -- its own id, so a choice saved under the old
+              // compact table can never hide one of the new columns.
               box={good ? true : undefined}
-              tableId={good ? undefined : `set-${label.toLowerCase()}`}
+              tableId={good ? "good-wallets-v2" : `set-${label.toLowerCase()}`}
               rowKey={(r) => `${r.chain}:${r.wallet}`}
               onRow={(r) => peek("wallet", r.chain, r.wallet)}
               // GOOD: ONE list divided by how each wallet was found (the

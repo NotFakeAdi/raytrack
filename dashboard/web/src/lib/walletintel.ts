@@ -280,9 +280,20 @@ export interface WalletQuality {
   /** The operator group the wallet sits in, or null (.389). */
   operator_group?: OperatorGroup | null;
   /** The GOOD-ROSTER row (`wallet_roster.membership`): the header's verdict
-   *  word when `good`. null = the read failed -- the header then shows the
-   *  trader quality, never "not good". */
-  roster?: { good: boolean; label: string | null; reason: string | null } | null;
+   *  word when `good`, with the member's `warnings` (membership is
+   *  permanent; a record under the rule is said, never a removal); off the
+   *  roster, `removed` when the OWNER took it off (the ••• menu then offers
+   *  Add back). null = the read failed -- the header then shows the trader
+   *  quality, never "not good", and the menu offers neither action. */
+  roster?: {
+    good: boolean; label: string | null; reason: string | null;
+    since?: number | null;
+    warnings?: { kind: string; text: string; since: number | null;
+                 label: string | null; why: string | null }[];
+    removed?: { at: number | null; by: string | null; note: string | null;
+                label: string | null } | null;
+    removed_known?: boolean;
+  } | null;
   /** Every shared funder of the wallet with its kind, fan-out and whether it
    *  is counted (2026-10-14) -- present even when no group was drawn, so a
    *  refused link is said. null = the reader would not load. */

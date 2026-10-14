@@ -1109,26 +1109,25 @@ ALERT_FIXTURES += [
        lambda: _roster(added=False, many=True), budget="digest",
        kind="roster", group="5B Digests",
        renderer="render.roster_update_card"),
-    _f("good wallets roster · went quiet, kept",
-       lambda: _roster(added=False, quiet=True), budget="digest",
-       kind="roster", group="5B Digests",
+    _f("good wallets roster · added back by the owner",
+       lambda: _roster(added=False, demoted=False, back=True),
+       budget="digest", kind="roster", group="5B Digests",
        renderer="render.roster_update_card",
-       note="a removal stored as quiet before the quiet route (pending at "
-            "the deploy): 💤, never counted in −N"),
-    _f("good wallets roster · lifetime fell while quiet",
-       lambda: _roster(added=False, fell=True), budget="digest",
-       kind="roster", group="5B Digests",
+       note="membership is permanent: a removal is only ever the owner's, "
+            "and so is an add-back"),
+    _f("good wallets roster · added back under the rule",
+       lambda: _roster(added=False, demoted=False, back=True, under=True),
+       budget="digest", kind="roster", group="5B Digests",
        renderer="render.roster_update_card",
-       note="every silent removal now: its lifetime fell under consistent "
-            "-- 🔴, counted in −N, the word names the lifetime"),
+       note="its old word is what it WAS; the meta counts it apart"),
     _f("good wallets roster · new wallets judged from scans",
        lambda: _roster(added=False, demoted=False, good=58,
                        new=_roster_new()),
        budget="digest", kind="roster", group="5B Digests",
        renderer="render.roster_update_card",
        note="discoveries alone send only when one is worth watching"),
-    _f("good wallets roster · all four sections",
-       lambda: _roster(quiet=True, new=_roster_new()), budget="digest",
+    _f("good wallets roster · every section",
+       lambda: _roster(new=_roster_new()), budget="digest",
        kind="roster", group="5B Digests",
        renderer="render.roster_update_card"),
     _f("good wallets roster · new count is a floor",
@@ -1703,12 +1702,6 @@ def _roster_src(kind, token, symbol, rank):
             "token": token, "rank": rank}
 
 
-#: The judge's production why for a wallet under the good rung (the follow
-#: verdict's first bullet, `wallet_quality.follow_verdict`).
-_UNDER_LINE = ("trader quality PROMISING — CONSISTENT or better is the line "
-               "for FOLLOW")
-
-
 def _roster_new(total=37, *, watch=4, at_least=False, top=2):
     """`wallet_roster.discovered`'s shape: the count of wallets first judged
     since the cursor that a scan or a play found, the worth-watching
@@ -1732,17 +1725,17 @@ def _roster_new(total=37, *, watch=4, at_least=False, top=2):
             "watch_at_least": False, "top": rows[:top]}
 
 
-def _roster(added=True, good=57, many=False, quiet=False, new=None,
-            demoted=True, fell=False):
+def _roster(added=True, good=57, many=False, new=None, demoted=True,
+            back=False, under=False):
     """M15 through `render.roster_update_card` on the rows
-    `wallet_roster._card_rows` and `discovered` build. `many`: thirty
-    removals, the busiest window -- three shown, the rest counted for the
-    dashboard. `quiet`: a removal STORED as "went quiet" before the quiet
-    route (`kind` None, read by `legacy_quiet`) -- what a deploy finds
-    pending. `fell`: the demotion every silent removal is now -- its
-    lifetime fell under CONSISTENT (`judge`'s word and reason). `new`: the
-    NEW section (`_roster_new`). `demoted` False: no record turned in the
-    window."""
+    `wallet_roster._card_rows` and `discovered` build. Since permanent
+    membership (master prompt 6.2) a removal is only ever the OWNER's
+    (`kind` manual, `manual` True, the note in `why`): `demoted` False
+    means nobody removed one in the window. `many`: thirty removals, the
+    busiest window -- three shown, the rest counted for the dashboard.
+    `back`: a wallet the owner added back; `under`: its record no longer
+    meets the rule (`under_rule`, one member kept under it). `new`: the
+    NEW section (`_roster_new`)."""
     from audit import render
     ins = [_roster_row("solana", UNCLE, "ADDED", None, "PROVEN",
                        "44 closed positions; profit factor 2.1",
@@ -1759,33 +1752,28 @@ def _roster(added=True, good=57, many=False, quiet=False, new=None,
                        "61 closed positions; profit factor 1.9",
                        realised=5_100.0, graded=61, wr=57.4, form="GOOD",
                        activity="RECENT")]
-    removed = [_roster_row("solana", OTHER, "REMOVED", "CONSISTENT",
-                           "PROMISING", _UNDER_LINE, realised=3_100.0,
-                           graded=40, wr=52.5, form="WEAK",
-                           activity="ACTIVE")]
+    if back:
+        ins = [dict(_roster_row("solana", CALID, "ADDED", None,
+                                "LIFETIME PROVEN", "keeps its record",
+                                name="calid", realised=8_800.0, graded=48,
+                                wr=58.3, form="WEAK", activity="ACTIVE",
+                                kind="manual"), manual=True,
+                    under_rule=under)] + ins[:1]
+    removed = [dict(_roster_row("solana", OTHER, "REMOVED", "CONSISTENT",
+                                None, "copy-trades a bot", realised=3_100.0,
+                                graded=40, wr=52.5, form="WEAK",
+                                activity="ACTIVE", kind="manual"),
+                    manual=True, actor="dashboard")]
     if many:
         removed = [dict(removed[0], wallet=f"Gone{k:02d}" + "g" * 36
                         + f"{k:04d}") for k in range(30)]
-    if fell:
-        removed = [_roster_row("solana", CALID, "REMOVED",
-                               "CONSISTENT · DORMANT", "LIFETIME PROMISING",
-                               "lifetime PROMISING, under CONSISTENT, no "
-                               "recent form", name="calid",
-                               realised=8_800.0, graded=48, wr=58.3,
-                               form="QUIET", activity="DORMANT")]
-    calm = ([_roster_row("solana", CALID, "REMOVED", "CONSISTENT",
-                         "PROMISING", _UNDER_LINE, name="calid",
-                         realised=8_800.0, graded=48, wr=58.3,
-                         form="QUIET", activity="DORMANT", kind=None)]
-            if quiet else [])
     # `prepare`'s link: the good-wallets page, or the worth-watching list
     # on a card that is only wallets newly judged.
-    page = ("good-wallets" if (added or demoted or quiet)
-            else "worth-watching")
+    page = "good-wallets" if (added or demoted or back) else "worth-watching"
     return render.roster_update_card(
-        ins if added else [], removed if demoted else [], good=good,
-        dashboard=f"{DASH}/admin/{page}", quiet=calm,
-        discovered=new), None
+        ins if (added or back) else [], removed if demoted else [],
+        good=good, dashboard=f"{DASH}/admin/{page}", discovered=new,
+        lapsed=1 if under else 0), None
 
 
 async def _capture_alpha(fn, *args, **kwargs):

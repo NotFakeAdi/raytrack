@@ -1297,6 +1297,8 @@ def run_check(run_id: int, *, row: dict | None = None) -> dict | None:
                 "also_holder": is_trader and w in held,
                 "label": v.get("verdict_label"),
                 "why": v.get("verdict_reason"),
+                # A member under the rule is said so beside its old reason.
+                "warnings": v.get("verdict_warnings") or [],
                 "trader": (_trader_figures(trader_rows.get(w))
                            if is_trader else None)})
     good_held = [g["wallet"] for g in out["good_wallets"]
@@ -1778,7 +1780,14 @@ WATCH = "watch"
 WATCH_SOURCE = "WATCH_ALERT"
 #: Tokens named per watch row (newest first); the rest are counted.
 WATCH_TOKENS_MAX = 5
-FOUND_AS = ("all", HOLDER, TRADER, WATCH)
+#: The source / role filter (master prompt section 6: "All Wallets must
+#: offer a visible source/role filter (holder / top trader / watch /
+#: tracked ...)"). TRACKED is a ROLE, not a way of being found: the listed
+#: wallets somebody tracks now (`personal.tracked_addresses`, read per
+#: page -- tracking changes faster than the cached list), never a part of
+#: `found_as`. Every tracked wallet, found or not, is on the Tracked tab.
+TRACKED = "tracked"
+FOUND_AS = ("all", HOLDER, TRADER, WATCH, TRACKED)
 #: The ways a wallet can be found, in `found_as` order.
 FOUND_PARTS = (HOLDER, TRADER, WATCH)
 
@@ -1936,8 +1945,8 @@ def _good_and_judged(pairs: list) -> tuple[dict, set]:
 
 #: The verdict fields every found-wallet surface carries (`_verdict_states`).
 VERDICT_FIELDS = ("verdict_state", "verdict_label", "verdict_reason",
-                  "evidence_state", "data_confidence", "coverage_mode",
-                  "history_complete")
+                  "verdict_warnings", "evidence_state", "data_confidence",
+                  "coverage_mode", "history_complete")
 _VERDICT_COLS = ("wallet", "evidence_state", "trader_quality",
                  "data_confidence", "concerns", "why", "coverage_mode",
                  "history_complete", "follow_state", "follow_basis",
@@ -1951,6 +1960,11 @@ _VERDICT_COLS = ("wallet", "evidence_state", "trader_quality",
 #: reached it. Waiting, never "not good".
 JOINING_ROSTER_WHY = ("good on the new rules, joining the roster at the "
                       "next pass")
+#: A wallet the OWNER removed from Good Wallets (`wallet_roster_manual`):
+#: whatever its verdict says, it never rejoins by itself (master prompt
+#: 6.2), so it is NOT_GOOD with this word -- never "joining the roster".
+REMOVED_LABEL = "REMOVED BY YOU"
+REMOVED_WHY = "removed from Good wallets by hand; it is never re-added by itself"
 
 
 def _verdict_states(pairs: list, *, history: dict | None = None,
@@ -1962,7 +1976,9 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
     EVERY pair, from two batched reads per 400:
 
       GOOD        on the `wallet_roster` table (the Good wallets tab's
-                  rule), label and reason the roster's own
+                  rule), label and reason the roster's own, and its
+                  stored warnings (`verdict_warnings`: under the rule /
+                  recent form weak -- a member stays GOOD, said beside)
       NOT_GOOD    a stored verdict, not on the roster; label and reason
                   from `wallet_roster.judge` over the stored row -- the same
                   function that decides the roster
@@ -1970,7 +1986,8 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
                   caller hands the backfill `history` and `trades` counts,
                   else "not assessed yet" -- never "not good". Also a
                   verdict `judge` calls GOOD with no roster row yet
-                  (`JOINING_ROSTER_WHY`): pending, never NOT_GOOD
+                  (`JOINING_ROSTER_WHY`): pending, never NOT_GOOD -- unless
+                  the owner removed it by hand: NOT_GOOD, `REMOVED_LABEL`
 
     The verdict is keyed (chain, wallet), so a wallet found as a holder and
     as a trader has exactly one, and every surface (All wallets, the run's
@@ -1978,17 +1995,26 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
     out: dict = {}
     if not pairs:
         return out
+    try:
+        from services import wallet_roster as _roster
+        judge, warnings = _roster.judge, _roster.warnings
+        lapse = ", " + ", ".join(_roster.LAPSE_COLS)
+    except Exception:                                        # noqa: BLE001
+        judge = warnings = None
+        lapse = ""
+    # The roster row's stored warning rides with GOOD (`verdict_warnings`,
+    # `wallet_roster.warnings` -- the Good table's ONE reading): a member
+    # under the rule showed plain GOOD with its old reason on All wallets,
+    # a play's good wallets and the walk panel (the review).
     roster = {(r["chain"], r["wallet"]): r for r in _pairs_query(
-        "SELECT chain, wallet, label, reason FROM wallet_roster "
+        "SELECT chain, wallet, label, reason" + lapse + " FROM wallet_roster "
         "WHERE (chain, wallet) IN ({marks})", pairs)}
+    manual = {(r["chain"], r["wallet"]) for r in _pairs_query(
+        "SELECT chain, wallet FROM wallet_roster_manual WHERE removed=1 "
+        "AND (chain, wallet) IN ({marks})", pairs)}
     verdicts = {(r["chain"], r["wallet"]): r for r in _pairs_query(
         "SELECT chain, " + ", ".join(_VERDICT_COLS) + " FROM wallet_verdicts "
         "WHERE (chain, wallet) IN ({marks})", pairs)}
-    try:
-        from services import wallet_roster as _roster
-        judge = _roster.judge
-    except Exception:                                        # noqa: BLE001
-        judge = None
     for key in pairs:
         v = verdicts.get(key)
         g = roster.get(key)
@@ -2001,7 +2027,10 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
         if g is not None:
             out[key] = {**base, "verdict_state": GOOD,
                         "verdict_label": g.get("label"),
-                        "verdict_reason": g.get("reason")}
+                        "verdict_reason": g.get("reason"),
+                        "verdict_warnings": (warnings(
+                            {**g, "recent_form": (v or {}).get("recent_form")})
+                            if warnings else [])}
             continue
         if v is not None:
             row = dict(v)
@@ -2010,6 +2039,11 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
             if not isinstance(row.get("concerns"), list):
                 row["concerns"] = []
             j = judge(row) if judge else {}
+            if key in manual:
+                out[key] = {**base, "verdict_state": NOT_GOOD,
+                            "verdict_label": REMOVED_LABEL,
+                            "verdict_reason": REMOVED_WHY}
+                continue
             if j.get("state") == "GOOD":
                 # Good by today's rule with no roster row: between a deploy
                 # and the wave or build, a quiet-route row showed NOT_GOOD
@@ -2154,6 +2188,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             # NOT_GOOD, the not-judged reason otherwise.
             "verdict_label": vs.get("verdict_label"),
             "verdict_reason": vs.get("verdict_reason"),
+            "verdict_warnings": vs.get("verdict_warnings") or [],
             "evidence_state": vs.get("evidence_state"),
             "data_confidence": vs.get("data_confidence"),
             "coverage_mode": vs.get("coverage_mode"),
@@ -2322,11 +2357,28 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
                 found_counts[p] += 1
         st = x.get("verdict_state") or NOT_JUDGED
         verdict_counts[st] = verdict_counts.get(st, 0) + 1
+    mine = _tracked_pairs({x.get("chain") for x in ordered})
+    # How many of the listed wallets somebody tracks; None when who is
+    # tracked could not be read -- unknown, never 0.
+    tracked_count = (None if mine is None else
+                     sum(1 for x in ordered
+                         if (x.get("chain"), x["wallet"]) in mine))
+    tracked_error = None
     if found_as in FOUND_PARTS:
         # Inclusive: "holder" lists every wallet found as a holder, those
         # also found as a trader or by a /watch alert included.
         rows = [x for x in ordered
                 if found_as in (x.get("found_as") or HOLDER).split("+")]
+    elif found_as == TRACKED:
+        if mine is None:
+            # Read as "nobody tracks anything" this would be an empty list
+            # under a filter that promised the tracked ones.
+            rows = []
+            tracked_error = ("who is tracked could not be read, so the "
+                             "tracked wallets cannot be listed")
+        else:
+            rows = [x for x in ordered
+                    if (x.get("chain"), x["wallet"]) in mine]
     else:
         rows = ordered
     if verdict in VERDICT_FILTERS:
@@ -2340,9 +2392,27 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
             "orders": list(DISCOVERED_ORDERS), "found_as": found_as,
             "found_as_options": list(FOUND_AS), "counts": counts,
             "found_counts": found_counts,
+            # The role chip's count (not a way found, so not in
+            # `found_counts`); None when who is tracked was unreadable.
+            "tracked_count": tracked_count,
             "verdict": verdict, "verdict_options": ["all", *VERDICT_FILTERS],
             "group": group, "group_options": ["all", *GROUP_FILTERS],
-            "verdict_counts": verdict_counts}
+            "verdict_counts": verdict_counts,
+            **({"error": tracked_error} if tracked_error else {})}
+
+
+def _tracked_pairs(chains) -> set | None:
+    """Every (chain, address) somebody tracks on the listed chains --
+    `personal.tracked_addresses(chain)`, the webhook's own reader, per
+    chain, because chain is part of identity (one EVM address on Base and
+    on Ethereum is two wallets) -- or None when it could not be read."""
+    try:
+        import personal
+        return {(ch, a) for ch in chains if ch
+                for a in personal.tracked_addresses(ch)}
+    except Exception as e:                                   # noqa: BLE001
+        print("[discovered tracked]", type(e).__name__, str(e)[:100])
+        return None
 
 
 def _attach_found_from(rows: list) -> None:

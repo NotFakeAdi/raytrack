@@ -780,7 +780,9 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     # word and its own reason -- the words the Home-group card printed, not
     # a re-derivation.
     rcols = (", r.entered_at AS good_since, r.reason AS good_why, "
-             "r.label AS good_label, r.wallet AS roster_wallet") if good else ""
+             "r.label AS good_label, r.wallet AS roster_wallet"
+             + "".join(f", r.{c} AS {c}" for c in _wr.LAPSE_COLS)
+             ) if good else ""
     rjoin = (" LEFT JOIN wallet_roster r ON r.chain = v.chain "
              "AND r.wallet = v.wallet") if good else ""
     # Grouped: the whole roster (one row past the cap, to know it was cut),
@@ -827,6 +829,13 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
             x["tier"] = "good" if on_roster else "watch"
             x["tier_why"] = ((x.get("good_why") or "on the good-wallet roster")
                              if on_roster else _wr.watch_why(x))
+            # A member's warnings (membership is permanent; a verdict under
+            # the rule is said beside it, never a removal): the roster's
+            # ONE reading of the stored lapse and the 90-day form.
+            lapse = {k: x.pop(k, None) for k in _wr.LAPSE_COLS}
+            x["good_warnings"] = (_wr.warnings({**lapse, "recent_form":
+                                                x.get("recent_form")})
+                                  if on_roster else [])
         out.append(x)
     groups = groups_error = None
     if group:
@@ -867,12 +876,14 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
         source = ("good-wallet roster (wallet_roster)" if lab == GOOD else
                   "worth-watching rule (wallet_roster.watch_sql) over the "
                   "stored verdicts")
-        rule_good = ("Good: on the good-wallet roster -- trader quality "
-                     "CONSISTENT or better, or a PROVEN lifetime, or a "
-                     "CONSISTENT lifetime gone quiet or dormant (the quiet "
-                     "route), and not marked poor, do not follow or not a "
-                     "trader. The count is the roster's own, only these are "
-                     "announced, and how a wallet was found never decides "
+        rule_good = ("Good: on the good-wallet roster -- promoted when trader "
+                     "quality is CONSISTENT or better, or a PROVEN lifetime, "
+                     "or a CONSISTENT lifetime gone quiet or dormant (the "
+                     "quiet route), and not marked poor, do not follow or "
+                     "not a trader. Membership is permanent: a member whose "
+                     "record no longer meets the rule stays, with its "
+                     "warning, until it is removed by hand. The count is the "
+                     "roster's own, and how a wallet was found never decides "
                      "it.")
         rule_watch = ("Worth watching: MEASURED or better evidence and a "
                       "positive realised P&L, not marked poor, do not follow "
@@ -960,12 +971,19 @@ def trader_counts(chain: str | None = None) -> dict:
                   pairs)} if pairs else {}
     vs = _wd._verdict_states(pairs, history=history, trades=trades)
     out = {"tokens": int(tokens or 0), "traders": len(pairs), "good": 0,
-           "not_good": 0, "checking": 0, "not_read": 0, "no_verdict": 0}
+           "good_under_rule": 0, "not_good": 0, "checking": 0,
+           "not_read": 0, "no_verdict": 0}
     for key in pairs:
         st = (vs.get(key) or {}).get("verdict_state") or _wd.NOT_JUDGED
         hist = history.get(key)
         if st == _wd.GOOD:
             out["good"] += 1
+            # Of the good, the members KEPT under the rule (permanent
+            # membership), said apart: counted as plain good they read as
+            # wallets meeting the rule (the review).
+            out["good_under_rule"] += any(
+                w.get("kind") == "lapsed"
+                for w in (vs.get(key) or {}).get("verdict_warnings") or [])
         elif st == _wd.NOT_GOOD:
             out["not_good"] += 1
         elif hist == "FAILED" or (hist in ("COMPLETE", "PARTIAL")

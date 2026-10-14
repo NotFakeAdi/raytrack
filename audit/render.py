@@ -4042,11 +4042,18 @@ def _roster_entry(r: dict, kind: str) -> list[str]:
     """One wallet, then its address whole:
       🟢 promoted  `{name} proven · +$12.0k realised · via /scan $BONK` (or
                    `· 61% won` when the source does not fit)
+      🟢 added back `{name} added back · proven · +$12.0k realised · {note}`
+                   -- the owner's own re-addition (`manual`); one whose
+                   record fails the rule (`under_rule`) is `{name} added
+                   back · under the rule · was proven`
+      🔴 removed   `{name} removed manually · was proven · {note}` -- the
+                   OWNER's removal (`manual`), the only removal since
+                   permanent membership (master prompt 6.2)
       🔴 demoted   `{name} now promising · recent form weak · was consistent`
-                   (`· lifetime promising, no recent form` when its
-                   lifetime fell while silent)
-      💤 quiet     `{name} went quiet · was consistent · dormant` -- only a
-                   removal STORED as quiet before the quiet route
+                   -- an event from BEFORE permanent membership; never
+                   announced now, kept so such a row still renders
+      💤 quiet     `{name} went quiet · was consistent · dormant` -- the same,
+                   a removal STORED as quiet before the quiet route
       👁️ new       `{name} · +$4.1k realised · #3 trader on $WIF`
     A tail is added only while the line fits a phone (`_with_tails`); the
     rest is on the dashboard page."""
@@ -4057,7 +4064,31 @@ def _roster_entry(r: dict, kind: str) -> list[str]:
     why = esc(_roster_reason(r.get("why"), str(r.get("after") or "")
                              .replace("_", " "), r.get("recent_form"))) or None
     who = _roster_who(r)
-    if kind == "added":
+    # The owner's note on a manual change, as typed (escaped) -- a tail
+    # like any other, so a long one is dropped whole, never cut.
+    note = (esc(" ".join(str(r["why"]).split())) if r.get("manual")
+            and r.get("why") else None)
+    if kind == "added" and r.get("under_rule"):
+        # On the roster but its record no longer meets the rule (the
+        # service's stored warning, `under_rule`): its old word is what it
+        # WAS, never its word now -- "added back · proven" was printed for
+        # a wallet failing the rule (the review). In the line, not a tail,
+        # so a long name cannot drop it.
+        marker = "buy"
+        line = (f"{who} <b>added back</b> · under the rule" if r.get("manual")
+                else f"{who} <b>promoted</b> · under the rule now")
+        tails = (where, f"was {word}" if word else None, _roster_realised(r),
+                 _roster_record(r), note)
+    elif kind == "added" and r.get("manual"):
+        marker = "buy"
+        line = f"{who} <b>added back</b>"
+        tails = (where, word or None, _roster_realised(r), _roster_record(r),
+                 note)
+    elif kind == "removed" and r.get("manual"):
+        marker = "sell"
+        line = f"{who} <b>removed</b> manually"
+        tails = (where, f"was {before}", note)
+    elif kind == "added":
         # Realised first (the money), then where it was found -- the one
         # fact nothing else on the card says -- then its win rate, whose
         # short form fits beside a long name when the source does not.
@@ -4128,20 +4159,26 @@ def _roster_sub(quiet: list, disc: dict | None) -> str | None:
 
 def roster_update_card(added: list, removed: list, *,
                        good: int | None, dashboard: str | None = None,
-                       quiet=(), discovered: dict | None = None) -> str:
+                       quiet=(), discovered: dict | None = None,
+                       lapsed: int | None = 0) -> str:
     """'🧭 GOOD WALLETS +2 −1' (CARD SYSTEM v3, DIGEST): what changed in the
-    good category since the last card, in four kinds -- promoted (🟢),
-    demoted (🔴, every removal since the quiet route), went quiet (💤: a
-    removal stored as quiet before it, kept, never counted in the '−'),
-    and wallets newly judged from scans and plays (a COUNT on the sub
-    line, naming the best worth watching 👁️). Each entry is its linked
+    good category since the last card -- promoted (🟢, or added back by the
+    owner), removed (🔴: since permanent membership only the OWNER's manual
+    removal; `wallet_roster` never hands this card an automatic one), and
+    wallets newly judged from scans and plays (a COUNT on the sub line,
+    naming the best worth watching 👁️). `quiet` (💤) and a demoted row
+    render only for events from before permanent membership, which the
+    service no longer announces. Each entry is its linked
     name, the verdict's own word and the facts that say why, then its
     address whole to copy. At most ROSTER_CARD_ROWS entries: one first to
     each kind that has any (a demotion nobody sees is the half that matters
     most), then the rest in the same order; the changes past them are
     counted for the dashboard. The meta says how many are good now --
     `good` None is "could not be read", never 0 -- and that a wallet that
-    left keeps its record (it is not deleted)."""
+    left keeps its record (it is not deleted). `lapsed` is how many of the
+    `good` members are kept UNDER the rule (permanent membership): then the
+    meta says "N on Good Wallets, M under the rule" -- "N good now" counted
+    them as good (the review); None (unread) never claims all N are good."""
     added, removed = list(added or []), list(removed or [])
     quiet = list(quiet or [])
     disc = discovered or None
@@ -4160,8 +4197,14 @@ def roster_update_card(added: list, removed: list, *,
     left = sum(len(rows) - take[k] for k, rows in sides if k != "new")
     figure = " ".join(x for x in (f"+{len(added)}" if added else "",
                                   f"−{len(removed)}" if removed else "") if x)
-    count = (f"{good:,} good now" if good is not None
-             else "the good-wallet count could not be read")
+    if good is None:
+        count = "the good-wallet count could not be read"
+    elif lapsed is None:
+        count = f"{good:,} on Good Wallets"
+    elif lapsed:
+        count = f"{good:,} on Good Wallets, {lapsed:,} under the rule"
+    else:
+        count = f"{good:,} good now"
     kept = ("removed and quiet wallets keep their record" if removed and quiet
             else "removed wallets keep their record" if removed
             else "quiet wallets keep their record" if quiet else None)

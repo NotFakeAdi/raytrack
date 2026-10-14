@@ -13894,6 +13894,77 @@ def _scan_modes_discovery():
         _st_reset()
 
 
+def test_owner_all_wallets_filters_by_source_and_role_now_top_traders_left_the_strip():
+    """The master prompt of 2026-10-14, section 6: "Do not make a separate
+    Top Traders primary navigation category ... All Wallets must offer a
+    visible source/role filter (holder / top trader / watch / tracked ...)".
+    The Top traders tab is off the Wallets strip (hidden, still routed);
+    All wallets' Found as filter gains TRACKED, a role -- the listed wallets
+    somebody tracks now, read per page from the webhook's own reader per
+    CHAIN (one EVM address on two chains is two wallets) -- with its count
+    beside the ways found. Through `discovered_wallets` (the page's and the
+    export's reader) over wallets a real scan kept: who is tracked failing
+    to read is an error under the filter and an incomplete export, never
+    "nobody is tracked"."""
+    import io
+    import personal
+    from ops import routes as R
+    from services import wallet_discovery as wd, wallet_export as WX
+    _discovery_store("disc_role.db")
+    wd._DISCOVERED_CACHE.clear()
+    a, b = "0x" + "a7" * 20, "0x" + "b7" * 20
+    holders = [{"address": w, "labels": [], "usd": 150_000, "rank": k + 1,
+                "scan": {"worth_usd": 400_000}} for k, w in enumerate((a, b))]
+    tok = "0x" + "c7" * 20
+    rid = wd.start_run("base", tok, symbol="T", source="DASHBOARD")
+    wd.analyse("base", tok, holders, run_id=rid, symbol="T",
+               queue_history=False)
+    real = personal.tracked_addresses
+    # `a` is tracked on Base; `b`'s address is tracked on Ethereum only.
+    personal.tracked_addresses = lambda chain="solana": (
+        {a} if chain == "base" else {b} if chain == "ethereum" else set())
+    try:
+        every = wd.discovered_wallets(chain="base")
+        check("tracked is one of the filter's options, counted apart",
+              ("tracked" in every["found_as_options"], every["tracked_count"],
+               every["found_counts"]["holder"]), (True, 1, 2))
+        mine = wd.discovered_wallets(chain="base", found_as="tracked")
+        check("the tracked filter lists the tracked wallet on THIS chain only",
+              ([r["wallet"] for r in mine["rows"]], mine["total"],
+               mine.get("error")), ([a], 1, None))
+        check("the ways found still filter as before",
+              sorted(r["wallet"] for r in wd.discovered_wallets(
+                  chain="base", found_as="holder")["rows"]), sorted([a, b]))
+
+        def refuse(chain="solana"):
+            raise RuntimeError("personal store unreadable")
+        personal.tracked_addresses = refuse
+        bad = wd.discovered_wallets(chain="base", found_as="tracked")
+        check("unreadable: an error under the filter, never an empty 'none'",
+              (bad["rows"], bad["tracked_count"], bool(bad.get("error"))),
+              ([], None, True))
+        check("the rest of the list is unaffected",
+              wd.discovered_wallets(chain="base")["total"], 2)
+        meta = WX.gather_discovered(chain="base", found_as="tracked")["meta"]
+        check("and the export says it is incomplete, and why",
+              (meta["complete"], bool(meta.get("error"))), (False, True))
+    finally:
+        personal.tracked_addresses = real
+        wd._DISCOVERED_CACHE.clear()
+    R.reset_for_tests()
+    nav = {p["path"]: p for p in R.pages()}
+    check("Top traders is off the strip, still routed",
+          (nav["top-traders"]["hidden"],
+           "top-traders" in {r["path"] for r in R.routed()}), (True, True))
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    check("All wallets shows the source / role chips, tracked included",
+          ('["all", "holder", "trader", "watch", "tracked"]' in dw,
+           "`top traders · ${num(fc.trader)}`" in dw,
+           '["tracked", tc != null ? `tracked · ${num(tc)}` : "tracked"' in dw,
+           "live.data?.error &&" in dw), (True, True, True, True))
+
+
 def test_owner_pool_is_top_100_only_above_a_verified_50m_market_cap():
     """Owner, 2026-10-11: "Top 30 traders by default; Top 100 when VERIFIED
     current market cap > $50M" -- a CURRENT reading (`market_state`) whose
@@ -35757,9 +35828,13 @@ def test_the_wallet_page_is_one_concise_screen():
     check("a roster wallet's document carries the roster row it is on",
           (good["quality"]["roster"]["good"], good["quality"]["roster"]["label"]),
           (True, "PROVEN"))
+    # Since permanent membership the row also says whether the OWNER removed
+    # it (the ••• menu's "Add back"): never, here.
     check("a wallet off the roster says so -- the header then shows its trader "
           "quality, never 'not good'",
-          plain["quality"]["roster"], {"good": False, "label": None, "reason": None})
+          plain["quality"]["roster"], {"good": False, "label": None,
+                                       "reason": None, "removed": None,
+                                       "removed_known": True})
     check("the figure strip's records are the Good list's, over the page's horizons",
           plain["performance"]["records"],
           wo.records_from(plain["performance"]["horizons"], windows=wo.PAGE_WINDOWS))
@@ -46228,6 +46303,790 @@ def test_a_failed_refresh_says_stale_on_the_pages_that_hid_it():
                          r' : recentState === "error" \?', disc)), True)
     check("and a new run's first failure is not called stale on the old run's clock",
           "setWalletsRead({ at: null, error: null }); }, [run?.id]);" in disc, True)
+
+
+@_restores_admin_env
+def test_owner_a_wallet_removed_by_hand_stays_off_through_every_sweep_until_added_back():
+    """Master prompt 6.2 (owner, 2026-10-14): Good Wallets membership is
+    permanent -- only the OWNER removes a wallet, from the dashboard, and
+    then no scan or recalculation may silently put it back; "Add back to
+    Good Wallets" is the explicit way in. Through the dashboard's own
+    routes (POST .../roster/remove and .../roster/restore -> the ONE
+    service `wallet_roster.remove` / `restore` -> `data/repo.py`):
+    removing keeps the wallet's verdict, trades and registry row and
+    records who, when and the note; a verdict sweep that would re-add it
+    (`refresh_verdicts` -> `observe`) and the complete rebuild (`build`)
+    leave it off while still promoting another wallet; the found-wallet
+    surfaces call it removed by you, never "joining the roster"; Add back
+    puts it on with a manual event; refusals are 409s that say why."""
+    import time as _t
+    from data import engine, repo
+    from services import (wallet_discovery as wd, wallet_evaluator as WE,
+                          wallet_quality as Q, wallet_roster as WR)
+    client, h = _admin_client("roster-manual.db")
+    now = int(_t.time())
+    W, X = _roster_wallet("Manual", 1), _roster_wallet("Manual", 2)
+    for w in (W, X):
+        repo.upsert_wallet("solana", w)
+        _verdict_wallet_trades(w, now)
+    WR.build(now=now - 10)
+    url = lambda w, act: f"/admin/api/wallets/solana/{w}/roster/{act}"
+    count = lambda table, col="wallet": engine.scalar(
+        f"SELECT COUNT(*) FROM {table} WHERE {col}=?", (W,), default=None)
+    plan = {"q": _roster_q("PROVEN")}
+    real = Q.iter_wallets
+    Q.iter_wallets = _roster_iter(plan)
+    try:
+        check("the rule promotes W", WE.refresh_verdicts(
+            [("solana", W)], now=now)["roster"], {WR.ADDED: 1})
+        kept = (count("wallet_verdicts"), count("trades"),
+                count("wallets", "address"))
+        check("unauthenticated, nothing moves",
+              client.post(url(W, "remove")).status_code, 401)
+        r = client.post(url(W, "remove"), json={"note": "copy-trades a bot"},
+                        headers=h)
+        check("the dashboard's Remove says yes, naming the word it had",
+              (r.status_code, r.json().get("ok"), r.json().get("label")),
+              (200, True, "PROVEN"))
+        check("it is off Good Wallets",
+              (WR.good_count(), WR.good_member("solana", W)), (0, False))
+        m = WR.manual_of("solana", W)
+        check("who, when and the note are recorded, with the row it took",
+              (m["removed"], m["removed_by"], m["removed_note"], m["label"],
+               m["removed_at"] >= now), (True, "dashboard",
+                                         "copy-trades a bot", "PROVEN", True))
+        check("its verdict, trades and registry row are all kept",
+              (count("wallet_verdicts"), count("trades"),
+               count("wallets", "address")), kept)
+        ev = [e for e in WR.recent()["events"] if e["wallet"] == W]
+        check("the change log has the manual removal, by the dashboard",
+              [(e["change"], e["kind"], e["actor"], e["why"], e["silent"])
+               for e in ev][:1],
+              [(WR.REMOVED, WR.KIND_MANUAL, "dashboard", "copy-trades a bot",
+                False)])
+        check("and the Home card may announce it",
+              [e["kind"] for e in WR.pending() if e["wallet"] == W],
+              [WR.KIND_PROMOTED, WR.KIND_MANUAL])
+        again = client.post(url(W, "remove"), headers=h)
+        check("a second Remove is refused, saying why",
+              (again.status_code, again.json().get("detail")),
+              (409, "already removed from Good Wallets"))
+
+        # Every automatic path that would put it back.
+        got = WE.refresh_verdicts([("solana", W), ("solana", X)],
+                                  now=now + 60)
+        check("a sweep that finds it good promotes X and leaves W off",
+              (got["roster"], WR.good_member("solana", W),
+               WR.good_member("solana", X)), ({WR.ADDED: 1}, False, True))
+        b = WR.build(now=now + 120)
+        check("the complete rebuild holds it out, removes nobody",
+              (b["held_out"], b["added"], b["removed"],
+               WR.good_member("solana", W)), (1, 0, 0, False))
+        st = wd._verdict_states([("solana", W)])[("solana", W)]
+        check("found-wallet surfaces say removed by you, never joining",
+              (st["verdict_state"], st["verdict_label"]),
+              (wd.NOT_GOOD, wd.REMOVED_LABEL))
+        mem = WR.membership("solana", W)
+        check("its page knows it was removed, and by whom",
+              (mem["good"], mem["removed"]["by"], mem["removed"]["note"]),
+              (False, "dashboard", "copy-trades a bot"))
+        roster = client.get("/admin/api/wallets/roster", headers=h).json()
+        check("the Good page lists it under Removed by you",
+              [(x["wallet"], x["removed_note"])
+               for x in roster["removed_manually"]["rows"]],
+              [(W, "copy-trades a bot")])
+
+        # The explicit way back.
+        r = client.post(url(_roster_wallet("Manual", 3), "restore"), headers=h)
+        check("Add back is only for a wallet removed by hand",
+              (r.status_code, r.json().get("detail")),
+              (409, "only a wallet removed by hand can be added back; the "
+                    "rule adds the others"))
+        r = client.post(url(W, "restore"), json={"note": "second chance"},
+                        headers=h)
+        check("Add back puts it on, judged now",
+              (r.status_code, r.json().get("ok"), r.json().get("meets_rule"),
+               WR.good_member("solana", W), WR.good_count()),
+              (200, True, True, True, 2))
+        m = WR.manual_of("solana", W)
+        check("the manual row says it is back, who and why",
+              (m["removed"], m["restored_by"], m["restored_note"]),
+              (False, "dashboard", "second chance"))
+        check("with an ADDED event of its own (kind manual)",
+              [(e["change"], e["kind"], e["actor"]) for e in
+               WR.recent()["events"] if e["wallet"] == W][0],
+              (WR.ADDED, WR.KIND_MANUAL, "dashboard"))
+        r = client.post(url(W, "restore"), headers=h)
+        check("a second Add back is refused, saying why",
+              (r.status_code, r.json().get("detail")),
+              (409, "already on the Good Wallets roster"))
+        _verdict_wallet_trades(W, now, n=1, start=50)
+        plan["q"] = _roster_q("PROMISING", **_ROSTER_BAD)
+        check("back on, it is a member like any other: kept, warned",
+              (WE.refresh_verdicts([("solana", W)], now=now + 300)["roster"],
+               WR.good_member("solana", W)), ({WR.LAPSED: 1}, True))
+    finally:
+        Q.iter_wallets = real
+    r = client.post("/admin/api/wallets/tron/" + W + "/roster/remove",
+                    headers=h)
+    check("a chain that is not one of the five is refused",
+          (r.status_code, r.json().get("detail")),
+          (409, "unknown chain or address"))
+
+
+@_restores_admin_env
+def test_owner_a_member_under_the_rule_is_kept_with_its_warning_on_the_list_and_its_page():
+    """Master prompt 6.2: "If its performance deteriorates: refresh metrics,
+    show declining recent form and appropriate warnings ... and KEEP
+    membership." Through the production writers (`refresh_verdicts` ->
+    `observe`) and the dashboard's Good list route: a member whose record
+    collapsed is still listed and counted, its row carries the stored
+    warning ("no longer meets the rule", since the pass that found it, and
+    `judge`'s why); a member good by its lifetime in a weak quarter carries
+    "recent form weak"; a healthy one carries nothing. The roster read
+    counts the lapsed apart; an ALERT never calls a lapsed member good (its
+    `roster_label` is empty -- a card says what the wallet is today). The
+    page and the row read ONE reading (`wallet_roster.warnings`) and the
+    remove / add-back controls are behind a dialog naming the wallet."""
+    import io
+    import re
+    import time as _t
+    from data import repo, wallet_verdicts as V
+    from services import (wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as WR)
+    client, h = _admin_client("roster-warn.db")
+    now = int(_t.time())
+    A, B, C = (_roster_wallet("Warn", k) for k in (1, 2, 3))
+    for w in (A, B, C):
+        repo.upsert_wallet("solana", w)
+        _verdict_wallet_trades(w, now)
+    WR.build(now=now - 10)
+    real = Q.iter_wallets
+    try:
+        for w, q in ((A, _roster_q("PROVEN")),
+                     (B, _roster_q("PROMISING", lifetime="PROVEN",
+                                   form="WEAK")),
+                     (C, _roster_q("CONSISTENT"))):
+            Q.iter_wallets = _roster_iter({"q": q})
+            check(f"{w[-4:]} is promoted",
+                  WE.refresh_verdicts([("solana", w)], now=now)["roster"],
+                  {WR.ADDED: 1})
+        _verdict_wallet_trades(A, now, n=1, start=50)
+        Q.iter_wallets = _roster_iter({"q": _roster_q("PROMISING",
+                                                      **_ROSTER_BAD)})
+        check("A's record collapses: kept", WE.refresh_verdicts(
+            [("solana", A)], now=now + 60)["roster"], {WR.LAPSED: 1})
+    finally:
+        Q.iter_wallets = real
+    r = client.get("/admin/api/intel/characteristic/GOOD?horizon=30d",
+                   headers=h)
+    rows = {x["wallet"]: x for x in r.json()["rows"]}
+    check("all three are still on the Good list", sorted(rows),
+          sorted([A, B, C]))
+    warn = {w: [(x["kind"], x["text"], x["since"]) for x in
+                rows[w]["good_warnings"]] for w in rows}
+    check("each row carries its own warning, and only its own",
+          (warn[A], warn[B], warn[C]),
+          ([("lapsed", "no longer meets the rule", now + 60)],
+           [("form", "recent form weak", None)], []))
+    check("the lapse says why, in judge's words",
+          rows[A]["good_warnings"][0]["why"], "inconsistent: 9 losses in a row")
+    check("the roster read counts them all, the lapsed apart",
+          {k: client.get("/admin/api/wallets/roster", headers=h).json()[k]
+           for k in ("good", "lapsed")}, {"good": 3, "lapsed": 1})
+    check("the wallet page reads the same warning",
+          [x["kind"] for x in WR.membership("solana", A)["warnings"]],
+          ["lapsed"])
+    labels = V.for_alert("solana", [A, C])
+    check("an alert never calls the lapsed member good",
+          (labels[A].get("roster_label"), labels[C].get("roster_label")),
+          (None, "CONSISTENT"))
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    ra, table, detail = (src("components/RosterAction.tsx"),
+                         src("components/WalletSetTable.tsx"),
+                         src("pages/WalletDetail.tsx"))
+    check("the row and the page draw the server's warnings",
+          ("<RosterWarnings warnings={r.good_warnings} />" in table,
+           "q.roster.warnings?.[0]" in detail), (True, True))
+    check("the dialog names the wallet and asks first",
+          ("<b>{who}</b>" in ra, 'role="dialog"' in ra,
+           "`Remove ${who}`" in ra, "`Add back ${who}`" in ra), (True,) * 4)
+    check("Remove on a member, Add back on a wallet removed by hand, in the "
+          "page's ••• menu",
+          ('roster?.good ? "remove" as const' in detail,
+           'roster?.removed ? "restore" as const' in detail,
+           "<RosterButton chain={chain} address={address} mode={rosterMode}"
+           in detail), (True, True, True))
+    path = re.search(r"`(/wallets/\$\{chain\}/\$\{address\}/roster/\$\{mode\})`",
+                     ra)
+    routes = {r_.path for r_ in __import__("dashboard.api", fromlist=["router"]
+                                           ).router.routes}
+    check("the buttons post to the API's own routes",
+          (bool(path),
+           any(x.endswith("/wallets/{chain}/{address}/roster/remove")
+               for x in routes),
+           any(x.endswith("/wallets/{chain}/{address}/roster/restore")
+               for x in routes)),
+          (True, True, True))
+
+
+@_restores_ops_env
+def test_owner_the_home_card_names_promotions_and_manual_removals_only():
+    """Master prompt 6.2: "Telegram Home-group roster updates: promotions and
+    MANUAL removals only, accurate and deduplicated; retire automatic
+    DEMOTED / gone-quiet removal announcements (old stored events still
+    render correctly)". Through `digest_pass` and the real delivery: a
+    promotion, the owner's removal (with its note) and an automatic
+    DEMOTED event left pending by the old rules -> ONE card, "+1 −1", the
+    removal worded as manual, the demotion never carded and never counted;
+    the next pass sends nothing more (deduplicated); the change log still
+    shows the old demotion as it was."""
+    import asyncio
+    import time as _t
+    from data import engine
+    from ops import delivery as DEL
+    from services import wallet_roster as WR
+    _ops_store("roster-manual-card.db", OPS_ROUTING_ENABLED="0")
+    now = int(_t.time())
+    P, M, D = (_roster_wallet("Card", k) for k in (1, 2, 3))
+    _roster_put(M, _roster_q("CONSISTENT"))
+    WR.build(now=now - 100)
+    # The old rules' removal, pending at the deploy: kind 'demoted'.
+    engine.execute(
+        "INSERT INTO wallet_roster_events(chain,wallet,change,ts,before_label,"
+        "after_label,why,silent,announced_at,kind) VALUES('solana',?,"
+        "'REMOVED',?,'CONSISTENT','PROMISING','recent form weak',0,NULL,"
+        "'demoted')", (D, now - 60), write=True)
+    WR.observe("solana", P, _roster_put(P, _roster_q("PROVEN")), now=now - 50)
+    check("the owner removes M", WR.remove("solana", M, note="not for us",
+                                           now=now - 40)["ok"], True)
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        got = asyncio.run(WR.digest_pass(now))
+        again = asyncio.run(WR.digest_pass(now + WR.interval_s() + 1))
+    finally:
+        DEL.SENDER = None
+    check("one card", (got["state"], len(sink.sent)), ("SENT", 1))
+    t = sink.sent[0]["text"]
+    check("headed with the promotion and the manual removal only",
+          t.splitlines()[0], "🧭 <b>GOOD WALLETS +1 −1</b>")
+    # The note is a tail like any other: on the line only while it fits a
+    # phone (here it does not), always on the dashboard's change log.
+    check("the removal is worded as the owner's, with the word it had",
+          "<b>removed</b> manually · was consistent" in t, True)
+    check("the old automatic demotion is not on it",
+          (D[-4:] in t, "now <b>" in t), (False, False))
+    check("the next pass sends nothing more", (again["state"],
+                                               len(sink.sent)),
+          ("NOTHING", 1))
+    check("the old demotion stays in the change log as it was, unannounced",
+          [(e["change"], e["kind"], e["quiet"], e["manual"], e["announced_at"])
+           for e in WR.recent()["events"] if e["wallet"] == D],
+          [(WR.REMOVED, WR.KIND_DEMOTED, False, False, None)])
+
+
+# ------------------------------------- the review of permanent membership --
+#
+# An adversarial review of the Good Wallets roster work (manual Remove / Add
+# back, members kept under the rule). One test per defect it found.
+
+@_restores_admin_env
+def test_review_roster_the_wallet_page_is_fresh_right_after_remove_and_add_back():
+    """Defect 1: the wallet page is cached 15s (`_RESPONSE_CACHE`,
+    `wallet-intel`) and the Remove / Add back routes never evicted it. GET
+    the page, Remove (200), GET again: still "good · proven" with Remove in
+    its ••• menu, and pressing it was a 409 "already removed". Through the
+    dashboard's own routes: right after each action the page reads the new
+    state -- on Solana, and on an EVM wallet opened by its CHECKSUMMED
+    address (the cache key holds the URL's spelling, the service the
+    lower-cased one) -- and a cached page of another wallet is kept."""
+    import time as _t
+    from data import repo
+    from dashboard import api as dapi
+    from services import wallet_roster as WR
+    client, h = _admin_client("roster-fresh.db")
+    now = int(_t.time())
+    W = _roster_wallet("Fresh", 1)
+    repo.upsert_wallet("solana", W)
+    _verdict_wallet_trades(W, now)
+    E = "0x" + "aB" * 20
+    WR.build(now=now - 10)
+    check("both promoted by the rule", (
+        WR.observe("solana", W, _roster_put(W, _roster_q("PROVEN")), now=now),
+        WR.observe("base", E, _roster_put(E.lower(), _roster_q("PROVEN"),
+                                          chain="base"), now=now)),
+        (WR.ADDED, WR.ADDED))
+
+    def page(chain, addr):
+        r = client.get(f"/admin/api/wallets/{chain}/{addr}/intelligence"
+                       f"?sections=quality", headers=h)
+        return ((r.json() or {}).get("quality") or {}).get("roster") or {}
+
+    other = ("wallet-intel", "solana", _roster_wallet("Fresh", 9))
+    for chain, addr in (("solana", W), ("base", E)):
+        base = f"/admin/api/wallets/{chain}/{addr}/roster"
+        check(f"{chain}: the page shows a member (and is now cached)",
+              page(chain, addr).get("good"), True)
+        dapi._RESPONSE_CACHE[other] = (_t.time(), {"kept": True})
+        check(f"{chain}: Remove says yes",
+              client.post(f"{base}/remove", headers=h).status_code, 200)
+        got = page(chain, addr)
+        check(f"{chain}: right after Remove the page says removed by you, "
+              f"never good", (got.get("good"), bool(got.get("removed"))),
+              (False, True))
+        check(f"{chain}: Add back says yes",
+              client.post(f"{base}/restore", headers=h).status_code, 200)
+        check(f"{chain}: right after Add back the page says good again",
+              page(chain, addr).get("good"), True)
+        check(f"{chain}: another wallet's cached page is not thrown away",
+              other in dapi._RESPONSE_CACHE, True)
+
+
+def test_review_roster_add_back_keeps_when_the_warning_started_and_the_first_promotion():
+    """Defect 2: a manual removal kept only the roster row's word, reason and
+    entry time, so its stored warning was thrown away, and Add back wrote
+    the warning's start as the add-back -- a member ten days under the rule,
+    removed and added back, read "no longer meets the rule since <today>".
+    And a second removal overwrote the manual row's entry time with the
+    add-back's, losing the first promotion's once its event was pruned.
+    Through the production writers (`observe` -> `repo.roster_lapse`,
+    `remove` / `restore` -> `repo.roster_*_manually`) and the readers the
+    Good list, the wallet page and the export use: the kept warning's start
+    comes back; with none kept it is "under the rule when added back", no
+    start date; the first `entered_at` survives a second removal."""
+    import time as _t
+    from data import engine
+    from services import (wallet_export as WX, wallet_overview as WO,
+                          wallet_roster as WR)
+    _fresh_store()
+    day = 86400
+    t0 = int(_t.time()) - 30 * day
+    t1, t2, t3, t4 = t0 + 10 * day, t0 + 15 * day, t0 + 17 * day, t0 + 18 * day
+    W, X = _roster_wallet("Since", 1), _roster_wallet("Since", 2)
+    WR.build(now=t0 - 10)
+    good = lambda w: _roster_put(w, _roster_q("PROVEN"))
+    bad = lambda w: _roster_put(w, _roster_q("PROMISING", **_ROSTER_BAD))
+    manual = lambda w: engine.one(
+        "SELECT entered_at, lapsed_at, lapsed_basis FROM wallet_roster_manual "
+        "WHERE wallet=?", (w,))
+    said = lambda ws: [(x["text"], x["since"]) for x in ws]
+
+    check("W promoted", WR.observe("solana", W, good(W), now=t0), WR.ADDED)
+    check("W falls under the rule: kept, warned",
+          WR.observe("solana", W, bad(W), now=t1), WR.LAPSED)
+    check("a later pass keeps when it started",
+          WR.observe("solana", W, bad(W), now=t1 + day), None)
+    check("the owner removes it", WR.remove("solana", W, now=t2)["ok"], True)
+    check("the removal keeps the warning and the promotion's entry time",
+          dict(manual(W)), {"entered_at": t0, "lapsed_at": t1,
+                            "lapsed_basis": None})
+    r = WR.restore("solana", W, now=t3)
+    check("added back still under the rule: since it FIRST fell, never the "
+          "add-back", (r["ok"], r["meets_rule"], said(r["warnings"]),
+                       said(WR.membership("solana", W)["warnings"])),
+          (True, False, [("no longer meets the rule", t1)],
+           [("no longer meets the rule", t1)]))
+    check("removed again", WR.remove("solana", W, now=t4)["ok"], True)
+    check("a second removal keeps the FIRST promotion's entry time",
+          manual(W)["entered_at"], t0)
+
+    # X: removed while it met the rule; its record fell while it was off.
+    check("X promoted", WR.observe("solana", X, good(X), now=t0), WR.ADDED)
+    check("X removed", WR.remove("solana", X, now=t1)["ok"], True)
+    check("off the roster, a falling verdict writes no warning",
+          WR.observe("solana", X, bad(X), now=t2), None)
+    r = WR.restore("solana", X, now=t3)
+    check("added back under the rule with no kept warning: said so, with no "
+          "start date nobody saw", said(r["warnings"]),
+          [("under the rule when added back", None)])
+    rows = {x["wallet"]: x for x in WO.members(WO.GOOD, limit=10)["rows"]}
+    check("the Good list and the page read the same words",
+          ([(x["text"], x["since"], x["at"]) for x in rows[X]["good_warnings"]],
+           said(WR.membership("solana", X)["warnings"]), WR.lapsed_count()),
+          ([("under the rule when added back", None, t3)],
+           [("under the rule when added back", None)], 1))
+    cell = {x["wallet"]: x for x in
+            WX.gather_characteristic(label="GOOD")["rows"]}[X]["good_warning"]
+    check("and the export's warning cell says the same, with the why",
+          cell, "under the rule when added back: inconsistent: 9 losses in a row")
+    check("the next pass keeps it so",
+          (WR.observe("solana", X, bad(X), now=t3 + day),
+           said(WR.membership("solana", X)["warnings"])),
+          (None, [("under the rule when added back", None)]))
+    check("meeting the rule again clears it",
+          (WR.observe("solana", X, good(X), now=t3 + 2 * day),
+           WR.membership("solana", X)["warnings"]), (None, []))
+    check("falling again, a pass SAW it fall: now it has a start",
+          (WR.observe("solana", X, bad(X), now=t3 + 3 * day),
+           said(WR.membership("solana", X)["warnings"])),
+          (WR.LAPSED, [("no longer meets the rule", t3 + 3 * day)]))
+
+
+@_restores_ops_env
+def test_review_roster_the_home_card_says_an_added_back_wallet_is_under_the_rule():
+    """Defect 3: the Home card printed the add-back's stored word -- "🟢 …
+    added back · consistent" -- for a wallet whose record no longer meets
+    the rule, and its "N good now" counted that wallet as good. Through
+    `digest_pass` and the real delivery: the removal is carded first; then
+    the owner adds it back while its verdict fails the rule, and the next
+    card says "added back · under the rule" and "2 on Good Wallets, 1 under
+    the rule" -- never "good now" over a member under the rule."""
+    import asyncio
+    import time as _t
+    from ops import delivery as DEL
+    from services import wallet_roster as WR
+    _ops_store("roster-under-card.db", OPS_ROUTING_ENABLED="0")
+    now = int(_t.time())
+    M, P = _roster_wallet("Under", 1), _roster_wallet("Under", 2)
+    _roster_put(M, _roster_q("CONSISTENT"))
+    _roster_put(P, _roster_q("PROVEN"))
+    WR.build(now=now - 100)
+    check("both members", WR.good_count(), 2)
+    check("the owner removes M",
+          WR.remove("solana", M, note="not for us", now=now - 90)["ok"], True)
+    sink = _sink()
+    DEL.SENDER = sink
+    try:
+        first = asyncio.run(WR.digest_pass(now))
+        _roster_put(M, _roster_q("PROMISING", **_ROSTER_BAD))
+        back = WR.restore("solana", M, note="second look", now=now + 10)
+        second = asyncio.run(WR.digest_pass(now + WR.interval_s() + 20))
+    finally:
+        DEL.SENDER = None
+    check("the removal, then the add-back, each on its own card",
+          (first["state"], second["state"], len(sink.sent)),
+          ("SENT", "SENT", 2))
+    check("added back while under the rule", (back["ok"], back["meets_rule"]),
+          (True, False))
+    t = sink.sent[1]["text"]
+    check("headed with the add-back", t.splitlines()[0],
+          "🧭 <b>GOOD WALLETS +1</b>")
+    check("its line says under the rule, never its old word as if it held",
+          ("<b>added back</b> · under the rule" in t,
+           "<b>added back</b> · consistent" in t), (True, False))
+    check("the meta counts it apart, never 'good now'",
+          ("2 on Good Wallets, 1 under the rule" in t.splitlines()[-1],
+           "good now" in t), (True, False))
+
+
+@_restores_admin_env
+def test_review_roster_a_member_under_the_rule_is_warned_on_every_surface_that_calls_it_good():
+    """Defect 4 (half the fix): a member kept under the rule carried its
+    warning on the Good table and the wallet header only. All wallets, a
+    scan's "Good wallets from this play", the Top traders page and its
+    counts showed plain GOOD with the old reason; the dormant split put it
+    on Good / Proven with nothing said; the Good export had no warning
+    column. Through the production writers (`_roster_found`, `observe`,
+    `repo.roster_lapse`) and each surface's own route: every one carries
+    the warning beside GOOD, the counts say how many are under the rule,
+    and every file has the warning column; the pages draw it."""
+    import io
+    import time as _t
+    from data import repo
+    from services import (dormant, wallet_discovery as wd,
+                          wallet_evaluator as WE, wallet_overview as WO,
+                          wallet_roster as WR)
+    client, h = _admin_client("roster-under-surfaces.db")
+    dormant.clear_split_cache()
+    wd._DISCOVERED_CACHE.clear()
+    now = int(_t.time())
+    A, C = _roster_wallet("Surf", 1), _roster_wallet("Surf", 2)
+    tok = "RosterSurf" + "t" * 34
+    # A real scan that kept both as notable holders, and a walk's plays.
+    rid = wd.start_run("solana", tok, symbol="SURF", source="DASHBOARD")
+    wd.analyse("solana", tok, [{"address": w, "labels": [], "usd": 150_000,
+                                "rank": k + 1, "scan": {"worth_usd": 400_000}}
+                               for k, w in enumerate((A, C))],
+               run_id=rid, symbol="SURF", queue_history=False)
+    _roster_found([A, C], "trader", token=tok)
+    WR.build(now=now - 10)
+    for w in (A, C):
+        check(f"{w[-4:]} promoted", WR.observe(
+            "solana", w, _roster_put(w, _roster_q("PROVEN")), now=now),
+            WR.ADDED)
+    check("A's record collapses: kept, warned", WR.observe(
+        "solana", A, _roster_put(A, _roster_q("PROMISING", **_ROSTER_BAD)),
+        now=now + 60), WR.LAPSED)
+    kinds = lambda ws: [x["kind"] for x in ws or []]
+
+    rows = {r["wallet"]: r for r in client.get(
+        "/admin/api/discovery/wallets?limit=50", headers=h).json()["rows"]}
+    check("All wallets: GOOD with the warning beside it, on A only",
+          (rows[A]["verdict_state"], kinds(rows[A]["verdict_warnings"]),
+           rows[C]["verdict_state"], rows[C]["verdict_warnings"]),
+          ("GOOD", ["lapsed"], "GOOD", []))
+    play = {g["wallet"]: g for g in client.get(
+        f"/admin/api/discovery/runs/{rid}", headers=h).json()
+        ["wallet_check"]["good_wallets"]}
+    check("the scan's good wallets: A's warning under its reason",
+          (kinds(play[A]["warnings"]), play[C]["warnings"]), (["lapsed"], []))
+    tt = client.get("/admin/api/wallets/top-traders", headers=h).json()
+    check("Top traders: the row carries it and the counts say it apart",
+          ({r["wallet"]: kinds(r["good_warnings"]) for r in tt["rows"]},
+           tt["counts"]["good"], tt["counts"]["good_under_rule"]),
+          ({A: ["lapsed"], C: []}, 2, 1))
+
+    # The dormant split: a quiet-route member (the real ledger), lapsed by
+    # the writer `observe` calls.
+    D = _route_book(now, _route_wallet("UnderDormant"), _dormant_rows("U"),
+                    1100)
+    WE.refresh_verdicts([("solana", D)], now=now)
+    check("the dormant is a member", WR.good_member("solana", D), True)
+    check("and falls under the rule", repo.roster_lapse(
+        "solana", D, now + 60, "PROMISING", "lifetime fell under the line"), 1)
+    dormant.clear_split_cache()
+    side = {r["wallet"]: r for r in
+            client.get("/admin/api/intel/dormant/split?side=proven&limit=50",
+                       headers=h).json()["rows"]}
+    check("the dormant split keeps it Good / Proven, never silently",
+          (side[D]["side"], kinds(side[D]["roster_warnings"]),
+           any(x.startswith("roster: no longer meets the rule since ")
+               for x in side[D]["decided_by"])), ("proven", ["lapsed"], True))
+
+    for path, column in (
+            ("intel/characteristic/GOOD/export?fmt=csv",
+             "warning (kept on Good wallets)"),
+            ("discovery/wallets/export?fmt=csv",
+             "verdict warning (kept on Good wallets)"),
+            ("intel/dormant/split/export?fmt=csv&side=proven",
+             "Good wallets warning")):
+        text = client.get(f"/admin/api/{path}", headers=h).text
+        check(f"{path.split('?')[0]}: the file has the warning column and A's "
+              f"(or D's) warning", (column in text,
+                                    "no longer meets the rule since " in text),
+              (True, True))
+    check("the counts' reader is the one verdict view",
+          WO.trader_counts()["good_under_rule"], 1)
+    wd._DISCOVERED_CACHE.clear()
+    dormant.clear_split_cache()
+
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    check("every page that says good draws the server's warning",
+          ("<RosterWarnings warnings={r.verdict_warnings} />"
+           in src("components/DiscoveredWallets.tsx"),
+           "<RosterWarnings warnings={g.warnings} />"
+           in src("pages/Discovery.tsx"),
+           "<RosterWarnings warnings={r.good_warnings} />"
+           in src("pages/TopTraders.tsx"),
+           "c.good_under_rule" in src("pages/TopTraders.tsx"),
+           "<RosterWarnings warnings={r.roster_warnings} />"
+           in src("components/DormantSplit.tsx")), (True,) * 5)
+
+
+def test_review_roster_the_funnel_counts_the_owners_removals_apart_never_as_a_bug():
+    """Defect 5: the roster funnel left members under the rule out of its
+    comparison but not wallets the OWNER removed, so a removed wallet still
+    good by the rule counted as `replayed_not_on_roster` and the funnel
+    reported "the replay and the roster disagree ... a lasting gap is a
+    bug" for good. Through the real writers and `roster_funnel.run`: the
+    owner's removal is `held_out_by_owner` and the two agree; a good wallet
+    missing from the roster WITHOUT the owner is still a disagreement."""
+    import time as _t
+    from data import engine
+    from services import (roster_funnel as RF, wallet_evaluator as WE,
+                          wallet_roster as R)
+    _fresh_store()
+    now = int(_t.time())
+    W = _funnel_seed(now)
+    R.build(now=now - 10)
+    WE.refresh_verdicts([("solana", w) for w in W.values()], now=now)
+    check("the steady trader and the dormant are members", R.good_count(), 2)
+    check("the owner removes the steady trader",
+          R.remove("solana", W["steady"], now=now + 5)["ok"], True)
+    RF._STATE.update(last=None, running=False, tried_at=None, error=None)
+    g = RF.run(now=now + 10, pause_s=0)["good"]
+    check("good by the replay, removed by hand: held out by the owner, no gap",
+          (g["replayed"], g["on_roster"], g["held_out_by_owner"],
+           g["replayed_not_on_roster"], g["agrees"], g["why"]),
+          (2, 1, 1, 0, True, None))
+    engine.execute("DELETE FROM wallet_roster WHERE wallet=?",
+                   (W["sleeper"],), write=True)
+    g = RF.run(now=now + 20, pause_s=0)["good"]
+    check("a good wallet missing WITHOUT the owner is still a disagreement",
+          (g["replayed_not_on_roster"], g["held_out_by_owner"], g["agrees"],
+           bool(g["why"])), (1, 1, False, True))
+
+
+@_restores_admin_env
+def test_review_roster_the_manual_routes_run_off_the_event_loop_and_a_store_failure_is_a_503():
+    """Two low items. (a) Both POST routes are `async def` and ran the store
+    transaction on the event loop, holding every other request behind the
+    store's lock: it runs in a worker thread now. (b) A store that did not
+    answer came back as a 409 -- the status of a REFUSAL (the wallet's
+    state) -- with an honest sentence: it is a 503 now, and a refusal stays
+    a 409. Through the dashboard's routes, with the service spied (the
+    CALL, in the thread it ran in) and the store's writer failing both
+    ways it can (None from `@safe`, and raising)."""
+    import asyncio
+    import time as _t
+    from data import repo
+    from services import wallet_roster as WR
+    client, h = _admin_client("roster-routes.db")
+    now = int(_t.time())
+    A, B = _roster_wallet("Route", 1), _roster_wallet("Route", 2)
+    WR.build(now=now - 10)
+    for w in (A, B):
+        WR.observe("solana", w, _roster_put(w, _roster_q("PROVEN")), now=now)
+    url = lambda w, act: f"/admin/api/wallets/solana/{w}/roster/{act}"
+    seen = []
+
+    def spying(fn):
+        def run(*a, **k):
+            try:
+                asyncio.get_running_loop()
+                seen.append("on the event loop")
+            except RuntimeError:
+                seen.append("in a worker thread")
+            return fn(*a, **k)
+        return run
+
+    real = (WR.remove, WR.restore, repo.roster_remove_manually,
+            repo.roster_restore_manually)
+    WR.remove, WR.restore = spying(real[0]), spying(real[1])
+    try:
+        check("Remove and Add back answer",
+              (client.post(url(A, "remove"), headers=h).status_code,
+               client.post(url(A, "restore"), headers=h).status_code),
+              (200, 200))
+    finally:
+        WR.remove, WR.restore = real[0], real[1]
+    check("each ran its transaction off the event loop", seen,
+          ["in a worker thread"] * 2)
+
+    def boom(*a, **k):
+        raise RuntimeError("database is locked")
+
+    down = "the store did not answer; nothing was changed"
+    try:
+        for how, fake in (("answered nothing", lambda *a, **k: None),
+                          ("raised", boom)):
+            repo.roster_remove_manually = fake
+            repo.roster_restore_manually = fake
+            r = client.post(url(B, "remove"), headers=h)
+            check(f"Remove, the store {how}: a 503 saying so, never a 409",
+                  (r.status_code, r.json().get("detail")), (503, down))
+            r = client.post(url(B, "restore"), headers=h)
+            check(f"Add back, the store {how}: a 503 too",
+                  (r.status_code, r.json().get("detail")), (503, down))
+    finally:
+        repo.roster_remove_manually, repo.roster_restore_manually = real[2:]
+    check("and nothing moved", WR.good_member("solana", B), True)
+    r = client.post(url(_roster_wallet("Route", 3), "remove"), headers=h)
+    check("a refusal is still a 409 with the wallet's own reason",
+          (r.status_code, r.json().get("detail")),
+          (409, "not on the Good Wallets roster"))
+
+
+def test_review_roster_a_removed_wallet_gets_no_promising_deep_read_and_is_not_worth_watching():
+    """Low item (c): a wallet the owner removed is "not on the roster", so it
+    became a promising wallet again and the promising sweep spent Helius
+    pages deepening a wallet the owner turned down -- and, the leak the
+    builder disclosed, Worth watching recommended it. Both lists read
+    `wallet_roster.REMOVED_SQL` now: through `promising_sql`, the sweep
+    (`promising_sweep` -> its population) and the Worth watching reader,
+    the removed wallet is in none while a promising non-member still is;
+    added back, it is a member again and in neither."""
+    import time as _t
+    from data import engine
+    from services import (wallet_backfill as wb, wallet_overview as WO,
+                          wallet_roster as WR)
+    _fresh_store()
+    now = int(_t.time())
+    W, X = _roster_wallet("Held", 1), _roster_wallet("Held", 2)
+    WR.build(now=now - 10)
+    check("W promoted", WR.observe(
+        "solana", W, _roster_put(W, _roster_q("PROVEN")), now=now), WR.ADDED)
+    _roster_put(X, _roster_q("PROMISING"), realised=900.0)
+    check("the owner removes W", WR.remove("solana", W, now=now + 5)["ok"],
+          True)
+
+    def promising():
+        where, args = wb.promising_sql()
+        return sorted(r["wallet"] for r in engine.query(
+            f"SELECT wallet FROM wallet_verdicts v WHERE {where}",
+            tuple(args)) or [])
+
+    check("promising: X, never the wallet the owner turned down",
+          promising(), [X])
+    wb.promising_sweep(now=now + 10)
+    check("the sweep counts X alone and queues nothing for W",
+          (wb.promising_health()["population"]["promising"],
+           wb.get("solana", W)), (1, None))
+    check("Worth watching lists X, not W",
+          [r["wallet"] for r in WO.members(WO.WATCH, limit=10)["rows"]], [X])
+    check("added back", WR.restore("solana", W, now=now + 20)["ok"], True)
+    check("a member again: on neither list",
+          (promising(), [r["wallet"] for r in
+                         WO.members(WO.WATCH, limit=10)["rows"]]), ([X], [X]))
+    wb._promising_pages.clear()
+
+
+def test_fix_review_add_back_after_a_recovery_never_claims_the_first_fall():
+    """The fix review, 2026-10-14: promoted at t0, under the rule from
+    t0+5d, removed t0+6d (the removal keeps that warning), met the rule
+    again from t0+10d, fell back at t0+30d, added back t0+31d -- and the
+    Good list said "no longer meets the rule since t0+5d" over twenty days
+    it met it. A removed wallet meeting the rule ends the kept warning
+    (observe AND build both reach repo.roster_meets), so the add-back says
+    "under the rule when added back". Also: a Remove clears the Dormant
+    page's 600s split, which files Good / Proven by roster membership."""
+    import inspect
+    from data import engine, repo
+    from services import wallet_roster as R
+    _fresh_store()
+    t0, day = 1_800_000_000, 86400
+    ch, w = "solana", "FixReviewAddBack1111111111111111111111111"
+    check("promoted", bool(repo.roster_join(ch, w, t0, "CONSISTENT", "ok")), True)
+    repo.roster_lapse(ch, w, t0 + 5 * day, "PROMISING", "fell")
+    got = repo.roster_remove_manually(ch, w, t0 + 6 * day, "owner", None)
+    check("removed", bool(got and got.get("removed", got.get("ok", True))), True)
+    kept = engine.one("SELECT lapsed_at FROM wallet_roster_manual WHERE "
+                      "chain=? AND wallet=?", (ch, w))
+    check("the removal kept the first fall", (kept or {}).get("lapsed_at"),
+          t0 + 5 * day)
+    repo.roster_meets(ch, w, t0 + 10 * day, "CONSISTENT", "back")
+    kept = engine.one("SELECT lapsed_at FROM wallet_roster_manual WHERE "
+                      "chain=? AND wallet=?", (ch, w))
+    check("meeting the rule while removed ends the kept warning",
+          (kept or {}).get("lapsed_at"), None)
+    check("and does not re-add it", engine.one(
+        "SELECT 1 AS x FROM wallet_roster WHERE chain=? AND wallet=?",
+        (ch, w)), None)
+    back = repo.roster_restore_manually(ch, w, t0 + 31 * day, "owner", None,
+                                        label=None, reason=None,
+                                        lapsed={"label": "PROMISING",
+                                                "why": "fell again"})
+    check("the add-back says under the rule when added back, not the first fall",
+          (back["lapsed_at"], back["lapsed_basis"]),
+          (t0 + 31 * day, repo.LAPSED_ADDED_BACK))
+    src = inspect.getsource(R.build)
+    check("build reaches roster_meets for a held-out wallet too",
+          'out["held_out"] += 1\n' in src and "observe(v[\"chain\"]" in
+          src.split('out["held_out"] += 1', 1)[1].split("elif", 1)[0], True)
+    import dashboard.api as API
+    check("a manual roster answer clears the Dormant split",
+          "clear_split_cache()" in inspect.getsource(API._roster_answer), True)
+
+
+def test_review_roster_the_services_rules_name_only_tests_that_exist():
+    """Low item: `.claude/rules/services.md` still cited
+    `..._lifetime_fell_while_quiet_is_announced_as_demoted` after the test
+    was renamed `..._stays_warned_never_carded` -- a rule pointing at a test
+    nobody can find. Every test name the services rules cite is a test in
+    this file (a name cut short with "..." is the start of one)."""
+    import io
+    import re
+    defs = set(re.findall(r"^def (test_\w+)",
+                          io.open("tests.py", encoding="utf-8").read(), re.M))
+    rules = io.open(".claude/rules/services.md", encoding="utf-8").read()
+    cited = set(re.findall(r"\b(test_[A-Za-z0-9_]+)", rules))
+    check("every test the services rules cite exists",
+          sorted(n for n in cited if n not in defs
+                 and not any(d.startswith(n) for d in defs)), [])
+    check("the renamed one is cited by its new name",
+          "test_a_good_wallet_whose_lifetime_fell_while_quiet_stays_warned_"
+          "never_carded" in rules, True)
 
 
 def test_good_wallets_chain_tabs_offer_only_chains_the_list_has_rows_on():
@@ -59336,22 +60195,29 @@ def test_the_wallet_more_menu_holds_the_research_views_and_operators_sources_cle
     Rich tab), Worth watching, the P&L leaderboard and Candidates; the rest
     stay `hidden`: off the strip and the More menu, still in the workspace
     (ops/qa.py reads it), still routed and still in Ctrl+K, so Compare
-    `?w=`, `?run=` and the Operators links keep working."""
+    `?w=`, `?run=` and the Operators links keep working.
+
+    Fourth (the master prompt, 2026-10-14, section 6: "Do not make a
+    separate Top Traders primary navigation category"): Top traders LEFT
+    the strip -- hidden like Operators, still routed and in Ctrl+K. A top
+    trader is a SOURCE: All wallets filters by it, Good wallets' Top
+    traders section lists the good ones."""
     import io
     from ops import qa, routes as R
     R.reset_for_tests()
     nav = {p["path"]: p for p in R.pages()}
     wallets = next(ws for ws in qa._workspaces() if ws and ws[0] == "wallets")
     shown = [p for p in wallets if not nav[p]["hidden"]]
-    check("the strip is the four tabs, in order",
+    check("the strip is the three tabs, in order",
           [p for p in shown if not nav[p]["secondary"]],
-          ["wallets", "good-wallets", "top-traders", "tracked"])
+          ["wallets", "good-wallets", "tracked"])
     check("More is the research views, the P&L leaderboard and Candidates",
           [p for p in shown if nav[p]["secondary"]],
           ["dormant", "freshies", "whales", "worth-watching", "top-wallets",
            "candidates"])
-    hidden = ["watchers", "compare", "rankings", "intelligence", "operators",
-              "wallet-cleanup", "discovery-effectiveness"]
+    hidden = ["top-traders", "watchers", "compare", "rankings",
+              "intelligence", "operators", "wallet-cleanup",
+              "discovery-effectiveness"]
     check("everything else is hidden, and still in the workspace",
           [p for p in wallets if nav[p]["hidden"]], hidden)
     check("hidden is not secondary: a page is in one place or none",
@@ -62454,24 +63320,18 @@ def test_a_verdicts_first_judged_time_is_written_once_and_never_moved():
 
 
 @_restores_ops_env
-def test_a_good_wallet_whose_lifetime_fell_while_quiet_is_announced_as_demoted():
-    """The adversarial review of the quiet route (D1). Every route to good
-    now needs a lifetime CONSISTENT+ record when the wallet is silent, so a
-    good wallet that leaves while quiet and unvetoed has had its LIFETIME
-    fall -- a demotion by record, not silence. Announcing it as "went quiet"
-    (💤, never counted) hid a real demotion. CHANGED DELIBERATELY from
-    `test_a_good_wallet_that_went_quiet_is_not_announced_as_a_removal`: the
-    owner's "do not announce dormant pruning as removal" still holds -- a
-    dormant wallet with a CONSISTENT+ lifetime is never removed for its
-    silence (`test_owner_a_proven_dormant_...`) -- but one whose record fell
-    is demoted, and says why.
-
-    Through the production path -- `refresh_verdicts` -> `observe` ->
-    `digest_pass`: 🔴 DEMOTED, counted in '−1', `judge`'s reason naming the
-    lifetime ("lifetime PROMISING, under CONSISTENT, no recent form"),
-    stored on the event as `kind` demoted; no 💤; the dashboard's change log
-    reads the same event as a removal; the wallet's verdict and trades
-    stay."""
+def test_a_good_wallet_whose_lifetime_fell_while_quiet_stays_warned_never_carded():
+    """The adversarial review of the quiet route (D1): a good wallet that
+    leaves while quiet and unvetoed has had its LIFETIME fall -- a record,
+    not silence. It used to be removed and announced 🔴 DEMOTED.
+    CHANGED DELIBERATELY (owner, 2026-10-14, master prompt 6.2: "NEVER
+    automatically remove a promoted wallet ... show declining recent form
+    and appropriate warnings, and KEEP membership"; was
+    `..._is_announced_as_demoted`): through `refresh_verdicts` -> `observe`
+    -> `digest_pass` it STAYS on the roster with the stored warning naming
+    the lifetime ("lifetime PROMISING, under CONSISTENT, no recent form"),
+    no REMOVED event, no card. An OLD stored demoted event still renders
+    the way it was announced (the legacy branch below)."""
     import asyncio
     import time as _t
     from data import engine
@@ -62497,41 +63357,29 @@ def test_a_good_wallet_whose_lifetime_fell_while_quiet_is_announced_as_demoted()
         plan["q"] = dict(_roster_q("PROMISING", lifetime="PROMISING",
                                    form="QUIET"),
                          activity={"state": "DORMANT"})
-        check("its lifetime fell while it was quiet: off the roster",
+        check("its lifetime fell while it was quiet: KEPT, warned",
               WE.refresh_verdicts([("solana", W)], now=now + 60)["roster"],
-              {WR.REMOVED: 1})
+              {WR.LAPSED: 1})
         got = asyncio.run(WR.digest_pass(now + 6 + WR.interval_s()))
     finally:
         Q.iter_wallets = real
         DEL.SENDER = None
-    ev = engine.one("SELECT kind, why, after_label FROM wallet_roster_events "
-                    "WHERE wallet=? AND change='REMOVED'", (W,)) or {}
-    check("the event stores the classification and the lifetime reason",
-          (ev.get("kind"), ev.get("why"), ev.get("after_label")),
-          (WR.KIND_DEMOTED, "lifetime PROMISING, under CONSISTENT, no recent "
-                            "form", "LIFETIME PROMISING"))
-    check("its own card, as a demotion and never as quiet",
-          (got["state"], len(sink.sent), got["quiet"], got["removed"]),
-          ("SENT", 2, 0, 1))
-    t = sink.sent[1]["text"]
-    check("line 1 counts the removal", t.splitlines()[0],
-          "🧭 <b>GOOD WALLETS −1</b>")
-    check("🔴 now LIFETIME promising -- the word names what fell -- no 💤 "
-          "and no 'went quiet'",
-          ("🔴 " in t, "now <b>lifetime promising</b>" in t,
-           "💤" in t, "went quiet" in t, "went <b>quiet</b>" in t),
-          (True, True, False, False, False))
-    check("the meta says it keeps its record",
-          ("removed wallets keep their record" in t.splitlines()[-1],
-           "quiet wallets" in t), (True, False))
-    check("and it does: its verdict and its trades are kept",
+    warn = WR.membership("solana", W)["warnings"]
+    check("the warning names the lifetime that fell, since the pass that "
+          "found it",
+          [(w["kind"], w["since"], w["label"], w["why"]) for w in warn],
+          [("lapsed", now + 60, "LIFETIME PROMISING",
+            "lifetime PROMISING, under CONSISTENT, no recent form")])
+    check("no removal is written, nothing is carded -- only the promotion "
+          "card went",
+          (engine.scalar("SELECT COUNT(*) FROM wallet_roster_events WHERE "
+                         "change='REMOVED'", default=None), got["state"],
+           len(sink.sent)), (0, "NOTHING", 1))
+    check("and its verdict and its trades are kept",
           (engine.scalar("SELECT COUNT(*) FROM wallet_verdicts WHERE "
                          "wallet=?", (W,), default=0),
            engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?",
                          (W,), default=0)), (1, 14))
-    ev = [e for e in WR.recent()["events"] if e["change"] == WR.REMOVED]
-    check("the dashboard's change log reads the stored classification",
-          [(e["kind"], e["quiet"]) for e in ev], [(WR.KIND_DEMOTED, False)])
     # The reason shortens to fit a phone line; the word alone still says
     # what fell when no tail fits.
     from audit import render
@@ -62634,11 +63482,12 @@ def test_a_pending_quiet_removal_from_before_the_quiet_route_is_never_carded_as_
 
     Through the production path (`refresh_verdicts` during a VERSION wave
     -> `observe` silent, then `digest_pass`): the pending removal whose
-    wallet is back on the roster is DROPPED (netted against the roster as
-    it is now) -- no card, marked said -- and the dashboard keeps calling
-    it "Went quiet". A pending pre-column removal of a wallet still out and
-    silent is carded as 💤, never counted in '−N'. And an announced pre-
-    column 💤 is never flipped into "Removed" on the change log."""
+    wallet is back on the roster is never carded, and the dashboard keeps
+    calling it "Went quiet". CHANGED (owner, 2026-10-14, permanent
+    membership: automatic demoted / went-quiet announcements are RETIRED):
+    a pending pre-column removal of a wallet still out and silent is not
+    carded either -- it was a 💤 -- and stays in the change log as it was.
+    And an announced pre-column 💤 is never flipped into "Removed" there."""
     import asyncio
     import time as _t
     from data import engine, wallet_verdicts as V
@@ -62682,16 +63531,16 @@ def test_a_pending_quiet_removal_from_before_the_quiet_route_is_never_carded_as_
                                (WR.REMOVED, 0, None),
                                (WR.ADDED, 1, WR.KIND_PROMOTED)]))
         done = asyncio.run(WR.digest_pass(now + 3 + WR.interval_s()))
-        check("the pending removal is dropped: the wallet is back -- no card, "
-              "and it is marked said",
+        check("the pending removal is never carded: no card, nothing for "
+              "the card to read",
               (done["state"], len(sink.sent), WR.pending()),
-              ("NETTED", 1, []))
+              ("NOTHING", 1, []))
         check("the change log still says it went quiet",
               [(e["change"], e["quiet"]) for e in WR.recent()["events"]
                if e["wallet"] == back and e["change"] == WR.REMOVED],
               [(WR.REMOVED, True)])
 
-        # Still out and silent, pre-column and pending: 💤, uncounted.
+        # Still out and silent, pre-column and pending: retired, uncarded.
         plan["q"] = dict(_roster_q("PROMISING", lifetime="PROMISING",
                                    form="QUIET"), activity={"state": "DORMANT"})
         WE.refresh_verdicts([("solana", out)], now=now + 30)
@@ -62700,11 +63549,8 @@ def test_a_pending_quiet_removal_from_before_the_quiet_route_is_never_carded_as_
     finally:
         Q.iter_wallets = real
         DEL.SENDER = None
-    t = sink.sent[1]["text"] if len(sink.sent) > 1 else ""
-    check("a pending pre-column 💤 is carded as one",
-          (sent["state"], sent["quiet"], sent["removed"], t.splitlines()[0],
-           "went <b>quiet</b> · was consistent" in t, "now <b>" in t),
-          ("SENT", 1, 0, "🧭 <b>GOOD WALLETS</b>", True, False))
+    check("a pending pre-column 💤 is never carded now",
+          (sent["state"], len(sink.sent)), ("NOTHING", 1))
     # An ANNOUNCED pre-column 💤 whose wallet is now good by the quiet route
     # (back is on the roster): the change log never flips it to Removed.
     check("an announced 💤 stays 'Went quiet' on the change log",
@@ -62906,8 +63752,14 @@ def test_a_proven_dormant_with_unread_90_days_is_not_demoted_when_it_wakes():
         plan["q"] = dict(asleep, activity={"state": "ACTIVE"},
                          characteristics=[], recent_form={"state": "WEAK"})
         got = WE.refresh_verdicts([("solana", W)], now=now + 7200)
-        check("a real 90-day form decides: a WEAK quarter demotes it",
-              got["roster"], {R.REMOVED: 1})
+        # CHANGED (owner, 2026-10-14, permanent membership): a real 90-day
+        # form still decides the RULE -- a WEAK quarter puts it under it --
+        # but the member stays, warned, never removed.
+        check("a real 90-day form decides: a WEAK quarter puts it under the "
+              "rule -- kept, with its warning",
+              (got["roster"], R.good_count(),
+               R.membership("solana", W)["warnings"][0]["kind"]),
+              ({R.LAPSED: 1}, 1, "lapsed"))
     finally:
         Q.iter_wallets = real
     v = dict(V.for_alert("solana", [W])[W], recent_form="UNKNOWN",
@@ -63025,15 +63877,17 @@ def test_the_good_wallets_card_says_where_a_wallet_was_found_and_its_win_rate():
 
 
 def test_a_demotion_reason_reads_as_words_not_verdict_codes():
-    """A wallet whose record turned is demoted with the judge's own why --
+    """A wallet whose record turned WAS demoted with the judge's own why --
     on production "trader quality PROMISING — CONSISTENT or better is the
     line for FOLLOW", verdict vocabulary that reads like debug output in a
-    Home group. The card says what moved, in words: "recent form weak" when
-    the 90-day form is the gate that failed, no reason at all when the
-    form was fine (a good form is never named as the reason; "now
-    promising" already says it is under the line), and no CAPS
-    word below line 1. Through the production rows: the why `judge` stored
-    on the event, split by `_card_rows`."""
+    Home group. CHANGED (owner, 2026-10-14, permanent membership): through
+    `observe` such a member is KEPT with that why as its stored warning,
+    and nothing is pending for the card -- automatic demotions are never
+    announced now. An OLD stored demoted event still renders in words:
+    "recent form weak" when the 90-day form is the gate that failed, no
+    reason at all when the form was fine (a good form is never named as
+    the reason; "now promising" already says it is under the line), and no
+    CAPS word below line 1."""
     import re
     import time as _t
     from audit import cardkit, render
@@ -63045,14 +63899,20 @@ def test_a_demotion_reason_reads_as_words_not_verdict_codes():
     R.build(now=now - 10)
     line = ("trader quality PROMISING — CONSISTENT or better is the line "
             "for FOLLOW")
-    R.observe("solana", W, _roster_put(W, _roster_q(
-        "PROMISING", form="WEAK", follow=("WATCH", "record", line))), now=now)
-    changes = R.net(R.pending())
-    check("the stored why is the judge's vocabulary",
-          [c["why"] for c in changes], [line])
-    added, removed, quiet = R._card_rows(changes)
-    check("a weak quarter is a demotion, not silence",
-          (len(added), len(removed), len(quiet)), (0, 1, 0))
+    check("a turned record keeps its member, warned -- never a removal",
+          R.observe("solana", W, _roster_put(W, _roster_q(
+              "PROMISING", form="WEAK", follow=("WATCH", "record", line))),
+              now=now), R.LAPSED)
+    check("the stored warning is the judge's why; nothing for the card",
+          (R.membership("solana", W)["warnings"][0]["why"], R.pending()),
+          (line, []))
+    # The renderer's legacy branch: an event from before permanent
+    # membership, exactly as `_card_rows` built it then.
+    removed = [{"chain": "solana", "wallet": W, "change": R.REMOVED,
+                "at": now, "before": "CONSISTENT", "after": "PROMISING",
+                "why": line, "kind": R.KIND_DEMOTED, "name": None,
+                "recent_form": "WEAK", "realised_usd": None}]
+    added: list = []
     t = render.roster_update_card(added, removed, good=0)
     check("said in words", "now <b>promising</b> · recent form weak" in t,
           True)
@@ -63117,7 +63977,7 @@ def test_refresh_verdicts_stores_the_win_rate_the_good_wallets_card_prints():
           [(got[w]["win_rate_pct"], got[w]["win_rate_90d_pct"],
             got[w]["graded_90d"]) for w in (A, B)],
           [(61.4, 61.5, 13), (61.4, None, None)])
-    added, _removed, _quiet = R._card_rows([
+    added, _removed = R._card_rows([
         {"chain": "solana", "wallet": w, "change": R.ADDED, "at": now,
          "before": None, "after": "PROVEN", "why": None} for w in (A, B)])
     check("the card rows carry what was stored",
@@ -63857,12 +64717,15 @@ def test_personal_readers_walk_a_snapshot_so_a_concurrent_add_cannot_untrack():
         _personal_restore(saved)
 
 
-def test_refresh_verdicts_moves_a_wallet_into_and_out_of_the_good_roster():
+def test_refresh_verdicts_promotes_a_wallet_and_never_takes_it_off_the_roster():
     """The roster is decided where a verdict is WRITTEN: `refresh_verdicts`
     calls `wallet_roster.observe` after each write, against the ROSTER
-    TABLE. A wallet whose record turns good is ADDED; one whose record turns
-    bad is REMOVED, with the word it had and the word it has now. Nothing
-    is deleted but the roster row -- the verdict and the trades stay."""
+    TABLE. A wallet whose record turns good is ADDED. CHANGED (owner,
+    2026-10-14, master prompt 6.2: "NEVER automatically remove a promoted
+    wallet"; was `..._moves_a_wallet_into_and_out_of_the_good_roster`): one
+    whose record turns bad STAYS, with its stored warning -- no REMOVED
+    event, nothing to announce -- and the warning clears when the record
+    meets the rule again. The verdict and the trades stay."""
     import inspect
     import time as _t
     from data import engine
@@ -63885,27 +64748,43 @@ def test_refresh_verdicts_moves_a_wallet_into_and_out_of_the_good_roster():
         _verdict_wallet_trades(W, now, n=1, start=50)
         plan["q"] = _roster_q("PROMISING", **_ROSTER_BAD)
         second = WE.refresh_verdicts([("solana", W)], now=now + 60)
-        check("new evidence that turned the record bad took it off",
-              second["roster"], {R.REMOVED: 1})
+        check("new evidence that turned the record bad keeps it, warned",
+              (second["roster"], R.good_count()), ({R.LAPSED: 1}, 1))
+        row = engine.one("SELECT label, lapsed_at, lapsed_label, lapsed_why "
+                         "FROM wallet_roster WHERE wallet=?", (W,)) or {}
+        check("the warning is stored: since when, the word now and why; the "
+              "word it earned is kept",
+              (row.get("label"), row.get("lapsed_at"), row.get("lapsed_label"),
+               row.get("lapsed_why")),
+              ("PROVEN", now + 60, "INCONSISTENT",
+               "inconsistent: 9 losses in a row"))
+        _verdict_wallet_trades(W, now, n=1, start=51)
+        third = WE.refresh_verdicts([("solana", W)], now=now + 120)
+        check("a second pass under the rule keeps the FIRST date",
+              (third["roster"], engine.scalar(
+                  "SELECT lapsed_at FROM wallet_roster WHERE wallet=?", (W,))),
+              ({}, now + 60))
+        _verdict_wallet_trades(W, now, n=1, start=52)
+        plan["q"] = _roster_q("PROVEN")
+        WE.refresh_verdicts([("solana", W)], now=now + 180)
+        check("meeting the rule again clears the warning",
+              R.membership("solana", W)["warnings"], [])
     finally:
         Q.iter_wallets = real
     ev = engine.query("SELECT change, before_label, after_label, why, silent "
                       "FROM wallet_roster_events ORDER BY id") or []
-    check("both changes are recorded to be announced",
-          [(e["change"], e["before_label"], e["after_label"], e["silent"])
-           for e in ev],
-          [("ADDED", None, "PROVEN", 0),
-           ("REMOVED", "PROVEN", "INCONSISTENT", 0)])
-    check("each with its reason",
-          [e["why"] for e in ev],
-          ["44 closed positions; profit factor 2.1",
-           "inconsistent: 9 losses in a row"])
-    check("the roster is empty again", R.good_count(), 0)
-    check("but the verdict and the trades are kept",
+    check("only the promotion is an event -- a warning is not a change of "
+          "membership",
+          [(e["change"], e["before_label"], e["after_label"], e["silent"],
+            e["why"]) for e in ev],
+          [("ADDED", None, "PROVEN", 0,
+            "44 closed positions; profit factor 2.1")])
+    check("it is still on the roster", R.good_count(), 1)
+    check("and the verdict and the trades are kept",
           (engine.scalar("SELECT COUNT(*) FROM wallet_verdicts WHERE "
                          "wallet=?", (W,), default=0),
            engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?",
-                         (W,), default=0)), (1, 14))
+                         (W,), default=0)), (1, 18))
     src = inspect.getsource(WE.refresh_verdicts)
     check("the call is made by refresh_verdicts itself, after the write",
           src.index("V.put(") < src.index("_roster_observe("), True)
@@ -63917,7 +64796,10 @@ def test_a_rules_change_reassessment_is_recorded_silently_not_announced():
     starts (VERSION 2 is re-grading ~2,400 wallets on production now). Until
     the roster's complete build at the current verdict version, and while
     any verdict the sweep can reach is on an older version, changes are
-    recorded silent=1 and never announced. After that, a change is news."""
+    recorded silent=1 and never announced. After that, a change is news.
+    CHANGED (owner, 2026-10-14, permanent membership): a wave that re-grades
+    a member under the rule never takes it off -- it is kept, warned, with
+    no event -- so the news after the wave is a NEW promotion (C)."""
     import asyncio
     import time as _t
     from data import engine, repo, wallet_verdicts as V
@@ -63926,10 +64808,12 @@ def test_a_rules_change_reassessment_is_recorded_silently_not_announced():
     _fresh_store()
     now = int(_t.time())
     A, B = _roster_wallet("WaveA", 1), _roster_wallet("WaveB", 2)
-    for w in (A, B):
+    C = _roster_wallet("WaveC", 3)
+    for w in (A, B, C):
         repo.upsert_wallet("solana", w)
         _verdict_wallet_trades(w, now)
-        _roster_put(w, _roster_q("PROVEN"), mark="old")
+        _roster_put(w, _roster_q("PROVEN" if w != C else "PROMISING"),
+                    mark="old")
     check("no build yet: BUILDING, and silent", (R.baseline()["state"],
                                                  R.silent_now()),
           (R.BUILDING, True))
@@ -63957,34 +64841,33 @@ def test_a_rules_change_reassessment_is_recorded_silently_not_announced():
     try:
         check("a rules change starts a wave", R.baseline()["state"], R.WAVE)
         got = WE.refresh_verdicts([("solana", A)], now=now + 60)
-        check("re-grading under new rules took A off", got["roster"],
-              {R.REMOVED: 1})
-        check("silently", engine.scalar(
-            "SELECT silent FROM wallet_roster_events WHERE change='REMOVED' "
-            "AND wallet=?", (A,), default=None), 1)
+        check("re-grading under new rules keeps A, warned", got["roster"],
+              {R.LAPSED: 1})
+        check("and writes no removal at all", engine.scalar(
+            "SELECT COUNT(*) FROM wallet_roster_events WHERE change='REMOVED'",
+            default=None), 0)
         mid = asyncio.run(R.digest_pass(now + 7200, send=send))
         check("nothing is announced while the wave runs",
               (mid["state"], mid["baseline"], sent), ("NOTHING", R.WAVE, []))
-        WE.refresh_verdicts([("solana", B)], now=now + 7260)
-        check("B, re-graded inside the same wave, went silently too",
-              engine.scalar("SELECT silent FROM wallet_roster_events WHERE "
-                            "change='REMOVED' AND wallet=?", (B,),
-                            default=None), 1)
+        WE.refresh_verdicts([("solana", B), ("solana", C)], now=now + 7260)
         after = asyncio.run(R.digest_pass(now + 7300, send=send))
         check("the wave's end rebuilds the baseline at the new version",
               (bool(after["built"]["ok"]), after["built"]["version"],
                R.baseline()["state"]), (True, old + 1, R.LIVE))
+        check("the rebuild keeps both members it found under the rule",
+              (after["built"]["removed"], after["built"]["lapsed"],
+               R.good_count(), R.lapsed_count()), (0, 2, 2, 2))
         check("and still announces nothing", (after["state"], sent),
               ("NOTHING", []))
 
-        # A REAL change after the wave is news.
-        _verdict_wallet_trades(B, now, n=1, start=50)
+        # A REAL change after the wave is news: a new promotion.
+        _verdict_wallet_trades(C, now, n=1, start=50)
         plan["q"] = _roster_q("PROVEN")
-        WE.refresh_verdicts([("solana", B)], now=now + 7400)
+        WE.refresh_verdicts([("solana", C)], now=now + 7400)
         news = asyncio.run(R.digest_pass(now + 7500, send=send))
         check("a change after the wave is announced, once",
               (news["state"], len(sent), news["added"]), ("SENT", 1, 1))
-        check("naming that wallet", "Roster…Z002" in sent[0], True)
+        check("naming that wallet", "Roster…Z003" in sent[0], True)
     finally:
         V.VERSION = old
         Q.iter_wallets = real
@@ -64020,13 +64903,17 @@ def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
         WR.observe("solana", W(k), _roster_put(W(k), _roster_q("PROVEN"),
                                                realised=1000.0 * (12 - k)),
                    now=now - 50)
+    # CHANGED (permanent membership): a record turning is never a removal
+    # -- these two are kept, warned -- and the card's "−" side is the
+    # OWNER's manual removals only.
     for k in (20, 21):
         WR.observe("solana", W(k), _roster_put(
-            W(k), _roster_q("PROMISING", **_ROSTER_BAD)), now=now - 40)
+            W(k), _roster_q("PROMISING", **_ROSTER_BAD)), now=now - 45)
+        check(f"W{k}: removed by hand", WR.remove(
+            "solana", W(k), note="not for us", now=now - 40)["ok"], True)
     WR.observe("solana", W(30), _roster_put(W(30), _roster_q("PROVEN")),
                now=now - 30)
-    WR.observe("solana", W(30), _roster_put(
-        W(30), _roster_q("PROMISING", **_ROSTER_BAD)), now=now - 20)
+    WR.remove("solana", W(30), now=now - 20)
     sink = _sink()
     DEL.SENDER = sink
     try:
@@ -64046,8 +64933,8 @@ def test_the_home_group_gets_one_good_wallets_update_with_no_route_configured():
         check("a wallet by its nickname, its quality and its realised P&L",
               re.search(r'🟢 <a href="[^"]+">Uncle Joe</a> <b>proven</b> · '
                         r"\+\$12\.0k realised", t) is not None, True)
-        check("a removed wallet as now -> was",
-              "now <b>inconsistent</b> · was consistent" in t, True)
+        check("a removed wallet: removed by hand, with the word it had",
+              "<b>removed</b> manually · was consistent" in t, True)
         check("the wallet that came and went is netted out",
               "Z030" in t, False)
         check("and the current count, in the meta",
@@ -64208,8 +65095,17 @@ def test_the_good_wallet_roster_route_reads_the_store_and_calls_no_provider():
     for k in range(35):
         WR.observe("solana", W(k), _roster_put(W(k), _roster_q("PROVEN")),
                    now=now - 1000 + k)
+    # CHANGED (permanent membership): a turned record keeps its member; the
+    # only removal is the owner's, through the dashboard's own route.
     WR.observe("solana", W(1), _roster_put(
-        W(1), _roster_q("PROMISING", **_ROSTER_BAD)), now=now)
+        W(1), _roster_q("PROMISING", **_ROSTER_BAD)), now=now - 5)
+    check("the remove route refuses without the token",
+          client.post(f"/admin/api/wallets/solana/{W(1)}/roster/remove",
+                      json={}).status_code, 401)
+    check("removed by hand through the route",
+          client.post(f"/admin/api/wallets/solana/{W(1)}/roster/remove",
+                      json={"note": "copy-trades a bot"},
+                      headers=h).json()["ok"], True)
     real = socket.socket
     socket.socket = _no_socket
     try:
@@ -64224,9 +65120,14 @@ def test_the_good_wallet_roster_route_reads_the_store_and_calls_no_provider():
     ev = r["events"]
     check("the latest 30 changes, newest first",
           (len(ev), ev[0]["change"], ev[0]["wallet"]), (30, "REMOVED", W(1)))
-    check("with before -> after and why",
-          (ev[0]["before"], ev[0]["after"], ev[0]["why"]),
-          ("PROVEN", "INCONSISTENT", "inconsistent: 9 losses in a row"))
+    check("with the word it had, the note, and who: by hand",
+          (ev[0]["before"], ev[0]["after"], ev[0]["why"], ev[0]["manual"],
+           ev[0]["actor"]),
+          ("PROVEN", None, "copy-trades a bot", True, "dashboard"))
+    check("and the Add back list carries it",
+          [(x["wallet"], x["removed_note"])
+           for x in r["removed_manually"]["rows"]],
+          [(W(1), "copy-trades a bot")])
     check("named from the one nickname store",
           [e["nickname"] for e in ev if e["wallet"] == W(34)], ["Uncle"])
     src = inspect.getsource(dapi.wallets_roster)
@@ -64520,34 +65421,60 @@ def test_a_wallets_discovery_source_never_decides_its_quality_label():
                        "wallet_candidates", "registry") if k in blind], [])
 
 
-def test_good_wallets_is_one_compact_table_with_every_column_visible():
-    """Owner, 2026-10-14, on the Good wallets page: "Keep this simple, dont
-    add how its checked, minimize everything and fill with information
-    which is usefull. on top, order, it's not needed ... it's getting too
-    noisey, everything has to be visible when I open the actual wallet
-    category". The Good table is a fixed set of useful columns -- wallet
-    (chain dot inside), why it's good, the 30D / 60D / 90D win rates,
-    realised, trades, consistency, last trade, Track -- with NO secondary
-    columns and NO chooser, no Order control, no blurb and no jargon note
-    under it. It still scrolls in its own box with the wallet pinned."""
+def test_good_wallets_table_is_the_owners_columns_in_order_with_the_rest_in_the_chooser():
+    """The master prompt of 2026-10-14, section 7 (it supersedes the same
+    day's "everything has to be visible ... order, it's not needed", which
+    this test pinned as one compact table with no chooser): the Good
+    table's columns, IN ORDER -- wallet + nickname, chain, why it is good
+    (the quality evidence, how it was found, any warning), win rate,
+    realised P&L, completed trades and distinct tokens, consistency,
+    behaviour, characteristics, last activity, actions (Track / Open /
+    Remove). Secondary metrics are one tick away in Columns (`secondary`,
+    under its own `tableId`, so a choice saved under the old table cannot
+    hide a new column). Still no Order control, no blurb and no note; it
+    scrolls in its own box with the wallet pinned."""
     import io
     import re
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     table = src("components/WalletSetTable.tsx")
     block = table.split("const goodColumns: Column<SetRow>[] = [", 1)[1].split(
         "\n  ];\n", 1)[0]
-    keys = re.findall(r'^    \{ key: "(\w+)"', block, re.M)
-    check("the useful columns, in order, every one visible",
-          keys, ["wallet", "verdict", "win_rate", "realised", "trades",
-                 "consistency", "activity", "actions"])
-    check("no secondary column: nothing is hidden behind a chooser",
-          "secondary: true" in block, False)
-    check("no chooser on Good (no tableId), still its own scroll box",
-          ("tableId={good ? undefined : `set-${label.toLowerCase()}`}" in table,
-           "box={good ? true : undefined}" in table), (True, True))
+    drawn = []
+    for ln in block.split("\n"):
+        m = (re.match(r'^    \{ key: "(\w+)"', ln)
+             or re.match(r"^    (\w+),$", ln))
+        if m and "secondary: true" not in ln:
+            drawn.append(m.group(1))
+    check("the owner's columns, in the owner's order",
+          drawn, ["wallet", "chain", "verdict", "win_rate", "realised",
+                  "trades", "consistency", "behaviour", "characteristics",
+                  "activity", "actions"])
+    secondary = (re.findall(r"\{ \.\.\.(\w+), secondary: true \}", block)
+                 + re.findall(r'\{ key: "(\w+)"[^\n]*secondary: true', block))
+    check("the secondary metrics are in the chooser, hidden by default",
+          sorted(secondary), sorted(["evidence", "quality", "confidence",
+                                     "follow", "worth", "firstTx",
+                                     "observations", "good_since"]))
+    check("its own chooser id, still its own scroll box",
+          ('tableId={good ? "good-wallets-v2" : `set-${label.toLowerCase()}`}'
+           in table, "box={good ? true : undefined}" in table), (True, True))
     wallet = block.split('key: "wallet"', 1)[1].split("\n    {", 1)[0]
-    check("the wallet is pinned and carries its chain as a dot",
-          ('sticky: true' in wallet, "<Chain chain={r.chain} />" in wallet),
+    check("the wallet is pinned and named (WalletLink reads the nickname)",
+          ('sticky: true' in wallet, "<WalletLink" in wallet), (True, True))
+    acts = table.split("const goodActions = (r: SetRow) => (", 1)[1].split(
+        "\n  );\n", 1)[0]
+    order = [acts.find(k) for k in ("<TrackButton", "<WalletRowActions",
+                                    'mode="remove"')]
+    check("actions are Track / Open / Remove, in that order",
+          (all(i >= 0 for i in order), order == sorted(order)), (True, True))
+    why = block.split('key: "verdict"', 1)[1].split('{ key: "win_rate"', 1)[0]
+    check("why it is good carries the reason, the provenance and the warning",
+          ("r.good_why" in why, "provenance(r)" in why,
+           "<RosterWarnings warnings={r.good_warnings} />" in why),
+          (True, True, True))
+    check("a top trader says where: \"top trader on $X (#3 of 30)\"",
+          ("`top trader on ${tok}${rank}${more}`" in table,
+           '` (#${p.rank}${p.of != null ? ` of ${p.of}` : ""})`' in table),
           (True, True))
     check("no Order control on Good",
           ("{!good && (" in table and '<Segmented label="Order"' in table), True)
@@ -64555,31 +65482,31 @@ def test_good_wallets_is_one_compact_table_with_every_column_visible():
           ("{blurb && <p" in table,
            'good ? "" : (tableNote ??' in table), (True, True))
     page = src("pages/GoodWallets.tsx")
-    check("the page is the list: no how-it's-checked panel, no Run check, no "
-          "window selector, no Tracked filter",
+    check("the page: no how-it's-checked panel, no Run check, no Tracked filter",
           ("HowWalletsGetChecked" in page, "CheckNowButton" in page,
-           '<Segmented label="Win rate"' in page, '"tracked"' in page),
-          (False, False, False, False))
+           '"tracked"' in page), (False, False, False))
     check("and the roster changes are the five newest",
           "d.events.slice(0, 5)" in page, True)
     css = src("styles.css")
     check("the classes the cells use are defined",
-          (".wr-trio {" in css, ".wr-one {" in css, ".set-why {" in css),
-          (True, True, True))
+          [c for c in (".wr-main {", ".wr-others {", ".set-why {", ".gw-prov {",
+                       ".gw-warn {", ".gw-actions {") if c not in css], [])
     check("the other lists keep their own columns",
           "columns={good ? goodColumns : setColumns}" in table, True)
 
 
-def test_every_good_wallet_row_shows_its_own_30_60_90_win_rate():
-    """Same report: "winrate etc. it's gonna be wallet specific". There is
-    no page-wide window selector; each row prints its OWN 30D, 60D and 90D
-    win rate, all three from the same cached ledger read
-    (`wallet_overview._attach_records` puts every window on the row as
-    `records`), and a window that is not measured is a dash with its reason
-    on hover -- never 0%. The page asks the list for the first window so
-    the records are attached, and the fallback windows are the server's."""
+def test_the_good_wallets_win_rate_selector_drives_the_column_and_its_sort():
+    """The master prompt of 2026-10-14, 7.1 (back after the same day's "no
+    selector": this test pinned every row's own three windows instead): a
+    quick 30D / 60D / 90D selector. The SELECTED window drives the win-rate
+    column's value AND its sort; the other two show small beneath it; a
+    window that is not measured is a dash with its reason -- never 0%. The
+    selection is URL state (`horizon`, in KEEPS_PAGE) sent to the list and
+    the export; the server puts every window on each row from one cached
+    read (`_attach_records`), so switching re-reads nothing it has."""
     import io
     import re
+    import inspect
     from services import wallet_overview as WO
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     page = src("pages/GoodWallets.tsx")
@@ -64587,10 +65514,14 @@ def test_every_good_wallet_row_shows_its_own_30_60_90_win_rate():
     check("the page's windows are the server's",
           re.findall(r'"(\w+)"', fallback.group(1)) if fallback else None,
           list(WO.WIN_HORIZONS))
-    check("the list is asked for the first window, so records ride the rows",
-          ("horizon={WIN_HORIZONS[0]}" in page, 'layout="good"' in page),
-          (True, True))
-    import inspect
+    check("the selector is URL state and goes to the list",
+          ('useUrlState<string>("horizon", WIN_HORIZONS[0], WIN_HORIZONS)' in page,
+           "horizon={horizon}" in page,
+           '<Segmented label="Win rate" value={horizon} onChange={setHorizon}' in page),
+          (True, True, True))
+    check("switching windows keeps the page",
+          '"horizon"' in src("lib/urlstate.ts").split("KEEPS_PAGE", 1)[1].split("\n", 1)[0],
+          True)
     attach = inspect.getsource(WO._attach_records)
     check("every window rides the row from the same cache entry",
           'x["records"] = ({h: e.get(h) for h in WIN_HORIZONS} if e else None)'
@@ -64599,11 +65530,15 @@ def test_every_good_wallet_row_shows_its_own_30_60_90_win_rate():
     good = table.split("const goodColumns: Column<SetRow>[] = [", 1)[1].split(
         "\n  ];\n", 1)[0]
     cell = good.split('key: "win_rate"', 1)[1].split('{ key: "realised"', 1)[0]
-    check("each row draws all three windows",
-          ('const WR_WINDOWS = ["30d", "60d", "90d"];' in table,
-           "WR_WINDOWS.map((h) =>" in cell), (True, True))
+    check("the header names the selected window",
+          'label: `Win rate ${sel.toUpperCase()}`' in cell, True)
+    check("the selected window is the value AND the sort",
+          ("sort: (r) => rateOf(recOf(r, sel))" in cell,
+           "const x = recOf(r, sel);" in cell), (True, True))
+    check("the other two are beneath it",
+          'WR_WINDOWS.filter((h) => h !== sel)' in cell, True)
     check("a measured window shows its rate; anything else a dash with why",
-          ('x?.state === "measured" && x.win_rate != null' in cell,
+          ('x?.state === "measured" && x.win_rate != null' in table,
            '<span className="muted">—</span>' in cell, "x?.why" in cell),
           (True, True, True))
     check("and nothing in the good columns falls back to zero",
@@ -64980,12 +65915,16 @@ def test_the_good_wallets_page_answers_the_owners_asks_on_screen():
            'useUrlState<string>("tier"' in page, "TIER_LABEL" in page,
            "d.tiers" in page), (False, False, False, False, False))
     # Changed deliberately (owner, 2026-10-14: "dont add how its checked,
-    # minimize everything"): the Good page has no controls row of its own,
-    # no "how wallets get checked" panel and no Run check -- both stay on
-    # All wallets, and the panel component is kept for it.
-    check("no controls, no how-it's-checked panel, no Run check on Good",
-          ("controls={(d) =>" in page, "HowWalletsGetChecked" in page,
-           "CheckNowButton" in page), (False, False, False))
+    # minimize everything"): no "how wallets get checked" panel and no Run
+    # check on Good -- both stay on All wallets, and the panel component is
+    # kept for it. Changed again (the master prompt, same day, 7.1): the
+    # ONE control is the 30D / 60D / 90D win-rate selector, drawn from the
+    # list's own payload (`controls`).
+    check("one control (the win-rate window), no how-it's-checked panel, "
+          "no Run check on Good",
+          ("controls={(d) =>" in page, '<Segmented label="Win rate"' in page,
+           "HowWalletsGetChecked" in page, "CheckNowButton" in page),
+          (True, True, False, False))
     check("and worth watching is one link away, in its research view",
           'to="/admin/worth-watching"' in page, True)
     check("one roster clock still", page.count("useLive<"), 1)
@@ -65197,8 +66136,10 @@ def test_all_wallets_lists_the_wallets_found_from_watch_alerts():
           (sorted([w["B"], w["T"], X]), "2", True))
     dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
                  encoding="utf-8").read()
+    # The option list grew a TRACKED role (master prompt, 2026-10-14,
+    # section 6); from watches is still one of the ways found.
     check("the page offers From watches with its count, and the badge",
-          ('["all", "holder", "trader", "watch"]' in dw,
+          ('["all", "holder", "trader", "watch", "tracked"]' in dw,
            "`from watches · ${num(fc.watch)}`" in dw, "/watch{r.watch?.alerts" in dw),
           (True, True, True))
 

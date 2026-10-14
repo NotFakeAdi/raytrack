@@ -17,6 +17,7 @@
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
+import { RosterWarnings, type RosterWarning } from "./RosterAction";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
 import { CharacteristicChips, QUALITY_TONES, VerdictChip } from "./WalletQuality";
 import { download } from "../lib/api";
@@ -35,6 +36,9 @@ interface Row {
   verdict: "PROVEN" | "BAD" | "CONFLICTING" | "UNPROVEN";
   decided_by: string[];
   missing: string[];
+  /** A Good wallets member's stored warnings: kept on the Good / Proven
+   *  side (membership is permanent), never as if it met the rule. */
+  roster_warnings?: RosterWarning[] | null;
   sightings: number;
   graded: number;
   median_pct: number | null;
@@ -149,6 +153,7 @@ export default function DormantSplit({ side, chain }: {
         <span className="stack">
           <WalletLink chain={r.chain} address={r.wallet} from="dormant" />
           <Chain chain={r.chain} />
+          <RosterWarnings warnings={r.roster_warnings} />
         </span>
       ) },
     { key: "verdict", label: "Verdict",

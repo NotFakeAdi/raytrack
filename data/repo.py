@@ -1211,21 +1211,231 @@ def save_funder_kinds(chain: str, verdicts: dict, rule_version: int,
 
 # ------------------------------------------------------ the good roster ---
 
+_ROSTER_EVENT_SQL = (
+    "INSERT INTO wallet_roster_events(chain,wallet,change,ts,"
+    "before_label,after_label,why,silent,announced_at,kind,actor) "
+    "VALUES(?,?,?,?,?,?,?,?,NULL,?,?)")
+
+
+def _roster_event_args(chain, wallet, change, ts, before, after, why,
+                       silent, kind, actor) -> tuple:
+    return (chain, wallet, change, int(ts), before, after,
+            (str(why)[:300] if why else None), 1 if silent else 0, kind,
+            (str(actor)[:60] if actor else None))
+
+
 @safe(None)
 def record_roster_event(chain: str, wallet: str, change: str, ts: int,
                         before, after, why, silent: bool,
-                        kind: str | None) -> None:
+                        kind: str | None, actor: str | None = None) -> None:
     """One `wallet_roster_events` row (`services/wallet_roster.observe`):
     ADDED / REMOVED with the word before and after, why, whether it is part
     of a silent baseline -- and `kind`, the classification decided NOW
-    (promoted / demoted). The card and the dashboard read `kind`, never a
-    re-reading of the wallet's later verdict: a pending removal stored as
-    quiet was re-labelled "demoted" by the next rules (the review of the
-    quiet route). NULL only on rows written before the column."""
+    (promoted; manual for the owner's own changes, with `actor`). The card
+    and the dashboard read `kind`, never a re-reading of the wallet's later
+    verdict: a pending removal stored as quiet was re-labelled "demoted" by
+    the next rules (the review of the quiet route). NULL only on rows
+    written before the column."""
+    engine.execute(_ROSTER_EVENT_SQL,
+                   _roster_event_args(chain, wallet, change, ts, before,
+                                      after, why, silent, kind, actor),
+                   write=True)
+
+
+@safe(0)
+def roster_join(chain: str, wallet: str, ts: int, label, reason) -> int:
+    """A PROMOTION: the roster row, unless the wallet is already a member
+    (the row is the lock -- 1 only when this call added it, so the caller
+    records the event once) or the owner REMOVED it by hand
+    (`wallet_roster_manual.removed` 1: never re-added automatically, master
+    prompt 6.2). One transaction on the store's one connection, so the
+    check and the insert cannot be split by a manual removal."""
+    with engine.cursor(write=True) as cur:
+        if cur is None:
+            return 0
+        cur.execute(engine._q("SELECT 1 AS x FROM wallet_roster_manual WHERE "
+                              "chain=? AND wallet=? AND removed=1"),
+                    (chain, wallet))
+        if engine._rows(cur):
+            return 0
+        cur.execute(engine._q(
+            "INSERT INTO wallet_roster(chain,wallet,entered_at,label,reason,"
+            "updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT (chain, wallet) "
+            "DO NOTHING"),
+            (chain, wallet, int(ts), label,
+             (str(reason)[:300] if reason else None), int(ts)))
+        n = cur.rowcount
+        # sqlite3 says -1 for what it cannot count: one row, as `affected`.
+        return n if n is not None and n >= 0 else 1
+
+
+@safe(None)
+def roster_meets(chain: str, wallet: str, ts: int, label, reason) -> None:
+    """A member that meets the rule: its word and reason kept current (so a
+    later warning says what it WAS), and any stored warning cleared.
+
+    A wallet the owner REMOVED has no roster row but may hold the warning
+    its removal kept (`wallet_roster_manual.lapsed_*`); meeting the rule
+    while removed ends that warning too. Without it an Add back after the
+    wallet recovered and fell again printed "under the rule since" the
+    FIRST fall, over the weeks it met the rule (the fix review)."""
     engine.execute(
-        "INSERT INTO wallet_roster_events(chain,wallet,change,ts,"
-        "before_label,after_label,why,silent,announced_at,kind) "
-        "VALUES(?,?,?,?,?,?,?,?,NULL,?)",
-        (chain, wallet, change, int(ts), before, after,
-         (str(why)[:300] if why else None), 1 if silent else 0, kind),
-        write=True)
+        "UPDATE wallet_roster SET label=?, reason=?, updated_at=?, "
+        "lapsed_at=NULL, lapsed_label=NULL, lapsed_why=NULL, "
+        "lapsed_basis=NULL WHERE chain=? AND wallet=?",
+        (label, (str(reason)[:300] if reason else None), int(ts), chain,
+         wallet), write=True)
+    engine.execute(
+        "UPDATE wallet_roster_manual SET lapsed_at=NULL, lapsed_label=NULL, "
+        "lapsed_why=NULL, lapsed_basis=NULL, "
+        "updated_at=? WHERE chain=? AND wallet=? AND removed=1 "
+        "AND lapsed_at IS NOT NULL", (int(ts), chain, wallet), write=True)
+
+
+@safe(0)
+def roster_lapse(chain: str, wallet: str, ts: int, label, why) -> int:
+    """A member whose verdict no longer meets the rule KEEPS its row (master
+    prompt 6.2: "NEVER automatically remove a promoted wallet") and gets
+    the stored warning: since when -- the FIRST pass that found it under
+    the rule, kept by COALESCE across passes -- and `judge`'s word and why,
+    kept current. Its earned `label` / `reason` are not touched. Returns 1
+    when this call STARTED the lapse (it met the rule before), else 0."""
+    started = engine.affected(
+        "UPDATE wallet_roster SET lapsed_at=?, lapsed_label=?, lapsed_why=?, "
+        "lapsed_basis=NULL, updated_at=? WHERE chain=? AND wallet=? "
+        "AND lapsed_at IS NULL",
+        (int(ts), label, (str(why)[:300] if why else None), int(ts), chain,
+         wallet))
+    if not started:
+        engine.execute(
+            "UPDATE wallet_roster SET lapsed_label=?, lapsed_why=?, "
+            "updated_at=? WHERE chain=? AND wallet=?",
+            (label, (str(why)[:300] if why else None), int(ts), chain,
+             wallet), write=True)
+    return 1 if started else 0
+
+
+#: The roster row a manual removal takes away, kept on the manual row --
+#: its stored warning too: dropping it made an add-back restart the
+#: warning at the add-back ("no longer meets the rule since <today>" for a
+#: wallet ten days under it; the review).
+_ROSTER_KEEP = ("label", "reason", "entered_at", "lapsed_at", "lapsed_label",
+                "lapsed_why", "lapsed_basis")
+
+#: `wallet_roster.lapsed_basis` for a member the owner added back already
+#: under the rule: when it fell under is not known, only that it was.
+LAPSED_ADDED_BACK = "added_back"
+
+
+@safe(None)
+def roster_remove_manually(chain: str, wallet: str, ts: int, by: str | None,
+                           note: str | None) -> dict | None:
+    """The owner's MANUAL removal from Good Wallets (master prompt 6.2), in
+    ONE transaction: the roster row goes, the `wallet_roster_manual` row
+    records who, when and the note -- with the roster row's word, reason
+    and entry time, so nothing is destroyed -- and stays `removed` 1, which
+    every automatic path reads before adding (no silent re-addition); and a
+    `wallet_roster_events` row (REMOVED, kind 'manual', `actor`) is the
+    change log and the Home card's entry. The wallet's history, discovery
+    records, verdict and trades are not touched.
+
+    {"removed": True, label, reason, entered_at} when it was on the roster;
+    {"removed": False} when it was not (nothing written); None when the
+    store failed (nothing half-written: the transaction rolls back)."""
+    note = (str(note).strip()[:300] or None) if note else None
+    with engine.cursor(write=True) as cur:
+        if cur is None:
+            return None
+        cur.execute(engine._q(f"SELECT {', '.join(_ROSTER_KEEP)} FROM "
+                              "wallet_roster WHERE chain=? AND wallet=?"),
+                    (chain, wallet))
+        rows = engine._rows(cur)
+        if not rows:
+            return {"removed": False}
+        row = {k: rows[0].get(k) for k in _ROSTER_KEEP}
+        cur.execute(engine._q("DELETE FROM wallet_roster WHERE chain=? AND "
+                         "wallet=?"), (chain, wallet))
+        # A wallet removed before, added back and removed again keeps its
+        # last add-back (restored_*) beside the new removal: the change log
+        # has every action; this row is the current state. Its warning is
+        # the roster row's NOW (a lapse that cleared before this removal is
+        # no warning, so no COALESCE); its `entered_at` is the FIRST
+        # promotion's -- the roster row's own is the add-back time, and
+        # preferring it lost the original once the promotion event was
+        # pruned (the review).
+        cur.execute(engine._q(
+            "INSERT INTO wallet_roster_manual(chain,wallet,removed,removed_at,"
+            "removed_by,removed_note,label,reason,entered_at,updated_at,"
+            "lapsed_at,lapsed_label,lapsed_why,lapsed_basis) "
+            "VALUES(?,?,1,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT (chain, wallet) "
+            "DO UPDATE SET removed=1, removed_at=excluded.removed_at, "
+            "removed_by=excluded.removed_by, removed_note=excluded.removed_note, "
+            "label=COALESCE(excluded.label, wallet_roster_manual.label), "
+            "reason=COALESCE(excluded.reason, wallet_roster_manual.reason), "
+            "entered_at=COALESCE(wallet_roster_manual.entered_at, "
+            "excluded.entered_at), updated_at=excluded.updated_at, "
+            "lapsed_at=excluded.lapsed_at, lapsed_label=excluded.lapsed_label, "
+            "lapsed_why=excluded.lapsed_why, "
+            "lapsed_basis=excluded.lapsed_basis"),
+            (chain, wallet, int(ts), by, note, row["label"], row["reason"],
+             row["entered_at"], int(ts), row["lapsed_at"], row["lapsed_label"],
+             row["lapsed_why"], row["lapsed_basis"]))
+        cur.execute(engine._q(_ROSTER_EVENT_SQL), _roster_event_args(
+            chain, wallet, "REMOVED", ts, row["label"], None, note, False,
+            "manual", by))
+    return {"removed": True, **row}
+
+
+@safe(None)
+def roster_restore_manually(chain: str, wallet: str, ts: int, by: str | None,
+                            note: str | None, *, label: str | None,
+                            reason: str | None, lapsed: dict | None) -> dict | None:
+    """The owner's explicit "Add back to Good Wallets", in ONE transaction:
+    only for a wallet the owner REMOVED (`wallet_roster_manual.removed` 1).
+    The roster row comes back -- `label` / `reason` as the caller judged
+    them, else the word it had when removed; `lapsed` ({label, why}) when
+    its verdict does not meet the rule today, so the row carries its
+    warning from the start: since the warning the removal KEPT when there
+    is one (its start and basis), else `LAPSED_ADDED_BACK` at the add-back
+    -- "under the rule when added back", never a start date nobody saw
+    (the review) -- the manual row turns `removed` 0 with who, when and
+    the note, and an ADDED event (kind 'manual', `actor`) is written.
+    {"restored": True, label, lapsed_at, lapsed_basis} / {"restored":
+    False} (not manually removed, nothing written) / None (the store
+    failed, rolled back)."""
+    note = (str(note).strip()[:300] or None) if note else None
+    with engine.cursor(write=True) as cur:
+        if cur is None:
+            return None
+        cur.execute(engine._q("SELECT removed, label, reason, lapsed_at, "
+                              "lapsed_basis FROM wallet_roster_manual "
+                              "WHERE chain=? AND wallet=?"), (chain, wallet))
+        rows = engine._rows(cur)
+        if not rows or not int(rows[0].get("removed") or 0):
+            return {"restored": False}
+        word = label or rows[0].get("label")
+        why = reason or rows[0].get("reason")
+        at = basis = lp_label = lp_why = None
+        if lapsed:
+            kept = rows[0].get("lapsed_at")
+            at = int(kept) if kept is not None else int(ts)
+            basis = (rows[0].get("lapsed_basis") if kept is not None
+                     else LAPSED_ADDED_BACK)
+            lp_label = lapsed.get("label")
+            lp_why = str(lapsed["why"])[:300] if lapsed.get("why") else None
+        cur.execute(engine._q(
+            "INSERT INTO wallet_roster(chain,wallet,entered_at,label,reason,"
+            "updated_at,lapsed_at,lapsed_label,lapsed_why,lapsed_basis) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT (chain, wallet) "
+            "DO NOTHING"),
+            (chain, wallet, int(ts), word, why, int(ts), at, lp_label, lp_why,
+             basis))
+        cur.execute(engine._q(
+            "UPDATE wallet_roster_manual SET removed=0, restored_at=?, "
+            "restored_by=?, restored_note=?, updated_at=? "
+            "WHERE chain=? AND wallet=?"),
+            (int(ts), by, note, int(ts), chain, wallet))
+        cur.execute(engine._q(_ROSTER_EVENT_SQL), _roster_event_args(
+            chain, wallet, "ADDED", ts, None, word, note, False, "manual", by))
+    return {"restored": True, "label": word, "lapsed_at": at,
+            "lapsed_basis": basis}

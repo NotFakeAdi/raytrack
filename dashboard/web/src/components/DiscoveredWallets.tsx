@@ -23,11 +23,20 @@
 // named is here too, `found_as` "watch" -- merged into the same row when a
 // scan also found it ("holder+watch") -- with the watched tokens it was seen
 // on, and a "from watches" chip.
+//
+// THE SOURCE / ROLE FILTER (the master prompt, 2026-10-14, section 6: "Do
+// not make a separate Top Traders primary navigation category ... All
+// Wallets must offer a visible source/role filter (holder / top trader /
+// watch / tracked ...)"): Found as is holders / top traders / from watches
+// -- how each wallet was found -- plus TRACKED, a role (the listed wallets
+// somebody tracks now; the server reads it per page, `tracked_count` its
+// chip). The Top traders tab left the Wallets strip for this filter.
 
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
 import { Segmented } from "./Segmented";
+import { RosterWarnings, type RosterWarning } from "./RosterAction";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
 import { VerdictChip } from "./WalletQuality";
 import { download } from "../lib/api";
@@ -96,6 +105,9 @@ interface Row {
    *  last observed the wallet. Absent on an older server. */
   verdict_label?: string | null;
   verdict_reason?: string | null;
+  /** A GOOD member's stored warnings (`wallet_roster.warnings`): kept on
+   *  Good wallets under the rule, or in a weak quarter. */
+  verdict_warnings?: RosterWarning[] | null;
   evidence_state?: string | null;
   coverage_mode?: string | null;
   history_complete?: boolean | null;
@@ -120,6 +132,13 @@ interface Page {
   /** Per way found, inclusive (a holder+watch wallet counts under each):
    *  the Found as chips' numbers. Absent on an older server. */
   found_counts?: { holder: number; trader: number; watch: number };
+  /** The listed wallets somebody tracks (the Tracked chip's number); null
+   *  when who is tracked could not be read -- unknown, never 0. Absent on an
+   *  older server. */
+  tracked_count?: number | null;
+  /** Said by the server when a filter could not be answered (who is
+   *  tracked was unreadable) -- never an empty list read as "none". */
+  error?: string;
   /** Per verdict over the list before the verdict filter; absent on a
    *  server that does not judge this list yet. */
   verdict_counts?: VerdictCounts;
@@ -170,6 +189,9 @@ function Verdict({ r }: { r: Row }) {
       {r.verdict_state === "NOT_JUDGED" && (
         <span className="muted small">{r.verdict_why || "no reason recorded"}</span>
       )}
+      {/* A member kept under the rule showed plain "good" here with its
+          old reason (the review): its warning, as on Good wallets. */}
+      {r.verdict_state === "GOOD" && <RosterWarnings warnings={r.verdict_warnings} />}
     </span>
   );
 }
@@ -232,7 +254,7 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   // Found as: filtered on the SERVER, so the pager's total and the export
   // are the filtered set's. One write clearing `doff`, like the sort above.
   const [foundAs, setFoundAs] = useUrlState<string>(
-    "dfound", "all", ["all", "holder", "trader", "watch"], ["doff"]);
+    "dfound", "all", ["all", "holder", "trader", "watch", "tracked"], ["doff"]);
   // Verdict and Type: server-side too, one write each clearing `doff`.
   const [verdict, setVerdict] = useUrlState<string>(
     "verdict", "all", VERDICTS.map(([k]) => k), ["doff"]);
@@ -252,6 +274,8 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   const counts = live.data?.counts;
   // Inclusive per-way counts; an older server has only the exact combos.
   const fc = live.data?.found_counts;
+  // The role chip: a count only when the server read who is tracked.
+  const tc = live.data?.tracked_count;
   const vc = live.data?.verdict_counts;
   // A server that answered without verdicts cannot filter by them: the
   // options say so rather than returning an unfiltered list under a label.
@@ -365,13 +389,17 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
     >
       <div className="filters wrap">
         <Segmented label="Found as" value={foundAs} onChange={setFoundAs}
-                   title="Each includes the wallets also found another way (a holder that a /watch alert also named is under both)."
+                   title="How each wallet was found -- a scan's notable holder, one of a scanned token's top traders, a /watch alert -- each including the wallets also found another way; and tracked, the listed wallets somebody tracks now."
                    options={[
                      ["all", "all"],
                      ["holder", fc ? `holders · ${num(fc.holder)}` : counts ? `holders · ${num(counts.holder + both)}` : "holders"],
-                     ["trader", fc ? `traders · ${num(fc.trader)}` : counts ? `traders · ${num(counts.trader + both)}` : "traders"],
+                     ["trader", fc ? `top traders · ${num(fc.trader)}` : counts ? `top traders · ${num(counts.trader + both)}` : "top traders"],
                      ["watch", fc ? `from watches · ${num(fc.watch)}` : "from watches",
                       live.data && !fc ? "This server does not list /watch wallets yet." : undefined],
+                     // A role, not a way found: the listed wallets somebody
+                     // tracks now. Every tracked wallet is on the Tracked tab.
+                     ["tracked", tc != null ? `tracked · ${num(tc)}` : "tracked",
+                      live.data && tc === undefined ? "This server does not filter by tracked yet." : undefined],
                    ]} />
         <Segmented label="Verdict" value={verdict} onChange={setVerdict}
                    title="Good is the Good wallets tab's rule. Not judged yet: its history is not read, or it has no trades recorded; never a bad record."
@@ -385,9 +413,13 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
                    options={GROUPS.map(([k, l]) => [k, l,
                      k !== "all" && noVerdicts ? "This server does not filter by type yet." : undefined])} />
       </div>
+      {live.data?.error && <p className="action failed" role="alert">{live.data.error}</p>}
       <Body live={live}
-            empty={verdict !== "all" || group !== "all"
+            empty={live.data?.error ? live.data.error
+              : verdict !== "all" || group !== "all"
               ? "No wallet matches these filters."
+              : foundAs === "tracked"
+              ? "None of the wallets found here is tracked yet. Every tracked wallet is on the Tracked tab."
               : foundAs === "trader"
               ? "No trader yet. Every /scan or Discovery run on a Solana token walks its top traders; they land here when the walk finishes."
               : foundAs === "watch"

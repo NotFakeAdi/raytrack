@@ -44,6 +44,7 @@ import { ForwardReturns } from "../components/ForwardReturns";
 import { TradeQuality } from "../components/TradeQuality";
 import { LinkedWallets, SharedFundersPanel } from "../components/LinkedWallets";
 import { NicknameEditor } from "../components/NicknameEditor";
+import { RosterButton } from "../components/RosterAction";
 import type { OperatorGroup } from "../lib/operators";
 import { PinButton } from "../components/Workspace";
 import { Meter } from "../lib/charts";
@@ -116,9 +117,28 @@ function useFrom(): string | undefined {
  */
 function VerdictWord({ q }: { q: Intel["quality"] }) {
   if (q?.roster?.good) {
+    // A member whose record no longer meets the rule is still a member
+    // (membership is permanent): said beside the word, never instead of it.
+    const warn = q.roster.warnings?.[0];
     return (
-      <Badge tone="ok" title={q.roster.reason ?? "on the good-wallet roster"}>
-        good · {lower(q.roster.label) || "on the roster"}
+      <>
+        <Badge tone="ok" title={q.roster.reason ?? "on the good-wallet roster"}>
+          good · {lower(q.roster.label) || "on the roster"}
+        </Badge>
+        {warn && (
+          <Badge tone="warn"
+                 title={`${warn.text}${warn.since ? ` since ${stamp(warn.since)}` : ""}${warn.why ? `: ${warn.why}` : ""}. Still on Good Wallets until removed by hand.`}>
+            {warn.kind === "lapsed" ? "under the rule now" : warn.text}
+          </Badge>
+        )}
+      </>
+    );
+  }
+  if (q?.roster?.removed) {
+    return (
+      <Badge tone="muted"
+             title={`Removed from Good Wallets by hand ${ago(q.roster.removed.at)} ago${q.roster.removed.note ? `: ${q.roster.removed.note}` : ""}. Never re-added by itself; Add back is in the ••• menu.`}>
+        removed by you
       </Badge>
     );
   }
@@ -137,11 +157,17 @@ function VerdictWord({ q }: { q: Intel["quality"] }) {
  * (they were nine separate controls across the header). Fixed and
  * portalled (`useAnchorPopover`), like the table rows' menu.
  */
-function MoreMenu({ chain, address, status, watcher, label, onDone }: {
+function MoreMenu({ chain, address, status, watcher, label, roster, onDone }: {
   chain: string; address: string; status: Status; watcher?: string;
-  label: string; onDone: () => void;
+  label: string; roster?: NonNullable<Intel["quality"]>["roster"]; onDone: () => void;
 }) {
   const menu = useAnchorPopover();
+  // The owner's manual roster action (master prompt 6.2): Remove for a
+  // member, Add back for a wallet the owner removed -- each behind its own
+  // dialog naming the wallet. Neither for any other wallet (the rule adds
+  // those), nor when the roster read failed (nothing is guessed).
+  const rosterMode = roster?.good ? "remove" as const
+    : roster?.removed ? "restore" as const : null;
   return (
     <>
       <button ref={menu.anchor} className="ghost icon-only" title="More actions"
@@ -161,6 +187,15 @@ function MoreMenu({ chain, address, status, watcher, label, onDone }: {
             <span className="wd-menu-k">Monitor</span>
             <WatcherControl chain={chain} address={address} status={watcher} onDone={onDone} />
           </div>
+          {rosterMode && (
+            <div className="wd-menu-row">
+              <span className="wd-menu-k">Good wallets</span>
+              <RosterButton chain={chain} address={address} mode={rosterMode}
+                            className={rosterMode === "remove" ? "tiny ghost danger-text" : "tiny"}
+                            label={rosterMode === "remove" ? "Remove from Good Wallets…" : "Add back to Good Wallets…"}
+                            onDone={onDone} />
+            </div>
+          )}
           <div className="wd-menu-row">
             <ExportMenu label="Export" run={(f) => exportWallet(chain, address, f)} />
           </div>
@@ -368,7 +403,7 @@ export default function WalletDetail() {
                 )}
                 <MoreMenu chain={w.chain} address={w.address} status={status}
                           watcher={watcher.status} label={nick ?? short(w.address, 6, 4)}
-                          onDone={reload} />
+                          roster={q?.roster} onDone={reload} />
               </div>
               <section id="found" className="wd-found-row">
                 <FoundLine chain={w.chain} d={w.discovery_context} />

@@ -870,13 +870,16 @@ def promising_sql() -> tuple[str, list]:
     (DO_NOT_FOLLOW on insufficient_evidence: one hit in a tiny sample, or
     data too thin to trust) is deliberately NOT one: missing history is not
     negative performance, and a deeper read is exactly what answers "not
-    yet". Worth watching (`wallet_roster.watch_sql`) is inside this set.
+    yet". Nor a wallet the OWNER removed from Good Wallets
+    (`wallet_roster.REMOVED_SQL`): off the roster, it read as promising
+    again and spent Helius pages on a wallet the owner turned down (the
+    review). Worth watching (`wallet_roster.watch_sql`) is inside this set.
     Which wallets get pages first -- never whether a wallet is good."""
     from services import wallet_quality as _wq, wallet_roster as _wr
     rungs = list(_wq.EVIDENCE_STATES[_wq.EVIDENCE_RANK[PROMISING_FLOOR]:])
     return (f"v.evidence_state IN ({','.join('?' * len(rungs))}) "
             f"AND v.realised_usd > 0 AND {_wr.HARD_VETO_SQL} "
-            f"AND NOT {_wr.ON_ROSTER_SQL}", rungs)
+            f"AND NOT {_wr.ON_ROSTER_SQL} AND NOT {_wr.REMOVED_SQL}", rungs)
 
 
 def _waiting(row: dict) -> bool:

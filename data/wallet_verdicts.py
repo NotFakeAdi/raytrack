@@ -220,6 +220,10 @@ def for_alert(chain: str, wallets) -> dict:
     needs membership, not a form-based trader quality -- a roster wallet
     good by its lifetime or the quiet route woke with no good word (the
     review). `audit/` never reads the store; the payload carries it.
+    A member whose verdict no longer meets the rule (`lapsed_at`, kept on
+    the roster since membership is permanent) carries NO roster label: an
+    alert's good headline says what the wallet is TODAY, and a member
+    under the rule is not "Lifetime proven" on a card.
     """
     ch = (chain or "").strip().lower()
     addrs = _addrs(ch, wallets)
@@ -229,7 +233,8 @@ def for_alert(chain: str, wallets) -> dict:
         part = addrs[i:i + _CHUNK]
         marks = ",".join("?" for _ in part)
         for r in engine.query(
-                f"SELECT {cols}, r.label AS roster_label FROM wallet_verdicts v "
+                f"SELECT {cols}, CASE WHEN r.lapsed_at IS NULL THEN r.label "
+                f"END AS roster_label FROM wallet_verdicts v "
                 f"LEFT JOIN wallet_roster r ON r.chain = v.chain "
                 f"AND r.wallet = v.wallet "
                 f"WHERE v.chain=? AND v.wallet IN ({marks})",

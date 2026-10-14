@@ -99,16 +99,17 @@ export interface WorkspaceDef {
 export const WORKSPACES: WorkspaceDef[] = [
   { key: "tokens", home: "tokens", title: "Tokens",
     pages: ["tokens", "live", "watches"] },
-  // Four tabs -- All wallets, Good wallets, Top traders, Tracked -- and a
-  // More menu of the RESEARCH views: Dormant, Freshies, Whales (with Rich),
-  // Worth watching, the P&L leaderboard and Candidates (the 2026-10-11
-  // spec: "More: Dormant, Freshies, Whales, Rich and other research views";
-  // Worth watching left Good wallets for its own page). The 2026-10-09
-  // brief cut the strip to three; the owner then asked (2026-10-10) "I
-  // can't even see top traders list? where is it", so the top 30 traders of
-  // every scanned token are back on it. Operators, Cleanup and Sources stay
-  // `hidden` with the rest (still routed, still in Ctrl+K; the spec: not
-  // primary navigation), and every page stays in this list: ops/qa.py
+  // Three tabs -- All wallets, Good wallets, Tracked -- and a More menu of
+  // the RESEARCH views: Dormant, Freshies, Whales (with Rich), Worth
+  // watching, the P&L leaderboard and Candidates (the 2026-10-11 spec:
+  // "More: Dormant, Freshies, Whales, Rich and other research views").
+  // Top traders LEFT the strip (master prompt, 2026-10-14, section 6: "Do
+  // not make a separate Top Traders primary navigation category"): a top
+  // trader is a SOURCE, so All wallets filters by it (Found as: top
+  // traders) and Good wallets lists the good ones in its Top traders
+  // section, each row saying "top trader on $X (#3 of 30)". The page stays
+  // routed and in Ctrl+K, `hidden` like Operators, Cleanup and Sources, so
+  // an old link still opens. Every page stays in this list: ops/qa.py
   // reads `pages:` to find a page's workspace. The More menu is this
   // order's `secondary` pages.
   { key: "wallets", home: "wallets", title: "Wallets",
@@ -177,15 +178,16 @@ export const PAGES: PageDef[] = [
     keywords: ["top traders", "top wallets", "best", "pnl", "profit",
                "performance", "30d", "60d", "winners", "behaviour",
                "rankings", "proven", "notable", "consistent", "leaderboard"] },
-  // TOP TRADERS: the GOOD wallets found among a scanned token's top traders
-  // (the 2026-10-14 report: "only show top trader good wallets, not to scan
-  // top traders"), best P&L on that token first -- one table. Back on the
-  // strip (owner, 2026-10-10: "I can't even see top traders list? where is
-  // it"); it was hidden as "From Plays" by .406. Walks are in Scan History,
-  // and an old `?run=` link opens that walk's run page. The old names stay
-  // search words.
+  // TOP TRADERS: the GOOD wallets found among a scanned token's top traders,
+  // best P&L on that token first -- one table. HIDDEN since the master
+  // prompt of 2026-10-14 (section 6: "Do not make a separate Top Traders
+  // primary navigation category"): off the strip and the More menu, still
+  // routed (an old link, an old `?run=` -- which opens that walk's run
+  // page) and in Ctrl+K. Every top trader is on All wallets (Found as: top
+  // traders); the good ones are Good wallets' Top traders section.
   { path: "top-traders", title: "Top Traders", icon: "trophy",
     group: "Monitor", workspace: "wallets", tabLabel: "Top traders",
+    hidden: true,
     keywords: ["toptraders", "top traders", "best traders", "historical",
                "pnl", "token", "sold", "early buyers", "winners", "plays",
                "from plays", "top 30"] },

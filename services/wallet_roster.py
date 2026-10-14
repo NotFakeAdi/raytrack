@@ -8,10 +8,24 @@ changed (the owner's request, `.399`).
 ONE STORE, ONE CATEGORY. Wallets live in one place -- the registry
 (`wallets`) with each sighting's provenance (`wallet_observations`) and each
 wallet's stored verdict (`wallet_verdicts`). The roster is a CATEGORY over
-that store, `wallet_roster`, one row per wallet that is good right now, and
-never a second wallet list: a wallet that stops being good loses its roster
-row and keeps everything else -- registry entry, verdict, trades, plays,
-tracking. Dormant wallets are never deleted by anything here.
+that store, `wallet_roster`, one row per wallet PROMOTED to Good Wallets,
+and never a second wallet list. Dormant wallets are never deleted by
+anything here.
+
+MEMBERSHIP IS PERMANENT (owner, 2026-10-14, master prompt 6.2: "NEVER
+automatically remove a promoted wallet"). Membership is distinct from the
+current quality metrics: once on the roster, no automated check -- the
+verdict sweep, a rules wave, `build`, cleanup, retention, dormancy -- takes
+a wallet off. When its verdict no longer meets the rule its row KEEPS its
+place and carries a stored warning (`lapsed_at` / `lapsed_label` /
+`lapsed_why`: "no longer meets the rule since <date>: <reason>"), cleared
+when it meets the rule again (`warnings` is the one reading). Only the
+OWNER removes a wallet (`remove`, a dashboard button behind a confirmation
+naming the wallet): the roster row goes, `wallet_roster_manual` records who,
+when and the note with the row it took away, and that wallet is never
+re-added automatically -- only by the owner's explicit "Add back"
+(`restore`). Its history, discovery records, verdict and trades are never
+touched.
 
 ONE DEFINITION OF GOOD (`judge` / `is_good`), read from STORED verdict
 columns only -- never a ledger replay, never a provider:
@@ -29,7 +43,8 @@ columns only -- never a ledger replay, never a provider:
              `not_a_trader`) -- an exchange is never a good trader;
   * UNKNOWN  no verdict, or a verdict carrying neither quality: unknown is
              not good AND NOT BAD. It never enters the roster and never
-             knocks a wallet out of it.
+             puts a warning on a member.
+`judge` decides PROMOTION and a member's warning -- never removal.
 
 WHERE IT IS DECIDED. `wallet_evaluator.refresh_verdicts` -- the one place a
 verdict is written -- calls `observe` after each write. `observe` compares
@@ -37,8 +52,8 @@ the new stored row against the ROSTER TABLE, not against the previous
 verdict: the previous row may have been reached under an older rules
 version, in an older vocabulary, and "changed since last time" must mean
 "changed since the roster last said so". The roster row is the lock: the
-INSERT that adds and the DELETE that removes each record their event only
-when they changed a row.
+INSERT that adds records its event only when it added a row, and it is
+refused for a wallet the owner removed (`repo.roster_join`).
 
 THE SILENT BASELINE -- why the first run does not flood the Home group.
 A change is recorded `silent=1`, and never announced, while EITHER
@@ -63,21 +78,15 @@ category WALLET_ROSTER_UPDATE). Changes are marked announced ONLY once the
 delivery layer accepted the card; with ops off or every send failing they
 stay pending and /health says why.
 
-FOUR SECTIONS, ONE CARD (owner, 2026-10-14: "distinguish a wallet newly
-discovered, newly promoted, and a previously good wallet demoted"):
+PROMOTIONS AND MANUAL REMOVALS ONLY (master prompt 6.2), one card:
   * PROMOTED (🟢) an ADDED change, with where it was found (`found_from`)
-    and its win rate beside the realised P&L;
-  * DEMOTED  (🔴) a REMOVED change: its record turned (`judge`'s why, in
-    words). Since the quiet route every removal is one -- a good wallet
-    leaving while quiet and unvetoed has had its LIFETIME fall under
-    CONSISTENT (silence alone keeps a CONSISTENT+ lifetime good), and the
-    reason names it ("lifetime PROMISING, under CONSISTENT, no recent
-    form"). `observe` stores the classification on the event (`kind`);
-  * QUIET    (💤) only a REMOVED change STORED as quiet before that: the
-    `.429` card announced removals by silence as "went quiet". An event
-    with no stored `kind` is read by `legacy_quiet`, so a pending or
-    announced 💤 is never re-labelled "removed" from today's verdict. It
-    keeps everything and is never counted in the head's "−N";
+    and its win rate beside the realised P&L -- or "added back", the
+    owner's own re-addition (kind 'manual');
+  * REMOVED  (🔴) the OWNER's manual removal (kind 'manual'), with the
+    word it had and the note. Automatic DEMOTED / went-quiet removals are
+    RETIRED: nothing writes one now, and an old one still pending is never
+    carded (`ANNOUNCED_SQL`); the dashboard's change log still reads every
+    old event as it was (`removed_as`, `legacy_quiet`);
   * NEW      (👁️) wallets FIRST judged since the last accepted card
     (`wallet_verdicts.first_assessed_at`) that a scan, a Discovery run, a
     top-traders walk or a winner's early buyers found (`DISCOVERY_KINDS`):
@@ -99,13 +108,52 @@ from services import wallet_quality as _wq
 
 GOOD, NOT_GOOD, UNKNOWN = "GOOD", "NOT_GOOD", "UNKNOWN"
 ADDED, REMOVED = "ADDED", "REMOVED"
+#: `observe`'s answer for a member whose verdict just stopped meeting the
+#: rule: it STAYS on the roster with its warning (no event, no card).
+LAPSED = "LAPSED"
 
-#: How a change is CLASSIFIED, stored on its event row (`kind`) when
-#: `observe` writes it, so the card and the dashboard read what was decided
-#: then -- never a re-reading of today's verdict. Every new removal is
-#: DEMOTED; QUIET exists only on rows the `.429` rules would have called
-#: "went quiet" (read through `legacy_quiet` when `kind` is NULL).
+#: How a change is CLASSIFIED, stored on its event row (`kind`) when it is
+#: written, so the card and the dashboard read what was decided then --
+#: never a re-reading of today's verdict. An automatic change is only ever
+#: PROMOTED now; MANUAL is the owner's removal or add-back (`actor` says
+#: who). DEMOTED and QUIET are HISTORY: rows written before permanent
+#: membership (QUIET read through `legacy_quiet` when `kind` is NULL).
 KIND_PROMOTED, KIND_DEMOTED, KIND_QUIET = "promoted", "demoted", "quiet"
+KIND_MANUAL = "manual"
+
+#: The events the Home card may announce: every ADDED, and a REMOVED only
+#: when the owner made it. An automatic removal pending from before
+#: permanent membership is never carded (the retired demoted / went-quiet
+#: announcements) -- it stays in the change log, unannounced.
+ANNOUNCED_SQL = f"(change='{ADDED}' OR kind='{KIND_MANUAL}')"
+
+#: Who a dashboard action is recorded as (the dashboard's own convention).
+BY_DASHBOARD = "dashboard"
+
+#: Manually removed wallets the Good page lists for "Add back".
+REMOVED_LIST_MAX = 200
+
+#: A member's stored warning, the roster columns `warnings` reads. Every
+#: reader that hands `warnings` a row selects all four: a reader without
+#: `lapsed_basis` printed "since <the add-back>" for a wallet whose start
+#: under the rule nobody saw (the review).
+LAPSE_COLS = ("lapsed_at", "lapsed_label", "lapsed_why", "lapsed_basis")
+#: `lapsed_basis` of a wallet added back already under the rule.
+LAPSED_ADDED_BACK = "added_back"
+
+#: Removed by the OWNER and not added back, as SQL over alias `v`. Every
+#: automatic list that is "not on the roster" reads it too: a removed
+#: wallet is off the roster, so it became a promising wallet again --
+#: Helius pages spent deepening a wallet the owner turned down -- and
+#: Worth watching recommended it (the review).
+REMOVED_SQL = ("EXISTS (SELECT 1 FROM wallet_roster_manual m0 WHERE "
+               "m0.chain = v.chain AND m0.wallet = v.wallet AND m0.removed=1)")
+
+#: What `remove` / `restore` answer when the store did not: `unavailable`
+#: makes the route a 503 -- a refusal (409) is the wallet's state, this is
+#: ours (the review: a store failure came back as 409).
+_STORE_DOWN = {"ok": False, "unavailable": True,
+               "reason": "the store did not answer; nothing was changed"}
 
 #: The baseline's states: a re-assessment WAVE is running, the roster has not
 #: been BUILDING at this verdict version yet, or LIVE (changes are announced).
@@ -458,7 +506,7 @@ def watch_sql() -> tuple[str, list]:
     rungs = list(_wq.EVIDENCE_STATES[_wq.EVIDENCE_RANK[WATCH_FLOOR]:])
     return (f"v.evidence_state IN ({','.join('?' * len(rungs))}) "
             f"AND v.realised_usd > 0 AND {VETO_SQL} "
-            f"AND NOT {ON_ROSTER_SQL}", rungs)
+            f"AND NOT {ON_ROSTER_SQL} AND NOT {REMOVED_SQL}", rungs)
 
 
 def watch_why(v: dict) -> str:
@@ -534,26 +582,32 @@ def silent_now() -> bool:
 
 def _event(chain: str, wallet: str, change: str, before, after, why,
            silent: bool, now: int) -> None:
-    """The change, CLASSIFIED as it is written: an addition is promoted and
-    every removal is demoted (the quiet route keeps a silent wallet with a
-    CONSISTENT+ lifetime, so one that leaves silent had its lifetime fall
-    -- `judge` names it). Through the store's one writer."""
+    """An automatic change, CLASSIFIED as it is written: it is only ever a
+    promotion now (membership is permanent; removal is the owner's,
+    `remove`). Through the store's one writer."""
     from data import repo
     repo.record_roster_event(chain, wallet, change, now, before, after, why,
-                             silent, KIND_PROMOTED if change == ADDED
-                             else KIND_DEMOTED)
+                             silent, KIND_PROMOTED)
 
 
 @safe(None)
 def observe(chain: str, wallet: str, row: dict | None, *,
             previous: dict | None = None, silent: bool | None = None,
             now: int | None = None) -> str | None:
-    """Bring one wallet's roster membership in line with its STORED verdict
-    `row`. Returns ADDED, REMOVED or None (no change).
+    """Bring one wallet's roster row in line with its STORED verdict `row`.
+    Returns ADDED (promoted), LAPSED (a member that just stopped meeting the
+    rule) or None (nothing new).
+
+    NEVER REMOVES (master prompt 6.2): a member whose verdict collapses
+    keeps its place and gets the stored warning (`repo.roster_lapse`: since
+    when, `judge`'s word and why), cleared once it meets the rule again. A
+    wallet the OWNER removed is never re-added here (`repo.roster_join`
+    refuses it) -- only `restore` brings it back.
 
     Compared against the ROSTER TABLE, never the previous verdict;
     `previous` (the verdict this write replaced) only supplies the word an
     ADDED change prints as "before". `silent` None reads the baseline."""
+    from data import repo
     ch = (chain or "").strip().lower()
     addr = norm_address(ch, wallet)
     if not ch or not addr:
@@ -563,36 +617,24 @@ def observe(chain: str, wallet: str, row: dict | None, *,
         return None
     t = int(now or _now())
     if j["state"] == GOOD:
-        took = engine.affected(
-            "INSERT INTO wallet_roster(chain,wallet,entered_at,label,reason,"
-            "updated_at) VALUES(?,?,?,?,?,?) "
-            "ON CONFLICT (chain, wallet) DO NOTHING",
-            (ch, addr, t, j["label"], j["why"], t))
-        if took:
+        if repo.roster_join(ch, addr, t, j["label"], j["why"]):
             if silent is None:
                 silent = silent_now()
             before = judge(previous)["label"] if previous else None
             _event(ch, addr, ADDED, before, j["label"], j["why"], silent, t)
             return ADDED
-        # Still good: keep the word current, so a later removal says what it
-        # WAS rather than what it was the day it entered.
-        engine.execute(
-            "UPDATE wallet_roster SET label=?, reason=?, updated_at=? "
-            "WHERE chain=? AND wallet=?",
-            (j["label"], j["why"], t, ch, addr), write=True)
+        # A member meeting the rule: the word kept current (so a later
+        # warning says what it WAS) and any warning cleared. A wallet the
+        # owner removed has no row, so this touches nothing.
+        repo.roster_meets(ch, addr, t, j["label"], j["why"])
         return None
-    cur = engine.one("SELECT label FROM wallet_roster WHERE chain=? AND "
-                     "wallet=?", (ch, addr))
-    if not cur:
+    # Not good: a member is KEPT, with its warning. One indexed read first,
+    # so the thousands of not-good non-members cost no write.
+    if not engine.one("SELECT 1 AS x FROM wallet_roster WHERE chain=? AND "
+                      "wallet=?", (ch, addr)):
         return None
-    if not engine.affected("DELETE FROM wallet_roster WHERE chain=? AND "
-                           "wallet=?", (ch, addr)):
-        return None
-    if silent is None:
-        silent = silent_now()
-    _event(ch, addr, REMOVED, cur.get("label"), j["label"], j["why"],
-           silent, t)
-    return REMOVED
+    return LAPSED if repo.roster_lapse(ch, addr, t, j["label"],
+                                       j["why"]) else None
 
 
 #: Every column `judge` reads. `activity_state` is the quiet route's
@@ -607,11 +649,16 @@ _VERDICT_COLS = ("chain, wallet, trader_quality, lifetime_quality, "
 
 @safe({"ok": False, "why": "the store did not answer"})
 def build(now: int | None = None) -> dict:
-    """The roster's COMPLETE build: every stored verdict judged at once and
-    the roster made to match, every change recorded SILENT, then the
-    baseline stamped at this verdict VERSION. Stored reads only (one read
-    of the verdicts, one of the roster); writes only the differences.
+    """The roster's COMPLETE build: every stored verdict judged at once,
+    every wallet good by the rule PROMOTED (recorded SILENT) unless the
+    owner removed it by hand, every member's warning brought up to date,
+    then the baseline stamped at this verdict VERSION. Stored reads only
+    (one read of the verdicts, one of the roster, one of the manual
+    removals); writes only the differences.
 
+    NEVER REMOVES (master prompt 6.2): `removed` is always 0 -- a member
+    under the rule is `lapsed`, kept with its warning. `held_out` counts
+    wallets good by the rule that the owner removed (never re-added).
     Refused while a re-assessment wave is running: a build over verdicts
     from two rule versions is not complete."""
     from data import wallet_verdicts as V
@@ -620,25 +667,42 @@ def build(now: int | None = None) -> dict:
     if b["state"] == WAVE:
         return {"ok": False, "why": "verdicts are still being re-assessed "
                                     "under the current rules"}
-    have = {(r["chain"], r["wallet"]): r.get("label") for r in engine.query(
-        "SELECT chain, wallet, label FROM wallet_roster") or []}
-    out = {"ok": True, "added": 0, "removed": 0, "kept": 0, "unknown": 0}
+    have = {(r["chain"], r["wallet"]): r for r in engine.query(
+        "SELECT chain, wallet, label, lapsed_at, lapsed_label, lapsed_why "
+        "FROM wallet_roster") or []}
+    manual = {(r["chain"], r["wallet"]) for r in engine.query(
+        "SELECT chain, wallet FROM wallet_roster_manual WHERE removed=1")
+        or []}
+    out = {"ok": True, "added": 0, "removed": 0, "kept": 0, "lapsed": 0,
+           "held_out": 0, "unknown": 0}
     for v in engine.query(f"SELECT {_VERDICT_COLS} FROM wallet_verdicts") or []:
         j = judge(v)
         key = (v["chain"], v["wallet"])
         if j["state"] == UNKNOWN:
             out["unknown"] += 1
         elif j["state"] == GOOD and key not in have:
-            if observe(v["chain"], v["wallet"], v, silent=True, now=t) == ADDED:
+            if key in manual:
+                out["held_out"] += 1
+                # Never re-added (roster_join refuses it); observe only
+                # ends the warning its removal kept (repo.roster_meets).
+                observe(v["chain"], v["wallet"], v, silent=True, now=t)
+            elif observe(v["chain"], v["wallet"], v, silent=True,
+                         now=t) == ADDED:
                 out["added"] += 1
         elif j["state"] == GOOD:
             out["kept"] += 1
-            if have[key] != j["label"]:
+            m = have[key]
+            if m.get("label") != j["label"] or m.get("lapsed_at") is not None:
                 observe(v["chain"], v["wallet"], v, silent=True, now=t)
         elif key in have:
-            if observe(v["chain"], v["wallet"], v, silent=True,
-                       now=t) == REMOVED:
-                out["removed"] += 1
+            # Kept, with its warning -- written only when it changed.
+            out["kept"] += 1
+            out["lapsed"] += 1
+            m = have[key]
+            why = str(j["why"])[:300] if j["why"] else None
+            if (m.get("lapsed_at") is None or m.get("lapsed_label")
+                    != j["label"] or m.get("lapsed_why") != why):
+                observe(v["chain"], v["wallet"], v, silent=True, now=t)
     _set_meta(BASELINE_KEY, f"{V.VERSION}:{t}", t)
     # A roster starting from nothing (a fresh store) starts its discovered
     # count here too: the build announces no wallet already good, and the
@@ -666,11 +730,15 @@ def last_digest_at() -> int | None:
 
 @safe(list)
 def pending(limit: int = PENDING_MAX) -> list[dict]:
-    """Unannounced, non-silent changes, oldest first."""
+    """Unannounced, non-silent changes the card may announce
+    (`ANNOUNCED_SQL`: promotions and the owner's manual changes), oldest
+    first. An automatic removal left pending from before permanent
+    membership is never read here: those announcements are retired."""
     return engine.query(
         "SELECT id, chain, wallet, change, ts, before_label, after_label, "
-        "why, kind FROM wallet_roster_events WHERE announced_at IS NULL "
-        "AND silent=0 ORDER BY id ASC LIMIT ?", (int(limit),)) or []
+        "why, kind, actor FROM wallet_roster_events WHERE announced_at IS NULL "
+        f"AND silent=0 AND {ANNOUNCED_SQL} ORDER BY id ASC LIMIT ?",
+        (int(limit),)) or []
 
 
 def net(events: list[dict]) -> list[dict]:
@@ -693,7 +761,8 @@ def net(events: list[dict]) -> list[dict]:
                     "change": last["change"], "at": int(last["ts"]),
                     "before": evs[0].get("before_label"),
                     "after": last.get("after_label"),
-                    "why": last.get("why"), "kind": last.get("kind")})
+                    "why": last.get("why"), "kind": last.get("kind"),
+                    "actor": last.get("actor")})
     return out
 
 
@@ -728,22 +797,244 @@ def against_roster(changes: list[dict]) -> list[dict] | None:
             if (c["change"] == ADDED) == ((c["chain"], c["wallet"]) in on)]
 
 
+#: The 90-day forms a member meeting the rule is warned about: a record
+#: turning, said before it costs the wallet the rule (never QUIET -- silence
+#: is not a weak record -- and never an unread form).
+WEAK_FORMS = ("WEAK", "FLAT")
+
+
+def warnings(m: dict | None) -> list[dict]:
+    """A member's warnings, ONE reading for the Good table and the wallet
+    page, from STORED columns only -- the roster row's lapse and the
+    verdict's 90-day form (`recent_form`, joined by the caller):
+      * {"kind": "lapsed", "text": "no longer meets the rule", "since",
+         "label", "why"} while its verdict is under the rule (since the
+         first pass that found it so; `judge`'s word and why);
+      * {"kind": "form", "text": "recent form weak" | "recent form flat"}
+         for a member still meeting the rule in a weak quarter (a lifetime
+         PROVEN wallet, say) -- not beside a lapse, whose why says more.
+    Nothing is invented: no lapse stored, no lapse warning; an unread form,
+    no form warning. Membership is not touched by any of it."""
+    m = m or {}
+    if m.get("lapsed_at") is not None:
+        if m.get("lapsed_basis") == LAPSED_ADDED_BACK:
+            # Added back already under the rule: WHEN it fell under is not
+            # known, so no "since" -- the add-back is not its start (the
+            # review). `at` is when it was found so.
+            return [{"kind": "lapsed", "text": "under the rule when added back",
+                     "since": None, "at": int(m["lapsed_at"]),
+                     "label": m.get("lapsed_label"),
+                     "why": m.get("lapsed_why")}]
+        return [{"kind": "lapsed", "text": "no longer meets the rule",
+                 "since": int(m["lapsed_at"]), "at": int(m["lapsed_at"]),
+                 "label": m.get("lapsed_label"), "why": m.get("lapsed_why")}]
+    form = str(m.get("recent_form") or "").upper()
+    if form in WEAK_FORMS:
+        return [{"kind": "form", "text": f"recent form {form.lower()}",
+                 "since": None, "label": form, "why": None}]
+    return []
+
+
+def warning_text(warns) -> str | None:
+    """`warnings` as ONE flat sentence for a file's cell or a hover line:
+    "no longer meets the rule since 2026-10-04 (UTC): <why>". None when
+    there is none -- an empty cell, never "ok"."""
+    out = []
+    for w in warns or []:
+        if not isinstance(w, dict):
+            continue
+        since = w.get("since")
+        day = (time.strftime("%Y-%m-%d", time.gmtime(int(since))) + " (UTC)"
+               if since else None)
+        out.append(f"{w.get('text') or ''}"
+                   + (f" since {day}" if day else "")
+                   + (f": {w['why']}" if w.get("why") else ""))
+    return "; ".join(x for x in out if x) or None
+
+
+@safe(None)
+def manual_of(chain: str, wallet: str) -> dict | None:
+    """The owner's manual-removal row for one wallet ({} when it has none),
+    None when the read failed."""
+    ch = (chain or "").strip().lower()
+    addr = norm_address(ch, wallet)
+    row = engine.one(
+        "SELECT removed, removed_at, removed_by, removed_note, restored_at, "
+        "restored_by, restored_note, label, reason, entered_at "
+        "FROM wallet_roster_manual WHERE chain=? AND wallet=?", (ch, addr))
+    if not row:
+        return {}
+    out = dict(row)
+    out["removed"] = bool(int(out.get("removed") or 0))
+    return out
+
+
 @safe(None)
 def membership(chain: str, wallet: str) -> dict | None:
     """ONE wallet's roster row, for its page header: {"good": True, "label",
-    "reason"} on the roster, {"good": False} off it, None when the read
-    raised. Read, never judged: the TABLE is what "good" means on every
-    surface, so the page header says what the Good wallets tab says. A
-    caller shows the trader-quality word when this is not GOOD -- never
+    "reason", "since", "warnings"} on the roster (`warnings`: a member
+    under the rule is still a member, said beside it), {"good": False,
+    "removed": {at, by, note, label} | None} off it -- `removed` when the
+    OWNER took it off (the page then offers "Add back") -- None when the
+    read raised. Read, never judged: the TABLE is what "good" means on
+    every surface, so the page header says what the Good wallets tab says.
+    A caller shows the trader-quality word when this is not GOOD -- never
     "not good", which a failed or empty read could not support."""
     ch = (chain or "").strip().lower()
     addr = norm_address(ch, wallet)
-    row = engine.one("SELECT label, reason FROM wallet_roster WHERE chain=? "
-                     "AND wallet=?", (ch, addr))
+    row = engine.one(
+        "SELECT r.label AS label, r.reason AS reason, r.entered_at AS "
+        "entered_at, r.lapsed_at AS lapsed_at, r.lapsed_label AS lapsed_label, "
+        "r.lapsed_why AS lapsed_why, r.lapsed_basis AS lapsed_basis, "
+        "v.recent_form AS recent_form "
+        "FROM wallet_roster r LEFT JOIN wallet_verdicts v ON v.chain = r.chain "
+        "AND v.wallet = r.wallet WHERE r.chain=? AND r.wallet=?", (ch, addr))
     if not row:
-        return {"good": False, "label": None, "reason": None}
+        man = manual_of(ch, addr)
+        removed = None
+        if man and man.get("removed"):
+            removed = {"at": man.get("removed_at"), "by": man.get("removed_by"),
+                       "note": man.get("removed_note"),
+                       "label": man.get("label")}
+        return {"good": False, "label": None, "reason": None,
+                "removed": removed,
+                # None when the manual table did not answer: the page then
+                # offers neither action rather than guess.
+                "removed_known": man is not None}
     return {"good": True, "label": row.get("label"),
-            "reason": row.get("reason")}
+            "reason": row.get("reason"), "since": row.get("entered_at"),
+            "warnings": warnings(row)}
+
+
+def _verdict_of(chain: str, wallet: str) -> dict | None:
+    """The wallet's STORED verdict row (`V.for_alert`, one indexed read), or
+    None when it has none or the read failed -- unknown, never not good."""
+    try:
+        from data import wallet_verdicts as V
+        return (V.for_alert(chain, [wallet]) or {}).get(wallet)
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet roster verdict]", type(e).__name__, str(e)[:100])
+        return None
+
+
+def _known_chain(chain: str) -> bool:
+    """One of the five chains (`audit.chains.BY_KEY`) -- a typed chain is
+    never stored as a manual action."""
+    from audit import chains as _chains
+    return chain in _chains.BY_KEY
+
+
+@safe(_STORE_DOWN)
+def remove(chain: str, wallet: str, *, by: str | None = BY_DASHBOARD,
+           note: str | None = None, now: int | None = None) -> dict:
+    """The owner's MANUAL "Remove from Good Wallets" (master prompt 6.2):
+    the ONE implementation the dashboard's buttons call. Through
+    `repo.roster_remove_manually` -- one transaction: the roster row goes,
+    the manual row records who / when / note (and keeps the row it took),
+    a REMOVED event (kind manual) is the change log and the Home card's
+    entry. Persists across every scan and recalculation: `observe` and
+    `build` never re-add the wallet; only `restore` does. Its history,
+    discovery records, verdict and trades stay."""
+    from data import repo
+    ch = (chain or "").strip().lower()
+    addr = norm_address(ch, wallet)
+    if not ch or not addr or not _known_chain(ch):
+        return {"ok": False, "reason": "unknown chain or address"}
+    t = int(now or _now())
+    got = repo.roster_remove_manually(ch, addr, t, by, note)
+    if got is None:
+        return dict(_STORE_DOWN)
+    if not got.get("removed"):
+        man = manual_of(ch, addr) or {}
+        return {"ok": False, "reason": (
+            "already removed from Good Wallets" if man.get("removed")
+            else "not on the Good Wallets roster")}
+    return {"ok": True, "chain": ch, "wallet": addr, "removed_at": t,
+            "label": got.get("label"), "by": by}
+
+
+@safe(_STORE_DOWN)
+def restore(chain: str, wallet: str, *, by: str | None = BY_DASHBOARD,
+            note: str | None = None, now: int | None = None) -> dict:
+    """The owner's explicit "Add back to Good Wallets": only a wallet the
+    owner REMOVED. Judged NOW from its stored verdict: good -> its current
+    word and reason; under the rule -> the word it had, with its warning
+    from the start -- since the warning the removal kept, or "under the
+    rule when added back" with no start date when none was kept (the
+    review: "since <now>" for a wallet ten days under it); no verdict ->
+    the word it had and no warning (unknown is not bad). An ADDED event
+    (kind manual) is written, and the card says "added back"."""
+    from data import repo
+    ch = (chain or "").strip().lower()
+    addr = norm_address(ch, wallet)
+    if not ch or not addr or not _known_chain(ch):
+        return {"ok": False, "reason": "unknown chain or address"}
+    t = int(now or _now())
+    j = judge(_verdict_of(ch, addr))
+    label = reason = lapsed = None
+    if j["state"] == GOOD:
+        label, reason = j["label"], j["why"]
+    elif j["state"] == NOT_GOOD:
+        lapsed = {"label": j["label"], "why": j["why"]}
+    got = repo.roster_restore_manually(ch, addr, t, by, note, label=label,
+                                       reason=reason, lapsed=lapsed)
+    if got is None:
+        return dict(_STORE_DOWN)
+    if not got.get("restored"):
+        return {"ok": False, "reason": (
+            "already on the Good Wallets roster" if good_member(ch, addr)
+            else "only a wallet removed by hand can be added back; "
+                 "the rule adds the others")}
+    return {"ok": True, "chain": ch, "wallet": addr, "restored_at": t,
+            "label": got.get("label"), "by": by,
+            "meets_rule": j["state"] == GOOD if j["state"] != UNKNOWN else None,
+            # The warning the row was written with, in `warnings`' words.
+            "warnings": warnings({"lapsed_at": got.get("lapsed_at"),
+                                  "lapsed_basis": got.get("lapsed_basis"),
+                                  "lapsed_label": (lapsed or {}).get("label"),
+                                  "lapsed_why": (lapsed or {}).get("why")})}
+
+
+@safe(None)
+def good_member(chain: str, wallet: str) -> bool | None:
+    ch = (chain or "").strip().lower()
+    return bool(engine.one("SELECT 1 AS x FROM wallet_roster WHERE chain=? "
+                           "AND wallet=?", (ch, norm_address(ch, wallet))))
+
+
+@safe(None)
+def removed_manually(chain: str | None = None,
+                     limit: int = REMOVED_LIST_MAX) -> dict | None:
+    """The wallets the owner removed and has not added back, newest first,
+    each with who / when / note and the word it had, and their nicknames:
+    the Good page's "Removed by you" list (its Add back buttons). {rows,
+    total}; None when the read failed -- never an empty list."""
+    ch = (chain or "").strip().lower() or None
+    where, args = ("AND chain=? ", (ch,)) if ch else ("", ())
+    total = int(engine.scalar(
+        f"SELECT COUNT(*) AS n FROM wallet_roster_manual WHERE removed=1 "
+        f"{where}", args, default=0) or 0)
+    rows = engine.query(
+        f"SELECT chain, wallet, removed_at, removed_by, removed_note, label, "
+        f"reason, entered_at FROM wallet_roster_manual WHERE removed=1 "
+        f"{where}ORDER BY removed_at DESC LIMIT ?",
+        (*args, max(1, min(int(limit or REMOVED_LIST_MAX), 500))))
+    if rows is None:
+        return None
+    rows = [dict(r) for r in rows]
+    names = _names([r["wallet"] for r in rows])
+    for r in rows:
+        r["nickname"] = names.get(r["wallet"])
+    return {"rows": rows, "total": total}
+
+
+@safe(None)
+def lapsed_count(chain: str | None = None) -> int | None:
+    """Members whose verdict no longer meets the rule (kept, warned)."""
+    where, args = ("AND chain=?", ((chain or "").lower(),)) if chain else ("", ())
+    return int(engine.scalar("SELECT COUNT(*) AS n FROM wallet_roster WHERE "
+                             f"lapsed_at IS NOT NULL {where}", args,
+                             default=0) or 0)
 
 
 @safe(None)
@@ -867,24 +1158,26 @@ def discovered(since: int, until: int) -> dict | None:
 
 
 def removed_as(change: dict, v: dict | None) -> str:
-    """A REMOVED change's section: the classification STORED on its event
-    (`kind`) -- every removal written since the column is demoted -- and,
-    for an event written before it (NULL), `legacy_quiet` over the current
-    verdict, so a 💤 the `.429` card announced or left pending stays one.
-    The ONE reading for the card and the dashboard's change log."""
+    """A REMOVED change's kind for the dashboard's change log: the
+    classification STORED on its event (`kind`) -- manual since permanent
+    membership, demoted before it -- and, for an event written before the
+    column (NULL), `legacy_quiet` over the current verdict, so a 💤 the
+    `.429` card announced or left pending stays one."""
     kind = change.get("kind")
-    if kind in (KIND_QUIET, KIND_DEMOTED):
+    if kind in (KIND_QUIET, KIND_DEMOTED, KIND_MANUAL):
         return kind
     return KIND_QUIET if legacy_quiet(v) else KIND_DEMOTED
 
 
-def _card_rows(changes: list[dict]) -> tuple[list, list, list]:
-    """The netted changes as the card's three change sections -- added,
-    demoted, quiet (`removed_as`: the stored classification, or for a
-    pre-column event `legacy_quiet`) -- each row with its nickname, its
-    stored record (`_ROW_FIELDS`) and, for an added wallet, where it was
-    found. One verdict read per chain, one nickname read, `found_from` once
-    per chain for the added."""
+def _card_rows(changes: list[dict]) -> tuple[list, list]:
+    """The netted changes as the card's two change sections -- added
+    (promoted, or added back by the owner: `manual`) and the owner's MANUAL
+    removals -- each row with its nickname, its stored record
+    (`_ROW_FIELDS`) and, for an added wallet, where it was found. An
+    automatic removal never reaches here (`pending` reads
+    `ANNOUNCED_SQL`); one that somehow did is left off the card, never
+    announced as a demotion. One verdict read per chain, one nickname
+    read, `found_from` once per chain for the added."""
     from data import wallet_verdicts as V
     by_chain: dict = {}
     for c in changes:
@@ -894,30 +1187,46 @@ def _card_rows(changes: list[dict]) -> tuple[list, list, list]:
         for w, v in (V.for_alert(ch, ws) or {}).items():
             verdicts[(ch, w)] = v
     src: dict = {}
+    under: dict = {}
     for ch in by_chain:
         ins = [c["wallet"] for c in changes
                if c["chain"] == ch and c["change"] == ADDED]
         for w, s in (_sources(ch, ins) if ins else {}).items():
             src[(ch, w)] = s
+        # An added wallet's stored warning NOW: one added back (or promoted
+        # and then fallen) under the rule was carded "added back · proven"
+        # (the review). A failed read is no warning -- the card then says
+        # what the event says, as before.
+        try:
+            for i in range(0, len(ins), 500):
+                part = ins[i:i + 500]
+                for r in engine.query(
+                        f"SELECT wallet, {', '.join(LAPSE_COLS)} FROM "
+                        f"wallet_roster WHERE chain=? AND wallet IN "
+                        f"({','.join('?' * len(part))}) AND lapsed_at IS "
+                        f"NOT NULL", (ch, *part)) or []:
+                    under[(ch, r["wallet"])] = warnings(r)
+        except Exception as e:                               # noqa: BLE001
+            print("[wallet roster card warnings]", type(e).__name__,
+                  str(e)[:100])
     names = _names([c["wallet"] for c in changes])
-    added, removed, quiet = [], [], []
+    added, removed = [], []
     for c in changes:
         key = (c["chain"], c["wallet"])
         v = verdicts.get(key) or {}
         row = {**c, "name": names.get(c["wallet"]),
+               "manual": c.get("kind") == KIND_MANUAL,
                **{f: v.get(f) for f in _ROW_FIELDS}}
         if c["change"] == ADDED:
             row["source"] = src.get(key)
+            row["under_rule"] = bool(under.get(key))
             added.append(row)
-        elif removed_as(c, v) == KIND_QUIET:
-            quiet.append(row)
-        else:
+        elif row["manual"]:
             removed.append(row)
     added.sort(key=lambda r: (r["realised_usd"] is None,
                               -(r["realised_usd"] or 0.0)))
     removed.sort(key=lambda r: r["at"])
-    quiet.sort(key=lambda r: r["at"])
-    return added, removed, quiet
+    return added, removed
 
 
 @safe(None)
@@ -935,8 +1244,8 @@ def mark_announced(ids: list, now: int) -> None:
 def prepare(now: int | None = None) -> dict:
     """Everything the update needs from the store, synchronously (the
     caller runs it in a thread): the baseline build when due, the interval
-    check, the pending changes netted and split (promoted / demoted /
-    quiet), the wallets newly judged since the cursor (`discovered`), and
+    check, the pending changes netted and split (promoted / removed by the
+    owner), the wallets newly judged since the cursor (`discovered`), and
     the card. Sends nothing."""
     from audit import render
     t = int(now or _now())
@@ -975,7 +1284,13 @@ def prepare(now: int | None = None) -> dict:
         mark_announced(ids, t)
         return {"state": "NETTED", "netted": len(ids),
                 "baseline": b["state"], "built": built}
-    added, removed, quiet = _card_rows(changes)
+    added, removed = _card_rows(changes)
+    if not added and not removed and not worth:
+        # Nothing the card may say (a change it does not announce): marked
+        # said, so it is never read again.
+        mark_announced(ids, t)
+        return {"state": "NETTED", "netted": len(ids),
+                "baseline": b["state"], "built": built}
     if disc:
         # A wallet promoted in this window is named once, as promoted.
         shown = {(r["chain"], r["wallet"]) for r in added}
@@ -985,14 +1300,15 @@ def prepare(now: int | None = None) -> dict:
     # page, where every wallet past the card's three is listed -- or, on a
     # card that is ONLY wallets newly judged, the worth-watching list they
     # are on.
-    page = ("good-wallets" if (added or removed or quiet)
-            else "worth-watching")
+    page = "good-wallets" if (added or removed) else "worth-watching"
+    # The members kept under the rule are counted apart: "N good now"
+    # counted a wallet the card itself had just called under the rule.
     text = render.roster_update_card(added, removed, good=good_count(),
+                                     lapsed=lapsed_count(),
                                      dashboard=_dashboard(page),
-                                     quiet=quiet, discovered=disc)
+                                     discovered=disc)
     return {"state": "READY", "baseline": b["state"], "built": built,
             "ids": ids, "added": len(added), "removed": len(removed),
-            "quiet": len(quiet),
             "discovered": disc.get("total") if disc else None,
             # The cursor moves to THIS read's end, and only once delivery
             # accepted the card that carried its count (`digest_pass`).
@@ -1036,8 +1352,7 @@ async def digest_pass(now: int | None = None, *, send=None) -> dict:
     if send is None:
         from services import wallet_alpha_alerts as A
         send = A.roster_update
-    counts = {k: prep.get(k) for k in ("added", "removed", "quiet",
-                                        "discovered")}
+    counts = {k: prep.get(k) for k in ("added", "removed", "discovered")}
     try:
         got = dict(await send(prep["text"], event=prep["event"],
                               meta=dict(counts)) or {})
@@ -1075,8 +1390,8 @@ def recent(chain: str | None = None, limit: int = RECENT_DEFAULT) -> dict:
     where, args = ("WHERE chain=? ", (ch,)) if ch else ("", ())
     rows = engine.query(
         f"SELECT id, chain, wallet, change, ts, before_label, after_label, "
-        f"why, silent, announced_at, kind FROM wallet_roster_events {where}"
-        f"ORDER BY ts DESC, id DESC LIMIT ?", (*args, n)) or []
+        f"why, silent, announced_at, kind, actor FROM wallet_roster_events "
+        f"{where}ORDER BY ts DESC, id DESC LIMIT ?", (*args, n)) or []
     names = _names([r["wallet"] for r in rows])
     legacy = _legacy_verdicts([r for r in rows if r["change"] == REMOVED
                                and not r.get("kind")])
@@ -1084,9 +1399,15 @@ def recent(chain: str | None = None, limit: int = RECENT_DEFAULT) -> dict:
     return {
         "ok": True,
         "good": good_count(ch),
+        # Members whose verdict is under the rule today: still members,
+        # each with its warning on the list. None when unreadable.
+        "lapsed": lapsed_count(ch),
         "baseline": b.get("state"),
         "last_digest_at": last_digest_at(),
         "interval_min": interval_s() // 60,
+        # The wallets the OWNER removed (the page's "Add back" list); None
+        # when it could not be read -- never "nobody was removed".
+        "removed_manually": removed_manually(ch),
         "events": [{"id": int(r["id"]), "chain": r["chain"],
                     "wallet": r["wallet"],
                     "nickname": names.get(r["wallet"]),
@@ -1095,6 +1416,8 @@ def recent(chain: str | None = None, limit: int = RECENT_DEFAULT) -> dict:
                     "after": r.get("after_label"), "why": r.get("why"),
                     "silent": bool(r.get("silent")),
                     "kind": r.get("kind"),
+                    "manual": r.get("kind") == KIND_MANUAL,
+                    "actor": r.get("actor"),
                     # The card's reading (`removed_as`: the stored
                     # classification, or `legacy_quiet` for an older row),
                     # so the page never says "Removed" where the Home group
@@ -1135,10 +1458,16 @@ def health(now: int | None = None) -> dict:
     out = {
         "good": good_count(),
         "added_24h": by.get(ADDED, 0),
+        # Only the owner removes a wallet now: these are manual removals.
         "removed_24h": by.get(REMOVED, 0),
+        "lapsed": lapsed_count(),
+        "removed_manually": int(engine.scalar(
+            "SELECT COUNT(*) AS n FROM wallet_roster_manual WHERE removed=1",
+            default=0) or 0),
         "pending": int(engine.scalar(
             "SELECT COUNT(*) AS n FROM wallet_roster_events "
-            "WHERE announced_at IS NULL AND silent=0", default=0) or 0),
+            f"WHERE announced_at IS NULL AND silent=0 AND {ANNOUNCED_SQL}",
+            default=0) or 0),
         "last_digest_at": last_digest_at(),
         "baseline": b.get("state"),
         "older_verdicts": b.get("older"),

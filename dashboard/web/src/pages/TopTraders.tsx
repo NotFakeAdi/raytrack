@@ -26,6 +26,7 @@ import { Column, DataTable } from "../components/DataTable";
 import { TrackButton } from "../components/TrackWalletModal";
 import { WalletRowActions } from "../components/WalletActions";
 import { NoRecord, type SetRow } from "../components/WalletSetTable";
+import { RosterWarnings } from "../components/RosterAction";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, DataState, Freshly, Prov, StaleNote, TokenLink, WalletLink,
@@ -80,6 +81,9 @@ interface Counts {
   tokens: number;
   traders: number;
   good: number;
+  /** Of the good: members kept on Good wallets UNDER the rule. Absent on
+   *  an older server. */
+  good_under_rule?: number;
   not_good: number;
   /** In the history-reading line, or read and waiting for its verdict. */
   checking: number;
@@ -186,7 +190,12 @@ function CountsLine({ c }: { c: Counts | null | undefined }) {
   return (
     <p className="muted small">
       From the top traders of {num(c.tokens)} scanned token{c.tokens === 1 ? "" : "s"}:{" "}
-      {num(c.good)} good · {num(c.not_good)} not good · {num(c.checking)} still being checked
+      {num(c.good)} good
+      {(c.good_under_rule ?? 0) > 0 && (
+        <span title="Kept on Good wallets (membership is permanent) though their record no longer meets the rule.">
+          {" "}({num(c.good_under_rule)} under the rule now)</span>
+      )}
+      {" "}· {num(c.not_good)} not good · {num(c.checking)} still being checked
       {c.not_read > 0 && (
         <span title="Never put in the history-reading line, so nothing is checking them yet — unknown, not 'not good'.">
           {" "}· {num(c.not_read)} not read yet</span>
@@ -211,7 +220,13 @@ export default function TopTraders() {
   const columns: Column<Row>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
       hint: "The address, and its nickname when one is set.",
-      cell: (r) => <WalletLink chain={r.chain} address={r.wallet} from="Top traders" /> },
+      // A member kept under the rule says so here too, as on Good wallets.
+      cell: (r) => (
+        <span className="stack">
+          <WalletLink chain={r.chain} address={r.wallet} from="Top traders" />
+          <RosterWarnings warnings={r.good_warnings} />
+        </span>
+      ) },
     { key: "chain", label: "Chain", sort: (r) => r.chain,
       cell: (r) => <Chain chain={r.chain} /> },
     { key: "found", label: "Found on",

@@ -507,15 +507,80 @@ Solana only: nothing streams EVM tracked wallets.
 `services/wallet_roster.py` is THE definition of a good wallet (`is_good` /
 `judge`), from STORED verdict columns only: trader quality CONSISTENT+ or
 lifetime PROVEN+ or the QUIET ROUTE, vetoed by DO_NOT_FOLLOW, POOR or
-`not_a_trader`; no verdict is UNKNOWN -- never added, never removed.
-`wallet_roster` is a CATEGORY over the one wallet store (one row per good wallet), never a second
-wallet list; leaving it deletes only that row. `refresh_verdicts` calls
+`not_a_trader`; no verdict is UNKNOWN -- never added, never warned.
+`judge` decides PROMOTION and a member's warning, NEVER removal (below).
+`wallet_roster` is a CATEGORY over the one wallet store (one row per
+PROMOTED wallet), never a second wallet list. `refresh_verdicts` calls
 `observe` after each write, compared against the ROSTER TABLE (a previous
 verdict may be in an older rules vocabulary). The roster TABLE is what
 "good" means everywhere a count is shown: All wallets' GOOD rows, a run's
 wallet check and the Good wallets tab all read it. A scan's wallet joins it
 as soon as its read lands (`wallet_backfill._verdict_after`), not when the
 10-minute sweep reaches it. Traps:
+- **MEMBERSHIP IS PERMANENT (owner, 2026-10-14, master prompt 6.2: "NEVER
+  automatically remove a promoted wallet").** Membership is distinct from
+  today's quality. No sweep, rules wave, `build`, cleanup, retention or
+  dormancy pass deletes a roster row: `observe` on a member whose verdict
+  no longer meets the rule returns LAPSED and `repo.roster_lapse` stores
+  the warning on the row (`lapsed_at` = the FIRST pass that found it under
+  the rule, kept across passes; `lapsed_label` / `lapsed_why` = `judge`'s
+  word and why, kept current) -- no event, no card; `repo.roster_meets`
+  clears it when the rule is met again. `build` counts `lapsed` and
+  `held_out`, and its `removed` is always 0. `warnings(row)` is the ONE
+  reading (the Good row's `good_warnings`, the wallet page's
+  `quality.roster.warnings`): "no longer meets the rule since <date>: <why>"
+  or, for a member still meeting it in a WEAK / FLAT quarter, "recent form
+  weak/flat" -- nothing invented for an unread form. An ALERT reads
+  `roster_label` NULL for a lapsed member (`V.for_alert`): a card says what
+  the wallet is today. The funnel compares the replay with members meeting
+  the rule (`lapsed_at IS NULL`) and says `roster_lapsed` apart.
+  `test_refresh_verdicts_promotes_a_wallet_and_never_takes_it_off_the_roster`,
+  `test_owner_a_member_under_the_rule_is_kept_with_its_warning_...`.
+  The adversarial review's rules, each with a `test_review_roster_*`:
+  - `lapsed_basis` says what `lapsed_at` IS: NULL = the pass that found it
+    (a start date), `added_back` = added back already under the rule --
+    "under the rule when added back", `since` None. Every reader handing
+    `warnings` a row selects `LAPSE_COLS`.
+  - A warning is said on EVERY surface that calls a member good:
+    `_verdict_states` carries `verdict_warnings` (All wallets, a run's
+    `good_wallets[].warnings`, the walk panel), `trader_counts`
+    `good_under_rule`, the dormant split keeps it on the Good / Proven side
+    with `roster_warnings` and a "roster: ..." decided-by line, and the Good
+    / discovered / dormant-split exports have a warning column
+    (`warning_text`).
+  - The card: an added row whose roster row is lapsed NOW (`under_rule`,
+    `_card_rows`) is "added back · under the rule" (or "promoted · under
+    the rule now"), its word only as "was X"; the meta is "N on Good
+    Wallets, M under the rule" (`lapsed_count`), never "N good now" over
+    lapsed members.
+- **Only the OWNER removes a wallet, and the rule never puts it back.**
+  `remove` / `restore` are the ONE implementation (dashboard POST
+  `/wallets/{chain}/{address}/roster/remove|restore`, a 409 with the
+  service's sentence on a refusal). `repo.roster_remove_manually` is one
+  transaction: the roster row goes, `wallet_roster_manual` (one row per
+  wallet, its CURRENT state: `removed` 1/0, who/when/note of each side, and
+  the label/reason/entered_at it took -- nothing destroyed) and a REMOVED
+  event (kind `manual`, `actor` "dashboard") are written. `repo.roster_join`
+  (every automatic promotion) refuses a wallet with `removed`=1 inside the
+  same transaction as its INSERT, and `build` holds those out
+  (`held_out`); `_verdict_states` calls one NOT_GOOD `REMOVED_LABEL`, never
+  "joining the roster". `restore` (only a wallet removed by hand) judges
+  now: good -> today's word; under the rule -> the word it had plus the
+  warning from the start; an ADDED event kind `manual`. The wallet's
+  verdict, trades, registry row and discovery records are never touched.
+  Manual events are exempt from `retention.prune_roster_events`.
+  `test_owner_a_wallet_removed_by_hand_stays_off_through_every_sweep_...`.
+  The review's rules: the manual row keeps the roster row's warning
+  (`lapsed_*`) and the FIRST promotion's `entered_at` (a second removal
+  never overwrites it); `restore` under the rule reuses the kept warning's
+  start, else `LAPSED_ADDED_BACK`. A store that did not answer is
+  `unavailable` -> 503 (a refusal stays 409); the routes run the
+  transaction in `asyncio.to_thread` and evict the wallet's cached pages.
+  A removed wallet is out of every "not on the roster" list too
+  (`wallet_roster.REMOVED_SQL` in `watch_sql` and `promising_sql`: no
+  Worth watching row, no promising Helius pages), and the funnel counts a
+  removed wallet the replay calls good as `held_out_by_owner`, out of
+  `replayed_not_on_roster` and `agrees` (`_removed_keys`).
 - **The quiet route (owner, 2026-10-14, the funnel's counterfactual B:
   "Good / Proven Dormants").** `quiet_route(v)` = `is_silent` (QUIET, or
   an UNKNOWN 90 days on a wallet DORMANT now or at an assessment inside
@@ -541,7 +606,8 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   and `assessed_at` too (`build`'s `_VERDICT_COLS`, `V.ALERT_COLUMNS`,
   `wallet_discovery._VERDICT_COLS`, the funnel's `_VCOLS` / `scenario`
   row, which passes the STORED mark and the replay's time) or a DORMANT
-  wallet with unread 90 days is judged not good and the build removes it.
+  wallet with unread 90 days is judged not good and the build warns it
+  (it removed it before permanent membership).
   A stored row `judge` calls GOOD with no roster row yet (between a deploy
   and the wave/build) is NOT_JUDGED "good on the new rules, joining the
   roster at the next pass" on every found-wallet surface, never NOT_GOOD.
@@ -570,6 +636,18 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   window is nothing), three entries (CARD SYSTEM v3) shared by the kinds
   below, one first to each kind that has any, so a removal is never
   pushed off.
+- **PROMOTIONS AND MANUAL REMOVALS ONLY (master prompt 6.2, SUPERSEDES the
+  four kinds below for new events).** `pending()` and /health's `pending`
+  read `ANNOUNCED_SQL` -- every ADDED, and a REMOVED only with `kind`
+  manual -- so an automatic DEMOTED / went-quiet event left pending by the
+  old rules is never carded, never counted in "−N", never marked announced
+  (it stays in the change log as it was; `removed_as` / `legacy_quiet`
+  still read old rows). 🟢 "added back" is the owner's re-addition; 🔴
+  "removed manually · was <word> · <note>" (the note a tail, dropped
+  whole when it does not fit). A window whose changes the card may not say
+  is marked said (`NETTED`). The silent baseline still prevents floods.
+  `test_owner_the_home_card_names_promotions_and_manual_removals_only`.
+  The history of the old kinds follows.
 - **Four kinds, one card (owner, 2026-10-14: "distinguish newly
   discovered, promoted, demoted").** PROMOTED 🟢 (an ADDED event, with
   where it was found -- `_sources`, the first `found_from` entry of a
@@ -593,7 +671,7 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   against the roster NOW (`against_roster`): a pending REMOVED whose
   wallet a silent wave re-added is dropped (and an ADDED whose wallet is
   gone), never carded as "now promising · was consistent"
-  (`test_a_good_wallet_whose_lifetime_fell_while_quiet_is_announced_as_demoted`,
+  (`test_a_good_wallet_whose_lifetime_fell_while_quiet_stays_warned_never_carded`,
   `test_a_pending_quiet_removal_from_before_the_quiet_route_...`); NEW 👁️
   (below). Do NOT wire
   WALLET_PROMOTED / WALLET_RETIRED / NEW_WALLET_CANDIDATE for these: they
@@ -662,7 +740,11 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   group read is `groups_error` and an ungrouped list, never "other".
   `grouped=False` skips it (the roster route's count). `judge` never reads
   any of it.
-- **The Top traders tab is `good_top_traders`** = `members(GOOD,
+- **The Top traders page is `good_top_traders`** (HIDDEN since the master
+  prompt of 2026-10-14, section 6 -- off the Wallets strip, still routed;
+  a top trader is a SOURCE: All wallets' Found as filter and Good
+  wallets' Top traders section, whose rows say "top trader on $X (#3 of
+  30)") = `members(GOOD,
   found="top_traders", order="pnl", horizon="30d")` (best play total desc,
   unknown last) + `trader_counts`: over every trader play, distinct tokens
   and wallets, judged by `_verdict_states` -- good / not good / checking
@@ -738,6 +820,14 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   row ("holder+watch", "trader+watch") or alone ("watch", worth NOT read,
   never $0). `found_as` is "+"-joined in `FOUND_PARTS` order; the filter is
   part membership; `found_counts` is inclusive.
+- **TRACKED is a role on the same filter** (master prompt section 6:
+  "a visible source/role filter (holder / top trader / watch / tracked
+  ...)"): `found_as=tracked` lists the rows whose (chain, wallet) somebody
+  tracks now (`_tracked_pairs`, `personal.tracked_addresses(chain)` per
+  listed chain, read per page -- never part of `found_as`, never cached);
+  `tracked_count` is its chip. Unreadable -> no rows + `error`, count None,
+  and the export's meta `complete` False with the error -- never "nobody
+  is tracked".
 
 ### Tracked-wallet cards: the record, the thread, exits, transfers
 

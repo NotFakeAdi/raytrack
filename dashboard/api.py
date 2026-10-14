@@ -2739,6 +2739,84 @@ def wallets_roster(chain: str | None = None,
     return out
 
 
+# The owner's MANUAL roster actions (master prompt 6.2): membership is
+# permanent, so the only way a wallet leaves Good wallets is this button,
+# behind a confirmation naming the wallet -- and the only way one the owner
+# removed comes back is "Add back". Both go through the ONE service
+# (`wallet_roster.remove` / `restore`, written by `data/repo.py`); who is
+# recorded as "dashboard", with the optional note. A refusal (not on the
+# roster, not removed by hand) is a 409 saying why; a store that did not
+# answer is a 503 (it is ours, not the wallet's state); nothing
+# half-written. The transaction runs in a worker thread: on the event loop
+# it held every other request behind the store's one lock (the review).
+
+async def _roster_note(request: Request) -> str | None:
+    body = await _track_body(request)
+    note = body.get("note")
+    return str(note)[:300] if isinstance(note, str) and note.strip() else None
+
+
+def _roster_answer(got: dict, chain: str, address: str, refused: str) -> dict:
+    """The manual action's answer, and the cached pages it changed. The
+    wallet page (`wallet-intel`, 15s) kept saying "good · proven" with
+    Remove in its menu after a Remove -- a second press got 409 "already
+    removed" (the review) -- so every cached response naming the wallet
+    goes, as the other wallet-changing routes do. Case-folded: the page's
+    key holds the address as the URL spelled it (a checksummed EVM path),
+    and evicting one extra entry costs a rebuild, missing one costs a
+    stale page."""
+    if not got.get("ok"):
+        raise HTTPException(503 if got.get("unavailable") else 409,
+                            got.get("reason") or refused)
+    names = {a.lower() for a in (address, got.get("wallet")) if a}
+    for k in [k for k in list(_RESPONSE_CACHE)
+              if any(a in str(k).lower() for a in names)]:
+        _RESPONSE_CACHE.pop(k, None)
+    # And All wallets' 30s list, whose rows carry the verdict ("REMOVED BY
+    # YOU" / GOOD) and whose key does not name the wallet.
+    try:
+        from services import wallet_discovery as _wd
+        _wd._DISCOVERED_CACHE.clear()
+    except Exception:                                        # noqa: BLE001
+        pass
+    # And the Dormant page's 600s split, which files a wallet Good / Proven
+    # by roster membership: it kept a removed wallet on "on Good wallets as
+    # proven" for ten minutes (the fix review).
+    try:
+        from services import dormant as _dm
+        _dm.clear_split_cache()
+    except Exception:                                        # noqa: BLE001
+        pass
+    return got
+
+
+@router.post("/wallets/{chain}/{address}/roster/remove")
+async def wallet_roster_remove(chain: str, address: str, request: Request,
+                               authorization: str | None = Header(default=None)):
+    """Remove from Good Wallets, by hand. Keeps the wallet's history,
+    discovery records and trades; never re-added automatically."""
+    import asyncio as _asyncio
+    _auth(authorization)
+    from services import wallet_roster as _wr
+    note = await _roster_note(request)
+    got = await _asyncio.to_thread(_wr.remove, chain, address, by="dashboard",
+                                   note=note)
+    return _roster_answer(got, chain, address, "not removed")
+
+
+@router.post("/wallets/{chain}/{address}/roster/restore")
+async def wallet_roster_restore(chain: str, address: str, request: Request,
+                                authorization: str | None = Header(default=None)):
+    """Add back to Good Wallets: only a wallet removed by hand."""
+    import asyncio as _asyncio
+    _auth(authorization)
+    from services import wallet_roster as _wr
+    note = await _roster_note(request)
+    got = await _asyncio.to_thread(_wr.restore, chain, address, by="dashboard",
+                                   note=note)
+    return _roster_answer(got, chain, address, "not added back")
+
+
 # ---- wallet check ----
 #
 # The 2026-10-10 report: "no button to run a quick check from all the
@@ -3599,7 +3677,8 @@ def discovery_wallets(chain: str | None = None, order: str = "recent",
     """Every wallet Discovery found, once each -- the Wallets page's
     default view: top holders, (.399) the top 30 traders of every token
     a /scan or Discovery run walked and (the 2026-10-10 report) every
-    wallet a /watch alert named, `found_as` all / holder / trader / watch,
+    wallet a /watch alert named, `found_as` all / holder / trader / watch /
+    tracked (the role filter: listed wallets somebody tracks),
     `verdict` all / good / not_good / not_judged and `group` (the holder's
     scan-time type), all filtered on the server."""
     _auth(authorization)

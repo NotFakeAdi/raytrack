@@ -18,6 +18,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { TrackButton } from "../components/TrackWalletModal";
+import { RosterWarnings, type RosterWarning } from "../components/RosterAction";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import { REFRESH, useLive, useRefresh, type Freshness } from "../lib/refresh";
 import { scrollBehavior } from "../lib/motion";
@@ -173,6 +174,9 @@ interface GoodTrader {
  *  position) -- for the run's lead section. */
 type GoodRef = string | { chain?: string | null; wallet: string; nickname?: string | null;
                           label?: string | null; why?: string | null;
+                          /** Kept on Good wallets under the rule, or in a
+                           *  weak quarter (`wallet_roster.warnings`). */
+                          warnings?: RosterWarning[] | null;
                           role?: "traders" | "holders" | string;
                           also_holder?: boolean;
                           trader?: GoodTrader | null;
@@ -692,11 +696,17 @@ function PlayGoodWallets({ check, chain, runId, walk = false }: {
       <TrackButton chain={c} address={w} />
     </span>
   );
-  const why = (g: { label?: string | null; why?: string | null }) => (
-    <span key="y" className="small" title={g.why ?? undefined}>
-      {g.label ? <b>{String(g.label).replace(/_/g, " ").toLowerCase()}</b> : null}
-      {g.label && g.why ? " · " : null}
-      {g.why ?? (g.label ? null : <span className="muted">on the good-wallet roster</span>)}
+  // The member's warning under its reason: one kept under the rule read
+  // as qualifying on its old reason alone (the review).
+  const why = (g: { label?: string | null; why?: string | null;
+                    warnings?: RosterWarning[] | null }) => (
+    <span key="y" className="stack">
+      <span className="small" title={g.why ?? undefined}>
+        {g.label ? <b>{String(g.label).replace(/_/g, " ").toLowerCase()}</b> : null}
+        {g.label && g.why ? " · " : null}
+        {g.why ?? (g.label ? null : <span className="muted">on the good-wallet roster</span>)}
+      </span>
+      <RosterWarnings warnings={g.warnings} />
     </span>
   );
   /** "None good yet — 4 still being checked" / "None of 12 passed". */

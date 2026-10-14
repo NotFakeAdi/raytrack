@@ -421,6 +421,11 @@ class _Tally:
         self.vetoed_passing = {}
         self.good = {"replayed": 0, "on_roster": 0, "stored": 0,
                      "replayed_not_on_roster": 0, "on_roster_not_replayed": 0,
+                     # Good by the replay, off the roster because the OWNER
+                     # removed it (`wallet_roster_manual`): the owner's
+                     # decision working, never "a lasting gap is a bug"
+                     # (the review), and never re-added by itself.
+                     "held_out_by_owner": 0,
                      # How each replayed good wallet got there (`judge`'s
                      # route): trader quality, lifetime PROVEN, or quiet.
                      "by_route": {}}
@@ -474,7 +479,7 @@ class _Tally:
                 cum[s] += 1
 
     def add(self, key: tuple, r: dict, stored: dict | None,
-            on_roster: bool) -> None:
+            on_roster: bool, held_out: bool = False) -> None:
         self.examined += 1
         real, x = r["real"], r["x"]
         ev = real["evidence"]
@@ -509,7 +514,9 @@ class _Tally:
         self.good["replayed"] += good
         self.good["on_roster"] += on_roster
         self.good["stored"] += _wr.judge(stored or {})["state"] == _wr.GOOD
-        self.good["replayed_not_on_roster"] += good and not on_roster
+        self.good["held_out_by_owner"] += good and not on_roster and held_out
+        self.good["replayed_not_on_roster"] += (good and not on_roster
+                                                and not held_out)
         self.good["on_roster_not_replayed"] += on_roster and not good
         if good:
             _inc(self.good["by_route"], real["route"] or "unknown")
@@ -619,7 +626,12 @@ def _stored() -> dict:
             f"SELECT COUNT(*) FROM wallet_verdicts v WHERE {where}",
             tuple(args), default=0) or 0),
         "by_evidence": by,
-        "roster_total": _wr.good_count(),
+        # The members meeting the rule (what the replay is compared with);
+        # `roster_lapsed` are kept by permanent membership, said apart.
+        "roster_total": int(engine.scalar(
+            "SELECT COUNT(*) FROM wallet_roster WHERE lapsed_at IS NULL",
+            default=0) or 0),
+        "roster_lapsed": _wr.lapsed_count(),
     }
 
 
@@ -679,8 +691,23 @@ def _selected(limit: int) -> list:
 
 
 def _roster_keys() -> set:
+    """The members MEETING the rule today: membership is permanent (master
+    prompt 6.2), so a member under the rule (`lapsed_at`) stays on the
+    roster by design -- compared with the replay it would read as a lasting
+    gap ("a bug") when it is the owner's rule working."""
     return {(r["chain"], r["wallet"]) for r in engine.query(
-        "SELECT chain, wallet FROM wallet_roster") or []}
+        "SELECT chain, wallet FROM wallet_roster WHERE lapsed_at IS NULL")
+        or []}
+
+
+def _removed_keys() -> set:
+    """The wallets the OWNER removed from Good Wallets and has not added
+    back: good by the replay and off the roster on purpose, so they are
+    counted as `held_out_by_owner` -- compared as a gap, every manual
+    removal of a still-good wallet read as "a bug" (the review)."""
+    return {(r["chain"], r["wallet"]) for r in engine.query(
+        "SELECT chain, wallet FROM wallet_roster_manual WHERE removed=1")
+        or []}
 
 
 def _history_classes(keys: list) -> dict | None:
@@ -754,6 +781,7 @@ def run(now: int | None = None, *, max_n: int | None = None,
         cut_why.append(f"ROSTER_FUNNEL_MAX ({cap:,}) reached; the thinnest "
                        f"records were left out")
     roster = _roster_keys()
+    removed = _removed_keys()
     # Too large to read: decided from the STORED count, before any read.
     keep = []
     too_large = 0
@@ -795,7 +823,7 @@ def run(now: int | None = None, *, max_n: int | None = None,
                     apart["refused"] += 1
                     continue
                 tally.add((ch, addr), rec, stored_by.get(addr),
-                          (ch, addr) in roster)
+                          (ch, addr) in roster, (ch, addr) in removed)
         except Exception as e:                               # noqa: BLE001
             # A failed batch is UNREAD -- never a failed gate.
             failed_batches += 1
@@ -810,10 +838,14 @@ def run(now: int | None = None, *, max_n: int | None = None,
     hist["by_class"] = _history_classes(tally.history_keys)
     g = dict(tally.good)
     g["roster_total"] = stored["roster_total"]
+    g["roster_lapsed"] = stored.get("roster_lapsed")
     g["roster_not_examined"] = (None if stored["roster_total"] is None else
                                 max(0, stored["roster_total"] - g["on_roster"]))
-    g["agrees"] = g["replayed"] == g["on_roster"] and not (
-        g["replayed_not_on_roster"] or g["on_roster_not_replayed"])
+    # The owner's removals are good by the replay and off the roster by
+    # design: out of the comparison, said apart.
+    g["agrees"] = ((g["replayed"] - g["held_out_by_owner"]) == g["on_roster"]
+                   and not (g["replayed_not_on_roster"]
+                            or g["on_roster_not_replayed"]))
     g["why"] = None if g["agrees"] else (
         "the replay and the roster disagree: a stored verdict older than the "
         "wallet's newest trades (or its TTL) is re-judged by the 10-minute "

@@ -210,6 +210,21 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # `wallet_roster.legacy_quiet` reads those -- a guess written into old
     # rows would re-label an announced 💤.
     ("wallet_roster_events", "ADD COLUMN kind TEXT_"),
+    # Permanent membership (owner, 2026-10-14): a member under the rule
+    # keeps its row with a stored warning, and a manual change says who.
+    # NO DATA_BACKFILL: NULL is "meets the rule" / "an automatic change".
+    ("wallet_roster", "ADD COLUMN lapsed_at INT_"),
+    ("wallet_roster", "ADD COLUMN lapsed_label TEXT_"),
+    ("wallet_roster", "ADD COLUMN lapsed_why TEXT_"),
+    ("wallet_roster_events", "ADD COLUMN actor TEXT_"),
+    # What a stored warning's time IS, and the warning a manual removal
+    # keeps for an add-back (the review: "since <today>" after an add-back
+    # of a wallet under the rule for days). NULL basis = a pass found it.
+    ("wallet_roster", "ADD COLUMN lapsed_basis TEXT_"),
+    ("wallet_roster_manual", "ADD COLUMN lapsed_at INT_"),
+    ("wallet_roster_manual", "ADD COLUMN lapsed_label TEXT_"),
+    ("wallet_roster_manual", "ADD COLUMN lapsed_why TEXT_"),
+    ("wallet_roster_manual", "ADD COLUMN lapsed_basis TEXT_"),
 
     # ---- metrics ---- entry quality per buy (section 14), persistence
     # (17), exit efficiency, and the aggregate's version; see the schema.

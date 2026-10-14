@@ -2589,6 +2589,26 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
   gap: var(--space-2, 8px); white-space: nowrap; }
 .wr-one { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.25; }
 .wr-one > b { font-variant-numeric: tabular-nums; }
+/* Good wallets (master prompt, 2026-10-14): the SELECTED window's win rate
+   leads, the other two small beneath it; a member's warning and how it was
+   found sit under its reason; the row's actions stay on one line. */
+.wr-main { display: flex; flex-direction: column; align-items: flex-end;
+  line-height: 1.25; white-space: nowrap; }
+.wr-main > b { font-variant-numeric: tabular-nums; font-size: var(--fs-md); }
+.wr-others { display: inline-flex; gap: 8px; font-size: var(--fs-xs); color: var(--muted); }
+.gw-prov { font-size: var(--fs-sm); color: var(--dim); max-width: 32ch; white-space: normal; }
+.gw-warn { font-size: var(--fs-sm); color: var(--warn); max-width: 32ch; white-space: normal;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+/* The reason column keeps room to read: auto layout squeezed it to a
+   word per line beside eleven columns. */
+.gw-why { min-width: 26ch; }
+.gw-actions { display: inline-flex; gap: 4px; align-items: center; flex-wrap: nowrap; }
+button.danger-text { color: var(--bad); }
+button.danger-text:hover { color: var(--bad); background: var(--bad-soft); }
+.roster-who { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 8px; }
+/* The remove / add-back confirmation: the Track modal's shell, narrower --
+   a name, one sentence, a note and two buttons. */
+.tw-modal.roster-dialog { width: min(440px, 100%); }
 .compact-selects > select { max-width: 170px; }
 .compact-selects > label { color: var(--muted); font-size: var(--fs-sm); }
 /* ---- platform ---- */

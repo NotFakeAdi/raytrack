@@ -2150,20 +2150,67 @@ CREATE TABLE IF NOT EXISTS wallet_verdicts (
 )"""
 
 # The GOOD-WALLET ROSTER (`services/wallet_roster.py`): one row per wallet
-# whose STORED verdict is good today, and nothing else. It is a category
-# over the one wallet store (wallets + wallet_verdicts), never a second
-# wallet list: a wallet that stops being good loses this row and keeps
-# every other row it has -- its registry entry, verdict, trades and plays.
-# `label` is the quality word it is good on, kept current while it stays
-# good, so a removal can say what it WAS. Bounded by the population.
+# PROMOTED to the Good Wallets roster. It is a category over the one wallet
+# store (wallets + wallet_verdicts), never a second wallet list. MEMBERSHIP
+# IS PERMANENT (owner, 2026-10-14, master prompt 6.2: "NEVER automatically
+# remove a promoted wallet"): no verdict sweep, rules wave, build, cleanup
+# or retention deletes a row; only the owner's manual removal does
+# (`wallet_roster_manual`). `label` / `reason` are the quality word and why
+# it earned its place, kept current while it meets the rule. `lapsed_*`
+# is the stored warning while it does NOT: since when (the first pass that
+# found it under the rule, kept across passes), the word `judge` gave and
+# its why -- all NULL again once it meets the rule. `lapsed_basis` says
+# what `lapsed_at` IS: NULL = the pass that first found it under the rule
+# (a start date), 'added_back' = the owner added it back already under the
+# rule and no start is known (the review: an add-back printed "since
+# <today>" for a wallet under the rule for ten days). Bounded by the
+# population.
 TABLES["wallet_roster"] = """
 CREATE TABLE IF NOT EXISTS wallet_roster (
-  chain       TEXT_ NOT NULL,
-  wallet      TEXT_ NOT NULL,
-  entered_at  INT_ NOT NULL,
-  label       TEXT_,
-  reason      TEXT_,
-  updated_at  INT_ NOT NULL,
+  chain         TEXT_ NOT NULL,
+  wallet        TEXT_ NOT NULL,
+  entered_at    INT_ NOT NULL,
+  label         TEXT_,
+  reason        TEXT_,
+  updated_at    INT_ NOT NULL,
+  lapsed_at     INT_,
+  lapsed_label  TEXT_,
+  lapsed_why    TEXT_,
+  lapsed_basis  TEXT_,
+  PRIMARY KEY (chain, wallet)
+)"""
+
+# The owner's MANUAL roster actions (master prompt 6.2): one row per wallet
+# ever removed from Good Wallets by hand, its CURRENT state -- `removed` 1
+# while it is off and must never be re-added automatically, 0 once it was
+# added back -- with who, when and the optional note of each side, and the
+# roster row it took away (`label`, `reason`, `entered_at`, and its stored
+# warning `lapsed_*`) so a removal destroys nothing: an add-back reuses the
+# warning's start, and `entered_at` is the FIRST promotion's, never
+# overwritten by a later removal (the review: the add-back time replaced
+# it, and the promotion event that also had it is pruned at six months).
+# Every action is ALSO a `wallet_roster_events` row (kind 'manual',
+# `actor`), the change log. Written only by `data/repo.py`; bounded by the
+# population, kept for good.
+TABLES["wallet_roster_manual"] = """
+CREATE TABLE IF NOT EXISTS wallet_roster_manual (
+  chain          TEXT_ NOT NULL,
+  wallet         TEXT_ NOT NULL,
+  removed        BOOL_ NOT NULL DEFAULT 1,
+  removed_at     INT_ NOT NULL,
+  removed_by     TEXT_,
+  removed_note   TEXT_,
+  restored_at    INT_,
+  restored_by    TEXT_,
+  restored_note  TEXT_,
+  label          TEXT_,
+  reason         TEXT_,
+  entered_at     INT_,
+  updated_at     INT_ NOT NULL,
+  lapsed_at      INT_,
+  lapsed_label   TEXT_,
+  lapsed_why     TEXT_,
+  lapsed_basis   TEXT_,
   PRIMARY KEY (chain, wallet)
 )"""
 
@@ -2186,10 +2233,14 @@ CREATE TABLE IF NOT EXISTS wallet_roster_events (
   why           TEXT_,
   silent        BOOL_ NOT NULL DEFAULT 0,
   announced_at  INT_,
-  -- promoted | demoted (| quiet): the classification decided when the
-  -- change was written, so a card never re-labels it from a later verdict.
-  -- NULL on rows written before the column (`wallet_roster.legacy_quiet`).
-  kind          TEXT_
+  -- promoted | demoted (| quiet) | manual: the classification decided when
+  -- the change was written, so a card never re-labels it from a later
+  -- verdict. NULL on rows written before the column (`legacy_quiet`).
+  -- Since permanent membership (2026-10-14) a REMOVED is only ever manual;
+  -- demoted / quiet rows are history and render as they were.
+  kind          TEXT_,
+  -- Who made a MANUAL change ('dashboard'); NULL for the automatic ones.
+  actor         TEXT_
 )"""
 
 # The ONE human label for a wallet (section 38). Keyed by the address alone:

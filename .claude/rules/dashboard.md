@@ -323,9 +323,17 @@ redesign. For EVERY wallet, in order (`test_the_wallet_page_is_one_concise_scree
   route); an unreached, unexplained verdict row is left out (`Axis`); the
   provider's 30 days and unbacked proceeds are `OutsideLedger`.
 
-**The Wallets workspace is four tabs.** All wallets (`wallets`) | Good
-wallets (`good-wallets`) | Top traders (`top-traders`, the GOOD wallets found
-among a scanned token's top traders) | Tracked. More holds the RESEARCH views -- Dormant,
+**The Wallets workspace is THREE tabs (the master prompt, 2026-10-14,
+section 6: "Do not make a separate Top Traders primary navigation
+category").** All wallets (`wallets`) | Good wallets (`good-wallets`) |
+Tracked. Top traders (`top-traders`) is `hidden` like Operators -- still
+routed, in Ctrl+K and in `pages:` -- because a top trader is a SOURCE:
+All wallets' Found as chips (holders / top traders / from watches, plus
+the TRACKED role, `found_as=tracked`, its count `tracked_count`, an
+unreadable tracking store said as an error, never "none") and Good
+wallets' Top traders section, each row saying "top trader on $X (#3 of
+30)" (`play` / `plays` from `found_groups`). The four-tab history
+follows. More holds the RESEARCH views -- Dormant,
 Freshies, Whales (with its Rich tab), Worth watching (`worth-watching`) --
 then the P&L leaderboard (`top-wallets`, renamed so "top traders" means only
 a play's top 30) and Candidates (the 2026-10-11 spec: "More: Dormant,
@@ -338,6 +346,41 @@ Rankings and Behaviour -- off the strip AND the More menu (the spec: not
 primary navigation), still in `WORKSPACES.wallets.pages` (ops/qa.py reads
 it; the More menu is that order's `secondary` pages), still routed and in
 Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
+- **Good wallets membership is PERMANENT; only the owner removes** (master
+  prompt 6.2, see `services.md`). A member whose record no longer meets
+  the rule stays, its warning under the reason (`RosterWarnings` over the
+  row's `good_warnings`, the wallet header's warn badge over
+  `quality.roster.warnings`); the header counts `lapsed` apart. Remove is
+  a row action (Track / Open / Remove, `goodActions`) AND in the wallet
+  page's ••• menu (`MoreMenu`, `roster.good`); Add back is the wallet
+  page's ••• menu for `roster.removed` and the folded "Removed by you"
+  list (`removed_manually` on the roster read -- null said, never an empty
+  list). Both are `RosterButton` -> `RosterDialog` (portalled `tw-modal`,
+  focus trapped, Escape out), which NAMES the wallet, says what happens,
+  takes an optional note and posts `rosterPath` (a test holds it to the
+  API's routes); a 409 is shown in the dialog. The change log says
+  "Removed by you" / "Added back" for kind `manual` and keeps old rows as
+  they were. The routes EVICT every cached response naming the wallet
+  (`_roster_answer`, case-folded) and All wallets' list: the wallet page's
+  15s `wallet-intel` copy kept offering Remove after a Remove, and the
+  second press was a 409 (the review). A member's warning is drawn on
+  EVERY surface that calls it good, from the server's one reading
+  (`RosterWarnings`): All wallets' Verdict (`verdict_warnings`), a play's
+  good wallets (`warnings`), Top traders (`good_warnings`, and
+  `good_under_rule` in the counts line) and the dormant split's wallet
+  cell (`roster_warnings`).
+- **The Good table is the master prompt's section 7 (SUPERSEDES the
+  compact "every column visible, no selector" bullet below):** wallet +
+  nickname, chain, why it's good (word + reason + provenance "top trader
+  on $X (#3 of 30)" / "a notable holder a scan kept" + warning), win rate
+  for the SELECTED window (the 30D / 60D / 90D `Segmented` in `controls`,
+  URL `horizon` in KEEPS_PAGE: the column's header, value AND sort; the
+  other two small beneath; a dash with its why, never 0%), realised P&L
+  (lifetime, the window's beneath), trades · tokens, consistency,
+  behaviour, characteristics, last activity, actions. Evidence, trader,
+  confidence, follow, worth, good since, first tx and observations are
+  `secondary` in Columns under `tableId="good-wallets-v2"`. No Order, no
+  blurb, no note; sections stay.
 - **Good wallets is the roster and NOTHING else** (`members("GOOD")`, total
   = `wallet_roster.good_count()`, the only set announced; the 2026-10-11
   spec: "Do NOT mix unqualified candidates or merely promising wallets").
@@ -355,7 +398,7 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   said, never silent). A column sort orders INSIDE a section, never across.
   Found both ways = once, under Top traders, an "also a holder" chip.
   Display only: the rows are the roster whatever the group.
-- **The Top traders tab is ONE table** (same report: "only show top trader
+- **The Top traders page (hidden since 2026-10-14) is ONE table** (same report: "only show top trader
   good wallets, not to scan top traders ... why would I need 2 plays or 3
   plays? ... keep it very simple"): `/wallets/top-traders` =
   `members(GOOD, found="top_traders", order="pnl")` -- wallet, chain, found
@@ -376,9 +419,9 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   tiles, holder tables, the walk's table) is inside ONE collapsed
   `<details className="run-more">` "Show every wallet from this scan" --
   kept, not deleted. Find defaults to both (the served `default`).
-- **SUPERSEDED (owner, 2026-10-14: "minimize everything ... everything
-  has to be visible when I open the actual wallet category"):** the Good
-  table is now ONE compact set, every column visible, no chooser (no
+- **HISTORY, superseded by the section-7 table above (owner, earlier on
+  2026-10-14: "minimize everything ... everything has to be visible when
+  I open the actual wallet category"):** the Good table was ONE compact set, every column visible, no chooser (no
   `tableId`), no secondary columns, no Order, no blurb, no note: wallet
   (chain dot, "also a holder"), why it's good, win rate 30D · 60D · 90D
   (each row's OWN three windows, `records` from `_attach_records`, a dash

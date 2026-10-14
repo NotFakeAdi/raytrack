@@ -479,10 +479,13 @@ SPLIT_TTL = 600
 _split_cache: dict = {}
 
 
-def _split_decide(c: dict, q: dict | None, roster=None) -> dict:
+def _split_decide(c: dict, q: dict | None, roster=None, *,
+                  warnings=None) -> dict:
     """One wallet's side, verdict and the evidence lines that decided it.
     `roster` is its good-roster label (on Good wallets), "" when the roster
-    was read and it is not on it, None when unknown."""
+    was read and it is not on it, None when unknown; `warnings` the
+    member's stored warnings (`wallet_roster.warnings`), said in the
+    evidence and carried as `roster_warnings`."""
     decided, missing = [], []
     good_re = c.get("cohort") in ("best", "good")
     bad_re = c.get("cohort") == "bad"
@@ -502,6 +505,11 @@ def _split_decide(c: dict, q: dict | None, roster=None) -> dict:
         good_ledger = True
         decided.append(f"roster: on Good wallets as "
                        f"{str(roster).replace('_', ' ').lower()}")
+        warned = _wr_text(warnings)
+        if warned:
+            # Kept on Good wallets (membership is permanent), never as if
+            # it met the rule: the warning is part of what decided it.
+            decided.append(f"roster: {warned}")
     if q:
         tq, ev = q.get("trader_quality"), q.get("evidence_state")
         conc = q.get("concerns") or []
@@ -528,7 +536,16 @@ def _split_decide(c: dict, q: dict | None, roster=None) -> dict:
     # What is missing is said only where it is the answer: a BAD or a
     # CONFLICTING wallet is decided, just not in its favour.
     return {"side": side, "verdict": verdict, "decided_by": decided,
-            "missing": missing if verdict == "UNPROVEN" else []}
+            "missing": missing if verdict == "UNPROVEN" else [],
+            "roster_warnings": list(warnings or []) if roster else []}
+
+
+def _wr_text(warnings) -> str | None:
+    """The roster's flat warning sentence (`wallet_roster.warning_text`)."""
+    if not warnings:
+        return None
+    from services import wallet_roster as _wr
+    return _wr.warning_text(warnings)
 
 
 #: The owner's names for the two sides (the 2026-10-14 brief).
@@ -615,12 +632,15 @@ def _coverage_for(rows: list) -> bool:
 
 
 def _roster_of(by_chain: dict, verdicts: dict | None) -> dict | None:
-    """{(chain, wallet): roster label} for the examined wallets on the
-    good-wallet ROSTER -- one read per chain per 500, the table the Good
-    wallets page counts. When the table will not answer, the roster's ONE
-    rule (`wallet_roster.judge`) over each replayed verdict instead, so the
-    side is still the Good wallets rule, never a second one. None when
-    neither can be read."""
+    """{(chain, wallet): {"label", "warnings"}} for the examined wallets on
+    the good-wallet ROSTER -- one read per chain per 500, the table the Good
+    wallets page counts -- with each member's stored warning
+    (`wallet_roster.warnings`): a member kept UNDER the rule sat on the
+    Good / Proven side with nothing said (the review). It stays there
+    (membership is permanent, as on Good wallets) and says so. When the
+    table will not answer, the roster's ONE rule (`wallet_roster.judge`)
+    over each replayed verdict instead, so the side is still the Good
+    wallets rule, never a second one. None when neither can be read."""
     from services import wallet_roster as _wr
     out: dict = {}
     try:
@@ -629,10 +649,12 @@ def _roster_of(by_chain: dict, verdicts: dict | None) -> dict | None:
             for i in range(0, len(part_all), 500):
                 part = part_all[i:i + 500]
                 for r in engine.query(
-                        "SELECT wallet, label FROM wallet_roster WHERE "
-                        f"chain=? AND wallet IN ({','.join('?' * len(part))})",
-                        (ch, *part)) or []:
-                    out[(ch, r["wallet"])] = r.get("label") or "GOOD"
+                        f"SELECT wallet, label, {', '.join(_wr.LAPSE_COLS)} "
+                        "FROM wallet_roster WHERE chain=? AND wallet IN "
+                        f"({','.join('?' * len(part))})", (ch, *part)) or []:
+                    out[(ch, r["wallet"])] = {
+                        "label": r.get("label") or "GOOD",
+                        "warnings": _wr.warnings(r)}
         return out
     except Exception as e:                                   # noqa: BLE001
         print("[dormant split roster]", type(e).__name__, str(e)[:100])
@@ -641,7 +663,7 @@ def _roster_of(by_chain: dict, verdicts: dict | None) -> dict | None:
     for key, q in verdicts.items():
         j = _wr.judge(q)
         if j["state"] == _wr.GOOD:
-            out[key] = j["label"] or "GOOD"
+            out[key] = {"label": j["label"] or "GOOD", "warnings": []}
     return out
 
 
@@ -694,8 +716,10 @@ def _split_build(chain: str | None) -> dict:
     for c in examined:
         key = (c["chain"], norm_address(c["chain"], c["wallet"]))
         q = None if verdicts is None else verdicts.get(key)
-        d = _split_decide(c, q, None if roster is None
-                          else roster.get(key, ""))
+        member = None if roster is None else roster.get(key) or {}
+        d = _split_decide(c, q, None if member is None
+                          else member.get("label", ""),
+                          warnings=(member or {}).get("warnings"))
         if verdicts is None:
             d["missing"] = [m for m in d["missing"]
                             if not m.startswith("no recorded trades")]

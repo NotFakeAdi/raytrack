@@ -3,19 +3,23 @@
 // §33, and the sentence that decides the whole design: **do not turn this into
 // a raw transaction feed.** So the rows are selected by THRESHOLD, not by
 // recency — an event that would not make somebody look does not appear, however
-// recent it is. The thresholds are printed at the top rather than hidden in
+// recent it is. The thresholds are on the feed's info tip rather than hidden in
 // the service, because a feed whose bar nobody can see is a feed nobody can
 // calibrate against.
+//
+// Track A of the owner's UX brief (2026-10-14): the page leads with a summary
+// strip -- each kind's count for the window (`/intel/alpha` `counts`, the
+// same bars as the rows), every tile a filter -- and each event reads WHAT
+// happened, WHO and WHICH TOKEN, WHY IT MATTERS, and DELIVERY (the alert's
+// room, or how a sighting that never was a card reached the feed). A failed
+// read is said as a failure, never as a quiet week.
 //
 // The Activity page is still the firehose. This is the opposite of it.
 
 import { useLayoutEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { useLive } from "../lib/refresh";
-import {
-  Body, Chain, Freshly, Panel, Signal, TokenLink, WalletLink,
-  ago, stamp, usd,
-} from "../lib/ui";
+import { Body, Freshly, Panel, StaleNote, ago, stamp, usd } from "../lib/ui";
 import ChainTabs from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -23,6 +27,10 @@ import { Segmented } from "../components/Segmented";
 import { useRefresh } from "../lib/refresh";
 import { useObserved, useReviewed } from "../lib/reviewed";
 import ClearFilters from "../components/ClearFilters";
+import {
+  DeliveryCell, EventList, FeedTiles, GoodWord, WhatTag, WhoCell,
+  type Category, type Delivery, type Tile, type Tone,
+} from "../components/EventFeed";
 
 interface Event {
   kind: string;
@@ -45,23 +53,30 @@ interface Event {
   wallet_b?: string;
   relation?: string;
   confidence?: string;
+  /** Where it went (`wallet_intel.alpha_delivery`). */
+  delivery?: Delivery;
+  /** The Good roster's word for the wallet; absent is "not on it". */
+  roster?: { label: string; under_rule: boolean } | null;
 }
 
-// An event's KIND is a category, so it is a tag, not a status badge: the
-// old map painted "high-score signal" green and "whale event" amber, and
-// green/amber/red mean ok/degraded/failed and money, nothing else. The one
-// kind with a category hue of its own is the whale.
-const KIND_CLASS: Record<string, string> = {
-  WHALE_EVENT: "cat-whale",
-};
-
+// WHAT happened, as a word and the colour of what it means. A kind is a
+// category, so the whale keeps its category hue (text only); a large buy
+// is money in; the dashboard's own decisions are quiet.
 const LABEL: Record<string, string> = {
-  HIGH_SCORE_SIGNAL: "High-score signal",
-  LARGE_POSITION: "Large position",
-  WHALE_EVENT: "Whale event",
+  HIGH_SCORE_SIGNAL: "Strong signal",
+  LARGE_POSITION: "Large buy",
+  WHALE_EVENT: "Whale entered",
   NEW_CANDIDATE: "New candidate",
-  PROMOTION: "Promotion",
-  RELATIONSHIP: "Relationship",
+  PROMOTION: "Promoted",
+  RELATIONSHIP: "Linked wallets",
+};
+const KIND_TONE: Record<string, Tone | Category> = {
+  HIGH_SCORE_SIGNAL: "info",
+  LARGE_POSITION: "ok",
+  WHALE_EVENT: "whale",
+  NEW_CANDIDATE: "info",
+  PROMOTION: "muted",
+  RELATIONSHIP: "muted",
 };
 
 const SPANS: [string, number][] = [
@@ -70,13 +85,17 @@ const SPANS: [string, number][] = [
   ["30d", 2592000],
 ];
 
-const FILTER_KEYS = ["span", "chain", "kind", "min_signal", "min_worth"] as const;
+const FILTER_KEYS = ["span", "chain", "kind", "min_signal", "min_worth", "delivery"] as const;
 
 export default function Alpha() {
   const [, peek] = usePeek();
   const [span, setSpan] = useUrlNumber("span", 604800);
   const [chain] = useUrlState<string>("chain", "");
   const [kind, setKind] = useUrlState<string>("kind", "");
+  // An alert card vs feed only. A READ filter, sent to the server like the
+  // rest: applied to the page's rows here, it left every kind tile counting
+  // events the list did not show (the Track A review).
+  const [delivery, setDelivery] = useUrlState<string>("delivery", "", ["", "card", "feed"]);
   // Part 24: floors that can only RAISE the feed's bar, applied by the
   // database read -- an event with no score or no worth is excluded by a
   // floor, never treated as zero.
@@ -118,20 +137,28 @@ export default function Alpha() {
   if (kind) p.set("kind", kind);
   if (minSignal) p.set("min_signal", minSignal);
   if (minWorth) p.set("min_worth", minWorth);
+  if (delivery) p.set("delivery", delivery);
   // THE SORT GOES TO THE SERVER. Every alpha query ends in a LIMIT, so the
   // order decides which rows exist at all -- sorting here reordered the
   // eighty most RECENT rows and called the top one the biggest buy of the
   // week. The client sort below stays, because the six kinds are merged
   // from six queries and the merge still has to be ordered.
   if (sort !== "recent") p.set("order", sort);
+  // No `isEmpty`: the feed says which empty it is -- a quiet window, or a
+  // delivery filter that matches none of the events listed.
   const live = useLive<{
+    ok?: boolean;
+    reason?: string | null;
+    /** A refusal's backend detail (an exception's class): collapsed. */
+    detail?: string | null;
     rows: Event[];
+    counts?: Record<string, number> | null;
+    /** Events by delivery, inside the kind filter / without it. */
+    events?: { card: number; feed: number } | null;
+    events_all?: { card: number; feed: number } | null;
     thresholds: Record<string, number>;
     excluded_kinds?: Record<string, string>;
-  }>(
-    `/intel/alpha?${p}`,
-    { interval: 45, isEmpty: (d) => !(d as { rows: unknown[] }).rows?.length },
-  );
+  }>(`/intel/alpha?${p}`, { interval: 45 });
   const th = live.data?.thresholds;
   // WHICH TYPES THE FLOORS HAVE RULED OUT. Three of the six events carry
   // no alert-time signal and two carry no wallet worth, so a floor on
@@ -142,44 +169,69 @@ export default function Alpha() {
   // reason, which is the rule that a control which cannot fire must not
   // be offered.
   const excluded = live.data?.excluded_kinds ?? {};
+  const counts = live.data?.counts;
+  // A refusal counts nothing: its tiles are "—", never 0.
+  const refused = !!live.data && live.data.ok === false;
+  const rows = live.data?.rows ?? [];
+  // Every tile is what pressing it lists, counted by the server inside the
+  // OTHER group's filter: a kind under the delivery filter (`counts`), a
+  // delivery class under the kind filter (`events`), All under the
+  // delivery filter alone (`events_all`). Unknown is "—", never 0.
+  const ea = refused ? null : live.data?.events_all;
+  const ev = refused ? null : live.data?.events;
+  const pick = (e: { card: number; feed: number } | null | undefined) =>
+    e ? (delivery === "card" ? e.card : delivery === "feed" ? e.feed : e.card + e.feed) : null;
+
+  // The strip: each kind's count over the window, a kind a floor rules out
+  // disabled with its reason, a kind with nothing in the window left out
+  // unless it is the filter in force.
+  const kindTiles: Tile[] = [
+    { key: "", label: "All events", n: pick(ea), tone: "accent",
+      hint: "One event can clear several bars; it is listed once, carrying its other reasons." },
+    ...Object.entries(LABEL)
+      .filter(([k]) => k === kind || !!excluded[k] || !counts || (counts[k] ?? 0) > 0)
+      .map(([k, label]) => ({
+        key: k, label, n: excluded[k] ? null : counts?.[k],
+        tone: KIND_TONE[k] === "muted" ? "muted" : KIND_TONE[k],
+        disabled: excluded[k],
+      } as Tile)),
+  ];
+  const deliveryTiles: Tile[] = [
+    { key: "card", label: "Alert cards", n: ev?.card, tone: "ok",
+      hint: "An alert card the judges sent; each row names its room" },
+    { key: "feed", label: "Feed only", n: ev?.feed, tone: "muted",
+      hint: "Never a Telegram card: a sighting, a candidate, a status change" },
+  ];
+  const narrowed = !!(kind || delivery || minSignal || minWorth);
 
   return (
     <>
       <div className="page-head">
         <h1>Alpha</h1>
-        <span className="sub">The high-value feed — only the events worth interrupting for. The operator stream is on Activity.</span>
         <span className="spacer" />
         <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />
+        <p className="sub">The few events worth interrupting for. Everything quieter is on Activity.</p>
       </div>
+      {/* A refresh that failed says so above what it kept (stale is not
+          live, and not empty either). */}
+      <StaleNote reads={[{ what: "the alpha feed", ...live }]} />
+
+      <FeedTiles groups={[
+        { label: "What happened", value: kind, onPick: setKind, tiles: kindTiles },
+        { label: "Delivery", value: delivery, onPick: setDelivery, tiles: deliveryTiles,
+          note: "An alert card names the room it reached; every other event lives on the dashboard and was never a card." },
+      ]} />
 
       <div className="filters">
        <div className="filter-row">
         <Segmented label="Time" value={String(span)}
                    onChange={(v) => setSpan(Number(v))}
                    options={SPANS.map(([l, sec]) => [String(sec), l.toUpperCase()] as [string, string])} />
-        <label>Chain</label>
         <ChainTabs />
-        <span className="spacer" />
-        {/* Pausing is the app-wide clock, not a second one for this page:
-            a feed that kept polling while the button said paused would be
-            the worst of both. */}
-        <button className={paused ? "warn" : ""} onClick={() => setPaused(!paused)}
-                aria-pressed={paused}>
-          {paused ? "▶ Resume live" : "⏸ Pause live"}
-        </button>
-        <button disabled={!reviewed.unread} onClick={reviewed.markAll}>
-          Mark all reviewed{reviewed.unread ? ` · ${reviewed.unread}` : ""}
-        </button>
-       </div>
-       <div className="filter-row">
-        <Segmented label="Type" value={kind} onChange={setKind}
-                   options={[["", "All"], ...Object.entries(LABEL)
-                     .map(([k, l]) =>
-                       [k, l, excluded[k]] as [string, string, string | undefined])]} />
-        <span className="spacer" />
         {/* Outside the fold, so a floor set inside it still shows as a chip. */}
         <ClearFilters keys={FILTER_KEYS}
-                      labels={{ min_signal: "signal ≥", min_worth: "worth ≥" }} />
+                      labels={{ min_signal: "signal ≥", min_worth: "worth ≥",
+                                delivery: "delivery" }} />
        </div>
        {/* The floors and the order, folded: open whenever one is set, so a
            filter that is narrowing the feed is never out of sight. */}
@@ -200,25 +252,85 @@ export default function Alpha() {
 
       {/* The bar is the feed's own definition, so it sits on the feed as
           its info tip rather than as a fourth row of the filter band. */}
+      {/* The feed's own actions sit on the feed, so the filters are one
+          row (at 1120 "Mark all reviewed" sat alone on a second line).
+          Pausing is the app-wide clock, not a second one for this page: a
+          feed that kept polling while the button said paused would be the
+          worst of both. */}
       <Panel title="Feed"
              note={th ? `Bar: signal ≥ ${th.min_signal} · buy ≥ ${usd(th.min_buy_usd)} · ` +
                `wallet worth ≥ ${usd(th.min_worth_usd)}. Anything quieter is on Activity.`
-               : undefined}>
-        <Body
-          live={live}
-          empty="Nothing has cleared the bar in this window. That is a quiet market or a quiet watchlist — the Activity page shows whether anything else is moving."
-        >
-          {(d) => (
+               : undefined}
+             actions={<>
+               <button className={`tiny${paused ? " warn" : ""}`} onClick={() => setPaused(!paused)}
+                       aria-pressed={paused}>
+                 {paused ? "▶ Resume live" : "⏸ Pause live"}
+               </button>
+               <button className="tiny" disabled={!reviewed.unread} onClick={reviewed.markAll}>
+                 Mark all reviewed{reviewed.unread ? ` · ${reviewed.unread}` : ""}
+               </button>
+             </>}>
+        {refused ? (
+          // A failed read is a failure, said first; the backend's detail is
+          // collapsed (the review: "the feed could not be read
+          // (RuntimeError)" led with the class).
+          <div className="load-error" role="alert">
+            <p>Could not read the alpha feed.</p>
+            <p className="muted small">
+              {live.data?.reason ?? "the server refused"}. Nothing is counted until it reads again.
+            </p>
+            <button className="ghost tiny" onClick={live.reload}>Retry</button>
+            {live.data?.detail && (
+              <details>
+                <summary>Technical details</summary>
+                <code>{live.data.detail}</code>
+              </details>
+            )}
+          </div>
+        ) : (
+        <Body live={live}>
+          {() => rows.length ? (
             <FeedList
-              rows={d.rows}
+              rows={rows}
               sort={sort}
               reviewed={reviewed}
               peek={peek}
             />
+          ) : narrowed ? (
+            <div className="empty-explained">
+              <p className="empty-title">No event in this window matches these filters.</p>
+              <p className="muted">The feed was read; the tiles above count what each filter lists.</p>
+            </div>
+          ) : (
+            <div className="empty-explained">
+              <p className="empty-title">Nothing has cleared the bar in this window.</p>
+              <p className="muted">
+                That is a quiet market or a quiet watchlist, not a failure: the feed
+                was read. The Activity page shows whether anything else is moving.
+              </p>
+            </div>
           )}
         </Body>
+        )}
       </Panel>
     </>
+  );
+}
+
+/** WHY IT MATTERS, in one line: the event's own reason, the bars it also
+ *  cleared, the signal at the alert, and the wallet's Good-roster word. */
+function Why({ e }: { e: Event }) {
+  return (
+    <span className="ev-why-line">
+      <b>{e.why}</b>
+      {(e.also ?? []).map((a) => <span key={a}> · {a}</span>)}
+      {e.signal_score != null && e.kind !== "HIGH_SCORE_SIGNAL" && (
+        // A number, not a verdict: every row here already cleared the
+        // bar, so a green cut at a typed 70 said nothing.
+        <span title="signal at the alert"> · signal {e.signal_score.toFixed(0)}</span>
+      )}
+      {e.roster && <> · <GoodWord roster={e.roster} /></>}
+    </span>
   );
 }
 
@@ -251,65 +363,33 @@ function FeedList({ rows, sort, reviewed, peek }: {
   });
 
   return (
-            <ul className="feed">
-              {ordered
-                .map((e, i) => (
-                  <li
-                    key={i}
-                    className={`feed-row ${e.wallet ? "clickable" : ""}`
-                      + (reviewed.isNew(e.ts) ? " unread" : "")}
-                    // A row opens a quick view and the feed stays put: the
-                    // alert when the event IS one, otherwise the wallet.
-                    onClick={
-                      e.chain && e.alert_id
-                        ? (ev) => {
-                            if ((ev.target as HTMLElement).closest("a,button")) return;
-                            peek("alert", e.chain!, String(e.alert_id));
-                          }
-                        : e.wallet && e.chain
-                          ? (ev) => {
-                              if ((ev.target as HTMLElement).closest("a,button")) return;
-                              peek("wallet", e.chain!, e.wallet!);
-                            }
-                          : undefined
-                    }
-                  >
-                    <span className="f-when" title={stamp(e.ts)}>
-                      {ago(e.ts)} ago
-                    </span>
-                    <span className={`chip ${KIND_CLASS[e.kind] ?? ""}`}>
-                      {LABEL[e.kind] ?? e.kind}
-                    </span>
-                    {e.chain && <Chain chain={e.chain} />}
-                    {e.wallet && e.chain && (
-                      <WalletLink chain={e.chain} address={e.wallet}
-                                  from={e.alert_id ? `alert:${e.alert_id}` : "alpha"} />
-                    )}
-                    {e.token && e.chain && (
-                      <TokenLink chain={e.chain} token={e.token} symbol={e.symbol} />
-                    )}
-                    {e.alert_type && <Signal kind={e.alert_type} />}
-                    {e.signal_score != null && (
-                      // A number, not a verdict: every row here already cleared
-                      // the bar, so a green cut at a typed 70 said nothing.
-                      <b className="f-score" title="signal at the alert">
-                        {e.signal_score.toFixed(0)}
-                      </b>
-                    )}
-                    <span className="f-why">{e.why}</span>
-                    {(e.also ?? []).map((a) => (
-                      <span key={a} className="muted small">
-                        · {a}
-                      </span>
-                    ))}
-                    {e.alert_id ? (
-                      <Link to={`/admin/alerts/${e.alert_id}`} className="f-link"
-                            onClick={(ev) => ev.stopPropagation()}>
-                        alert →
-                      </Link>
-                    ) : null}
-                  </li>
-                ))}
-            </ul>
+    <EventList
+      label="Alpha events"
+      rows={ordered.map((e, i) => ({
+        key: i,
+        unread: reviewed.isNew(e.ts),
+        // A row opens a quick view and the feed stays put: the alert when
+        // the event IS one, otherwise the wallet.
+        onOpen: e.chain && e.alert_id
+          ? () => peek("alert", e.chain!, String(e.alert_id))
+          : e.wallet && e.chain
+            ? () => peek("wallet", e.chain!, e.wallet!)
+            : undefined,
+        when: <span className="ev-when" title={stamp(e.ts)}>{ago(e.ts)} ago</span>,
+        what: <WhatTag label={LABEL[e.kind] ?? e.kind} tone={KIND_TONE[e.kind] ?? "muted"} />,
+        who: e.chain ? (
+          <WhoCell chain={e.chain} wallet={e.wallet} token={e.token} symbol={e.symbol}
+                   from={e.alert_id ? `alert:${e.alert_id}` : "alpha"}
+                   more={e.wallet_b
+                     ? <span className="muted small">↔ {e.wallet_b.slice(0, 4)}…{e.wallet_b.slice(-4)}</span>
+                     : null} />
+        ) : null,
+        why: <Why e={e} />,
+        delivery: <DeliveryCell d={e.delivery} />,
+        aux: e.alert_id ? (
+          <Link to={`/admin/alerts/${e.alert_id}`}>alert →</Link>
+        ) : null,
+      }))}
+    />
   );
 }

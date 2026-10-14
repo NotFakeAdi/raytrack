@@ -1263,18 +1263,63 @@ def alpha_excluded(min_signal=None, min_worth=None) -> dict:
     return out
 
 
-@safe([])
-def alpha(limit: int = 40, since_ts: int | None = None,
-          chain: str | None = None, kind: str | None = None,
-          min_signal: float | None = None,
-          min_worth: float | None = None,
-          order: str = "recent") -> list:
-    """The high-value events, and only those.
+def _dash_usd(v) -> str:
+    """Dollars in the dashboard's own words (`lib/ui.tsx` `usd`): $38.0K,
+    $2.40M. Alpha's WHY line printed "$38,000 · wallet worth $2,400,000"
+    beside Wallet Alerts and the alert's own page saying $38.0K / $2.40M
+    for the same buy (the Track A review, 2026-10-14)."""
+    f = float(v)
+    s, a = ("-" if f < 0 else ""), abs(f)
+    if a >= 1e9:
+        return f"{s}${a / 1e9:.2f}B"
+    if a >= 1e6:
+        return f"{s}${a / 1e6:.2f}M"
+    if a >= 1e3:
+        return f"{s}${a / 1e3:.1f}K"
+    if a >= 100:
+        return f"{s}${a:.0f}"
+    return f"{s}${a:.2f}"
 
-    One query per event kind, each with its own bar, merged and sorted. A
-    single query with an OR of five conditions would be shorter and would make
-    the bars impossible to read or change independently -- and these bars are
-    the entire product decision.
+
+#: A status a person moved a wallet to, in words (the Track A review: the
+#: raw enum "moved to WATCHER - repeat early buyer" was the row's WHY).
+_STATUS_WORDS = {"CANDIDATE": "made a candidate", "WATCHER": "made a watcher",
+                 "INTERESTING": "marked interesting"}
+#: The judge's alert types, in words, for "signal 84 on a whale alert".
+_ALERT_WORDS = {"whale": "a whale alert", "dormant": "a dormant-wallet alert",
+                "fresh": "a fresh-wallet alert",
+                "dormant_whale": "a dormant-whale alert",
+                "dormant_fresh": "a dormant fresh-wallet alert",
+                "smart_money": "a smart-money alert"}
+
+#: The two delivery classes the feed filters and counts by: an event that IS
+#: an alert card (its room is on the row), and one that never was a card.
+ALPHA_DELIVERY = ("card", "feed")
+
+
+def _alpha_reads(since_ts: int | None = None, chain: str | None = None,
+                 kind: str | None = None, min_signal: float | None = None,
+                 min_worth: float | None = None,
+                 order: str = "recent",
+                 delivery: str | None = None) -> list[tuple]:
+    """Each kind's read, as (KIND, columns, FROM...WHERE body, binds, ORDER
+    BY, shape, event key). THE ONE DEFINITION OF EVERY BAR: `alpha` selects
+    rows with it and `alpha_counts` / `alpha_event_counts` count with it
+    (the page's summary tiles, Track A 2026-10-14) -- two copies of a WHERE
+    clause would be two feeds that disagree about what cleared the bar.
+    The event key is `alpha`'s merge key as columns, so a UNION of the
+    reads counts EVENTS exactly as the feed lists them.
+
+    `delivery` ("card" / "feed") is the Delivery tiles' filter, applied in
+    the READ like every other filter (the review: applied to the page's rows
+    in the browser, it left every kind tile counting events the list did not
+    show). An alert card is a sighting with an alert row; the three kinds
+    that are never a card are feed only.
+
+    One query per event kind, each with its own bar. A single query with an
+    OR of five conditions would be shorter and would make the bars
+    impossible to read or change independently -- and these bars are the
+    entire product decision.
 
     Filters narrow the READ, never the rows after it: `chain` applies to every
     kind (it used to reach only the three observation kinds, so a Solana-only
@@ -1282,18 +1327,6 @@ def alpha(limit: int = 40, since_ts: int | None = None,
     queries entirely, and the two floors can only RAISE a bar. A floor on a
     value an event does not carry excludes the event rather than treating the
     missing value as zero.
-
-    AND SO DOES THE SORT. Every query here ends `ORDER BY ... DESC LIMIT ?`,
-    so the LIMIT decides which rows exist at all. The page offered "Biggest
-    buy" and "Strongest" and applied them in the browser, to the eighty
-    most RECENT rows the server had already cut -- so the biggest buy of
-    the week was listed only if it also happened to be recent, and the
-    sort silently meant "biggest of the newest eighty". The order has to
-    be in the SQL for the LIMIT to keep the right rows.
-
-    `order` is "recent" (the default), "signal" or "buy". The three
-    observation kinds carry those columns; the other three do not and keep
-    recency, which is the honest answer rather than a zero.
     """
     order = order if order in ("recent", "signal", "buy") else "recent"
     # NULLS LAST, spelled portably. An unread score is not a low score, and
@@ -1319,40 +1352,60 @@ def alpha(limit: int = 40, since_ts: int | None = None,
     if min_worth:
         obs_extra += " AND o.worth_usd IS NOT NULL AND o.worth_usd >= ?"
         obs_args.append(float(min_worth))
-    obs_cols = ("SELECT o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
-                "o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, o.alert_id "
-                "FROM wallet_observations o ")
+    if delivery == "card":
+        obs_extra += " AND o.alert_id IS NOT NULL"
+    elif delivery == "feed":
+        obs_extra += " AND o.alert_id IS NULL"
+    # An alert card is only ever a sighting: under "card" the three kinds
+    # that are never one have nothing to list (absent, never counted 0).
+    never_cards = delivery != "card"
+    obs_key = ("o.chain AS chain, o.wallet AS wallet, o.token AS token, "
+               "o.observed_at AS ts, o.alert_id AS alert_id")
+    # `source` rides along so the page can say how a sighting with no alert
+    # card reached the feed (a scan, a walk) -- the delivery line.
+    obs_cols = ("o.chain, o.wallet, o.token, o.symbol, o.observed_at, "
+                "o.alert_type, o.signal_score, o.buy_usd, o.worth_usd, "
+                "o.alert_id, o.source")
+    obs_from = "FROM wallet_observations o WHERE o.observed_at >= ?"
 
-    out: list = []
+    reads: list[tuple] = []
 
     # 1. A strong signal, whatever kind it was.
     if want("HIGH_SCORE_SIGNAL"):
-        for r in engine.query(
-                obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
-                f"AND o.signal_score >= ? ORDER BY {obs_order} LIMIT ?",
-                (cut, *obs_args, sig_floor or ALPHA_MIN_SIGNAL, limit)) or []:
-            out.append({**r, "kind": "HIGH_SCORE_SIGNAL", "ts": r["observed_at"],
-                        "why": f"signal {r['signal_score']:.0f} on "
-                               f"{r.get('alert_type') or 'an alert'}"})
+        reads.append((
+            "HIGH_SCORE_SIGNAL", obs_cols,
+            f"{obs_from}{obs_extra} AND o.signal_score >= ?",
+            (cut, *obs_args, sig_floor or ALPHA_MIN_SIGNAL), obs_order,
+            lambda r: {**r, "kind": "HIGH_SCORE_SIGNAL", "ts": r["observed_at"],
+                       # "on an alert" only when there IS one: a scan's
+                       # sighting carries a score and no alert (seen on the
+                       # Track A page, 2026-10-14). The type in words.
+                       "why": f"signal {r['signal_score']:.0f} on "
+                              + (_ALERT_WORDS.get(r.get("alert_type") or "")
+                                 or ("an alert" if r.get("alert_id")
+                                     else "a sighting"))},
+            obs_key))
 
     # 2. A large buy, whatever the score said.
     if want("LARGE_POSITION"):
-        for r in engine.query(
-                obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
-                f"AND o.buy_usd >= ? ORDER BY {obs_order} LIMIT ?",
-                (cut, *obs_args, ALPHA_MIN_BUY_USD, limit)) or []:
-            out.append({**r, "kind": "LARGE_POSITION", "ts": r["observed_at"],
-                        "why": f"bought ${r['buy_usd']:,.0f}"})
+        reads.append((
+            "LARGE_POSITION", obs_cols,
+            f"{obs_from}{obs_extra} AND o.buy_usd >= ?",
+            (cut, *obs_args, ALPHA_MIN_BUY_USD), obs_order,
+            lambda r: {**r, "kind": "LARGE_POSITION", "ts": r["observed_at"],
+                       "why": f"bought {_dash_usd(r['buy_usd'])}"},
+            obs_key))
 
     # 3. A wallet worth watching turning up at all.
     if want("WHALE_EVENT"):
-        for r in engine.query(
-                obs_cols + f"WHERE o.observed_at >= ?{obs_extra} "
-                f"AND o.worth_usd >= ? ORDER BY {obs_order} LIMIT ?",
-                (cut, *obs_args,
-                 max(ALPHA_MIN_WORTH_USD, float(min_worth or 0)), limit)) or []:
-            out.append({**r, "kind": "WHALE_EVENT", "ts": r["observed_at"],
-                        "why": f"wallet holding {r['worth_usd']:,.0f} entered"})
+        reads.append((
+            "WHALE_EVENT", obs_cols,
+            f"{obs_from}{obs_extra} AND o.worth_usd >= ?",
+            (cut, *obs_args, max(ALPHA_MIN_WORTH_USD, float(min_worth or 0))),
+            obs_order,
+            lambda r: {**r, "kind": "WHALE_EVENT", "ts": r["observed_at"],
+                       "why": f"wallet worth {_dash_usd(r['worth_usd'])} entered"},
+            obs_key))
 
     # Kinds 4-6 carry no alert-time signal. A signal floor therefore excludes
     # them rather than letting them through unscored -- `NO_SIGNAL_KINDS`
@@ -1361,59 +1414,102 @@ def alpha(limit: int = 40, since_ts: int | None = None,
     no_signal_kinds = not min_signal
 
     # 4. A wallet the system newly suggests. The queue moving IS news.
-    if want("NEW_CANDIDATE") and no_signal_kinds:
-        extra, args = "", [cut, discovery.CANDIDATE_MIN_VALUE]
+    if want("NEW_CANDIDATE") and no_signal_kinds and never_cards:
+        extra, args = "", [cut]
         if chain:
             extra += " AND w.chain = ?"
-            args.insert(1, chain)
+            args.append(chain)
         if min_worth:
             extra += " AND w.worth_usd IS NOT NULL AND w.worth_usd >= ?"
-            args.insert(len(args) - 1, float(min_worth))
-        for r in engine.query(
-                "SELECT w.chain, w.address AS wallet, w.discovery_value, "
-                "w.discovery_computed_at AS ts, w.discovery_count, w.unique_tokens, "
-                "w.worth_usd "
-                "FROM wallets w LEFT JOIN wallet_status s "
-                "ON s.chain=w.chain AND s.wallet=w.address "
-                f"WHERE w.discovery_computed_at >= ?{extra} "
-                "AND w.discovery_value >= ? "
-                "AND COALESCE(s.status,'OBSERVED') IN ('OBSERVED','INTERESTING') "
-                "ORDER BY w.discovery_value DESC LIMIT ?",
-                (*args, limit)) or []:
-            out.append({**r, "kind": "NEW_CANDIDATE",
-                        "why": f"discovery value {r['discovery_value']:.0f} over "
-                               f"{r['discovery_count']} sightings"})
+            args.append(float(min_worth))
+        args.append(discovery.CANDIDATE_MIN_VALUE)
+        reads.append((
+            "NEW_CANDIDATE",
+            "w.chain, w.address AS wallet, w.discovery_value, "
+            "w.discovery_computed_at AS ts, w.discovery_count, "
+            "w.unique_tokens, w.worth_usd",
+            "FROM wallets w LEFT JOIN wallet_status s "
+            "ON s.chain=w.chain AND s.wallet=w.address "
+            f"WHERE w.discovery_computed_at >= ?{extra} "
+            "AND w.discovery_value >= ? "
+            "AND COALESCE(s.status,'OBSERVED') IN ('OBSERVED','INTERESTING')",
+            tuple(args), "w.discovery_value DESC",
+            lambda r: {**r, "kind": "NEW_CANDIDATE",
+                       "why": f"discovery value {r['discovery_value']:.0f} over "
+                              f"{r['discovery_count']} sightings"},
+            "w.chain AS chain, w.address AS wallet, CAST(NULL AS TEXT) AS token, "
+            "w.discovery_computed_at AS ts, CAST(NULL AS INTEGER) AS alert_id"))
 
     # 5. A person moved a wallet. The audit trail is part of the feed because
     #    a queue nobody is working is a different problem from a quiet market.
-    if want("PROMOTION") and no_signal_kinds and not min_worth:
+    if want("PROMOTION") and no_signal_kinds and not min_worth and never_cards:
         extra, args = "", [cut]
         if chain:
             extra = " AND chain = ?"
             args.append(chain)
-        for r in engine.query(
-                "SELECT chain, wallet, to_status AS status, changed_at AS ts, "
-                f"changed_by, reason FROM wallet_status_events WHERE changed_at >= ?{extra} "
-                "AND to_status IN ('CANDIDATE','WATCHER','INTERESTING') "
-                "ORDER BY changed_at DESC LIMIT ?", (*args, limit)) or []:
-            out.append({**r, "kind": "PROMOTION",
-                        "why": f"moved to {r['status']}"
-                               + (f" - {r['reason']}" if r.get("reason") else "")})
+        reads.append((
+            "PROMOTION",
+            "chain, wallet, to_status AS status, changed_at AS ts, "
+            "changed_by, reason",
+            f"FROM wallet_status_events WHERE changed_at >= ?{extra} "
+            "AND to_status IN ('CANDIDATE','WATCHER','INTERESTING')",
+            tuple(args), "changed_at DESC",
+            lambda r: {**r, "kind": "PROMOTION",
+                       "why": _STATUS_WORDS.get(r["status"],
+                                                f"moved to {str(r['status']).lower()}")
+                              + (f" — {r['reason']}" if r.get("reason") else "")},
+            "chain AS chain, wallet AS wallet, CAST(NULL AS TEXT) AS token, "
+            "changed_at AS ts, CAST(NULL AS INTEGER) AS alert_id"))
 
     # 6. A relationship worth knowing about. Weak ones are noise by definition.
-    if want("RELATIONSHIP") and no_signal_kinds and not min_worth:
+    if want("RELATIONSHIP") and no_signal_kinds and not min_worth and never_cards:
         extra, args = "", [cut]
         if chain:
             extra = " AND chain = ?"
             args.append(chain)
-        for r in engine.query(
-                "SELECT chain, wallet_a AS wallet, wallet_b, kind AS relation, "
-                "score, confidence, updated_at AS ts FROM wallet_relationships "
-                f"WHERE updated_at >= ?{extra} AND confidence IN ('likely','strong') "
-                "ORDER BY updated_at DESC LIMIT ?", (*args, limit)) or []:
-            out.append({**r, "kind": "RELATIONSHIP",
-                        "why": f"{r['relation'].replace('_', ' ')} "
-                               f"({r['confidence']})"})
+        reads.append((
+            "RELATIONSHIP",
+            "chain, wallet_a AS wallet, wallet_b, kind AS relation, "
+            "score, confidence, updated_at AS ts",
+            f"FROM wallet_relationships WHERE updated_at >= ?{extra} "
+            "AND confidence IN ('likely','strong')",
+            tuple(args), "updated_at DESC",
+            lambda r: {**r, "kind": "RELATIONSHIP",
+                       "why": f"{r['relation'].replace('_', ' ')} "
+                              f"({r['confidence']})"},
+            "chain AS chain, wallet_a AS wallet, CAST(NULL AS TEXT) AS token, "
+            "updated_at AS ts, CAST(NULL AS INTEGER) AS alert_id"))
+    return reads
+
+
+@safe([])
+def alpha(limit: int = 40, since_ts: int | None = None,
+          chain: str | None = None, kind: str | None = None,
+          min_signal: float | None = None,
+          min_worth: float | None = None,
+          order: str = "recent", delivery: str | None = None) -> list:
+    """The high-value events, and only those (the bars: `_alpha_reads`).
+    `delivery` ("card" / "feed") narrows the read like any filter.
+
+    AND SO DOES THE SORT. Every query here ends `ORDER BY ... DESC LIMIT ?`,
+    so the LIMIT decides which rows exist at all. The page offered "Biggest
+    buy" and "Strongest" and applied them in the browser, to the eighty
+    most RECENT rows the server had already cut -- so the biggest buy of
+    the week was listed only if it also happened to be recent, and the
+    sort silently meant "biggest of the newest eighty". The order has to
+    be in the SQL for the LIMIT to keep the right rows.
+
+    `order` is "recent" (the default), "signal" or "buy". The three
+    observation kinds carry those columns; the other three do not and keep
+    recency, which is the honest answer rather than a zero.
+    """
+    order = order if order in ("recent", "signal", "buy") else "recent"
+    out: list = []
+    for _kind, cols, body, args, by, shape, _key in _alpha_reads(
+            since_ts, chain, kind, min_signal, min_worth, order, delivery):
+        for r in engine.query(f"SELECT {cols} {body} ORDER BY {by} LIMIT ?",
+                              (*args, limit)) or []:
+            out.append(shape(r))
 
     # The same sighting can clear several bars -- a $200k buy at signal 88 is
     # all three of the first rules. Keyed on the EVENT rather than on the rule,
@@ -1451,6 +1547,141 @@ def alpha(limit: int = 40, since_ts: int | None = None,
         rows = sorted(merged.values(), key=lambda e: e.get("ts") or 0,
                       reverse=True)
     return rows[:limit]
+
+
+@safe(None)
+def alpha_counts(since_ts: int | None = None, chain: str | None = None,
+                 min_signal: float | None = None,
+                 min_worth: float | None = None,
+                 delivery: str | None = None) -> dict | None:
+    """{KIND: events that cleared its bar in the window}, before any LIMIT
+    -- the page's summary tiles (Track A, 2026-10-14: "counts by kind ...
+    for the window ... each a filter"). The same reads as `alpha`
+    (`_alpha_reads`), so a tile's number is what its filter lists, up to
+    the page's limit. A kind a floor rules out is ABSENT, never 0; one
+    event clearing two bars counts under both (the feed shows it once,
+    carrying its other reasons). None when the store is not there or a
+    count failed: a tile of zeros would be a quiet week we did not see.
+    Counted inside the Delivery filter in force: a kind tile is what
+    pressing it lists under that filter (the Track A review)."""
+    from data import store
+    if not store.ready():
+        return None
+    out: dict = {}
+    for kind, _cols, body, args, _by, _shape, _key in _alpha_reads(
+            since_ts, chain, None, min_signal, min_worth, delivery=delivery):
+        n = engine.scalar(f"SELECT COUNT(*) AS n {body}", args)
+        if n is None:
+            return None
+        out[kind] = int(n)
+    return out
+
+
+@safe(None)
+def alpha_event_counts(since_ts: int | None = None, chain: str | None = None,
+                       kind: str | None = None,
+                       min_signal: float | None = None,
+                       min_worth: float | None = None) -> dict | None:
+    """{"card": n, "feed": n}: the EVENTS in the window under the other
+    filters, by delivery -- the Delivery tiles, and summed (or picked) the
+    All tile. One UNION of the kinds' reads on `alpha`'s merge key, so an
+    event clearing three bars is one event here as it is one row in the
+    list (the review: "Events listed" counted the page's rows while the
+    kind tiles counted the server's, and a browser-side delivery filter
+    made the two disagree). None when the store is not there or the count
+    failed -- never a strip of zeros."""
+    from data import store
+    if not store.ready():
+        return None
+    reads = _alpha_reads(since_ts, chain, kind, min_signal, min_worth)
+    if not reads:
+        return {"card": 0, "feed": 0}
+    union = " UNION ".join(f"SELECT {key} {body}"
+                           for _k, _c, body, _a, _b, _s, key in reads)
+    args = tuple(a for r in reads for a in r[3])
+    row = engine.one(
+        "SELECT SUM(CASE WHEN u.alert_id IS NOT NULL THEN 1 ELSE 0 END) AS card, "
+        "SUM(CASE WHEN u.alert_id IS NULL THEN 1 ELSE 0 END) AS feed "
+        f"FROM ({union}) u", args)
+    if row is None:
+        return None
+    return {"card": int(row.get("card") or 0), "feed": int(row.get("feed") or 0)}
+
+
+def alpha_read(**kw) -> dict:
+    """The feed for the page: {"ok", "rows"} or {"ok": False, "reason"}.
+
+    `alpha` answers [] when its read fails (its other callers want a list),
+    and the page printed that as "Nothing has cleared the bar in this
+    window" -- our own failure said as a quiet market. Track A (2026-10-14)
+    separates a valid empty from a failure."""
+    from data import store
+    try:
+        ready = bool(store.ready())
+    except Exception:                                        # noqa: BLE001
+        ready = False
+    if not ready:
+        return {"ok": False, "reason": "no durable store", "rows": []}
+    try:
+        return {"ok": True, "rows": alpha.__wrapped__(**kw)}
+    except Exception as e:                                   # noqa: BLE001
+        # The sentence first, the exception's class behind it (`detail`, the
+        # page's collapsed Technical details): "the feed could not be read
+        # (RuntimeError)" put backend detail in the primary text (review).
+        return {"ok": False, "rows": [],
+                "reason": "the alpha feed could not be read just now",
+                "detail": type(e).__name__}
+
+
+#: How a sighting with no alert card reached the feed, by its source.
+_SIGHTING_SOURCE = {
+    registry.WALLET_DISCOVERY: "seen in a holder scan",
+    "TOP_TRADERS": "seen in a top-traders walk",
+    "WINNER_EXCAVATION": "seen among a winner's early buyers",
+}
+#: The kinds that are never a Telegram card: they live on the dashboard.
+_FEED_ONLY = {
+    "NEW_CANDIDATE": "a candidate, triaged on the dashboard; no card is sent for one",
+    "PROMOTION": "a status change; no card is sent for one",
+    "RELATIONSHIP": "a wallet link; no card is sent for one",
+}
+
+
+def alpha_delivery(rows: list) -> list:
+    """Each event's DELIVERY line (Track A, 2026-10-14: "sent to which room
+    / not sent and why"). An event that IS an alert says what Wallet Alerts
+    and the alert's own page say about that alert: `query_service.
+    alert_deliveries` is the ONE reading (the review: this function decided
+    it a second time and called an alert stored without its room "Sent"
+    while both of those pages said "Room not recorded"). Any other event
+    never was a card, and says how it reached the feed instead."""
+    from services import query_service
+    ids = [r["alert_id"] for r in rows if r.get("alert_id")]
+    sent = query_service.alert_deliveries(ids) if ids else {}
+    good: dict = {}
+    try:
+        from services import tracked_feed
+        # The Good roster's word for the wallet, for the WHY line (absent
+        # is "not on it", never "not good").
+        good = tracked_feed.roster_words(
+            {(r.get("chain"), r.get("wallet")) for r in rows})
+    except Exception:                                        # noqa: BLE001
+        good = {}
+    for r in rows:
+        r["roster"] = good.get((r.get("chain"), r.get("wallet")))
+        aid = r.get("alert_id")
+        if aid:
+            r["delivery"] = sent.get(int(aid))
+        elif r.get("kind") in _FEED_ONLY:
+            r["delivery"] = {"state": "feed", "word": "Feed only",
+                             "tone": "muted", "room_label": None,
+                             "reason": _FEED_ONLY[r["kind"]]}
+        else:
+            how = _SIGHTING_SOURCE.get(r.get("source"), "a recorded sighting")
+            r["delivery"] = {"state": "feed", "word": "Feed only",
+                             "tone": "muted", "room_label": None,
+                             "reason": f"{how}; a sighting is not an alert card"}
+    return rows
 
 
 @safe({})

@@ -102,7 +102,9 @@ CONTRACTS: dict = {
     "tracked-alerts": {
         "purpose": "every card a tracked wallet raised, by category and "
                    "room, sent or not and why",
-        "primary": ["main table, main .empty-explained"],
+        # An event list since Track A (2026-10-14): one card per event on a
+        # phone, columns at width; the wallet history panel keeps a table.
+        "primary": ["main .ev-list, main table, main .empty-explained"],
         "empty_ok": ["No tracked-wallet card recorded yet",
                      "No card matches these filters"]},
     "tokens": {"purpose": "tokens the bot has seen, with market state",

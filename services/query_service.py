@@ -109,33 +109,89 @@ def alerts(limit: int = 50, chain: str | None = None,
            kind: str | None = None, scope: str = "wallet") -> dict:
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
-    where, args = ["1=1"], []
-    if chain:
-        where.append("chain=?")
-        args.append(chain)
-    if alert_type:
-        where.append("alert_type=?")
-        args.append(alert_type)
-    # Part 18's TYPE filter. DORMANT means "an alert with a dormant buyer",
-    # which includes DORMANT + WHALE; the combinations are their own exact
-    # types. Read off the per-category counts `record_alert` derives from the
-    # labels, so the filter and the row cannot disagree.
-    if kind in ALERT_KIND_COUNT:
-        where.append(f"{ALERT_KIND_COUNT[kind]}>0")
-    elif kind:
-        where.append("alert_type=?")
-        args.append(kind)
-    # WALLET ALERTS ONLY, unless asked otherwise. Deployment and autonomous
-    # alerts share this table and have their own pages; listing them here
-    # made the count on a page headed "Wallet Alerts" a different number
-    # from the thing it names. `scope=all` is the way to see everything.
-    if (scope or "wallet") == "wallet" and not kind:
-        marks = ",".join("?" for _ in NON_WALLET_ALERT_TYPES)
-        where.append(f"(alert_type IS NULL OR alert_type NOT IN ({marks}))")
-        args += list(NON_WALLET_ALERT_TYPES)
-    if token:
-        where.append("token=?")
-        args.append(token.lower() if token.startswith("0x") else token)
+    now = int(time.time())
+    h = horizon if horizon in HORIZONS else None
+
+    def clauses(*, no_kind: bool = False, no_time: bool = False,
+                no_outcome: bool = False) -> tuple[list, list]:
+        """The list's WHERE, piece by piece. ONE builder for the rows, the
+        summary and the summary tiles (Track A, 2026-10-14: every tile is a
+        filter), so a tile counts exactly what pressing it would list."""
+        where, args = ["1=1"], []
+        if chain:
+            where.append("chain=?")
+            args.append(chain)
+        if alert_type:
+            where.append("alert_type=?")
+            args.append(alert_type)
+        # Part 18's TYPE filter. DORMANT means "an alert with a dormant
+        # buyer", which includes DORMANT + WHALE; the combinations are their
+        # own exact types. Read off the per-category counts `record_alert`
+        # derives from the labels, so the filter and the row cannot disagree.
+        k = None if no_kind else kind
+        if k:
+            ksql, kargs = _kind_sql(k)
+            where.append(ksql)
+            args.extend(kargs)
+        # WALLET ALERTS ONLY, unless asked otherwise. Deployment and
+        # autonomous alerts share this table and have their own pages;
+        # listing them here made the count on a page headed "Wallet Alerts"
+        # a different number from the thing it names. `scope=all` is the
+        # way to see everything.
+        if (scope or "wallet") == "wallet" and not k:
+            marks = ",".join("?" for _ in NON_WALLET_ALERT_TYPES)
+            where.append(f"(alert_type IS NULL OR alert_type NOT IN ({marks}))")
+            args.extend(NON_WALLET_ALERT_TYPES)
+        if token:
+            where.append("token=?")
+            args.append(token.lower() if token.startswith("0x") else token)
+        if not no_time:
+            if days:
+                where.append("triggered_at>=?")
+                args.append(now - days * 86400)
+            if hours:
+                where.append("triggered_at>=?")
+                args.append(now - int(hours) * 3600)
+            if since:
+                where.append("triggered_at>=?")
+                args.append(int(since))
+            if until:
+                where.append("triggered_at<=?")
+                args.append(int(until))
+        # THE FILTER MEASURES WHAT THE COLUMN SHOWS.
+        #
+        # Asked for: "I need a filter on outcome 24H so I can see profitable
+        # wallets in one go" -- and Positive already existed, which is why
+        # this is a fix and not a feature. It filtered on `peak_roi_pct`, the
+        # BEST the token ever reached, while the screen was showing the
+        # outcome at the chosen horizon. On the reported page those
+        # disagreed hard: rows reading -71.6% at 24h with a peak of -16.7%.
+        # Picking "Positive" gave alerts that were once briefly up, not
+        # alerts that were up when it mattered.
+        #
+        # With a horizon, the filter reads `alert_performance` for THAT
+        # horizon. Without one it keeps the old meaning, so every other
+        # caller of this function is unchanged.
+        #
+        # AND WITHOUT ONE IT READS THE SAME TABLE, at any horizon. It used to
+        # fall back to `peak_roi_pct`, which is only written for a PRICE
+        # reading -- so an alert measured by market cap alone was
+        # "Unmeasured" here and carried an outcome in its own row.
+        # `_measured_exists` is now the single definition the tile, this
+        # filter and the column all answer to.
+        if not no_outcome and outcome in ("positive", "negative", "unmeasured"):
+            hit, hargs = _measured_exists(h)
+            if outcome == "positive":
+                where.append(f"EXISTS ({hit} AND p.pct_change>0)")
+            elif outcome == "negative":
+                where.append(f"EXISTS ({hit} AND p.pct_change<=0)")
+            else:
+                # UNMEASURED IS THE ABSENCE OF A READING, not a reading of
+                # zero. A horizon that could not be read is not a flat one.
+                where.append(f"NOT EXISTS ({hit})")
+            args.extend(hargs)
+        return where, args
+
     # The summary is about the same chain / type / token, before the time and
     # outcome filters narrow it -- otherwise picking POSITIVE would make
     # "Unmeasured" read zero, which is the filter talking, not the data.
@@ -146,60 +202,17 @@ def alerts(limit: int = 50, chain: str | None = None,
     # and the number of rows you got for pressing it were measuring
     # different things, and on a token whose 1h was flat and whose 24h
     # ran they disagreed hard.
-    summary = _alert_summary(" AND ".join(where), tuple(args),
-                             horizon=horizon if horizon in HORIZONS else None)
-    if days:
-        where.append("triggered_at>=?")
-        args.append(int(time.time()) - days * 86400)
-    if hours:
-        where.append("triggered_at>=?")
-        args.append(int(time.time()) - int(hours) * 3600)
-    if since:
-        where.append("triggered_at>=?")
-        args.append(int(since))
-    if until:
-        where.append("triggered_at<=?")
-        args.append(int(until))
-    # THE FILTER MEASURES WHAT THE COLUMN SHOWS.
-    #
-    # Asked for: "I need a filter on outcome 24H so I can see profitable
-    # wallets in one go" -- and Positive already existed, which is why this
-    # is a fix and not a feature. It filtered on `peak_roi_pct`, the BEST
-    # the token ever reached, while the screen was showing the outcome at
-    # the chosen horizon. On the reported page those disagreed hard: rows
-    # reading -71.6% at 24h with a peak of -16.7%. Picking "Positive" gave
-    # alerts that were once briefly up, not alerts that were up when it
-    # mattered.
-    #
-    # With a horizon, the filter reads `alert_performance` for THAT horizon.
-    # Without one it keeps the old meaning, so every other caller of this
-    # function is unchanged.
-    #
-    # AND WITHOUT ONE IT READS THE SAME TABLE, at any horizon. It used to
-    # fall back to `peak_roi_pct`, which is only written for a PRICE
-    # reading -- so an alert measured by market cap alone was "Unmeasured"
-    # here and carried an outcome in its own row. `_measured_exists` is
-    # now the single definition the tile, this filter and the column all
-    # answer to.
-    h = horizon if horizon in HORIZONS else None
-    if outcome in ("positive", "negative", "unmeasured"):
-        hit, hargs = _measured_exists(h)
-        if outcome == "positive":
-            where.append(f"EXISTS ({hit} AND p.pct_change>0)")
-            args.extend(hargs)
-        elif outcome == "negative":
-            where.append(f"EXISTS ({hit} AND p.pct_change<=0)")
-            args.extend(hargs)
-        else:
-            # UNMEASURED IS THE ABSENCE OF A READING, not a reading of zero.
-            # A horizon that could not be read is not a flat one.
-            where.append(f"NOT EXISTS ({hit})")
-            args.extend(hargs)
+    where, args = clauses(no_time=True, no_outcome=True)
+    summary = _alert_summary(" AND ".join(where), tuple(args), horizon=h)
+    # Track A's strip: the TYPES inside the window and outcome filter in
+    # force, the OUTCOMES inside the window and type filter in force.
+    tiles = _alert_tiles(clauses(no_kind=True), clauses(no_outcome=True), h)
+    where, args = clauses()
     rows = engine.query(
         f"SELECT id, chain, token, symbol, alert_type, triggered_at, "
         f"trigger_price, trigger_mcap, trigger_liquidity, wallets_involved, "
         f"dormant_count, freshie_count, whale_count, smart_money_count, "
-        f"ath_price, peak_roi_pct, max_drawdown_pct "
+        f"ath_price, peak_roi_pct, max_drawdown_pct, chat_id, message_id "
         f"FROM alerts WHERE {' AND '.join(where)} "
         f"ORDER BY triggered_at DESC, id DESC LIMIT ? OFFSET ?",
         (*args, limit, max(0, int(offset))))
@@ -217,12 +230,21 @@ def alerts(limit: int = 50, chain: str | None = None,
     # route sent it; this one did not.
     intel_map = _intel_map(ids)
     lead = _lead_wallets(ids)
+    names = _room_names_of(r.get("chat_id") for r in rows)
+    good = _roster_of({(r["chain"], (lead.get(r["id"]) or {}).get("wallet"))
+                       for r in rows})
     for r in rows:
         r["performance"] = perf.get(r["id"], {})
         r["intel"] = intel_map.get(r["id"])
         r["lead_wallet"] = lead.get(r["id"])
+        if r["lead_wallet"]:
+            # The Good roster's word for the buyer, for the row's WHY line;
+            # absent is "not on it", never "not good".
+            r["lead_wallet"]["roster"] = good.get(
+                (r["chain"], r["lead_wallet"].get("wallet")))
+        r["delivery"] = alert_delivery(r, names)
     return {"ok": True, "alerts": rows, "total": total, "limit": limit,
-            "offset": offset, "summary": summary,
+            "offset": offset, "summary": summary, "tiles": tiles,
             # WHICH HORIZONS ARE REALLY MEASURED. The page offers six and
             # `repo.perf_horizons()` schedules two -- a deliberate cut made
             # when every alert was costing six passive market reads -- so
@@ -237,6 +259,132 @@ def alerts(limit: int = 50, chain: str | None = None,
 
 ALERT_KIND_COUNT = {"dormant": "dormant_count", "fresh": "freshie_count",
                     "whale": "whale_count", "smart_money": "smart_money_count"}
+
+
+#: The type filter's exact-type keys, beside `ALERT_KIND_COUNT`'s
+#: counters: the page offers these when the store holds any.
+ALERT_EXACT_KINDS = ("dormant_whale", "dormant_fresh")
+
+
+def _kind_sql(kind: str) -> tuple[str, tuple]:
+    """The type filter's clause: a category counter for a category, the
+    exact type for a combination. The list and its tiles both read it."""
+    if kind in ALERT_KIND_COUNT:
+        return f"{ALERT_KIND_COUNT[kind]}>0", ()
+    return "alert_type=?", (kind,)
+
+
+def _alert_tiles(by_type: tuple, by_outcome: tuple,
+                 horizon: str | None) -> dict | None:
+    """Wallet Alerts' summary strip (Track A, 2026-10-14: "counts by kind /
+    severity for the window ... each a filter"). `by_type` is the list's
+    WHERE without the type filter, `by_outcome` without the outcome filter
+    -- each tile counts the rows pressing it lists. Two reads. None when
+    either failed: a strip of zeros would be a finding we did not make."""
+    (tw, ta), (ow, oa) = by_type, by_outcome
+    try:
+        keys = list(ALERT_KIND_COUNT) + list(ALERT_EXACT_KINDS)
+        cols, cargs = [], []
+        for k in keys:
+            ksql, kargs = _kind_sql(k)
+            cols.append(f"SUM(CASE WHEN {ksql} THEN 1 ELSE 0 END) AS k_{k}")
+            cargs.extend(kargs)
+        trow = engine.one(
+            f"SELECT COUNT(*) AS total, {', '.join(cols)} FROM alerts "
+            f"WHERE {' AND '.join(tw)}", (*cargs, *ta))
+        hit, hargs = _measured_exists(horizon)
+        orow = engine.one(
+            f"SELECT COUNT(*) AS total, "
+            f"SUM(CASE WHEN EXISTS ({hit} AND p.pct_change>0) THEN 1 ELSE 0 END) AS positive, "
+            f"SUM(CASE WHEN EXISTS ({hit} AND p.pct_change<=0) THEN 1 ELSE 0 END) AS negative, "
+            f"SUM(CASE WHEN NOT EXISTS ({hit}) THEN 1 ELSE 0 END) AS unmeasured "
+            f"FROM alerts WHERE {' AND '.join(ow)}",
+            (*hargs, *hargs, *hargs, *oa))
+    except Exception:                                        # noqa: BLE001
+        return None
+    if trow is None or orow is None:
+        return None
+    return {"types": {k: int(trow.get(f"k_{k}") or 0) for k in keys},
+            "types_total": int(trow.get("total") or 0),
+            "outcomes": {o: int(orow.get(o) or 0)
+                         for o in ("positive", "negative", "unmeasured")},
+            "outcomes_total": int(orow.get("total") or 0),
+            "horizon": horizon}
+
+
+def _room_names_of(chat_ids) -> dict:
+    """{chat_id: room name}, the words Tracked Alerts uses. Unnamed (an
+    empty map) when the rooms cannot be read -- never a wrong name."""
+    want = {c for c in chat_ids if c is not None}
+    if not want:
+        return {}
+    try:
+        from services import tracked_feed
+        return tracked_feed.room_names(want)
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
+def _roster_of(pairs) -> dict:
+    """{(chain, wallet): roster word} -- `tracked_feed.roster_words`, so
+    every event page says "good wallet" from the one table."""
+    try:
+        from services import tracked_feed
+        return tracked_feed.roster_words(pairs)
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
+def alert_delivery(row: dict, names: dict | None = None) -> dict:
+    """Where a wallet alert went (Track A, 2026-10-14: every event says
+    "sent to which room / not sent and why"). A wallet alert row IS a
+    delivery: `data.record.watch_alert` stores it only after Telegram
+    ACCEPTED the card (all three call sites in app.py check `sent.ok`), one
+    row per room. So a row says its room; a refused card left no row, and
+    that is said where the list is, never invented per row. A row with no
+    room stored (written before rooms were) says so."""
+    chat = row.get("chat_id")
+    if chat is None:
+        return {"state": "unknown", "word": "Room not recorded",
+                "tone": "muted", "room_label": None,
+                "reason": "this alert was stored without its room",
+                "message_id": None}
+    try:
+        label = (names or {}).get(int(chat))
+    except (TypeError, ValueError):
+        label = None
+    return {"state": "sent", "word": "Sent", "tone": "ok",
+            "room_label": label, "reason": None,
+            "message_id": row.get("message_id")}
+
+
+def alert_deliveries(ids) -> dict:
+    """{alert id: `alert_delivery`} for alerts named elsewhere (Alpha's
+    sightings carry an `alert_id`). THE ONE READING: Alpha used to decide
+    it itself and called an alert stored without its room "Sent" while
+    Wallet Alerts and the alert's page said "Room not recorded" (the Track A
+    review). Two more facts are said apart, never as a room: an alert whose
+    own row is no longer stored (alert rows are pruned, sightings are not),
+    and a read that failed -- a failed lookup is not a finding."""
+    want = sorted({int(i) for i in ids if i})
+    if not want:
+        return {}
+    try:
+        marks = ",".join("?" for _ in want)
+        got = {int(a["id"]): a for a in engine.query(
+            f"SELECT id, chat_id, message_id FROM alerts WHERE id IN ({marks})",
+            tuple(want)) or []}
+    except Exception:                                        # noqa: BLE001
+        return {i: {"state": "unknown", "word": "Room not read", "tone": "muted",
+                    "room_label": None, "message_id": None,
+                    "reason": "the alert's room could not be read just now"}
+                for i in want}
+    names = _room_names_of(a.get("chat_id") for a in got.values())
+    return {i: (alert_delivery(got[i], names) if i in got else
+                {"state": "unknown", "word": "Room not recorded",
+                 "tone": "muted", "room_label": None, "message_id": None,
+                 "reason": "the alert's own record is no longer stored"})
+            for i in want}
 
 #: `alerts` is the ONE alert ledger, and more than the wallet watcher has
 #: written to it: the autonomous engine (alert_type "autonomous") and the
@@ -386,6 +534,7 @@ def alert_detail(alert_id: int) -> dict:
     row["performance"] = engine.query(
         "SELECT horizon, due_ts, measured_at, price_usd, mcap_usd, pct_change,"
         " status FROM alert_performance WHERE alert_id=?", (alert_id,))
+    row["delivery"] = alert_delivery(row, _room_names_of([row.get("chat_id")]))
 
     # The SAME alert-time snapshot the Telegram card was built from.
     #

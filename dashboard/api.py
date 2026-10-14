@@ -3256,16 +3256,37 @@ def intel_alpha(limit: int = Query(40, le=200), chain: str | None = None,
                 min_signal: float | None = Query(None, ge=0, le=100),
                 min_worth: float | None = Query(None, ge=0),
                 order: str = Query("recent"),
+                delivery: str | None = Query(None, pattern="^(card|feed)$"),
                 authorization: str | None = Header(default=None)):
     """The high-value feed. Thresholds, not a recency sort -- §33.
 
     Part 24's filters narrow the database read; a floor can only raise a bar.
     """
     _auth(authorization)
-    return {"rows": query_service.fill_symbols(
-                wallet_intel.alpha(limit=limit, chain=chain, since_ts=since_ts,
-                                   kind=kind, min_signal=min_signal,
-                                   min_worth=min_worth, order=order)),
+    # Track A (2026-10-14): a failed read is `ok: false` with its reason,
+    # never an empty week; each row says where it went (`delivery`); the
+    # tiles count each kind over the window (`counts`, None when unread).
+    # The Delivery filter is a READ filter like the rest, and every tile
+    # counts inside the other group's filter (the review): `counts` under
+    # the delivery filter, `events` (by delivery) under the kind filter,
+    # `events_all` without it for the All tile.
+    got = wallet_intel.alpha_read(limit=limit, chain=chain, since_ts=since_ts,
+                                  kind=kind, min_signal=min_signal,
+                                  min_worth=min_worth, order=order,
+                                  delivery=delivery)
+    rows = wallet_intel.alpha_delivery(
+        query_service.fill_symbols(got["rows"]))
+    window = {"since_ts": since_ts, "chain": chain, "min_signal": min_signal,
+              "min_worth": min_worth}
+    events_all = wallet_intel.alpha_event_counts(**window) if got["ok"] else None
+    return {"ok": got["ok"], "reason": got.get("reason"),
+            "detail": got.get("detail"),
+            "rows": rows,
+            "counts": wallet_intel.alpha_counts(
+                **window, delivery=delivery) if got["ok"] else None,
+            "events": (wallet_intel.alpha_event_counts(**window, kind=kind)
+                       if got["ok"] and kind else events_all),
+            "events_all": events_all,
             "kinds": list(wallet_intel.ALPHA_KINDS),
             # Which Type options the floors above have ruled out, so the
             # page can disable them with the reason rather than offering a

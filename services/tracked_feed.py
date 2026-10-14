@@ -18,6 +18,7 @@ instead of answering "no cards".
 """
 from __future__ import annotations
 
+import re
 import time
 
 import config
@@ -143,26 +144,37 @@ def _total(raw: dict, kinds, states) -> int:
     return n
 
 
-def chips(raw: dict) -> list[dict]:
-    """The page's chips with how many rows each would list."""
-    by_kind = {k: sum(int(c or 0) for c in (by or {}).values())
-               for k, by in (raw or {}).items()}
+def chips(raw: dict, states=None) -> list[dict]:
+    """The page's chips with how many rows each would list. `states` is the
+    delivery filter in force (None: any), so a tile pressed under "Failed"
+    counts only what pressing it would list (Track A, 2026-10-14: every
+    summary tile is a filter, and a filter's number is its rows)."""
+    keep = None if states is None else set(states)
+
+    def n_of(by: dict, only=None) -> int:
+        return sum(int(c or 0) for s, c in (by or {}).items()
+                   if (keep is None or s in keep) and (only is None or s in only))
+
+    by_kind = {k: n_of(by) for k, by in (raw or {}).items()}
     out = []
     for key, label in CHIPS:
         if key == "":
             n = sum(by_kind.values())
         elif key == NOT_SENT:
-            n = sum(int((by or {}).get(s) or 0) for by in (raw or {}).values()
-                    for s in NOT_SENT_STATES)
+            n = sum(n_of(by, NOT_SENT_STATES) for by in (raw or {}).values())
         else:
             n = sum(by_kind.get(k, 0) for k in GROUPS.get(key, (key,)))
         out.append({"key": key, "label": label, "n": n})
     return out
 
 
-def by_state(raw: dict) -> dict:
+def by_state(raw: dict, kinds=None) -> dict:
+    """{state: n}; `kinds` (the category filter in force) narrows it the
+    same way, so the delivery tiles count inside the chosen category."""
     out = {s: 0 for s in TA.STATES}
-    for by in (raw or {}).values():
+    for k, by in (raw or {}).items():
+        if kinds is not None and k not in kinds:
+            continue
         for s, c in (by or {}).items():
             out[s] = out.get(s, 0) + int(c or 0)
     return out
@@ -224,6 +236,24 @@ def room_label(chat_id, user_id, labels: dict, titles: dict,
     return "another chat"
 
 
+def room_names(chat_ids) -> dict:
+    """{chat_id: the room's name} for rooms a card went to, in the same
+    words as a tracked card's room: the judges' alert rows and the Alpha
+    feed say "Sent · Home" where Tracked Alerts does (Track A, 2026-10-14).
+    A positive id is a private chat: its own id is its user."""
+    labels, titles = _room_names()
+    admins = _admins()
+    out: dict = {}
+    for c in chat_ids or ():
+        try:
+            ci = int(c)
+        except (TypeError, ValueError):
+            continue
+        out[ci] = room_label(ci, ci if ci > 0 else None, labels, titles,
+                             admins)
+    return out
+
+
 def names(addrs: list) -> dict:
     """{address: name}: the canonical nickname, else the name an ADMIN gave
     it in their own list. Another person's private list name is never shown
@@ -244,6 +274,33 @@ def names(addrs: list) -> dict:
                     out.setdefault(a, e["name"])
         except Exception:                                    # noqa: BLE001
             pass
+    return out
+
+
+def roster_words(pairs) -> dict:
+    """{(chain, wallet): {"label", "under_rule"}} for the wallets on the
+    Good roster -- the word an event's WHY line may say ("good wallet ·
+    consistent"; Track A, 2026-10-14). One read per chain. A wallet NOT on
+    the roster is absent, never "not good"; a failed read says nothing
+    rather than something wrong."""
+    by_chain: dict = {}
+    for ch, w in pairs or ():
+        if ch and w:
+            by_chain.setdefault(ch, set()).add(w)
+    out: dict = {}
+    for ch, ws in by_chain.items():
+        ws = sorted(ws)
+        try:
+            from data import engine
+            marks = ",".join("?" for _ in ws)
+            for r in engine.query(
+                    "SELECT wallet, label, lapsed_at FROM wallet_roster "
+                    f"WHERE chain=? AND wallet IN ({marks})", (ch, *ws)) or []:
+                out[(ch, r["wallet"])] = {
+                    "label": str(r.get("label") or "good").lower(),
+                    "under_rule": r.get("lapsed_at") is not None}
+        except Exception:                                    # noqa: BLE001
+            continue
     return out
 
 
@@ -275,10 +332,218 @@ def _status(state: str, why, created_at, now: int) -> str:
     if state == TA.SUPPRESSED:
         return f"Not sent: {why}" if why else "Not sent (no reason recorded)"
     if state == TA.FAILED:
-        return f"Failed: {why}" if why else "Failed (Telegram gave no reason)"
+        return f"Failed: {why}" if why else "Failed (no reason recorded)"
     if now - int(created_at or now) > PENDING_STUCK:
         return "Not settled: the send's outcome was never recorded"
     return "Sending"
+
+
+# ---------------------------------------------------------------- delivery --
+#
+# Track A (owner, 2026-10-14): every card says where it went, or why not "in
+# plain words", and -- when delivery FAILED -- what the operator can do, "only
+# actions that exist". The stored `why` is what the sender wrote: a held
+# card's rule ("below this chat's threshold") or Telegram's raw refusal
+# (`telegram 403: {"ok":false,...,"description":"Forbidden: bot was kicked
+# from the group chat"}`, or the bare description from the multiples pass, or
+# an exception's class name). Raw text was the row's primary words; it is now
+# `detail`, behind a disclosure. ONE reading, here, so a row and the problems
+# box above the list can never word the same failure two ways. Nothing is
+# ever re-sent from the dashboard (no route does), so no action says "retry".
+
+#: A held card's rule, said for the room. Only stored texts that read as
+#: code are reworded; anything else is shown as it was written.
+_HELD_WORDS = (
+    ("below this chat's threshold", "Under this room's dollar bar"),
+    ("not a category this wallet alerts on",
+     "This kind of card is not ticked for this wallet here"),
+    ("paused", "Alerts were paused in this room"),
+)
+
+#: (tests on the lower-cased description, reason, action, transient).
+#: First match wins. Transient: Telegram's side, later cards go out.
+_REFUSALS = (
+    (("kicked", "not a member", "bot was removed"),
+     "Telegram refused: the bot is no longer in this room",
+     "Add the bot back to this room. Later cards will reach it; this one is "
+     "not re-sent.", False),
+    (("upgraded to a supergroup", "migrate_to_chat_id"),
+     "Telegram refused: the group became a supergroup and its id changed",
+     "Point RayTrack at the new supergroup id (TELEGRAM_CHAT_IDS, or redeem "
+     "an access code there).", False),
+    (("chat not found",),
+     "Telegram refused: it cannot find this room",
+     "Add the bot to this room; if the group was re-created, its id changed.",
+     False),
+    (("blocked by the user",),
+     "Telegram refused: the person blocked the bot",
+     "They must unblock the bot to receive cards.", False),
+    (("user is deactivated",),
+     "Telegram refused: that account was deleted", None, False),
+    (("not enough rights", "have no rights", "chat_write_forbidden",
+      "need administrator rights"),
+     "Telegram refused: the bot may not post in this room",
+     "Allow the bot to send messages in this room's permissions.", False),
+    (("unauthorized",),
+     "Telegram rejected the bot's token",
+     "Check TELEGRAM_BOT_TOKEN on Railway.", False),
+    (("too many requests", "retry after"),
+     "Telegram rate-limited the bot for a moment", None, True),
+    (("can't parse entities", "message is too long", "text must be non-empty"),
+     "Telegram rejected the card's text (a RayTrack card fault, not the room)",
+     None, False),
+)
+
+#: A failure on the way to Telegram, not a refusal by it: later cards go out.
+_NETWORK = ("timeout", "connecterror", "connectionerror", "networkerror",
+            "remoteprotocolerror", "readerror", "writeerror", "pooltimeout",
+            "connectionreset", "sslerror", "proxyerror")
+
+#: How Telegram's own descriptions begin ("Bad Request: ...", "Forbidden:
+#: ..."), lower-cased: a stored text that starts so is Telegram speaking.
+_TELEGRAM_SAID = ("bad request", "forbidden", "conflict", "not found",
+                  "too many requests", "unauthorized", "internal server error",
+                  "gateway")
+
+
+def _telegram_parts(why: str) -> tuple[int | None, str]:
+    """(HTTP status or None, Telegram's own description) of a stored
+    refusal, whichever writer stored it."""
+    text = str(why or "")
+    code = None
+    m = re.match(r"\s*telegram\s+(\d{3})\b", text, re.I)
+    if m:
+        code = int(m.group(1))
+    d = re.search(r'"description"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
+    return code, (d.group(1) if d else text)
+
+
+def delivery(state: str, why=None, created_at=None,
+             now: int | None = None) -> dict:
+    """What became of one card in one room, said for the operator:
+    `word` (Sent / Not sent / Failed / Sending / Not settled), its `tone`,
+    a plain `reason` (None when sent), the `action` that exists (None when
+    there is none -- a rule that held a card, or a transient failure), and
+    the stored text as `detail` when the reason reworded it."""
+    now = int(now or time.time())
+    raw = (str(why).strip() if why else None) or None
+    if state == TA.SENT:
+        return {"state": "sent", "word": "Sent", "tone": "ok", "reason": None,
+                "action": None, "transient": False, "detail": None}
+    if state == TA.PENDING:
+        stuck = now - int(created_at or now) > PENDING_STUCK
+        return {"state": "unsettled" if stuck else "sending",
+                "word": "Not settled" if stuck else "Sending",
+                "tone": "warn" if stuck else "info",
+                "reason": ("The send's outcome was never recorded (the "
+                           "process stopped between the claim and "
+                           "Telegram's answer)" if stuck else
+                           "Being sent now"),
+                "action": None, "transient": not stuck, "detail": None}
+    if state == TA.SUPPRESSED:
+        if not raw:
+            return {"state": "held", "word": "Not sent", "tone": "muted",
+                    "reason": "Held back; no reason was recorded",
+                    "action": None, "transient": False, "detail": None}
+        low = raw.lower()
+        reason = next((w for k, w in _HELD_WORDS if low == k), None)
+        cool = re.match(r"token cooldown \((\d+) min\)", low)
+        if cool:
+            reason = (f"A buy card on this token went out in the last "
+                      f"{cool.group(1)} min (the token cooldown)")
+        # No `detail`: a held card's stored why is already a sentence, and
+        # a "details" link under every held row was noise (seen 2026-10-14).
+        return {"state": "held", "word": "Not sent", "tone": "muted",
+                "reason": reason or (raw[:1].upper() + raw[1:]),
+                "action": None, "transient": False, "detail": None}
+    # FAILED (or a state this reader does not know: said as a failure,
+    # never as delivered).
+    if not raw:
+        # Nothing stored is not Telegram saying nothing.
+        return {"state": "failed", "word": "Failed", "tone": "bad",
+                "reason": "No reason was recorded for the failure",
+                "action": None, "transient": False, "detail": None}
+    code, said = _telegram_parts(raw)
+    low = said.lower()
+    for keys, reason, action, transient in _REFUSALS:
+        if any(k in low for k in keys):
+            return {"state": "failed", "word": "Failed", "tone": "bad",
+                    "reason": reason, "action": action,
+                    "transient": transient, "detail": raw}
+    if code == 401:
+        return {"state": "failed", "word": "Failed", "tone": "bad",
+                "reason": "Telegram rejected the bot's token",
+                "action": "Check TELEGRAM_BOT_TOKEN on Railway.",
+                "transient": False, "detail": raw}
+    if code == 429:
+        return {"state": "failed", "word": "Failed", "tone": "bad",
+                "reason": "Telegram rate-limited the bot for a moment",
+                "action": None, "transient": True, "detail": raw}
+    if code is not None and code >= 500:
+        return {"state": "failed", "word": "Failed", "tone": "bad",
+                "reason": f"Telegram had a server error ({code})",
+                "action": None, "transient": True, "detail": raw}
+    squashed = low.replace(" ", "").replace("_", "")
+    if code is None and any(n in squashed for n in _NETWORK):
+        return {"state": "failed", "word": "Failed", "tone": "bad",
+                "reason": "Telegram did not answer (a network failure)",
+                "action": None, "transient": True, "detail": raw}
+    # Telegram's refusal only when Telegram's answer is what was stored: a
+    # status code (`alerts.deliver`) or Telegram's own description (the
+    # multiples pass). Anything else is an error on OUR side of the send --
+    # `alerts.deliver` stores the class of ANY exception in its try block,
+    # a JSONDecodeError after a 200 included (the card may have landed),
+    # and `tracked_outcomes` stores "RuntimeError: ..." -- and calling that
+    # a Telegram refusal was a claim the data does not support (review).
+    if code is not None:
+        return {"state": "failed", "word": "Failed", "tone": "bad",
+                "reason": f"Telegram refused it ({code})",
+                "action": None, "transient": False, "detail": raw}
+    if low.startswith(_TELEGRAM_SAID):
+        return {"state": "failed", "word": "Failed", "tone": "bad",
+                "reason": "Telegram refused it", "action": None,
+                "transient": False, "detail": raw}
+    if low == "telegram refused with no description":
+        return {"state": "failed", "word": "Failed", "tone": "bad",
+                "reason": "Telegram refused it and gave no reason",
+                "action": None, "transient": False, "detail": None}
+    return {"state": "failed", "word": "Failed", "tone": "bad",
+            "reason": "The send stopped on an error before Telegram's answer "
+                      "was recorded",
+            "action": None, "transient": False, "detail": raw}
+
+
+#: How many failed cards the problems box reads. A window with more says
+#: "at least" -- never a total it did not count.
+PROBLEMS_READ = 200
+
+
+def problems(*, chain=None, wallet=None, token=None, kinds=None,
+             since=None) -> dict | None:
+    """The failed cards under the page's filters, one line per (room,
+    reason): how many, the newest, and the action. None when the read
+    failed -- an empty box would say nothing failed."""
+    rows = TA.feed(chain=chain, wallet=wallet, token=token, kinds=kinds,
+                   states=[TA.FAILED], since=since, limit=PROBLEMS_READ)
+    if rows is None:
+        return None
+    labels, titles = _room_names()
+    admins = _admins()
+    groups: dict = {}
+    for r in rows:
+        d = delivery(TA.FAILED, r.get("why"))
+        room = room_label(r.get("chat_id"), r.get("user_id"), labels, titles,
+                          admins)
+        g = groups.setdefault((room, d["reason"]), {
+            "room_label": room, "reason": d["reason"], "action": d["action"],
+            "transient": d["transient"], "n": 0, "last_at": None,
+            "detail": d["detail"]})
+        g["n"] += 1
+        if (r.get("created_at") or 0) > (g["last_at"] or 0):
+            g["last_at"] = r.get("created_at")
+    out = sorted(groups.values(), key=lambda g: -(g["last_at"] or 0))
+    return {"groups": out, "read": len(rows),
+            "capped": len(rows) >= PROBLEMS_READ}
 
 
 def _replies(rows: list[dict]) -> dict:
@@ -319,6 +584,7 @@ def shape(rows: list[dict], *, now: int | None = None) -> list[dict]:
     labels, titles = _room_names()
     admins = _admins()
     known = _replies(rows)
+    good = roster_words({(r.get("chain"), r.get("wallet")) for r in rows})
     out = []
     for r in rows:
         kind = str(r.get("kind") or "")
@@ -338,11 +604,14 @@ def shape(rows: list[dict], *, now: int | None = None) -> list[dict]:
             "token": r.get("token"),
             "symbol": r.get("symbol") or syms.get((r["chain"], r["token"])),
             "wallet": r.get("wallet"), "nickname": nick.get(r.get("wallet")),
+            "verdict": good.get((r.get("chain"), r.get("wallet"))),
             "kind": kind, "kind_label": KIND_LABEL.get(kind, kind),
             "group": _group_of(kind),
             "state": state, "sent": state == TA.SENT,
             "status": _status(state, r.get("why"), r.get("created_at"), now),
             "why": r.get("why"),
+            "delivery": delivery(state, r.get("why"), r.get("created_at"),
+                                 now),
             "room": str(chat),
             "room_label": room_label(chat, r.get("user_id"), labels, titles,
                                      admins),
@@ -396,10 +665,26 @@ def feed(*, kind: str | None = None, state: str | None = None,
         # page said "No tracked-wallet card recorded yet." A failed lookup
         # is not a finding.
         return {"ok": False, "reason": "the tracked cards could not be read"}
+    # The summary tiles (Track A): each tile is a filter, so each counts
+    # what pressing it lists -- the categories inside the delivery filter in
+    # force, the delivery states inside the category filter in force.
+    state_counts = by_state(raw, kinds=kinds)
+    failed = state_counts.get(TA.FAILED, 0)
+    trouble = None
+    if failed and (states is None or TA.FAILED in states):
+        trouble = problems(chain=chain, wallet=wallet, token=token,
+                           kinds=kinds, since=since)
     return {
         "ok": True, "rows": shape(rows, now=now), "total": total,
         "offset": offset, "limit": limit,
         "chips": chips(raw), "by_state": by_state(raw),
+        "kind_counts": chips(raw, states=states),
+        "state_counts": state_counts,
+        # None: nothing failed under these filters, or the read of them
+        # failed (`problems_error`) -- never an empty box over failures.
+        "problems": trouble,
+        "problems_error": bool(failed and trouble is None
+                               and (states is None or TA.FAILED in states)),
         "filters": {"kind": (kind or "").strip().lower() or None,
                     "state": (state or "").strip().upper() or None,
                     "chain": chain, "wallet": wallet, "token": token,

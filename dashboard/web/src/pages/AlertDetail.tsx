@@ -1,11 +1,19 @@
 // One alert: why it fired, and what happened next.
 //
+// Track A of the owner's UX brief (2026-10-14): the page opens on ONE
+// summary card -- WHAT happened (the type as a word in its hue), the token,
+// the measured figures only (left out when unknown, never a dash wall), WHY
+// IT MATTERS in one sentence, WHO bought and where the card was DELIVERED.
+// The evidence follows; the alert-time scores and the market snapshot are
+// one click away, collapsed.
+//
 // The scores here are the ALERT-TIME snapshot, read from the same row the
 // Telegram card was built from. Recomputing them would score a week-old alert
 // against today's market data, and this page -- which looks authoritative --
 // would be the one that was wrong.
 
 import { Link, useParams } from "react-router-dom";
+import { DeliveryCell, WhatTag, WhoCell, type Category, type Delivery, type Tone } from "../components/EventFeed";
 import { HBars, Meter } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
@@ -78,6 +86,8 @@ interface Alert {
     note?: string;
   };
   token_row: { symbol: string | null; name: string | null } | null;
+  /** Where the card went (`query_service.alert_delivery`). */
+  delivery?: Delivery;
   wallet_scores: Record<string, Record<string, { score: number }>>;
   intel: Intel | null;
   intel_note: string;
@@ -96,6 +106,140 @@ interface Outcome {
                 sold_usd: number | null; market_pct: number | null;
                 notified: number }[];
   } | null;
+}
+
+/** WHAT happened, by the judge's type (the same words as Wallet Alerts). */
+const TYPE_WORD: Record<string, [string, Category | Tone]> = {
+  whale: ["Whale bought", "whale"],
+  dormant: ["Dormant wallet woke", "dormant"],
+  fresh: ["Fresh wallet bought", "fresh"],
+  dormant_whale: ["Dormant whale woke", "dormant"],
+  dormant_fresh: ["Dormant fresh wallet", "dormant"],
+  smart_money: ["Smart money bought", "smart"],
+};
+
+/** The judge's labels, in words a reader uses. */
+const LABEL_WORDS: Record<string, string> = {
+  dormant_10d: "asleep 10+ days", dormant_7d: "asleep 7+ days",
+  fresh: "newly created", smart_money: "smart money",
+};
+
+/** "A whale worth $2.40M, asleep 10+ days, bought $38.0K at a $5.20M
+ *  market cap." -- only the parts the alert stored; None with none. */
+function factsSentence(lead: Alert["wallets"][number] | undefined,
+                       buy: number | null, mcap: number | null): string | null {
+  if (!lead && buy == null) return null;
+  const labels = lead?.labels ?? [];
+  const who = labels.includes("whale") ? "A whale" : "A wallet";
+  const worth = lead?.worth_usd != null
+    ? ` worth ${lead.worth_kind && lead.worth_kind !== "exact" ? "at least " : ""}${usd(lead.worth_usd)}`
+    : "";
+  const traits = labels.map((l) => LABEL_WORDS[l]).filter(Boolean);
+  const bought = buy != null ? ` bought ${usd(buy)}` : " bought";
+  const at = mcap != null ? ` at a ${usd(mcap)} market cap` : "";
+  return `${who}${worth}${traits.length ? `, ${traits.join(", ")},` : ""}${bought}${at}.`;
+}
+
+/** The summary card: the conclusion first, every figure measured or left
+ *  out. Its outcome is the LONGEST horizon that has a reading, named. */
+function AlertSummary({ a }: { a: Alert }) {
+  const i = a.intel;
+  const [word, tone] = TYPE_WORD[a.alert_type] ?? [a.alert_type.replace(/_/g, " "), "muted"];
+  const ws = [...(a.wallets ?? [])].sort((x, y) => (y.buy_usd ?? -1) - (x.buy_usd ?? -1));
+  const lead = ws[0];
+  const buy = i?.buy_usd ?? lead?.buy_usd ?? null;
+  const measured = HORIZONS
+    .map((h) => (a.performance ?? []).find((p) => p.horizon === h && p.status === "ok" && p.pct_change != null))
+    .filter(Boolean)
+    .pop();
+  // One sentence: the scorer's first positive reason, else its first one,
+  // else the judge's own facts as stored on the alert -- never the "no
+  // snapshot" note, which the evidence below already says.
+  const reason = i?.reasons?.find((r) => r.sign === "+") ?? i?.reasons?.[0];
+  const facts = factsSentence(lead, buy, a.trigger_mcap);
+  return (
+    <section className="detail-head ad-head">
+      <div className="ad-id">
+        <span className="ad-over">Wallet alert · {stamp(a.triggered_at)}</span>
+        <h1>
+          <WhatTag label={word} tone={tone} />{" "}
+          <span className="ad-sym">{a.symbol ?? short(a.token, 8, 6)}</span>
+        </h1>
+        <div className="addr">
+          <Chain chain={a.chain} />
+          <code title={a.token}>{short(a.token, 8, 6)}</code>
+          <Copy value={a.token} />
+        </div>
+      </div>
+      <div className="detail-actions">
+        <Link to={`/admin/tokens/${a.chain}/${a.token}`}>
+          <button>Token</button>
+        </Link>
+        {explorer(a.chain, "token", a.token) && (
+          <a href={explorer(a.chain, "token", a.token)!}
+             target="_blank" rel="noreferrer">
+            <button>Explorer</button>
+          </a>
+        )}
+      </div>
+      {/* MEASURED FIGURES ONLY: a value the record does not hold is left
+          out, never a dash (the concise-page rule). */}
+      <div className="ad-figs">
+        {buy != null && (
+          <div className="ad-fig">
+            <span className="stat-label">Buy</span>
+            <span className="ad-fig-v">{usd(buy)}</span>
+          </div>
+        )}
+        {a.trigger_mcap != null && (
+          <div className="ad-fig">
+            <span className="stat-label">Market cap at the alert</span>
+            <span className="ad-fig-v">{usd(a.trigger_mcap)}</span>
+          </div>
+        )}
+        {measured && (
+          <div className="ad-fig">
+            <span className="stat-label">Token after {measured.horizon}</span>
+            <span className={`ad-fig-v ${measured.pct_change! >= 0 ? "ok" : "bad"}`}>{pct(measured.pct_change)}</span>
+          </div>
+        )}
+        {a.peak_roi_pct != null && (
+          <div className="ad-fig">
+            <span className="stat-label">Peak sampled</span>
+            <span className="ad-fig-v">{pct(a.peak_roi_pct)}</span>
+          </div>
+        )}
+        {i?.signal_score != null && (
+          <div className="ad-fig">
+            <span className="stat-label">Signal</span>
+            <span className="ad-fig-v">{i.signal_score.toFixed(0)}</span>
+            {i.signal_band && <span className="stat-hint">{i.signal_band}</span>}
+          </div>
+        )}
+      </div>
+      <div className="ad-why">
+        <span className="ad-over">Why it matters</span>
+        <p>
+          {reason
+            ? <>{reason.text}{reason.basis ? <span className="muted"> ({reason.basis})</span> : null}</>
+            : facts ?? <span className="muted">{a.intel_note}.</span>}
+        </p>
+      </div>
+      <div className="ad-meta">
+        <span className="ad-meta-item">
+          <span className="ad-over">Who</span>
+          {lead
+            ? <WhoCell chain={a.chain} wallet={lead.wallet} from={`alert:${a.id}`}
+                       more={ws.length > 1 ? <span className="muted small">+{ws.length - 1} more below</span> : null} />
+            : <span className="muted">no wallet on record</span>}
+        </span>
+        <span className="ad-meta-item">
+          <span className="ad-over">Delivery</span>
+          <DeliveryCell d={a.delivery} />
+        </span>
+      </div>
+    </section>
+  );
 }
 
 function ratio(v: number | null | undefined): string {
@@ -133,82 +277,7 @@ export default function AlertDetail() {
         const i = a.intel;
         return (
           <>
-            <div className="detail-head">
-              <div>
-                <h1>
-                  <Signal kind={a.alert_type} />{" "}
-                  {a.symbol ?? short(a.token, 8, 6)}
-                </h1>
-                <div className="addr">
-                  <Chain chain={a.chain} />
-                  <code>{a.token}</code>
-                  <Copy value={a.token} />
-                  <span className="muted">{stamp(a.triggered_at)}</span>
-                </div>
-              </div>
-              <div className="detail-actions">
-                <Link to={`/admin/tokens/${a.chain}/${a.token}`}>
-                  <button>Token</button>
-                </Link>
-                {explorer(a.chain, "token", a.token) && (
-                  <a href={explorer(a.chain, "token", a.token)!}
-                     target="_blank" rel="noreferrer">
-                    <button>Explorer</button>
-                  </a>
-                )}
-              </div>
-            </div>
-
-            {/* The three scores, never collapsed into one. */}
-            <div className="stats" style={{ marginBottom: 12 }}>
-              <Stat
-                label="Signal score"
-                big
-                value={i?.signal_score != null ? i.signal_score.toFixed(0) : "—"}
-                hint={i?.signal_band ?? "not scored — see below"}
-                tone={
-                  i?.signal_score == null ? "muted"
-                    : i.signal_score >= 70 ? "ok"
-                      : i.signal_score >= 55 ? undefined : "warn"
-                }
-              />
-              <Stat label="Buy significance" big
-                    value={i?.buy_significance != null
-                      ? i.buy_significance.toFixed(0) : "—"}
-                    hint={i?.buy_band ?? "—"} />
-              {/* NAMED FOR WHEN IT WAS TAKEN. The wallet page has a
-                  "Wallet Quality" too and it is the LIVE score; this is
-                  the snapshot the scorer held when the alert fired. Both
-                  are right and they are different numbers, so one label
-                  on both was a page contradicting the page it links to --
-                  which `dashboard.md` records as worse than omitting the
-                  number. */}
-              <Stat label="Wallet quality then" big
-                    value={i?.wallet_quality != null
-                      ? i.wallet_quality.toFixed(0) : "—"}
-                    hint={i?.wallet_quality == null
-                      ? "not enough history to judge when it fired"
-                      : "as the scorer had it at the moment of the alert — "
-                        + "the wallet's page shows what it is now"} />
-              <Stat
-                label="Dormancy"
-                big
-                value={i?.dormancy_confidence != null
-                  ? i.dormancy_confidence.toFixed(0) : "—"}
-                hint={i?.dormancy_verdict ?? "not a dormant alert"}
-                tone={
-                  i?.dormancy_confidence == null ? "muted"
-                    : i.dormancy_confidence >= 70 ? "ok"
-                      : i.dormancy_confidence >= 40 ? "warn" : "bad"
-                }
-              />
-              <Stat label="Confidence"
-                    value={i?.signal_confidence ?? "—"} />
-              <Stat label="Buy" value={usd(i?.buy_usd ?? null)} />
-              <Stat label="D / F / W"
-                    value={`${a.dormant_count}/${a.freshie_count}/${a.whale_count}`}
-                    hint={`${a.wallets_involved} wallets`} />
-            </div>
+            <AlertSummary a={a} />
 
             {/* THE REASON COMES FROM THE SERVER, because it depends on
                 the alert's KIND. This asserted one reason for every
@@ -224,63 +293,67 @@ export default function AlertDetail() {
               </div>
             )}
 
-            <div className="grid two">
-              <Panel title="Why it fired"
-                     note="The judge's decision, then the arithmetic on top of it.">
-                {i?.reasons?.length ? (
-                  <ul className="timeline">
-                    {i.reasons.map((r, n) => (
-                      <li key={n}>
-                        <span className={r.sign === "+" ? "ok" : r.sign === "−" ? "bad" : "muted"}>
-                          {r.sign}
-                        </span>
-                        <span>{r.text}</span>
-                        {r.basis && <em className="muted small">({r.basis})</em>}
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="empty">No stored reasoning for this alert.</p>
-                )}
-                {i?.inputs_missing?.length ? (
-                  <p className="empty">
-                    Scored without: {i.inputs_missing.join(", ")} — those could
-                    not be read at the time.
-                  </p>
-                ) : null}
-              </Panel>
-
-              <Panel title="Buy significance"
-                     note="How large the buy was relative to everything it could be measured against.">
-                <HBars
-                  rows={[
-                    { label: "of market cap", value: i?.ratio_mcap != null ? i.ratio_mcap * 100 : null },
-                    { label: "of liquidity", value: i?.ratio_liquidity != null ? i.ratio_liquidity * 100 : null },
-                    { label: "of 24h volume", value: i?.ratio_volume != null ? i.ratio_volume * 100 : null },
-                    { label: "of the wallet", value: i?.ratio_wallet != null ? i.ratio_wallet * 100 : null },
-                  ]}
-                  format={(v) => `${v < 0.01 ? v.toFixed(4) : v.toFixed(2)}%`}
-                  note="Nothing about this buy could be measured against the token."
-                />
-                <div style={{ marginTop: 10 }}>
-                  <Field label="First entry"
-                         value={i?.first_entry == null
-                           ? <DataState state="not_measured" />
-                           : i.first_entry ? "yes" : "no — a top-up"} />
-                  <Field label="Wallet worth"
-                         value={`${usd(i?.wallet_worth_usd ?? null)}${
-                           i?.worth_kind && i.worth_kind !== "exact"
-                             ? ` (${i.worth_kind})` : ""}`} />
-                  <Field label="Token age at alert"
-                         value={i?.token_age_sec != null
-                           ? `${Math.round(i.token_age_sec / 60)}m` : "—"} />
-                  {i?.age_basis && (
-                    <Field label="Age basis"
-                           value={<em className="muted small">{i.age_basis}</em>} />
+            {/* Only with a snapshot: without one these were two empty
+                panels under the note above that already says why. */}
+            {i && (
+              <div className="grid two">
+                <Panel title="Why it fired"
+                       note="The judge's decision, then the arithmetic on top of it.">
+                  {i?.reasons?.length ? (
+                    <ul className="timeline">
+                      {i.reasons.map((r, n) => (
+                        <li key={n}>
+                          <span className={r.sign === "+" ? "ok" : r.sign === "−" ? "bad" : "muted"}>
+                            {r.sign}
+                          </span>
+                          <span>{r.text}</span>
+                          {r.basis && <em className="muted small">({r.basis})</em>}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="empty">No stored reasoning for this alert.</p>
                   )}
-                </div>
-              </Panel>
-            </div>
+                  {i?.inputs_missing?.length ? (
+                    <p className="empty">
+                      Scored without: {i.inputs_missing.join(", ")} — those could
+                      not be read at the time.
+                    </p>
+                  ) : null}
+                </Panel>
+
+                <Panel title="Buy significance"
+                       note="How large the buy was relative to everything it could be measured against.">
+                  <HBars
+                    rows={[
+                      { label: "of market cap", value: i?.ratio_mcap != null ? i.ratio_mcap * 100 : null },
+                      { label: "of liquidity", value: i?.ratio_liquidity != null ? i.ratio_liquidity * 100 : null },
+                      { label: "of 24h volume", value: i?.ratio_volume != null ? i.ratio_volume * 100 : null },
+                      { label: "of the wallet", value: i?.ratio_wallet != null ? i.ratio_wallet * 100 : null },
+                    ]}
+                    format={(v) => `${v < 0.01 ? v.toFixed(4) : v.toFixed(2)}%`}
+                    note="Nothing about this buy could be measured against the token."
+                  />
+                  <div style={{ marginTop: 10 }}>
+                    <Field label="First entry"
+                           value={i?.first_entry == null
+                             ? <DataState state="not_measured" />
+                             : i.first_entry ? "yes" : "no — a top-up"} />
+                    <Field label="Wallet worth"
+                           value={`${usd(i?.wallet_worth_usd ?? null)}${
+                             i?.worth_kind && i.worth_kind !== "exact"
+                               ? ` (${i.worth_kind})` : ""}`} />
+                    <Field label="Token age at alert"
+                           value={i?.token_age_sec != null
+                             ? `${Math.round(i.token_age_sec / 60)}m` : "—"} />
+                    {i?.age_basis && (
+                      <Field label="Age basis"
+                             value={<em className="muted small">{i.age_basis}</em>} />
+                    )}
+                  </div>
+                </Panel>
+              </div>
+            )}
 
             {i?.dormancy_confidence != null && (
               <Panel
@@ -316,37 +389,6 @@ export default function AlertDetail() {
                 </div>
               </Panel>
             )}
-
-            <div className="grid two">
-              <Panel title="Trigger snapshot"
-                     note="What the market looked like at the moment of the alert.">
-                <Field label="Market cap" value={usd(a.trigger_mcap)} />
-                <Field label="Liquidity" value={usd(a.trigger_liquidity)} />
-                <Field label="Price" value={a.trigger_price != null
-                  ? `$${a.trigger_price.toPrecision(3)}` : "—"} />
-                <Field label="24h volume" value={usd(i?.volume24h_usd ?? null)} />
-                <Field label="Buy / market cap" value={ratio(i?.ratio_mcap)} />
-                <Field label="Buy / liquidity" value={ratio(i?.ratio_liquidity)} />
-              </Panel>
-
-              <Panel title="Wallet scores at alert time"
-                     note="A missing score means there was not enough history to judge — not a score of zero.">
-                {i?.wallet_scores && Object.keys(i.wallet_scores).length ? (
-                  Object.entries(i.wallet_scores).map(([k, v]) => (
-                    <Meter key={k} label={k.replace(/_/g, " ")} value={v} />
-                  ))
-                ) : (
-                  <p className="empty">
-                    No wallet score was stored — the wallet had no computed
-                    profile when this alert fired.
-                  </p>
-                )}
-                {i?.win_rate != null && (
-                  <Field label="Win rate"
-                         value={`${i.win_rate.toFixed(0)}% over ${num(i.graded_positions)} closed`} />
-                )}
-              </Panel>
-            </div>
 
             <Panel title="Wallets on this alert">
               <Table
@@ -482,6 +524,97 @@ export default function AlertDetail() {
                 empty="This is the only alert on this token."
               />
             </Panel>
+
+            {/* Technical detail, collapsed (Track A: raw detail only when
+                needed). The scores stay apart, never one number. */}
+            <details className="run-more">
+              <summary>Scores and the market at the alert</summary>
+            {/* The three scores, never collapsed into one. */}
+            <div className="stats" style={{ marginBottom: 12 }}>
+              <Stat
+                label="Signal score"
+                big
+                value={i?.signal_score != null ? i.signal_score.toFixed(0) : "—"}
+                hint={i?.signal_band ?? "not scored — see below"}
+                tone={
+                  i?.signal_score == null ? "muted"
+                    : i.signal_score >= 70 ? "ok"
+                      : i.signal_score >= 55 ? undefined : "warn"
+                }
+              />
+              <Stat label="Buy significance" big
+                    value={i?.buy_significance != null
+                      ? i.buy_significance.toFixed(0) : "—"}
+                    hint={i?.buy_band ?? "—"} />
+              {/* NAMED FOR WHEN IT WAS TAKEN. The wallet page has a
+                  "Wallet Quality" too and it is the LIVE score; this is
+                  the snapshot the scorer held when the alert fired. Both
+                  are right and they are different numbers, so one label
+                  on both was a page contradicting the page it links to --
+                  which `dashboard.md` records as worse than omitting the
+                  number. */}
+              <Stat label="Wallet quality then" big
+                    value={i?.wallet_quality != null
+                      ? i.wallet_quality.toFixed(0) : "—"}
+                    hint={i?.wallet_quality == null
+                      ? "not enough history to judge when it fired"
+                      : "as the scorer had it at the moment of the alert — "
+                        + "the wallet's page shows what it is now"} />
+              <Stat
+                label="Dormancy"
+                big
+                value={i?.dormancy_confidence != null
+                  ? i.dormancy_confidence.toFixed(0) : "—"}
+                // "Not a dormant alert" only when it is not one: a dormant
+                // buy with no stored check said it was not (seen 2026-10-14).
+                hint={i?.dormancy_verdict ?? (a.dormant_count > 0
+                  ? "dormancy not checked at the alert" : "not a dormant alert")}
+                tone={
+                  i?.dormancy_confidence == null ? "muted"
+                    : i.dormancy_confidence >= 70 ? "ok"
+                      : i.dormancy_confidence >= 40 ? "warn" : "bad"
+                }
+              />
+              <Stat label="Confidence"
+                    value={i?.signal_confidence ?? "—"} />
+              <Stat label="Buy" value={usd(i?.buy_usd ?? null)} />
+              <Stat label="D / F / W"
+                    value={`${a.dormant_count}/${a.freshie_count}/${a.whale_count}`}
+                    hint={`${a.wallets_involved} wallets`} />
+            </div>
+
+            <div className="grid two">
+              <Panel title="Trigger snapshot"
+                     note="What the market looked like at the moment of the alert.">
+                <Field label="Market cap" value={usd(a.trigger_mcap)} />
+                <Field label="Liquidity" value={usd(a.trigger_liquidity)} />
+                <Field label="Price" value={a.trigger_price != null
+                  ? `$${a.trigger_price.toPrecision(3)}` : "—"} />
+                <Field label="24h volume" value={usd(i?.volume24h_usd ?? null)} />
+                <Field label="Buy / market cap" value={ratio(i?.ratio_mcap)} />
+                <Field label="Buy / liquidity" value={ratio(i?.ratio_liquidity)} />
+              </Panel>
+
+              <Panel title="Wallet scores at alert time"
+                     note="A missing score means there was not enough history to judge — not a score of zero.">
+                {i?.wallet_scores && Object.keys(i.wallet_scores).length ? (
+                  Object.entries(i.wallet_scores).map(([k, v]) => (
+                    <Meter key={k} label={k.replace(/_/g, " ")} value={v} />
+                  ))
+                ) : (
+                  <p className="empty">
+                    No wallet score was stored — the wallet had no computed
+                    profile when this alert fired.
+                  </p>
+                )}
+                {i?.win_rate != null && (
+                  <Field label="Win rate"
+                         value={`${i.win_rate.toFixed(0)}% over ${num(i.graded_positions)} closed`} />
+                )}
+              </Panel>
+            </div>
+
+            </details>
           </>
         );
       }}

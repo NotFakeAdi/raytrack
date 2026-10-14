@@ -35298,6 +35298,82 @@ def test_wallet_alerts_type_is_the_buyer_category_and_the_summary_ignores_outcom
 
 
 @_restores_admin_env
+def test_owner_wallet_alerts_tiles_count_what_they_filter_and_each_alert_names_its_room():
+    """Track A of the owner's UX brief (2026-10-14): "a summary strip first
+    ... counts by kind / severity for the window ... each a filter", and
+    every event says where it was DELIVERED. The type tiles count inside the
+    window and outcome filter, the outcome tiles inside the window and type
+    -- each what pressing it lists (one WHERE builder, `clauses`). A wallet
+    alert is stored only after Telegram ACCEPTED it, one row per room, so a
+    row names its room; a row stored without one says so, never a guess."""
+    import io
+    import config
+    from data import record as rec
+    from data import repo
+    from services import query_service as q
+    HOME, ADMIN = -100991001, 9910
+    restore_env = _tracking_env(HOME, ADMIN)
+    _admin_client("alert-tiles.db")
+
+    def hit(owner, mint, labels, chat, mid):
+        return rec.watch_alert({"chain": "solana", "mint": mint, "owner": owner,
+                                "labels": labels, "sig": "s" + mint[:6],
+                                "buyUsd": 1200.0, "priceUsd": 0.001,
+                                "mcap": 500000.0, "liquidityUsd": 40000.0},
+                               chat_id=chat, message_id=mid)
+    try:
+        a1 = hit("W" + "a" * 43, "Ta" + "1" * 42, ["dormant_10d"], HOME, 101)
+        a2 = hit("W" + "b" * 43, "Tb" + "2" * 42, ["dormant_10d", "whale"], HOME, 102)
+        a3 = hit("W" + "c" * 43, "Tc" + "3" * 42, ["fresh"], HOME, 103)
+        a4 = repo.record_alert("solana", "Td" + "4" * 42, "whale", wallets=[
+            {"wallet": "W" + "d" * 43, "labels": ["whale"]}])
+        repo.record_performance(a1, "24h", price_usd=0.0015, trigger_price=0.001)
+        repo.record_performance(a2, "24h", price_usd=0.0007, trigger_price=0.001)
+        t = q.alerts(horizon="24h", hours=720)["tiles"]
+        check("the type tiles: dormant includes dormant + whale, the combination its own",
+              (t["types_total"], t["types"]["dormant"], t["types"]["dormant_whale"],
+               t["types"]["fresh"], t["types"]["whale"]), (4, 2, 1, 1, 2))
+        check("the outcome tiles at the horizon on screen",
+              t["outcomes"], {"positive": 1, "negative": 1, "unmeasured": 2})
+        pos = q.alerts(horizon="24h", outcome="positive")
+        check("under Positive, a type tile counts the positive alerts of that type",
+              (pos["tiles"]["types"]["dormant"], pos["tiles"]["types"]["fresh"],
+               q.alerts(horizon="24h", outcome="positive", kind="dormant")["total"]),
+              (1, 0, 1))
+        fresh = q.alerts(horizon="24h", kind="fresh")["tiles"]["outcomes"]
+        check("under Fresh, the outcome tiles count fresh alerts only",
+              fresh, {"positive": 0, "negative": 0, "unmeasured": 1})
+        rows = {r["id"]: r["delivery"] for r in q.alerts(limit=10)["alerts"]}
+        check("an alert names the room it reached, in the rooms' own words",
+              (rows[a1]["word"], rows[a1]["room_label"], rows[a3]["message_id"]),
+              ("Sent", "Home", 103))
+        check("an alert stored without its room says so, never a room",
+              (rows[a4]["state"], rows[a4]["room_label"]), ("unknown", None))
+        check("the alert's own page says the same",
+              q.alert_context(a2)["alert"]["delivery"]["room_label"], "Home")
+    finally:
+        restore_env()
+
+    page = io.open("dashboard/web/src/pages/Alerts.tsx", encoding="utf-8").read()
+    check("the page leads with the strip, every tile a filter on the server's counts",
+          ("<FeedTiles groups={[" in page, "t?.types_total" in page,
+           "t?.outcomes.positive" in page, "onPick: setKind" in page,
+           "onPick: setOutcome" in page), (True, True, True, True, True))
+    check("the horizon is always sent, so the outcome tiles count the column on screen",
+          ('q.set("horizon", horizon);' in page,
+           'if (outcome) { q.set("outcome", outcome); q.set("horizon", horizon); }' in page),
+          (True, False))
+    check("each row in the event order, ending in where it went",
+          ("<WhatTag" in page, "<WhoCell" in page, "<WhyCell a={a} />" in page,
+           "<DeliveryCell d={a.delivery} />" in page), (True, True, True, True))
+    detail = io.open("dashboard/web/src/pages/AlertDetail.tsx", encoding="utf-8").read()
+    check("the alert's page opens on one summary card: measured figures, why, who, delivery",
+          ("<AlertSummary a={a} />" in detail, "{buy != null && (" in detail,
+           "Why it matters" in detail, "<DeliveryCell d={a.delivery} />" in detail,
+           '<details className="run-more">' in detail), (True, True, True, True, True))
+
+
+@_restores_admin_env
 def test_wallets_filter_by_whale_worth_and_the_tracked_list_and_export_matches():
     """Part 19's WHALE and TRACKED, both applied in SQL, both carried by the
     export through FILTER_KEYS -- the list and the file cannot disagree."""
@@ -45007,9 +45083,12 @@ def test_a_page_that_reads_a_deleted_endpoint_is_a_finding():
     QA.reset_for_tests()
 
     got = QA.apis_for("alerts")
+    # CHANGED 2026-10-14 (Track A of the UX brief): the type options no
+    # longer read /alerts/types -- the summary tiles count the types from
+    # the list's own read (`/alerts` `tiles`), one request fewer.
     check("the parser found the endpoints Alerts reads",
           sorted(got["apis"]),
-          ["/alerts", "/alerts/series", "/alerts/types", "/signals"])
+          ["/alerts", "/alerts/series", "/signals"])
     check("and did not pick up a link on the next line",
           any(a.startswith("/admin") for a in got["apis"]), False)
     check("a path built from a variable is COUNTED, not ignored",
@@ -45199,6 +45278,252 @@ def test_a_tracked_card_shows_on_the_dashboard_in_its_category_and_leads_to_the_
         access.chats = real_chats
         _personal_restore(saved)
         restore_env()
+
+
+@_restores_admin_env
+def test_owner_every_tracked_card_says_where_it_went_and_what_to_do_when_it_failed():
+    """Track A of the owner's UX brief (2026-10-14): each event says WHAT,
+    WHO and WHICH TOKEN, WHY IT MATTERS, DELIVERY "(sent to which room / not
+    sent and why -- the `tracked_alerts` state and its `notify_skip` reason
+    in plain words)" and "the OPERATOR ACTION when delivery failed (e.g.
+    'Telegram refused: the bot was removed from the room -- re-add it') --
+    only actions that exist". Raw backend text never the primary words. A
+    summary strip first, "each a filter": every tile counts what pressing it
+    lists. `tracked_feed.delivery` is the ONE reading, used by the rows and
+    the problems box above them."""
+    import io
+    import time
+    from data import tracked_alerts as TA
+    from services import tracked_feed as tf
+    kicked = ('telegram 403: {"ok":false,"error_code":403,'
+              '"description":"Forbidden: bot was kicked from the group chat"}')
+    d = tf.delivery(TA.FAILED, kicked)
+    check("Telegram's refusal is said in plain words, with the action that exists",
+          (d["word"], d["tone"], d["reason"], d["action"].startswith("Add the bot back"),
+           "not re-sent" in d["action"], d["detail"]),
+          ("Failed", "bad", "Telegram refused: the bot is no longer in this room",
+           True, True, kicked))
+    check("the multiples pass's bare description reads the same",
+          tf.delivery(TA.FAILED, "Forbidden: bot was kicked from the group chat")["reason"],
+          d["reason"])
+    check("no action ever offers a retry: nothing re-sends from the dashboard",
+          [k for k, _r, a, _t in tf._REFUSALS if a and "retry" in a.lower()], [])
+    rl = tf.delivery(TA.FAILED, "Too Many Requests: retry after 7")
+    check("a rate limit is passing, with no action",
+          (rl["transient"], rl["action"]), (True, None))
+    check("a 5xx and a network error are passing too",
+          (tf.delivery(TA.FAILED, "telegram 502: <html>Bad Gateway</html>")["transient"],
+           tf.delivery(TA.FAILED, "ReadTimeout")["reason"]),
+          (True, "Telegram did not answer (a network failure)"))
+    check("the bot's token refused names the env var to check",
+          tf.delivery(TA.FAILED, 'telegram 401: {"ok":false,"description":"Unauthorized"}')["action"],
+          "Check TELEGRAM_BOT_TOKEN on Railway.")
+    # The Track A review (2026-10-14): ANY unrecognised text was "Telegram
+    # refused it" -- but `alerts.deliver` stores the class of any exception
+    # in its try (a JSONDecodeError after a 200 included) and the multiples
+    # pass "RuntimeError: ...". Telegram is named only when its answer is
+    # what was stored; our own error is said as ours, its class behind
+    # `detail`.
+    ours = {w: tf.delivery(TA.FAILED, w) for w in
+            ("JSONDecodeError", "KeyError", "RuntimeError: event loop is closed")}
+    check("an error on our side of the send is never called a Telegram refusal",
+          [(w, "Telegram" in d["reason"].split("before")[0], d["detail"] == w)
+           for w, d in ours.items()],
+          [(w, False, True) for w in ours])
+    check("Telegram's own answer is still its refusal: a status, or its description",
+          (tf.delivery(TA.FAILED, 'telegram 400: {"ok":false,"description":"Bad Request: odd"}')["reason"],
+           tf.delivery(TA.FAILED, "Bad Request: message to reply not found")["reason"],
+           tf.delivery(TA.FAILED, "telegram refused with no description")["reason"]),
+          ("Telegram refused it (400)", "Telegram refused it",
+           "Telegram refused it and gave no reason"))
+    check("a TLS failure is the network, and nothing stored is not Telegram's silence",
+          (tf.delivery(TA.FAILED, "SSLError")["transient"],
+           tf.delivery(TA.FAILED, "")["reason"]),
+          (True, "No reason was recorded for the failure"))
+    held = tf.delivery(TA.SUPPRESSED, "below this chat's threshold")
+    check("a held card says its rule for the room, with no raw detail beside it",
+          (held["word"], held["reason"], held["detail"], held["action"]),
+          ("Not sent", "Under this room's dollar bar", None, None))
+    check("the token cooldown says what it held back",
+          tf.delivery(TA.SUPPRESSED, "token cooldown (45 min)")["reason"],
+          "A buy card on this token went out in the last 45 min (the token cooldown)")
+    now = int(time.time())
+    check("a claim nobody settled is said as that, never as sent",
+          (tf.delivery(TA.PENDING, None, now - 3600, now)["word"],
+           tf.delivery(TA.PENDING, None, now - 5, now)["word"],
+           tf.delivery(TA.SENT, None)["reason"]),
+          ("Not settled", "Sending", None))
+
+    HOME, GF, ADMIN = -100881001, -100881002, 8810
+    restore_env = _tracking_env(HOME, ADMIN)
+    import config
+    config.GODFATHER_CHAT_ID = GF
+    _fresh_store().setup()
+    W, T = "Calid" + "c" * 39, "HeeHaw" + "h" * 38
+    try:
+        r = TA.claim("solana", T, W, "buy", "buy:a1:" + W, HOME, usd=1500.0,
+                     created_at=now - 600)
+        TA.settle(r, TA.SENT, message_id=11)
+        r = TA.claim("solana", T, W, "buy", "buy:a1:" + W, GF, usd=1500.0,
+                     created_at=now - 600)
+        TA.settle(r, TA.FAILED, why=kicked)
+        TA.record("solana", T, W, "sell", "sell:a2:" + W, HOME, TA.SUPPRESSED,
+                  why="below this chat's threshold", usd=40.0, created_at=now - 300)
+        TA.record("solana", T, W, "exit", "sell:a3:" + W, HOME, TA.SENT,
+                  message_id=12, reply_to=11, usd=900.0, created_at=now - 100)
+        got = tf.feed()
+        rows = {(x["kind"], x["room_label"]): x for x in got["rows"]}
+        check("every row carries its delivery, room by room",
+              (rows[("buy", "Home")]["delivery"]["word"],
+               rows[("buy", "Godfather")]["delivery"]["reason"],
+               rows[("sell", "Home")]["delivery"]["reason"]),
+              ("Sent", "Telegram refused: the bot is no longer in this room",
+               "Under this room's dollar bar"))
+        p = got["problems"]
+        check("the problems box: one line per room and reason, the action on it",
+              ([(g["room_label"], g["n"], g["action"].startswith("Add the bot back"))
+                for g in p["groups"]], p["capped"], got["problems_error"]),
+              ([("Godfather", 1, True)], False, False))
+        check("the delivery tiles count inside the category filter in force",
+              (tf.feed()["state_counts"], tf.feed(kind="buys")["state_counts"]),
+              ({"SENT": 2, "SUPPRESSED": 1, "FAILED": 1, "PENDING": 0},
+               {"SENT": 1, "SUPPRESSED": 0, "FAILED": 1, "PENDING": 0}))
+        under_failed = {c["key"]: c["n"] for c in tf.feed(state="FAILED")["kind_counts"]}
+        check("the category tiles count inside the delivery filter, each what it lists",
+              (under_failed[""], under_failed["buys"], under_failed["sells"],
+               under_failed["exit"], tf.feed(state="FAILED", kind="buys")["total"]),
+              (1, 1, 0, 0, 1))
+        check("the old chips are untouched: they still count every state",
+              {c["key"]: c["n"] for c in tf.feed(state="FAILED")["chips"]}[""], 4)
+        check("nothing failed under a filter: no problems box at all",
+              (tf.feed(kind="sells")["problems"], tf.feed(kind="sells")["problems_error"]),
+              (None, False))
+    finally:
+        restore_env()
+
+    page = io.open("dashboard/web/src/pages/TrackedAlerts.tsx", encoding="utf-8").read()
+    kit = io.open("dashboard/web/src/components/EventFeed.tsx", encoding="utf-8").read()
+    check("the page leads with the strip, each tile a filter on the server's counts",
+          ("<FeedTiles groups={[" in page, "feed?.kind_counts" in page,
+           "feed?.state_counts" in page, "onPick: setKind" in page,
+           "onPick: setState" in page), (True, True, True, True, True))
+    check("then the problems box, which shows the failed cards on demand",
+          ("<Problems d={feed}" in page, 'setState("FAILED")' in page,
+           "Show failed cards" in page), (True, True, True))
+    check("each row in the event order, delivery from the server's reading",
+          ("<EventList" in page, "<WhatTag" in page, "<WhoCell" in page,
+           "<WhyCell r={r} />" in page, "<DeliveryCell d={r.delivery}" in page),
+          (True, True, True, True, True))
+    check("the action is drawn and the stored text sits behind a hover",
+          ("{d.action && <span className=\"ev-deliv-act\">" in kit,
+           "{d.detail && (" in kit and "<Tip className=\"ev-raw\"" in kit),
+          (True, True))
+
+
+def test_owner_the_event_feeds_fit_every_width_and_every_row_shows_its_why_and_delivery():
+    """The Track A review (2026-10-14), against the brief: every event row
+    makes WHY IT MATTERS and DELIVERY obvious, at every width. Found broken:
+    (1) the list's fixed column minimums summed to ~900px but only stacked
+    under a 760px PAGE, so Alpha at 1120 and Tracked Alerts at 1120 scrolled
+    sideways and drew "alert ->" outside the panel; (2) the "only this
+    wallet" button was hidden by `tr:hover`, and nothing is a `tr` any more,
+    so it was never visible -- an invisible button that silently filtered;
+    (3) Wallet Alerts was still a seven-column table hiding why and delivery
+    behind "scroll for 5 more columns" at 375, with two live pills and an
+    empty store said as "no alert matches these filters". The service
+    tests assert the reads; this one adds up the stylesheet's widths, so the
+    overflow and the dead selector cannot come back unseen."""
+    import io
+    import re
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    kit = io.open("dashboard/web/src/components/EventFeed.tsx", encoding="utf-8").read()
+    root = css.split(":root {", 1)[1].split("}", 1)[0]
+
+    def token(name):
+        return float(re.search(r"--" + name + r":\s*([\d.]+)px", root).group(1))
+
+    block = css.split("/* The event list (`EventList`)", 1)[1].split(
+        "/* --------------------------------------------------------- watch cards */", 1)[0]
+    check("the list is sized by its OWN width, never the page's",
+          ("container: evlist / inline-size" in block,
+           re.search(r"@container page[^{]*\{[^}]*\.ev-list", css) is None),
+          (True, True))
+    cells = dict(re.findall(r"\.ev-c-(\w+) \{[^}]*?flex: ([^;]+);", block))
+    check("every column is a flex cell", sorted(cells),
+          ["aux", "deliv", "what", "when", "who", "why"])
+    min0 = {s: bool(re.search(r"\.ev-c-" + s + r" \{[^}]*min-width: 0", block)) for s in cells}
+    check("no column has a content minimum", [s for s, ok in min0.items() if not ok], [])
+    grow = {s: f.split() for s, f in cells.items()}
+    flexible = sorted(s for s, (_g, _sh, basis) in grow.items() if basis == "0")
+    check("who, why and delivery share what is left FROM ZERO",
+          flexible, ["deliv", "who", "why"])
+    aux = max(float(v) for v in re.findall(r"--ev-aux: ([\d.]+)px", block))
+    fixed = {s: (aux if "--ev-aux" in b else float(b.rstrip("px")))
+             for s, (_g, shrink, b) in grow.items() if s not in flexible and shrink == "0"}
+    check("the fixed columns are when, what and the trailing figure",
+          sorted(fixed), ["aux", "what", "when"])
+    gap = token(re.search(r"\.ev-list > li \{[^}]*gap: [\w.]+ var\(--([\w-]+)\)", block).group(1))
+    pad = token("panel-pad")
+    queries = sorted(int(n) for n in re.findall(r"@container evlist \(max-width: (\d+)px\)", block))
+    check("three layouts: one line, two lines, a card", len(queries), 2)
+    one_line = sum(fixed.values()) + 5 * gap + 2 * pad
+    two_line_first = fixed["when"] + fixed["what"] + 2 * gap + 2 * pad
+    check("one line fits wherever it applies: the fixed widths, gaps and padding",
+          (one_line <= queries[1] + 1, two_line_first <= queries[0] + 1),
+          (True, True))
+    card = block.split(f"@container evlist (max-width: {queries[0]}px)", 1)[1].split("\n}", 1)[0]
+    check("the card stacks what, who, why and delivery in a column that can narrow",
+          ("display: grid" in card, "minmax(0, 1fr)" in card,
+           '"what when" "who who" "why why" "deliv aux"' in card), (True, True, True))
+    check("EventList renders the classes the stylesheet sizes, and the break it wraps at",
+          ('className={`ev-c-${slot}`}' in kit, 'className="ev-br"' in kit,
+           'className={`ev-list aux-${aux}`}' in kit), (True, True, True))
+
+    # (2) The only-button: revealed on the row EventList renders.
+    check("no rule reaches for a table row that no longer exists",
+          re.search(r"tr:hover \.ev-only", css), None)
+    hover = re.search(r"@media \(hover: hover\) \{\s*\.ev-only \{ opacity: 0;[^}]*\}\s*"
+                      r"\.ev-item:hover \.ev-only, \.ev-item:focus-within \.ev-only \{ opacity: 1; \}",
+                      css)
+    check("hidden only where a pointer can reveal it, by the row it sits in",
+          (hover is not None, 'className={`ev-item' in kit,
+           len(re.findall(r"\.ev-only \{ opacity: 0", css))), (True, True, 1))
+    ta = io.open("dashboard/web/src/pages/TrackedAlerts.tsx", encoding="utf-8").read()
+    who = ta.split("who: (", 1)[1].split("why:", 1)[0]
+    check("Tracked Alerts puts the button inside an EventList row, after the wallet",
+          ("<EventList" in ta, 'className="ghost tiny ev-only"' in who, "more={" in who),
+          (True, True, True))
+
+    # (3) Wallet Alerts: the event list, one pill, its own empties.
+    al = io.open("dashboard/web/src/pages/Alerts.tsx", encoding="utf-8").read()
+    recent = al.split('<Panel title="Recent alerts"', 1)[1].split("</Panel>", 1)[0]
+    check("Recent alerts is the event list, the outcome its trailing figure, Columns honoured",
+          ("<EventList" in recent, "<Table" in recent, 'aux="figure"' in recent,
+           "hide={hidden}" in recent, "useColumnChoice(" in al),
+          (True, False, True, True, True))
+    check("one live pill for one read, and no isEmpty hiding which empty it is",
+          ("live=" in recent.split("actions={", 1)[0], al.count("<Freshly"),
+           "isEmpty" in al.split("/alerts?${q}", 1)[1][:80]),
+          (False, 1, False))
+    check("an empty store, a quiet window and a filter that matches nothing are three sentences",
+          ("No wallet alert recorded yet." in al, "No wallet alert in the last" in al,
+           "No alert matches these filters." in al), (True, True, True))
+
+    # Alpha: the delivery filter is the server's, the actions sit on the feed.
+    ap = io.open("dashboard/web/src/pages/Alpha.tsx", encoding="utf-8").read()
+    head = ap.split('<div className="filters">', 1)[1].split("</details>", 1)[0]
+    check("Alpha sends the Delivery filter to the read and filters no rows itself",
+          ('p.set("delivery", delivery)' in ap, ".filter((e) => !delivery" in ap,
+           "live.data?.events_all" in ap), (True, False, True))
+    check("the filters are one row: Pause and Mark all reviewed are the feed's actions",
+          ("Mark all reviewed" in head, "Mark all reviewed" in ap.split('<Panel title="Feed"', 1)[1]),
+          (False, True))
+    check("a refused read leads with the sentence; the class is collapsed",
+          ("<summary>Technical details</summary>" in ap, "{live.data.detail}" in ap),
+          (True, True))
+    check("the strip grows, each group by its tiles, so a wrapped row leaves no hole",
+          ("flexGrow: g.tiles.length" in kit,
+           bool(re.search(r"\.ev-tile \{[^}]*flex: 1 1 auto", css))), (True, True))
 
 
 def test_airdrops_and_mints_are_offered_only_while_every_transaction_streams_and_say_why():
@@ -47740,10 +48065,16 @@ def test_the_alpha_feed_sorts_before_it_truncates():
     check("a sighting with no buy figure is last, not first",
           not with_null or top[0]["wallet"][0] != "Z", True)
 
-    # THE SORT REACHES SQL, not a slice afterwards.
+    # THE SORT REACHES SQL, not a slice afterwards. CHANGED 2026-10-14 (the
+    # Track A brief: the summary tiles count each kind with the SAME bars):
+    # the bars and their order live in `_alpha_reads`, and `alpha` puts the
+    # order into each query it runs from there.
     import inspect
     src = inspect.getsource(wi.alpha)
-    check("the order is in the query", "ORDER BY {obs_order}" in src, True)
+    reads = inspect.getsource(wi._alpha_reads)
+    check("the order is in the query",
+          ("ORDER BY {by} LIMIT ?" in src, '"recent": "o.observed_at DESC"' in reads,
+           "obs_order,\n" in reads), (True, True, True))
     page = open("dashboard/web/src/pages/Alpha.tsx", encoding="utf-8").read()
     check("and the page sends it", 'p.set("order", sort)' in page, True)
 
@@ -47766,6 +48097,143 @@ def test_the_alpha_feed_sorts_before_it_truncates():
                        since_ts=now - 86400 * 400), [])
 
     check("the page disables them", "excluded[k]" in page, True)
+
+
+@_restores_admin_env
+def test_owner_alpha_counts_each_kind_with_its_bar_and_says_where_each_event_went():
+    """Track A of the owner's UX brief (2026-10-14): a summary strip of
+    counts by kind for the window, each a filter; every event's DELIVERY;
+    and "separate valid empty ... provider failure ... and success". The
+    tiles count with the SAME bars as the rows (`_alpha_reads`), so a tile
+    is what its filter lists; an alert reached the room its row names, any
+    other event says it was never a card and how it reached the feed; and a
+    failed read is `ok: false`, never the quiet week `alpha`'s [] used to
+    print."""
+    import io
+    import time
+    from data import record as rec
+    from data import registry
+    from data import store as ds
+    from services import wallet_intel as wi
+    HOME, ADMIN = -100771001, 7710
+    restore_env = _tracking_env(HOME, ADMIN)
+    client, h = _admin_client("alpha-tiles.db")
+    now = int(time.time())
+    W1, W2, W3 = "A" + "a" * 43, "B" + "b" * 43, "C" + "c" * 43
+    try:
+        aid = rec.watch_alert({"chain": "solana", "mint": "Tk" + "1" * 42, "owner": W1,
+                               "labels": ["whale"], "sig": "sigA", "buyUsd": 40000.0,
+                               "priceUsd": 0.001, "mcap": 900000.0, "usdKnown": True,
+                               "usdTotal": 2.5e6}, chat_id=HOME, message_id=501)
+        registry.observe("solana", W2, source=registry.WALLET_DISCOVERY,
+                         token="Tk" + "2" * 42, signal_score=84.0, worth_usd=310000.0,
+                         observed_at=now - 3600)
+        registry.set_status("solana", W3, "WATCHER", reason="repeat early buyer", by="test")
+        # An alert stored without its room (the real writer, as an old path
+        # called it): the review found Alpha calling it "Sent" while Wallet
+        # Alerts and its own page said "Room not recorded".
+        W4 = "D" + "d" * 43
+        roomless = rec.watch_alert({"chain": "solana", "mint": "Tk" + "4" * 42, "owner": W4,
+                                    "labels": ["fresh"], "sig": "sigD", "buyUsd": 38000.0,
+                                    "priceUsd": 0.001, "mcap": 400000.0})
+        since = now - 86400
+        counts = wi.alpha_counts(since_ts=since)
+        check("each kind is counted with its own bar, absent kinds absent",
+              {k: n for k, n in counts.items() if n},
+              {"LARGE_POSITION": 2, "WHALE_EVENT": 2, "HIGH_SCORE_SIGNAL": 1,
+               "PROMOTION": 1})
+        check("a tile is what its filter lists",
+              [k for k in counts
+               if counts[k] != len(wi.alpha(limit=200, since_ts=since, kind=k))], [])
+        check("a floor drops the kinds it rules out from the counts, never to 0",
+              sorted(set(wi.NO_SIGNAL_KINDS) & set(wi.alpha_counts(since_ts=since,
+                                                                    min_signal=80))), [])
+        # The review: the Delivery filter ran on the page's rows in the
+        # browser, so under "feed only" the strip still counted every event.
+        # It is a READ filter now, and every tile counts inside the other
+        # group's filter.
+        card = wi.alpha_counts(since_ts=since, delivery="card")
+        check("under the Delivery filter each kind counts what it lists there",
+              ([k for k in card if card[k] != len(wi.alpha(limit=200, since_ts=since,
+                                                              kind=k, delivery="card"))],
+               sorted(set(wi.NO_SIGNAL_KINDS) & set(card)),
+               [e["alert_id"] for e in wi.alpha(limit=200, since_ts=since, delivery="feed")
+                if e.get("alert_id")]),
+              ([], [], []))
+        ev = wi.alpha_event_counts(since_ts=since)
+        check("the delivery tiles count EVENTS, one per listed row, by class",
+              (ev, ev["card"] + ev["feed"] == len(wi.alpha(limit=200, since_ts=since)),
+               ev["card"] == len(wi.alpha(limit=200, since_ts=since, delivery="card"))),
+              ({"card": 2, "feed": 2}, True, True))
+        check("under a kind filter they count that kind's events",
+              wi.alpha_event_counts(since_ts=since, kind="WHALE_EVENT"),
+              {"card": 1, "feed": 1})
+        r = client.get(f"/admin/api/intel/alpha?since_ts={since}&limit=50", headers=h).json()
+        by = {(e["kind"], e["wallet"]): e for e in r["rows"]}
+        sent = by[("LARGE_POSITION", W1)]["delivery"]
+        check("the route answers ok, with the counts and each event's delivery",
+              (r["ok"], r["counts"]["WHALE_EVENT"], sent["word"], sent["room_label"]),
+              (True, 2, "Sent", "Home"))
+        check("a scan's sighting was never a card, and says how it got here",
+              (by[("HIGH_SCORE_SIGNAL", W2)]["delivery"]["word"],
+               "holder scan" in by[("HIGH_SCORE_SIGNAL", W2)]["delivery"]["reason"],
+               by[("HIGH_SCORE_SIGNAL", W2)]["why"]),
+              ("Feed only", True, "signal 84 on a sighting"))
+        check("a status change says it is never carded",
+              by[("PROMOTION", W3)]["delivery"]["state"], "feed")
+        # Changed 2026-10-14 (the Track A review): "$2,500,000" beside Wallet
+        # Alerts' "$2.50M" for the same wallet; the dashboard's own words now.
+        reasons = [e["why"] for e in r["rows"]] + [a for e in r["rows"] for a in e.get("also") or []]
+        check("a whale's worth is dollars, in the dashboard's words",
+              ("wallet worth $2.50M entered" in reasons, "bought $40.0K" in reasons),
+              (True, True))
+        check("a status change is said in words, never the raw enum",
+              by[("PROMOTION", W3)]["why"], "made a watcher — repeat early buyer")
+        from services import query_service as q
+        check("an alert stored without its room reads the same on Alpha as on its own page",
+              (by[("LARGE_POSITION", W4)]["delivery"]["word"],
+               by[("LARGE_POSITION", W4)]["delivery"]["state"],
+               q.alert_context(roomless)["alert"]["delivery"]["word"]),
+              ("Room not recorded", "unknown", "Room not recorded"))
+        fr = client.get(f"/admin/api/intel/alpha?since_ts={since}&delivery=feed", headers=h).json()
+        cr = client.get(f"/admin/api/intel/alpha?since_ts={since}&delivery=card", headers=h).json()
+        check("the route filters by delivery and counts each group inside the other",
+              (fr["events_all"], fr["events"]["feed"],
+               [e["alert_id"] for e in fr["rows"] if e.get("alert_id")],
+               "PROMOTION" in cr["counts"], len(cr["rows"])),
+              ({"card": 2, "feed": 2}, 2, [], False, 2))
+        real = wi.engine.query
+
+        def broken(*a, **k):
+            raise RuntimeError("disk I/O error")
+        wi.engine.query = broken
+        try:
+            failed = wi.alpha_read(since_ts=since)
+            quiet = wi.alpha(since_ts=since)
+        finally:
+            wi.engine.query = real
+        check("a failed read is a failure with its reason, not an empty feed",
+              (failed["ok"], "could not be read" in failed["reason"], quiet), (False, True, []))
+        check("the exception's class is the collapsed detail, never the sentence",
+              ("RuntimeError" in failed["reason"], failed["detail"]), (False, "RuntimeError"))
+        real_ready = ds.ready
+        ds.ready = lambda: False
+        try:
+            check("no store is said, and nothing is counted",
+                  (wi.alpha_read(since_ts=since)["ok"], wi.alpha_counts(since_ts=since)),
+                  (False, None))
+        finally:
+            ds.ready = real_ready
+    finally:
+        restore_env()
+
+    page = io.open("dashboard/web/src/pages/Alpha.tsx", encoding="utf-8").read()
+    check("the page leads with the strip and lists each event in the anatomy",
+          ("<FeedTiles groups={[" in page, "counts?.[k]" in page, "disabled: excluded[k]" in page,
+           "<EventList" in page, "<DeliveryCell d={e.delivery} />" in page), (True,) * 5)
+    check("the quiet window is its own sentence, and isEmpty no longer hides it",
+          ("Nothing has cleared the bar in this window." in page,
+           "isEmpty:" in page.split("/intel/alpha?")[1][:200]), (True, False))
 
 def test_a_filter_does_not_erase_its_own_options_or_the_page_it_invalidates():
     """Five wallet-area findings from the audit, all about a control that

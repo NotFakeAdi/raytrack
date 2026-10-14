@@ -737,7 +737,9 @@ a.entity:hover { color: var(--accent); border-bottom-color: var(--accent);
   font-weight: var(--fw-semibold); letter-spacing: 0.01em; }
 .signal i { font-style: normal; font-size: 10px; }
 .signal.whale { color: var(--whale); }
-.signal.fresh { color: var(--fresh); }
+/* `.fresh` is also the freshness pill (above), so a FRESH signal word drew
+   inside a pill's border (seen on Wallet Alerts, 2026-10-14): a word, not a pill. */
+.signal.fresh { color: var(--fresh); border: 0; padding: 0; border-radius: 0; }
 .signal.dormant { color: var(--dormant); }
 .signal.smart { color: var(--smart); }
 .signal.plain { color: var(--dim); }
@@ -960,6 +962,140 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
    than a background: the row's own tones already carry meaning. */
 .feed-row.unread { box-shadow: inset 2px 0 0 var(--accent); padding-left: 10px; }
 
+/* The event feeds' anatomy (`components/EventFeed.tsx`; Track A of the
+   2026-10-14 UX brief): a summary strip of counts that ARE filters (the
+   SIEM reference's severity tiles), then every event as WHAT · WHO and
+   TOKEN · WHY IT MATTERS · DELIVERY. A tile is a <button>, so it sets its
+   own surface (the button rule outranks the card group, as `.quick-act`).
+   Its meaning's colour is a 3px edge, never a fill. */
+.ev-tiles { display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-6); margin: 0 0 var(--gap); }
+.ev-tile-group { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; max-width: 100%;
+  flex: 1 1 auto; }
+/* min-height: a head with its info tip is as tall as one without (the two
+   groups' tiles lined up 5px apart). */
+.ev-tile-head { display: inline-flex; align-items: center; gap: var(--sp-1h); min-height: 18px;
+  font-size: var(--fs-xs); font-weight: var(--fw-semibold); text-transform: uppercase;
+  letter-spacing: var(--ls-overline); color: var(--muted); line-height: var(--lh-tight); }
+.ev-tile-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.ev-tile { position: relative; display: flex; flex-direction: column; align-items: flex-start;
+  justify-content: center; gap: 2px; height: auto; min-width: 108px; padding: 9px 14px 9px 16px;
+  flex: 1 1 auto;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md);
+  box-shadow: var(--shadow); color: var(--text); text-align: left; }
+.ev-tile::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px;
+  border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--ev-edge, var(--line-strong)); }
+.ev-tile:hover { background: var(--panel); border-color: var(--line-strong); color: var(--text); }
+.ev-tile.on, .ev-tile.on:hover { background: var(--accent-soft); border-color: var(--accent-line); }
+.ev-tile.tone-ok { --ev-edge: var(--ok); }
+.ev-tile.tone-bad { --ev-edge: var(--bad); }
+.ev-tile.tone-warn { --ev-edge: var(--warn); }
+.ev-tile.tone-info { --ev-edge: var(--info); }
+.ev-tile.tone-accent { --ev-edge: var(--accent); }
+.ev-tile.tone-muted { --ev-edge: var(--faint); }
+.ev-tile.tone-whale { --ev-edge: var(--whale); }
+.ev-tile.tone-dormant { --ev-edge: var(--dormant); }
+.ev-tile.tone-fresh { --ev-edge: var(--fresh); }
+.ev-tile.tone-smart { --ev-edge: var(--smart); }
+.ev-tile-label { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--muted);
+  text-transform: uppercase; letter-spacing: var(--ls-overline); line-height: var(--lh-tight);
+  white-space: nowrap; }
+.ev-tile-n { font-size: var(--fs-xl); font-weight: var(--fw-semibold); line-height: 1.15;
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); }
+/* The cells. `td.wrap > *` makes a wrapped cell's child an inline block
+   capped at a readable measure, so the lines inside say `block` here. */
+.ev-when { color: var(--dim); font-size: var(--fs-sm); font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ev-tx { margin-left: var(--sp-1h); font-weight: var(--fw-regular); }
+.ev-who { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
+.ev-on { color: var(--muted); font-size: var(--fs-sm); }
+.ev-why { display: block; min-width: 0; }
+.ev-why-line { display: block; color: var(--dim); }
+.ev-why-line b { color: var(--text); font-weight: var(--fw-semibold); }
+.ev-thread { display: block; color: var(--muted); font-size: var(--fs-sm); }
+.ev-deliv-top { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.ev-room { color: var(--dim); font-size: var(--fs-sm); }
+.ev-deliv-why { display: block; color: var(--dim); font-size: var(--fs-sm); margin-top: 2px; }
+.ev-deliv-act { display: block; color: var(--text); font-size: var(--fs-sm);
+  font-weight: var(--fw-medium); margin-top: 2px; }
+.ev-deliv-act::before { content: "→ "; color: var(--bad); }
+/* Wallet Alerts' trailing figure: the outcome at the horizon on screen,
+   its peak under it. */
+.ev-out b { font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.ev-out-at { color: var(--muted); font-size: var(--fs-xs); }
+.ev-out-peak { display: block; color: var(--dim); font-size: var(--fs-xs); }
+.ev-raw { font-size: var(--fs-xs); color: var(--muted); text-decoration: underline dotted;
+  cursor: help; }
+.ev-raw-pop { display: flex; flex-direction: column; gap: var(--sp-1); }
+.ev-raw-pop code { white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); }
+/* A row's "only this wallet" shortcut shows where the pointer or the
+   keyboard is, not forty times down a column -- on the row EventList
+   renders (`.ev-item`). It said `tr:hover` after the table became a list,
+   matched nothing, and left an invisible button beside every wallet name
+   that silently filtered the page (the Track A review). A screen with no
+   hover always shows it. */
+@media (hover: hover) {
+  .ev-only { opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+  .ev-item:hover .ev-only, .ev-item:focus-within .ev-only { opacity: 1; }
+}
+/* Delivery problems above the list: one line per room and reason, with the
+   action that exists. Red edge only: it is the one thing asking for work. */
+.ev-problems { background: var(--panel); border: 1px solid var(--bad-line);
+  border-left: 3px solid var(--bad); border-radius: var(--r-md); padding: var(--sp-3) var(--sp-4);
+  margin-bottom: var(--gap); display: flex; flex-direction: column; gap: var(--sp-2); }
+.ev-problems-head { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
+.ev-problems-title { color: var(--text); font-size: var(--fs-md); }
+.ev-problems-head > button { margin-left: auto; }
+.ev-problems-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+  gap: var(--sp-2); font-size: var(--fs-md); }
+.ev-problems-list > li { display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
+  gap: 2px var(--sp-3); }
+.ev-problems-list > li > :nth-child(n+3) { grid-column: 2; }
+.ev-problems-room { font-weight: var(--fw-semibold); color: var(--text); }
+/* The event list (`EventList`): Alpha, Wallet Alerts, Tracked Alerts. Sized
+   by its OWN width (`container: evlist`): one line per event when there is
+   room, two lines in the middle, one card per event on a phone. The fixed
+   cells (when, what, the trailing aux) are small and every other cell
+   shares what is left FROM ZERO (`flex: n 1 0; min-width: 0`), so no width
+   can push the page sideways: minimums summing to ~900px under a 760px
+   PAGE query overflowed every page between 761 and 966px (the Track A
+   review). `test_owner_the_event_feeds_fit_every_width_...` adds the
+   fixed widths up against the narrowest width each layout applies at. */
+.ev-list { container: evlist / inline-size; list-style: none; padding: 0;
+  margin: 0 calc(-1 * var(--panel-pad)); --ev-aux: 56px; }
+.ev-list.aux-figure { --ev-aux: 112px; }
+.ev-list > li { display: flex; align-items: center; gap: 4px var(--sp-3);
+  padding: 10px var(--panel-pad); border-bottom: 1px solid var(--line-soft); font-size: var(--fs-md); }
+.ev-list > li:last-child { border-bottom: 0; }
+.ev-list > .ev-list-head { font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted);
+  padding-top: 0; border-bottom-color: var(--line); }
+.ev-list > .ev-item.clickable { cursor: pointer; }
+.ev-list > .ev-item:hover { background: var(--hover); }
+.ev-list > .ev-item.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ev-list > .ev-item.unread { box-shadow: inset 2px 0 0 var(--accent); }
+.ev-c-when { grid-area: when; flex: 0 0 76px; min-width: 0; }
+.ev-c-what { grid-area: what; flex: 0 0 136px; min-width: 0; }
+.ev-c-who { grid-area: who; flex: 1.35 1 0; min-width: 0; }
+.ev-c-why { grid-area: why; flex: 1.5 1 0; min-width: 0; }
+.ev-c-deliv { grid-area: deliv; flex: 1 1 0; min-width: 0; }
+.ev-c-aux { grid-area: aux; flex: 0 0 var(--ev-aux); min-width: 0; text-align: right;
+  font-size: var(--fs-sm); }
+.ev-br { display: none; }
+/* Two lines: when, what happened, who and the token; then why it matters,
+   delivery and the aux figure. The break is a zero-height full-width item,
+   so the row gap is halved (it falls on both sides of it). */
+@container evlist (max-width: 959px) {
+  .ev-list > li { flex-wrap: wrap; row-gap: 3px; }
+  .ev-list > li > .ev-br { display: block; flex: 0 0 100%; height: 0; }
+}
+/* One card per event, what and when first. */
+@container evlist (max-width: 599px) {
+  .ev-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px var(--sp-3);
+    grid-template-areas: "what when" "who who" "why why" "deliv aux"; }
+  .ev-list > li > .ev-br, .ev-list > .ev-list-head { display: none; }
+  .ev-c-aux { text-align: right; }
+}
+
 /* --------------------------------------------------------- watch cards */
 
 .cards { display: grid; gap: 14px;
@@ -1052,6 +1188,36 @@ div.addr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .detail-actions { margin-left: auto; display: flex; gap: 8px; align-items: center;
   flex-wrap: wrap; }
 .back { font-size: var(--fs-sm); color: var(--muted); }
+/* An alert's summary card (`pages/AlertDetail.tsx`, Track A 2026-10-14): the
+   entity header grown into the conclusion -- what, the measured figures,
+   why it matters, who and where it went -- in one calm card. Measured
+   figures only; the grid leaves an unknown one out rather than a hole. */
+.detail-head.ad-head { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start; gap: var(--sp-4) var(--sp-5); }
+.ad-id { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1h); }
+.ad-head h1 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
+.ad-head h1 .signal, .ad-head h1 .badge { font-size: var(--fs-lg); }
+.ad-sym { overflow-wrap: anywhere; }
+.ad-over { display: block; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted);
+  line-height: var(--lh-tight); }
+.ad-figs, .ad-why, .ad-meta { grid-column: 1 / -1; }
+.ad-figs { display: grid; gap: var(--sp-3) var(--sp-5);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  padding-top: var(--sp-4); border-top: 1px solid var(--line-soft); }
+.ad-figs:empty { display: none; }
+.ad-fig { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.ad-fig-v { font-size: var(--fs-xl); font-weight: var(--fw-semibold); color: var(--text);
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); line-height: 1.15; }
+.ad-fig-v.ok { color: var(--ok); }
+.ad-fig-v.bad { color: var(--bad); }
+.ad-why p { margin: var(--sp-1) 0 0; color: var(--dim); font-size: var(--fs-base); max-width: 88ch; }
+.ad-meta { display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-8); align-items: flex-start;
+  padding-top: var(--sp-3); border-top: 1px solid var(--line-soft); }
+.ad-meta-item { display: flex; flex-direction: column; gap: var(--sp-1h); min-width: 0; }
+@container page (max-width: 640px) {
+  .detail-head.ad-head { grid-template-columns: minmax(0, 1fr); }
+}
 
 .sample { color: var(--dim); font-size: var(--fs-sm); }
 .sample.thin { color: var(--warn); font-size: 11.5px; }
@@ -2695,9 +2861,12 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
   margin-bottom: 10px; }
 .ta-sub { margin: 14px 0 6px; }
 .ta-rungs { display: inline-flex; flex-wrap: wrap; gap: 3px; }
-.ta-filter { display: inline-flex; align-items: center; gap: 6px; }
-.ta-filter > input { width: min(320px, 60vw); }
-.ta-wallet { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+/* The wallet and token boxes share what the chain and time controls leave,
+   so the four sit on one row at 1440 (fixed 240px boxes orphaned the token
+   box on a second line) and wrap together on a narrow page. */
+.ta-filter { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 150px;
+  min-width: 0; max-width: 320px; }
+.ta-filter > input { flex: 1 1 auto; width: auto; min-width: 96px; }
 .ta-status { display: inline-flex; align-items: center; gap: 4px; max-width: 280px; }
 .tracked-link { font-size: var(--fs-sm); white-space: nowrap; }
 

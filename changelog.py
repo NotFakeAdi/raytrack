@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.448",
+        "headline": "Alpha and the alert pages say what happened, why it matters and whether it was delivered",
+        "changed": [
+            "Every event on <b>Alpha</b>, <b>Wallet Alerts</b> and <b>Tracked Alerts</b> now reads in one order: what happened, the wallet and token, why it matters in one line, and where it was delivered (or why it was not).",
+            "When a card could not be delivered, the row says what to do, in plain words (for example: the bot is no longer in this room, add it back). Only actions that exist are offered.",
+            "Each page opens with count tiles (by kind, delivered or not); every tile is a filter, and its number is what it lists. On a phone every event is a readable card.",
+        ],
+    },
+    {
         "version": "2026.09.25.447",
         "headline": "Tracked wallets is a positions and P&amp;L workspace",
         "changed": [

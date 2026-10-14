@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.430",
+        "headline": "Good wallets: proven dormants count, and a fairer bar for memecoin win rates",
+        "changed": [
+            "<b>Good / Proven Dormants:</b> a quiet or dormant wallet whose whole "
+            "record passes the consistent bar is now good. It used to be excluded "
+            "for having no trades in the last 90 days.",
+            "A wallet needs <b>40%</b> of its tokens profitable (45% for proven), "
+            "down from 50% (55%). The one-trade and one-token caps, the profit "
+            "factor and every veto are unchanged, so lucky one-hit wallets stay out.",
+            "Measured on today's wallets this takes Good from 2 to about 7. Every "
+            "verdict is re-checked quietly over the next few hours, with no burst "
+            "of Home-group cards.",
+            "The <b>Dormant</b> page's Good / Proven side now matches Good wallets, "
+            "and a good wallet that leaves while quiet is reported as demoted, "
+            "with its reason.",
+        ],
+    },
+    {
         "version": "2026.09.25.429",
         "headline": "Measuring why so few wallets qualify as good",
         "changed": [

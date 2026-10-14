@@ -22,6 +22,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ApiError } from "../lib/api";
+import { loadNicknames } from "../lib/nicknames";
 import { useLive } from "../lib/refresh";
 import {
   isEvm, postTrack, trackPath,
@@ -155,6 +156,7 @@ export function TrackWalletModal({
       const n = Number(raw);
       if (Number.isFinite(n) && n >= 0) thresholds[k] = n;
     }
+    const named = !stop && !!nickname.trim();
     const body: TrackBody = stop
       ? { room, tracking: false }
       : { room, nickname: nickname.trim() || undefined,
@@ -163,6 +165,11 @@ export function TrackWalletModal({
       const res = await (stop || !submit ? postTrack(chain, address, body) : submit(body));
       setDone(res);
       state.reload();
+      // A name sent here is the CANONICAL nickname (the service writes it).
+      // Every WalletLink on the page underneath reads the one session map,
+      // which is fetched once and re-read only after an edit -- so re-read it
+      // now, or every row keeps the old name (or none) until the next session.
+      if (named) void loadNicknames(true);
       onTracked?.(res);
     } catch (e) {
       setErr(e instanceof ApiError ? e.message : String(e));
@@ -208,6 +215,7 @@ export function TrackWalletModal({
                       : "off"}`
                   : " · saved (EVM wallets are not streamed)"
                 : ""}
+              {done.nickname ? ` · named ${done.nickname}` : ""}
             </p>
             {done.webhook && <p className="muted small">Webhook: {done.webhook}</p>}
             <div className="tw-actions">
@@ -266,7 +274,11 @@ export function TrackWalletModal({
                     <li key={r.key} title={r.how}>
                       <span className="tw-tick" aria-hidden="true">✓</span>
                       {r.label}
-                      {!r.alert && <em className="muted small"> · recorded, not alerted</em>}
+                      {/* Never a bare "not alerted": the server says why (the
+                          tracked-wallets webhook's state, or that a transfer
+                          IN's origin is not established). */}
+                      {!r.alert && <em className="muted small"> · recorded, not alerted{r.why ? ` — ${r.why}` : ""}</em>}
+                      {r.alert && r.why && <em className="muted small"> · {r.why}</em>}
                     </li>
                   ))}
                 </ul>
@@ -309,7 +321,10 @@ export function TrackWalletModal({
                 <p className="muted small tw-why">
                   Blank bars use the room's ({Object.keys(roomBars).length
                     ? `buys over ${usd(roomBars.min_buy_usd ?? null)}`
-                    : "defaults"}). {v.rules.unpriced}. {v.not_alerted_why}
+                    : "defaults"}). {v.rules.unpriced}.
+                  {v.alerts.some((a) => a.key === "airdrop" || a.key === "mint") && v.rules.inbound_price
+                    ? ` ${v.rules.inbound_price[0].toUpperCase()}${v.rules.inbound_price.slice(1)}.` : ""}
+                  {" "}{v.not_alerted_why}
                 </p>
                 {!ticked.length && (
                   <p className="warn small">

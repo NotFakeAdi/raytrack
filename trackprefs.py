@@ -164,6 +164,7 @@ def stamp(chat_id) -> None:
 PER_CHAT_KEYS = ("min_buy_sol", "min_sell_sol", "alert_a_sells",
                  "min_buy_usd", "min_sell_usd", "min_new_usd", "min_dca_usd",
                  "min_change_usd", "min_exit_usd",
+                 "min_airdrop_usd", "min_mint_usd",
                  "cluster_min_wallets", "cluster_min_usd")
 
 
@@ -317,7 +318,35 @@ ALERT_KINDS: dict[str, dict] = {
                      "what": "the wallet moving a held token to another "
                              "address -- not a sale; offered only while "
                              "RayTrack streams this wallet's transfers"},
+    # A token ARRIVING (owner's Track list: "token mints ... airdrops").
+    # Classified by `flows.read` on the tracked wallets' own webhook, which
+    # carries every transaction type -- so, like a transfer out, offered
+    # only while it streams. Valued ONLY at RayTrack's last stored price
+    # under 24h old (`app._received`): an inbound token has no trade to
+    # size it, and a provider call per dust airdrop would be a bill nobody
+    # chose. A token with no stored price is recorded, not alerted.
+    "airdrop": {"label": "Airdrops received", "usd_key": "min_airdrop_usd",
+                "sol_key": None, "streamed": "transfers",
+                "what": "a token one transaction handed to this wallet and "
+                        "others at once (likely an airdrop), worth at least "
+                        "the airdrop bar at RayTrack's last stored price "
+                        "under 24h old -- a token with no stored price is "
+                        "recorded, not alerted; never trading profit"},
+    "mint": {"label": "Token mints", "usd_key": "min_mint_usd",
+             "sol_key": None, "streamed": "transfers",
+             "what": "tokens minted to this wallet (Helius types the "
+                     "transaction as a mint), worth at least the mint bar at "
+                     "RayTrack's last stored price under 24h old -- a token "
+                     "with no stored price is recorded, not alerted; not a "
+                     "trade"},
 }
+
+#: The categories about a token ARRIVING rather than a trade. Opt-in: never
+#: in `DEFAULT_ALERTS`, never a follow-up, so a list that never ticked one
+#: has it off. Inbound tokens are the commonest spam a tracked wallet gets
+#: (a scam airdrop to every active wallet), and a default-on box would page
+#: every room for each one that happens to have a price.
+INBOUND_KINDS = ("airdrop", "mint")
 
 #: The follow-up categories. An entry saved before they existed was never
 #: SHOWN them, so it has them on (`kinds_on`); one saved since has whatever
@@ -334,8 +363,9 @@ POSITION_KINDS = ("exit", "transfer_out")
 #: What every list saved before the follow-ups existed was offered.
 LEGACY_OFFERED = ("buy", "sell", "new_position", "dca", "large_change")
 
-#: What a new Track starts with: every category, each behind its bar.
-DEFAULT_ALERTS = list(ALERT_KINDS)
+#: What a new Track starts with: every category behind its bar, except the
+#: inbound ones (`INBOUND_KINDS`), which somebody must tick.
+DEFAULT_ALERTS = [k for k in ALERT_KINDS if k not in INBOUND_KINDS]
 
 #: The USD settings a per-wallet override may name.
 USD_KEYS = tuple(dict.fromkeys(k["usd_key"] for k in ALERT_KINDS.values()

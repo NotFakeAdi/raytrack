@@ -48,16 +48,20 @@ KIND_LABEL = {
     "large_change": "Large change", "confluence": "Confluence",
     "sell": "Sell", "trim": "Trim", "take_profit": "Take profit",
     "exit": "Exit", "transfer_out": "Moved out", "multiple": "Multiple",
+    "airdrop": "Airdrop", "mint": "Mint",
 }
 
 #: Every `kind` value the feed accepts besides a single kind, and the kinds
-#: it lists. The first four are the categories a link may name; the last
+#: it lists. The first five are the categories a link may name; the last
 #: three are the page's own chips, so the chips never overlap (a sell is a
 #: Sell, not also an Exit).
 GROUPS: dict[str, tuple] = {
     "entries": ("buy", "add", "new_position", "dca", "large_change"),
     "exits": ("sell", "trim", "take_profit", "exit"),
     "transfers": ("transfer_out",),
+    # A token ARRIVING (`alerts.deliver_received`): its value is a stored
+    # price, never a trade, so it is neither an entry nor an exit.
+    "received": TA.INBOUND_KINDS,
     "multiples": ("multiple",),
     "buys": ("buy", "new_position"),
     "adds": ("add", "dca", "large_change"),
@@ -70,7 +74,8 @@ NOT_SENT_STATES = (TA.SUPPRESSED, TA.FAILED)
 #: SPA's fallback list is pinned to this one by a test.
 CHIPS = (("", "All"), ("buys", "Buys"), ("adds", "Adds"), ("sells", "Sells"),
          ("take_profit", "Take profit"), ("exit", "Exits"),
-         ("transfers", "Transfers"), ("multiples", "Multiples"),
+         ("transfers", "Transfers"), ("received", "Received"),
+         ("multiples", "Multiples"),
          ("confluence", "Confluence"), (NOT_SENT, "Not sent"))
 
 NOTE = ("Every card a tracked wallet raised, in every room it reached or was "
@@ -172,6 +177,8 @@ def _group_of(kind: str) -> str:
         return "multiple"
     if kind == "transfer_out":
         return "transfer"
+    if kind in TA.INBOUND_KINDS:
+        return "received"
     if kind in TA.EXIT_KINDS:
         return "exit"
     return "entry"

@@ -208,6 +208,13 @@ MIN_NEW_POSITION_USD = _f("MIN_NEW_POSITION_USD", 500.0)  # a new position
 MIN_DCA_USD          = _f("MIN_DCA_USD", 1000.0)    # bought across the DCA adds
 MIN_CHANGE_USD       = _f("MIN_CHANGE_USD", 1000.0)  # a large position change
 MIN_EXIT_USD         = _f("MIN_EXIT_USD", 100.0)    # a take-profit, trim or exit
+# A token ARRIVING at a tracked wallet -- an airdrop or a mint -- valued at
+# RayTrack's last STORED price under 24h old (never a provider call, never
+# proceeds). Opt-in categories (`trackprefs.INBOUND_KINDS`): tracked wallets
+# are airdropped scam tokens constantly, so the bars start high. The owner's
+# call to tune (`/set min_airdrop_usd 1000`).
+MIN_AIRDROP_USD      = _f("MIN_AIRDROP_USD", 500.0)  # an airdrop received
+MIN_MINT_USD         = _f("MIN_MINT_USD", 500.0)     # tokens minted to it
 
 # --- tracked-wallet confluence (owner sections 44/45, services/confluence) ---
 # Several tracked wallets buying -- or selling -- one token inside a window
@@ -289,6 +296,8 @@ TUNABLE = {
     "min_dca_usd":         ("MIN_DCA_USD", float),
     "min_change_usd":      ("MIN_CHANGE_USD", float),
     "min_exit_usd":        ("MIN_EXIT_USD", float),
+    "min_airdrop_usd":     ("MIN_AIRDROP_USD", float),
+    "min_mint_usd":        ("MIN_MINT_USD", float),
     "token_cooldown_min":  ("TOKEN_COOLDOWN_MIN", int),
     "followup_min":        ("FOLLOWUP_MIN", int),
     # Tracked-wallet confluence, together.

@@ -349,4 +349,12 @@ slot.
 - **A bar-free follow-up has no dollar box** in the Track modal: an alert
   kind whose `usd_key` is null (price multiples, tokens moved out) fires on
   what happened, not on a size.
+- **Received (airdrop / mint) has its own chip** (`tracked_feed` group
+  `received`). A moved-out or received row's Size cell is
+  `detail.value_usd` as "≈$X value" (a stored price, not proceeds) or a
+  dash -- never "unpriced", a word about a trade.
+- **Naming a wallet in the Track modal re-reads the nickname map**
+  (`loadNicknames(true)`): the service writes the canonical nickname, and
+  every WalletLink reads the one session map, fetched once -- without the
+  re-read every row kept the old name until the next session.
 

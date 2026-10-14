@@ -39,7 +39,8 @@ const DAY = 86400;
 const CHIPS: [string, string][] = [
   ["", "All"], ["buys", "Buys"], ["adds", "Adds"], ["sells", "Sells"],
   ["take_profit", "Take profit"], ["exit", "Exits"], ["transfers", "Transfers"],
-  ["multiples", "Multiples"], ["confluence", "Confluence"], ["notsent", "Not sent"],
+  ["received", "Received"], ["multiples", "Multiples"], ["confluence", "Confluence"],
+  ["notsent", "Not sent"],
 ];
 
 /** Days, as the `range` key carries them. Empty is all time. */
@@ -51,7 +52,18 @@ const FILTER_KEYS = ["kind", "state", "chain", "wallet", "token", "range"] as co
 
 const TONE: Record<string, "ok" | "bad" | "warn" | "info" | "muted"> = {
   entry: "ok", exit: "bad", transfer: "warn", multiple: "info", confluence: "info",
+  received: "info",
 };
+
+// A token moved out or received is not a trade: the card's figure is a
+// VALUE at a stored price (`detail.value_usd`), never proceeds, and a card
+// with none is a dash -- never "unpriced", which is a word about a trade.
+function ValueCell({ detail }: { detail: Record<string, unknown> | null }) {
+  const v = detail?.value_usd;
+  return typeof v === "number"
+    ? <span title="at a stored price, not proceeds">≈{usd(v)} value</span>
+    : <span className="muted" title="no stored price at the card: not a trade, never $0">—</span>;
+}
 
 function times(v: number | null | undefined): string {
   return v === null || v === undefined ? "—" : `${v.toFixed(v >= 10 ? 0 : 1)}x`;
@@ -300,9 +312,11 @@ export default function TrackedAlerts() {
                   <TokenLink key="t" chain={r.chain} token={r.token} symbol={r.symbol} />,
                   r.kind === "multiple"
                     ? <span key="u" className="muted">—</span>
-                    : r.usd === null
-                      ? <span key="u" className="muted" title="no USD price at the card: never $0">unpriced</span>
-                      : usd(r.usd),
+                    : r.group === "received" || r.group === "transfer"
+                      ? <ValueCell key="u" detail={r.detail} />
+                      : r.usd === null
+                        ? <span key="u" className="muted" title="no USD price at the card: never $0">unpriced</span>
+                        : usd(r.usd),
                   usd(r.mcap_usd),
                   times(r.multiple),
                   r.room_label,

@@ -951,19 +951,83 @@ async def _transfer_alerts(read: dict) -> None:
     floor (0.002 SOL) became a transfer_out row and got "MOVED OUT 100% of
     the bag ... not proceeds" -- it was a sale. `read["slot"]` is the
     transaction's slot, so the balance is read no older than it. Never
-    raises into the webhook."""
+    raises into the webhook.
+
+    A token ARRIVING -- an airdrop or a mint (`trackprefs.INBOUND_KINDS`,
+    the owner's Track list) -- goes to `_received`, under the SAME type
+    rule: only from a non-trade transaction. A SWAP- or UNKNOWN-typed
+    "airdrop" is a bundled buy (one fee payer buying for several wallets
+    has exactly the shape of one sender handing a token to 3+ wallets) or a
+    buy too small to be a leg -- recorded, never alerted. A plain transfer
+    IN is never alerted: where it came from is not established. The main
+    (SWAP-only) webhook never carries a TRANSFER or TOKEN_MINT transaction,
+    so it can never win the `mark_seen` race for one and skip this."""
     import transfer_feed
     if not transfer_feed.enabled():
         return
     for row in read.get("transfers") or []:
-        if row.get("kind") != "transfer_out" or row.get("direction") != "out":
-            continue
         if (row.get("tx_type") or "").upper() not in flows.NON_TRADE_TYPES:
             continue
+        out = row.get("kind") == "transfer_out" and row.get("direction") == "out"
+        arrived = (row.get("direction") == "in"
+                   and row.get("kind") in trackprefs.INBOUND_KINDS)
+        if not (out or arrived):
+            continue
         try:
-            await _transfer_out(row, slot=read.get("slot"))
+            if out:
+                await _transfer_out(row, slot=read.get("slot"))
+            else:
+                await _received(row)
         except Exception as e:                               # noqa: BLE001
             print("[transfer alert]", type(e).__name__, str(e)[:120])
+
+
+async def _received(row: dict) -> None:
+    """One airdrop / mint row -> a 🪂 AIRDROP / ✨ MINTED card, or nothing.
+
+    Owner's Track list: "token mints ... airdrops", wherever the data
+    exists. Tracked wallets are airdropped scam tokens constantly, so every
+    gate here costs nothing and writes nothing until a room will hear it:
+      1. only rooms that TICKED the kind (opt-in, `kinds_on`) -- none, done;
+      2. the value from RayTrack's last STORED price under 24h old
+         (`alerts.inbound_price`, one indexed read, no provider) -- an
+         unpriced token is never a size;
+      3. at least one of those rooms' bars cleared (`trackprefs.
+         significant`, the wallet's bar, then the room's, then the default).
+    A row that fails any of them writes no `tracked_alerts` or
+    `notifications` row -- like a leg under the alert floor: spam airdrops
+    would be a row per room per dust token (the ~2,000 rows/day lesson).
+    Only then `alerts.deliver_received` (`enrich.token` for the symbol) goes
+    to EVERY recipient, so a room that did not tick it or whose bar it
+    missed is recorded SUPPRESSED with why. Alerted only from the transfers
+    feed (`_transfer_alerts`), never from the history backfill."""
+    kind = row.get("kind")
+    wallet, mint, sig = row.get("wallet"), row.get("token"), row.get("sig")
+    qty = float(row.get("qty") or 0.0)
+    if kind not in trackprefs.INBOUND_KINDS or not (wallet and mint and sig) \
+            or qty <= 0:
+        return
+    ts = int(row.get("ts") or time.time())
+    recips = personal.recipients(wallet, ts=ts)
+    wanting = [r for r in recips if kind in trackprefs.kinds_on(
+        r["chat_id"], r.get("alerts_on"), r.get("alerts_offered"))]
+    if not wanting:
+        return
+    price = alerts.inbound_price(mint)
+    p = (price or {}).get("price_usd")
+    value = float(p) * qty if p else None
+    if value is None:
+        return
+    sigs = {kind: {"usd": value, "sol": 0.0}}
+    if not any(trackprefs.significant(
+            r["chat_id"], sigs, r.get("alerts_on"), r.get("thresholds"),
+            side="buy", offered=r.get("alerts_offered"))[0] for r in wanting):
+        return
+    await alerts.deliver_received(
+        client, kind=kind, wallet=wallet, mint=mint, sig=sig, qty=qty,
+        price=price, counterparty=row.get("counterparty"),
+        recipients=row.get("recipients"), recips=recips,
+        recheck=lambda r: personal.still_wants(r, wallet), at=ts)
 
 
 async def _transfer_out(row: dict, slot: int | None = None) -> None:

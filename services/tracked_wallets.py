@@ -18,10 +18,14 @@ WHAT IS RECORDED VS WHAT ALERTS. A streamed (Solana) wallet has every swap
 recorded as a trade, and the transfers, airdrops and mints the stream carries
 recorded beside them; DCA and position changes are read from those trades.
 Only the categories that can FIRE are offered as alerts
-(`trackprefs.ALERT_KINDS`, filtered by `offered_kinds`); mints and airdrops
-are recorded, not alerted, and a transfer OUT is alerted only while the
-second (TRANSFER) webhook streams. EVM wallets are saved, not streamed: no
-alert box is offered.
+(`trackprefs.ALERT_KINDS`, filtered by `offered_kinds`). A transfer OUT, an
+airdrop and a mint are alerted only while the tracked wallets' own webhook
+(every transaction type) streams -- the main one carries swaps only -- and
+the two inbound ones are opt-in, valued only at RayTrack's last STORED price
+under 24h old, behind their own USD bar (`app._received`). A token arriving
+from another wallet that is neither (a plain transfer IN) is recorded, never
+alerted: where it came from is not established. EVM wallets are saved, not
+streamed: no alert box is offered.
 
 NICKNAMES. An explicit name from the dashboard or from an ADMIN is written to
 `data/nicknames` -- the canonical label every surface shows. A non-admin's
@@ -66,17 +70,33 @@ RECORD_KINDS: list[dict] = [
      "alert": "large_change"},
 ]
 
+#: While the tracked wallets' own webhook is NOT streaming: the main webhook
+#: carries swap transactions only, so none of the three could fire reliably.
+#: `vocabulary` adds the webhook's state (`_feed_words`).
 NOT_ALERTED_WHY = (
-    "Transfers, token mints and airdrops are recorded, not alerted: the "
-    "stream carries swap transactions, and an inbound token has no price, "
-    "so an alert could neither fire reliably nor say how big it was.")
+    "Transfers, token mints and airdrops are recorded, not alerted: they "
+    "alert only while RayTrack streams these wallets' every transaction, and "
+    "the main webhook carries swaps only.")
 
-#: While the tracked wallets' own webhook streams their transactions (every
-#: type), a held token moved OUT is alerted ("Tokens moved out").
+#: While it streams (every type): a held token moved OUT, an airdrop and a
+#: mint can fire; a plain transfer IN never does.
 NOT_ALERTED_WHY_STREAMED = (
-    "Token mints and airdrops are recorded, not alerted: an inbound token "
-    "has no price and no decision behind it. A held token moved OUT is "
-    "alerted as \"Tokens moved out\", as a reply to its buy card.")
+    "A token arriving from another wallet (not an airdrop or a mint) is "
+    "recorded, not alerted: where it came from is not established. "
+    "Airdrops and mints alert only when ticked and worth their bar at "
+    "RayTrack's last stored price under 24h old; a token with no stored "
+    "price is recorded, not alerted. A held token moved OUT is alerted as "
+    "\"Tokens moved out\", as a reply to its buy card.")
+
+#: The transfers row's note while streaming: moved OUT alerts, IN does not.
+TRANSFER_IN_WHY = (
+    "a token arriving from another wallet (not an airdrop or a mint) is "
+    "recorded, not alerted: where it came from is not established")
+
+#: How an airdrop or a mint is valued -- one sentence for the modal.
+INBOUND_PRICE = (
+    "an airdrop or a mint is valued at RayTrack's last stored price under "
+    "24h old -- never a provider call -- and labelled not proceeds")
 
 EVM_WHY = (
     "EVM wallets are saved, not streamed: nothing reads their trades live, so "
@@ -102,8 +122,10 @@ def _streams_transfers() -> bool:
 
 def offered_kinds() -> list[str]:
     """The alert categories a Track offers RIGHT NOW: every category that
-    can fire. "Tokens moved out" only while the transfers webhook is synced
-    -- a checkbox that cannot fire must not exist."""
+    can fire. "Tokens moved out", airdrops and mints only while the
+    transfers webhook is synced -- a checkbox that cannot fire must not
+    exist. A Track saved while it is down records them as not offered, and
+    (not being follow-ups) they stay off until somebody ticks them."""
     stream = _streams_transfers()
     return [k for k, v in trackprefs.ALERT_KINDS.items()
             if v.get("streamed") != "transfers" or stream]
@@ -128,24 +150,86 @@ def _bar_rows(chat_id=None) -> list[dict]:
     return out
 
 
+def _feed_words() -> str:
+    """Why the tracked wallets' own webhook is not streaming, in words for
+    the form: its state and Helius' redacted reason only -- never the
+    address count, the URL or the key. A state that cannot be read is
+    UNKNOWN, not a finding."""
+    try:
+        import transfer_feed
+        st = transfer_feed.state()
+        state, why = st.get("state") or "UNKNOWN", st.get("why")
+        if st.get("enabled") is False:
+            # Switched off here: the last sync's words are about a webhook
+            # this process no longer keeps.
+            why = "TRACK_TRANSFERS=0"
+    except Exception:                                        # noqa: BLE001
+        state, why = "UNKNOWN", None
+    words = f"the tracked-wallets webhook is {state}"
+    return words + (f": {str(why)[:120]}" if why else "")
+
+
+def _airdrop_recipients() -> int:
+    """`flows.AIRDROP_RECIPIENTS` -- the one airdrop rule -- for the text."""
+    try:
+        import flows
+        return int(flows.AIRDROP_RECIPIENTS)
+    except Exception:                                        # noqa: BLE001
+        return 3
+
+
+#: The record rows that alert only while every transaction streams, and the
+#: category each then alerts as.
+_STREAMED_ROWS = {"transfers": "transfer_out", "mints": "mint",
+                  "airdrops": "airdrop"}
+
+
 def vocabulary() -> dict:
     """Everything the Track modal renders, from the code that decides it.
 
     The modal asks rather than keeping a list, so an alert box appears there
     only by existing in `trackprefs.ALERT_KINDS` -- which is the list the
     alert path fires from -- AND being able to fire now (`offered_kinds`).
-    Transfers are alerted (as "Tokens moved out") only while the transfers
-    webhook streams them; otherwise they are recorded, not alerted."""
+    Transfers out, airdrops and mints alert only while the tracked wallets'
+    own webhook streams every transaction; otherwise each is recorded, not
+    alerted, and its row's `why` names the webhook's state. Every row that
+    does not alert says why (`why`), so "recorded, not alerted" is never a
+    bare claim."""
     offered = offered_kinds()
     stream = "transfer_out" in offered
+    waiting = None if stream else (
+        "alerted only while RayTrack streams this wallet's every "
+        f"transaction ({_feed_words()})")
+    n = _airdrop_recipients()
     record = []
     for r in RECORD_KINDS:
-        row = dict(r)
-        if row["key"] == "transfers" and stream:
-            row["alert"] = "transfer_out"
-            row["how"] = ("token transfers of streamed wallets, in "
-                          "token_transfers, from a second webhook that "
-                          "carries every transaction of theirs")
+        row = {**r, "why": None}
+        kind = _STREAMED_ROWS.get(row["key"])
+        if kind and stream and kind in offered:
+            row["alert"] = kind
+            if row["key"] == "transfers":
+                row["how"] = ("token transfers of streamed wallets, in "
+                              "token_transfers, from a second webhook that "
+                              "carries every transaction of theirs; a held "
+                              "token moved OUT alerts")
+                # Moved out alerts; a transfer IN never does -- said here,
+                # beside the row, not only in the footnote.
+                row["why"] = TRANSFER_IN_WHY
+            elif row["key"] == "mints":
+                row["how"] = ("tokens minted to this wallet (Helius types "
+                              "the transaction as a mint), in "
+                              "token_transfers; alerted only when worth the "
+                              "mint bar at RayTrack's last stored price under "
+                              "24h old -- never a trade")
+            else:
+                row["how"] = (f"one transaction handing a token to {n}+ "
+                              "wallets (likely an airdrop), in "
+                              "token_transfers; alerted only when worth the "
+                              "airdrop bar at RayTrack's last stored price "
+                              "under 24h old -- never trading profit")
+        elif kind:
+            row["alert"] = None
+            row["why"] = waiting
         record.append(row)
     return {
         "record": record,
@@ -158,13 +242,15 @@ def vocabulary() -> dict:
         "thresholds": _bar_rows(),
         "not_alerted": [r["key"] for r in record if not r["alert"]],
         "not_alerted_why": (NOT_ALERTED_WHY_STREAMED if stream
-                            else NOT_ALERTED_WHY),
+                            else f"{NOT_ALERTED_WHY} Now: {_feed_words()}."),
         "evm": EVM_WHY,
         "rules": {"dca_min_buys": trackprefs.DCA_MIN_BUYS,
                   "dca_window_days": trackprefs.DCA_WINDOW_DAYS,
                   "large_change_pct": trackprefs.LARGE_CHANGE_PCT,
                   "unpriced": "an unpriced trade is measured against the "
-                              "SOL bar on the SOL it moved, never as $0"},
+                              "SOL bar on the SOL it moved, never as $0",
+                  "inbound_price": INBOUND_PRICE,
+                  "airdrop_recipients": n},
     }
 
 

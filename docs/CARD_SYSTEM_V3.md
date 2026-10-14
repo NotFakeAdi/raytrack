@@ -14,7 +14,7 @@ Status at the time of writing (branch `wt-card`):
 
 | | Cards |
 |---|---|
-| ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.sell_card` (sell / trim / take profit / full exit), `alerts.transfer_card` (moved out), `alerts.confluence_card` (confluence and distribution), `alerts.followup_card` (+ `followup_buttons`), `alerts.deliver` room meta for EVERY tracked card (no 📌 header, no TESTING_NOTICE), `alerts.alert_buttons` (through `cardkit.keyboard`) |
+| ON v3 | `render.watch_alert`, `render.watch_dca`, `render.alert_card`, `render.alert_keyboard`, `ops.cards.wallet_alert` (home copy), `alerts.buy_card` (buy and add), `alerts.sell_card` (sell / trim / take profit / full exit), `alerts.transfer_card` (moved out), `alerts.received_card` (airdrop / minted, standalone), `alerts.confluence_card` (confluence and distribution), `alerts.followup_card` (+ `followup_buttons`), `alerts.deliver` room meta for EVERY tracked card (no 📌 header, no TESTING_NOTICE), `alerts.alert_buttons` (through `cardkit.keyboard`) |
 | ON v3 (follow-ups, digests) | `render.tracked_multiple`, `render.followup` (+ the copy row from `followup_worker`), `render.tracking_update` (+ `render.tracking_update_keyboard`), `render.wallet_track_update` (+ the copy row from `run_wallet_tracking`), `render.roster_update_card` (+ `wallet_roster._dashboard` for its Dashboard link); `render.outcome_card` deleted (never wired) |
 | ON v3 (ops and announcements) | `render.volume_surge_card`, `render.coordinated_card` + `coordinated_keyboard` (sent by `wallet_alpha_alerts`, with their copy buttons); `ops.cards.card` (its one production use is `producers.generic_text`, emit's fallback), `incident_card`, `repaired` (✅ / 🟡 REPAIR DEGRADED), `repair_failed`, `qa_card` (OPS; `ops.telegram.qa_reply` is /qa through it); `ops.digest.backlog_card` (DIGEST); `changelog.card`, `announce.post`, `broadcast.card` + `recipients`, `intro.greeting` / `page` / `NUDGE` / `addressing_card` (the group hint is `intro.hint_section`, a section INSIDE the card), `access.locked_message`, `commands.LOCKDOWN_NOTICE` / `LOCKDOWN_LIFTED`, `helpmenu.panel` (all pages) (PANEL) |
 | ON v3 (PANEL, family 8a: command replies) | `render.price_card` (+ `price_keyboard`, no Chart button), `render.holder_card` (+ `_holder_row`), `render.summary` (/scan, with `scan_changes` as one box and `scan_top_traders_line` as a row), `render.coordination_card` (bundle / cluster deep dive), `render.wallet` (scan holder), `render.wallet_check` (all four pages), `render.dormant_picker`, `render.dormant_card`, `render.watch_offer`, `render.watch_ask_custom`, `render.watch_started`, `render.watch_already` (+ keyboard: Stop alone, last), `render.watch_list` (+ `_engine_watches` as one box), `render.tracking_panel`, `commands._settings_card` -- registered in `tools/card_fixtures.COMMAND_FIXTURES` (measured with ALERT_FIXTURES) |
@@ -133,6 +133,8 @@ The tag is bold CAPS; numbers inside keep their own format ($4.2k, 1h, 3x).
 | take_profit | 💰 | `TAKE PROFIT {+realised}` |
 | exit | 🚪 | `FULL EXIT {±realised}` / `FULL EXIT` (realised unknown) |
 | transfer_out | 📤 | `MOVED OUT {share}` |
+| airdrop | 🪂 | `AIRDROP ≈{usd}` (its value at RayTrack's last STORED price under 24h old -- never proceeds, never a trade) |
+| mint | ✨ | `MINTED ≈{usd}` (the same stored-price value) |
 | multiple | 🚀 | `{rung}x SINCE BUY` |
 | followup | ⏱ | `{h} · ADDED {usd}` / `SOLD {share}` / `EXITED` / `HOLDING` / `NOTHING SEEN` |
 | followup_tracked | ⏱ | `1h · ▲ 23%` / `1h · RUGGED ▼ 97%` (from ▼ 50%) / `1h LATER` (no price then, or none now) |
@@ -206,7 +208,8 @@ Holds, Kept, Buys, Record, Got, Sold, Sent, Cost, Realised, Held, Token, Peak,
 Followed, Volume, Buyers, Funded, Basis, Not known, Last block, Refusals,
 Issue, Action, Check, In, Out, Now, Entry (the alert's own buy and cap, on a
 follow-up), FDV (a tracking card's cap when the index's cap was the FDV),
-Before (a tracked ADD: the ledger's bag it added to).
+Before (a tracked ADD: the ledger's bag it added to), From (who sent a
+received token: an airdrop or a mint card).
 
 Row priority when there are more than 4: watch first buy MC, Got, Worth,
 Record, Liq; watch add MC, Got, Holds, Buys, Record, Liq. The market is one

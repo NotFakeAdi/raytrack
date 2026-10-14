@@ -418,6 +418,43 @@ def tracked_transfer(dest: str) -> tuple[str, dict]:
     return tracked_reply(body)
 
 
+def tracked_received(case: str, *, room=DM_ROOM,
+                     state=None) -> tuple[str, dict]:
+    """🪂 AIRDROP / ✨ MINTED through `alerts.received_card` with exactly
+    what `deliver_received` passes it -- `enrich.token`'s answer with the
+    mint, the row's quantity, kind, sender and `recipients`
+    (`flows.read`), the stored snapshot `inbound_price` returned (always
+    under 24h old: an older or missing one never reaches a card), the
+    signature and the chain time -- then this room's meta and the
+    standalone keyboard (`alert_buttons(track=True)`), as `deliver` sends
+    it. `verdict` stands in for the stored verdict row `received_card`
+    reads."""
+    import alerts
+    from audit import cardkit
+    now = int(time.time())
+    tok = {**BOCCA_TOK, "mint": BOCCA}
+    kw = dict(sig=SIG, at=now, verdict=INCONSISTENT)
+    if case == "airdrop":
+        kind, qty, sender, n = "airdrop", 4_036_000.0, CALID, 41
+        kw["price"] = {"price_usd": 0.000273, "ts": now - 120}
+    elif case == "airdrop_aged":
+        kind, qty, sender, n = "airdrop", 9_100_000.0, OTHER, 6
+        kw["price"] = {"price_usd": 0.000150, "ts": now - 5 * 3600}
+    else:
+        # A mint has no sender in the payload (`fromUserAccount` empty):
+        # `flows.read` stores no counterparty and no recipient count.
+        kind, qty, sender, n = "mint", 20_000_000.0, None, None
+        kw["price"] = {"price_usd": 0.000109, "ts": now - 60}
+    with nicknames(NAMES), public_url(), room_state(state):
+        body = alerts.received_card(UNCLE, tok, qty, kind, sender,
+                                    recipients=n, **kw)
+        text = cardkit.for_room(body, *alerts.room_bits(room, UNCLE),
+                                dyor=True)
+        kb = alerts.alert_buttons(room["deliver_to"], BOCCA, UNCLE,
+                                  track=alerts.ck_kind_tracks(kind))
+    return text, kb
+
+
 def tracked_followup(state: str) -> tuple[str, dict]:
     """M8b through `alerts.followup_card` and its copy row
     (`alerts.followup_buttons`): up, rugged, no price at the alert, or no
@@ -826,6 +863,17 @@ ALERT_FIXTURES: list[Fixture] = [
                       ("whole bag to a named wallet, late, stale price",
                        "named"),
                       ("the bag after it not read", "unread"))],
+    # 5A -- a token arriving (airdrop / mint): standalone, Track button
+    *[_f(name, (lambda c=c: tracked_received(c, state=OFF)), kind=kind,
+         traits={"token", "single_wallet", "unsolicited", "tracked"},
+         wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
+         renderer="alerts.received_card")
+      for name, c, kind in (
+          ("airdrop · fresh stored price · from a nicknamed sender",
+           "airdrop", "airdrop"),
+          ("airdrop · stored price 5h old (age said)", "airdrop_aged",
+           "airdrop"),
+          ("mint · priced, sender unknown", "mint", "mint"))],
     # 5A M8b -- the tracked follow-up
     *[_f(f"tracked follow-up 1h · {s} (reply)",
          (lambda s=s: tracked_followup(s)), kind="followup_tracked",

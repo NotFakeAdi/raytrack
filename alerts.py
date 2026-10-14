@@ -1311,6 +1311,131 @@ async def deliver_transfer(client, *, wallet: str, mint: str, sig: str,
                 "qty": qty, "detail": detail})
 
 
+# --------------------------------------------- a token ARRIVING (inbound) --
+#
+# The owner's Track list asks for "token mints ... airdrops" wherever the
+# data exists, and the tracked wallets' own webhook (every transaction type)
+# classifies both (`flows.read`). An inbound token has no trade behind it,
+# so the only honest size is a value: the last STORED price, under 24h old,
+# never a provider call -- a scam airdrop to every active wallet must cost
+# nothing to ignore -- and always "not proceeds".
+
+def inbound_price(mint: str) -> dict | None:
+    """The newest STORED snapshot of `mint`, when it is no older than
+    `wallet_ledger.PRICE_USABLE` (24h, the one rule for "usable"); else
+    None -- unpriced, never $0. One indexed read; no provider is called."""
+    try:
+        from data import repo as _repo
+        from services import wallet_ledger as _wl
+        row = (_repo.latest_snapshots([("solana", mint)]) or {}).get(
+            ("solana", mint))
+    except Exception:                                        # noqa: BLE001
+        return None
+    if not row or not row.get("price_usd"):
+        return None
+    try:
+        age = time.time() - int(row.get("ts") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not row.get("ts") or age > _wl.PRICE_USABLE:
+        return None
+    return row
+
+
+def _inbound_why(kind: str, recipients) -> str:
+    """The reason line of a received card. An airdrop is LIKELY (one
+    transaction handing the token to several wallets is the only evidence
+    the payload carries -- `flows.AIRDROP_RECIPIENTS`); a mint is what
+    Helius typed the transaction as."""
+    if kind == "mint":
+        return kit.why("reason", "Minted to this wallet · not a trade")
+    n = int(recipients or 0)
+    return kit.why("reason", f"Likely an airdrop · {n} wallets in one tx"
+                   if n > 1 else "Likely an airdrop · not a trade")
+
+
+def received_card(wallet: str, tok: dict, qty: float, kind: str,
+                  counterparty: str | None, *, price: dict | None,
+                  recipients: int | None = None, sig: str | None = None,
+                  at: int | None = None,
+                  verdict: dict | None | bool = False) -> str:
+    """🪂 AIRDROP / ✨ MINTED, CARD SYSTEM v3: a token arrived at a tracked
+    wallet with no trade behind it. A standalone first card (it carries the
+    room's Track button), never a reply.
+
+    Line 1 is its value at `price` -- the stored snapshot `inbound_price`
+    read -- "≈", and the Worth row says how old that price is and that it
+    is not proceeds: nothing was sold, nothing realised. The sender is named
+    only from evidence: its one nickname, else its short address linked.
+    `at` is when it arrived (a late card says so in its meta). `verdict` is
+    `stored_verdict(wallet)`, read here when left out."""
+    mint = tok.get("mint") or ""
+    sym = tok.get("symbol")
+    v = stored_verdict(wallet) if verdict is False else verdict
+    p = (price or {}).get("price_usd")
+    value = float(p) * float(qty or 0) if p else None
+    worth = None
+    if value is not None:
+        ts = (price or {}).get("ts")
+        age = max(0.0, time.time() - int(ts)) if ts else None
+        when = ("now" if age is not None and age < LATE_AFTER_S
+                else f"on a {(kit.dur(age) or '').split(' ')[0]}-old price"
+                if age is not None else "at the last stored price")
+        worth = kit.row("Worth", f"≈{_r_money(value)}", "not proceeds",
+                        qualifier=when)
+    sender = None
+    if counterparty:
+        cnick = nickname(counterparty)
+        sender = kit.row("From", kit.esc(kit.clip(cnick, 18)) if cnick
+                         else kit.wallet_link("solana", counterparty))
+    return kit.card(
+        kit.head(kind, f"≈{_r_money(value)}" if value is not None else None,
+                 chain="solana", mint=mint, symbol=sym),
+        top=[_tracked_who(wallet, v, entry=False),
+             _inbound_why(kind, recipients)],
+        panel_html=kit.panel(kit.row("Got", kit.qty(qty, sym)), worth, sender),
+        foot=[kit.ca(mint),
+              kit.meta(chain="solana", tx=sig,
+                       dashboard=dashboard_url(wallet=wallet),
+                       bits=[_late_words(at, "received")])],
+        budget=kit.ALERT, cap=ALERT_CAP, name="received_card")
+
+
+async def deliver_received(client, *, kind: str, wallet: str, mint: str,
+                           sig: str, qty: float, price: dict | None,
+                           counterparty, recipients: int | None,
+                           recips: list, recheck=None,
+                           at: int | None = None) -> list:
+    """ONE delivery of an airdrop / mint card (`app._received`), under
+    `{kind}:{sig}:{wallet}:{mint}`. Sized by its stored-price value against
+    each room's bar for the kind (`trackprefs.significant`): a room that
+    did not tick it, or whose bar it misses, is SUPPRESSED with why. The
+    caller has already established that some room fires, so `enrich.token`
+    -- for the symbol only; the value is the stored price's -- is never
+    called for an airdrop nobody will see.
+
+    `usd` on the record stays None: a value is not a trade amount, and the
+    Tracked Alerts page reads `detail.value_usd` for it ("≈$X value")."""
+    tok = await enrich.token(client, mint)
+    p = (price or {}).get("price_usd")
+    value = float(p) * float(qty) if p else None
+    text = received_card(wallet, {**(tok or {}), "mint": mint}, qty, kind,
+                         counterparty, price=price, recipients=recipients,
+                         sig=sig, at=at)
+    detail = {"value_usd": round(value, 2) if value is not None else None,
+              "price_ts": (price or {}).get("ts"),
+              "basis": "stored price, not proceeds",
+              "counterparty": counterparty, "recipients": recipients}
+    return await deliver(
+        client, text, mint, recips,
+        event_id=f"{kind}:{sig}:{wallet}:{mint}", kind=kind, wallet=wallet,
+        recheck=recheck,
+        signals={kind: {"usd": value, "sol": 0.0, "note": None}},
+        card_kind=kind,
+        record={"symbol": (tok or {}).get("symbol") or None, "tx_hash": sig,
+                "qty": qty, "usd": None, "detail": detail})
+
+
 #: The alert kinds that are about SEVERAL tracked wallets at once
 #: (`services/confluence`). `deliver` adds no room to their meta line: the
 #: members are named on their own rows.

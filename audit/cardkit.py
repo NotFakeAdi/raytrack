@@ -116,6 +116,9 @@ ICON: dict[str, str] = {
     # trading (ALERT)
     "buy": "🟢", "add": "➕", "sell": "🔴", "trim": "✂️",
     "take_profit": "💰", "exit": "🚪", "transfer_out": "📤",
+    # A token ARRIVING at a tracked wallet (`alerts.received_card`). Not 🪙:
+    # that is a retired emoji (card_fixtures F4).
+    "airdrop": "🪂", "mint": "✨",
     "multiple": "🚀", "followup": "⏱", "followup_tracked": "⏱",
     "volume": "📊", "coordinated": "🕸",
     # digests
@@ -140,7 +143,8 @@ ICON: dict[str, str] = {
 TAGS: dict[str, str] = {
     "buy": "BUY", "add": "ADD", "sell": "SELL", "trim": "TRIM",
     "take_profit": "TAKE PROFIT", "exit": "FULL EXIT",
-    "transfer_out": "MOVED OUT", "multiple": "SINCE BUY",
+    "transfer_out": "MOVED OUT", "airdrop": "AIRDROP", "mint": "MINTED",
+    "multiple": "SINCE BUY",
     "volume": "VOLUME", "coordinated": "COORDINATED",
     "confluence": "CONFLUENCE", "distribution": "DISTRIBUTION",
     "roster": "GOOD WALLETS", "incident": "INCIDENT",
@@ -178,6 +182,7 @@ LABELS: frozenset[str] = frozenset({
     "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry",
     "FDV",
     "Before",   # a tracked ADD's bag before it (alerts._added_to)
+    "From",     # who sent a received token (alerts.received_card)
 })
 
 #: CAPS words that may appear below line 1 (units and acronyms).

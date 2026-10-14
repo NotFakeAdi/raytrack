@@ -3432,6 +3432,18 @@ SETTING_HELP = {
                      "card at any size unless this is set here. A standalone card "
                      "needs at least this (or, where the wallet's list never chose "
                      "this category, a sell bar you set)."),
+    # A token ARRIVING (`app._received`): opt-in categories, valued only at
+    # a stored price -- tracked wallets are airdropped scam tokens all day.
+    "min_airdrop_usd": ("Airdrop received",
+                        "An airdrop to a tracked wallet (ticked in its Track) alerts "
+                        "only when its value at RayTrack's last stored price (under "
+                        "24h) is at least this; a token with no stored price is "
+                        "recorded, not alerted."),
+    "min_mint_usd": ("Tokens minted",
+                     "Tokens minted to a tracked wallet (ticked in its Track) alert "
+                     "only when their value at RayTrack's last stored price (under "
+                     "24h) is at least this; a token with no stored price is "
+                     "recorded, not alerted."),
     # Tracked-wallet confluence (services/confluence): ONE card when
     # several tracked wallets move one token together, again only when more
     # independent wallets join.
@@ -3461,6 +3473,7 @@ SETTING_HELP = {
 SETTING_GROUPS = [
     ("When one wallet alerts on its own", ["min_buy_usd", "min_sell_usd", "min_new_usd",
                                            "min_dca_usd", "min_change_usd", "min_exit_usd",
+                                           "min_airdrop_usd", "min_mint_usd",
                                            "min_buy_sol", "min_sell_sol", "alert_a_sells"]),
     ("When several wallets together alert",
      ["cluster_min_wallets", "cluster_min_usd", "confluence_window_min",

@@ -93,7 +93,8 @@ def _bars(e: dict) -> str | None:
 
 #: How a category's bar is named in the list ("buy $1,000").
 _BAR_WORD = {"buy": "buy", "sell": "sell", "new_position": "new position",
-             "dca": "DCA", "large_change": "change", "exit": "exit"}
+             "dca": "DCA", "large_change": "change", "exit": "exit",
+             "airdrop": "airdrop", "mint": "mint"}
 
 
 def _name(e: dict, addr: str) -> str:

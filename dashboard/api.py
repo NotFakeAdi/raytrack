@@ -1898,9 +1898,19 @@ async def wallet_track(chain: str, address: str, request: Request,
                else "unchanged")
     _tw.forget_cache()
     labels = {r["id"]: r["label"] for r in _personal.tracking_rooms()}
+    # The canonical nickname as STORED after this Track (trimmed, capped), so
+    # the modal can say what every wallet row now shows. None when the store
+    # will not answer -- never the typed name guessed at.
+    nick = None
+    try:
+        from data import nicknames as _nn
+        nick = _nn.get(got["address"])
+    except Exception:                                        # noqa: BLE001
+        nick = None
     return {"ok": True, "address": got["address"], "outcome": got["outcome"],
             "room": str(scope), "room_label": labels.get(scope),
             "entry": _tw.describe(got["address"], got.get("entry")),
+            "nickname": nick, "named": bool(got.get("named")),
             "webhook": webhook}
 
 

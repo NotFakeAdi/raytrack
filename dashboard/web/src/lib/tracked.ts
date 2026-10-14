@@ -15,6 +15,9 @@ export interface TrackRecordKind {
   how: string;
   /** The alert category that fires on it, or null: recorded, not alerted. */
   alert: string | null;
+  /** Why it does not alert (or, beside an alert, what part never does):
+   *  e.g. the tracked-wallets webhook's state. The server's own words. */
+  why?: string | null;
 }
 
 export interface TrackAlertKind {
@@ -49,6 +52,9 @@ export interface TrackVocab {
     dca_window_days: number;
     large_change_pct: number;
     unpriced: string;
+    /** How an airdrop or a mint is valued (a stored price, not proceeds). */
+    inbound_price?: string;
+    airdrop_recipients?: number;
   };
 }
 
@@ -97,6 +103,11 @@ export interface TrackResult {
   webhook?: string | null;
   tracking?: boolean;
   alerts?: boolean;
+  /** The canonical nickname as stored after this Track (null: none, or the
+   *  store did not answer). */
+  nickname?: string | null;
+  /** This Track wrote the canonical nickname. */
+  named?: boolean;
 }
 
 export interface TrackBody {

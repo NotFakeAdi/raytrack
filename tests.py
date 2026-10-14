@@ -37948,6 +37948,45 @@ def test_a_page_that_reads_a_deleted_endpoint_is_a_finding():
     os.environ.pop("ADMIN_API_TOKEN", None)
 
 
+def test_received_cards_have_their_own_chip_and_say_value_not_proceeds():
+    """An airdrop or mint card (owner's Track spec) must be findable on
+    Tracked Alerts like every other tracked card ("I wanna see this tracking
+    alert on dashboard in the respective category") -- its own Received
+    chip, a label for every kind a row may carry -- and its Size is a VALUE
+    at a stored price ("≈$X value"), never "unpriced": that word is about a
+    trade, and the card's `usd` is NULL on purpose. The moved-out rows had
+    the same hole (usd NULL, `detail.value_usd` set)."""
+    import io
+    from data import tracked_alerts as TA
+    from services import tracked_feed as tf
+    check("a Received chip, after Transfers",
+          [k for k, _ in tf.CHIPS][[k for k, _ in tf.CHIPS].index("transfers")
+                                   + 1], "received")
+    check("it lists airdrops and mints, and the feed accepts it",
+          (tf.GROUPS["received"], tf.parse_filter("received", None)[0]),
+          (("airdrop", "mint"), ["airdrop", "mint"]))
+    check("every kind a row may carry has a label",
+          [k for k in TA.KINDS if k not in tf.KIND_LABEL], [])
+    check("a received row is its own group, never an entry or an exit",
+          (tf._group_of("airdrop"), tf._group_of("mint")),
+          ("received", "received"))
+    check("and neither is an ENTRY kind a sell would reply to first",
+          [k for k in TA.INBOUND_KINDS if k in TA.ENTRY_KINDS], [])
+    import trackprefs
+    # The store cannot import the alert vocabulary (data/ is additive), so
+    # the two spellings of "inbound" are held together here.
+    check("the record's inbound kinds are the alert path's",
+          TA.INBOUND_KINDS, trackprefs.INBOUND_KINDS)
+    page = io.open("dashboard/web/src/pages/TrackedAlerts.tsx",
+                   encoding="utf-8").read()
+    check("the page's Size cell reads detail.value_usd for received and "
+          "moved-out rows, as a value, never 'unpriced'",
+          ('r.group === "received" || r.group === "transfer"' in page,
+           "detail?.value_usd" in page, "value</span>" in page,
+           'title="at a stored price, not proceeds"' in page,
+           "received: \"info\"" in page), (True, True, True, True, True))
+
+
 @_restores_admin_env
 def test_a_tracked_card_shows_on_the_dashboard_in_its_category_and_leads_to_the_wallet():
     """Reported with a tracked-wallet card ("🟢 BUY $HeeHaw · $1.5k (13.9
@@ -38005,11 +38044,13 @@ def test_a_tracked_card_shows_on_the_dashboard_in_its_category_and_leads_to_the_
         check("every card is listed, with a total for the pager, from the store alone",
               (direct["ok"], direct["total"], r["ok"], r["total"], len(r["rows"]),
                r["provider_calls"]), (True, 5, True, 5, 5, 0))
+        # CHANGED with airdrop / mint cards (owner's Track spec): a
+        # Received chip after Transfers, counting nothing here.
         check("each category is a chip counting what it would list",
               {c["key"]: c["n"] for c in r["chips"]},
               {"": 5, "buys": 2, "adds": 0, "sells": 1, "take_profit": 1,
-               "exit": 0, "transfers": 0, "multiples": 1, "confluence": 0,
-               "notsent": 1})
+               "exit": 0, "transfers": 0, "received": 0, "multiples": 1,
+               "confluence": 0, "notsent": 1})
         rows = {x["kind"] + ":" + x["wallet"][:5]: x for x in r["rows"]}
         b = rows["buy:Calid"]
         check("the owner's card: who by the canonical name, the token, the room by its title",
@@ -38074,6 +38115,117 @@ def test_a_tracked_card_shows_on_the_dashboard_in_its_category_and_leads_to_the_
               {"key": "", "label": "All", "n": 0})
     finally:
         access.chats = real_chats
+        _personal_restore(saved)
+        restore_env()
+
+
+def test_airdrops_and_mints_are_offered_only_while_every_transaction_streams_and_say_why():
+    """Owner's Track spec: "Categories where data is available: buys, sells,
+    transfers, token mints, DCA/accumulation, airdrops, important position
+    changes", and services.md: "A checkbox that cannot fire must not
+    exist". Airdrops and mints reach RayTrack only on the tracked wallets'
+    own webhook (every transaction type), so they are offered only while it
+    is SYNCED -- then each has its own dollar bar, says it is valued at a
+    STORED price under 24h, and is opt-in (tracked wallets are airdropped
+    scam tokens all day). Not streaming, every record row that does not
+    alert says WHY, naming the webhook's state -- never a bare "recorded,
+    not alerted", and never its URL, key or address count."""
+    import commands
+    import config
+    import trackprefs
+    import transfer_feed as TF
+    from services import tracked_wallets as tw
+    HOME, ADMIN = -100727272, 7272
+    W = "Drop" + "w" * 40
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    try:
+        TF.reset_for_tests()
+        TF.note(TF.UNSUPPORTED, addresses=37,
+                why="Helius refused the webhook type for this plan")
+        v = tw.vocabulary()
+        offered = [a["key"] for a in v["alerts"]]
+        check("not streaming: neither airdrops nor mints is offered",
+              ("airdrop" in offered, "mint" in offered), (False, False))
+        rec = {r["key"]: r for r in v["record"]}
+        waits = [rec[k].get("why") or "" for k in ("transfers", "mints",
+                                                    "airdrops")]
+        check("transfers, mints and airdrops each say they wait on the "
+              "webhook, with its state and Helius' words",
+              all("every transaction" in w and "UNSUPPORTED" in w
+                  and "refused the webhook type" in w for w in waits), True)
+        check("never its address count, URL or key",
+              any(x in " ".join(waits) + v["not_alerted_why"]
+                  for x in ("37", "http", "api-key", "api_key")), False)
+        check("every row that does not alert says why",
+              [k for k, r in rec.items() if not r["alert"] and not r.get("why")],
+              [])
+        check("the footnote names the state too",
+              "UNSUPPORTED" in v["not_alerted_why"], True)
+        os.environ["TRACK_TRANSFERS"] = "0"
+        try:
+            off = {r["key"]: r for r in tw.vocabulary()["record"]}
+            check("switched off, the row says so",
+                  "OFF: TRACK_TRANSFERS=0" in (off["airdrops"].get("why") or ""),
+                  True)
+        finally:
+            os.environ.pop("TRACK_TRANSFERS", None)
+
+        TF.note(TF.SYNCED, addresses=3, fingerprint="t", synced=True)
+        v = tw.vocabulary()
+        al = {a["key"]: a for a in v["alerts"]}
+        check("streaming: both are offered, each with its own USD bar",
+              (al.get("airdrop", {}).get("usd_key"),
+               al.get("mint", {}).get("usd_key")),
+              ("min_airdrop_usd", "min_mint_usd"))
+        check("each says it is valued at a stored price, and unpriced is "
+              "recorded, not alerted",
+              all("stored price under 24h" in al[k]["what"]
+                  and "no stored price is recorded, not alerted" in al[k]["what"]
+                  for k in ("airdrop", "mint")), True)
+        check("opt-in: a new Track starts with neither ticked",
+              [k for k in v["defaults"]["alerts_on"]
+               if k in trackprefs.INBOUND_KINDS], [])
+        check("and neither is a follow-up switched on unasked",
+              [k for k in trackprefs.INBOUND_KINDS
+               if k in trackprefs.FOLLOWUP_KINDS + trackprefs.POSITION_KINDS
+               + trackprefs.LEGACY_OFFERED], [])
+        rec = {r["key"]: r for r in v["record"]}
+        check("the record rows alert as them now",
+              (rec["airdrops"]["alert"], rec["mints"]["alert"],
+               rec["airdrops"]["why"], rec["mints"]["why"]),
+              ("airdrop", "mint", None, None))
+        check("a transfer IN is still never alerted, and the row says why",
+              "where it came from is not established"
+              in (rec["transfers"].get("why") or ""), True)
+        check("the rules carry the stored-price sentence and the airdrop "
+              "rule's recipient count",
+              ("stored price under 24h" in v["rules"]["inbound_price"],
+               v["rules"]["airdrop_recipients"]), (True, 3))
+        check("each bar is a room setting too (/set, /settings)",
+              all(k in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE
+                  and k in commands.SETTING_HELP
+                  and any(k in keys for _, keys in commands.SETTING_GROUPS)
+                  for k in ("min_airdrop_usd", "min_mint_usd")), True)
+        # The ONE Track: Telegram /add (alerts_on None) and the dashboard.
+        tw.track(W, scope=HOME, user_id=ADMIN)
+        e = personal.get(HOME, ADMIN, W)
+        check("a Track that chose nothing (what /add does) has neither on",
+              [k for k in trackprefs.kinds_on(HOME, e["alerts_on"],
+                                              e.get("alerts_offered"))
+               if k in trackprefs.INBOUND_KINDS], [])
+        tw.track(W, scope=HOME, user_id=ADMIN, alerts_on=["buy", "airdrop"],
+                 thresholds={"min_airdrop_usd": "2500"})
+        e = personal.get(HOME, ADMIN, W)
+        check("ticked in the modal, it is on, with the wallet's own bar",
+              ("airdrop" in trackprefs.kinds_on(HOME, e["alerts_on"],
+                                                e.get("alerts_offered")),
+               "mint" in trackprefs.kinds_on(HOME, e["alerts_on"],
+                                             e.get("alerts_offered")),
+               (e.get("thresholds") or {}).get("min_airdrop_usd")),
+              (True, False, 2500.0))
+    finally:
+        TF.reset_for_tests()
         _personal_restore(saved)
         restore_env()
 
@@ -49424,6 +49576,209 @@ def test_a_confluence_is_one_record_per_member_and_their_sells_reply_to_it():
         D.all_rows = real
 
 
+def _received_rig():
+    """The webhook path for a token ARRIVING (`app._received`): the
+    confluence rig (personal sandbox, fresh store, Telegram recorder), the
+    tracked wallets' own feed enabled, the webhook secret off, a spy on
+    `enrich.token`, and `push(tx, feed=)` -> what Telegram received.
+    Always `rig.restore()` in a finally."""
+    import types
+    import os
+    from fastapi.testclient import TestClient
+    import app
+    import enrich
+    rig = _conf_rig()
+    saved = (app.WEBHOOK_SECRET, os.environ.get("TRACK_TRANSFERS"),
+             enrich.token)
+    os.environ.pop("TRACK_TRANSFERS", None)
+    app.WEBHOOK_SECRET = ""
+    reads: list = []
+    inner = enrich.token
+
+    async def token(client, mint, fresh=False):
+        reads.append(mint)
+        return await inner(client, mint, fresh)
+    enrich.token = token
+    cl = TestClient(app.app)
+
+    def push(tx, feed="?feed=transfers"):
+        before = len(rig.posts)
+        cl.post(f"/helius{feed}", json=[tx])
+        return rig.posts[before:]
+
+    def restore():
+        app.WEBHOOK_SECRET = saved[0]
+        if saved[1] is None:
+            os.environ.pop("TRACK_TRANSFERS", None)
+        else:
+            os.environ["TRACK_TRANSFERS"] = saved[1]
+        rig.restore()      # puts enrich.token back too
+
+    def tx(sig, to, qty, *, mint, kind="TRANSFER", sender=None, others=()):
+        """A Helius delivery handing `mint` to `to` (and `others`) from
+        `sender` in one transaction; `sender=None` is a mint (no from)."""
+        src = sender or ""
+        legs = [{"mint": mint, "fromUserAccount": src, "toUserAccount": w,
+                 "tokenAmount": qty} for w in (to, *others)]
+        return {"signature": sig, "timestamp": int(time.time()), "slot": 9,
+                "feePayer": sender or to, "fee": 5000, "type": kind,
+                "source": "SYSTEM_PROGRAM", "tokenTransfers": legs,
+                "nativeTransfers": [], "accountData": []}
+    return types.SimpleNamespace(rig=rig, push=push, tx=tx, reads=reads,
+                                 restore=restore)
+
+
+def test_a_priced_airdrop_to_a_tracked_wallet_alerts_once_behind_its_bar():
+    """Owner's Track spec: airdrops as a category where the data exists,
+    and "avoid alerting on tiny transactions". The tracked wallets' own
+    webhook already classified them (`flows.read`: one transaction handing
+    a token to 3+ wallets, `likely`); now a room that TICKED airdrops gets
+    ONE standalone 🪂 card -- valued at RayTrack's last STORED price, "not
+    proceeds", "Likely an airdrop" -- and a room that did not is recorded
+    SUPPRESSED. Under the bar, unpriced, or on a price older than 24h:
+    nothing at all -- no post, no row, no token read (scam airdrops arrive
+    all day). Never from the main SWAP feed, never with TRACK_TRANSFERS
+    off. Through the real webhook (`POST /helius?feed=transfers`)."""
+    import asyncio
+    import os
+    import app
+    from data import engine, repo, tracked_alerts as TA
+    R = _received_rig()
+    rig = R.rig
+    G2, U2 = -100535353, 5353
+    D = "Drop" + "d" * 40
+    X, Y = "Xrec" + "x" * 40, "Yrec" + "y" * 40
+    M, CHEAP, BARE, OLD = ("Air1" + "m" * 40, "Air2" + "m" * 40,
+                           "Air3" + "m" * 40, "Air4" + "m" * 40)
+
+    def rows():
+        return int(engine.scalar("SELECT COUNT(*) FROM tracked_alerts",
+                                 default=0) or 0)
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "airdrop"])
+        rig.track(a, chat=G2, user=U2)
+        rig.personal.set_prefs(G2, U2, a, alerts_on=["buy"])
+        repo.snapshot_token("solana", M, price_usd=0.01)       # $1,000 below
+        repo.snapshot_token("solana", CHEAP, price_usd=0.0001)  # $10
+        repo.snapshot_token("solana", OLD, price_usd=0.01)
+        engine.execute("UPDATE token_performance_snapshots SET ts=? "
+                       "WHERE token=?", (int(time.time()) - 25 * 3600, OLD),
+                       write=True)
+        got = R.push(R.tx("drop1", a, 100_000.0, mint=M, sender=D,
+                          others=(X, Y)))
+        t = got[0]["text"] if got else ""
+        check("ONE card, to the room that ticked airdrops",
+              [p.get("chat_id") for p in got], [_CONF_G])
+        check("🪂 AIRDROP at the stored price, likely, never proceeds",
+              ("🪂 <b>AIRDROP ≈$1k</b>" in t or "🪂 <b>AIRDROP ≈$1.0k</b>" in t,
+               "Likely an airdrop · 3 wallets in one tx" in t,
+               "not proceeds" in t), (True, True, True))
+        check("standalone, with the room's Track button (a first card)",
+              ("reply_to_message_id" in (got[0] if got else {}),
+               "🔔 Track token" in str((got[0] if got else {}).get(
+                   "reply_markup"))), (False, True))
+        fate = sorted((int(r["chat_id"]), r["state"], r.get("usd"),
+                       (r.get("detail") or {}).get("value_usd"))
+                      for r in TA.feed(wallet=a, kinds=["airdrop"]))
+        check("every room's fate is on record: SENT, and SUPPRESSED where "
+              "it was not ticked; usd stays NULL, the value is in detail",
+              fate, sorted([(_CONF_G, "SENT", None, 1000.0),
+                            (G2, "SUPPRESSED", None, 1000.0)]))
+        check("the unticked room's row says why",
+              [r.get("why") for r in TA.feed(wallet=a, kinds=["airdrop"])
+               if int(r["chat_id"]) == G2],
+              ["not a category this wallet alerts on"])
+        check("pushing the same delivery again sends nothing new",
+              R.push(R.tx("drop1", a, 100_000.0, mint=M, sender=D,
+                          others=(X, Y))), [])
+        before = len(rig.posts)
+        asyncio.run(app._received({
+            "sig": "drop1", "wallet": a, "token": M, "qty": 100_000.0,
+            "kind": "airdrop", "direction": "in", "counterparty": D,
+            "recipients": 3, "ts": int(time.time())}))
+        check("and delivering the row twice sends nothing (one event id)",
+              rig.posts[before:], [])
+
+        n0, reads0 = rows(), len(R.reads)
+        quiet = [R.push(R.tx("drop2", a, 100_000.0, mint=CHEAP, sender=D,
+                             others=(X, Y))),
+                 R.push(R.tx("drop3", a, 100_000.0, mint=BARE, sender=D,
+                             others=(X, Y))),
+                 R.push(R.tx("drop4", a, 100_000.0, mint=OLD, sender=D,
+                             others=(X, Y)))]
+        check("under the bar, unpriced, or on a price over 24h old: no card",
+              quiet, [[], [], []])
+        check("and NOTHING written, no token read -- spam costs nothing",
+              (rows() - n0, len(R.reads) - reads0), (0, 0))
+        stored = engine.scalar("SELECT COUNT(*) FROM token_transfers WHERE "
+                               "kind='airdrop' AND to_address=?", (a,), default=0)
+        check("though every one of them is recorded as an airdrop",
+              int(stored or 0), 4)
+
+        os.environ["TRACK_TRANSFERS"] = "0"
+        off = R.push(R.tx("drop5", a, 100_000.0, mint=M, sender=D,
+                          others=(X, Y)))
+        os.environ.pop("TRACK_TRANSFERS", None)
+        check("TRACK_TRANSFERS=0: no card", off, [])
+        check("the main (SWAP) feed never alerts one",
+              R.push(R.tx("drop6", a, 100_000.0, mint=M, sender=D,
+                          others=(X, Y)), feed=""), [])
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "airdrop"],
+                               thresholds={"min_airdrop_usd": 5000})
+        check("the wallet's own bar wins over the default",
+              R.push(R.tx("drop7", a, 100_000.0, mint=M, sender=D,
+                          others=(X, Y))), [])
+    finally:
+        R.restore()
+
+
+def test_a_mint_alerts_and_a_lone_transfer_in_never_does():
+    """Owner's Track spec: token mints as a category where the data exists.
+    A TOKEN_MINT to a tracked wallet that ticked mints is a ✨ MINTED card
+    at the stored price ("not a trade"). A single token arriving from
+    another wallet is a transfer IN -- where it came from is not
+    established -- so it is recorded in token_transfers and never alerted,
+    whatever its value. A SWAP-typed "airdrop" (one sender handing a token
+    to 3+ wallets inside a swap: a bundled buy, or a buy too small to be a
+    leg) and an UNKNOWN-typed one are never an airdrop card -- the release
+    review's rug-dump trap, inbound."""
+    from data import engine, repo
+    R = _received_rig()
+    rig = R.rig
+    D = "Mint" + "d" * 40
+    X, Y = "Xmin" + "x" * 40, "Ymin" + "y" * 40
+    M = "Mnt1" + "m" * 40
+    try:
+        a = _conf_wallet(2)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "airdrop", "mint"])
+        repo.snapshot_token("solana", M, price_usd=0.01)
+        got = R.push(R.tx("mint1", a, 100_000.0, mint=M, kind="TOKEN_MINT"))
+        t = got[0]["text"] if got else ""
+        check("a priced mint to a wallet that ticked mints: ONE ✨ card",
+              (len(got), "✨ <b>MINTED" in t, "Minted to this wallet · not a "
+               "trade" in t, "not proceeds" in t), (1, True, True, True))
+        lone = R.push(R.tx("in1", a, 100_000.0, mint=M, sender=D))
+        check("a lone transfer IN: no card", lone, [])
+        stored = engine.scalar(
+            "SELECT COUNT(*) FROM token_transfers WHERE to_address=? AND "
+            "kind='transfer_in'", (a,), default=0)
+        check("but it is recorded as a transfer_in", int(stored or 0), 1)
+        check("a SWAP-typed distribution is never an airdrop card",
+              R.push(R.tx("sw1", a, 100_000.0, mint=M, sender=D,
+                          others=(X, Y), kind="SWAP")), [])
+        check("nor an UNKNOWN-typed one (a bundled buy has its shape)",
+              R.push(R.tx("un1", a, 100_000.0, mint=M, sender=D,
+                          others=(X, Y), kind="UNKNOWN")), [])
+    finally:
+        R.restore()
+
+
 def test_a_held_token_moved_out_replies_to_the_buy_card_with_its_share():
     """Reported: "...or it took profits, or transferred or anything like
     that". The webhook was SWAP-only, so a plain transfer never arrived; the
@@ -52268,6 +52623,103 @@ def test_every_wallet_export_carries_the_nickname_column():
               ["wallet", "nickname", A, "Alpha One"])
 
 
+@_restores_admin_env
+def test_naming_a_wallet_in_the_track_modal_renames_it_on_every_row():
+    """Owner's spec: "Where a wallet is shown, provide a simple action to
+    add/edit its nickname (address stays canonical identity)", and the Track
+    modal carries a nickname field. The service writes that name as the ONE
+    canonical nickname -- but every WalletLink on the page underneath reads
+    the session's nickname map, fetched once and re-read only after an
+    edit, and the modal never re-read it: each row kept the old name (or
+    none) until the next session. The modal now re-reads it after a save
+    that sent a name, and the route answers with the name as STORED."""
+    import io
+    import commands
+    HOME, ADMIN = -100737373, 7373
+    W = "Nick" + "w" * 40
+    cl, H = _admin_client("track-nickname.db")
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    real_sync = commands.sync_webhook
+
+    async def no_sync(client):
+        return "synced"
+    commands.sync_webhook = no_sync
+    try:
+        r = cl.post(f"/admin/api/wallets/solana/{W}/track", headers=H,
+                    json={"room": str(HOME), "nickname": "  Alpha  Whale ",
+                          "alerts_on": ["buy"]})
+        got = r.json()
+        nick = cl.get("/admin/api/nicknames", headers=H).json().get(
+            "nicknames", {})
+        check("the Track's name is the canonical nickname every row reads",
+              (r.status_code, nick.get(W)), (200, got.get("nickname")))
+        check("and the route says what it STORED, and that it named it",
+              (bool(got.get("nickname")), got.get("named")), (True, True))
+        r2 = cl.post(f"/admin/api/wallets/solana/{W}/track", headers=H,
+                     json={"room": str(HOME), "alerts_on": ["buy", "sell"]})
+        check("a save with no name keeps the name, and says so",
+              (r2.json().get("nickname"), r2.json().get("named")),
+              (got.get("nickname"), False))
+        check("the address stays the identity: Solana is never case-folded",
+              r2.json().get("address"), W)
+    finally:
+        commands.sync_webhook = real_sync
+        _personal_restore(saved)
+        restore_env()
+    modal = io.open("dashboard/web/src/components/TrackWalletModal.tsx",
+                    encoding="utf-8").read()
+    go = modal.split("const go = async", 1)[1].split("const loading", 1)[0]
+    check("the modal imports the one nickname map's reader",
+          'import { loadNicknames } from "../lib/nicknames";' in modal, True)
+    check("and re-reads it after a save that sent a name, not a stop",
+          ("const named = !stop && !!nickname.trim();" in go,
+           "if (named) void loadNicknames(true);" in go,
+           go.index("postTrack(") < go.index("loadNicknames(true)")),
+          (True, True, True))
+    check("the done line names it as stored",
+          "done.nickname ? ` · named ${done.nickname}`" in modal, True)
+
+
+def test_every_wallet_row_the_owner_named_has_the_nickname_pencil():
+    """Owner's spec: the add/edit nickname control on "wallet rows in Good
+    Wallets, All wallets, Top Traders, Tracked, and the wallet page header
+    slot that already shows the name". `WalletLink` carries the pencil by
+    default (`edit = true`), so an `edit={false}` on one of those rows would
+    take it away unnoticed: only WalletLink itself, the scan page, Operators,
+    Quick view and the wallet page were pinned. Each surface the owner named
+    is pinned here, every WalletLink on it with the pencil."""
+    import io
+    import re as _re
+    base = "dashboard/web/src/"
+    surfaces = {
+        "Good wallets (the roster table)": "components/WalletSetTable.tsx",
+        "Good wallets (the page)": "pages/GoodWallets.tsx",
+        "All wallets (found wallets)": "components/DiscoveredWallets.tsx",
+        "All wallets (the registry list)": "pages/Wallets.tsx",
+        "Top traders": "pages/TopTraders.tsx",
+        "Tracked": "pages/TrackedWallets.tsx",
+    }
+    for name, path in surfaces.items():
+        src = io.open(base + path, encoding="utf-8").read()
+        links = [part.split("/>", 1)[0] for part in src.split("<WalletLink")[1:]]
+        check(f"{name}: shows wallets through WalletLink, every one with "
+              "its pencil", (bool(links),
+                             [l[:40] for l in links if _re.search(
+                                 r"edit=\{\s*false\s*\}", l)]), (True, []))
+    top = io.open(base + "pages/TopTraders.tsx", encoding="utf-8").read()
+    check("Top traders: on each of its three tables",
+          top.count("<WalletLink") >= 3, True)
+    ui = io.open(base + "lib/ui.tsx", encoding="utf-8").read()
+    check("WalletLink's pencil is on unless a caller turns it off",
+          ("edit = true" in ui,
+           "{edit && <NicknameEditor address={address} />}" in ui),
+          (True, True))
+    page = io.open(base + "pages/WalletDetail.tsx", encoding="utf-8").read()
+    check("the wallet page fills its existing name slot with the editor",
+          "<NicknameEditor address={w.address} showLabel />" in page, True)
+
+
 def test_the_wallet_profile_names_the_wallet_and_says_when_it_was_seen():
     """Section 37's identity: wallet, chain, NICKNAME, where found, first
     seen, last seen. `wallet_terminal.profile` carries the one nickname and
@@ -54666,8 +55118,8 @@ def test_a_track_offers_only_alert_categories_that_can_fire():
     not exist." The modal is built from the vocabulary; every alert it
     offers is one `trackprefs.signals` -- what app.evaluate fires from --
     can produce, and transfers, mints and airdrops are shown as RECORDED,
-    not alerted (the stream carries swaps; an inbound token has no price).
-    EVM wallets are saved, not streamed, and get no alert box at all."""
+    not alerted while only the swap stream carries the wallet. EVM wallets
+    are saved, not streamed, and get no alert box at all."""
     import inspect
     import io
     import app
@@ -54678,13 +55130,19 @@ def test_a_track_offers_only_alert_categories_that_can_fire():
     # moved out). The rule is the same -- every box offered can fire -- and
     # "moved out" can fire only while the transfers webhook streams, so it is
     # offered only then.
+    # CHANGED with airdrops and mints (owner's Track spec: "token mints ...
+    # airdrops" where the data exists): they too arrive only on the tracked
+    # wallets' own webhook, so not streaming the offer is every category
+    # WITHOUT `streamed`; streaming, all of them, and nothing is left "not
+    # alerted" (a transfer IN is the transfers row's own `why`).
     TF.reset_for_tests()
     try:
         v = tw.vocabulary()
         offered = [a["key"] for a in v["alerts"]]
         check("the modal offers every category the alert path knows that "
               "can fire now", offered,
-              [k for k in trackprefs.ALERT_KINDS if k != "transfer_out"])
+              [k for k, s in trackprefs.ALERT_KINDS.items()
+               if not s.get("streamed")])
         produced = set()
         produced |= set(trackprefs.signals("buy", qty=10, held=10,
                                            pos={"buys": 1}, usd=500.0, sol=3.0))
@@ -54706,6 +55164,9 @@ def test_a_track_offers_only_alert_categories_that_can_fire():
         check("a transfer out is produced by the webhook's transfer path",
               "await _transfer_alerts(read)" in inspect.getsource(app.hook),
               True)
+        check("and an airdrop or a mint by the same path",
+              "await _received(row)" in inspect.getsource(app._transfer_alerts),
+              True)
         check("and every one of them can actually be produced",
               sorted(produced | {"multiples"}), sorted(offered))
         rec = {r["key"]: r for r in v["record"]}
@@ -54715,16 +55176,19 @@ def test_a_track_offers_only_alert_categories_that_can_fire():
         check("transfers, mints and airdrops are recorded, not alerted",
               sorted(v["not_alerted"]), ["airdrops", "mints", "transfers"])
         check("and no alert category pretends otherwise",
-              [k for k in offered if k in ("transfer", "airdrop", "mint")], [])
+              [k for k in offered if k in ("transfer_out", "airdrop", "mint")],
+              [])
         TF.note(TF.SYNCED, addresses=1, fingerprint="t", synced=True)
         live = tw.vocabulary()
-        check("while transfers stream, 'Tokens moved out' is offered and "
-              "transfers alert",
-              ([a["key"] for a in live["alerts"]][-1],
+        check("while transfers stream, 'Tokens moved out', airdrops and "
+              "mints are offered and nothing is left not alerted",
+              ({"transfer_out", "airdrop", "mint"}
+               <= {a["key"] for a in live["alerts"]},
                sorted(live["not_alerted"])),
-              ("transfer_out", ["airdrops", "mints"]))
-        check("and it too can be produced",
-              sorted(produced | {"multiples", "transfer_out"}),
+              (True, []))
+        check("and each can be produced",
+              sorted(produced | {"multiples", "transfer_out", "airdrop",
+                                 "mint"}),
               sorted(a["key"] for a in live["alerts"]))
     finally:
         TF.reset_for_tests()

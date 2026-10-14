@@ -371,8 +371,18 @@ dashboard or an admin is the canonical nickname; a member's never is.
 - **Only categories that can fire are offered** (`trackprefs.ALERT_KINDS`):
   buy, sell, new position, heavy DCA, large position change -- all decided
   in `app.evaluate` from what it already read (`trackprefs.signals`), gated
-  per recipient in `alerts.deliver`. Transfers, mints and airdrops are
-  recorded, NOT alerted (no price, swap-only webhook). EVM is save-only.
+  per recipient in `alerts.deliver`. Transfers OUT, airdrops and mints are
+  offered ONLY while the tracked wallets' own webhook is SYNCED; airdrops
+  and mints (`trackprefs.INBOUND_KINDS`) are OPT-IN (never in
+  `DEFAULT_ALERTS`, never follow-ups), from the transfers feed only and a
+  non-trade tx type only (a SWAP/UNKNOWN "airdrop" is a bundled buy), sized
+  ONLY by the last STORED price under 24h (`alerts.inbound_price`, no
+  provider) against their own USD bar (`min_airdrop_usd` / `min_mint_usd`).
+  `app._received` writes NOTHING (no row, no `enrich.token`) unless a room
+  ticked it AND clears its bar -- scam airdrops arrive all day. A transfer
+  IN is recorded, never alerted (origin not established). Every record row
+  that does not alert carries its `why` (the webhook's state, redacted).
+  EVM is save-only.
 - **Bars are dollars per category**; an unpriced leg falls back to the SOL
   bar and is never $0. An entry with no `alerts_on` is a pre-category list
   and keeps its old behaviour (`legacy_alerts`).
@@ -492,7 +502,9 @@ any, or it took profits, or transferred".
   buy / add / new_position / dca / large_change (per room, from what fired:
   `trackprefs.card_kind`), sell / trim / take_profit / exit (from the ledger),
   confluence (one row per member, ONE message id; distribution rows are
-  "sell"), transfer_out. The home group's ops copy is recorded from the
+  "sell"), transfer_out, airdrop / mint (standalone, `usd` NULL -- the
+  value is `detail.value_usd`, a stored price, never proceeds; not ENTRY
+  kinds). The home group's ops copy is recorded from the
   message id ops delivery returned (`app._record_home_crowd`).
 - **The thread.** A sell / trim / take_profit / exit / transfer_out REPLIES
   to the room's ENTRY card for THIS bag (`rooms_for(since=` the bag's
@@ -601,7 +613,8 @@ any, or it took profits, or transferred".
   is concluded, and a duplicate at Helius is deleted (keep the first).
   `TRACK_TRANSFERS=0` is OFF. State lives in
   `transfer_feed` (on /health as `transfers_webhook`, never the key or URL),
-  and the Track vocabulary offers "Tokens moved out" ONLY while it is SYNCED.
+  and the Track vocabulary offers "Tokens moved out", airdrops and mints
+  ONLY while it is SYNCED.
   Three review traps on that feed: only SWAP and UNKNOWN legs from it reach
   the alert path (`transfer_feed.LIVE_TRADE_TYPES` -- an NFT_SALE or an
   ADD_LIQUIDITY has the shape of a buy and never alerted before); it asks

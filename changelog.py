@@ -16,6 +16,24 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.423",
+        "headline": "Track a wallet: airdrops and token mints, and nicknames everywhere at once",
+        "added": [
+            "<b>Track</b> now offers <b>Airdrops received</b> and <b>Token mints</b> "
+            "(off by default). Each is valued at RayTrack's last stored price under "
+            "24 hours old, never as proceeds, and alerts only above its own bar "
+            "($500 by default; /set min_airdrop_usd, /set min_mint_usd, or per "
+            "wallet in the Track form).",
+            "New cards: 🪂 AIRDROP ≈$X and ✨ MINTED ≈$X. Spam airdrops with no "
+            "recent price send nothing.",
+        ],
+        "changed": [
+            "A nickname typed in the Track form shows on every wallet row straight "
+            "away. The Track form says why a category cannot alert when it cannot.",
+            "<b>Tracked Alerts</b> has a Received chip for airdrop and mint cards.",
+        ],
+    },
+    {
         "version": "2026.09.25.422",
         "headline": "Wallet pages show only the chains they really support",
         "changed": [

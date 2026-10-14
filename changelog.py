@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.422",
+        "headline": "Wallet pages show only the chains they really support",
+        "changed": [
+            "Each Wallets page offers only the chains its feature works on. "
+            "Unsupported chains are hidden and named in a small \"not offered "
+            "here\" note; hover it for the reason.",
+            "A chain whose feature is built but has no provider key set stays "
+            "visible with a dashed tab that names the key that would turn it on.",
+            "<b>Discovery</b> no longer lists BNB and Robinhood as greyed options; "
+            "it names them under the form with the reason.",
+        ],
+    },
+    {
         "version": "2026.09.25.421",
         "headline": "Dormant wallets are kept for good, with their full history",
         "changed": [

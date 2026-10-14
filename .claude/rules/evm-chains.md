@@ -83,6 +83,12 @@ instance — `bsc.`, `bnb.` and `binance.blockscout.com` all answered 404 on
 exists to avoid. A BNB row would be a chain whose wallets cannot be read: no
 dormancy, no age, no worth, so two of the three signals an alert reports would
 be permanently absent. It was evaluated and deliberately left out.
+That is the KEYLESS alert path. A wallet's HISTORY on BNB and Robinhood is
+read through keyed providers (`registry.PLAN`: Zerion for BNB, Etherscan
+then Zerion for Robinhood), so history and quality verdicts exist there
+when a key is set, while discovery, top traders and the alert signals do
+not. `services/coverage.chain_features` is the per-feature map that says
+which (`/chains`); never read one view as the other.
 
 **Base and Ethereum** have watch, scan, price, holders and walletcheck. The
 alert card carries a real net worth, the buyer categories (dormant / fresh /

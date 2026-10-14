@@ -102,7 +102,7 @@ backticks exists.
 | `services/wallet_dna.py` | Wallet DNA and behaviour change vs its own baseline (descriptive, no score) |
 | `services/token_intel.py` | Token consensus and early-buyer cohorts, from recorded trades |
 | `services/signal_review.py` | Alert postmortems (evidence only) and leader/follower patterns |
-| `services/coverage.py` | What the store can and cannot answer, per component |
+| `services/coverage.py` | What the store can and cannot answer, per component; `chain_features` is THE per-chain, per-feature capability map (OK / UNAVAILABLE / UNSUPPORTED / UNKNOWN, from the operations' own predicates and keys) served on `/chains` |
 | `data/registry.py` | Permanent wallet record (sightings, why we know it). THE dormant definition: `_dormant_evidence` behind `known_dormant`, `dormant_among` (None on a failed read) and `dormant_population` |
 | `data/nicknames.py` | THE wallet nickname store (`wallet_nicknames`), held in process; `render.NICKNAME` and `dashboard/web/src/lib/nicknames.ts` read it |
 | `services/metric_methods.py` | One sentence per metric on how it is computed (provenance hovers, column hints) |

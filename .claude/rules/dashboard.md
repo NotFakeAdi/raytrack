@@ -40,7 +40,7 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/WalletTrackPanel.tsx` | The wallet tracking form, built from `/intel/tracking/vocabulary` |
 | `src/components/TokenWallets.tsx` | A token's observed wallets, twelve views over one batched fetch |
 | `src/components/QuickView.tsx` | Slide-over quick views for token, wallet and alert. Mounted ONCE in `App.tsx`; any page opens one with `usePeek()` → `?peek=kind:chain:id`. Stored reads only |
-| `src/components/ChainTabs.tsx` | ALL · SOLANA · ETHEREUM · BASE · BNB · ROBINHOOD, from the backend's registry, bound to `chain` in the URL (or controlled) |
+| `src/components/ChainTabs.tsx` | ALL · SOLANA · ETHEREUM · BASE · BNB · ROBINHOOD, from the backend's registry, bound to `chain` in the URL (or controlled). `feature=` hides the chains that feature is UNSUPPORTED on (named in a `.chain-note` with the server's why) and marks UNAVAILABLE ones; the map is `services/coverage.chain_features`, served on `/chains`. `useChainSupport(feature)` is the one reader (ChainOptions, Discovery, Top traders, Tracked, Run check now) |
 | `src/components/ClearFilters.tsx` | Active filters as removable chips plus Clear all; each removal also drops `offset`/`page` |
 | `src/components/Pager.tsx` | "1–100 of 3,654" with first/previous/next/last, for endpoints that return `total` |
 | `src/lib/icons.tsx` | The stroke icon set and the RayTrack mark. Nav icons are named here, not typed as glyphs |
@@ -99,6 +99,16 @@ them; home-page data goes on `/command`.
 renders its generic "Nothing recorded yet." for `state === "empty"` before the
 children run, so a page that explains its emptiness (Watchers: why 0, what to
 do, three buttons) must not pass `isEmpty`.
+
+**A chain control hides only what the code cannot do.** The owner: show
+only the chains a Wallets feature genuinely serves, never drop a working
+one unverified. `ChainTabs feature=` hides UNSUPPORTED (no code path) and
+nothing else: a missing key or a refused plan is UNAVAILABLE -- shown,
+marked, the env var named -- and a budget (cooldowns, Zerion's day) is not
+a capability at all, or tabs would come and go and stored rows would be
+orphaned. A new wallet page passes the feature it lists; a new feature gets
+a cell in `chain_features` read from the operation's own predicate, never
+a typed chain list in the page.
 
 **A text filter written to the URL per keystroke is a request per keystroke.**
 Keep the typed value local and write it after a pause (`Tokens.tsx`).

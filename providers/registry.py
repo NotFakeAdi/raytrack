@@ -117,6 +117,18 @@ def plan(chain: str, kind: str) -> list[dict]:
         elif name == "solscan" and p.is_unsupported(solscan.PLAN_SCOPE):
             usable, why = False, ("this Solscan key's plan does not include "
                                   "the account endpoints")
+        # THE SIBLING THE THREE ABOVE HAD. Alchemy's history is the RPC's
+        # asset transfers, which answer only on a network ticked in the
+        # Alchemy app (eth-mainnet alone when measured); `alchemy.transfers`
+        # caches that refusal as `rpc:{net}` for a day. Unread here, the plan
+        # called Alchemy usable for Base and BNB history, the backfill spent
+        # a call to relearn the refusal, and the chain capability map read
+        # "configured" off a provider that cannot answer. Holdings and prices
+        # are other Alchemy APIs and are not gated by the RPC network.
+        elif (name == "alchemy" and kind == "history"
+              and p.is_unsupported(f"rpc:{alchemy.NETWORKS.get(chain)}")):
+            usable, why = False, (f"{alchemy.NETWORKS.get(chain)} is not "
+                                  f"enabled for this Alchemy app")
         out.append({"provider": name, "rank": rank, "usable": usable,
                     "why": why})
     return out

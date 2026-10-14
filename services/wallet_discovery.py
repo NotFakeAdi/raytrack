@@ -2537,6 +2537,35 @@ async def read_holders(chain: str, token: str, *, client=None) -> list:
     return rows
 
 
+def chain_supported(chain: str) -> tuple[bool, str | None]:
+    """Can a discovery run read this chain at all? (True, None) or (False,
+    the sentence that says what is missing).
+
+    THE ONE PREDICATE, like `top_traders.supported`. "Can this chain be
+    discovered" was decided three times -- `run_pipeline` (wallet history),
+    `scan_evm` (the holder list) and `/discovery/vocabulary` (wallet history
+    again) -- so the form could offer a chain the scanner then refused.
+    `run_pipeline`, the vocabulary and the chain capability map
+    (`coverage.chain_features`) all read this now. A run needs BOTH: the
+    holder list to find wallets, and wallet history to judge them.
+    """
+    from audit import chains as _chains
+    # BY_KEY, not `get`: `get` resolves an unknown key to Solana, and "yes"
+    # about a chain nobody named is Solana's answer, not this chain's.
+    ch = _chains.BY_KEY.get((chain or "").strip().lower())
+    if ch is None:
+        return False, f"unknown chain {chain!r}"
+    if not ch.can(_chains.WALLET_HISTORY):
+        return False, (f"{ch.name} cannot supply wallet history on a free "
+                       f"provider, so discovery would have nothing to judge. "
+                       f"Missing: "
+                       f"{', '.join(ch.missing_signals()) or 'wallet history'}.")
+    if not ch.can(_chains.HOLDERS):
+        return False, (f"{ch.name} has no holder list on a free provider, so "
+                       f"discovery would have no wallets to read.")
+    return True, None
+
+
 async def run_pipeline(chain: str, token: str, *, symbol=None,
                        requested_by=None, token_context=None,
                        source: str = "DASHBOARD",
@@ -2562,15 +2591,12 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     ch = _chains.get(chain or None)
     if not ch:
         return {"ok": False, "error": f"unknown chain {chain!r}", "status": 400}
-    if not ch.can(_chains.WALLET_HISTORY):
+    ok, why = chain_supported(ch.key)
+    if not ok:
         # NOT AN EMPTY RESULT. An empty list reads as "no good wallets
         # here", which is a claim about the token rather than about the
         # chain's free providers.
-        return {"ok": False, "status": 422,
-                "error": (f"{ch.name} cannot supply wallet history on a free "
-                          f"provider, so discovery would have nothing to "
-                          f"judge. Missing: "
-                          f"{', '.join(ch.missing_signals()) or 'wallet history'}.")}
+        return {"ok": False, "status": 422, "error": why}
 
     run_id = start_run(ch.key, token, symbol=symbol,
                        requested_by=requested_by,

@@ -21,6 +21,7 @@ import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
 import { ExportMenu } from "../components/WalletActions";
 import { Segmented } from "../components/Segmented";
+import { useChainSupport } from "../components/ChainTabs";
 import { TrackButton, TrackWalletModal } from "../components/TrackWalletModal";
 import {
   trackedAlertsHref, type EntrySummary, type PerfDay, type TrackedPerformance,
@@ -294,6 +295,14 @@ export default function TrackedWallets() {
   const q = `who=${who}${chain !== "all" ? `&chain=${chain}` : ""}`;
   const live = useLive<TrackedPerformance>(`/tracked-wallets?${q}`, { interval: REFRESH.active });
   const s = live.data?.summary;
+  // WHY EVM IS "saved · not streamed", in the server's words: the capability
+  // map's `track_alerts` cell for the EVM chains (`tracked_wallets.
+  // clean_alerts_on` keeps no category there). The segment stays: saved EVM
+  // wallets and their stored-trade performance are a real feature.
+  const ta = useChainSupport("track_alerts");
+  const evmWhy = [...new Set([...ta.hidden, ...ta.unavailable]
+    .filter((c) => c.family === "evm")
+    .map((c) => ta.cell(c)?.why).filter(Boolean))].join(" ");
 
   return (
     <>
@@ -304,7 +313,8 @@ export default function TrackedWallets() {
         actions={
           <>
             <Segmented value={who} onChange={setWho} options={WHO} />
-            <Segmented value={chain} onChange={setChain} options={CHAINS} />
+            <Segmented value={chain} onChange={setChain} options={CHAINS}
+                       title={evmWhy ? `EVM: ${evmWhy}` : undefined} />
             <ExportMenu label="Export"
                         run={(f) => download(`/tracked-wallets/export?fmt=${f}&${q}`)} />
           </>

@@ -321,7 +321,11 @@ export default function Candidates() {
         </span>
        </div>
        <div className="filter-row">
-        <ChainTabs />
+        {/* "quality": this lifecycle lists SCORED wallets, and scores are
+            judged from stored trades on any chain a history read serves.
+            (Not "top_traders": the Solana-only proposals are the inbox
+            above, which has no chain control.) */}
+        <ChainTabs feature="quality" />
         <span className="note">{TABS.find((t) => t[0] === tab)?.[2]}</span>
         {counts?.[tab] != null && live.data?.rows && counts[tab] > live.data.rows.length && (
           <span className="note warn">

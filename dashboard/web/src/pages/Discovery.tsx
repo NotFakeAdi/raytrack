@@ -28,6 +28,7 @@ import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { Kpi, dur } from "../components/WalletIntel";
 import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
+import type { FeatureCell } from "../components/ChainTabs";
 import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
   num, price, stamp, usd,
@@ -36,8 +37,13 @@ import {
 interface ChainOpt {
   key: string;
   name: string;
+  /** The pipeline's own gate (`wallet_discovery.chain_supported`). */
   can_discover: boolean;
   missing: string[];
+  /** The capability map's discover cell: UNSUPPORTED chains are not
+   *  offered, UNAVAILABLE ones are offered with the button saying which
+   *  key would serve them. */
+  discover?: FeatureCell;
 }
 /** A scan mode, served by `/discovery/vocabulary` (`modes_vocabulary`):
  *  `chains` null = every chain Discovery runs; traders is Solana only, with
@@ -822,6 +828,15 @@ export default function Discovery() {
       ? (m.unsupported_why || `not available on ${selected?.name ?? chain}`)
       : undefined;
   const modeBlocked = modeWhy(modeOf);
+  // HIDDEN, NOT DISABLED (the owner: hide unsupported chains rather than
+  // show misleading options). A chain with no discovery path is not an
+  // option; it is named under the form with the server's why. An older
+  // server without the cell falls back to its `can_discover`.
+  const offeredChain = (c: ChainOpt) =>
+    c.discover ? c.discover.state !== "UNSUPPORTED" : c.can_discover;
+  const offered = (vocab?.chains ?? []).filter(offeredChain);
+  const notOffered = (vocab?.chains ?? []).filter((c) => !offeredChain(c));
+  const keyless = selected?.discover?.state === "UNAVAILABLE";
 
   async function discover(override?: { chain: string; token: string }) {
     const token = (override?.token ?? ca).trim();
@@ -948,10 +963,11 @@ export default function Discovery() {
       >
         <div className="discover-input">
           <select value={chain} onChange={(e) => setChain(e.target.value)}>
-            {(vocab?.chains ?? []).map((c) => (
-              <option key={c.key} value={c.key} disabled={!c.can_discover}>
+            {offered.map((c) => (
+              <option key={c.key} value={c.key}
+                      title={c.discover?.state === "UNAVAILABLE" ? (c.discover.why ?? undefined) : undefined}>
                 {c.name}
-                {c.can_discover ? "" : " — no wallet history"}
+                {c.discover?.state === "UNAVAILABLE" ? ` (${c.discover.short ?? "unavailable"})` : ""}
               </option>
             ))}
           </select>
@@ -974,7 +990,7 @@ export default function Discovery() {
           <button
             className="primary"
             onClick={() => discover()}
-            disabled={busy || !ca.trim() || !selected?.can_discover || !!modeBlocked}
+            disabled={busy || !ca.trim() || !selected?.can_discover || !!modeBlocked || keyless}
             title={
               busy
                 ? "A scan is already running."
@@ -989,9 +1005,15 @@ export default function Discovery() {
                       + (selected?.missing?.length
                           ? `: ${selected.missing.join(", ")}`
                           : " — no holder source is configured for it.")
-                    : modeBlocked
-                      ? `${modeOf?.label ?? "This mode"}: ${modeBlocked}`
-                      : (modeOf?.hint ? `Read ${modeOf.hint}.` : "Read the top holders of this contract.")
+                    : keyless
+                      // Built, but the key its scan opens is not set: the
+                      // server's sentence, naming the variable.
+                      ? `${selected?.name ?? "This chain"} cannot be scanned right now: `
+                        + (selected?.discover?.why
+                           ?? `set ${(selected?.discover?.env ?? []).join(" or ")}`)
+                      : modeBlocked
+                        ? `${modeOf?.label ?? "This mode"}: ${modeBlocked}`
+                        : (modeOf?.hint ? `Read ${modeOf.hint}.` : "Read the top holders of this contract.")
             }
           >
             {busy ? (modeKey === "traders" ? "starting the walk…" : "scanning holders…")
@@ -1017,10 +1039,23 @@ export default function Discovery() {
             empty list that reads as "no good wallets here". */}
         {selected && !selected.can_discover && (
           <div className="gap-note">
-            {selected.name} cannot supply wallet history on a free provider, so
-            there would be nothing to judge. Missing:{" "}
-            {selected.missing.join(", ") || "wallet history"}.
+            {selected.discover?.why ?? (
+              `${selected.name} cannot supply wallet history on a free provider, so `
+              + `there would be nothing to judge. Missing: `
+              + `${selected.missing.join(", ") || "wallet history"}.`)}
           </div>
+        )}
+        {notOffered.length > 0 && (
+          <p className="muted small" style={{ margin: "6px 0 0" }}>
+            Not offered here:{" "}
+            <span className="chain-note" tabIndex={0}
+                  title={notOffered.map((c) => `${c.name}: ${c.discover?.why ?? "no discovery path"}`).join("\n")}>
+              {notOffered.map((c) => c.name).join(" · ")}
+              {/* One shared short reason inline; differing ones live in the title. */}
+              {new Set(notOffered.map((c) => c.discover?.short ?? "")).size === 1
+                && notOffered[0]?.discover?.short ? ` — ${notOffered[0].discover.short}` : ""}
+            </span>
+          </p>
         )}
         {error && <div className="gap-note">{error}</div>}
       </Panel>

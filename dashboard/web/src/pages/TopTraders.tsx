@@ -22,6 +22,7 @@ import Pager from "../components/Pager";
 import { Segmented } from "../components/Segmented";
 import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
 import { WalletRowActions } from "../components/WalletActions";
+import { useChainSupport } from "../components/ChainTabs";
 import { ApiError, api, download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, Freshly, Panel, StaleNote, Stat, TokenLink, WalletLink, ago, num, pct, price, stamp, usd } from "../lib/ui";
@@ -711,6 +712,20 @@ export default function TopTraders() {
   ];
 
   const cov = d?.coverage;
+  // WHICH CHAINS A WALK READS, from the server's capability map
+  // (`top_traders.supported`, through `/chains`) -- this note was a typed
+  // "Solana only" sentence beside the code that decides it. Hidden chains
+  // are named with the server's short reason (a long note is an info tip).
+  const tt = useChainSupport("top_traders");
+  const ttNames = tt.shown.map((c) => c.name).join(", ");
+  const ttHidden = tt.hidden.map((c) => c.name).join(", ");
+  const ttShort = [...new Set(tt.hidden.map((c) => tt.cell(c)?.short).filter(Boolean))].join("; ");
+  const ttNote = !tt.loaded ? undefined
+    : `Reads ${ttNames || "no chain"}.`
+      + (ttHidden ? ` Not offered: ${ttHidden} — ${ttShort || "no walk path"}.` : "");
+  // The walk's own key: a chain it reads, with nothing configured to read it.
+  const ttOff = tt.unavailable.length === tt.shown.length && tt.shown.length > 0
+    ? tt.unavailable.map((c) => tt.cell(c)?.why).filter(Boolean).join("; ") : "";
   return (
     <>
       <div className="page-head">
@@ -733,7 +748,7 @@ export default function TopTraders() {
 
       <Panel
         title="Walk a token"
-        note="Solana only: no free source lists a token's past swaps on the EVM chains, so they are refused with that reason rather than answered with a guess."
+        note={ttNote}
       >
         <div className="discover-input">
           <input
@@ -750,8 +765,9 @@ export default function TopTraders() {
           <button
             className="primary"
             onClick={() => start()}
-            disabled={busy || !ca.trim()}
-            title={busy ? "Starting…" : !ca.trim() ? "Paste a contract address first." : undefined}
+            disabled={busy || !ca.trim() || !!ttOff}
+            title={busy ? "Starting…" : ttOff ? `Unavailable: ${ttOff}`
+              : !ca.trim() ? "Paste a contract address first." : undefined}
           >
             {busy ? "Starting…" : "Find top traders"}
           </button>

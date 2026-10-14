@@ -3437,12 +3437,12 @@ def discovery_vocabulary(authorization: str | None = Header(default=None)):
         "caps": {"max_holders": wallet_discovery.MAX_HOLDERS,
                  "max_deep": wallet_discovery.MAX_DEEP},
         # Which chains can actually answer, and what is missing on the ones
-        # that cannot (SS38). Read from the capability table rather than
-        # hard-coded, so a chain that gains wallet history gains discovery
-        # without an edit here.
-        "chains": [{"key": c.key, "name": c.name,
-                    "can_discover": c.can(_chains.WALLET_HISTORY),
-                    "missing": c.missing_signals()} for c in _chains.ALL],
+        # that cannot (SS38). `can_discover` is the pipeline's OWN gate
+        # (`wallet_discovery.chain_supported`, through the chain capability
+        # map) -- it read wallet history alone while the scanner also needed
+        # the holder list -- and `discover` says whether the key it needs is
+        # set. The form hides UNSUPPORTED chains and names them.
+        "chains": [_discovery_chain(c) for c in _chains.ALL],
         # The scan modes (owner, 2026-10-11), from the one table: notable
         # holders + top traders (the default, today's run), notable holders
         # only, top traders only -- with the chains each can run on and the
@@ -3461,6 +3461,14 @@ def _top_traders_pool_rule() -> dict:
             "realised_extra_max": _tt.REALISED_EXTRA_MAX,
             "budget": {"default": _tt.walk_budget(_tt.CANDIDATES),
                        "large": _tt.walk_budget(_tt.large_pool())}}
+
+
+def _discovery_chain(c) -> dict:
+    from services import coverage as _coverage
+    d = _coverage.chain_features(c.key)["discover"]
+    return {"key": c.key, "name": c.name,
+            "can_discover": bool(d.get("implemented")),
+            "discover": d, "missing": c.missing_signals()}
 
 
 @router.get("/discovery/runs")
@@ -3940,6 +3948,7 @@ def chains_registry(authorization: str | None = Header(default=None)):
     """
     _auth(authorization)
     from audit import chains as _chains
+    from services import coverage as _coverage
     return {"chains": [
         {"key": c.key, "name": c.name, "family": c.family,
          # The `{}` placeholder the backend stores is kept out of the
@@ -3948,5 +3957,12 @@ def chains_registry(authorization: str | None = Header(default=None)):
          "tx_url": (c.tx_url or "").replace("{}", ""),
          "token_url": (getattr(c, "token_url", None) or c.address_url
                        or "").replace("{}", ""),
-         "capabilities": sorted(c.capabilities)}
-        for c in _chains.ALL]}
+         "capabilities": sorted(c.capabilities),
+         # WHICH WALLET FEATURES THIS CHAIN CAN ANSWER, per feature, read
+         # from the operations' own code and the keys configured (env var
+         # NAMES only). `ChainTabs feature=` hides a chain only where its
+         # feature is UNSUPPORTED. Env and stored refusals; no provider call.
+         "features": _coverage.chain_features(c.key)}
+        for c in _chains.ALL],
+        "features": _coverage.FEATURES,
+        "states": _coverage.FEATURE_STATES}

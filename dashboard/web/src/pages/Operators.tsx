@@ -77,7 +77,10 @@ export default function Operators() {
                          ...(view ? [{ what: "the open group", ...one }] : [])]} />
 
       <div className="filters wrap">
-        <ChainTabs value={String(f.chain)} onChange={(v) => setF((o) => ({ ...o, chain: v }))} />
+        {/* "history": groups are drawn from funding edges and trades that
+            history reads (and the tracked webhook) store. */}
+        <ChainTabs feature="history" value={String(f.chain)}
+                   onChange={(v) => setF((o) => ({ ...o, chain: v }))} />
         <Segmented label="Strength" value={String(f.strength)}
                    onChange={(v) => setF((o) => ({ ...o, strength: v }))}
                    options={[["", "All"], ...strengths.map((s) => [s, s.toLowerCase()] as [string, string])]}

@@ -6,6 +6,25 @@
 // ChainOptions makes, shared through the live store), and the choice lives in the URL
 // under `chain`, which every list endpoint already filters on server side.
 // Changing it drops the page offset: page 4 of Solana is not a place in BNB.
+//
+// `feature` -- WHICH CHAINS THIS PAGE'S FEATURE CAN ANSWER. The owner: show
+// only the chains where the Wallets features are genuinely implemented,
+// hide the rest rather than offer a misleading option, and never drop a
+// working chain unverified. Every row of `/chains` carries the backend's
+// capability map (`services/coverage.chain_features`, read from the
+// operations' own code and the keys configured), and this reads it:
+//   UNSUPPORTED  no code path on that chain: the tab is HIDDEN, and the note
+//                after the tabs names it with the server's own why
+//   UNAVAILABLE  built, nothing configured serves it now: the tab STAYS,
+//                marked, its title naming the env var. Hidden, a missing key
+//                would read as a removed chain and orphan the rows stored
+//   UNKNOWN / no map  shown: our own failure never hides a chain
+// A URL naming a chain the page does not offer (carried from another page)
+// keeps a lit "· not offered" tab saying why, so an empty list is never
+// unexplained. No feature: every chain, as before. Same path and interval
+// as every other reader, so no new clock; before the registry lands the
+// FALLBACK below shows all five (a second, static copy of the map would be
+// the drift this replaces).
 
 import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
@@ -13,40 +32,146 @@ import { useScrollFade } from "../lib/motion";
 
 const FALLBACK = ["solana", "ethereum", "base", "bnb", "robinhood"];
 
-export function useChains(): string[] {
-  const v = useLive<{ chains: { key: string }[] }>("/chains",
-                                                   { interval: REFRESH.fixed });
-  return v.data?.chains?.length ? v.data.chains.map((c) => c.key) : FALLBACK;
+export type FeatureKey =
+  | "discover" | "top_traders" | "history" | "quality"
+  | "alert_signals" | "check" | "track_alerts";
+
+export type FeatureState = "OK" | "UNAVAILABLE" | "UNSUPPORTED" | "UNKNOWN";
+
+export interface FeatureCell {
+  state: FeatureState;
+  implemented: boolean | null;
+  configured: boolean | null;
+  why: string | null;
+  /** At most 60 characters, for a chip. */
+  short: string | null;
+  /** Env var NAMES that would change an UNAVAILABLE -- never a value. */
+  env: string[];
+  via: string[];
+}
+
+export interface ChainRow {
+  key: string;
+  name: string;
+  family?: string;
+  features?: Partial<Record<FeatureKey, FeatureCell>>;
+}
+
+interface Registry {
+  chains: ChainRow[];
+  features?: Partial<Record<FeatureKey, string>>;
+  states?: Partial<Record<FeatureState, string>>;
+}
+
+export interface ChainSupport {
+  /** Every chain the feature can answer, or might (UNKNOWN, no map yet). */
+  shown: ChainRow[];
+  /** UNSUPPORTED: no code path for the feature on these. */
+  hidden: ChainRow[];
+  /** Shown, but nothing configured serves the feature right now. */
+  unavailable: ChainRow[];
+  loaded: boolean;
+  /** The server's words for the feature ("" without one). */
+  words: string;
+  cell: (r: ChainRow | undefined) => FeatureCell | undefined;
+}
+
+export function useChainSupport(feature?: FeatureKey): ChainSupport {
+  const v = useLive<Registry>("/chains", { interval: REFRESH.fixed });
+  const rows = v.data?.chains?.length ? v.data.chains : null;
+  const cell = (r: ChainRow | undefined) =>
+    (feature && r?.features ? r.features[feature] : undefined);
+  const words = (feature && v.data?.features?.[feature]) || "";
+  if (!rows) {
+    return { shown: FALLBACK.map((key) => ({ key, name: key.toUpperCase() })),
+             hidden: [], unavailable: [], loaded: false, words, cell };
+  }
+  const hidden = rows.filter((r) => cell(r)?.state === "UNSUPPORTED");
+  const shown = rows.filter((r) => cell(r)?.state !== "UNSUPPORTED");
+  const unavailable = shown.filter((r) => cell(r)?.state === "UNAVAILABLE");
+  return { shown, hidden, unavailable, loaded: true, words, cell };
+}
+
+/** The chain keys a page offers for `feature` (every chain without one). */
+export function useChains(feature?: FeatureKey): string[] {
+  return useChainSupport(feature).shown.map((c) => c.key);
+}
+
+/** "BNB · ROBINHOOD not offered here", with every why in its title. Server
+ *  words only; nothing when every chain is offered. */
+export function ChainNote({ support }: { support: ChainSupport }) {
+  const { hidden, cell, words } = support;
+  if (!hidden.length) return null;
+  const whys = hidden.map((r) => `${r.name}: ${cell(r)?.why ?? cell(r)?.short ?? "not offered"}`);
+  return (
+    <span className="chain-note small muted" tabIndex={0}
+          title={(words ? `${words} -- ` : "") + whys.join("\n")}
+          aria-label={`${hidden.map((r) => r.name).join(", ")} not offered here. ${whys.join(". ")}`}>
+      {hidden.map((r) => r.key.toUpperCase()).join(" · ")} not offered here
+    </span>
+  );
 }
 
 export default function ChainTabs({
   urlKey = "chain",
   value,
   onChange,
+  feature,
 }: {
   urlKey?: string;
   /** Controlled mode, for pages whose filters live in one URL object. */
   value?: string;
   onChange?: (v: string) => void;
+  /** The page's feature: hides the chains it is UNSUPPORTED on, marks the
+   *  ones it is UNAVAILABLE on. Omitted: every chain. */
+  feature?: FeatureKey;
 }) {
-  const chains = useChains();
+  const support = useChainSupport(feature);
+  const { shown, hidden, cell, words } = support;
   const [fromUrl, setUrl] = useUrlState<string>(urlKey, "");
   const current = value ?? fromUrl;
   const set = onChange ?? setUrl;
   const fade = useScrollFade<HTMLDivElement>();
+  const offered = shown.map((r) => r.key);
+  // A chain the URL carries that this page does not offer stays visible and
+  // lit, saying why -- never a silently empty list.
+  const stray = current && !offered.includes(current) ? current : "";
+  const strayRow = hidden.find((r) => r.key === stray);
+  const strayWhy = cell(strayRow)?.why
+    ?? `${stray.toUpperCase()} is not one of the chains this page offers`;
   return (
-    <div className="tabs chain-tabs" ref={fade} role="tablist" aria-label="Chain">
-      {["", ...chains].map((c) => (
-        <button
-          key={c || "all"}
-          role="tab"
-          aria-selected={current === c}
-          className={current === c ? "active" : ""}
-          onClick={() => set(c)}
-        >
-          {c ? c.toUpperCase() : "ALL"}
-        </button>
-      ))}
-    </div>
+    <>
+      <div className="tabs chain-tabs" ref={fade} role="tablist" aria-label="Chain">
+        {["", ...offered].map((c) => {
+          const row = shown.find((r) => r.key === c);
+          const fc = c ? cell(row) : undefined;
+          const unavailable = fc?.state === "UNAVAILABLE";
+          return (
+            <button
+              key={c || "all"}
+              role="tab"
+              aria-selected={current === c}
+              className={[current === c ? "active" : "", unavailable ? "unavailable" : ""]
+                .filter(Boolean).join(" ")}
+              title={unavailable
+                ? `${words || "This feature"} unavailable on ${row?.name ?? c}: ${fc?.why ?? fc?.short ?? ""}`
+                : undefined}
+              onClick={() => set(c)}
+            >
+              {c ? c.toUpperCase() : "ALL"}
+            </button>
+          );
+        })}
+        {stray && (
+          <button key={`stray-${stray}`} role="tab" aria-selected
+                  className="active not-offered"
+                  title={`${strayWhy} -- click to show every chain`}
+                  onClick={() => set("")}>
+            {stray.toUpperCase()} · not offered
+          </button>
+        )}
+      </div>
+      <ChainNote support={support} />
+    </>
   );
 }

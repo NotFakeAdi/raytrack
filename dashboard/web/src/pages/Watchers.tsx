@@ -226,6 +226,9 @@ export default function Watchers() {
             </button>
           ))}
         </div>
+        {/* No `feature`: the capability map has no "watcher checks" cell,
+            and a guessed one would hide a chain unverified. Every chain, as
+            before (hidden page). */}
         <ChainTabs />
         <span className="note">{health.data?.note}</span>
       </div>

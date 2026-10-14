@@ -103,10 +103,18 @@ _NOTABLE = ("EXISTS (SELECT 1 FROM wallet_observations o WHERE "
             "o.chain = w.chain AND o.wallet = w.address AND o.source IN ("
             + ",".join(f"'{s}'" for s in NOTABLE_SOURCES) + "))")
 
+#: The chains a press queues history for. Solana only, like
+#: `registry_sweep`: EVM history spends Zerion's 300 calls a day and has no
+#: hourly allowance of its own. A named constant so the chain capability map
+#: (`coverage.chain_features`, feature `check`) reads the code's own fact
+#: rather than restating it -- the verdict pass after it is every chain's.
+CHAINS = ("solana",)
+_IN_CHAINS = "w.chain IN (" + ",".join(f"'{c}'" for c in CHAINS) + ")"
+
 _OBSERVED_NEVER_READ = (
     "FROM wallets w LEFT JOIN wallet_backfills b "
     "ON b.chain = w.chain AND b.wallet = w.address "
-    f"WHERE w.chain = 'solana' AND {_NOTABLE} AND b.wallet IS NULL")
+    f"WHERE {_IN_CHAINS} AND {_NOTABLE} AND b.wallet IS NULL")
 
 
 def queue_never_read(limit: int = QUEUE_MAX) -> dict:
@@ -123,7 +131,7 @@ def queue_never_read(limit: int = QUEUE_MAX) -> dict:
     waiting = int(engine.scalar(
         "SELECT COUNT(*) AS n FROM wallets w JOIN wallet_backfills b "
         "ON b.chain = w.chain AND b.wallet = w.address "
-        f"WHERE w.chain = 'solana' AND {_NOTABLE} "
+        f"WHERE {_IN_CHAINS} AND {_NOTABLE} "
         "AND b.state IN ('QUEUED', 'RUNNING', 'RATE_LIMITED')",
         default=0) or 0)
     # The registry sweep's tier (priority 4, one bounded pass), never the
@@ -138,19 +146,21 @@ def queue_never_read(limit: int = QUEUE_MAX) -> dict:
     if take:
         # A wider window than we take: services are skipped without a row.
         rows = engine.query(
-            f"SELECT w.address AS address {_OBSERVED_NEVER_READ} "
+            f"SELECT w.chain AS chain, w.address AS address "
+            f"{_OBSERVED_NEVER_READ} "
             "ORDER BY COALESCE(w.last_observed_ts, w.last_seen, 0) DESC, "
             "w.address LIMIT ?", (take * 3,)) or []
         for r in rows:
             if queued >= take:
                 break
             addr = r.get("address")
+            chain = r.get("chain") or CHAINS[0]
             if not addr:
                 continue
-            if _svc and _svc("solana", addr):
+            if _svc and _svc(chain, addr):
                 services += 1
                 continue
-            got = bf.request("solana", addr, priority=bf.REGISTRY_PRIORITY,
+            got = bf.request(chain, addr, priority=bf.REGISTRY_PRIORITY,
                              reason=CHECK_REASON, requested_by="registry")
             if got.get("state") in (bf.QUEUED, bf.RUNNING):
                 queued += 1

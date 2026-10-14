@@ -396,8 +396,13 @@ export default function Dormant() {
         {view !== "sightings" && (
           <span className="note">System intelligence watch — not anybody's tracked wallets.</span>
         )}
+        {/* "quality": the population and its sides include dormancy a
+            stored verdict found in recorded trades (`dormant_first_at`),
+            so they reach every chain a history read serves -- unlike the
+            sightings below, which only the alert judge writes. */}
         {view !== "sightings" && view !== "classified" && (
-          <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+          <ChainTabs feature="quality" value={String(f.chain)}
+                     onChange={(v) => set("chain", v)} />
         )}
       </div>
 
@@ -432,7 +437,11 @@ export default function Dormant() {
 
       <div className="filters">
        <div className="filter-row">
-        <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+        {/* "alert_signals": a DORMANT sighting is the alert judge reading a
+            buyer's history on the alert path, which no explorer serves on
+            BNB or Robinhood -- hidden there, named with the server's why. */}
+        <ChainTabs feature="alert_signals" value={String(f.chain)}
+                   onChange={(v) => set("chain", v)} />
         <span className="spacer" />
         <SavedViews page="dormant" />
         <ExportMenu

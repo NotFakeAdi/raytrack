@@ -393,7 +393,7 @@ export default function Wallets() {
         {/* The same Run check now as Good wallets (the 2026-10-10 report).
             No status read here -- the page keeps its clocks; a press inside
             the cooldown is told by the server when the next is allowed. */}
-        <CheckNowButton />
+        <CheckNowButton chain={String(f.chain || "")} />
         {view === "all" && <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error} />}
       </div>
       {view === "all" && <StaleNote reads={[{ what: "the wallet database", ...live }]} />}
@@ -407,8 +407,14 @@ export default function Wallets() {
             on the view the page OPENS with, the filter existed, was sent
             to the server, and could only ever be set by hand-editing the
             URL. A control the page depends on and does not offer. */}
+        {/* WHICH CHAINS: "discover". Found by scans lists what a holder
+            scan, a Solana top-30 walk or a /watch alert found, and none of
+            those reads BNB or Robinhood (no free holder list or wallet
+            history; watches there never sweep wallets) -- so those tabs
+            are hidden, named in the note with the server's why. */}
         {view === "discovered" && (
-          <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+          <ChainTabs feature="discover" value={String(f.chain)}
+                     onChange={(v) => set("chain", v)} />
         )}
       </div>
       {view === "discovered" ? <DiscoveredWallets chain={String(f.chain || "")} /> : (
@@ -417,7 +423,11 @@ export default function Wallets() {
       <div className="section-head" style={{ marginTop: 18 }}><h2>Wallet database</h2></div>
       <div className="filters">
         <div className="filter-row">
-          <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+          {/* "history": every wallet RayTrack observed, whose record is
+              what a history read stored -- built on all five chains, marked
+              where no provider key is configured. */}
+          <ChainTabs feature="history" value={String(f.chain)}
+                     onChange={(v) => set("chain", v)} />
           {/* DEBOUNCED, like the Tokens search. This wrote the URL on
               every keystroke, and the URL is what `useLive` keys on -- so
               typing a 44-character Solana address was 44 requests to

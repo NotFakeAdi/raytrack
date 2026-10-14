@@ -201,7 +201,8 @@ export default function GoodWallets() {
           unknown, never not good (All wallets says why each one is waiting).
         </span>
         <span className="spacer" />
-        <CheckNowButton nextAllowedAt={roster.data?.check?.check?.next_allowed_at ?? null} />
+        <CheckNowButton nextAllowedAt={roster.data?.check?.check?.next_allowed_at ?? null}
+                        chain={chain} />
       </div>
       <StaleNote reads={[{ what: "the good-wallet roster", ...roster }]} />
       <Header d={roster.data ?? null} />

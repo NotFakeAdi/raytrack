@@ -10993,6 +10993,49 @@ def test_no_alert_category_has_two_delivery_owners():
           "parity" in doc.lower(), True)
 
 
+def test_the_capability_map_agrees_with_the_operations():
+    """A capability list typed beside the code drifts from it: the
+    Discovery form read wallet history alone while the scanner also needed
+    the holder list. The map reads each operation's OWN predicate, so the
+    page's offer and the operation's refusal are one fact."""
+    import asyncio
+    import os
+    import tempfile
+    from audit import chains
+    from data import store as _ds
+    from services import (coverage, top_traders, tracked_wallets,
+                          wallet_check, wallet_discovery)
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "cap-ops.db"))
+    _ds.setup()
+    with _with_env(HELIUS_API_KEY="", HELIUS_BACKFILL_API_KEY=""):
+        for c in chains.ALL:
+            f = coverage.chain_features(c.key)
+            check(f"{c.key}: top traders is the walk's own gate",
+                  f["top_traders"]["implemented"], top_traders.supported(c.key)[0])
+            ok, why = wallet_discovery.chain_supported(c.key)
+            check(f"{c.key}: discovery is the pipeline's own gate",
+                  f["discover"]["implemented"], ok)
+            if ok:
+                check(f"{c.key}: and the holder scanner can read it",
+                      c.can(chains.HOLDERS), True)
+            else:
+                # The gate runs before a run is started: no provider call.
+                out = asyncio.run(wallet_discovery.run_pipeline(
+                    c.key, "0x" + "b" * 40))
+                check(f"{c.key}: the pipeline refuses it, in the map's words",
+                      (out.get("status"), out.get("error"), f["discover"]["why"]),
+                      (422, why, why))
+            check(f"{c.key}: run check now is the press's own chain list",
+                  f["check"]["implemented"], c.key in wallet_check.CHAINS)
+            check(f"{c.key}: tracked alerts exist only where a category can fire",
+                  f["track_alerts"]["implemented"],
+                  bool(tracked_wallets.clean_alerts_on(["buy"], c.family)))
+    check("EVM tracked wallets keep no alert category",
+          tracked_wallets.clean_alerts_on(["buy"], "evm"), [])
+    check("a chain nobody named is not Solana's yes",
+          wallet_discovery.chain_supported("dogechain")[0], False)
+
+
 def test_rescanning_many_contracts_is_a_queue_not_a_burst():
     """Asked for with a screenshot of forty-one previously-scanned
     tokens: "I want to scan them all at one time, or maybe add to queue
@@ -25494,6 +25537,156 @@ def test_the_dormant_export_is_readable_and_never_prints_a_guess():
           wallet_export.render("dormant", "pdf", bundle), None)
 
 
+def test_a_chain_offers_only_the_wallet_features_its_code_can_answer():
+    """The owner: show only the chains where the Wallets features --
+    discovery, historical trading analysis, quality -- are genuinely
+    implemented; hide the rest rather than offer a misleading option; never
+    mark every chain supported because a button exists, and never drop a
+    working one unverified.
+
+    `coverage.chain_features` is the ONE per-chain, per-feature map. OK = a
+    code path, served by something configured; UNAVAILABLE = a code path,
+    nothing configured can serve it (the env var named); UNSUPPORTED = no
+    code path. Pages hide only UNSUPPORTED, so a missing key never reads as
+    a removed chain."""
+    import dataclasses
+    import os
+    import tempfile
+    from audit import chains
+    from data import store as _ds
+    from providers import etherscan, registry
+    from services import coverage
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "chain-features.db"))
+    _ds.setup()
+    for p in registry.PROVIDERS.values():
+        _reset_provider(p)
+    # "" rather than unset: config's load_dotenv would refill an unset name.
+    none = {k: "" for k in ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY",
+                            "ZERION_API_KEY", "ALCHEMY_API_KEY",
+                            "ETHERSCAN_API_KEY", "BSCSCAN_API_KEY",
+                            "SOLSCAN_API_KEY")}
+
+    def st(m, chain, feat):
+        return m[chain][feat]["state"]
+
+    with _with_env(**none):
+        m = coverage.all_chain_features()
+        check("every chain answers every feature",
+              {k: sorted(v) for k, v in m.items()},
+              {c.key: sorted(coverage.FEATURES) for c in chains.ALL})
+        check("discovery on Ethereum and Base is keyless (Blockscout)",
+              (st(m, "ethereum", "discover"), st(m, "base", "discover")),
+              ("OK", "OK"))
+        check("discovery on Solana is built, and names the key its scan opens",
+              (st(m, "solana", "discover"), m["solana"]["discover"]["env"]),
+              ("UNAVAILABLE", ["HELIUS_API_KEY"]))
+        check("BNB and Robinhood have no discovery path at all",
+              (st(m, "bnb", "discover"), st(m, "robinhood", "discover")),
+              ("UNSUPPORTED", "UNSUPPORTED"))
+        check("and say why in words",
+              bool(m["bnb"]["discover"]["why"]
+                   and m["bnb"]["discover"]["short"]), True)
+        check("top traders is implemented on Solana only",
+              {k: m[k]["top_traders"]["implemented"] for k in m},
+              {c.key: c.key == "solana" for c in chains.ALL})
+        check("history is implemented on all five chains",
+              {k: m[k]["history"]["implemented"] for k in m},
+              {c.key: True for c in chains.ALL})
+        check("and with no key it is UNAVAILABLE everywhere, never hidden",
+              {k: st(m, k, "history") for k in m},
+              {c.key: "UNAVAILABLE" for c in chains.ALL})
+        check("naming the keys that would serve Base",
+              m["base"]["history"]["env"], ["ZERION_API_KEY", "ALCHEMY_API_KEY"])
+        check("and both of Solana's Helius names",
+              set(coverage._HELIUS_ENV) <= set(m["solana"]["history"]["env"]),
+              True)
+        check("quality follows history: verdicts judge the trades it stores",
+              {k: (st(m, k, "quality"), m[k]["quality"]["env"]) for k in m},
+              {k: (st(m, k, "history"), m[k]["history"]["env"]) for k in m})
+        check("alert signals exist where an explorer reads wallet history",
+              {k: m[k]["alert_signals"]["implemented"] for k in m},
+              {c.key: c.can(chains.WALLET_HISTORY) for c in chains.ALL})
+        check("run check now and tracked-wallet alerts are Solana only",
+              {k: (m[k]["check"]["implemented"],
+                   m[k]["track_alerts"]["implemented"]) for k in m},
+              {c.key: (c.key == "solana",) * 2 for c in chains.ALL})
+        check("an UNSUPPORTED cell never claims configured or not",
+              {v["configured"] for f in m.values() for v in f.values()
+               if v["state"] == "UNSUPPORTED"}, {None})
+        check("every short note fits a tab chip",
+              max(len(v["short"] or "") for f in m.values()
+                  for v in f.values()) <= 60, True)
+
+    with _with_env(**{**none, "ETHERSCAN_API_KEY": "es-test"}):
+        m = coverage.all_chain_features()
+        check("Etherscan serves Ethereum and Robinhood history",
+              (st(m, "ethereum", "history"), st(m, "robinhood", "history")),
+              ("OK", "OK"))
+        check("but not Base or BNB: its free plan refuses them",
+              (st(m, "base", "history"), st(m, "bnb", "history")),
+              ("UNAVAILABLE", "UNAVAILABLE"))
+        # A DAY-LONG CACHED REFUSAL IS UNAVAILABLE, NEVER UNSUPPORTED, or the
+        # tab would come and go with the cache.
+        etherscan.PROVIDER.mark_unsupported("robinhood")
+        try:
+            r = coverage.chain_features("robinhood")["history"]
+            check("a refused plan keeps the chain, marked",
+                  (r["state"], r["implemented"]), ("UNAVAILABLE", True))
+            check("and names only the key that WOULD help",
+                  r["env"], ["ZERION_API_KEY"])
+        finally:
+            _reset_provider(etherscan.PROVIDER)
+
+    with _with_env(**{**none, "ZERION_API_KEY": "zk-test"}):
+        m = coverage.all_chain_features()
+        check("Zerion serves Base and BNB history",
+              (st(m, "base", "history"), st(m, "bnb", "history")), ("OK", "OK"))
+        check("which makes BNB's quality verdicts possible",
+              st(m, "bnb", "quality"), "OK")
+        check("but never BNB discovery: there is no holder list",
+              st(m, "bnb", "discover"), "UNSUPPORTED")
+
+    with _with_env(**{**none, "HELIUS_BACKFILL_API_KEY": "hb-test"}):
+        m = coverage.all_chain_features()
+        check("history's own Helius key serves Solana history and the walk",
+              (st(m, "solana", "history"), st(m, "solana", "top_traders")),
+              ("OK", "OK"))
+        check("but the holder scan opens the webhook's key, still named",
+              st(m, "solana", "discover"), "UNAVAILABLE")
+
+    # DERIVED, NOT TYPED: a chain that gains the capabilities gains the
+    # feature with no edit to the map.
+    real = chains.BY_KEY["robinhood"]
+    chains.BY_KEY["robinhood"] = dataclasses.replace(real,
+                                                     capabilities=chains.FULL)
+    try:
+        with _with_env(**none):
+            check("a chain that gains a holder list gains discovery",
+                  coverage.chain_features("robinhood")["discover"]["implemented"],
+                  True)
+    finally:
+        chains.BY_KEY["robinhood"] = real
+
+    # OUR OWN FAILURE NEVER HIDES A CHAIN, and never prints what failed.
+    orig = registry.plan
+
+    def boom(*a, **k):
+        raise RuntimeError("https://x.example/?key=SECRET-VALUE")
+    registry.plan = boom
+    try:
+        f = coverage.chain_features("base")
+        check("a map that cannot be read is UNKNOWN, not UNSUPPORTED",
+              (f["history"]["state"], f["quality"]["state"]),
+              ("UNKNOWN", "UNKNOWN"))
+        check("and the exception's text (it could quote a key) stays out",
+              "SECRET-VALUE" in str(f), False)
+    finally:
+        registry.plan = orig
+    check("an unknown chain is UNKNOWN throughout, never Solana's answers",
+          {v["state"] for v in coverage.chain_features("dogechain").values()},
+          {"UNKNOWN"})
+
+
 def test_coverage_says_which_component_is_missing_not_just_thin():
     """§24. `data = thin` was one word for six situations, and every dash on
     the wallet page looked like a judgement rather than a gap."""
@@ -29312,6 +29505,51 @@ def _sol_swap(sig, ts, wallet, token, side, sol, qty):
             "tokenTransfers": [{"mint": token, "tokenAmount": qty,
                                 "fromUserAccount": frm, "toUserAccount": to}],
             "nativeTransfers": []}
+
+
+def test_an_alchemy_network_the_app_has_not_enabled_is_not_a_usable_history_provider():
+    """Alchemy's history is the RPC's asset transfers, which answer only on a
+    network ticked in the Alchemy app (eth-mainnet alone when measured).
+    `alchemy.transfers` caches the 403 as `rpc:{net}` for a day, and
+    `registry.plan` never read it -- while its three siblings (Etherscan's
+    chain, Zerion's coverage, Solscan's plan) were all checked there. So Base
+    and BNB history listed Alchemy as usable, the backfill handed it work to
+    relearn the refusal, and the chain capability map would have read
+    "configured" off a provider that cannot answer."""
+    import os
+    import tempfile
+    from data import store as _ds
+    from providers import alchemy, registry
+    from services import wallet_backfill
+    _ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "alchemy-net.db"))
+    _ds.setup()
+    _reset_provider(alchemy.PROVIDER)
+    try:
+        with _with_env(ALCHEMY_API_KEY="ak-test", ZERION_API_KEY=""):
+            before = {r["provider"]: r for r in registry.plan("base", "history")}
+            check("with the key and no refusal on record, Alchemy is usable",
+                  before["alchemy"]["usable"], True)
+            check("and the backfill would hand it Base work",
+                  "alchemy" in wallet_backfill._spare_providers("base"), True)
+
+            alchemy.PROVIDER.mark_unsupported("rpc:base-mainnet")
+            after = {r["provider"]: r for r in registry.plan("base", "history")}
+            check("a network the app refused is not a usable history provider",
+                  after["alchemy"]["usable"], False)
+            check("and the plan names the network",
+                  "base-mainnet" in (after["alchemy"]["why"] or ""), True)
+            check("so the backfill no longer spends a call to relearn it",
+                  "alchemy" in wallet_backfill._spare_providers("base"), False)
+            check("a refusal on Base says nothing about Ethereum",
+                  {r["provider"]: r["usable"]
+                   for r in registry.plan("ethereum", "history")}["alchemy"],
+                  True)
+            check("and holdings are another Alchemy API, not gated by the RPC",
+                  {r["provider"]: r["usable"]
+                   for r in registry.plan("base", "holdings")}["alchemy"],
+                  True)
+    finally:
+        _reset_provider(alchemy.PROVIDER)
 
 
 def test_a_provider_without_a_key_says_which_key_and_is_never_empty():
@@ -40454,6 +40692,82 @@ def test_a_page_counts_what_it_is_named_for_and_a_gap_is_between_two_scans():
               any(name in i for i in schema.INDEXES), True)
 
 @_restores_admin_env
+def test_discovery_offers_the_chains_the_pipeline_accepts():
+    """The Discovery form listed BNB and Robinhood as disabled options
+    suffixed "no wallet history". The owner: hide unsupported chains rather
+    than show misleading options. The vocabulary's `can_discover` is now the
+    pipeline's own gate, and each chain carries its `discover` state so the
+    form can hide UNSUPPORTED, name them, and mark a missing key."""
+    from audit import chains
+    from services import coverage, wallet_discovery
+    client, headers = _admin_client("discovery-vocab-chains.db")
+    with _with_env(HELIUS_API_KEY="", HELIUS_BACKFILL_API_KEY=""):
+        got = client.get("/admin/api/discovery/vocabulary",
+                         headers=headers).json()
+        rows = {c["key"]: c for c in got.get("chains") or []}
+        check("every chain is described", sorted(rows),
+              sorted(c.key for c in chains.ALL))
+        for c in chains.ALL:
+            check(f"{c.key}: offered exactly when the pipeline accepts it",
+                  rows[c.key]["can_discover"],
+                  wallet_discovery.chain_supported(c.key)[0])
+            check(f"{c.key}: carries the map's discover cell",
+                  rows[c.key]["discover"],
+                  coverage.chain_features(c.key)["discover"])
+        check("Solana without its key stays offered, marked with the key",
+              (rows["solana"]["discover"]["state"],
+               rows["solana"]["discover"]["env"]),
+              ("UNAVAILABLE", ["HELIUS_API_KEY"]))
+        check("BNB is not offered, and says why",
+              (rows["bnb"]["discover"]["state"],
+               bool(rows["bnb"]["discover"]["why"])), ("UNSUPPORTED", True))
+
+
+@_restores_admin_env
+def test_the_chain_registry_serves_the_feature_map_without_key_values():
+    """The chain tabs read `/chains`, and it carried only chains.py's
+    keyless alert-path capabilities -- which cannot say that BNB wallet
+    history IS read (through Zerion, keyed) while discovery there is not.
+    It now carries the capability map per chain and feature, with env var
+    NAMES so a missing key is shown honestly, and never a key's value."""
+    from audit import chains
+    from services import coverage
+    client, headers = _admin_client("chain-features-route.db")
+    with _with_env(ZERION_API_KEY="zk-secret-xyz", HELIUS_API_KEY="",
+                   HELIUS_BACKFILL_API_KEY="", ALCHEMY_API_KEY="",
+                   ETHERSCAN_API_KEY="", BSCSCAN_API_KEY=""):
+        r = client.get("/admin/api/chains", headers=headers)
+        got = r.json()
+        rows = {x["key"]: x for x in got.get("chains") or []}
+        for c in chains.ALL:
+            check(f"{c.key} carries the map coverage builds",
+                  rows[c.key].get("features"), coverage.chain_features(c.key))
+        check("the words for each feature are served, not copied",
+              got.get("features"), coverage.FEATURES)
+        check("and the legend of states",
+              sorted(got.get("states") or {}),
+              sorted([coverage.OK, coverage.UNAVAILABLE, coverage.UNSUPPORTED,
+                      coverage.UNKNOWN]))
+        check("Base history reads through Zerion with its key set",
+              rows["base"]["features"]["history"]["state"], "OK")
+        check("the key's value never leaves the process",
+              "zk-secret-xyz" in r.text, False)
+        check("the NAME of a missing key does",
+              "HELIUS_API_KEY" in r.text, True)
+
+        # THE ROUTE CALLS THE MAP; it does not build a second one.
+        real = coverage.chain_features
+        coverage.chain_features = lambda key: {"marker": key}
+        try:
+            seen = {x["key"]: x.get("features") for x in client.get(
+                "/admin/api/chains", headers=headers).json()["chains"]}
+        finally:
+            coverage.chain_features = real
+        check("every row's features come from coverage.chain_features",
+              seen, {c.key: {"marker": c.key} for c in chains.ALL})
+
+
+@_restores_admin_env
 def test_the_dashboard_links_to_the_explorers_the_bot_links_to():
     """Found by audit, confirmed in a browser. `lib/ui.tsx` kept its OWN
     table of explorer URLs and it disagreed with `audit/chains.py` -- the
@@ -43326,6 +43640,92 @@ def test_a_failed_refresh_says_stale_on_the_pages_that_hid_it():
                          r' : recentState === "error" \?', disc)), True)
     check("and a new run's first failure is not called stale on the old run's clock",
           "setWalletsRead({ at: null, error: null }); }, [run?.id]);" in disc, True)
+
+
+def test_wallet_pages_hide_chains_their_feature_cannot_serve_and_say_why():
+    """The owner: on the Wallets pages show only the chains where the
+    feature is genuinely implemented, hide the rest rather than offer a
+    misleading option, and never drop a working chain unverified. Every
+    chain control offered all five chains on every page -- Robinhood and
+    BNB on All wallets' scan results, which nothing can scan there.
+
+    ChainTabs reads the capability map off `/chains` (the same read and
+    clock as before), hides ONLY an UNSUPPORTED chain and names it with the
+    server's why, marks an UNAVAILABLE one (a missing key is not a removed
+    chain), and keeps a lit tab for a chain the URL carries that the page
+    does not offer. Each page passes the feature it serves."""
+    import re
+    src = lambda p: _tsx_code(f"dashboard/web/src/{p}")
+    tabs = src("components/ChainTabs.tsx")
+    check("the tabs read the map off the registry they already read",
+          ('useLive<Registry>("/chains", { interval: REFRESH.fixed })' in tabs,
+           "features" in tabs), (True, True))
+    check("ONLY an UNSUPPORTED chain is hidden",
+          ('const hidden = rows.filter((r) => cell(r)?.state === "UNSUPPORTED");' in tabs,
+           'const shown = rows.filter((r) => cell(r)?.state !== "UNSUPPORTED");' in tabs),
+          (True, True))
+    check("an UNAVAILABLE chain stays, marked, its title the server's why",
+          ('unavailable ? "unavailable" : ""' in tabs, "fc?.why" in tabs), (True, True))
+    check("the hidden chains are named after the tabs, with every why",
+          ('className="chain-note small muted"' in tabs, "<ChainNote support={support} />" in tabs,
+           "cell(r)?.why" in tabs), (True, True, True))
+    check("a chain the URL carries and the page does not offer stays lit, saying why",
+          ("const stray = current && !offered.includes(current)" in tabs,
+           "· not offered" in tabs, "title={`${strayWhy}" in tabs), (True, True, True))
+    check("and the strip still measures itself",
+          "useScrollFade" in tabs and "ref={fade}" in tabs, True)
+    opts = src("components/ChainOptions.tsx")
+    check("the <option>s read the same map, with no second fallback",
+          ("useChainSupport(feature)" in opts, "FALLBACK" in opts, "useLive" in opts),
+          (True, False, False))
+
+    wallets = src("pages/Wallets.tsx")
+    check("All wallets: scan results offer the chains discovery reads, the database every history chain",
+          ('<ChainTabs feature="discover"' in wallets, '<ChainTabs feature="history"' in wallets),
+          (True, True))
+    table = src("components/WalletSetTable.tsx")
+    check("the stored-verdict lists (Good, Freshies, Whales, Dormant classified) use quality",
+          ('feature = "quality"' in table, "<ChainTabs feature={feature}" in table), (True, True))
+    dormant = src("pages/Dormant.tsx")
+    check("Dormant sightings need the alert path; the population follows quality",
+          ('<ChainTabs feature="alert_signals"' in dormant, '<ChainTabs feature="quality"' in dormant),
+          (True, True))
+    for f in ("pages/TopWallets.tsx", "pages/Rankings.tsx", "pages/Operators.tsx"):
+        check(f"{f} offers the chains a history read serves",
+              '<ChainTabs feature="history"' in src(f), True)
+    check("Candidates' scored lifecycle follows quality",
+          '<ChainTabs feature="quality"' in src("pages/Candidates.tsx"), True)
+
+    disc = src("pages/Discovery.tsx")
+    check("Discovery hides unsupported chains instead of disabling them",
+          ("disabled={!c.can_discover}" in disc, "no wallet history\"" in disc,
+           'c.discover.state !== "UNSUPPORTED"' in disc, "Not offered here" in disc),
+          (False, False, True, True))
+    check("and a chain whose key is unset disables the scan, naming it",
+          ('selected?.discover?.state === "UNAVAILABLE"' in disc, "|| keyless}" in disc,
+           "selected?.discover?.why" in disc), (True, True, True))
+    tt = src("pages/TopTraders.tsx")
+    check("Top traders reads which chains a walk reads from the server",
+          ('useChainSupport("top_traders")' in tt, "Solana only: no free source" in tt),
+          (True, False))
+    check("Tracked's EVM segment says why it is saved, not streamed, in the server's words",
+          'useChainSupport("track_alerts")' in src("pages/TrackedWallets.tsx"), True)
+    check("Run check now names the chains it queues, from the map",
+          ('useChainSupport("check")' in src("components/WalletCheck.tsx"),
+           "chain={chain}" in src("pages/GoodWallets.tsx")), (True, True))
+
+    css = _css_code()
+    check("the note and the marked tab are styled (an undefined class fails silently)",
+          (bool(re.search(r"^\.chain-note \{", css, re.M)),
+           ".chain-tabs button.unavailable {" in css), (True, True))
+    # No wallet page types the chain list: the map decides.
+    for f in ("pages/Wallets.tsx", "pages/GoodWallets.tsx", "pages/Freshies.tsx",
+              "pages/Whales.tsx", "pages/Dormant.tsx", "pages/TopWallets.tsx",
+              "pages/TopTraders.tsx", "pages/TrackedWallets.tsx", "pages/Candidates.tsx",
+              "pages/Rankings.tsx", "pages/Operators.tsx", "pages/Discovery.tsx",
+              "components/WalletSetTable.tsx"):
+        check(f"{f} types no BNB / Robinhood chain list",
+              bool(re.search(r'"(bnb|robinhood)"', src(f))), False)
 
 
 def test_tab_strips_scroll_instead_of_wrapping_and_focus_stays_visible():
@@ -58361,8 +58761,11 @@ def test_the_good_wallets_page_answers_the_owners_asks_on_screen():
                      panel), [])
     check("a pass still running is said, never 0 assessed",
           'r.state === "RUNNING"' in wc, True)
+    # Told the chain tab since the chain capability map, so on a chain the
+    # press does not queue it says so (`check` feature).
     check("All wallets has the same button",
-          "<CheckNowButton />" in src("pages/Wallets.tsx"), True)
+          '<CheckNowButton chain={String(f.chain || "")} />' in src("pages/Wallets.tsx"),
+          True)
 
 
 @_restores_admin_env

@@ -458,7 +458,8 @@ export default function Rankings() {
         <Tabs value={win} onChange={setWin}
               options={WINDOWS.map((k) => [k, k.toUpperCase()] as [Window, string])} />
         <label>Chain</label>
-        <ChainTabs />
+        {/* "history": rankings are built from stored trades. */}
+        <ChainTabs feature="history" />
        </div>
        <div className="filter-row">
         <label title="Raise the minimum sample a wallet needs to be ranked">Sample floor</label>

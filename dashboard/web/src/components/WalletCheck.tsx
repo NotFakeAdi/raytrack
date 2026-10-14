@@ -15,6 +15,7 @@
 // in this note: the route-exists test reads quoted paths as calls.)
 
 import { useState } from "react";
+import { useChainSupport } from "./ChainTabs";
 import { ApiError, api } from "../lib/api";
 import { useRefresh } from "../lib/refresh";
 import { useSecondTick } from "../lib/ticker";
@@ -97,9 +98,23 @@ function summary(r: CheckResult): string {
  * disables the button with the reason until the cooldown ends; without it
  * a press inside the cooldown is refused by the server, which says when.
  */
-export function CheckNowButton({ nextAllowedAt }: { nextAllowedAt?: number | null }) {
+export function CheckNowButton({ nextAllowedAt, chain }: {
+  nextAllowedAt?: number | null;
+  /** The page's chain tab. The press queues history for never-read wallets
+   *  on the chains `wallet_check.CHAINS` names (Solana), so on a chain it is
+   *  UNSUPPORTED on the title says so in the server's words. It stays
+   *  pressable: the queue half still runs for Solana and the verdict pass
+   *  re-judges every chain's stored trades. */
+  chain?: string;
+}) {
   useSecondTick();
   const { refreshNow } = useRefresh();
+  const support = useChainSupport("check");
+  const here = chain ? support.cell(support.shown.find((r) => r.key === chain)
+                                    ?? support.hidden.find((r) => r.key === chain))
+                     : undefined;
+  const scope = here && here.state !== "OK" && here.state !== "UNKNOWN"
+    ? ` ${here.why ?? here.short ?? ""}` : "";
   const [busy, setBusy] = useState(false);
   const [res, setRes] = useState<CheckResult | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -128,9 +143,10 @@ export function CheckNowButton({ nextAllowedAt }: { nextAllowedAt?: number | nul
   return (
     <span className="stack">
       <button className="primary" onClick={() => void run()} disabled={busy || cooling}
-              title={cooling
+              title={(cooling
                 ? `One check per 10 minutes; the next is allowed in ${mins(left)} min.`
-                : "Queue history reads for observed wallets never read, and re-judge wallets now."}>
+                : "Queue history reads for observed wallets never read, and re-judge wallets now.")
+                + scope}>
         {busy ? "Checking…" : "Run check now"}
       </button>
       {cooling && !busy && <span className="muted small">next check in {mins(left)} min</span>}

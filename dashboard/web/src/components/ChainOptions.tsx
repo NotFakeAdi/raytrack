@@ -7,27 +7,26 @@
 //
 // The fallback is only for the moment before the registry arrives (or if it
 // cannot be read): a filter that briefly offers the five supported chains is
-// better than one that offers none.
+// better than one that offers none. It lives in ChainTabs, with the
+// capability map: `feature` hides the chains that feature is UNSUPPORTED on
+// and marks the UNAVAILABLE ones, exactly as the tabs do.
 
-import { REFRESH, useLive } from "../lib/refresh";
+import { type FeatureKey, useChainSupport } from "./ChainTabs";
 
-const FALLBACK = ["solana", "ethereum", "base", "bnb", "robinhood"];
-
-export default function ChainOptions() {
-  const v = useLive<{ chains: { key: string; name: string }[] }>(
-    "/chains",
-    { interval: REFRESH.fixed },
-  );
-  const keys = v.data?.chains?.length
-    ? v.data.chains.map((c) => c.key)
-    : FALLBACK;
+export default function ChainOptions({ feature }: { feature?: FeatureKey } = {}) {
+  const { shown, cell } = useChainSupport(feature);
   return (
     <>
-      {keys.map((k) => (
-        <option key={k} value={k}>
-          {k}
-        </option>
-      ))}
+      {shown.map((r) => {
+        const fc = cell(r);
+        const off = fc?.state === "UNAVAILABLE";
+        return (
+          <option key={r.key} value={r.key}
+                  title={off ? (fc?.why ?? fc?.short ?? undefined) : undefined}>
+            {r.key}{off ? ` (${fc?.short ?? "unavailable"})` : ""}
+          </option>
+        );
+      })}
     </>
   );
 }

@@ -223,6 +223,13 @@ wallet gets the hour, never how many pages.
   CoinGecko demo 365) leaves years-old legs UNPRICED; Base/BNB depend on
   Zerion's 300 calls a day.
 
+**`registry.plan` reads every cached refusal.** Etherscan's chain,
+Zerion's coverage, Solscan's plan AND Alchemy's network (`rpc:{net}`, the
+day-long 403 cache `alchemy.transfers` writes; history only -- holdings and
+prices are other Alchemy APIs). Unread, the plan called Alchemy usable for
+Base/BNB history, the backfill spent a call relearning it, and the chain
+capability map read "configured" off it.
+
 **Alchemy pages by `pageKey`.** The cursor is JSON (per direction: key,
 done, `again`; plus `below`, the block floor already released). "from" and
 "to" page independently, so a page releases only transfers above the floor

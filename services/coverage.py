@@ -328,6 +328,10 @@ def system() -> dict:
 FULL = "FULL"
 UNSUPPORTED = "UNSUPPORTED"
 
+# One sentence, two readers: the matrix below and `chain_features`.
+_NO_EXPLORER_WHY = ("no block explorer serves this chain, so nothing about a "
+                    "wallet's history can be read here")
+
 
 def chains_matrix() -> dict:
     """Per chain, per signal: what we can actually answer."""
@@ -350,9 +354,7 @@ def chains_matrix() -> dict:
                 "Holder lists": FULL if c.can(ch.HOLDERS) else UNSUPPORTED,
             },
             # The sentence that stops UNSUPPORTED reading as a bug.
-            "why": (None if c.can(ch.WALLET_HISTORY) else
-                    "no block explorer serves this chain, so nothing about a "
-                    "wallet's history can be read here"),
+            "why": None if c.can(ch.WALLET_HISTORY) else _NO_EXPLORER_WHY,
         })
     return {
         "chains": rows,
@@ -365,6 +367,270 @@ def chains_matrix() -> dict:
                     "Dormancy", "Fresh wallets", "Whale (portfolio)",
                     "Holder lists"],
     }
+
+
+# ------------------------------- what each chain's wallet features can do --
+#
+# The owner: show only the chains where the Wallets features -- discovery,
+# historical trading analysis, quality -- are genuinely implemented; hide the
+# rest rather than offer a misleading option; never mark every chain
+# supported because a button exists, never drop a working one unverified.
+#
+# `chains_matrix` above is the KEYLESS view (what an alert reads for free),
+# and it cannot say that BNB wallet history IS read -- through Zerion, with
+# a key -- while discovery there is not. This is the per-FEATURE view, and
+# every entry is read from the operation's own code: the predicate the
+# operation runs (`wallet_discovery.chain_supported`, `top_traders.
+# supported`, `tracked_wallets.clean_alerts_on`), the provider plan the
+# backfill walks (`registry.plan`), the env var a client opens. Nothing is
+# typed per chain here, so a chain that gains a path gains the feature.
+#
+# THE STATES (the wallet-side words of `top_traders`):
+#   OK           the code has a path, and something configured serves it now
+#   UNAVAILABLE  the code has a path and nothing configured can serve it now:
+#                a key unset, a plan refused, an Alchemy network not enabled.
+#                `env` names the variables, `why` each provider's reason
+#   UNSUPPORTED  the code has no path on this chain
+#   UNKNOWN      this map could not be read
+# Pages HIDE only UNSUPPORTED. UNAVAILABLE stays shown and marked: hidden, a
+# missing key would read as a removed chain and orphan the rows already
+# stored. UNKNOWN is shown: our own failure never hides a chain. A budget is
+# not a capability -- cooldowns, 429s and Zerion's daily quota never change a
+# state, or tabs would come and go by the hour. Env, the provider plan and
+# its cached refusals only: this never calls a provider.
+
+OK = "OK"
+UNAVAILABLE = "UNAVAILABLE"
+UNKNOWN = "UNKNOWN"
+
+#: Every feature the map answers, in the words the pages print.
+FEATURES = {
+    "discover": "Wallet discovery (scan a contract's holders)",
+    "top_traders": "Top 30 traders of a token",
+    "history": "Wallet history (past trades)",
+    "quality": "Wallet quality verdicts (good / worth watching / traits)",
+    "alert_signals": "Dormant / fresh / whale on alerts",
+    "check": "Run check now (history reads for never-read wallets)",
+    "track_alerts": "Tracked-wallet alerts",
+}
+
+FEATURE_STATES = {
+    OK: "built, and something configured serves it now",
+    UNAVAILABLE: ("built, but nothing configured can serve it now: the env "
+                  "var named would change that"),
+    UNSUPPORTED: ("no code path on this chain: hidden there, not broken"),
+    UNKNOWN: "the capability map could not be read: shown, never hidden",
+}
+
+_HELIUS_ENV = ["HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEY"]
+
+
+def _env_set(name: str) -> bool:
+    import os
+    return bool((os.environ.get(name) or "").strip())
+
+
+def _feature(implemented: bool, configured: bool | None = None, *,
+             why: str | None = None, short: str | None = None,
+             env: list | None = None, via: list | None = None,
+             **extra) -> dict:
+    """One cell. `configured` means nothing where nothing is implemented."""
+    if not implemented:
+        state, configured = UNSUPPORTED, None
+    else:
+        state = OK if configured else UNAVAILABLE
+    return {"state": state, "implemented": bool(implemented),
+            "configured": configured, "why": why, "short": short,
+            "env": list(env or []), "via": list(via or []), **extra}
+
+
+def _keyed(env_name: str, via: str, what: str) -> dict:
+    """A path that needs one key: OK with it, UNAVAILABLE naming it without."""
+    if _env_set(env_name):
+        return _feature(True, True, via=[via])
+    return _feature(True, False, why=f"{env_name} is not set: {what}",
+                    short=f"needs {env_name}", env=[env_name], via=[via])
+
+
+def _discover(c) -> dict:
+    from services import wallet_discovery
+    ok, why = wallet_discovery.chain_supported(c.key)
+    if not ok:
+        return _feature(False, why=why,
+                        short="no free holder list or wallet history")
+    if c.family == "solana":
+        # `audit/scan.run_scan` opens Helius on the webhook's key.
+        return _keyed("HELIUS_API_KEY", "helius",
+                      "a Solana holder scan reads through it")
+    # Blockscout's holder list and wallet reads: no key.
+    return _feature(True, True, via=["blockscout"])
+
+
+def _top_traders(c) -> dict:
+    from providers import registry
+    from services import top_traders
+    ok, why = top_traders.supported(c.key)
+    if not ok:
+        return _feature(False, why=why,
+                        short="no free source lists a token's past swaps")
+    # The walk reads through `solana_history._key()`: either Helius key.
+    if registry.helius_configured():
+        return _feature(True, True, via=["helius"])
+    return _feature(True, False,
+                    why="neither HELIUS_BACKFILL_API_KEY nor HELIUS_API_KEY "
+                        "is set: the walk reads a token's swaps through it",
+                    short="needs a Helius key", env=_HELIUS_ENV,
+                    via=["helius"])
+
+
+def _history(c) -> dict:
+    from providers import registry
+    from services import wallet_backfill
+    rows = registry.plan(c.key, "history")
+    if c.key not in wallet_backfill.CHAINS or not rows:
+        return _feature(False,
+                        why="no history provider is wired for this chain",
+                        short="no history provider is wired")
+    usable = [r["provider"] for r in rows if r["usable"]]
+    if usable:
+        return _feature(True, True, via=usable)
+    env: list = []
+    for r in rows:
+        if registry.configured(r["provider"]):
+            continue          # configured and refused: no key would help
+        names = (_HELIUS_ENV if r["provider"] == "helius"
+                 else list(getattr(registry.PROVIDERS.get(r["provider"]),
+                                   "env", ()) or ()))
+        env += [n for n in names if n not in env]
+    return _feature(
+        True, False,
+        why=("no history provider can read it now -- "
+             + "; ".join(f"{r['provider']}: {r['why']}" for r in rows)),
+        short=("no history provider configured"
+               if len(env) and not any(registry.configured(r["provider"])
+                                       for r in rows)
+               else "no usable history provider now"),
+        env=env, via=[r["provider"] for r in rows])
+
+
+def _quality(c, history: dict) -> dict:
+    """Verdicts are judged from the trades a history read stores, on any
+    chain (`wallet_evaluator.sweep_verdicts`), so they follow history."""
+    if history.get("state") == UNSUPPORTED:
+        return _feature(False,
+                        why=("verdicts are built from the trades a history "
+                             "read stores; no history provider serves this "
+                             "chain"),
+                        short="no history read to judge from")
+    if history.get("state") == OK:
+        return _feature(True, True, via=history.get("via"))
+    if history.get("state") != UNAVAILABLE:
+        raise ValueError("history unread")
+    return _feature(True, False,
+                    why=("new verdicts need history reads, and "
+                         + (history.get("why") or "none can run now")
+                         + ". Verdicts already stored stay listed."),
+                    short="no history provider to judge from",
+                    env=history.get("env"), via=history.get("via"))
+
+
+def _alert_signals(c) -> dict:
+    from audit import chains as ch
+    missing = c.missing_signals()
+    if not c.can(ch.WALLET_HISTORY):
+        return _feature(False, why=_NO_EXPLORER_WHY,
+                        short="no block explorer serves this chain",
+                        missing=missing)
+    if c.family == "solana":
+        out = _keyed("HELIUS_API_KEY", "helius",
+                     "the alert judge reads a buyer's history through it")
+    else:
+        out = _feature(True, True, via=["blockscout"])
+    out["missing"] = missing
+    return out
+
+
+def _check(c) -> dict:
+    from providers import registry
+    from services import wallet_check
+    if c.key not in wallet_check.CHAINS:
+        return _feature(
+            False,
+            why=("Run check now queues history reads for never-read "
+                 + " / ".join(x.title() for x in wallet_check.CHAINS)
+                 + f" wallets only; on {c.name} its verdict pass still "
+                   "re-judges the trades already stored"),
+            short="queues "
+                  + " / ".join(x.title() for x in wallet_check.CHAINS)
+                  + " wallets only")
+    if registry.helius_configured():
+        return _feature(True, True, via=["helius"])
+    return _feature(True, False,
+                    why="neither HELIUS_BACKFILL_API_KEY nor HELIUS_API_KEY "
+                        "is set: the queued reads run through it",
+                    short="needs a Helius key", env=_HELIUS_ENV,
+                    via=["helius"])
+
+
+def _track_alerts(c) -> dict:
+    import trackprefs
+    from services import tracked_wallets
+    # The Track's own rule: which alert categories a list on this family
+    # may keep. None means nothing can fire there.
+    kinds = tracked_wallets.clean_alerts_on(list(trackprefs.ALERT_KINDS),
+                                            c.family)
+    if not kinds:
+        # Named by FAMILY: the rule is per family (`clean_alerts_on`), and
+        # the Tracked page's EVM segment prints this one sentence for all.
+        return _feature(False,
+                        why=(f"{'EVM' if c.is_evm else c.name} tracked "
+                             "wallets are saved, not "
+                             "streamed: nothing streams them, so no alert can "
+                             "fire. Their performance from stored trades is "
+                             "still shown."),
+                        short="saved, not streamed")
+    # The tracked feed is a Helius webhook on the main key.
+    return _keyed("HELIUS_API_KEY", "helius",
+                  "the tracked-wallet webhook runs on it")
+
+
+def _unknown(e: Exception) -> dict:
+    # The exception's TYPE only: its text could quote a URL with a key in it.
+    return {"state": UNKNOWN, "implemented": None, "configured": None,
+            "why": f"could not be read ({type(e).__name__})",
+            "short": "could not be read", "env": [], "via": []}
+
+
+def chain_features(chain_key: str) -> dict:
+    """{feature: {state, implemented, configured, why, short, env, via}} for
+    one chain -- the ONE map every chain control reads (served on /chains).
+
+    Never raises: a feature that fails to read is UNKNOWN, and an unknown
+    chain key is UNKNOWN throughout -- never Solana's answers by default.
+    """
+    from audit import chains as ch
+    c = ch.BY_KEY.get((chain_key or "").strip().lower())
+    if c is None:
+        return {k: _unknown(KeyError(chain_key)) for k in FEATURES}
+    out: dict = {}
+    for key, read in (("discover", _discover), ("top_traders", _top_traders),
+                      ("history", _history), ("alert_signals", _alert_signals),
+                      ("check", _check), ("track_alerts", _track_alerts)):
+        try:
+            out[key] = read(c)
+        except Exception as e:                               # noqa: BLE001
+            out[key] = _unknown(e)
+    try:
+        out["quality"] = _quality(c, out["history"])
+    except Exception as e:                                   # noqa: BLE001
+        out["quality"] = _unknown(e)
+    return {k: out[k] for k in FEATURES}
+
+
+def all_chain_features() -> dict:
+    """Every chain's map, keyed by chain."""
+    from audit import chains as ch
+    return {c.key: chain_features(c.key) for c in ch.ALL}
 
 
 # ----------------------------------------------- is the system healthy? --

@@ -25,7 +25,7 @@
 // for that window, or the reason there is none (never a 0%).
 
 import type { ReactNode } from "react";
-import ChainTabs from "./ChainTabs";
+import ChainTabs, { type FeatureKey } from "./ChainTabs";
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
@@ -184,7 +184,7 @@ function NoRecord({ rec, error, brief }: { rec: WindowRecord | LifeRecord | null
 export default function WalletSetTable({ label, title, defaultOrder = "evidence",
                                          blurb, from, tracked, track, empty,
                                          tableNote, controls, layout = "set",
-                                         horizon }: {
+                                         horizon, feature = "quality" }: {
   /** DORMANT, FRESHIE, WHALE or RICH: the stored characteristic. GOOD: the
    *  good-wallet roster (the 2026-10-09 brief). WATCH: worth watching. */
   label: string;
@@ -213,6 +213,11 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
   /** The win-rate window (30d / 60d / 90d), owned by the page's URL. Sent to
    *  the list AND the export; the server recalculates from the ledger. */
   horizon?: string;
+  /** Which chains the chain tabs offer: these lists are STORED VERDICTS
+   *  (roster, characteristics), judged from the trades a history read
+   *  stored, so "quality" -- a chain with no history path is hidden with
+   *  the server's why, one with no key configured stays and is marked. */
+  feature?: FeatureKey;
 }) {
   const [, peek] = usePeek();
   const [f, setF] = useUrlFilters({ chain: "", order: defaultOrder });
@@ -466,7 +471,8 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       <StaleNote reads={[{ what: `the ${title.toLowerCase()} list`, ...live }]} />
       <p className="muted small set-blurb">{blurb}</p>
       <div className="filters wrap">
-        <ChainTabs value={String(f.chain)} onChange={(v) => setF((o) => ({ ...o, chain: v }))} />
+        <ChainTabs feature={feature} value={String(f.chain)}
+                   onChange={(v) => setF((o) => ({ ...o, chain: v }))} />
         <Segmented label="Order" value={String(f.order)}
                    onChange={(v) => setF((o) => ({ ...o, order: v }))}
                    options={orders.map((o) => [o, ORDER_WORDS[o] ?? o] as [string, string])} />

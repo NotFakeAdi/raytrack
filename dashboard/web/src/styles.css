@@ -1404,6 +1404,20 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 
 /* ---- chain tabs, filter chips ------------------------------------------- */
 .chain-tabs button { letter-spacing: 0.5px; }
+/* A chain whose feature is built but has nothing configured to serve it:
+   shown (a missing key is not a removed chain), dimmed, dashed, its title
+   naming the env var. A lit chain the page does not offer reads as a gap. */
+.chain-tabs button.unavailable { color: var(--muted); border-style: dashed;
+  border-color: var(--line); }
+.chain-tabs button.unavailable.active { color: var(--text); }
+.chain-tabs button.not-offered { border-style: dashed; }
+/* The hidden chains, named once after the tabs: a compact chip with every
+   why in its title, never a full-width line in a filter row. */
+.chain-note { display: inline-flex; align-items: center; height: 24px;
+  padding: 0 8px; border: 1px dashed var(--line); border-radius: 999px;
+  font-size: 11px; letter-spacing: 0.3px; white-space: nowrap; cursor: help;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.chain-note:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 .filter-chips { display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .filter-chip { height: 26px; font-size: 11px; letter-spacing: 0.5px; padding: 0 10px;
   border-radius: 999px; border: 1px solid rgba(61, 123, 255, 0.55); color: var(--text);

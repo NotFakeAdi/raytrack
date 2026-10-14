@@ -412,7 +412,10 @@ export default function TopWallets() {
 
       <div className="filters wrap">
         <Tabs value={String(f.period)} onChange={(v) => set("period", v)} options={periods} />
-        <ChainTabs value={String(f.chain)} onChange={(v) => set("chain", v)} />
+        {/* "history": the leaderboard is the ledger's P&L over the trades a
+            history read stored -- every chain with a history provider. */}
+        <ChainTabs feature="history" value={String(f.chain)}
+                   onChange={(v) => set("chain", v)} />
         <div className="filter-row">
           <label>Sort</label>
           <select value={String(f.order_by)} aria-label="Sort by"

@@ -11561,6 +11561,167 @@ def test_no_alert_category_has_two_delivery_owners():
           "parity" in doc.lower(), True)
 
 
+def test_owner_every_scan_has_a_distinguishable_outcome_and_helius_is_named_only_on_evidence():
+    """Owner, 2026-10-14 master prompt, 3.1-3.2: "store and display a
+    truthful outcome per scan/contract, distinguishable" -- rate-limited,
+    quota or key, timeout, invalid address, unsupported chain, empty,
+    partial, internal error, complete; retryable vs permanent -- and the
+    Helius sentence ONLY on genuine Helius evidence, never a key value.
+    Before: every failure was "failed"; a Helius refusal of the holder page
+    read "No holders found. Check the mint address." (a finding made of our
+    own failed read); a provider that never answered left the run RUNNING;
+    a used-up allowance spent nothing but still opened a FAILED run.
+    Through `run_pipeline` (the route's and the worker's one call) and
+    `record_scan` (the Telegram /scan's)."""
+    import asyncio
+    import inspect
+    import io
+    import tempfile
+    from audit import helius as _h
+    from audit import helius_quota as HQ
+    from data import engine as e
+    from data import store as ds
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "outcomes.db"))
+    HQ.reset_for_tests()
+    C = SO.classify
+    q = C(_h.HeliusQuotaExhausted(HQ.ALERT))
+    check("a used-up Helius allowance: QUOTA_OR_KEY, retryable, the owner's "
+          "sentence",
+          (q["code"], q["retryable"], q["helius"], q.get("message")),
+          ("QUOTA_OR_KEY", True, True, SO.HELIUS_MESSAGE))
+    k = C(_h.HeliusError("HELIUS_API_KEY is not set"))
+    check("a missing key: QUOTA_OR_KEY, NOT retried on a timer, named",
+          (k["code"], k["retryable"], "HELIUS_API_KEY" in k["why"]),
+          ("QUOTA_OR_KEY", False, True))
+    cases = [
+        (C(_h.HeliusError("Helius 429 after retries")),
+         ("PROVIDER_RATE_LIMITED", True)),
+        (C(error="DexScreener 429 Too Many Requests"),
+         ("PROVIDER_RATE_LIMITED", False)),
+        (C(asyncio.TimeoutError()), ("TIMEOUT", False)),
+        (C(ValueError("That mint does not exist on Solana mainnet.")),
+         ("INVALID_ADDRESS", False)),
+        (C(ValueError("No holders found. Check the mint address.")),
+         ("EMPTY", False)),
+        (C(KeyError("stages")), ("INTERNAL_ERROR", False)),
+        (C(error="HeliusQuotaExhausted: Helius quota exhausted "
+                 "(HELIUS_API_KEY)"), ("QUOTA_OR_KEY", True)),
+    ]
+    check("each cause its own code; the Helius sentence only where Helius "
+          "said it",
+          [(o["code"], o["helius"]) for o, _ in cases],
+          [want for _, want in cases])
+    check("never the sentence on an unrelated error",
+          [o.get("message") for o, _ in cases[1:3] + cases[5:6]],
+          [None, None, None])
+    full = SO.of_holders(12)
+    check("holders read + walk failed is PARTIAL (never success); a walk "
+          "still running leaves it pending; a walk that does not apply "
+          "changes nothing",
+          (SO.combine(full, {"state": "FAILED", "why": "x"})["code"],
+           SO.combine(full, {"state": "QUEUED"}).get("pending") is not None,
+           SO.combine(full, {"state": "UNSUPPORTED"})["code"],
+           SO.of_holders(0)["code"]),
+          ("PARTIAL", True, "COMPLETE", "EMPTY"))
+
+    mint = "Mint" + "m" * 40
+    raised = {"exc": None, "n": 0}
+
+    async def fake_read(chain, token, *, client=None):
+        raised["n"] += 1
+        exc = raised["exc"]
+        if exc == "hang":
+            await asyncio.sleep(5)
+        if exc is not None:
+            raise exc
+        return [], {}
+    runs = lambda: e.scalar("SELECT COUNT(*) FROM discovery_runs", default=0)
+    real_read, real_to = wd.read_holders_and_token, wd.scan_timeout_s
+    wd.read_holders_and_token = fake_read
+    try:
+        with _with_env(HELIUS_API_KEY=None):
+            raised["exc"] = _h.HeliusQuotaExhausted(HQ.ALERT)
+            out = asyncio.run(wd.run_pipeline("solana", mint))
+            r = wd.run(out["run_id"], with_check=False)
+            check("a refused holder read: 503, QUOTA_OR_KEY, the sentence, and "
+                  "the run FAILED with that outcome stored",
+                  (out["status"], out["outcome"]["code"],
+                   SO.HELIUS_MESSAGE in out["error"], r["status"],
+                   r["outcome"]["code"], r["outcome"]["helius"]),
+                  (503, "QUOTA_OR_KEY", True, "failed", "QUOTA_OR_KEY", True))
+            raised["exc"] = asyncio.TimeoutError()
+            out = asyncio.run(wd.run_pipeline("solana", mint))
+            check("a timeout: 504 TIMEOUT, and no Helius sentence",
+                  (out["status"], out["outcome"]["code"],
+                   SO.HELIUS_MESSAGE in out["error"]), (504, "TIMEOUT", False))
+            raised["exc"] = "hang"
+            wd.scan_timeout_s = lambda: 0.05
+            out = asyncio.run(wd.run_pipeline("solana", mint))
+            check("a provider that never answers hits the deadline: the run "
+                  "is FAILED, never left RUNNING",
+                  (out["outcome"]["code"],
+                   wd.run(out["run_id"], with_check=False)["status"]),
+                  ("TIMEOUT", "failed"))
+            wd.scan_timeout_s = real_to
+            raised["exc"] = ValueError("No holders found. Check the mint "
+                                       "address.")
+            out = asyncio.run(wd.run_pipeline("solana", mint))
+            check("a list that answered empty is a valid EMPTY scan, done",
+                  (out["ok"], out["outcome"]["code"],
+                   wd.run(out["run_id"], with_check=False)["status"]),
+                  (True, "EMPTY", "done"))
+            before, n_reads = runs(), raised["n"]
+            bad = asyncio.run(wd.run_pipeline("solana", "not-a-mint!"))
+            check("a malformed address: 400 INVALID_ADDRESS, permanent, no "
+                  "run opened, no read",
+                  (bad["status"], bad["outcome"]["code"],
+                   bad["outcome"]["retryable"], runs() - before,
+                   raised["n"] - n_reads),
+                  (400, "INVALID_ADDRESS", False, 0, 0))
+            HQ.trip(HQ.ALERT, "max usage reached")
+            try:
+                raised["exc"] = None
+                held = asyncio.run(wd.run_pipeline("solana", mint))
+                check("a used-up allowance refuses BEFORE any spend: no run, "
+                      "no read, the reason and the sentence",
+                      (held["status"], held["outcome"]["code"],
+                       runs() - before, raised["n"] - n_reads,
+                       held["error"].startswith(HQ.reason(HQ.ALERT)),
+                       SO.HELIUS_MESSAGE in held["error"]),
+                      (503, "QUOTA_OR_KEY", 0, 0, True, True))
+            finally:
+                HQ.reset_for_tests()
+            rid = wd.record_scan(None, source="TELEGRAM", ok=False,
+                                 chain="solana", token=mint,
+                                 error="HeliusQuotaExhausted: Helius quota "
+                                       "exhausted (HELIUS_API_KEY)")
+            tg = wd.run(rid, with_check=False)
+            rid2 = wd.record_scan(None, source="TELEGRAM", ok=False,
+                                  chain="solana", token=mint,
+                                  error="ValueError: No holders found. Check "
+                                        "the mint address.")
+            tg2 = wd.run(rid2, with_check=False)
+            check("the Telegram /scan stores the same codes",
+                  (tg["status"], tg["outcome"]["code"], tg["outcome"]["helius"],
+                   tg2["status"], tg2["outcome"]["code"]),
+                  ("failed", "QUOTA_OR_KEY", True, "done", "EMPTY"))
+    finally:
+        wd.read_holders_and_token, wd.scan_timeout_s = real_read, real_to
+        HQ.reset_for_tests()
+    src = io.open("audit/scan.py", encoding="utf-8").read()
+    body = src[src.index("if isinstance(page, BaseException)"):]
+    check("a refused holder page is raised as itself, and only an answered "
+          "empty list says 'No holders found'",
+          (body.splitlines()[1].strip(),
+           body.index("raise page") < body.index("No holders found")),
+          ("raise page", True))
+    from dashboard import api as _api
+    check("the route leads its error with the outcome code",
+          "oc['code']" in inspect.getsource(_api.discovery_start), True)
+
+
 def test_the_capability_map_agrees_with_the_operations():
     """A capability list typed beside the code drifts from it: the
     Discovery form read wallet history alone while the scanner also needed
@@ -11602,6 +11763,392 @@ def test_the_capability_map_agrees_with_the_operations():
           tracked_wallets.clean_alerts_on(["buy"], "evm"), [])
     check("a chain nobody named is not Solana's yes",
           wallet_discovery.chain_supported("dogechain")[0], False)
+
+
+def test_owner_discovery_progress_survives_a_reload_and_each_contract_says_its_last_try():
+    """Owner, 2026-10-14 master prompt, 3.1-3.3: live progress "survives
+    navigation, reload and process restart, never shows a dead job as
+    running", and a truthful outcome per CONTRACT. Before: a "Run holder
+    scan" was a spinner in one tab only -- a reload lost it; a holder scan
+    hung in the RUNNING process stayed RUNNING until the next restart;
+    "Previously scanned" lists each contract's newest FINISHED scan, so a
+    rescan refused by the used-up Helius allowance was invisible there;
+    "stop queue" DELETED a running job's rows, and the job then read
+    complete; a DexScreener 403 was filed as a key problem and failed for
+    good. Through `discovery_queue.status` (the page's one poll), the real
+    worker's idle tick, `recent_contracts`, and the page source."""
+    import asyncio
+    import io
+    import re
+    import tempfile
+    import time
+    from audit import helius as _h
+    from data import engine as e
+    from data import store as ds
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "progress.db"))
+    Q._WAKE = None
+    now = int(time.time())
+    A, B, C, D, E = ("So" + ch * 42 for ch in "pqrst")
+
+    def done_scan(token, n=30):
+        rid = wd.start_run("solana", token, source="DASHBOARD")
+        wd.finish_run(rid, counts={"holders_read": n, "notable": 3},
+                      stages={"outcome": SO.of_holders(n)})
+        return rid
+    a_done = done_scan(A)
+    live = wd.start_run("solana", A, source="DASHBOARD")
+    e.execute("INSERT INTO discovery_runs(chain,token,started_at,status,source) "
+              "VALUES(?,?,?,?,?)", ("solana", A, now, "running", "TOPTRADERS"),
+              write=True)
+    st = Q.status()
+    check("a holder scan running now rides the page's one read, with its "
+          "start; a walk running is not a holder scan",
+          ([s["run_id"] for s in st["scans_running"]],
+           st["scans_running"][0]["started_at"] >= now - 5,
+           st["server_time"] >= now, st["fresh_seconds"]),
+          ([live], True, True, Q.fresh_seconds()))
+
+    # HUNG IN THIS PROCESS: the worker's idle tick closes it (boot only
+    # catches the last process's); a scan inside its deadline is left alone.
+    hung = wd.start_run("solana", B, source="DASHBOARD")
+    e.execute("UPDATE discovery_runs SET started_at=? WHERE id=?",
+              (now - 3 * 3600, hung), write=True)
+    import app as _app
+    saved = (_app._STALE_SWEEP_S, _app._PROCESS_STARTED, Q.GAP_SECONDS)
+    _app._STALE_SWEEP_S, _app._PROCESS_STARTED = 0, now - 4 * 3600
+
+    async def drive():
+        task = asyncio.ensure_future(_app.discovery_queue_worker())
+        await asyncio.sleep(0.3)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    try:
+        asyncio.run(drive())
+    finally:
+        _app._STALE_SWEEP_S, _app._PROCESS_STARTED, Q.GAP_SECONDS = saved
+    h, lv = wd.run(hung, with_check=False), wd.run(live, with_check=False)
+    check("the idle sweep closes a scan hung past every deadline -- FAILED, "
+          "saying so, retryable -- and never one still inside its deadline",
+          (h["status"], "past every deadline" in (h["error"] or ""),
+           (h.get("outcome") or {}).get("code"),
+           (h.get("outcome") or {}).get("retryable"), lv["status"]),
+          ("failed", True, "INTERNAL_ERROR", True, "running"))
+    check("so the page's read no longer lists it",
+          [s["run_id"] for s in Q.status()["scans_running"]], [live])
+
+    # A CONTRACT'S LAST TRY: a newer attempt that did not finish is said
+    # beside the older result the row shows.
+    c_done = done_scan(C)
+    e.execute("INSERT INTO top_traders_requests(discovery_run_id,chain,token,"
+              "origin,state,requested_at,error) VALUES(?,?,?,?,?,?,?)",
+              (c_done, "solana", C, "DISCOVERY", "FAILED", now,
+               "Helius 429 after retries"), write=True)
+    c_fail = wd.start_run("solana", C, source="DASHBOARD")
+    wd.finish_run(c_fail, counts={}, status="failed",
+                  stages={"outcome": SO.classify(
+                      _h.HeliusQuotaExhausted("alert"))},
+                  error="HeliusQuotaExhausted: Helius quota exhausted "
+                        "(HELIUS_API_KEY)")
+    d_done = done_scan(D, n=0)
+    rows = {r["token"]: r for r in wd.recent_contracts(limit=20)["rows"]}
+    la = rows[C].get("last_attempt") or {}
+    check("a refused rescan shows on its contract: the row is the older "
+          "complete scan, its last try QUOTA_OR_KEY on Helius evidence",
+          (rows[C]["id"], rows[C]["outcome"]["code"], la.get("run_id"),
+           la.get("status"), (la.get("outcome") or {}).get("code"),
+           (la.get("outcome") or {}).get("helius")),
+          (c_done, "COMPLETE", c_fail, "failed", "QUOTA_OR_KEY", True))
+    check("and the CONTRACT's outcome: holders read but its walk failed is "
+          "PARTIAL, never complete",
+          (rows[C]["contract_outcome"]["code"],
+           rows[D]["contract_outcome"]["code"]), ("PARTIAL", "EMPTY"))
+    check("a scan running now is its contract's last try too; a contract "
+          "whose newest scan finished has none; an empty scan says EMPTY",
+          (rows[A]["id"], (rows[A].get("last_attempt") or {}).get("status"),
+           rows[D].get("last_attempt"), rows[D]["outcome"]["code"],
+           B in rows),
+          (a_done, "running", None, "EMPTY", False))
+
+    # STOP ON A RUNNING JOB cancels -- never deletes -- its waiting rows.
+    got = Q.create_job([{"chain": "solana", "token": E},
+                        {"chain": "solana", "token": A}], requested_by="t")
+    check("queued; a contract a person is scanning right now is skipped, "
+          "said, never read twice",
+          (got["added"], got["skipped_by_reason"]),
+          (1, {"being scanned right now": 1}))
+    Q.clear("QUEUED")
+    row = e.one("SELECT state, error FROM discovery_queue WHERE token=?", (E,))
+    js = Q.status()["job"]
+    check("stop cancels the job's waiting rows, kept with the reason; the "
+          "job reads cancelled, never complete",
+          (row and row["state"], "cancelled" in ((row or {}).get("error") or ""),
+           js["state"], js["total"], js["cancelled"]),
+          ("CANCELLED", True, "cancelled", 1, 1))
+
+    d403 = SO.classify(error="DexScreener refused (403): Forbidden")
+    h401 = SO.classify(_h.HeliusError("Helius 401: unauthorized"))
+    check("a keyless provider's 403 is a refusal worth retrying; Helius "
+          "refusing its key is QUOTA_OR_KEY, permanent until it is set",
+          ((d403["code"], d403["retryable"], d403["helius"]),
+           (h401["code"], h401["retryable"], h401["helius"])),
+          (("PROVIDER_RATE_LIMITED", True, False),
+           ("QUOTA_OR_KEY", False, True)))
+
+    tsx = io.open("dashboard/web/src/components/ScanProgress.tsx",
+                  encoding="utf-8").read()
+    page = io.open("dashboard/web/src/pages/Discovery.tsx",
+                   encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("the progress panel fetches nothing and guesses no ETA: it draws "
+          "the page's one read",
+          ("useLive" in tsx, bool(re.search(r"\bapi\.", tsx)),
+           "setInterval" in tsx, "gap_seconds" in tsx), (False,) * 4)
+    check("the job and the running scans ride the existing queue read; "
+          "Rescan all is on the page; no client-side ETA",
+          (page.count("useLive"), "queue.data?.job" in page,
+           "queue.data?.scans_running" in page, "<JobProgress" in page,
+           '"Rescan all"' in page, "eta_seconds / 60" in page),
+          (3, True, True, True, True, False))
+    rm = css[css.index(".scan-bar.moving::after"):]
+    check("the bar's motion stops under reduced motion",
+          "@media (prefers-reduced-motion: reduce) {\n  .scan-bar.moving::after"
+          in rm, True)
+
+
+def test_owner_rescan_all_is_one_resumable_job_with_live_progress():
+    """Owner, 2026-10-14 master prompt, 3.3-3.4: a visible Rescan all that
+    revisits previously scanned contracts as ONE persistent background job
+    -- eligible = a supported chain not rescanned recently with a reliable
+    complete result (identical work skipped, and said); live progress
+    (queued / running / paused / completed / partial / failed / cancelled,
+    processed of total, succeeded / failed / partial, holders and traders
+    found, ETA from OBSERVED throughput only, the current blocker); bounded
+    backoff with no retry storm; paused -- never failed -- while the Helius
+    allowance is used up; resumable after a restart; an accurate final
+    summary, and partial is never success. Driven through the REAL worker
+    (`app.discovery_queue_worker`) with the scan stubbed."""
+    import asyncio
+    import inspect
+    import tempfile
+    import time
+    from audit import helius_quota as HQ
+    from data import engine as e
+    from data import store as ds
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "rescan.db"))
+    HQ.reset_for_tests()
+    Q._WAKE = None
+    now = int(time.time())
+
+    def scanned(chain, token, *, ago, outcome=None, link=None):
+        rid = wd.start_run(chain, token, source="DASHBOARD")
+        st = {}
+        if outcome:
+            st["outcome"] = SO.outcome(outcome)
+        if link:
+            st["top_traders"] = link
+        e.execute("UPDATE discovery_runs SET status='done', finished_at=?, "
+                  "started_at=?, stages=?, holders_read=10 WHERE id=?",
+                  (now - ago, now - ago - 5, e.encode(st), rid), write=True)
+        return rid
+    A, B, D = "So" + "a" * 42, "So" + "b" * 42, "So" + "d" * 42
+    C = "0x" + "c" * 40
+    scanned("solana", A, ago=2 * 86400, outcome="COMPLETE",
+            link={"state": "NOT_REQUESTED"})
+    scanned("solana", B, ago=600, outcome="COMPLETE",
+            link={"state": "NOT_REQUESTED"})
+    scanned("ethereum", C, ago=86400, outcome="COMPLETE",
+            link={"state": "UNSUPPORTED"})
+    scanned("solana", D, ago=600)          # recent, but no stored outcome
+    scanned("bnb", "0x" + "e" * 40, ago=86400)
+    got = Q.create_job(all_contracts=True, requested_by="dashboard")
+    check("eligible: old scans and a recent one whose outcome was never "
+          "stored (unknown is not complete); skipped with reasons: a recent "
+          "complete rescan and an unsupported chain",
+          (got["added"], got["skipped_by_reason"]),
+          (3, {"rescanned recently with a complete result": 1,
+               "unsupported chain": 1}))
+    job_id = got["job_id"]
+    again = Q.create_job(all_contracts=True, requested_by="dashboard")
+    check("pressing it again joins the same job and doubles nothing",
+          (again["job_id"], again["joined"], again["added"],
+           again["skipped_by_reason"].get(Q.IN_JOB)),
+          (job_id, True, 0, 3))
+    js = Q.status()["job"]
+    check("and the job's own skips count each contract once, whichever "
+          "press skipped it (pressed twice read '4 skipped' of 5)",
+          (js["skipped"], js["asked"], js["skipped_by_reason"],
+           "_keys" in js["skipped_detail"]),
+          (2, 5, {"rescanned recently with a complete result": 1,
+                  "unsupported chain": 1}, False))
+    check("before anything ran: queued, 0 of 3, and no ETA claimed",
+          (js["state"], js["total"], js["processed"], js["eta_s"],
+           "not enough measurements" in (js["eta_basis"] or "")),
+          ("queued", 3, 0, None, True))
+
+    calls = []
+
+    async def fake(chain, token, **k):
+        calls.append((token, k.get("source"),
+                      (k.get("token_context") or {}).get("rescan_job")))
+        if token == C:
+            return {"ok": False, "run_id": None, "error": "timed out",
+                    "outcome": SO.outcome(SO.TIMEOUT, "the explorer did not "
+                                                      "answer")}
+        rid = wd.start_run(chain, token, source="DASHBOARD")
+        wd.finish_run(rid, counts={"holders_read": 20, "notable": 4},
+                      stages={"outcome": SO.outcome(SO.COMPLETE)})
+        if token == D:
+            # Holders read; its top-traders walk then FAILED: PARTIAL.
+            e.execute("INSERT INTO top_traders_requests(discovery_run_id,"
+                      "chain,token,origin,state,requested_at,error) "
+                      "VALUES(?,?,?,?,?,?,?)",
+                      (rid, chain, token, "RESCAN", "FAILED", now,
+                       "Helius 429 after retries"), write=True)
+        return {"ok": True, "run_id": rid, "outcome": SO.outcome(SO.COMPLETE),
+                "counts": {"holders_read": 20, "notable": 4}}
+    import app as _app
+    real, gap = wd.run_pipeline, Q.GAP_SECONDS
+    wd.run_pipeline, Q.GAP_SECONDS = fake, 0
+
+    async def drive():
+        task = asyncio.ensure_future(_app.discovery_queue_worker())
+        await asyncio.sleep(0.6)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    try:
+        asyncio.run(drive())
+    finally:
+        wd.run_pipeline, Q.GAP_SECONDS = real, gap
+    check("the worker ran every contract as this job's RESCAN",
+          sorted(calls), sorted([(t, "RESCAN", job_id) for t in (A, C, D)]))
+    js = Q.status()["job"]
+    check("live: 2 of 3 processed, 1 complete, 1 partial (its walk failed), "
+          "the timed-out one waiting out its backoff",
+          (js["state"], js["processed"], js["succeeded"], js["partial"],
+           js["remaining"], js["holders"], js["holders_read"]),
+          ("running", 2, 1, 1, 1, 8, 40))
+    check("the blocker is the retry, with when",
+          (js["blocker"]["code"], js["blocker"]["retry_at"] > now,
+           js["blocker"]["helius"]), ("TIMEOUT", True, False))
+    row = e.one("SELECT * FROM discovery_queue WHERE token=?", (C,))
+    check("bounded exponential backoff: attempt 1 waits a minute",
+          (row["state"], row["attempts"], 55 <= row["next_at"] - now <= 65),
+          ("QUEUED", 1, True))
+    for want in (2, 3):
+        e.execute("UPDATE discovery_queue SET next_at=? WHERE token=?",
+                  (now - 1, C), write=True)
+        got_row = Q.claim_next()
+        Q.finish(int(got_row["id"]),
+                 outcome=SO.outcome(SO.TIMEOUT, "the explorer did not answer"))
+        row = e.one("SELECT * FROM discovery_queue WHERE token=?", (C,))
+        check(f"attempt {want}", row["attempts"], want)
+    check("then it gives up, with its reason -- no retry storm",
+          (row["state"], "gave up after 3 attempts" in row["error"]),
+          ("FAILED", True))
+    js = Q.status()["job"]
+    check("the summary: partial, never completed, each failure named",
+          (js["state"], js["succeeded"], js["partial"], js["failed"],
+           sorted(f["code"] for f in js["failures"])),
+          ("partial", 1, 1, 1, ["PARTIAL", "TIMEOUT"]))
+    late = Q.create_job(all_contracts=True, requested_by="dashboard")
+    js = Q.status()["job"]
+    check("a press while the job is still open re-queues none of ITS "
+          "finished contracts (joining is not retrying: it wiped their "
+          "outcomes and ran them twice)",
+          (late["added"], js["processed"], js["partial"], js["failed"]),
+          (0, 3, 1, 1))
+    Q.finalize()
+    frozen = Q.status()["job"]
+    check("a finished job is closed and its summary frozen",
+          (frozen.get("frozen"), frozen["state"], frozen["remaining"]),
+          (True, "partial", 0))
+
+    # RESUME, and PAUSE for the allowance (never fail for it). CHANGED by
+    # the review (2026-10-14): the PARTIAL contract's holders WERE read, so
+    # Retry asks its walk again and never re-reads its holders.
+    back = Q.retry(job_id)
+    check("retry puts the failed contract back in the line and asks the "
+          "partial one's walk again",
+          (back["requeued"], back["rescans"], back["walks"]), (2, 1, 1))
+    F = "So" + "f" * 42
+    Q.enqueue([{"chain": "solana", "token": F}], job_id=job_id)
+    HQ.trip(HQ.ALERT, "max usage reached")
+    try:
+        held = Q.claim_next(skip_chains=("solana",)
+                            if SO.helius_block("holders") else ())
+        check("while the key is blocked only the EVM contract is claimed",
+              held["token"], C)
+        Q.finish(int(held["id"]), outcome=SO.outcome(SO.COMPLETE),
+                 holders=1, holders_read=5)
+        js = Q.status()["job"]
+        check("the job is PAUSED with the owner's Helius sentence, the key's "
+              "env var named and no value",
+              (js["state"], js["blocker"]["code"], js["blocker"]["message"],
+               js["blocker"]["why"], js["eta_s"]),
+              ("paused", "QUOTA_OR_KEY", SO.HELIUS_MESSAGE,
+               "Helius quota exhausted (HELIUS_API_KEY)", None))
+        d = Q.claim_next()
+        Q.finish(int(d["id"]), outcome=SO.classify(
+            HQ.QuotaExhausted(HQ.ALERT)))
+        drow = e.one("SELECT * FROM discovery_queue WHERE token=?", (F,))
+        check("a quota refusal puts the contract back, no attempt counted",
+              (drow["state"], drow["attempts"]), ("QUEUED", 0))
+    finally:
+        HQ.reset_for_tests()
+    # RESTART: a row the dead process held goes back in the line.
+    d = Q.claim_next()
+    check("claimed", d["token"], F)
+    check("recover: RUNNING back to QUEUED", Q.recover(), 1)
+    # A holder scan the dead process left RUNNING is closed honestly.
+    stuck = wd.start_run("solana", "Stuck" + "s" * 39, source="DASHBOARD")
+    e.execute("UPDATE discovery_runs SET started_at=? WHERE id=?",
+              (now - 100, stuck), write=True)
+    check("one interrupted scan closed", wd.close_interrupted(before_ts=now), 1)
+    sr = wd.run(stuck, with_check=False)
+    check("FAILED, outcome INTERNAL_ERROR (retryable), saying why",
+          (sr["status"], sr["outcome"]["code"], sr["outcome"]["retryable"],
+           "interrupted by a restart" in sr["error"]),
+          ("failed", "INTERNAL_ERROR", True, True))
+    check("cancel stops what waits, kept with its reason",
+          (Q.cancel(job_id)["cancelled"], Q.status()["job"]["state"]),
+          (1, "cancelled"))
+
+    # ETA FROM OBSERVED THROUGHPUT: 3 finished in 90s, 2 left -> 60s.
+    Q.clear()
+    toks = ["Eta" + c * 41 for c in "vwxyz"]
+    j2 = Q.create_job([{"chain": "solana", "token": t} for t in toks])
+    for i, t in enumerate(toks[:3]):
+        e.execute("UPDATE discovery_queue SET state='DONE', outcome='COMPLETE', "
+                  "started_at=?, finished_at=? WHERE token=?",
+                  (now - 90, now - 90 + 30 * (i + 1), t), write=True)
+    e.execute("UPDATE discovery_queue SET state='RUNNING', started_at=? "
+              "WHERE token=?", (now - 5, toks[3]), write=True)
+    js = Q.status()["job"]
+    check("the ETA is remaining x observed time per contract, and says so",
+          (js["id"], js["state"], js["eta_s"],
+           (js["eta_basis"] or "").startswith("observed")),
+          (j2["job_id"], "running", 60, True))
+    check("the worker is the code path: it gates Solana on the quota and "
+          "records the outcome code",
+          all(s in inspect.getsource(_app.discovery_queue_worker)
+              for s in ("helius_block", "skip_chains", "outcome=",
+                        "Q.recover()", "close_interrupted", "Q.finalize")),
+          True)
+    from dashboard import api as _api
+    check("Queue selected and Rescan all open the one job",
+          "create_job" in inspect.getsource(_api.discovery_queue_add), True)
 
 
 def test_rescanning_many_contracts_is_a_queue_not_a_burst():
@@ -11651,12 +12198,14 @@ def test_rescanning_many_contracts_is_a_queue_not_a_burst():
           e.scalar("SELECT COUNT(*) AS n FROM discovery_queue WHERE token=?",
                    ("0x" + "a" * 40,), default=0), 1)
 
-    # THE WAIT IS STATED. A queue that shows a count and not a time
-    # leaves somebody refreshing to find out.
+    # THE WAIT IS STATED -- and CHANGED by the master prompt (2026-10-14,
+    # 3.3): the ETA comes from OBSERVED throughput only, so before a single
+    # contract has finished there is none (it was waiting x the gap, a
+    # guess that ignored how long a scan takes).
     st = Q.status()
     check("it says how many are waiting", st["waiting"], 4)
-    check("and roughly how long that takes",
-          st["eta_seconds"], 4 * Q.GAP_SECONDS)
+    check("and claims no ETA before anything was measured",
+          st["eta_seconds"], None)
 
     # ONE AT A TIME, and claimed so two workers cannot take the same row.
     a = Q.claim_next()
@@ -12084,6 +12633,1392 @@ def _dorm_pages(who, tok, stamps):
         pages[None if i == 0 else f"c{i}"] = (
             [tx], f"c{i + 1}" if i + 1 < len(txs) else None)
     return pages
+
+
+def test_owner_the_trader_pool_is_exactly_the_unique_wallets_it_claims():
+    """Owner, 2026-10-14 master prompt, section 5: "the trader candidate
+    pool must be EXACTLY the number of UNIQUE wallets it claims: 30 by
+    default, 100 when VERIFIED current market cap > $50M". The pool was
+    the UNION of top N by total, top N by realised and top N by return % --
+    up to N + 60 wallets under a "top 30" heading. `interleave` takes the
+    best not-yet-taken wallet of each ranking IN TURN until N; a wallet two
+    rankings share is taken once; fewer only when the rankings hold fewer.
+    Through the walk's own call (`top_traders.run` -> `rank`), its stored
+    result, the Discovery panel block, the /toptraders card and the served
+    rule -- and an OLDER union walk keeps the words that were true of it."""
+    import asyncio
+    import inspect
+    import io
+    from audit import render
+    from dashboard import api as _api
+    from services import top_traders as tt
+    from services import wallet_discovery as wd
+
+    def R(*ws):
+        return [{"wallet": w} for w in ws]
+    rankings = (("total", R("a", "b", "c", "d", "e")),
+                ("realised", R("b", "f", "g")),
+                ("return", R("h", "a", "i")))
+    got = tt.interleave(5, rankings)
+    check("five unique wallets, taken in turn: total, realised, return, "
+          "total, realised -- a shared wallet once, by the first to reach it",
+          got, {"a": "total", "b": "realised", "h": "return",
+                "c": "total", "f": "realised"})
+    check("never more than asked, fewer only when the rankings run out",
+          (len(tt.interleave(30, rankings)), tt.interleave(0, rankings)),
+          (9, {}))
+
+    os.environ.pop("HELIUS_API_KEY", None)
+    _fresh_store().setup()
+    tt._ACTIVE.clear()
+    txs, _who = _tt_history()
+    restore = _tt_stub(txs)
+    try:
+        res = asyncio.run(tt.run("solana", _TT_MINT, source="TELEGRAM"))
+    finally:
+        restore()
+    rows = res.get("rows") or []
+    wallets = [r["wallet"] for r in rows]
+    check("the walk's pool is at most its cap, every wallet once, the rule "
+          "stored, and each ranking's takes add up to it",
+          (len(rows) <= res.get("candidate_cap"), len(wallets) == len(set(wallets)),
+           res.get("pool_rule"),
+           (res.get("by_total") or 0) + (res.get("realised_extra") or 0)
+           + (res.get("return_extra") or 0) == len(rows)),
+          (True, True, "interleaved", True))
+    check("the history overflows the pool, so the pool is EXACTLY 30",
+          (res.get("candidate_cap"), len(rows)), (30, 30))
+    stored = tt.result(res["run_id"], with_quality=False) or {}
+    blk = wd._walk_block(res["run_id"], {"chain": "solana"}, holders=set())
+    check("the stored walk and the Discovery panel say how it was filled",
+          (stored.get("pool_rule"), blk.get("pool_rule"),
+           "unique wallets, taken in turn" in (stored.get("note") or "")),
+          ("interleaved", "interleaved", True))
+    check("the /toptraders card says the pool is taken in turn",
+          "30 in turn by total, realised, return %"
+          in render.top_traders_card(res, 0), True)
+    old = {"by_total": 30, "realised_extra": 9, "realised_cap": 30,
+           "rank_basis": "total"}
+    check("a walk stored under the union keeps its own words, never the new "
+          "rule",
+          (tt.pool_rule_of(old), "kept beside" in tt.pool_sentence(old, 30),
+           tt.pool_rule_of({}), tt.pool_sentence({}, 30)),
+          ("union", True, None, ""))
+    rule = _api._top_traders_pool_rule()
+    check("the served rule names the interleave, never a union bound",
+          (rule.get("rule"), "realised_extra_max" in rule,
+           "return_extra_max" in rule), ("interleaved", False, False))
+    src = io.open("dashboard/web/src/pages/Discovery.tsx",
+                  encoding="utf-8").read()
+    check("the Discovery panel reads 'N of top 30' for an interleaved walk",
+          ('d.pool_rule === "interleaved"' in src
+           and "of top ${num(d.candidate_cap)}" in src), True)
+    check("and rank takes no union bounds any more",
+          "realised_limit" in inspect.signature(tt.rank).parameters, False)
+
+
+def test_owner_rescan_walks_yield_to_people_and_wait_out_a_used_up_allowance():
+    """Master prompt 2026-10-14, 3.4: Rescan all walks every contract's top
+    traders, one walk at a time as today -- but forty-one bulk asks must
+    never hold a person's /scan (a person's ask is claimed first and never
+    queues behind a bulk one), their traders join the backfill's line
+    behind every person's scan (as a winner walk's do), and "while the
+    Helius quota is exhausted the job pauses with that reason and resumes
+    when the quota recovers (do not mark contracts failed for it)": a walk
+    refused by the allowance puts its asks back in the line, and the drain
+    claims nothing while the key is blocked."""
+    import asyncio
+    from audit import helius_quota as HQ
+    from data import engine as e
+    from services import top_traders as TT, top_traders_queue as Q
+    from services import wallet_backfill as WB, wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("HELIUS_BACKFILL_API_KEY", None)
+    _fresh_store().setup()
+    HQ.reset_for_tests()
+    TT._ACTIVE.clear()
+    bulk_tok, person_tok = "Rs" + "a" * 42, "Ps" + "b" * 42
+    r_bulk = wd.start_run("solana", bulk_tok)
+    r_person = wd.start_run("solana", person_tok)
+    Q.enqueue(r_bulk, "solana", bulk_tok, origin=Q.RESCAN)
+    Q.enqueue(r_person, "solana", person_tok, origin=Q.SCAN)
+    check("a bulk ask never counts as ahead of a person's",
+          (Q.waiting(), Q.waiting(ahead_of=Q.SCAN),
+           Q.waiting(ahead_of=Q.RESCAN)), (2, 1, 2))
+    first = Q.claim_next()
+    check("the person's ask is claimed first, though asked later",
+          first["discovery_run_id"], r_person)
+    # A walk refused by the allowance: its ask goes back in the line.
+    bulk = Q.claim_next()
+    walk = TT.open_run("solana", bulk_tok, source=Q.RESCAN)
+    wd.finish_run(walk, counts={}, status=wd.FAILED,
+                  error=HQ.reason(HQ.ALERT))
+    e.execute("UPDATE top_traders_requests SET walk_run_id=? WHERE id=?",
+              (walk, int(bulk["id"])), write=True)
+    Q.walk_finished(walk)
+    row = Q.for_run(r_bulk) or {}
+    link = (wd.run(r_bulk, with_check=False) or {}).get("stages") or {}
+    check("not failed for the quota: QUEUED again, unlinked, and the run "
+          "says it waits for the allowance",
+          (row.get("state"), row.get("walk_run_id"),
+           (link.get("top_traders") or {}).get("state"),
+           "Helius allowance" in str((link.get("top_traders") or {}).get("why"))),
+          ("QUEUED", None, "QUEUED", True))
+    # While the key is blocked the drain claims nothing and says why.
+    HQ.trip(HQ.ALERT, "max usage reached")
+    try:
+        out = asyncio.run(Q.drain())
+        check("the drain is paused with the reason, the ask still queued, "
+              "no walk started",
+              (str(out.get("paused") or "").startswith(HQ.REASON),
+               (Q.for_run(r_bulk) or {}).get("state"), TT.busy()),
+              (True, "QUEUED", False))
+    finally:
+        HQ.reset_for_tests()
+    # A Rescan walk's traders go behind every person's scan.
+    seen = []
+    real = WB.request
+
+    def spy(chain, wallet, **k):
+        seen.append(k.get("winner"))
+        return {"state": "QUEUED"}
+    WB.request = spy
+    try:
+        TT.adopt(walk, "solana", bulk_tok, [{"wallet": "Tr" + "c" * 42,
+                                              "rank": 1}],
+                 origin={"origin": Q.RESCAN})
+    finally:
+        WB.request = real
+    check("a Rescan walk's traders join the line behind people", seen, [True])
+
+
+# ---------------------------------------------------------------------------
+# The adversarial review of Discovery reliability (2026-10-14): one test per
+# defect, each through the call the product makes.
+
+def _rv_worker(seconds: float = 0.4) -> None:
+    """Run the REAL re-scan worker (`app.discovery_queue_worker`) for a
+    moment with no gap between scans, then stop it."""
+    import asyncio
+    import app as _app
+    from services import discovery_queue as Q
+    gap = Q.GAP_SECONDS
+    Q.GAP_SECONDS = 0
+    Q._WAKE = None
+
+    async def drive():
+        task = asyncio.ensure_future(_app.discovery_queue_worker())
+        await asyncio.sleep(seconds)
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    try:
+        asyncio.run(drive())
+    finally:
+        Q.GAP_SECONDS = gap
+
+
+def _rv_store(name: str):
+    import tempfile
+    from data import store as ds
+    from services import discovery_queue as Q
+    from audit import helius_quota as HQ
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), name))
+    HQ.reset_for_tests()
+    Q._WAKE = None
+
+
+def _rv_explorer_failures() -> dict:
+    """The EVM explorer's OWN exceptions, raised by the real code: the
+    holder read giving up with nothing answered, `get_token` refused (503)
+    and `get_token` answered 404 on both endpoints."""
+    import asyncio
+    import httpx
+    from audit import chains, evm
+    base = chains.BY_KEY["base"]
+    ca = "0x" + "4" * 40
+    out = {}
+    x = evm.EvmChain(None, base)
+    try:
+        asyncio.run(x.get_holders(ca, deadline=-1))
+    except Exception as e:                                   # noqa: BLE001
+        out["holders_refused"] = e
+
+    def raising(code):
+        async def _scan(path, *a, **k):
+            req = httpx.Request("GET", "https://base.blockscout.com/api/v2"
+                                + path)
+            raise httpx.HTTPStatusError(
+                f"Server error '{code}'", request=req,
+                response=httpx.Response(code, request=req))
+        return _scan
+    for code, key in ((503, "token_refused"), (404, "token_missing")):
+        y = evm.EvmChain(None, base)
+        y._scan = raising(code)
+        try:
+            asyncio.run(y.get_token(ca))
+        except Exception as e:                               # noqa: BLE001
+            out[key] = e
+    return out
+
+
+def test_review_discovery_an_evm_explorer_refusal_is_never_filed_as_an_invalid_address():
+    """Defect 4, the worst. `_INVALID` held the bare words "not a token",
+    and `audit/evm.py`'s holder refusal reads "...that is the explorer
+    refusing, not a token with no holders. Worth trying again" -- so Base's
+    routine Blockscout refusal came out INVALID_ADDRESS, permanent: the job
+    failed the contract at once ("permanent: asking again changes
+    nothing"), the route answered 400 and the contract's row said "invalid
+    address". A provider refusal is never a verdict (evm-chains.md). Through
+    the explorer's own raise, `run_pipeline` and the REAL worker."""
+    import asyncio
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    _rv_store("rv4.db")
+    got = _rv_explorer_failures()
+    refusal = got.get("holders_refused")
+    check("the explorer's own holder refusal is what the code raises",
+          "not a token with no holders" in str(refusal), True)
+    oc = SO.classify(refusal)
+    check("classified as a provider refusal, retryable -- never an invalid "
+          "address", (oc["code"], oc["retryable"], oc["helius"]),
+          ("PROVIDER_RATE_LIMITED", True, False))
+    check("and no bare 'not a token' is left among the invalid words",
+          "not a token" in SO._INVALID, False)
+    tok = "0x" + "4" * 40
+
+    async def fake_read(chain, token, *, client=None):
+        raise refusal
+    real = wd.read_holders_and_token
+    wd.read_holders_and_token = fake_read
+    try:
+        out = asyncio.run(wd.run_pipeline("base", tok))
+        r = wd.run(out["run_id"], with_check=False)
+        check("the route's call: 503, a refusal, retryable; the run stores "
+              "the same outcome -- never 400 'invalid address'",
+              (out["status"], out["outcome"]["code"],
+               out["outcome"]["retryable"], r["outcome"]["code"]),
+              (503, "PROVIDER_RATE_LIMITED", True, "PROVIDER_RATE_LIMITED"))
+        job = Q.create_job([{"chain": "base", "token": tok}])
+        check("queued", job["added"], 1)
+        _rv_worker(0.4)
+    finally:
+        wd.read_holders_and_token = real
+    row = e.one("SELECT * FROM discovery_queue WHERE token=?", (tok,))
+    check("the worker backs it off to ask again -- QUEUED, one attempt, "
+          "retryable -- never FAILED as permanent",
+          (row["state"], row["attempts"], row["outcome"], row["retryable"]),
+          ("QUEUED", 1, "PROVIDER_RATE_LIMITED", 1))
+    js = Q.status()["job"]
+    check("and the job's blocker is the retry, labelled as a refusal",
+          (js["blocker"]["code"], js["blocker"]["label"], js["failed"]),
+          ("PROVIDER_RATE_LIMITED", "provider refused", 0))
+
+
+def test_final_review_a_leading_status_or_an_rpc_code_is_a_refusal_and_a_cancel_race_strands_nothing():
+    """The final Discovery review, 2026-10-14. (1) Narrowing the bare status
+    number (so "the top 500 holders" is not a refusal) also turned the two
+    real shapes a provider's status takes into INTERNAL_ERROR, our own
+    failure: providers/core.py's "503: upstream connect error" (and "403:
+    <html>Cloudflare") and a JSON-RPC "{'code': 429, ...}". (2) A Cancel
+    from another tab between create_job's active-job read and its enqueue
+    left the new rows QUEUED under a cancelled job: never claimed, never
+    retried. create_job re-reads the job after the rows exist."""
+    from services import scan_outcome as SO
+    from services import discovery_queue as DQ
+    from data import engine
+    for text, code in (("503: upstream connect error", SO.PROVIDER_RATE_LIMITED),
+                       ("RuntimeError: 502: bad things", SO.PROVIDER_RATE_LIMITED),
+                       ("eth_getLogs: {'code': 429, 'message': 'exceeded limit'}",
+                        SO.PROVIDER_RATE_LIMITED),
+                       ("could not rank the top 500 holders: KeyError 'x'",
+                        SO.INTERNAL_ERROR),
+                       ("value 500 out of range", SO.INTERNAL_ERROR)):
+        got = SO.classify(error=text)
+        check(f"{text[:40]!r} -> {code}", got.get("code"), code)
+    check("a keyless 403 lead is a retryable refusal, never a key problem",
+          (SO.classify(error="403: <html>Cloudflare").get("code") != SO.QUOTA_OR_KEY,
+           bool(SO.classify(error="403: <html>Cloudflare").get("retryable"))),
+          (True, True))
+    _fresh_store()
+    real_enqueue = DQ.enqueue
+
+    def cancel_then_enqueue(items, **kw):
+        # The other tab's Cancel lands after create_job read the active job.
+        DQ.cancel(kw["job_id"])
+        return real_enqueue(items, **kw)
+    DQ.enqueue = cancel_then_enqueue
+    try:
+        got = DQ.create_job([{"chain": "solana",
+                              "token": "So1Race" + "r" * 37}], requested_by="qa")
+    finally:
+        DQ.enqueue = real_enqueue
+    jid = got.get("job_id")
+    row = engine.one("SELECT state FROM discovery_queue WHERE job_id=?", (jid,))
+    check("the raced row is CANCELLED (retryable), never QUEUED under a cancelled job",
+          (row or {}).get("state"), DQ.CANCELLED)
+    back = DQ.retry(jid)
+    check("and Retry takes it back", int((back or {}).get("requeued") or 0) >= 1, True)
+
+
+def test_review_discovery_a_provider_5xx_is_a_refusal_and_a_missing_contract_is_invalid():
+    """Defect 5: provider failures read "internal error" -- OUR failure.
+    `ExplorerDown` ("...is not answering right now"), "HTTP 500 Internal
+    Server Error" and "502 Bad Gateway" came out INTERNAL_ERROR (`_RATE`
+    knew only 503); and "That contract does not answer on Base." -- the
+    explorer ANSWERING 404 on both endpoints -- was INTERNAL_ERROR retried
+    three times when there is no contract there. Through the explorer's
+    own raises and `run_pipeline`."""
+    import asyncio
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    from data import engine as e
+    _rv_store("rv5.db")
+    got = _rv_explorer_failures()
+    C = SO.classify
+    down, missing = C(got["token_refused"]), C(got["token_missing"])
+    check("the explorer refusing get_token (503 -> ExplorerDown) is a "
+          "refusal; answering 404 is an invalid address, permanent",
+          ((type(got["token_refused"]).__name__, down["code"],
+            down["retryable"]),
+           (missing["code"], missing["retryable"])),
+          (("ExplorerDown", "PROVIDER_RATE_LIMITED", True),
+           ("INVALID_ADDRESS", False)))
+    texts = ["Server error '500 Internal Server Error' for url "
+             "'https://base.blockscout.com/api/v2/tokens/x'",
+             "HTTPStatusError: Server error '502 Bad Gateway' for url 'x'",
+             "Helius 502: <html>bad gateway</html>",
+             "upstream answered (504) gateway timeout",
+             "Service Unavailable"]
+    check("a 5xx in any spelling is a provider refusal, retryable",
+          [(C(error=t)["code"], C(error=t)["retryable"]) for t in texts],
+          [("PROVIDER_RATE_LIMITED", True)] * len(texts))
+    check("a number that merely contains 500 is not a status; our own bug "
+          "stays ours",
+          (C(error="KeyError: 'rank' after reading 1500 holders")["code"],
+           C(KeyError("stages"))["code"]),
+          ("INTERNAL_ERROR", "INTERNAL_ERROR"))
+    tok = "0x" + "5" * 40
+
+    async def fake_read(chain, token, *, client=None):
+        raise got["token_missing"]
+    real = wd.read_holders_and_token
+    wd.read_holders_and_token = fake_read
+    try:
+        out = asyncio.run(wd.run_pipeline("base", tok))
+        Q.create_job([{"chain": "base", "token": tok}])
+        _rv_worker(0.4)
+    finally:
+        wd.read_holders_and_token = real
+    row = e.one("SELECT * FROM discovery_queue WHERE token=?", (tok,))
+    check("no contract there: the route says 400 INVALID_ADDRESS and the job "
+          "fails it at once, never three retries",
+          (out["status"], out["outcome"]["code"], row["state"],
+           row["attempts"], row["outcome"]),
+          (400, "INVALID_ADDRESS", "FAILED", 0, "INVALID_ADDRESS"))
+
+
+def test_review_discovery_a_walk_cut_short_by_a_refusal_is_partial_never_complete():
+    """Defect 6: `walk_solana` returns OK with `coverage.stopped` when a
+    refusal stopped it part-way, so the request ended DONE; `walk_links`
+    read only the request state and `combine` mapped DONE to the holder
+    outcome -- the contract read COMPLETE and Rescan all skipped it for 6h
+    as "rescanned recently with a complete result". Through the REAL walk
+    (`top_traders.run`, the signature walk refused on its second block),
+    the job's progress, the contract list and the next press; and a Rescan
+    ask never takes that cut-short walk back as its answer."""
+    import asyncio
+    from providers import solana_history as sh
+    from providers.core import Result
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import top_traders as TT, top_traders_queue as TQ
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_API_KEY", None)
+    os.environ.pop("HELIUS_BACKFILL_API_KEY", None)
+    _rv_store("rv6.db")
+    TT._ACTIVE.clear()
+    txs, _who = _tt_history()
+    restore = _tt_stub(txs, more=True)
+    first_block = sh.signature_block
+
+    async def refusing(addr, *, before=None, limit=1000):
+        if before:
+            return Result("rate_limited", None, provider="helius",
+                          why="Helius 429: rate limited")
+        return await first_block(addr, before=before, limit=limit)
+    sh.signature_block = refusing
+    try:
+        walk = asyncio.run(TT.run("solana", _TT_MINT, source="TELEGRAM"))
+    finally:
+        restore()
+    cov = walk.get("coverage") or {}
+    check("the walk's writer stores it as OK with the refusal in coverage",
+          (walk.get("state"), bool(cov.get("stopped")), cov.get("complete"),
+           len(walk.get("rows") or []) > 0), ("OK", True, False, True))
+    scan = wd.start_run("solana", _TT_MINT, source="DASHBOARD")
+    wd.finish_run(scan, counts={"holders_read": 30, "notable": 4},
+                  stages={"outcome": SO.of_holders(30)})
+    TQ.record_started(scan, "solana", _TT_MINT, origin=TQ.RESCAN,
+                      walk_run_id=walk["run_id"], reused=True)
+    link = wd.walk_links([scan])[scan]
+    check("the request reads DONE, and walk_links says it was cut short",
+          (link["state"], bool(link.get("stopped"))), ("DONE", True))
+    row = {r["id"]: r for r in wd.recent_contracts(limit=5)["rows"]}[scan]
+    check("the contract is PARTIAL on the list, retryable, saying why",
+          (row["contract_outcome"]["code"],
+           row["contract_outcome"]["retryable"],
+           "cut short" in row["contract_outcome"]["why"]),
+          ("PARTIAL", True, True))
+    job = Q.create_job([{"chain": "solana", "token": _TT_MINT}])
+    check("Rescan all does NOT skip it as recently complete",
+          (job["added"], Q.FRESH_COMPLETE in job["skipped_by_reason"]),
+          (1, False))
+    qrow = Q.claim_next()
+    Q.finish(int(qrow["id"]), run_id=scan, outcome=SO.of_holders(30),
+             holders=4, holders_read=30)
+    js = Q.status()["job"]
+    check("the job counts it partial, never complete",
+          (js["succeeded"], js["partial"], js["state"]), (0, 1, "partial"))
+    check("a Rescan ask never reuses the cut-short walk; a person's ask "
+          "still may",
+          (TT.recent_run("solana", _TT_MINT, complete_only=True),
+           (TT.recent_run("solana", _TT_MINT) or {}).get("id")),
+          (None, walk["run_id"]))
+    again = wd.start_run("solana", _TT_MINT, source="DASHBOARD")
+    TQ.enqueue(again, "solana", _TT_MINT, origin=TQ.RESCAN)
+    ask = TQ.claim_next()
+    real_spawn = TT.spawn
+    TT.spawn = lambda *a, **k: None
+    try:
+        started = TQ.start_one(ask)
+    finally:
+        TT.spawn = real_spawn
+        TT.release("solana", _TT_MINT)
+    check("through the drain's own start: a new walk, not the cut-short one",
+          (started, (TQ.for_run(again) or {}).get("walk_run_id")
+           != walk["run_id"]), ("started", True))
+
+
+def test_review_discovery_rescan_all_revisits_contracts_whose_every_scan_failed():
+    """Defect 1: Rescan all read `all_scanned_contracts` -- contracts with a
+    FINISHED scan -- so a contract whose every scan failed was never
+    revisited: every Solana /scan made while production's Helius allowance
+    was used up, the very contracts a rescan exists for. Now the contracts
+    whose newest holder scan FAILED for a reason worth asking again join
+    the job; a permanent failure (a mint that does not exist) does not.
+    Through the Telegram /scan's own writer (`record_scan`) and the press
+    (`create_job(all_contracts=True)`)."""
+    import time
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    _rv_store("rv1.db")
+    now = int(time.time())
+    quota, bogus, fine = ("Fq" + c * 42 for c in "qbf")
+    wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana",
+                   token=quota, error="HeliusQuotaExhausted: Helius quota "
+                                      "exhausted (HELIUS_API_KEY)")
+    wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana",
+                   token=bogus, error="ValueError: That mint does not exist "
+                                      "on Solana mainnet.")
+    rid = wd.start_run("solana", fine, source="DASHBOARD")
+    wd.finish_run(rid, counts={"holders_read": 9, "notable": 1},
+                  stages={"outcome": SO.of_holders(9),
+                          "top_traders": {"state": "NOT_REQUESTED"}})
+    e.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
+              (now - 2 * 86400, rid), write=True)
+    check("the list (finished scans) holds only the one that finished",
+          [r["token"] for r in wd.all_scanned_contracts()], [fine])
+    failed = wd.retryable_failed_contracts()
+    check("the failed-only contracts worth asking again: the quota one, "
+          "never the mint that does not exist",
+          [(f["token"], f["outcome"]) for f in failed],
+          [(quota, "QUOTA_OR_KEY")])
+    got = Q.create_job(all_contracts=True, requested_by="dashboard")
+    queued = sorted(r["token"] for r in e.query(
+        "SELECT token FROM discovery_queue WHERE job_id=?", (got["job_id"],)))
+    check("Rescan all takes it -- and says how many it took that way",
+          (got["added"], got["failed_only"], queued),
+          (2, 1, sorted([quota, fine])))
+
+
+def test_review_discovery_a_provider_refusal_holds_its_chain_until_the_backoff_ends():
+    """Defect 2: only the failed ROW backed off; 20s later the worker
+    claimed the next contract on the same provider. Through a Base
+    Blockscout outage (503 to every call for 40+ minutes) or a Helius 429
+    burst, every contract burned its three attempts and ended FAILED. Now a
+    row that ends on a provider refusal or timeout holds its CHAIN until
+    its own retry time, and other chains carry on. Through the REAL worker."""
+    import time
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    _rv_store("rv2.db")
+    now = int(time.time())
+    b1, b2, b3 = ("0x" + c * 40 for c in "abc")
+    sol = "Sh" + "s" * 42
+    Q.create_job([{"chain": "base", "token": t} for t in (b1, b2, b3)]
+                 + [{"chain": "solana", "token": sol}])
+    calls = []
+
+    async def fake(chain, token, **k):
+        calls.append(token)
+        if chain == "base":
+            return {"ok": False, "run_id": None, "error": "503",
+                    "outcome": SO.classify(error="Server error '503 Service "
+                                                 "Unavailable' for url x")}
+        return {"ok": True, "run_id": None, "outcome": SO.of_holders(5),
+                "counts": {"holders_read": 5, "notable": 1}}
+    real = wd.run_pipeline
+    wd.run_pipeline = fake
+    try:
+        _rv_worker(0.5)
+    finally:
+        wd.run_pipeline = real
+    check("one Base contract asked the refusing explorer; the other two "
+          "were held back, and the Solana one carried on",
+          sorted(calls), sorted([b1, sol]))
+    cool = Q.cooling_chains()
+    check("Base is cooling until the failed row's own retry time",
+          (list(cool), 55 <= cool.get("base", 0) - now <= 65), (["base"], True))
+    untouched = e.query("SELECT state, attempts FROM discovery_queue WHERE "
+                        "token IN (?,?)", (b2, b3))
+    check("the held contracts spent no attempt",
+          [(r["state"], r["attempts"]) for r in untouched],
+          [("QUEUED", 0), ("QUEUED", 0)])
+    blk = Q.status()["job"]["blocker"] or {}
+    check("and the job's blocker says so: the refusal, and two more held on "
+          "Base until it cools",
+          (blk.get("code"), "2 more held on base" in (blk.get("why") or "")),
+          ("PROVIDER_RATE_LIMITED", True))
+    check("claim_next itself respects the hold (any caller)",
+          Q.claim_next(), None)
+    e.execute("UPDATE discovery_queue SET next_at=? WHERE token=?",
+              (now - 1, b1), write=True)
+    check("once the backoff has run out the chain is free again",
+          (Q.cooling_chains(), (Q.claim_next() or {}).get("chain")),
+          ({}, "base"))
+    # Giving up does not release the provider at once: the gave-up row
+    # keeps the backoff it would have waited.
+    row = e.one("SELECT id FROM discovery_queue WHERE state='RUNNING'")
+    e.execute("UPDATE discovery_queue SET attempts=? WHERE id=?",
+              (Q.MAX_ATTEMPTS - 1, int(row["id"])), write=True)
+    Q.finish(int(row["id"]), outcome=SO.classify(
+        error="Server error '503 Service Unavailable'"))
+    gave = e.one("SELECT state, next_at FROM discovery_queue WHERE id=?",
+                 (int(row["id"]),))
+    check("a contract that gave up still holds its chain for the backoff",
+          (gave["state"], "base" in Q.cooling_chains(),
+           Q.claim_next()), ("FAILED", True, None))
+
+
+def test_review_discovery_the_trader_pool_takes_only_profitable_turns():
+    """Defect 3: in strict turns, once the profitable sellers ran out the
+    realised and return turns took LOSING wallets (a $-80 seller "top
+    realised P&L on this token") and pushed out positive-total traders the
+    old union always kept. Only a realised profit and a positive return
+    take those turns now; a ranking with nothing positive left gives its
+    turns to the others. Through the REAL walk (`top_traders.run`)."""
+    import asyncio
+    from services import top_traders as TT
+    os.environ.pop("HELIUS_API_KEY", None)
+    _fresh_store().setup()
+    TT._ACTIVE.clear()
+    t0 = 1_760_000_000
+    H = [_tt_wallet(i) for i in range(40)]            # paper gains, never sold
+    W = [_tt_wallet(100 + i) for i in range(3)]       # sold at a profit
+    L = [_tt_wallet(200 + i) for i in range(10)]      # sold at a loss
+    late = [_tt_wallet(300 + i) for i in range(5)]    # set the mark: $1.00
+    txs = []
+    for i, w in enumerate(H):                          # $0.01 a token
+        txs.append(_tt_tx(f"h{i}", t0 + 100 + i, w, "buy", 1000, sol=0.1))
+    for i, w in enumerate(W):                          # +$40 realised
+        txs.append(_tt_tx(f"w{i}a", t0 + 200 + i, w, "buy", 1000, sol=0.1))
+        txs.append(_tt_tx(f"w{i}b", t0 + 5000 + i, w, "sell", 1000, sol=0.5))
+    for i, w in enumerate(L):                          # -$80 realised
+        txs.append(_tt_tx(f"l{i}a", t0 + 300 + i, w, "buy", 1000, sol=1.0))
+        txs.append(_tt_tx(f"l{i}b", t0 + 5100 + i, w, "sell", 1000, sol=0.2))
+    for i, w in enumerate(late):                       # the newest trades
+        txs.append(_tt_tx(f"z{i}", t0 + 10_000 + i, w, "buy", 100, sol=1.0))
+    txs.sort(key=lambda t: -t["timestamp"])
+    restore = _tt_stub(txs)
+    try:
+        res = asyncio.run(TT.run("solana", _TT_MINT, source="TELEGRAM"))
+    finally:
+        restore()
+    rows = {r["wallet"]: r for r in res.get("rows") or []}
+    check("the pool is exactly 30: the 3 profitable sellers and 27 paper "
+          "gains -- no loser",
+          (len(rows), sum(w in rows for w in W), sum(w in rows for w in H),
+           sum(w in rows for w in L)), (30, 3, 27, 0))
+    realised_takes = [r for r in rows.values() if r.get("kept_for") == "realised"]
+    check("every wallet the realised ranking took made money",
+          (len(realised_takes),
+           all((r.get("realised_usd") or 0) > 0 for r in realised_takes)),
+          (3, True))
+    check("and none is called a top realised result it is not",
+          all("top realised" not in " ".join(
+              r.get("selected_because") or [TT._because(r, 30)])
+              for r in rows.values() if (r.get("realised_usd") or 0) <= 0),
+          True)
+    check("the takes add up to the pool",
+          (res.get("by_total"), res.get("realised_extra"),
+           res.get("return_extra")), (27, 3, 0))
+
+
+def test_review_discovery_a_persons_walk_is_never_counted_behind_rescan_asks():
+    """Defect 7: `position` counted every QUEUED ask ahead by time, while
+    `claim_next` serves a person's ask before every Rescan one -- so a
+    person's walk queued behind 40 Rescan asks read "#41 in line" while it
+    was next. And a queued walk always said "waiting for the walk running
+    now", even while the drain was paused for the used-up Helius allowance
+    and nothing ran. Through `_walk_status` (the run page's Top traders
+    panel reads it)."""
+    import time
+    from audit import helius_quota as HQ
+    from data import engine as e
+    from services import top_traders as TT, top_traders_queue as TQ
+    from services import wallet_discovery as wd
+    os.environ.pop("HELIUS_BACKFILL_API_KEY", None)
+    _rv_store("rv7.db")
+    TT._ACTIVE.clear()
+    now = int(time.time())
+    bulk = []
+    for i in range(4):
+        tok = "Bk" + chr(ord("a") + i) * 42
+        rid = wd.start_run("solana", tok)
+        TQ.enqueue(rid, "solana", tok, origin=TQ.RESCAN)
+        bulk.append(rid)
+    e.execute("UPDATE top_traders_requests SET requested_at=?", (now - 600,),
+              write=True)
+    person_tok = "Pk" + "p" * 42
+    person = wd.start_run("solana", person_tok)
+    TQ.enqueue(person, "solana", person_tok, origin=TQ.SCAN)
+
+    def status(rid):
+        r = e.one("SELECT id, chain, token, stages FROM discovery_runs "
+                  "WHERE id=?", (rid,))
+        return wd._walk_status(rid, r)
+    p = status(person)
+    check("the person's walk is first in line, as the drain will serve it",
+          (p["state"], p["position"], (TQ.claim_next() or {})
+           .get("discovery_run_id")), ("queued", 1, person))
+    e.execute("UPDATE top_traders_requests SET state='QUEUED', started_at=NULL "
+              "WHERE discovery_run_id=?", (person,), write=True)
+    check("each Rescan ask sits behind every person's, then by time",
+          [status(r)["position"] for r in bulk], [2, 3, 4, 5])
+    check("with nothing running and the key fine, it never claims a walk is "
+          "running", "running now" in (p["why"] or ""), False)
+    HQ.trip(HQ.ALERT, "max usage reached")
+    try:
+        held = status(person)
+    finally:
+        HQ.reset_for_tests()
+    check("while the allowance is used up the reason is the quota, naming "
+          "the key's variable and never a value",
+          (held["why"].startswith("paused:"), "HELIUS_API_KEY" in held["why"],
+           "running now" in held["why"]), (True, True, False))
+
+
+def test_review_discovery_the_pool_words_state_the_count_not_the_cap():
+    """Defect 8: the pool can hold fewer than N when a token has fewer
+    traders with a P&L, yet the card printed "30 in turn by total, realised,
+    return %" under "RANKED 1–3 OF 3" (the repo's own fixture), the walk's
+    note said "the top 30 unique wallets" and Discovery said "exactly 30
+    unique wallets" beside a 12-row title. Through the card fixture, the
+    walk's stored note and the page source."""
+    import io
+    import re
+    from audit import render
+    from services import top_traders as TT
+    from tools import card_fixtures as fx
+    text = fx._panel("top_traders")
+    text = text[0] if isinstance(text, tuple) else text
+    check("the fixture's card says the 3 it holds, up to 30 -- never '30 in "
+          "turn' over three rows",
+          ("RANKED 1–3 OF 3" in text,
+           "3 in turn by total, realised, return % (up to 30)." in text,
+           "30 in turn" in text), (True, True, False))
+    tt = {"pool_rule": TT.POOL_RULE, "return_min_cost_usd": 250.0}
+    check("the walk's sentence: the count it holds, up to its cap; a full "
+          "pool keeps 'the top N'",
+          ("3 unique wallets (of up to 30" in TT.pool_sentence(tt, 30, 3),
+           "the top 30 unique wallets" in TT.pool_sentence(tt, 30, 30)),
+          (True, True))
+    src = io.open("services/top_traders.py", encoding="utf-8").read()
+    check("and the stored note passes the rows it holds",
+          "pool_sentence(tt, cap, len(rows))" in src, True)
+    page = io.open("dashboard/web/src/pages/Discovery.tsx",
+                   encoding="utf-8").read()
+    check("the page words the pool by its count (`poolWords`), never "
+          "'exactly <cap> unique wallets' alone",
+          (page.count("poolWords(") >= 2,
+           bool(re.search(r"exactly \$\{d\.candidate_cap\} unique", page)),
+           bool(re.search(r"exactly the top \$\{run\.top_traders", page))),
+          (True, False, False))
+
+
+def test_review_discovery_a_press_with_nothing_to_do_opens_no_job():
+    """Defect 9: a press with nothing eligible opened a job anyway; it
+    finalized at once as "completed -- Finished: 0 of 0 contracts rescanned
+    with a complete result" in green and replaced the previous job's
+    summary and its Retry button. Now no job is opened: the skip reasons
+    go back to the person who pressed, with `job_id` None, and the last
+    real job stays on the page. Through the route."""
+    import io
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    c, h = _admin_client("rv9.db")
+    Q._WAKE = None
+    real = "Rr" + "r" * 42
+    first = Q.create_job([{"chain": "solana", "token": real}])
+    row = Q.claim_next()
+    Q.finish(int(row["id"]), outcome=SO.outcome(SO.TIMEOUT, "slow"))
+    e.execute("UPDATE discovery_queue SET attempts=?, next_at=NULL WHERE id=?",
+              (Q.MAX_ATTEMPTS - 1, int(row["id"])), write=True)
+    row = Q.claim_next()
+    Q.finish(int(row["id"]), outcome=SO.outcome(SO.TIMEOUT, "slow"))
+    Q.finalize()
+    jobs = lambda: e.scalar("SELECT COUNT(*) FROM discovery_jobs", default=0)
+    before = jobs()
+    r = c.post("/admin/api/discovery/queue", headers=h,
+               json={"items": [{"chain": "bnb", "token": "0x" + "e" * 40}]})
+    body = r.json()
+    check("nothing eligible: 200, no job opened, the reason said",
+          (r.status_code, body.get("job_id"), body.get("added"),
+           body.get("skipped_by_reason"), jobs() - before),
+          (200, None, 0, {"unsupported chain": 1}, 0))
+    check("the page still shows the last real job, with its Retry",
+          (body["job"]["id"], body["job"]["state"], body["job"]["retryable"]),
+          (first["job_id"], "failed", 1))
+    page = io.open("dashboard/web/src/pages/Discovery.tsx",
+                   encoding="utf-8").read()
+    check("and the page toasts 'Nothing queued' for a null job",
+          ("job_id: number | null" in page, "res.job_id != null" in page),
+          (True, True))
+
+
+def test_review_discovery_an_empty_that_says_ask_again_is_never_reliable():
+    """Defect 10: the EVM explorer's "returned no holders ... it is worth
+    asking again" is EMPTY with `retryable` True, yet EMPTY counted as
+    reliable for the 6h skip, so Rescan all skipped it as "rescanned
+    recently with a complete result". Through `run_pipeline` (the writer
+    of both outcomes) and the press; a Solana list that answered empty is
+    still an answer, and is skipped."""
+    import asyncio
+    from services import discovery_queue as Q
+    from services import wallet_discovery as wd
+    _rv_store("rv10.db")
+    evm_tok, sol_tok = "0x" + "d" * 40, "Em" + "e" * 42
+    words = {"base": ValueError(
+        "The explorer returned no holders for that contract. That is either "
+        "a token nobody holds or an explorer having a bad minute — it is "
+        "worth asking again."),
+        "solana": ValueError("No holders found. Check the mint address.")}
+
+    async def fake_read(chain, token, *, client=None):
+        raise words[chain]
+    real = wd.read_holders_and_token
+    wd.read_holders_and_token = fake_read
+    try:
+        a = asyncio.run(wd.run_pipeline("base", evm_tok))
+        b = asyncio.run(wd.run_pipeline("solana", sol_tok))
+    finally:
+        wd.read_holders_and_token = real
+    check("both are EMPTY, done -- the EVM one says ask again",
+          ((a["outcome"]["code"], a["outcome"]["retryable"]),
+           (b["outcome"]["code"], b["outcome"]["retryable"])),
+          (("EMPTY", True), ("EMPTY", False)))
+    got = Q.create_job([{"chain": "base", "token": evm_tok},
+                        {"chain": "solana", "token": sol_tok}])
+    check("Rescan takes the EVM empty again; the Solana answer is skipped",
+          (got["added"], got["skipped_by_reason"]),
+          (1, {Q.FRESH_COMPLETE: 1}))
+
+
+def test_review_discovery_retry_never_requeues_a_permanent_failure():
+    """Defect 11: Retry re-queued every FAILED row, INVALID_ADDRESS
+    included, and the "Retry N" button counted them beside rows that said
+    "permanent" -- a re-run spent Helius calls on mints that do not exist.
+    Through `finish` (the worker's writer), `job_status` (the button's N)
+    and `retry`."""
+    import io
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    _rv_store("rv11.db")
+    bad, slow = "Bv" + "v" * 42, "Sw" + "w" * 42
+    job = Q.create_job([{"chain": "solana", "token": bad},
+                        {"chain": "solana", "token": slow}])
+    a = Q.claim_next()
+    Q.finish(int(a["id"]), outcome=SO.classify(
+        ValueError("That mint does not exist on Solana mainnet.")))
+    b = Q.claim_next()
+    e.execute("UPDATE discovery_queue SET attempts=? WHERE id=?",
+              (Q.MAX_ATTEMPTS - 1, int(b["id"])), write=True)
+    Q.finish(int(b["id"]), outcome=SO.outcome(SO.TIMEOUT, "slow"))
+    js = Q.status()["job"]
+    check("two failed, one of them permanent: the button counts one",
+          (js["failed"], js["retryable"]), (2, 1))
+    back = Q.retry(job["job_id"])
+    rows = {r["token"]: r["state"] for r in e.query(
+        "SELECT token, state FROM discovery_queue")}
+    check("retry puts back only the retryable one; the invalid mint stays "
+          "FAILED", (back["rescans"], rows[bad], rows[slow]),
+          (1, "FAILED", "QUEUED"))
+    tsx = io.open("dashboard/web/src/components/ScanProgress.tsx",
+                  encoding="utf-8").read()
+    check("the button reads the server's count", "job.retryable ??" in tsx,
+          True)
+
+
+def test_review_discovery_an_exception_never_puts_a_key_on_the_page():
+    """Defect 12: the worker's except path stored `str(e)[:160]` raw, and
+    `finish` preferred that raw text over the redacted classified why --
+    and job failures are served on the page (`job_status` failures[].why).
+    The Helius RPC URL carries its key in the query string. Through the
+    REAL worker with the scan raising such an exception."""
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import wallet_discovery as wd
+    _rv_store("rv12.db")
+    secret = "s3cr3tK3yV4lue"
+    tok = "Ky" + "k" * 42
+    Q.create_job([{"chain": "solana", "token": tok}])
+
+    async def boom(chain, token, **k):
+        raise RuntimeError("ConnectError for https://mainnet.helius-rpc.com/"
+                           f"?api-key={secret}")
+    real = wd.run_pipeline
+    wd.run_pipeline = boom
+    try:
+        _rv_worker(0.4)
+    finally:
+        wd.run_pipeline = real
+    row = e.one("SELECT * FROM discovery_queue WHERE token=?", (tok,))
+    e.execute("UPDATE discovery_queue SET attempts=?, next_at=NULL WHERE "
+              "token=?", (Q.MAX_ATTEMPTS - 1, tok), write=True)
+    again = Q.claim_next()
+    Q.finish(int(again["id"]),
+             error=f"RuntimeError: https://x.helius-rpc.com/?api-key={secret}")
+    js = Q.status()["job"]
+    served = repr(js)
+    check("the worker's row and the served job carry no key -- the worker's "
+          "own path and a raw `error` handed to finish alike",
+          (row["state"], secret in (row["error"] or ""), secret in served,
+           bool(js["failures"]) and "helius-rpc.com" in js["failures"][0]["why"]),
+          ("QUEUED", False, False, True))
+
+
+def test_review_discovery_a_contract_whose_walk_is_still_owed_is_not_read_again():
+    """Defect 13: a contract whose holders were read completely inside the
+    6h window but whose walk was still QUEUED was eligible, so Rescan all
+    re-read its holders while the walk waited -- under today's Helius
+    exhaustion, every recent Solana scan. It is skipped now, said as "top
+    traders still being walked". Through the request writer
+    (`top_traders_queue.enqueue`) and the press."""
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import top_traders_queue as TQ
+    from services import wallet_discovery as wd
+    _rv_store("rv13.db")
+    tok = "Ww" + "w" * 42
+    rid = wd.start_run("solana", tok, source="DASHBOARD")
+    wd.finish_run(rid, counts={"holders_read": 40, "notable": 5},
+                  stages={"outcome": SO.of_holders(40)})
+    TQ.enqueue(rid, "solana", tok, origin=TQ.DISCOVERY)
+    got = Q.create_job([{"chain": "solana", "token": tok}])
+    check("skipped as a walk still owed -- no holder read, no job opened",
+          (got["added"], got["skipped_by_reason"], got["job_id"]),
+          (0, {Q.WALK_OWED: 1}, None))
+
+
+def test_review_discovery_retrying_a_partial_contract_asks_only_its_walk():
+    """Defect 14: Retry re-ran the whole holder scan of a PARTIAL contract
+    when only its walk had failed -- every holder read again to redo a
+    walk. Now the row stays DONE on its run and only the walk is asked
+    again (`top_traders_queue.reask`), for that same run; the job waits for
+    it. Through the real worker's finish and `retry`."""
+    import time
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import top_traders_queue as TQ
+    from services import wallet_discovery as wd
+    _rv_store("rv14.db")
+    now = int(time.time())
+    tok = "Pw" + "w" * 42
+    job = Q.create_job([{"chain": "solana", "token": tok}])
+    row = Q.claim_next()
+    rid = wd.start_run("solana", tok, source="DASHBOARD")
+    wd.finish_run(rid, counts={"holders_read": 30, "notable": 3},
+                  stages={"outcome": SO.of_holders(30)})
+    TQ.enqueue(rid, "solana", tok, origin=TQ.RESCAN)
+    e.execute("UPDATE top_traders_requests SET state='FAILED', error=?, "
+              "finished_at=? WHERE discovery_run_id=?",
+              ("Helius 429 after retries", now, rid), write=True)
+    Q.finish(int(row["id"]), run_id=rid, outcome=SO.of_holders(30),
+             holders=3, holders_read=30)
+    check("holders read, walk failed: partial",
+          Q.status()["job"]["partial"], 1)
+    back = Q.retry(job["job_id"])
+    qrow = e.one("SELECT state, run_id FROM discovery_queue WHERE token=?",
+                 (tok,))
+    req = TQ.for_run(rid) or {}
+    check("only the walk is asked again, for the same run; no holder re-read",
+          (back["rescans"], back["walks"], qrow["state"], qrow["run_id"],
+           req.get("state"), Q.claim_next()),
+          (0, 1, "DONE", rid, "QUEUED", None))
+    js = Q.status()["job"]
+    check("the job is open again, waiting on that walk",
+          (js["state"], js["walks_pending"], js["partial"]),
+          ("running", 1, 0))
+
+
+def test_review_discovery_queue_post_does_its_store_work_off_the_event_loop():
+    """Defect 15: `POST /discovery/queue` is `async def` and ran
+    `create_job` on the event loop -- one SELECT and one committed INSERT
+    per contract (up to 5,000) plus the freshness and walk reads -- on the
+    loop the webhook and the alert path share. It runs in a thread now.
+    Through the route, with `create_job` asking whether a loop is running
+    where it was called."""
+    import asyncio
+    from services import discovery_queue as Q
+    c, h = _admin_client("rv15.db")
+    seen = {}
+    real = Q.create_job
+
+    def spy(*a, **k):
+        try:
+            asyncio.get_running_loop()
+            seen["on_loop"] = True
+        except RuntimeError:
+            seen["on_loop"] = False
+        return real(*a, **k)
+    Q.create_job = spy
+    try:
+        r = c.post("/admin/api/discovery/queue", headers=h,
+                   json={"items": [{"chain": "solana",
+                                    "token": "Lp" + "p" * 42}]})
+    finally:
+        Q.create_job = real
+    check("the route answered and create_job ran off the loop",
+          (r.status_code, r.json().get("added"), seen.get("on_loop")),
+          (200, 1, False))
+
+
+def test_review_discovery_cancel_stops_the_contract_being_scanned():
+    """Defect 16: the contract in flight when a person pressed Cancel ended
+    on a retryable outcome, `finish` put it back to QUEUED, and
+    `claim_next` had no job filter -- the worker scanned it again later
+    while the panel said "cancelled". Through the REAL worker: the scan
+    itself is where Cancel is pressed."""
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+    _rv_store("rv16.db")
+    a, b = "Cx" + "x" * 42, "Cy" + "y" * 42
+    job = Q.create_job([{"chain": "solana", "token": a},
+                        {"chain": "solana", "token": b}])
+    calls = []
+
+    async def scan_then_cancel(chain, token, **k):
+        calls.append(token)
+        Q.cancel(job["job_id"])               # pressed while it ran
+        return {"ok": False, "run_id": None, "error": "timed out",
+                "outcome": SO.outcome(SO.TIMEOUT, "did not answer")}
+    real = wd.run_pipeline
+    wd.run_pipeline = scan_then_cancel
+    try:
+        _rv_worker(0.4)
+    finally:
+        wd.run_pipeline = real
+    rows = {r["token"]: r for r in e.query("SELECT * FROM discovery_queue")}
+    check("the one in flight is CANCELLED with its last try kept, and "
+          "nothing else of the job ran",
+          (calls, rows[a]["state"], rows[a]["outcome"],
+           "cancelled while it was being scanned" in rows[a]["error"],
+           rows[b]["state"]),
+          ([a], "CANCELLED", "TIMEOUT", True, "CANCELLED"))
+    e.execute("UPDATE discovery_queue SET state='QUEUED', next_at=NULL",
+              write=True)
+    check("a cancelled job's row put back by hand is still never claimed",
+          Q.claim_next(), None)
+    check("and the job reads cancelled", Q.status()["job"]["state"],
+          "cancelled")
+
+
+def test_review_discovery_a_resumed_job_is_timed_from_the_resume():
+    """Defect 17: after Retry, `job_status` took `began` from the original
+    run's earliest row -- a retry a day later showed "1d elapsed" and an
+    ETA computed over a day-long span. Retry stamps `resumed_at` now, and
+    elapsed and throughput count only from it. Through `retry` (the
+    writer), `job_status` and a finished job's frozen summary."""
+    import io
+    import time
+    from data import engine as e
+    from services import discovery_queue as Q
+    _rv_store("rv17.db")
+    now = int(time.time())
+    toks = ["Rz" + c * 42 for c in "abcdefg"]
+    job = Q.create_job([{"chain": "solana", "token": t} for t in toks])
+    jid = job["job_id"]
+    day = now - 86400
+    for i, t in enumerate(toks):
+        done = i < 3
+        e.execute("UPDATE discovery_queue SET state=?, outcome=?, retryable=?, "
+                  "started_at=?, finished_at=?, attempts=? WHERE token=?",
+                  ("DONE" if done else "FAILED",
+                   "COMPLETE" if done else "TIMEOUT", 0 if done else 1,
+                   day + 10 * i, day + 10 * i + 5, 0 if done else 3, t),
+                  write=True)
+    back = Q.retry(jid)
+    stamped = int((e.one("SELECT resumed_at FROM discovery_jobs WHERE id=?",
+                         (jid,)) or {}).get("resumed_at") or 0)
+    js = Q.status()["job"]
+    check("retry stamps the resume; elapsed counts from it, and no ETA "
+          "before anything finished since",
+          (back["rescans"], abs(stamped - now) <= 5, js["elapsed_s"] < 120,
+           js["eta_s"], "not enough" in (js["eta_basis"] or "")),
+          (4, True, True, None, True))
+    # Time passes: the resume was 100s ago and three re-scans finished.
+    e.execute("UPDATE discovery_jobs SET resumed_at=? WHERE id=?",
+              (now - 100, jid), write=True)
+    for i, t in enumerate(toks[3:6]):
+        e.execute("UPDATE discovery_queue SET state='DONE', outcome='COMPLETE',"
+                  " started_at=?, finished_at=? WHERE token=?",
+                  (now - 95, now - 90 + 30 * i, t), write=True)
+    e.execute("UPDATE discovery_queue SET state='RUNNING', started_at=? "
+              "WHERE token=?", (now - 5, toks[6]), write=True)
+    js = Q.status()["job"]
+    check("throughput from the rows since the resume only: 3 in 70s, 1 left",
+          (js["state"], 95 <= js["elapsed_s"] <= 110, js["eta_s"],
+           "since it was resumed" in js["eta_basis"]),
+          ("running", True, 23, True))
+    e.execute("UPDATE discovery_queue SET state='DONE', outcome='COMPLETE', "
+              "finished_at=? WHERE token=?", (now, toks[6]), write=True)
+    Q.finalize()
+    frozen = Q.status()["job"]
+    check("the frozen summary is timed from the resume too, never a day",
+          (frozen.get("frozen"), frozen["elapsed_s"] < 200), (True, True))
+    tsx = io.open("dashboard/web/src/components/ScanProgress.tsx",
+                  encoding="utf-8").read()
+    check("the panel counts elapsed from the server's `timed_from`",
+          "job.timed_from ??" in tsx, True)
+
+
+def test_review_discovery_cancel_then_restart_never_strands_a_row():
+    """The re-review of #16: Cancel pressed while a contract was being
+    scanned, then a deploy restarted the process before the scan ended.
+    `recover` put the RUNNING row back to QUEUED, `claim_next` never claims
+    a cancelled job's row, Retry saw nothing (not FAILED, not CANCELLED) and
+    every later press said "already queued" for good -- nothing would ever
+    run it. The same strand when Cancel landed beside `finish`'s write.
+    Through `recover` (the boot path), `finish` with Cancel landing before
+    its write and BETWEEN Cancel's own two statements, `retry` and a press."""
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    _rv_store("rv18a.db")
+    a, b = ("0x" + c * 40 for c in "de")
+    job = Q.create_job([{"chain": "base", "token": t} for t in (a, b)])
+    jid = job["job_id"]
+    Q.finish(int(Q.claim_next()["id"]), outcome=SO.outcome(SO.COMPLETE))
+    r2 = Q.claim_next()
+    Q.cancel(jid)                        # pressed while r2 is scanned
+    Q.recover()                          # ... and the deploy restarts
+    row = e.one("SELECT state, error FROM discovery_queue WHERE id=?",
+                (int(r2["id"]),))
+    st = Q.status()
+    check("the row in flight is CANCELLED, never QUEUED under a cancelled "
+          "job; nothing is said to be waiting; Retry can see it",
+          (row["state"], "restart" in (row["error"] or ""), Q.claim_next(),
+           st["waiting"], st["job"]["state"], st["job"]["retryable"]),
+          ("CANCELLED", True, None, 0, "cancelled", 1))
+    again = Q.create_job([{"chain": "base", "token": b}])
+    check("a later press queues it again -- never 'already queued' over a "
+          "row nothing would run",
+          (again["added"], again.get("skipped_by_reason"),
+           (Q.claim_next() or {}).get("token")), (1, {}, b))
+
+    # Cancel racing the contract's own ending, both ways round.
+    _rv_store("rv18b.db")
+    real_x, real_a = e.execute, e.affected
+    for i, when in enumerate(("before", "between")):
+        tok = "0x" + "fa"[i] * 40
+        jid = Q.create_job([{"chain": "base", "token": tok}])["job_id"]
+        rid = int(Q.claim_next()["id"])
+        seen = {"in_cancel": False, "done": False, "finish": None}
+        timeout = SO.outcome(SO.TIMEOUT, "did not answer")
+
+        def wrap(real):
+            def run(sql, *a, **k):
+                s = str(sql)
+                if (when == "before" and not seen["done"]
+                        and s.startswith("UPDATE discovery_queue SET state=?, "
+                                         "finished_at=?, run_id=?")):
+                    seen["done"] = True
+                    Q.cancel(jid)            # lands just before the write
+                out = real(sql, *a, **k)
+                if when == "between" and seen["in_cancel"] \
+                        and not seen["done"]:
+                    # Cancel's FIRST statement has run; the scan ends now.
+                    seen["done"] = True
+                    seen["finish"] = Q.finish(rid, outcome=timeout)
+                return out
+            return run
+        real_cancel = Q.cancel
+
+        def cancel_spy(j):
+            seen["in_cancel"] = True
+            try:
+                return real_cancel(j)
+            finally:
+                seen["in_cancel"] = False
+        e.execute, e.affected = wrap(real_x), wrap(real_a)
+        Q.cancel = cancel_spy
+        try:
+            if when == "before":
+                seen["finish"] = Q.finish(rid, outcome=timeout)
+            else:
+                Q.cancel(jid)
+        finally:
+            e.execute, e.affected = real_x, real_a
+            Q.cancel = real_cancel
+        got = e.one("SELECT state, error, outcome FROM discovery_queue "
+                    "WHERE id=?", (rid,))
+        check(f"cancel landing {when} the ending: the contract is CANCELLED "
+              f"with its last try kept, never left QUEUED unclaimable",
+              (seen["done"], got["state"], got["outcome"],
+               "cancelled while it was being scanned" in (got["error"] or ""),
+               seen["finish"], Q.claim_next(), Q.status()["waiting"]),
+              (True, "CANCELLED", "TIMEOUT", True, "CANCELLED", None, 0))
+    back = Q.retry(jid)
+    check("and Retry takes it back into the line",
+          (back["rescans"], (Q.claim_next() or {}).get("id")), (1, rid))
+
+
+def test_review_discovery_a_walk_only_retry_is_timed_to_its_walk():
+    """The re-review of #17: a Retry that only asked a walk again (a PARTIAL
+    contract whose holders were read) left its row DONE with the original
+    run's finish, so the job "finished" at max(row ends) -- a day BEFORE it
+    was resumed: "resumed <now> · took 0s" for a walk that ran after. The
+    job ends on the last walk it waited for. Through `retry`, the walk's
+    request row and walk run, `job_status` and `finalize`'s frozen row."""
+    import time
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import top_traders_queue as TQ
+    from services import wallet_discovery as wd
+    _rv_store("rv19.db")
+    now = int(time.time())
+    tok = "Pw" + "q" * 42
+    job = Q.create_job([{"chain": "solana", "token": tok}])
+    jid = job["job_id"]
+    row = Q.claim_next()
+    rid = wd.start_run("solana", tok, source="DASHBOARD")
+    wd.finish_run(rid, counts={"holders_read": 30, "notable": 3},
+                  stages={"outcome": SO.of_holders(30)})
+    TQ.enqueue(rid, "solana", tok, origin=TQ.RESCAN)
+    e.execute("UPDATE top_traders_requests SET state='FAILED', error=?, "
+              "finished_at=? WHERE discovery_run_id=?",
+              ("Helius 429 after retries", now - 86390, rid), write=True)
+    Q.finish(int(row["id"]), run_id=rid, outcome=SO.of_holders(30),
+             holders=3, holders_read=30)
+    e.execute("UPDATE discovery_queue SET started_at=?, finished_at=? "
+              "WHERE token=?", (now - 86400, now - 86395, tok), write=True)
+    Q.finalize()
+    back = Q.retry(jid)
+    # The resume was 300s ago; the walk it asked ran after it.
+    e.execute("UPDATE discovery_jobs SET resumed_at=? WHERE id=?",
+              (now - 300, jid), write=True)
+    wid = wd.start_run("solana", tok, source="TOPTRADERS")
+    wd.finish_run(wid, counts={"holders_read": 0},
+                  stages={"top_traders": {"coverage": {"stopped": None}}})
+
+    def walk_ended(request_at, run_at):
+        e.execute("UPDATE top_traders_requests SET state='DONE', "
+                  "walk_run_id=?, finished_at=?, error=NULL WHERE "
+                  "discovery_run_id=?", (wid, request_at, rid), write=True)
+        e.execute("UPDATE discovery_runs SET finished_at=? WHERE id=?",
+                  (run_at, wid), write=True)
+        js = Q.status()["job"]
+        return (js["state"], js["finished_at"] and js["finished_at"] - now,
+                js["elapsed_s"])
+    check("no end the job knows of after the resume: no end and no 'took', "
+          "never the original run's",
+          (back["walks"], walk_ended(None, None)), (1, ("completed", None, None)))
+    check("the walk run's end when the request row has none",
+          walk_ended(None, now - 150), ("completed", -150, 150))
+    check("the request row's end first: took 200s, ending after the resume",
+          walk_ended(now - 100, now - 150), ("completed", -100, 200))
+    Q.finalize()
+    jr = e.one("SELECT finished_at, resumed_at FROM discovery_jobs WHERE id=?",
+               (jid,))
+    frozen = Q.status()["job"]
+    check("the frozen job ends on its walk too, never before its resume",
+          (jr["finished_at"] - jr["resumed_at"], frozen.get("frozen"),
+           frozen["elapsed_s"]), (200, True, 200))
+
+
+def test_review_discovery_a_chain_held_after_a_give_up_says_why_it_waits():
+    """The re-review of #2: a contract that GAVE UP on a provider refusal
+    holds its chain for the backoff it would have waited (240s), but the
+    row is FAILED, so no waiting row carried the reason: the job read
+    "running" with no blocker while nothing could run for four minutes.
+    The hold is the blocker now, with the give-up's words and the next
+    try -- as a row backing off already was. Through `finish` (the
+    writer), `claim_next` and `job_status`."""
+    import time
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    _rv_store("rv20.db")
+    now = int(time.time())
+    base = ["0x" + c * 40 for c in "123"]
+    sol = "Gs" + "s" * 42
+    Q.create_job([{"chain": "base", "token": t} for t in base]
+                 + [{"chain": "solana", "token": sol}])
+    ref = SO.classify(RuntimeError(
+        "Base's explorer would not answer for this token's holders — that "
+        "is the explorer refusing, not a token with no holders."))
+    r1 = Q.claim_next()
+    e.execute("UPDATE discovery_queue SET attempts=? WHERE id=?",
+              (Q.MAX_ATTEMPTS - 1, int(r1["id"])), write=True)
+    gave = Q.finish(int(r1["id"]), outcome=ref)
+    js = Q.status()["job"]
+    blk = js["blocker"] or {}
+    check("it gave up and holds Base; the Solana contract can still run, so "
+          "the job runs -- and says why two are held",
+          (r1["chain"], gave, "base" in Q.cooling_chains(), js["state"],
+           blk.get("code"), "2 contract(s) held on base" in (blk.get("why") or ""),
+           "gave up after 3 attempts" in (blk.get("why") or ""),
+           abs(int(blk.get("retry_at") or 0) - (now + 240)) <= 5),
+          ("base", "FAILED", True, "running", "PROVIDER_RATE_LIMITED", True,
+           True, True))
+    r2 = Q.claim_next()
+    Q.finish(int(r2["id"]), outcome=SO.of_holders(4), holders=1,
+             holders_read=4)
+    js = Q.status()["job"]
+    check("with only held contracts left nothing can be claimed, and the "
+          "blocker still says why, with the next try",
+          (r2["chain"], Q.claim_next(), js["state"],
+           "held on base" in ((js["blocker"] or {}).get("why") or ""),
+           bool((js["blocker"] or {}).get("retry_at"))),
+          ("solana", None, "running", True, True))
+    e.execute("UPDATE discovery_queue SET next_at=? WHERE id=?",
+              (now - 1, int(r1["id"])), write=True)
+    js = Q.status()["job"]
+    check("once the hold has run out nothing is blocking",
+          (js["state"], js["blocker"]), ("running", None))
+
+
+def test_review_discovery_a_number_500_in_our_own_error_is_not_a_provider_refusal():
+    """The re-review of #5: `_STATUS_5XX` matched any standalone 500 / 502 /
+    503 / 504, so our own "could not rank the top 500 holders: ..." read
+    PROVIDER_RATE_LIMITED -- "provider refused" -- and held its whole chain
+    (`cooling_chains`). The siblings did the same with " 403" / " 401" (a
+    Helius client's count read as a refused KEY: permanent, with the Helius
+    notice) and a bare "429". A status counts only beside a word naming
+    HTTP, a status, an error, a refusal or a provider. Through `classify`
+    and the queue's own `finish` -> `cooling_chains`."""
+    from audit import helius as _h
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    C = SO.classify
+    ours = [RuntimeError("could not rank the top 500 holders: KeyError 'owner'"),
+            ValueError("value 500 out of range"),
+            RuntimeError("read 503 holders, then KeyError 'rank'"),
+            RuntimeError("kept the top 429 wallets: ZeroDivisionError"),
+            RuntimeError("could not rank the top 403 holders")]
+    check("a count or an amount in our own error stays OUR error",
+          [C(x)["code"] for x in ours], ["INTERNAL_ERROR"] * len(ours))
+    h = C(_h.HeliusError("getTokenLargestAccounts: read 401 holders, then "
+                         "KeyError 'owner'"))
+    check("nor is a Helius client's count a refused key",
+          (h["code"], h.get("message")), ("INTERNAL_ERROR", None))
+    real = [C(error="Helius 502 after retries"), C(error="HTTP 503"),
+            C(error="upstream status code 500"),
+            C(error="explorer refused (503)"),
+            C(error="HTTPStatusError: Server error '504 Gateway Timeout' "
+                    "for url 'x'"),
+            C(error="Helius 429 after retries"), C(error="HTTP/1.1 429"),
+            C(error="DexScreener 403: forbidden"),
+            C(error="Base explorer 502")]
+    check("a status said about HTTP is still a provider refusal, retryable",
+          [(o["code"], o["retryable"]) for o in real],
+          [("PROVIDER_RATE_LIMITED", True)] * len(real))
+    key = C(_h.HeliusError("Helius 401: {}"))
+    check("and Helius refusing the key is still the key",
+          (key["code"], key["retryable"], key["helius"]),
+          ("QUOTA_OR_KEY", False, True))
+    _rv_store("rv21.db")
+    toks = ["0x" + c * 40 for c in "45"]
+    Q.create_job([{"chain": "base", "token": t} for t in toks])
+    r = Q.claim_next()
+    Q.finish(int(r["id"]), outcome=C(ours[0]))
+    check("so our own bug backs its row off and never holds the chain",
+          (Q.cooling_chains(), (Q.claim_next() or {}).get("token")),
+          ({}, toks[1]))
+
+
+def test_review_discovery_rescan_all_counts_failed_only_of_the_added_and_runs_on_failed_scans_only():
+    """The re-review of #1: `failed_only` was counted before the dedup and
+    the eligibility checks, so "(incl. N whose every scan failed...)" inside
+    "X of Y queued" counted contracts that were then skipped (already
+    queued, a bad address); and the Rescan all button was disabled while
+    the list was empty, so a ledger of failed scans only -- the case #1 was
+    fixed for -- could not press it at all. Through the Telegram /scan's
+    writer (`record_scan`), the contracts route the page reads, the queue
+    POST and the page's source."""
+    import io
+    from services import discovery_queue as Q
+    from services import wallet_discovery as wd
+    saved = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        c, h = _admin_client("rv22.db")
+        Q._WAKE = None
+        ok, queued, bad = "Fo" + "o" * 42, "Fq" + "q" * 42, "Fbad"
+        for t in (ok, queued, bad):
+            wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana",
+                           token=t, error="HeliusQuotaExhausted: Helius quota "
+                                          "exhausted (HELIUS_API_KEY)")
+        Q.enqueue([{"chain": "solana", "token": queued}])
+        lst = c.get("/admin/api/discovery/contracts?limit=10&offset=0",
+                    headers=h).json()
+        check("the list is empty, and the route says how many failed-only "
+              "contracts Rescan all would also take",
+              (lst.get("total"), lst.get("failed_only")), (0, 3))
+        got = c.post("/admin/api/discovery/queue", headers=h,
+                     json={"all": True}).json()
+        check("of the three, one is queued -- and the failed-only count is "
+              "of the ADDED, never of the asked",
+              (got.get("requested"), got.get("added"), got.get("failed_only"),
+               got.get("skipped_by_reason")),
+              (3, 1, 1, {"already queued": 1, "invalid address": 1}))
+    finally:
+        if saved is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = saved
+    tsx = io.open("dashboard/web/src/pages/Discovery.tsx",
+                  encoding="utf-8").read()
+    check("the button counts the failed-only contracts, so a ledger of "
+          "failed scans can press it",
+          ("recentTotal + failedOnly === 0" in tsx,
+           "setFailedOnly(d.failed_only" in tsx,
+           "recentTotal === 0}" in tsx), (True, True, False))
 
 
 def test_review_more_wallets_a_winner_walk_never_pushes_back_or_drops_a_persons_scan():
@@ -13573,8 +15508,9 @@ def _tt_market(reading):
 
 def test_owner_top_traders_are_found_by_pnl_dollars_and_pnl_percent_never_dust():
     """The 2026-10-14 report: "if we find 25 top traders based on pnl $ and
-    pnl % ...". The pool is the top N by total P&L $ UNION the top N by
-    realised (the review's rule, kept) UNION the top N by return % -- but a
+    pnl % ...". The pool is N unique wallets taken IN TURN from the total
+    P&L $, realised (the review's rule, kept) and return % rankings (the
+    master prompt's section 5: exactly N, never the union's N + 60) -- but a
     return counts only over at least TOPTRADERS_PCT_MIN_COST_USD ($250) of
     priced cost, so a $5 buy sold at 50x (+4,900%) cannot flood it. Shown in
     total-$ order; every row keeps realised, unrealised, total and return %
@@ -13615,18 +15551,21 @@ def test_owner_top_traders_are_found_by_pnl_dollars_and_pnl_percent_never_dust()
         else:
             os.environ["TOPTRADERS_PCT_MIN_COST_USD"] = saved
     rows = {r["wallet"]: r for r in got["rows"]}
-    check("the high-% trader above the cost floor is in the pool, kept for "
+    check("the high-% trader above the cost floor is in the pool, taken for "
           "its return, ranked after the dollar winners",
           (pct_w in rows, rows.get(pct_w, {}).get("kept_for"),
            rows.get(pct_w, {}).get("rank"), got["return_extra"]),
-          (True, "return", 6, 1))
+          (True, "return", 5, 1))
     check("the dust 50x below the floor is not, and an unknown return never is",
           (dust in rows, unpriced in rows), (False, False))
     check("the floor is what keeps the dust out",
           dust in {r["wallet"] for r in no_floor["rows"]}, True)
-    check("the dollar cut and the realised cut are as before",
-          (got["by_total"], got["candidate_cap"], got["realised_cap"],
-           got["return_cap"], got["return_min_cost_usd"]), (5, 5, 5, 5, 250.0))
+    check("the pool is EXACTLY 5 unique wallets, taken in turn: 2 by total, "
+          "2 by realised, 1 by return %",
+          (len(got["rows"]), len(rows), got["by_total"],
+           got["realised_extra"], got["return_extra"], got["candidate_cap"],
+           got["pool_rule"], got["return_min_cost_usd"]),
+          (5, 5, 2, 2, 1, 5, "interleaved", 250.0))
     p = rows[pct_w]
     check("its row keeps realised, unrealised, total and return % apart",
           (p["realised_usd"], p["unrealised_usd"], p["total_usd"],
@@ -14210,11 +16149,13 @@ def test_review_queued_riders_walk_at_the_largest_pool_asked():
 
 
 def test_review_top_100_keeps_at_most_30_realised_extras_and_leaves_exchanges_out():
-    """Top 100 = more candidates, never 100 good wallets (owner, 2026-10-11),
-    and the backfill's scan line takes at most 130 from one walk: the 100 by
-    total P&L plus at most REALISED_EXTRA_MAX (30) realised winners below
-    that cut -- forty sellers below it are not all kept. An exchange is left
-    out and counted. At 30 the pool is today's union, unchanged."""
+    """Top 100 = more candidates, never 100 good wallets (owner, 2026-10-11).
+    CHANGED by the master prompt (2026-10-14, section 5): the pool is
+    EXACTLY 100 unique wallets (it was the 100 by total UNION up to 30
+    realised winners -- up to 130 under a "top 100" heading), taken in turn
+    from the total and realised rankings, so the forty real sellers a
+    paper-gain crowd would push out still take their turns. An exchange is
+    left out and counted. At 30 the pool is exactly 30."""
     import asyncio
     from services import top_traders as tt
     t0 = 1_760_000_000
@@ -14240,17 +16181,22 @@ def test_review_top_100_keeps_at_most_30_realised_extras_and_leaves_exchanges_ou
         restore()
     got = tt.rank(trades, _TT_MINT, limit=100)
     kept = {r["wallet"] for r in got["rows"]}
-    check("the large pool is the top 100 by total, with its two cuts said",
-          (got["candidate_cap"], got["realised_cap"], got["by_total"]),
-          (100, 30, 100))
-    check("and at most 30 realised winners beside it -- not all forty sellers",
-          (got["realised_extra"] <= 30, len(got["rows"]) <= 130,
-           len(kept & set(sellers))), (True, True, 25))
+    check("the large pool is EXACTLY 100 unique wallets, its rule said",
+          (got["candidate_cap"], len(got["rows"]), len(kept),
+           got["pool_rule"]), (100, 100, 100, "interleaved"))
+    check("each ranking's takes add up to the pool, and every real seller "
+          "took its turn",
+          (got["by_total"] + got["realised_extra"] + got["return_extra"],
+           len(kept & set(sellers)), got["realised_extra"] >= 40),
+          (100, 40, True))
     check("the exchange is left out, and counted",
           (_TT_BINANCE in kept, got["excluded_count"] >= 1), (False, True))
     small = tt.rank(trades, _TT_MINT, limit=30)
-    check("at 30 the pool is today's union: 30 by total + 30 by realised",
-          (small["candidate_cap"], small["realised_cap"]), (30, 30))
+    check("at 30 the pool is exactly 30 unique wallets, half of the turns "
+          "realised",
+          (small["candidate_cap"], len(small["rows"]),
+           len({r["wallet"] for r in small["rows"]}), small["by_total"],
+           small["realised_extra"]), (30, 30, 30, 15, 15))
 
 
 def test_owner_top_100_walk_budget_scales_and_stays_paced():
@@ -36443,6 +38389,7 @@ def test_a_runs_top_wallets_have_a_record_per_window():
     from data.models import Trade
     from services import wallet_discovery as wd
     _fresh_store()
+    wd._records_cache.clear()          # keyed by run id, which a fresh store reuses
     now = int(time.time())
     T, A, B = "RecTok" + "t" * 38, "RecA" + "a" * 40, "RecB" + "b" * 40
     wd.record_scan({"token": {"mint": T, "symbol": "REC"}, "market": {"marketCap": 1e6},
@@ -62395,8 +64342,10 @@ def test_review_paper_gains_never_push_a_realised_winner_out_of_the_pool():
     """The review (HIGH): cut by TOTAL alone, 35 launch holders each +$400
     on paper filled all 30 slots, and the 10 traders who sold for +100%
     were never judged strong, never observed, never read -- "Strong plays:
-    0" on exactly the winning tokens. The pool is the top 30 by total AND
-    the top 30 by realised, shown in total order."""
+    0" on exactly the winning tokens. The realised ranking takes its turns
+    beside the total one -- in ONE pool of exactly 30 unique wallets since
+    the master prompt (2026-10-14, section 5; it was a 40-wallet union
+    here) -- shown in total order."""
     import asyncio
     from audit import render
     from data import engine
@@ -62427,19 +64376,22 @@ def test_review_paper_gains_never_push_a_realised_winner_out_of_the_pool():
           ([w in rows for w in W],
            [bool((rows.get(w) or {}).get("strong")) for w in W],
            res.get("strong")), ([True] * 10, [True] * 10, 10))
-    check("kept beside the top 30 by total, and ranked after it",
+    check("taken in turn with the total ranking -- exactly 30, ranked after "
+          "the paper gains",
           (res.get("by_total"), res.get("realised_extra"), len(rows),
            {(rows.get(w) or {}).get("kept_for") for w in W},
            min((rows.get(w) or {}).get("rank") or 0 for w in W)),
-          (30, 10, 40, {"realised"}, 31))
+          (20, 10, 30, {"realised"}, 21))
     played = engine.query("SELECT wallet FROM wallet_plays WHERE token=? "
                           "AND strong=1", (_TT_MINT,)) or []
     check("and each is adopted: a strong play recorded for every one",
           sorted(p["wallet"] for p in played), sorted(W))
-    last = render.top_traders_card(res, 3)
-    check("the card pages to them, and still fits",
-          ("RANKED 31–40 OF 40" in last, "did not fit" in last,
-           _tg_html_errors(last)), (True, False, []))
+    last = render.top_traders_card(res, 2)
+    check("the card pages to them, says the pool is 30, and still fits",
+          ("RANKED 21–30 OF 30" in last,
+           "30 in turn by total, realised, return %" in last,
+           "did not fit" in last, _tg_html_errors(last)),
+          (True, True, False, []))
 
 
 def test_review_a_play_never_mixes_two_walks_or_keeps_a_stale_mark():

@@ -16,6 +16,28 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.441",
+        "headline": "Discovery: Rescan all, live progress, and honest scan results",
+        "added": [
+            "<b>Rescan all</b> on Discovery runs as one job that survives a reload "
+            "or a restart, with live progress, Cancel and Retry. Pressing it twice "
+            "never queues anything twice, and contracts whose every scan failed "
+            "are included.",
+            "Every scan now says how it ended: complete, partial, provider "
+            "refused or rate-limited, timed out, Helius allowance or key, bad "
+            "address, unsupported chain, no holders, or an internal error. The "
+            "Helius notice appears only when Helius really refused.",
+        ],
+        "fixed": [
+            "A Base or Ethereum explorer refusing a request is retried later, "
+            "never filed as an invalid address, and a busy provider holds only "
+            "its own chain back for a while instead of failing every contract.",
+            "<b>Top 30 / Top 100 traders</b> means exactly that many different "
+            "wallets, taken in turn by total P&amp;L, realised P&amp;L and return "
+            "(profitable entries only).",
+        ],
+    },
+    {
         "version": "2026.09.25.440",
         "headline": "The Columns list no longer covers the table",
         "fixed": [

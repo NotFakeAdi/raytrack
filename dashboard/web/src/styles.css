@@ -1046,6 +1046,49 @@ div.addr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .gap-note ul { margin: 6px 0 0; padding-left: 18px; color: var(--dim); }
 details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 
+/* Discovery's live scan progress (`components/ScanProgress.tsx`, the
+   2026-10-14 master prompt 3.3): a running scan or Rescan-all job, its bar,
+   its counts, its blocker. The bar MOVES only while work is live, and not
+   at all under reduced motion -- the fill alone still says how far. */
+.scan-progress { background: var(--panel-2); border: 1px solid var(--line-soft);
+  border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3);
+  margin-bottom: var(--sp-2); display: flex; flex-direction: column; gap: var(--sp-1h);
+  font-size: var(--fs-md); color: var(--dim); }
+.scan-progress.live { border-color: var(--accent-line); }
+.scan-progress.paused, .scan-progress.partial { border-color: var(--warn-line); }
+.scan-progress.failed { border-color: var(--bad-line); }
+.scan-progress b { color: var(--text); }
+.scan-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2); }
+.scan-actions { margin-left: auto; display: inline-flex; gap: var(--sp-1h); }
+.scan-bar { position: relative; height: 6px; border-radius: var(--r-pill);
+  background: var(--line-soft); overflow: hidden; }
+/* The fill is SCALED, never resized: a transition on `width` re-lays-out
+   the panel every frame (the no-layout-animation rule, owner §53). */
+.scan-bar > span { position: absolute; inset: 0; border-radius: var(--r-pill);
+  background: var(--accent); transform-origin: left center;
+  transition: transform var(--dur-base) var(--ease-out); }
+.scan-progress.done .scan-bar > span { background: var(--ok); }
+.scan-progress.partial .scan-bar > span, .scan-progress.paused .scan-bar > span { background: var(--warn); }
+.scan-progress.failed .scan-bar > span { background: var(--bad); }
+.scan-bar.moving::after, .scan-bar.indeterminate > span { content: ""; position: absolute;
+  inset: 0; width: 35%; border-radius: var(--r-pill); background: var(--accent-soft);
+  animation: scan-sweep 1.6s var(--ease-out) infinite; }
+.scan-bar.indeterminate > span { background: var(--accent); }
+@keyframes scan-sweep { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+.scan-facts { display: flex; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+.scan-blocker { border-left: 3px solid var(--warn-line); padding: var(--sp-1) var(--sp-2);
+  background: var(--warn-soft); border-radius: var(--r-xs); font-size: var(--fs-sm); }
+.scan-blocker .scan-helius { margin: var(--sp-1) 0 0; color: var(--text); }
+.scan-summary { margin: 0; color: var(--text); }
+.scan-failures summary { cursor: pointer; font-size: var(--fs-sm); }
+.scan-failures ul { margin: var(--sp-1) 0 0; padding-left: var(--sp-4); }
+.scan-failures li { margin: 2px 0; }
+.contract-attempt { display: block; margin-top: 2px; }
+@media (prefers-reduced-motion: reduce) {
+  .scan-bar.moving::after, .scan-bar.indeterminate > span { animation: none; }
+  .scan-bar.indeterminate > span { width: 100%; opacity: 0.5; transform: none; }
+}
+
 /* ------------------------------------------------------------------- gate */
 
 .gate { min-height: 100vh; display: grid; place-items: center; padding: 20px; }

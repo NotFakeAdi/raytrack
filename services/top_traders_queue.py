@@ -57,6 +57,15 @@ TRADERS_ORIGINS = (SCAN_TRADERS, DISCOVERY_TRADERS)
 #: and those traders are found wallets like a scan's -- All wallets and the
 #: scan line (`wallet_import.excavate_winner`).
 WINNER = "WINNER_EXCAVATION"
+#: A Rescan-all job's walk (owner, 2026-10-14 master prompt 3.4: "for each:
+#: refresh holders, walk top traders with the pool rule"). Bulk work nobody
+#: is waiting on this minute: its asks are claimed AFTER every person's
+#: (`claim_next`), a person's ask never queues behind one (`waiting`), and
+#: its traders join the backfill's line behind every person's scan
+#: (`top_traders.adopt`, as a winner walk's do).
+RESCAN = "RESCAN"
+#: Origins whose asks yield to a person's.
+BULK_ORIGINS = (RESCAN,)
 #: Walks with NO request row whose traders still join All wallets
 #: (`wallet_discovery._discovery_traders`). A typed /toptraders walk is not
 #: one of them.
@@ -78,7 +87,7 @@ def not_winner_walk() -> tuple[str, tuple]:
 ORIGIN_LABELS = {SCAN: "/scan", DISCOVERY: "Discovery",
                  SCAN_TRADERS: "/scan traders",
                  DISCOVERY_TRADERS: "Discovery (traders)",
-                 WINNER: "Winner excavation",
+                 WINNER: "Winner excavation", RESCAN: "Rescan all",
                  "TELEGRAM": "/toptraders", "DASHBOARD": "Top Traders page"}
 
 #: Seconds between one walk finishing and the next queued one starting: the
@@ -146,6 +155,36 @@ def record_started(discovery_run_id: int, chain: str, token: str, *,
 
 
 @safe(None)
+def reask(discovery_run_id: int, chain: str, token: str, *,
+          origin: str = RESCAN, pool: dict | None = None) -> dict | None:
+    """Ask AGAIN for the walk of a scan whose holders were read but whose
+    walk failed or was cut short by a refusal -- the walk only, never the
+    holder read (Rescan all's Retry on a PARTIAL contract, the review of
+    2026-10-14: it re-read every holder to redo a walk). The scan's own
+    request row goes back to QUEUED (one row per run: `enqueue` is
+    idempotent on it), or one is written when the run never had one; the
+    run's link says QUEUED. Already owed (QUEUED / RUNNING): left alone.
+    Returns the row, or None when the store would not take it."""
+    row = for_run(int(discovery_run_id))
+    t = _now()
+    if row and row.get("state") in (QUEUED, RUNNING):
+        return row
+    if row:
+        engine.execute(
+            "UPDATE top_traders_requests SET state=?, requested_at=?, "
+            "started_at=NULL, finished_at=NULL, walk_run_id=NULL, reused=0, "
+            "error=NULL WHERE id=?", (QUEUED, t, int(row["id"])), write=True)
+    else:
+        row = enqueue(int(discovery_run_id), chain, token, origin=origin,
+                      pool=pool)
+        if not row:
+            return None
+    _link(row, state="QUEUED", run_id=None, reused=False, why=None,
+          queued_at=t)
+    return for_run(int(discovery_run_id))
+
+
+@safe(None)
 def for_run(discovery_run_id: int) -> dict | None:
     return engine.one("SELECT * FROM top_traders_requests "
                       "WHERE discovery_run_id=?", (int(discovery_run_id),))
@@ -153,20 +192,36 @@ def for_run(discovery_run_id: int) -> dict | None:
 
 @safe(0)
 def position(row: dict) -> int:
-    """1-based place of a QUEUED request in the line."""
+    """1-based place of a QUEUED request in the line -- in `claim_next`'s
+    order: every person's ask before every bulk (Rescan) one, then by time.
+    Counted by time alone, a person's walk queued behind forty Rescan asks
+    read "#41 in line" while it was the next to run (the review)."""
+    bulk = (row.get("origin") or "") in BULK_ORIGINS
+    ahead_by_time = ("(requested_at < ? OR (requested_at = ? AND id <= ?))")
+    args = (row["requested_at"], row["requested_at"], row["id"])
+    if bulk:
+        # Behind every person's ask, whenever it came, and the bulk asks
+        # older than it.
+        return int(engine.scalar(
+            "SELECT COUNT(*) AS n FROM top_traders_requests WHERE state=? "
+            "AND (COALESCE(origin,'')<>? OR " + ahead_by_time + ")",
+            (QUEUED, RESCAN, *args), default=0) or 0)
     return int(engine.scalar(
         "SELECT COUNT(*) AS n FROM top_traders_requests WHERE state=? AND "
-        "(requested_at < ? OR (requested_at = ? AND id <= ?))",
-        (QUEUED, row["requested_at"], row["requested_at"], row["id"]),
-        default=0) or 0)
+        "COALESCE(origin,'')<>? AND " + ahead_by_time,
+        (QUEUED, RESCAN, *args), default=0) or 0)
 
 
 @safe(None)
 def claim_next() -> dict | None:
     """The oldest QUEUED request, marked RUNNING by a CONDITIONAL update:
-    two drains reading the same row cannot both take it."""
+    two drains reading the same row cannot both take it. A person's ask
+    goes before every bulk one (`BULK_ORIGINS`): forty-one Rescan-all
+    walks queued at noon must not hold a /scan made at five past."""
     row = engine.one("SELECT * FROM top_traders_requests WHERE state=? "
-                     "ORDER BY requested_at, id LIMIT 1", (QUEUED,))
+                     "ORDER BY CASE WHEN COALESCE(origin,'')=? THEN 1 "
+                     "ELSE 0 END, requested_at, id LIMIT 1",
+                     (QUEUED, RESCAN))
     if not row:
         return None
     took = engine.affected(
@@ -228,8 +283,11 @@ def settle(now: int | None = None) -> int:
                 n += 1
                 continue
             if status == "failed":
-                _set(r["id"], state=FAILED, finished_at=t,
-                     error=(err or "the walk failed")[:300])
+                if _quota_refused(err):
+                    _requeue_for_quota(r, err)
+                else:
+                    _set(r["id"], state=FAILED, finished_at=t,
+                         error=(err or "the walk failed")[:300])
                 n += 1
                 continue
         alive = (r["chain"], r["token"]) in TT._ACTIVE
@@ -253,6 +311,15 @@ def walk_finished(walk_run_id: int) -> int:
                 "UPDATE top_traders_requests SET state=?, finished_at=? "
                 "WHERE walk_run_id=? AND state=?",
                 (DONE, t, int(walk_run_id), RUNNING))
+        if _quota_refused(err):
+            # Refused by the allowance, not by the token: every ask this
+            # walk carried waits for the quota instead of failing.
+            rows = engine.query(
+                "SELECT * FROM top_traders_requests WHERE walk_run_id=? "
+                "AND state=?", (int(walk_run_id), RUNNING)) or []
+            for r in rows:
+                _requeue_for_quota(r, err)
+            return len(rows)
         return engine.affected(
             "UPDATE top_traders_requests SET state=?, finished_at=?, error=? "
             "WHERE walk_run_id=? AND state=?",
@@ -264,9 +331,34 @@ def walk_finished(walk_run_id: int) -> int:
 
 
 @safe(0)
-def waiting() -> int:
+def waiting(ahead_of: str | None = None) -> int:
+    """QUEUED requests -- or, with `ahead_of` a person's origin, only the
+    ones that would be claimed before it (bulk asks never are)."""
+    if ahead_of and ahead_of not in BULK_ORIGINS:
+        return int(engine.scalar(
+            "SELECT COUNT(*) AS n FROM top_traders_requests WHERE state=? "
+            "AND COALESCE(origin,'')<>?", (QUEUED, RESCAN), default=0) or 0)
     return int(engine.scalar("SELECT COUNT(*) AS n FROM top_traders_requests "
                              "WHERE state=?", (QUEUED,), default=0) or 0)
+
+
+def _quota_refused(err) -> bool:
+    """A walk that ended on a used-up Helius allowance (`helius_quota.
+    REASON` in its why). Its asks are NOT failed for it (3.4: "do not mark
+    contracts failed for it"): they go back in the line and walk when the
+    quota recovers."""
+    try:
+        from audit import helius_quota as HQ
+        return HQ.REASON.lower() in str(err or "").lower()
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
+def _requeue_for_quota(r: dict, err) -> None:
+    _set(r["id"], state=QUEUED, started_at=None, finished_at=None,
+         walk_run_id=None, error=str(err or "")[:300])
+    _link(r, state="QUEUED", run_id=None,
+          why=f"waiting for the Helius allowance: {err}")
 
 
 def widest_pool(rows: list) -> dict | None:
@@ -295,9 +387,12 @@ def start_one(row: dict) -> str:
     identity = engine.decode(row.get("identity")) or None
     riders = _riders(row["chain"], row["token"], row["id"])
     pool = widest_pool([row, *riders])
+    # A bulk (Rescan) ask never takes back a walk a refusal cut short: that
+    # walk is the PARTIAL it is there to redo (`recent_run(complete_only)`).
     st = TT.start(row["chain"], row["token"], source=row.get("origin") or SCAN,
                   identity=identity, pool=pool,
-                  context={"discovery_run_id": int(row["discovery_run_id"])})
+                  context={"discovery_run_id": int(row["discovery_run_id"])},
+                  complete_only=(row.get("origin") or "") in BULK_ORIGINS)
     t = _now()
     if st.get("state") == TT.BUSY:
         _set(row["id"], state=QUEUED, started_at=None)
@@ -347,6 +442,21 @@ async def drain(*, gap: float = 0.0) -> dict:
             await asyncio.sleep(gap)
         from services import top_traders as TT
         out["settled"] = settle()
+        # PAUSED WHILE THE ALLOWANCE IS USED UP (3.4). Starting a walk now
+        # would spend nothing but would FAIL every ask it carried (the walk
+        # is refused before its first call), so the asks stay QUEUED and
+        # the drain says why. `helius_block` reads the state only; once
+        # the cooldown runs out it answers None and the next walk's first
+        # call is the one probe.
+        try:
+            from services import scan_outcome as _so
+            blocked = _so.helius_block("walk") if waiting() else None
+        except Exception:                                    # noqa: BLE001
+            blocked = None
+        if blocked:
+            out["paused"] = blocked.get("why")
+            out["waiting"] = waiting()
+            return out
         for _ in range(SETTLE_PER_DRAIN):
             if TT.busy():
                 out["busy"] = True

@@ -262,6 +262,20 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # The pool a queued top-traders ask was decided at (30, or 100 above a
     # verified $50M cap; schema comment on top_traders_requests).
     ("top_traders_requests", "ADD COLUMN pool JSON_"),
+
+    # A re-scan row's job, its outcome code, its bounded retry and what it
+    # found (schema comment on discovery_jobs). NULL on every older row: a
+    # row queued before jobs belongs to none, and an outcome nobody
+    # classified is unknown, never COMPLETE.
+    ("discovery_queue", "ADD COLUMN job_id INT_"),
+    ("discovery_queue", "ADD COLUMN outcome TEXT_"),
+    ("discovery_queue", "ADD COLUMN retryable INT_"),
+    ("discovery_queue", "ADD COLUMN attempts INT_"),
+    ("discovery_queue", "ADD COLUMN next_at INT_"),
+    ("discovery_queue", "ADD COLUMN holders INT_"),
+    ("discovery_queue", "ADD COLUMN holders_read INT_"),
+    # When Retry last resumed a job (schema comment on discovery_jobs).
+    ("discovery_jobs", "ADD COLUMN resumed_at INT_"),
 ]
 
 

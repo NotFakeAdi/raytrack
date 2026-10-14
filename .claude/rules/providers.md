@@ -147,8 +147,8 @@ whose CURRENT market cap is verified over $50M (`top_traders.pool_for`)
 walks the top 100: `walk_budget(100)` reads 10 signature + 9 + 6 parse
 calls (<= 25 Helius calls; env `TOPTRADERS_LARGE_NEWEST_PAGES` /
 `TOPTRADERS_LARGE_EARLIEST_PAGES` drop it back to 6/4 = 20), and `rank`
-keeps the 100 by total plus at most `REALISED_EXTRA_MAX` (30) realised
-winners -- <= 130 wallets into this scan line, where they can push older
+keeps EXACTLY 100 unique wallets (`interleave`; it was the union, up to
+130) -- <= 100 wallets into this scan line, where they can push older
 scans' unread wallets out (`_make_scan_room`, which then read "not read").
 Still one walk at a time, queued walks paced by `BACKGROUND_PAUSE_S`. A
 typed walk (/toptraders, `/scan <CA> traders`, the Top Traders page,

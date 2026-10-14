@@ -32,6 +32,11 @@ import { Kpi, dur } from "../components/WalletIntel";
 import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
 import type { FeatureCell } from "../components/ChainTabs";
 import {
+  BlockerLine, JobProgress, ScanLine, jobIsLive,
+  type LocalScan, type RescanJob, type RunningScan, type ScanOutcome,
+} from "../components/ScanProgress";
+import { toast } from "../lib/toast";
+import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
   num, price, stamp, usd,
 } from "../lib/ui";
@@ -63,7 +68,11 @@ interface PoolRule {
   default: number;
   large: number;
   large_cap_usd: number;
-  realised_extra_max: number;
+  /** "interleaved": EXACTLY `default` (or `large`) unique wallets, taken in
+   *  turn from `rankings` -- never a union of top-N cuts. */
+  rule?: string;
+  rankings?: string[];
+  return_min_cost_usd?: number;
 }
 interface Vocab {
   exclusions: { code: string; label: string }[];
@@ -137,15 +146,62 @@ interface Run {
      *  wallets with a P&L below the cut are `below_cut`, never in it. */
     no_pnl?: number | null; below_cut?: number | null; realised_extra?: number | null;
     not_ranked?: number | null; excluded?: number | null; rank_basis?: string | null;
+    /** "interleaved" (exactly the top N unique wallets) or "union" (older). */
+    pool_rule?: string | null;
   } | null;
+  /** The scan's outcome in one vocabulary (`services/scan_outcome`, the
+   *  2026-10-14 master prompt 3.2): COMPLETE / EMPTY / PARTIAL / rate-limited
+   *  / quota or key / timeout / invalid address / unsupported chain /
+   *  internal error. On a run page it is the CONTRACT's (holders combined
+   *  with the walk); `derived` = read from an older run's status. */
+  outcome?: ScanOutcome | null;
 }
 
 const isWalk = (r: Run | null | undefined) => r?.kind === "top_traders_walk";
 
+/** An interleaved pool in words: the COUNT it holds, never the cap alone
+ *  (the review: "exactly 30 unique wallets" beside a 12-row title). A token
+ *  with fewer traders with a P&L than the pool holds fewer, and says so. */
+const poolWords = (held: number | null, cap: number) =>
+  held != null && held < cap
+    ? `${num(held)} unique wallet${held === 1 ? "" : "s"} (of up to ${num(cap)}: no more had a P&L)`
+    : `exactly the top ${num(cap)} unique wallets`;
+
 /** One contract in "Previously scanned" (`wallet_discovery.recent_contracts`):
  *  its newest HOLDER SCAN, or -- for a contract only ever walked -- its walk,
- *  marked `walk_only`. `scans` counts the kind shown; `walks` sits beside. */
-type ContractRow = Run & { scans?: number; walks?: number; walk_only?: boolean; kind?: string };
+ *  marked `walk_only`. `scans` counts the kind shown; `walks` sits beside.
+ *  `last_attempt`: a NEWER holder scan of it that did not finish (failed, or
+ *  running now) -- the row's result is the older one, and says so. */
+type ContractRow = Run & {
+  scans?: number; walks?: number; walk_only?: boolean; kind?: string;
+  last_attempt?: { run_id: number; status: string; started_at: number | null;
+                   finished_at: number | null; outcome: ScanOutcome | null } | null;
+  /** The CONTRACT's outcome: the holder read with its walk (`combine`) --
+   *  holders read but the walk failed is PARTIAL, never complete. */
+  contract_outcome?: ScanOutcome | null;
+};
+
+/** The outcome codes a FINISHED holder scan can carry that are worth a word
+ *  on its row (COMPLETE says nothing new; a failure is a `last_attempt`). */
+const OUTCOME_TONE: Record<string, "ok" | "warn" | "bad" | "muted"> = {
+  COMPLETE: "ok", EMPTY: "muted", PARTIAL: "warn",
+  PROVIDER_RATE_LIMITED: "warn", QUOTA_OR_KEY: "bad", TIMEOUT: "warn",
+  INVALID_ADDRESS: "bad", UNSUPPORTED_CHAIN: "bad", INTERNAL_ERROR: "bad",
+};
+
+/** An outcome as a badge, its why (and the Helius sentence, only on Helius
+ *  evidence) on hover. */
+function OutcomeBadge({ o, prefix }: { o: ScanOutcome; prefix?: string }) {
+  const title = [o.why, o.pending, o.helius ? o.message : null,
+                 o.retryable === false ? "permanent: asking again changes nothing"
+                   : o.retryable ? "worth asking again" : null]
+    .filter(Boolean).join("\n");
+  return (
+    <Badge tone={OUTCOME_TONE[o.code] ?? "muted"} title={title || undefined}>
+      {prefix ? `${prefix} ` : ""}{o.label ?? o.code}
+    </Badge>
+  );
+}
 
 /** A good top trader's figures ON THE TOKEN (`wallet_discovery.
  *  _trader_figures`): the total the walk ranked by, realised and the open
@@ -267,9 +323,11 @@ interface TTBlock {
   walk_run_id: number | null;
   position?: number | null;
   rows: TTRow[];
-  /** This walk's pool (the default, or the large pool above a verified cap) and the
-   *  realised winners kept beside it, at most `realised_cap`. */
+  /** This walk's pool (the default, or the large pool above a verified cap).
+   *  `pool_rule` "interleaved" = exactly that many unique wallets; "union" =
+   *  an older walk's cuts together (`realised_cap` was its realised cut). */
   candidate_cap: number;
+  pool_rule?: string | null;
   realised_cap?: number | null;
   pool?: PoolDecision | null;
   page: string;
@@ -284,12 +342,11 @@ interface TTBlock {
   /** What open bags were valued at: the median of the walk's newest few
    *  real-sized priced trades (`basis` says which), up to `ts`. */
   mark?: { usd: number; ts: number | null; basis: string } | null;
-  /** The pool: the top `candidate_cap` by total, plus the realised
-   *  winners below that cut kept beside them (absent on an older walk). */
+  /** How many wallets each ranking took into the pool: by total, by
+   *  realised, by return % over the priced-cost floor (on an interleaved
+   *  walk they add up to the pool; absent on an older walk). */
   by_total?: number | null;
   realised_extra?: number | null;
-  /** The best returns over the priced-cost floor kept beside them (the
-   *  2026-10-14 report's "pnl $ and pnl %"); absent on an older walk. */
   return_extra?: number | null;
   return_min_cost_usd?: number | null;
   /** "total" (realised + open bag) or "realised" (a walk stored before). */
@@ -834,9 +891,21 @@ interface QueueState {
   // below are the whole of what it shows. `/discovery/queue` only reads
   // them when asked now.
   waiting: number; running: number;
-  eta_seconds: number; gap_seconds: number;
+  eta_seconds: number | null; gap_seconds: number;
   counts: Record<string, number>;
+  /** Rescan all skips a contract rescanned inside this with a complete result. */
+  fresh_seconds?: number;
+  /** The current -- or latest -- Rescan job's live progress (3.3), computed
+   *  from its rows on every read; a finished job's frozen summary. */
+  job?: RescanJob | null;
+  /** Holder scans running now, whoever pressed; None when unread. */
+  scans_running?: RunningScan[] | null;
+  server_time?: number;
 }
+
+/** A finished job's summary stays on the page this long, then goes (the
+ *  job and its rows are kept; the next press starts a new one). */
+const JOB_SUMMARY_SHOWN_S = 24 * 3600;
 
 /** What each result sort means, in the words the columns use. The KEYS come
  *  from the server -- it is what implements them -- and these are only the
@@ -871,6 +940,7 @@ export default function Discovery() {
     if (params.get("focus") || params.get("token")) input.current?.focus();
   }, [params]);
   const [busy, setBusy] = useState(false);
+  const [localScan, setLocalScan] = useState<LocalScan | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const [run, setRun] = useState<Run | null>(null);
@@ -878,6 +948,10 @@ export default function Discovery() {
   // scanned before is one click away (the per-run table was removed).
   const [recent, setRecent] = useState<ContractRow[]>([]);
   const [recentTotal, setRecentTotal] = useState(0);
+  // Contracts Rescan all ALSO takes: every scan of them failed for a reason
+  // worth asking again, so they are no row of this list (the server's count,
+  // `failed_only`). The button was disabled on a ledger of failed scans only.
+  const [failedOnly, setFailedOnly] = useState(0);
   const [recentOffset, setRecentOffset] = useUrlNumber("roff", 0);
   // WHEN the ledger was last read, and whether the latest read failed. The
   // failure was swallowed (`.catch(() => undefined)`), so a ledger that
@@ -887,11 +961,12 @@ export default function Discovery() {
   const [recentRead, setRecentRead] = useState<{ at: number | null; error: string | null }>(
     { at: null, error: null });
   const loadRecent = useCallback(() => {
-    api.get<{ rows: ContractRow[]; total: number }>(
+    api.get<{ rows: ContractRow[]; total: number; failed_only?: number | null }>(
       `/discovery/contracts?limit=${HISTORY_PAGE}&offset=${recentOffset}`)
       .then((d) => {
         setRecent(d.rows);
         setRecentTotal(d.total);
+        setFailedOnly(d.failed_only ?? 0);
         setRecentRead({ at: Date.now(), error: null });
       })
       .catch((e) => setRecentRead((r) => ({
@@ -1062,6 +1137,11 @@ export default function Discovery() {
     setError(null);
     setRows([]);
     setTotal(0);
+    // LIVE PROGRESS for the press (3.3): drawn from this moment; the run row
+    // the server opens shows in `scans_running` too, so a reload or another
+    // tab still sees it scanning.
+    setLocalScan({ chain: onChain, token, startedAt: Date.now() / 1000,
+                   traders: !override && modeKey === "traders" });
     try {
       // A re-run from "Previously scanned" is the default run; the box
       // sends the mode chosen above. A traders-only run answers with the
@@ -1077,8 +1157,12 @@ export default function Discovery() {
       loadRecent();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
+      // A refused scan still recorded its run (unless refused before any
+      // spend): the contract's row shows the failed attempt.
+      loadRecent();
     } finally {
       setBusy(false);
+      setLocalScan(null);
     }
   }
 
@@ -1096,12 +1180,31 @@ export default function Discovery() {
   // It watches fast while there IS something to watch, and drops to the
   // steady tier when there is not. Enqueueing calls `queue.reload()`, so
   // the fast clock is back before the first scan reports.
+  //
+  // THE ONE CLOCK FOR LIVE PROGRESS (3.3; dashboard.md: a new poll is a new
+  // clock). The Rescan job's progress and the holder scans running now ride
+  // this same read (`discovery_queue.status`), at the `live` tier while
+  // anything is moving -- a job, a scan, this page's own press.
   const [qWaiting, setQWaiting] = useState(false);
   const queue = useLive<QueueState>("/discovery/queue", {
-    interval: qWaiting ? 15 : REFRESH.steady,
+    interval: qWaiting ? REFRESH.live : REFRESH.steady,
   });
-  const qBusy = !!(queue.data?.waiting || queue.data?.running);
+  const job = queue.data?.job ?? null;
+  const qBusy = !!(queue.data?.waiting || queue.data?.running || jobIsLive(job)
+                   || (queue.data?.scans_running?.length ?? 0) > 0 || busy);
   useEffect(() => { setQWaiting(qBusy); }, [qBusy]);
+  // The server's clock minus this browser's, from the last read: elapsed
+  // times count on the server's clock, never a skewed local one.
+  const skew = queue.data?.server_time && queue.updatedAt
+    ? queue.data.server_time - queue.updatedAt / 1000 : 0;
+  // A finished job's summary stays a day; a live one always shows.
+  const showJob = !!job && (jobIsLive(job) || (!!job.finished_at
+    && (queue.data?.server_time ?? Date.now() / 1000) - job.finished_at < JOB_SUMMARY_SHOWN_S));
+  // Scans running on the server, minus this page's own press (drawn from
+  // the press) and the job's current one (drawn in the job).
+  const serverScans = (queue.data?.scans_running ?? []).filter((s) =>
+    !(localScan && s.token === localScan.token && s.chain === localScan.chain)
+    && !(jobIsLive(job) && s.rescan_job === job?.id));
 
   const toggle = (k: string) =>
     setPicked((p) => {
@@ -1119,11 +1222,55 @@ export default function Discovery() {
         : { items: recent.filter((r) => picked.has(key(r)))
               .map((r) => ({ chain: r.chain, token: r.token,
                              symbol: r.symbol })) };
-      await api.post("/discovery/queue", body);
+      // ONE JOB (3.4): Rescan all and Rescan selected open -- or join --
+      // the persistent job drawn below. What was skipped is said, by
+      // reason, never silently dropped.
+      // `job_id` is null when nothing was eligible: no job is opened for a
+      // press with nothing to do (it read "completed, 0 of 0" in green and
+      // replaced the last job's summary). `failed_only`: OF THE ADDED, the
+      // contracts whose every scan failed for a reason worth asking again
+      // (never counted before the skips, so it never exceeds `added`).
+      const res = await api.post<{
+        job_id: number | null; joined: boolean; requested: number; added: number;
+        failed_only?: number;
+        skipped: number; skipped_by_reason?: Record<string, number>;
+      }>("/discovery/queue", body);
+      const why = Object.entries(res.skipped_by_reason ?? {})
+        .map(([k, n]) => `${num(n)} ${k}`).join(", ");
+      const extra = res.failed_only
+        ? ` (incl. ${num(res.failed_only)} whose every scan failed for a reason worth retrying)` : "";
+      const head = `${res.joined ? `Added to rescan job #${res.job_id}` : `Rescan job #${res.job_id} started`}: `
+        + `${num(res.added)} of ${num(res.requested)} queued${extra}`;
+      if (res.job_id != null && (res.added || res.joined)) toast.ok(why ? `${head}; skipped ${why}.` : `${head}.`);
+      else toast.err(`Nothing queued: ${why || "nothing eligible"}.`);
       setPicked(new Set());
       queue.reload();
     } catch (e) {
       setError(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setQueueBusy(false);
+    }
+  }
+
+  async function jobAction(what: "cancel" | "retry") {
+    if (!job) return;
+    setQueueBusy(true);
+    try {
+      // Retry: `rescans` contracts read again, `walks` partial ones whose
+      // holders WERE read get only their top-traders walk asked again.
+      const res = await api.post<{ cancelled?: number; requeued?: number;
+                                   rescans?: number; walks?: number }>(
+        // Each route spelled out: the QA audit matches a page's reads
+        // against the mounted routes, and `${what}` matched none.
+        what === "cancel" ? `/discovery/jobs/${job.id}/cancel`
+          : `/discovery/jobs/${job.id}/retry`, {});
+      toast.ok(what === "cancel"
+        ? `Rescan job #${job.id} cancelled: ${num(res.cancelled ?? 0)} waiting contracts stopped (kept, with the reason).`
+        : `Rescan job #${job.id} resumed: ${num(res.rescans ?? res.requeued ?? 0)} contracts back in the line`
+          + (res.walks ? `, ${num(res.walks)} top-traders walk${res.walks === 1 ? "" : "s"} asked again.` : "."));
+      queue.reload();
+    } catch (e) {
+      toast.err(e instanceof ApiError ? e.message : String(e));
     } finally {
       setQueueBusy(false);
     }
@@ -1272,38 +1419,68 @@ export default function Discovery() {
             </span>
           </p>
         )}
+        {localScan && (
+          <ScanLine name={`${localScan.token.slice(0, 4)}…${localScan.token.slice(-4)}`}
+                    chain={localScan.chain} since={localScan.startedAt} skew={0}
+                    stage={localScan.traders ? "Starting the top-traders walk of" : "Reading the holders of"} />
+        )}
+        {serverScans.map((s) => (
+          <ScanLine key={s.run_id} name={s.symbol ? `$${s.symbol}` : `${s.token.slice(0, 4)}…${s.token.slice(-4)}`}
+                    chain={s.chain} since={s.started_at} skew={skew}
+                    stage={s.rescan_job ? "Rescan: reading the holders of" : "Reading the holders of"} />
+        ))}
         {error && <div className="gap-note">{error}</div>}
       </Panel>
 
       <Panel
         title="Previously scanned"
-        note="Every contract scanned from Telegram or here, once each — its latest holder scan (a scan's top-traders walk is opened from the scan, never listed in its place). Open shows the stored result; Rescan reads the holders again for the latest picture (a new run — the old one is kept)."
+        note="Every contract scanned from Telegram or here, once each — its latest holder scan (a scan's top-traders walk is opened from the scan, never listed in its place). Open shows the stored result; Rescan reads the holders again for the latest picture (a new run — the old one is kept). Rescan all does that for every contract as one background job — holders, then top traders — with its progress here, even after a reload."
         actions={<>
           {/* QUEUE, NOT "ALL AT ONCE". The button says what it will do
               and how long it takes, because a press that starts 41
-              provider reads should not be a surprise. */}
+              provider reads should not be a surprise. RESCAN ALL (3.4) is
+              ONE background job: holders again, then each top-traders walk
+              behind every person's, one at a time; a contract rescanned
+              recently with a complete result is skipped and said. */}
           <button disabled={queueBusy || picked.size === 0}
-                  title="Queue the ticked contracts for a re-scan, one at a time"
+                  title="Rescan the ticked contracts as one background job, one at a time"
                   onClick={() => enqueue(false)}>
-            Queue {picked.size || ""} selected
+            Rescan {picked.size || ""} selected
           </button>
-          <button disabled={queueBusy}
-                  title={`Queue every contract in the ledger — one scan every ${
-                    queue.data?.gap_seconds ?? 20}s, so it costs no burst`}
+          <button className="primary" disabled={queueBusy || recentTotal + failedOnly === 0}
+                  title={`Rescan every previously scanned contract as one background job — one scan every ${
+                    queue.data?.gap_seconds ?? 20}s, so it costs no burst; its holders, then its top traders. `
+                    + `Also takes contracts whose every scan failed for a reason worth retrying (a used-up allowance, a refusal, a timeout). `
+                    + `Skips unsupported chains, bad addresses, anything already queued, contracts whose top traders are still being walked, and contracts rescanned `
+                    + (queue.data?.fresh_seconds != null
+                      ? `in the last ${dur(queue.data.fresh_seconds)} with a complete result. `
+                      : "recently with a complete result. ")
+                    + `${jobIsLive(job) ? "A job is running: pressing again adds to it." : ""}`}
                   onClick={() => enqueue(true)}>
-            Queue all {num(recentTotal)}
+            {jobIsLive(job) ? "Rescan all (add to job)" : "Rescan all"}{" "}
+            {failedOnly
+              ? (recentTotal ? `${num(recentTotal)} + ${num(failedOnly)} failed` : `${num(failedOnly)} failed`)
+              : num(recentTotal)}
           </button>
           <Pager offset={recentOffset} limit={HISTORY_PAGE}
                  total={recentTotal} onOffset={setRecentOffset} />
         </>}
       >
-        {(queue.data?.waiting || queue.data?.running) ? (
+        {/* THE JOB (3.3-3.4): live while it runs, its summary after --
+            from the server's rows on every read, so a reload, another tab
+            or a restart shows the same job and never a dead one running. */}
+        {showJob && job && (
+          <JobProgress job={job} skew={skew} busy={queueBusy}
+                       onCancel={() => jobAction("cancel")}
+                       onRetry={() => jobAction("retry")}
+                       onOpenRun={(id) => openRun(id)} />
+        )}
+        {/* Rows queued before jobs existed (no job) still drain; said
+            plainly, with the old stop. */}
+        {!jobIsLive(job) && (queue.data?.waiting || queue.data?.running) ? (
           <div className="gap-note">
             {queue.data.running ? <b>Scanning now</b> : <b>Queued</b>}
             {" · "}{num(queue.data.waiting)} waiting
-            {queue.data.eta_seconds
-              ? <> · about {Math.ceil(queue.data.eta_seconds / 60)} min left</>
-              : null}
             {queue.data.counts?.FAILED
               ? <> · <span className="bad">{num(queue.data.counts.FAILED)} failed</span></>
               : null}
@@ -1348,7 +1525,31 @@ export default function Discovery() {
                 <Badge key="o" tone="info">open</Badge>)}
             </span>,
             <Chain key="c" chain={r.chain} />,
-            <span key="w">{stamp(r.started_at)}</span>,
+            // ITS OUTCOME (3.2): the shown scan's when it is not a plain
+            // complete read (empty, partial), and a NEWER attempt that did
+            // not finish -- refused, timed out, or running now -- so the
+            // row never passes an old answer off as the latest read.
+            <span key="w">
+              {stamp(r.started_at)}
+              {(() => {
+                const o = r.contract_outcome ?? r.outcome;
+                if (!o || r.walk_only) return null;
+                return (<>
+                  {o.code !== "COMPLETE" && <>{" "}<OutcomeBadge o={o} /></>}
+                  {o.pending && <>{" "}<Badge tone="info" title={o.pending}>walking traders</Badge></>}
+                </>);
+              })()}
+              {r.last_attempt && (
+                <span className="contract-attempt small">
+                  {r.last_attempt.status === "running"
+                    ? <Badge tone="info" title={`started ${stamp(r.last_attempt.started_at)}`}>scanning now</Badge>
+                    : r.last_attempt.outcome
+                      ? <OutcomeBadge o={r.last_attempt.outcome} prefix="last try:" />
+                      : <Badge tone="bad">last try: {r.last_attempt.status}</Badge>}
+                  <span className="muted"> {stamp(r.last_attempt.started_at)}</span>
+                </span>
+              )}
+            </span>,
             <span key="b">{r.walk_only ? "Top traders walk"
               : r.source === "TELEGRAM"
                 ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
@@ -1427,7 +1628,18 @@ export default function Discovery() {
               </div>
             </div>
             <div className="detail-actions">
-              {run.status === "done" ? (
+              {/* THE CONTRACT'S OUTCOME (3.2), never "complete" for a
+                  partial read: holders read but the walk failed is PARTIAL;
+                  a walk still going says so. A walk's own page, or a run
+                  with no outcome, keeps its status word. */}
+              {run.status === "running" ? (
+                <Badge tone="info">scanning</Badge>
+              ) : run.outcome ? (
+                <>
+                  <OutcomeBadge o={run.outcome} />
+                  {run.outcome.pending && <Badge tone="info">{run.outcome.pending}</Badge>}
+                </>
+              ) : run.status === "done" ? (
                 <Badge tone="ok">complete</Badge>
               ) : (
                 <Badge tone="bad">{run.status}</Badge>
@@ -1446,6 +1658,12 @@ export default function Discovery() {
               </button>
             </div>
           </div>
+          {/* Why a run did not end complete, in the outcome's own words
+              (the Helius sentence only on Helius evidence). */}
+          {run.outcome && run.status !== "running"
+            && !["COMPLETE", "EMPTY"].includes(run.outcome.code) && (
+            <BlockerLine b={run.outcome} />
+          )}
 
           {/* THE RUN LEADS WITH ITS GOOD WALLETS (the 2026-10-14 report: "the
               dashboard is full of noise ... keep it very simple"): the
@@ -1490,7 +1708,9 @@ export default function Discovery() {
                      : "a realised result (walked before open bags were marked)"} />
               <Kpi label="Ranked"
                    value={run.walk_counts?.ranked != null ? num(run.walk_counts.ranked) : walkMissing}
-                   hint={`the top ${run.top_traders?.candidate_cap ?? 30} by ${run.walk_counts?.rank_basis === "total" ? `total P&L (realised + open bag)${run.walk_counts?.realised_extra != null ? ", and the top ones by realised kept beside them" : ""}` : "realised P&L"} on this token${run.walk_counts?.below_cut != null ? ` · ${num(run.walk_counts.below_cut)} more with a P&L fell below the cut` : ""}`} />
+                   hint={`${run.walk_counts?.pool_rule === "interleaved"
+                     ? `${poolWords(run.walk_counts?.ranked ?? null, run.top_traders?.candidate_cap ?? 30)}, taken in turn by total P&L (realised + open bag), realised and return %`
+                     : `the top ${run.top_traders?.candidate_cap ?? 30} by ${run.walk_counts?.rank_basis === "total" ? `total P&L (realised + open bag)${run.walk_counts?.realised_extra != null ? ", and the top ones by realised kept beside them" : ""}` : "realised P&L"}`} on this token${run.walk_counts?.below_cut != null ? ` · ${num(run.walk_counts.below_cut)} more with a P&L fell below the cut` : ""}`} />
               {/* NAMED FOR WHAT IT COUNTS (the review: "Not ranked 1" beside
                   38 with a P&L and 30 ranked). The 8 below the cut are not
                   ranked either; this tile is the traders with no P&L at all. */}
@@ -1844,15 +2064,31 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
   const valued = d.mark
     ? `${price(d.mark.usd)} a token (${d.mark.basis}${d.mark.ts ? `, to ${stamp(d.mark.ts)}` : ""})`
     : "the walk's price";
+  // How THIS walk's pool was filled (`top_traders.pool_rule_of`).
+  const interleaved = d.pool_rule === "interleaved";
+  const takes = [
+    d.by_total ? `${num(d.by_total)} by total` : "",
+    d.realised_extra ? `${num(d.realised_extra)} by realised` : "",
+    d.return_extra ? `${num(d.return_extra)} by return %` : "",
+  ].filter(Boolean);
+  const pickedBy = takes.length ? ` (${takes.join(", ")})` : "";
   return (
     <Panel
       title={`${d.is_walk ? "This walk's top traders" : "Top traders"}${d.rows.length
-        ? (d.realised_extra || d.return_extra
-          ? ` — top ${num(d.by_total ?? null)} by total${d.realised_extra ? ` + ${num(d.realised_extra)} by realised` : ""}${d.return_extra ? ` + ${num(d.return_extra)} by return %` : ""}`
-          : ` — ${d.rows.length} of ${d.candidate_cap}`)
+        // EXACTLY the pool (master prompt 2026-10-14, section 5): an
+        // interleaved walk's rows ARE its top N -- "30 of top 30", or
+        // fewer when the token had fewer traders with a P&L. An older
+        // walk was a union of cuts and says so in its own numbers.
+        ? (interleaved
+          ? ` — ${num(d.rows.length)} of top ${num(d.candidate_cap)}`
+          : d.realised_extra || d.return_extra
+            ? ` — top ${num(d.by_total ?? null)} by total${d.realised_extra ? ` + ${num(d.realised_extra)} by realised` : ""}${d.return_extra ? ` + ${num(d.return_extra)} by return %` : ""}`
+            : ` — ${d.rows.length} of ${d.candidate_cap}`)
         : ""}`}
       note={byTotal
-        ? `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.realised_cap ?? d.candidate_cap} by realised are kept beside them` : ""}${d.return_extra ? `, and the best returns % over ${usd(d.return_min_cost_usd ?? null)} of priced cost` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
+        ? (interleaved
+          ? `${d.rows.length < d.candidate_cap ? `The ${num(d.rows.length)} traders of ${sym} with a P&L` : `The top ${d.candidate_cap} traders of ${sym}`} — ${poolWords(d.rows.length, d.candidate_cap)}, taken in turn from the best by total P&L (realised plus the open bag valued at ${valued}), by realised, and by return % over ${usd(d.return_min_cost_usd ?? null)} of priced cost${pickedBy}. Each figure is shown apart; a paper gain is never counted as realised. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
+          : `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.realised_cap ?? d.candidate_cap} by realised were kept beside them (walked before the pool was exactly ${d.candidate_cap})` : ""}${d.return_extra ? `, and the best returns % over ${usd(d.return_min_cost_usd ?? null)} of priced cost` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`)
         : `The ${d.candidate_cap} wallets that made the most trading ${sym}, by realised P&L on it — not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`}
       actions={!d.is_walk && d.walk_run_id ? (
         // The walk's own run page (its counts, its whole pool, its export

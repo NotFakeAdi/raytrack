@@ -99,7 +99,17 @@ async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) 
             # without this the two commands disagreed about one fact.
             asyncio.wait_for(jupiter_holders(web, mint), JUP_COUNT_BUDGET),
             return_exceptions=True)
-        if isinstance(page, BaseException) or not getattr(page, "holders", None):
+        # A FAILED READ IS NOT A FINDING (master prompt 2026-10-14, 3.1).
+        # A refused holder page -- Helius' allowance used up, a 429 after
+        # retries, a timeout -- was replaced by "No holders found. Check
+        # the mint address.", a claim about the token made from our own
+        # failed read; Discovery then filed it as an empty scan. The
+        # refusal is raised as itself (its type and words carry the cause:
+        # "Helius quota exhausted (HELIUS_API_KEY)"); only a list that
+        # ANSWERED empty says no holders.
+        if isinstance(page, BaseException):
+            raise page
+        if not getattr(page, "holders", None):
             raise ValueError("No holders found. Check the mint address.")
         # Raised rather than swallowed, as it was before these three were run
         # together: the deployer is what the insider pass traces back to, and a

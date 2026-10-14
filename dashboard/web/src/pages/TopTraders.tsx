@@ -175,9 +175,11 @@ function ReturnPct({ p }: { p: Play }) {
 }
 
 const KEPT_WHY: Record<string, string> = {
-  total: "in the walk's top by total P&L on the token",
-  realised: "kept for its realised P&L on the token",
-  return: "kept for its return % on the token, over the priced-cost floor",
+  // Which ranking took the wallet into the walk's ONE pool (filled in turn
+  // from total, realised and return %; an older walk's union said "kept").
+  total: "taken for its total P&L on the token",
+  realised: "taken for its realised P&L on the token",
+  return: "taken for its return % on the token, over the priced-cost floor",
 };
 
 /** "From the top traders of N scanned tokens: X good · Y not good · Z still

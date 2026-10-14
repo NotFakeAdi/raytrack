@@ -1,8 +1,13 @@
-"""Re-scan many contracts, one at a time, without spiking a provider.
+"""Re-scan many contracts, one at a time, without spiking a provider -- as
+ONE persistent job with live progress (Rescan all).
 
 Asked for with a screenshot of forty-one previously-scanned tokens: "I
 want to scan them all at one time, or maybe add to queue do something
-about it."
+about it." Then (owner, 2026-10-14 master prompt, 3.3-3.4): a clearly
+visible Rescan all that revisits previously scanned contracts, skips
+identical work, survives navigation, reload and restart, pauses while the
+Helius allowance is used up, retries what is worth retrying, and ends in
+an accurate summary -- partial is never success.
 
 A QUEUE, NOT "ALL AT ONCE", and the difference is the whole module.
 Stage 1 of a discovery run reads a token's holders from a provider;
@@ -13,12 +18,23 @@ shared with the watcher's alert path, so a burst here costs alerts
 somewhere else. One at a time, with a gap, finishes all forty-one in a
 few minutes and nothing else notices.
 
+THE JOB IS ROWS, NOT A COUNTER. `discovery_jobs` holds what was asked and
+skipped; each contract is a `discovery_queue` row with `job_id`, its
+outcome code (`services/scan_outcome`), its attempts and its next retry.
+Progress (`job_status`) is computed from those rows and the walks they
+asked for on every read -- so a reload, a second tab or a restart shows
+the same job, and a job whose rows have all finished can never be shown
+running. A row RUNNING when the process died goes back to QUEUED at boot
+(`recover`), never lost and never left looking busy.
+
 NOTHING HERE READS A PROVIDER. This module owns the order of work; the
 scan itself stays the one implementation in `wallet_discovery` that
 Telegram's /scan and the dashboard button both already use.
 """
 from __future__ import annotations
 
+import asyncio
+import os
 import time
 
 from data import engine
@@ -31,24 +47,103 @@ from data.repo import safe
 #: wearing a different name.
 GAP_SECONDS = 20
 
-QUEUED, RUNNING, DONE, FAILED = "QUEUED", "RUNNING", "DONE", "FAILED"
+QUEUED, RUNNING, DONE, FAILED, CANCELLED = (
+    "QUEUED", "RUNNING", "DONE", "FAILED", "CANCELLED")
 LIVE = (QUEUED, RUNNING)
+TERMINAL = (DONE, FAILED, CANCELLED)
+
+#: A job's own state column: ACTIVE until its rows and walks have all
+#: ended (`finalize`), or CANCELLED by a person.
+JOB_ACTIVE, JOB_FINISHED, JOB_CANCELLED = "ACTIVE", "FINISHED", "CANCELLED"
+#: What a job was asked for: every scanned contract, or the ticked ones.
+JOB_ALL, JOB_SELECTED = "ALL", "SELECTED"
+
+#: Bounded, provider-aware retry (3.1: "bounded exponential backoff ... NO
+#: retry storms"). A retryable failure (rate limit, timeout, our own
+#: error) waits BASE * 2^(attempt-1) seconds, at most MAX, and gives up
+#: after MAX_ATTEMPTS with its reason. A used-up Helius allowance is NOT an
+#: attempt: the row waits for the quota (`finish`), it never fails for it.
+MAX_ATTEMPTS = 3
+BACKOFF_BASE_S = 60
+BACKOFF_MAX_S = 900
+#: ETA only from OBSERVED throughput (3.3), and none until this many
+#: contracts of the job have finished.
+ETA_MIN_SAMPLES = 3
+#: Failures named on the page; the rest are counted.
+FAILURES_SHOWN = 25
+#: Examples kept per skip reason.
+SKIP_EXAMPLES = 5
+#: A press's skip reason for a contract already in the ACTIVE job: said to
+#: the person who pressed, never counted as skipped FROM the job.
+IN_JOB = "already in this job"
 
 
 def _now() -> int:
     return int(time.time())
 
 
+def fresh_seconds() -> int:
+    """`DISCOVERY_RESCAN_FRESH_S` (default 6h): a contract whose latest
+    holder scan finished inside this window with a reliable complete
+    result -- and whose walk, if any, finished -- is skipped by Rescan all
+    as identical work. Read at call time."""
+    try:
+        v = int(float(os.environ.get("DISCOVERY_RESCAN_FRESH_S") or 21600))
+    except (TypeError, ValueError):
+        v = 21600
+    return max(0, v)
+
+
+# ---------------------------------------------------------------- wake --
+
+_WAKE: asyncio.Event | None = None
+
+
+def wake() -> None:
+    """Start the worker's next pass now (a new job, a retry) instead of at
+    its next idle tick. Safe from anywhere; a no-op off the loop."""
+    ev = _WAKE
+    if ev is None:
+        return
+    try:
+        loop = ev._loop if hasattr(ev, "_loop") else None      # noqa: SLF001
+        if loop is not None and loop.is_running():
+            loop.call_soon_threadsafe(ev.set)
+        else:
+            ev.set()
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+async def wait(timeout: float) -> None:
+    """The worker's idle sleep, cut short by `wake`. The event belongs to
+    the loop the worker runs on; one left from another loop is replaced."""
+    global _WAKE
+    loop = asyncio.get_running_loop()
+    if _WAKE is None or getattr(_WAKE, "_loop", None) not in (None, loop):
+        _WAKE = asyncio.Event()
+    try:
+        await asyncio.wait_for(_WAKE.wait(), timeout)
+    except asyncio.TimeoutError:
+        pass
+    finally:
+        _WAKE.clear()
+
+
+# ----------------------------------------------------------------- rows --
+
 @safe(dict)
-def enqueue(items: list, *, requested_by: str | None = None) -> dict:
+def enqueue(items: list, *, requested_by: str | None = None,
+            job_id: int | None = None) -> dict:
     """Add contracts to the queue. Idempotent by (chain, token).
 
     An entry already waiting or running is LEFT ALONE rather than reset:
     pressing "queue all" twice must not send something back to the end of
     the line. One that finished or failed is re-queued, because asking
-    again for a token that failed is the normal way to retry.
-    """
+    again for a token that failed is the normal way to retry -- with its
+    attempts, outcome and retry time cleared, and the job that asked."""
     added, already = 0, 0
+    added_keys: list = []
     for it in items or []:
         chain = (it.get("chain") or "").strip().lower()
         token = norm_address(chain, (it.get("token") or "").strip())
@@ -62,78 +157,975 @@ def enqueue(items: list, *, requested_by: str | None = None) -> dict:
             continue
         engine.execute(
             "INSERT INTO discovery_queue(chain,token,symbol,state,"
-            "requested_at,requested_by) VALUES(?,?,?,?,?,?) "
+            "requested_at,requested_by,job_id,attempts) "
+            "VALUES(?,?,?,?,?,?,?,0) "
             "ON CONFLICT (chain,token) DO UPDATE SET state=excluded.state, "
             "requested_at=excluded.requested_at, "
-            "requested_by=excluded.requested_by, started_at=NULL, "
-            "finished_at=NULL, run_id=NULL, error=NULL",
-            (chain, token, it.get("symbol"), QUEUED, _now(), requested_by),
-            write=True)
+            "requested_by=excluded.requested_by, job_id=excluded.job_id, "
+            "symbol=COALESCE(excluded.symbol, discovery_queue.symbol), "
+            "started_at=NULL, finished_at=NULL, run_id=NULL, error=NULL, "
+            "outcome=NULL, retryable=NULL, attempts=0, next_at=NULL, "
+            "holders=NULL, holders_read=NULL",
+            (chain, token, it.get("symbol"), QUEUED, _now(), requested_by,
+             job_id), write=True)
         added += 1
-    return {"ok": True, "added": added, "already_queued": already}
+        added_keys.append((chain, token))
+    # `added_keys`: which ones, so a caller can say how many of a KIND it
+    # queued (`create_job`'s failed-only count) rather than how many it asked.
+    return {"ok": True, "added": added, "already_queued": already,
+            "added_keys": added_keys}
+
+
+#: Outcomes that mean the PROVIDER refused or did not answer: a row ending
+#: on one holds its whole chain back (`cooling_chains`), because the next
+#: contract on that chain asks the same provider.
+PROVIDER_CODES = ("PROVIDER_RATE_LIMITED", "TIMEOUT")
+
+
+@safe(dict)
+def cooling_chains(now: int | None = None) -> dict:
+    """{chain: until} for chains a provider is cooling down on: a contract
+    on it ended on a provider refusal or timeout and is waiting out its
+    backoff (or gave up, with the backoff it would have waited).
+
+    PROVIDER-AWARE COOLDOWN (the review of 2026-10-14). Only the failed
+    ROW used to back off; 20s later the worker claimed the next contract
+    on the same provider. Through a Base Blockscout outage (503 to every
+    call for 40+ minutes) or a Helius 429 burst every contract burned its
+    three attempts and ended FAILED. Bounded: no hold outlives the row's
+    own `next_at` (at most BACKOFF_MAX_S)."""
+    return {c: d["until"] for c, d in (cooling_detail(now) or {}).items()}
+
+
+@safe(dict)
+def cooling_detail(now: int | None = None) -> dict:
+    """{chain: {until, outcome, error, state}}: `cooling_chains` with the
+    row that holds each chain longest -- what the job's blocker says when
+    the hold is all that keeps its contracts waiting (a contract that GAVE
+    UP is FAILED, so no waiting row carries the reason)."""
+    t = int(now or _now())
+    out: dict = {}
+    for r in engine.query(
+            "SELECT chain, next_at, outcome, error, state FROM discovery_queue "
+            "WHERE state IN (?,?) AND next_at > ? AND outcome IN ("
+            + ",".join("?" * len(PROVIDER_CODES)) + ")",
+            (QUEUED, FAILED, t, *PROVIDER_CODES)) or []:
+        chain, until = r.get("chain"), int(r.get("next_at") or 0)
+        if chain and until > int((out.get(chain) or {}).get("until") or 0):
+            out[str(chain)] = {"until": until, "outcome": r.get("outcome"),
+                               "error": r.get("error"),
+                               "state": r.get("state")}
+    return out
 
 
 @safe(None)
-def claim_next() -> dict | None:
-    """The oldest waiting contract, marked RUNNING. None when idle.
+def claim_next(*, skip_chains: tuple = ()) -> dict | None:
+    """The oldest waiting contract that is DUE (no retry time in the
+    future, not on a chain the caller is holding back, not on a chain a
+    provider is cooling down on -- `cooling_chains` -- and not of a job a
+    person cancelled), marked RUNNING. None when idle.
 
-    Claimed with a conditional UPDATE rather than read-then-write: two
-    workers would otherwise both see the same QUEUED row and scan it
-    twice, which is the one bug a queue exists to prevent.
-    """
+    Claimed with a CONDITIONAL update counted by `engine.affected`: two
+    workers would otherwise both see the same QUEUED row and scan it twice,
+    which is the one bug a queue exists to prevent. (This counted the
+    result of `execute`, a bool with no rowcount, so the guard never
+    fired.)"""
+    t = _now()
+    where = ["state=?", "(next_at IS NULL OR next_at <= ?)",
+             # A CANCELLED job's rows are never claimed, whatever put them
+             # back in the line (`finish` sends them to CANCELLED too).
+             "(job_id IS NULL OR job_id NOT IN (SELECT id FROM "
+             "discovery_jobs WHERE state=?))"]
+    args: list = [QUEUED, t, JOB_CANCELLED]
+    skip = [c for c in (skip_chains or ()) if c]
+    skip += [c for c in (cooling_chains(t) or {}) if c not in skip]
+    if skip:
+        where.append("chain NOT IN (" + ",".join("?" * len(skip)) + ")")
+        args.extend(skip)
     row = engine.one(
-        "SELECT * FROM discovery_queue WHERE state=? "
-        "ORDER BY requested_at, id LIMIT 1", (QUEUED,))
+        "SELECT * FROM discovery_queue WHERE " + " AND ".join(where)
+        + " ORDER BY requested_at, id LIMIT 1", tuple(args))
     if not row:
         return None
-    took = engine.execute(
+    took = engine.affected(
         "UPDATE discovery_queue SET state=?, started_at=? "
         "WHERE id=? AND state=?",
-        (RUNNING, _now(), int(row["id"]), QUEUED), write=True)
-    if took is not None and getattr(took, "rowcount", 1) == 0:
+        (RUNNING, t, int(row["id"]), QUEUED))
+    if not took:
         return None                      # somebody else got it
-    return {**row, "state": RUNNING}
+    if row.get("job_id"):
+        job = engine.one("SELECT requested_by FROM discovery_jobs WHERE id=?",
+                         (int(row["job_id"]),)) or {}
+        row["requested_by"] = row.get("requested_by") or job.get(
+            "requested_by")
+    return {**row, "state": RUNNING, "started_at": t}
 
 
 @safe(None)
 def finish(queue_id: int, *, run_id: int | None = None,
-           error: str | None = None) -> None:
-    """Record the outcome. A failure keeps its reason, on the row."""
+           error: str | None = None, outcome: dict | None = None,
+           holders: int | None = None,
+           holders_read: int | None = None) -> str | None:
+    """Record one contract's outcome; returns the row's new state.
+
+      * COMPLETE / EMPTY / PARTIAL -> DONE (PARTIAL keeps its code: done,
+        never success);
+      * a used-up Helius allowance (QUOTA_OR_KEY, retryable, Helius) ->
+        back to QUEUED with NO attempt counted: the job pauses for the
+        quota and resumes when it recovers (3.4), never failed for it;
+      * another retryable failure -> QUEUED after a bounded exponential
+        backoff, FAILED once MAX_ATTEMPTS are spent;
+      * a permanent one (invalid address, unsupported chain, a missing
+        key) -> FAILED at once, with its reason;
+      * whatever it ended on, a row whose JOB a person cancelled while it
+        was being scanned is CANCELLED, never back in the line.
+    A caller with only an `error` string gets it classified. The stored why
+    is REDACTED: it is served on the page (`job_status` failures), and a
+    provider URL in an exception's text carries its key."""
+    from services import scan_outcome as SO
+    oc = outcome if isinstance(outcome, dict) and outcome.get("code") else (
+        SO.classify(error=error) if error else SO.outcome(SO.COMPLETE))
+    code = oc.get("code")
+    why = (error or oc.get("why") or None)
+    if why:
+        try:
+            from audit.redact import redact as _redact
+            why = _redact(str(why))
+        except Exception:                                    # noqa: BLE001
+            why = None
+    row = engine.one("SELECT attempts, job_id FROM discovery_queue WHERE id=?",
+                     (int(queue_id),)) or {}
+    attempts = int(row.get("attempts") or 0)
+    t = _now()
+    next_at = None
+    backoff = None
+    if code in SO.SUCCESS or code == SO.PARTIAL:
+        state = DONE
+    elif code == SO.QUOTA_OR_KEY and oc.get("retryable") and oc.get("helius"):
+        state = QUEUED
+    elif oc.get("retryable"):
+        attempts += 1
+        backoff = min(BACKOFF_MAX_S, BACKOFF_BASE_S * (2 ** (attempts - 1)))
+        if attempts < MAX_ATTEMPTS:
+            state = QUEUED
+            next_at = t + backoff
+        else:
+            state = FAILED
+            why = (f"gave up after {attempts} attempts: {why}" if why
+                   else f"gave up after {attempts} attempts")
+            # A provider that refused three times in a row is still cooling:
+            # the chain stays held for the backoff it would have waited
+            # (`cooling_chains`), so the next contract does not walk into
+            # the same outage the moment this one gives up.
+            if code in PROVIDER_CODES:
+                next_at = t + backoff
+    else:
+        state = FAILED
     engine.execute(
         "UPDATE discovery_queue SET state=?, finished_at=?, run_id=?, "
-        "error=? WHERE id=?",
-        (FAILED if error else DONE, _now(), run_id, (error or None)[:300]
-         if error else None, int(queue_id)), write=True)
+        "error=?, outcome=?, retryable=?, attempts=?, next_at=?, "
+        "holders=?, holders_read=?, "
+        "started_at=CASE WHEN ?='QUEUED' THEN NULL ELSE started_at END "
+        "WHERE id=?",
+        (state, t if state in TERMINAL else None, run_id,
+         (str(why)[:300] if why and code not in SO.SUCCESS else None),
+         code, 1 if oc.get("retryable") else 0, attempts, next_at,
+         holders, holders_read, state, int(queue_id)), write=True)
+    # CANCEL STOPS THE CONTRACT IN FLIGHT TOO (the review): it finished
+    # after the person pressed Cancel, so a retryable ending must not put it
+    # back in the line under a panel that says "cancelled". Its outcome is
+    # kept (the last try's words); Retry puts it back.
+    # Decided AFTER the write, by one conditional UPDATE, never by a read
+    # before it: a Cancel landing between that read and the write left the
+    # row QUEUED under a cancelled job -- never claimed, never retried, and
+    # "already queued" to every later press (the review). `cancel` marks the
+    # job before its rows, so whichever lands second sees the other.
+    if state == QUEUED and row.get("job_id"):
+        if engine.affected(
+                "UPDATE discovery_queue SET state=?, finished_at=?, "
+                "next_at=NULL, error=? WHERE id=? AND state=? AND job_id IN "
+                "(SELECT id FROM discovery_jobs WHERE state=?)",
+                (CANCELLED, t, ("cancelled while it was being scanned"
+                                + (f"; last try: {why}" if why else ""))[:300],
+                 int(queue_id), QUEUED, JOB_CANCELLED)):
+            state = CANCELLED
+    return state
+
+
+#: A waiting row's reason when its job is cancelled: one that was asked
+#: before (it carries an outcome -- a retry backing off, a quota wait) was
+#: not "cancelled before it was scanned".
+_CANCELLED_WAITING = ("CASE WHEN outcome IS NULL THEN 'cancelled before it "
+                      "was scanned' ELSE 'cancelled while it waited to be "
+                      "asked again' END")
+
+
+@safe(0)
+def recover() -> int:
+    """At boot: every row RUNNING when the last process died goes back to
+    QUEUED (its attempt is not counted -- the restart, not the token, ended
+    it). Resumable, never lost, never shown running by a dead process.
+
+    EXCEPT a row of a job a person CANCELLED (the review): Cancel pressed
+    while it was being scanned, then a deploy restarted the process before
+    the scan ended. Put back to QUEUED it was never claimed (`claim_next`
+    skips a cancelled job's rows), Retry did not see it (not FAILED, not
+    CANCELLED) and every later press called it "already queued" -- for
+    good. It is CANCELLED, like the waiting rows Cancel stopped; and any
+    row an older process left QUEUED under a cancelled job is settled too.
+    Returns how many went back in the line (the boot log's words)."""
+    t = _now()
+    in_cancelled = ("job_id IN (SELECT id FROM discovery_jobs "
+                    "WHERE state=?)")
+    engine.affected(
+        "UPDATE discovery_queue SET state=?, finished_at=?, next_at=NULL, "
+        "error='cancelled while it was being scanned; the restart ended the "
+        "scan' WHERE state=? AND " + in_cancelled,
+        (CANCELLED, t, RUNNING, JOB_CANCELLED))
+    engine.affected(
+        "UPDATE discovery_queue SET state=?, finished_at=?, next_at=NULL, "
+        "error=" + _CANCELLED_WAITING + " WHERE state=? AND " + in_cancelled,
+        (CANCELLED, t, QUEUED, JOB_CANCELLED))
+    return engine.affected(
+        "UPDATE discovery_queue SET state=?, started_at=NULL WHERE state=?",
+        (QUEUED, RUNNING))
+
+
+# ----------------------------------------------------------------- jobs --
+
+def _job(job_id: int) -> dict | None:
+    return engine.one("SELECT * FROM discovery_jobs WHERE id=?",
+                      (int(job_id),))
+
+
+def active_job() -> dict | None:
+    """The job still running (at most one is ACTIVE at a time)."""
+    return engine.one("SELECT * FROM discovery_jobs WHERE state=? "
+                      "ORDER BY id DESC LIMIT 1", (JOB_ACTIVE,))
+
+
+def latest_job() -> dict | None:
+    return engine.one("SELECT * FROM discovery_jobs ORDER BY id DESC LIMIT 1")
+
+
+#: Rescan all's skip reasons for a contract read recently (`_recent_reliable`).
+FRESH_COMPLETE = "rescanned recently with a complete result"
+WALK_OWED = "top traders still being walked"
+
+
+def _recent_reliable(pairs: list) -> dict:
+    """{(chain, token): skip reason} for contracts whose LATEST holder scan
+    finished inside `fresh_seconds()`:
+
+      * FRESH_COMPLETE -- its CONTRACT outcome (`scan_outcome.combine`:
+        the stored holder outcome with what became of its walk) is COMPLETE,
+        or an EMPTY that is an answer. Not PARTIAL (a failed walk, or one a
+        refusal cut short -- `walk_links`' `stopped`), and not an EMPTY that
+        says itself it is worth asking again (the EVM explorer's "returned
+        no holders": `retryable`), which was counted reliable for 6h;
+      * WALK_OWED -- its holders were read completely and its walk is still
+        QUEUED or RUNNING: rescanning re-read the holders while the walk
+        waited (every recent Solana scan, while the Helius allowance is
+        used up). The walk lands on that scan; nothing to redo.
+
+    Batched reads; a contract scanned before outcomes were stored is never
+    "reliable" -- unknown is not complete -- and neither is one whose walk
+    link nobody recorded."""
+    from services import scan_outcome as SO
+    window = fresh_seconds()
+    if not pairs or window <= 0:
+        return {}
+    since = _now() - window
+    want = {(c, t) for c, t in pairs}
+    rows = engine.query(
+        "SELECT id, chain, token, finished_at, stages FROM discovery_runs "
+        "WHERE status='done' AND finished_at >= ? AND "
+        "COALESCE(source,'DASHBOARD')<>'TOPTRADERS' ORDER BY id DESC",
+        (since,)) or []
+    latest: dict = {}
+    for r in rows:
+        k = (r["chain"], r["token"])
+        if k in want and k not in latest:
+            latest[k] = r
+    if not latest:
+        return {}
+    from services import wallet_discovery as _wd
+    links = _wd.walk_links([int(r["id"]) for r in latest.values()])
+    out = {}
+    for k, r in latest.items():
+        st = engine.decode(r.get("stages")) or {}
+        st = st if isinstance(st, dict) else {}
+        oc = st.get("outcome") if isinstance(st.get("outcome"), dict) else {}
+        if oc.get("code") not in SO.SUCCESS:
+            continue
+        link = links.get(int(r["id"])) or {}
+        if not str(link.get("state") or ""):
+            continue                   # no walk link at all: unknown
+        contract = SO.combine(oc, link)
+        if contract.get("pending"):
+            out[k] = WALK_OWED
+            continue
+        if contract.get("code") not in SO.SUCCESS:
+            continue
+        if contract.get("code") == SO.EMPTY and contract.get("retryable"):
+            continue
+        out[k] = FRESH_COMPLETE
+    return out
+
+
+def rescan_all_items() -> tuple[list, set]:
+    """Rescan all's set, and which of it is FAILED-ONLY: (items, {(chain,
+    token)}). Every contract the ledger lists (`all_scanned_contracts`, the
+    set the page's list counts) AND the contracts whose every scan failed
+    for a reason worth asking again (`retryable_failed_contracts`) that the
+    list does not hold (the review): the list is the FINISHED scans, so a
+    Solana /scan refused by the used-up Helius allowance was never
+    revisited -- the very contracts a rescan is for.
+
+    ONE function for the press (`create_job`) and the count the button
+    shows (`failed_only_count`): the button's number and the set behind it
+    were two queries once, and drifted."""
+    from services import wallet_discovery as WD
+    items = list(WD.all_scanned_contracts() or [])
+
+    def key(i):
+        chain = (i.get("chain") or "").strip().lower()
+        raw = (i.get("token") or "").strip()
+        return (chain, norm_address(chain, raw) if chain else raw)
+    listed = {key(i) for i in items}
+    extra = [i for i in (WD.retryable_failed_contracts() or [])
+             if key(i) not in listed]
+    return items + extra, {key(i) for i in extra}
+
+
+@safe(None)
+def failed_only_count() -> int | None:
+    """How many contracts Rescan all takes beyond the listed ones (their
+    every scan failed for a reason worth asking again) -- before the press's
+    eligibility checks, like the list's own total. None when the read
+    raised. (A failed-scan read that swallowed its error counts none here
+    and the press, reading the same function, takes none either.)"""
+    return len(rescan_all_items()[1])
+
+
+@safe(dict)
+def create_job(items: list | None = None, *, all_contracts: bool = False,
+               requested_by: str | None = None) -> dict:
+    """Rescan all (`all_contracts`) or the ticked contracts, as ONE job.
+
+    ELIGIBLE = a chain Discovery can run (`wallet_discovery.
+    chain_supported`), a well-formed address (`address_problem`), not
+    already waiting or running (in this queue, or as a holder scan somebody
+    pressed -- `running_scans`), and not rescanned inside `fresh_seconds()`
+    with a reliable complete result (`_recent_reliable` -- identical work
+    is skipped, and said). Everything skipped is counted by reason with a
+    few examples. While a job is ACTIVE a second press JOINS it (its new
+    eligible contracts are added; nothing already queued moves), so the
+    job is idempotent and pressing twice never doubles the work."""
+    from services import wallet_discovery as WD
+    from audit import chains as _chains
+    failed_keys: set = set()
+    if all_contracts:
+        items, failed_keys = rescan_all_items()
+    seen, cand = set(), []
+    for it in items or []:
+        chain = (it.get("chain") or "").strip().lower()
+        raw = (it.get("token") or "").strip()
+        token = norm_address(chain, raw) if chain else raw
+        if not token or (chain, token) in seen:
+            continue
+        seen.add((chain, token))
+        cand.append({"chain": chain, "token": token,
+                     "symbol": it.get("symbol")})
+    skipped: dict = {}
+
+    def skip(it, reason):
+        s = skipped.setdefault(reason, {"count": 0, "examples": [],
+                                        "items": []})
+        s["count"] += 1
+        s["items"].append(it)
+        if len(s["examples"]) < SKIP_EXAMPLES:
+            s["examples"].append({"chain": it["chain"], "token": it["token"],
+                                  "symbol": it.get("symbol")})
+
+    job = active_job()
+    joined = job is not None
+    # JOINING IS NOT RETRYING. A contract already in the ACTIVE job -- done,
+    # failed, waiting -- stays as it is: re-queueing it from a second press
+    # wiped its outcome inside the same job ("1 of 6 processed" after 3)
+    # and ran it twice. Retry is the button for failures.
+    in_job = set()
+    if job:
+        in_job = {(r["chain"], r["token"]) for r in engine.query(
+            "SELECT chain, token FROM discovery_queue WHERE job_id=?",
+            (int(job["id"]),)) or []}
+    eligible = []
+    live = {(r["chain"], r["token"]) for r in engine.query(
+        "SELECT chain, token FROM discovery_queue WHERE state IN (?,?)",
+        LIVE) or []}
+    # A holder scan of it running RIGHT NOW (a person's press) is the same
+    # read: asking again would read the same holders twice in a minute.
+    scanning = {(s["chain"], s["token"])
+                for s in (WD.running_scans(limit=200) or [])}
+    for it in cand:
+        k = (it["chain"], it["token"])
+        if k in in_job:
+            skip(it, IN_JOB)
+            continue
+        ok, why = WD.chain_supported(it["chain"])
+        if not ok:
+            skip(it, "unsupported chain")
+            continue
+        ch = _chains.BY_KEY.get(it["chain"])
+        if WD.address_problem(ch, it["token"]):
+            skip(it, "invalid address")
+            continue
+        if k in live:
+            skip(it, "already queued")
+            continue
+        if k in scanning:
+            skip(it, "being scanned right now")
+            continue
+        eligible.append(it)
+    fresh = _recent_reliable([(i["chain"], i["token"]) for i in eligible])
+    todo = []
+    for it in eligible:
+        reason = fresh.get((it["chain"], it["token"]))
+        if reason:
+            skip(it, reason)
+        else:
+            todo.append(it)
+    n_skipped = sum(s["count"] for s in skipped.values())
+    if job:
+        job_id = int(job["id"])
+    elif not todo:
+        # A PRESS WITH NOTHING TO DO OPENS NO JOB (the review). It used to
+        # open one anyway, finalized at once as "completed -- 0 of 0
+        # rescanned with a complete result" in green, replacing the last
+        # real job's summary and its Retry button. The reasons are said to
+        # the person who pressed; nothing is stored.
+        return {"ok": True, "job_id": None, "joined": False,
+                "requested": len(cand), "added": 0, "already_queued": 0,
+                "failed_only": 0, "skipped": n_skipped,
+                "skipped_by_reason": {k: v["count"]
+                                      for k, v in skipped.items()}}
+    else:
+        job_id = engine.returning_id(
+            "INSERT INTO discovery_jobs(kind,state,requested_by,created_at,"
+            "asked,total,skipped,skipped_detail) VALUES(?,?,?,?,?,?,?,?)",
+            (JOB_ALL if all_contracts else JOB_SELECTED, JOB_ACTIVE,
+             requested_by, _now(), 0, 0, 0, engine.encode({})))
+        if not job_id:
+            return {"ok": False, "error": "the store would not open a job"}
+    got = enqueue(todo, requested_by=requested_by, job_id=job_id) or {}
+    # A CANCEL FROM ANOTHER TAB between reading the active job and the
+    # enqueue left these rows QUEUED under a cancelled job: never claimed,
+    # never retried, every later press "already queued" (the final review).
+    # Re-read the job AFTER the rows exist and stop them as `cancel` would:
+    # either cancel's row update saw them, or this sees the cancelled job.
+    if (_job(job_id) or {}).get("state") != JOB_ACTIVE:
+        engine.execute(
+            "UPDATE discovery_queue SET state=?, finished_at=?, next_at=NULL, "
+            "error=" + _CANCELLED_WAITING + " WHERE job_id=? AND state=?",
+            (CANCELLED, _now(), int(job_id), QUEUED), write=True)
+    added = int(got.get("added") or 0)
+    # OF THE ADDED, never of the asked (the review): counted before the
+    # dedup and the eligibility checks, "(incl. 3 whose every scan
+    # failed...)" sat inside "1 of 9 queued" beside contracts that were
+    # then skipped -- already queued, in the job, a bad address.
+    failed_only = sum(1 for k in (got.get("added_keys") or [])
+                      if tuple(k) in failed_keys)
+    # THE JOB'S SKIPS COUNT EACH CONTRACT ONCE, whichever press skipped it
+    # (`_keys`, never served): pressed twice, "10 skipped" sat beside 9
+    # contracts. One added since is no longer skipped; one already in the
+    # job was never skipped from it.
+    cur = _job(job_id) or {}
+    prev = engine.decode(cur.get("skipped_detail")) or {}
+    prev = prev if isinstance(prev, dict) else {}
+    keys = prev.get("_keys") if isinstance(prev.get("_keys"), dict) else {}
+    for it in todo:
+        keys.pop(f"{it['chain']}:{it['token']}", None)
+    for reason, s in skipped.items():
+        if reason == IN_JOB:
+            continue
+        for it in s["items"]:
+            keys.setdefault(f"{it['chain']}:{it['token']}", reason)
+    detail: dict = {"_keys": keys}
+    for key, reason in keys.items():
+        d = detail.setdefault(reason, {"count": 0, "examples": []})
+        d["count"] += 1
+        if len(d["examples"]) < SKIP_EXAMPLES:
+            chain, _, token = key.partition(":")
+            d["examples"].append({"chain": chain, "token": token})
+    total = int(engine.scalar("SELECT COUNT(*) AS n FROM discovery_queue "
+                              "WHERE job_id=?", (job_id,), default=0) or 0)
+    engine.execute(
+        "UPDATE discovery_jobs SET asked=?, total=?, skipped=?, "
+        "skipped_detail=? WHERE id=?",
+        (total + len(keys), total, len(keys), engine.encode(detail), job_id),
+        write=True)
+    wake()
+    return {"ok": True, "job_id": job_id, "joined": joined,
+            "requested": len(cand), "added": added,
+            "already_queued": int(got.get("already_queued") or 0),
+            # Of `added`: contracts with no finished scan, whose newest
+            # scan failed for a reason worth asking again.
+            "failed_only": failed_only,
+            "skipped": n_skipped,
+            "skipped_by_reason": {k: v["count"] for k, v in skipped.items()}}
+
+
+def _public_detail(raw) -> dict:
+    """A job's skips as served: {reason: {count, examples}}, never the
+    per-contract `_keys` it dedups with."""
+    d = engine.decode(raw) if not isinstance(raw, dict) else raw
+    if not isinstance(d, dict):
+        return {}
+    return {k: v for k, v in d.items()
+            if not k.startswith("_") and isinstance(v, dict)}
+
+
+@safe(dict)
+def cancel(job_id: int) -> dict:
+    """Stop a job: its WAITING contracts are CANCELLED (kept, with the
+    reason), the one in flight finishes and is recorded. Walks already
+    queued for finished contracts still run -- they are other people's
+    queue rows by then, and a walk half asked is not undone."""
+    job = _job(job_id)
+    if not job:
+        return {"ok": False, "error": "no such job"}
+    t = _now()
+    # THE JOB FIRST, THEN ITS ROWS. `finish` settles a row it put back in
+    # the line only if the job already reads CANCELLED; with the rows first,
+    # a finish landing between the two statements saw an ACTIVE job, wrote
+    # QUEUED, and the job turned CANCELLED behind it -- a row nothing would
+    # ever claim. This order leaves no gap: either `finish` sees the
+    # cancelled job, or the row is QUEUED by the time the rows are stopped.
+    engine.execute("UPDATE discovery_jobs SET state=?, cancelled_at=? "
+                   "WHERE id=? AND state=?",
+                   (JOB_CANCELLED, t, int(job_id), JOB_ACTIVE), write=True)
+    n = engine.affected(
+        "UPDATE discovery_queue SET state=?, finished_at=?, next_at=NULL, "
+        "error=" + _CANCELLED_WAITING + " WHERE job_id=? AND state=?",
+        (CANCELLED, t, int(job_id), QUEUED))
+    return {"ok": True, "cancelled": n}
+
+
+def _partition_partial(rows: list) -> tuple[list, list]:
+    """The job's DONE rows that are PARTIAL, split by WHAT is missing:
+    (holder rows -- the holder read itself was partial: read the holders
+    again; walk rows -- holders read, the walk failed or a refusal cut it
+    short: ask the walk again, never re-read the holders). Decided per row
+    from the holder outcome combined with its walk (`scan_outcome.combine`),
+    over EVERY row, not the page's first FAILURES_SHOWN."""
+    from services import scan_outcome as SO
+    from services import wallet_discovery as _wd
+    walks = _wd.walk_links([r["run_id"] for r in rows if r.get("run_id")])
+    holder_rows, walk_rows = [], []
+    for r in rows:
+        own = _row_outcome(r) or {}
+        if own.get("code") == SO.PARTIAL:
+            holder_rows.append(r)
+            continue
+        w = walks.get(int(r["run_id"])) if r.get("run_id") else None
+        if SO.combine(own, w).get("code") == SO.PARTIAL:
+            walk_rows.append(r)
+    return holder_rows, walk_rows
+
+
+def _retryable_sql() -> str:
+    """The FAILED rows Retry puts back: a permanent failure (invalid
+    address, unsupported chain, a key nobody set -- `retryable` 0) is not
+    one of them. A row from before the column has NULL: unknown, retried."""
+    return "(state=? AND COALESCE(retryable,1)=1)"
+
+
+@safe(dict)
+def retry(job_id: int) -> dict:
+    """Resume a job: its retryable FAILED contracts and its CANCELLED ones go
+    back in the line with their attempts cleared; a PARTIAL one gets back
+    only what it is missing -- its walk asked again when the holders were
+    read (`top_traders_queue.reask`), its holders read again when that read
+    was the partial half. The job is ACTIVE again until they end, and its
+    elapsed time and throughput restart (`resumed_at`).
+
+    The review's rules: a permanent failure stays FAILED (a re-run spent
+    Helius calls on mints that do not exist); retrying a PARTIAL contract
+    re-read its holders when only the walk had failed; and a job is
+    resumed only while no other is running -- a resumed row of a job left
+    CANCELLED would never be claimed."""
+    job = _job(job_id)
+    if not job:
+        return {"ok": False, "error": "no such job", "status": 404}
+    other = active_job()
+    if other is not None and int(other["id"]) != int(job_id):
+        return {"ok": False, "status": 409,
+                "error": f"rescan job #{other['id']} is running; retry this "
+                         f"one when it has ended"}
+    from services import top_traders_queue as _ttq
+    done = engine.query("SELECT * FROM discovery_queue WHERE job_id=? AND "
+                        "state=?", (int(job_id), DONE)) or []
+    holder_partial, walk_partial = _partition_partial(done)
+    t = _now()
+    n = engine.affected(
+        "UPDATE discovery_queue SET state=?, requested_at=?, attempts=0, "
+        "next_at=NULL, started_at=NULL, finished_at=NULL, error=NULL "
+        "WHERE job_id=? AND (" + _retryable_sql() + " OR state=?)",
+        (QUEUED, t, int(job_id), FAILED, CANCELLED))
+    for r in holder_partial:
+        n += engine.affected(
+            "UPDATE discovery_queue SET state=?, requested_at=?, attempts=0, "
+            "next_at=NULL, started_at=NULL, finished_at=NULL, error=NULL, "
+            "run_id=NULL WHERE id=? AND state=?",
+            (QUEUED, t, int(r["id"]), DONE))
+    walks = 0
+    for r in walk_partial:
+        # The holders WERE read: the row stays DONE on its run, and the
+        # walk is asked again for that same run. The job reads "walks
+        # still to finish" until it lands (`job_status`).
+        if _ttq.reask(int(r["run_id"]), r["chain"], r["token"],
+                      origin=_ttq.RESCAN):
+            walks += 1
+    if n or walks:
+        engine.execute(
+            "UPDATE discovery_jobs SET state=?, finished_at=NULL, "
+            "cancelled_at=NULL, summary=NULL, resumed_at=? WHERE id=?",
+            (JOB_ACTIVE, t, int(job_id)), write=True)
+        wake()
+        if walks:
+            _ttq.kick()
+    return {"ok": True, "requeued": n + walks, "rescans": n, "walks": walks}
+
+
+def _row_outcome(r: dict) -> dict | None:
+    from services import scan_outcome as SO
+    code = r.get("outcome")
+    if not code:
+        if r.get("state") == DONE:
+            return SO.outcome(SO.COMPLETE)
+        return None
+    return SO.outcome(code, r.get("error"),
+                      retryable=bool(r.get("retryable")),
+                      helius=code == SO.QUOTA_OR_KEY
+                      and "helius" in str(r.get("error") or "").lower())
+
+
+@safe(None)
+def job_status(job: dict | None) -> dict | None:
+    """One job's live progress, from its rows and their walks (never a
+    stored counter). States: queued / running / paused / completed /
+    partial / failed / cancelled -- a job with nothing left to do is never
+    running; partial is never completed."""
+    from services import scan_outcome as SO
+    if not job:
+        return None
+    t = _now()
+    rows = engine.query("SELECT * FROM discovery_queue WHERE job_id=? "
+                        "ORDER BY id", (int(job["id"]),)) or []
+    from services import wallet_discovery as _wd
+    walks = _wd.walk_links([r.get("run_id") for r in rows
+                            if r.get("run_id")])
+    counts = {QUEUED: 0, RUNNING: 0, DONE: 0, FAILED: 0, CANCELLED: 0}
+    by_outcome: dict = {}
+    succeeded = partial = failed = pending_walks = 0
+    # What Retry would put back (`retry`): retryable failures, partials and
+    # cancelled rows -- never a permanent failure (the button counted them).
+    retryable_n = 0
+    holders = holders_read = 0
+    traders_by_walk: dict = {}
+    failures: list = []
+    current = None
+    waiting_retry: list = []
+    queued_solana = 0
+    # When each finished walk the job's contracts asked for ended: a job
+    # waits for its walks, so it ends when the last of them does -- and a
+    # Retry that only asked walks again ends on those, never on its rows'
+    # original finish (it read "took 0s", ending before it resumed).
+    walk_ends: list = []
+    for r in rows:
+        st = str(r.get("state") or "")
+        counts[st] = counts.get(st, 0) + 1
+        if st == CANCELLED or (st == FAILED and (
+                r.get("retryable") is None or int(r["retryable"]))):
+            retryable_n += 1
+        if st == RUNNING:
+            current = {"chain": r["chain"], "token": r["token"],
+                       "symbol": r.get("symbol"),
+                       "started_at": r.get("started_at"),
+                       "stage": "reading holders"}
+        if st == QUEUED:
+            if r.get("chain") == "solana":
+                queued_solana += 1
+            if r.get("next_at") and int(r["next_at"]) > t:
+                waiting_retry.append(r)
+        if st not in (DONE, FAILED):
+            continue
+        holders += int(r.get("holders") or 0)
+        holders_read += int(r.get("holders_read") or 0)
+        w = walks.get(int(r["run_id"])) if r.get("run_id") else None
+        if w and w.get("traders") is not None and w.get("walk_run_id"):
+            traders_by_walk[int(w["walk_run_id"])] = int(w["traders"])
+        if w and w.get("finished_at") and str(w.get("state") or "").upper() \
+                not in ("QUEUED", "RUNNING"):
+            walk_ends.append(int(w["finished_at"]))
+        if st == FAILED:
+            oc = _row_outcome(r) or SO.outcome(SO.INTERNAL_ERROR, r.get("error"))
+        else:
+            oc = SO.combine(_row_outcome(r), w)
+        code = oc.get("code")
+        by_outcome[code] = by_outcome.get(code, 0) + 1
+        if oc.get("pending"):
+            pending_walks += 1
+            if w and str(w.get("state")).upper() == "RUNNING" and not current:
+                current = {"chain": r["chain"], "token": r["token"],
+                           "symbol": r.get("symbol"),
+                           "started_at": None,
+                           "stage": "walking its top traders"}
+        if st == FAILED:
+            failed += 1
+        elif code == SO.PARTIAL:
+            partial += 1
+            retryable_n += 1
+        elif code in SO.SUCCESS:
+            succeeded += 1
+        if (st == FAILED or code == SO.PARTIAL) and len(failures) < FAILURES_SHOWN:
+            failures.append({"id": r["id"], "chain": r["chain"],
+                             "token": r["token"], "symbol": r.get("symbol"),
+                             "code": code, "label": oc.get("label"),
+                             "why": oc.get("why"),
+                             "retryable": bool(oc.get("retryable")),
+                             "helius": bool(oc.get("helius")),
+                             "attempts": int(r.get("attempts") or 0),
+                             "run_id": r.get("run_id")})
+    total = len(rows)
+    processed = counts[DONE] + counts[FAILED]
+    live = counts[QUEUED] + counts[RUNNING]
+    # THE BLOCKER (3.3: "the most useful current blocker"). The Helius
+    # quota first -- it is what holds every Solana row and every walk --
+    # then a row waiting out a backoff, then a chain held by a provider's
+    # cooldown.
+    blocker = None
+    hb = SO.helius_block("holders") if queued_solana else None
+    wb = SO.helius_block("walk") if pending_walks else None
+    # The contracts held behind a cooling provider (`cooling_chains`): they
+    # wait on the same refusal as a row backing off -- or on a contract
+    # that GAVE UP, which is FAILED and so is no waiting row at all (the
+    # review: "running", no blocker, nothing able to run for 4 minutes).
+    cool = (cooling_detail(t) or {}) if counts[QUEUED] else {}
+    backing = {int(r["id"]) for r in waiting_retry}
+    held = [r for r in rows if r.get("state") == QUEUED
+            and r.get("chain") in cool and int(r["id"]) not in backing]
+    if hb or wb:
+        blocker = dict(hb or wb)
+    elif waiting_retry:
+        first = min(waiting_retry, key=lambda r: int(r["next_at"]))
+        code = first.get("outcome") or SO.PROVIDER_RATE_LIMITED
+        blocker = {**SO.outcome(code, f"{len(waiting_retry)} contract(s) "
+                                      f"waiting to retry after: "
+                                      f"{first.get('error') or SO.LABELS.get(code, code)}"
+                                      + (f"; {len(held)} more held on "
+                                         f"{', '.join(sorted({str(r['chain']) for r in held}))} until "
+                                         f"the provider has cooled down"
+                                         if held else "")),
+                   "retry_at": int(first["next_at"])}
+    elif held:
+        chains = sorted({str(r["chain"]) for r in held})
+        src = min((cool[c] for c in chains), key=lambda d: int(d["until"]))
+        code = src.get("outcome") or SO.PROVIDER_RATE_LIMITED
+        blocker = {**SO.outcome(code, f"{len(held)} contract(s) held on "
+                                      f"{', '.join(chains)} until the "
+                                      f"provider has cooled down; the last "
+                                      f"contract asked there ended: "
+                                      f"{src.get('error') or SO.LABELS.get(code, code)}"),
+                   "retry_at": int(src["until"])}
+    starts = [int(r["started_at"]) for r in rows if r.get("started_at")]
+    ends = [int(r["finished_at"]) for r in rows
+            if r.get("finished_at") and r.get("state") in (DONE, FAILED)]
+    started_at = min(starts + ends) if (starts or ends) else None
+    # A RESUMED job (`retry` stamps `resumed_at`) is timed from the resume:
+    # elapsed and throughput over the original run's rows put "1d elapsed"
+    # and a day-long ETA span on a retry made the next morning. Only rows
+    # that finished after it measure the speed.
+    resumed = int(job.get("resumed_at") or 0) or None
+    if resumed:
+        ends_now = [e for e in ends if e >= resumed]
+        starts_now = [s for s in starts if s >= resumed]
+        began_now = min(starts_now + ends_now + [resumed])
+    else:
+        ends_now, began_now = ends, None
+    # STATE, from what is left -- never a stored "running".
+    if job.get("state") == JOB_CANCELLED and not counts[RUNNING]:
+        state = "cancelled"
+    elif live:
+        if counts[RUNNING]:
+            state = "running"
+        elif hb and queued_solana == counts[QUEUED]:
+            state = "paused"
+        elif not processed:
+            state = "queued"
+        else:
+            state = "running"
+    elif pending_walks:
+        state = "paused" if wb else "running"
+    elif total == 0:
+        state = "completed"
+    elif failed and not succeeded and not partial:
+        state = "failed"
+    elif failed or partial:
+        state = "partial"
+    else:
+        state = "completed"
+    final = state in ("completed", "partial", "failed", "cancelled")
+    finished_at = None
+    if final:
+        # The last thing the job waited for: a row, or a walk it asked. A
+        # resumed job ends on what ended after the resume; if nothing it
+        # knows of did, its end is unknown (None, no "took"), never the
+        # original run's finish -- earlier than the resume itself.
+        last = [e for e in ends + walk_ends if not resumed or e >= resumed]
+        finished_at = (job.get("finished_at") or job.get("cancelled_at")
+                       or (max(last) if last else None)
+                       or (None if resumed else int(job["created_at"])))
+    began = began_now or started_at or int(job["created_at"])
+    elapsed = (None if final and finished_at is None
+               else max(0, int((finished_at or t) - began)))
+    # ETA FROM OBSERVED THROUGHPUT ONLY (3.3): contracts finished per second
+    # since the first one started (since the resume, for a resumed job),
+    # once ETA_MIN_SAMPLES have finished -- never a constant times the
+    # queue, and none while paused.
+    eta = None
+    measured = len(ends_now)
+    span = (max(ends_now) - began) if ends_now else 0
+    if state == "running" and live and measured >= ETA_MIN_SAMPLES \
+            and span > 0:
+        eta = int(live * span / measured)
+    detail = _public_detail(job.get("skipped_detail"))
+    return {
+        "id": int(job["id"]), "kind": job.get("kind"), "state": state,
+        "created_at": job.get("created_at"), "started_at": started_at,
+        # Set once Retry resumed the job: elapsed and the ETA count from it.
+        "resumed_at": resumed, "timed_from": began,
+        "finished_at": finished_at, "elapsed_s": elapsed,
+        "requested_by": job.get("requested_by"),
+        "asked": job.get("asked"), "total": total,
+        "processed": processed, "remaining": live,
+        "succeeded": succeeded, "partial": partial, "failed": failed,
+        "cancelled": counts[CANCELLED],
+        "skipped": int(job.get("skipped") or 0),
+        "skipped_by_reason": {k: v.get("count") for k, v in detail.items()},
+        "skipped_detail": detail,
+        "counts": counts, "by_outcome": by_outcome,
+        "holders": holders, "holders_read": holders_read,
+        # Traders the job's walks RANKED, each walk once (two contracts a
+        # reused walk answered are one walk's traders, not two).
+        "traders": sum(traders_by_walk.values()),
+        "walks_pending": pending_walks,
+        "retryable": retryable_n,
+        "eta_s": eta, "eta_basis": (
+            f"observed: {measured} contracts in {span}s"
+            + (" since it was resumed" if resumed else "")
+            if eta is not None else
+            (f"not enough measurements yet (needs {ETA_MIN_SAMPLES} "
+             f"finished)" if state in ("running", "queued") else None)),
+        "current": current, "blocker": blocker,
+        "failures": failures,
+        "failures_more": max(0, failed + partial - len(failures)),
+        "gap_seconds": GAP_SECONDS, "max_attempts": MAX_ATTEMPTS,
+        "fresh_seconds": fresh_seconds(),
+    }
+
+
+@safe(None)
+def finalize() -> dict | None:
+    """Close the ACTIVE job once its contracts and the walks they asked
+    for have all ended: state FINISHED, the time, and the summary frozen
+    (a later job reusing a contract's row cannot rewrite this one).
+    Called from the worker's idle tick -- never from a read."""
+    job = active_job()
+    if not job:
+        return None
+    st = job_status(job) or {}
+    if st.get("state") not in ("completed", "partial", "failed"):
+        return None
+    summary = {k: st.get(k) for k in (
+        "state", "total", "processed", "succeeded", "partial", "failed",
+        "cancelled", "skipped", "skipped_by_reason", "holders",
+        "holders_read", "traders", "by_outcome", "started_at",
+        "resumed_at", "timed_from", "retryable")}
+    summary["failures"] = (st.get("failures") or [])[:FAILURES_SHOWN]
+    engine.execute(
+        "UPDATE discovery_jobs SET state=?, finished_at=?, summary=? "
+        "WHERE id=? AND state=?",
+        (JOB_FINISHED, st.get("finished_at") or _now(),
+         engine.encode(summary), int(job["id"]), JOB_ACTIVE), write=True)
+    return summary
+
+
+def _frozen(job: dict) -> dict | None:
+    """A FINISHED job's frozen summary, in `job_status`'s shape."""
+    s = engine.decode(job.get("summary")) or None
+    if not isinstance(s, dict):
+        return None
+    began = (s.get("timed_from") or s.get("started_at")
+             or job.get("created_at"))
+    end = job.get("finished_at") or job.get("cancelled_at")
+    detail = _public_detail(job.get("skipped_detail"))
+    return {**s, "id": int(job["id"]), "kind": job.get("kind"),
+            "created_at": job.get("created_at"), "finished_at": end,
+            "elapsed_s": max(0, int((end or _now()) - (began or 0))),
+            "remaining": 0, "current": None, "blocker": None, "eta_s": None,
+            "skipped_detail": detail,
+            "failures_more": max(0, int(s.get("failed") or 0)
+                                 + int(s.get("partial") or 0)
+                                 - len(s.get("failures") or [])),
+            "gap_seconds": GAP_SECONDS, "max_attempts": MAX_ATTEMPTS,
+            "fresh_seconds": fresh_seconds(), "frozen": True}
 
 
 @safe(dict)
 def status(limit: int = 60, *, rows: bool = False) -> dict:
-    """What is waiting, what is running, and what the last ones did.
+    """What is waiting, what is running, what the last ones did -- and the
+    current (or latest) JOB's live progress, on the one read the Discovery
+    page already polls (dashboard.md: a new poll is a new clock).
 
     `rows` IS OFF BY DEFAULT. This read sixty whole queue rows on every
-    poll and shipped them to a page that renders none of them -- the only
-    things on screen are the counts and the ETA below. A SELECT * for a
-    list nobody shows is the same waste as a panel reading a key no route
-    sends, with the arrow pointing the other way.
+    poll and shipped them to a page that renders none of them. The
+    parameter stays because the rows are a real answer to "which tokens
+    are queued" and the cost is one SELECT whenever something asks.
 
-    The parameter stays rather than the query being deleted, because the
-    rows are a real answer to "which tokens are queued" and the cost is
-    one SELECT whenever something asks.
-    """
+    `eta_seconds` comes from OBSERVED throughput only (the job's), None
+    until enough contracts have finished -- it used to be waiting x the
+    gap, a guess that ignored how long a scan takes."""
     counts: dict = {}
     for r in engine.query(
             "SELECT state, COUNT(*) AS n FROM discovery_queue "
             "GROUP BY state") or []:
         counts[str(r["state"])] = int(r["n"])
     waiting = counts.get(QUEUED, 0)
+    job = latest_job()
+    js = None
+    if job:
+        js = (_frozen(job) if job.get("state") == JOB_FINISHED else None) \
+            or job_status(job)
+    try:
+        from services import wallet_discovery as _wd
+        scans = _wd.running_scans()
+    except Exception:                                        # noqa: BLE001
+        scans = None
     out = {
         "counts": counts,
         "waiting": waiting,
         "running": counts.get(RUNNING, 0),
-        # HONEST ABOUT THE WAIT. A queue that shows a count and not a
-        # time leaves somebody refreshing to find out.
-        "eta_seconds": waiting * GAP_SECONDS if waiting else 0,
+        "eta_seconds": (js or {}).get("eta_s") if waiting else 0,
         "gap_seconds": GAP_SECONDS,
+        # The window Rescan all skips a complete rescan inside (the
+        # button's words read it; the page types no number).
+        "fresh_seconds": fresh_seconds(),
+        "job": js,
+        # Holder scans running now, whoever pressed (a single "Run holder
+        # scan" survives a reload this way); None when unread, never [].
+        "scans_running": scans,
+        "server_time": _now(),
     }
     if rows:
         out["rows"] = engine.query(
@@ -149,12 +1141,26 @@ def clear(state: str | None = None) -> int:
 
     A RUNNING row is never dropped: the scan is in flight and deleting
     its row would leave the worker writing an outcome nobody can read.
+
+    Nor is a row of the ACTIVE job: its progress is computed from its rows,
+    so deleting them would shrink "12 of 41" to "12 of 12" and call the job
+    complete. "Stop" on a job's waiting rows CANCELS them (kept, with the
+    reason -- `cancel`); everything else goes as before.
     """
-    if state:
-        engine.execute("DELETE FROM discovery_queue WHERE state=?",
-                       (state,), write=True)
+    job = active_job()
+    if job and state == QUEUED:
+        cancel(int(job["id"]))
+    # 0 matches no job (ids start at 1) and never a job-less row's -1.
+    keep_job = int(job["id"]) if job else 0
+    if state == RUNNING:
+        pass
+    elif state:
+        engine.execute("DELETE FROM discovery_queue WHERE state=? AND "
+                       "COALESCE(job_id,-1)<>?", (state, keep_job),
+                       write=True)
     else:
-        engine.execute("DELETE FROM discovery_queue WHERE state IN (?,?)",
-                       (DONE, FAILED), write=True)
+        engine.execute("DELETE FROM discovery_queue WHERE state IN (?,?,?) "
+                       "AND COALESCE(job_id,-1)<>?",
+                       (DONE, FAILED, CANCELLED, keep_job), write=True)
     return int(engine.scalar("SELECT COUNT(*) AS n FROM discovery_queue",
                              default=0) or 0)

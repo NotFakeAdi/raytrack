@@ -47,6 +47,7 @@ empty result that reads as "no good wallets here".
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 
@@ -1039,6 +1040,11 @@ def run(run_id: int, *, with_top_traders: bool = False,
     r["scan_mode"] = scan_mode_of_run(r)
     if with_top_traders:
         r["top_traders"] = top_traders_of(run_id, row=r)
+    if r["kind"] == HOLDER_SCAN:
+        # Its outcome in the one vocabulary (master prompt 2026-10-14,
+        # 3.2); combined with the walk only when the walk was read.
+        r["outcome"] = (run_outcome(r) if with_top_traders
+                        else holder_outcome(r))
     if with_check:
         r["wallet_check"] = run_check(run_id, row=r)
     return r
@@ -1093,6 +1099,8 @@ def _walk_counts(r: dict) -> dict:
                       else None),
         "realised_extra": tt.get("realised_extra"),
         "return_extra": tt.get("return_extra"),
+        "pool_rule": tt.get("pool_rule") or (
+            "union" if tt.get("by_total") is not None else None),
         "excluded": tt.get("excluded_count"),
         "rank_basis": tt.get("rank_basis") or ("realised" if ok else None),
     }
@@ -1447,6 +1455,24 @@ def _outcome(c: dict) -> dict:
             "parts": parts}
 
 
+def _queued_walk_why() -> str:
+    """Why a queued walk is waiting, in what is TRUE now (the review: it
+    always said "waiting for the walk running now", while the drain was
+    paused for the used-up Helius allowance and nothing was running). The
+    quota state is read, never a request (`scan_outcome.helius_block`)."""
+    from services import scan_outcome as SO, top_traders as TT
+    block = SO.helius_block("walk")
+    if block:
+        return (f"paused: {block.get('why') or 'the Helius allowance is used up'}"
+                f" -- walks resume when it recovers ({block.get('env')}). "
+                f"{SO.HELIUS_MESSAGE}")
+    if TT.busy():
+        return ("waiting for the walk running now; walks go one at a time "
+                "on the Helius key the alerts use")
+    return ("waiting for its turn; walks go one at a time on the Helius key "
+            "the alerts use, a person's before a Rescan's")
+
+
 def _walk_status(run_id: int, r: dict) -> dict:
     """The trader half of one holder scan, from stored rows only: {state,
     why, walk_run_id, pool} with state not_requested / queued / running /
@@ -1486,8 +1512,7 @@ def _walk_status(run_id: int, r: dict) -> dict:
         return {**out, "state": "queued",
                 "position": (Q.position(req) if req.get("state") == Q.QUEUED
                              else None),
-                "why": ("waiting for the walk running now; walks go one at "
-                        "a time on the Helius key the alerts use")}
+                "why": _queued_walk_why()}
     if state == TT.UNSUPPORTED:
         return {**out, "state": "unsupported", "why": link.get("why")}
     if state == "OFF":
@@ -1549,8 +1574,53 @@ def _run_where(chain=None, token=None, source=None, telegram_id=None,
     return (("WHERE " + " AND ".join(where)) if where else ""), args
 
 
+def holder_outcome(r: dict, st: dict | None = None) -> dict | None:
+    """A holder scan's OWN outcome (`scan_outcome`): the stored one, or --
+    for a run recorded before outcomes were stored -- read from its status
+    and words, marked `derived`. None while it runs. Never COMPLETE for a
+    failed run, never a failure for a done one."""
+    from services import scan_outcome as SO
+    st = st if isinstance(st, dict) else (engine.decode(r.get("stages")) or {})
+    st = st if isinstance(st, dict) else {}
+    oc = st.get("outcome")
+    if isinstance(oc, dict) and oc.get("code"):
+        return oc
+    status = r.get("status")
+    if status == DONE:
+        n = r.get("holders_read")
+        n = st.get("stage1_holders") if n is None else n
+        base = SO.of_holders(n) if n is not None else SO.outcome(SO.COMPLETE)
+        return {**base, "derived": True}
+    if status == FAILED:
+        return {**SO.classify(error=r.get("error") or "the scan failed"),
+                "derived": True}
+    return None
+
+
+def run_outcome(r: dict) -> dict | None:
+    """The CONTRACT's outcome on a run page: the holder scan's, combined
+    with its top-traders walk (`scan_outcome.combine` -- holders read but
+    the walk failed is PARTIAL, never success)."""
+    from services import scan_outcome as SO
+    h = holder_outcome(r, r.get("stages") if isinstance(r.get("stages"),
+                                                        dict) else None)
+    if h is None:
+        return None
+    tt = r.get("top_traders") if isinstance(r.get("top_traders"), dict) \
+        else None
+    # `stopped`: a finished walk a refusal cut short is PARTIAL here too,
+    # as on the contract list and the job (`walk_links`).
+    walk = ({"state": str(tt.get("state") or "").upper(),
+             "why": tt.get("why"),
+             "stopped": (tt.get("coverage") or {}).get("stopped")
+             if isinstance(tt.get("coverage"), dict) else None}
+            if tt else None)
+    return SO.combine(h, walk)
+
+
 def _shape_run(r: dict) -> dict:
     st = engine.decode(r.pop("stages", None)) or {}
+    r["outcome"] = holder_outcome(r, st if isinstance(st, dict) else {})
     r["scan_mode"] = scan_mode_of_run({"source": r.get("source"),
                                        "stages": st if isinstance(st, dict)
                                        else {}})
@@ -2517,7 +2587,159 @@ def recent_contracts(*, limit: int = 10, offset: int = 0,
         r["walks"] = n_walks
         out.append(_shape_run(r))
     _name_runs(out)
+    _attach_last_attempt(out)
+    _attach_contract_outcome(out)
     return {"rows": out, "total": int(total)}
+
+
+def _attach_contract_outcome(rows: list) -> None:
+    """Each holder-scan row's CONTRACT outcome (`scan_outcome.combine`): its
+    holder read with what became of its top-traders walk -- holders read
+    but the walk failed is PARTIAL, never "complete"; a walk still going is
+    `pending`. One batched read (`walk_links`); a failed read attaches
+    nothing and the row keeps its holder outcome, said as such."""
+    from services import scan_outcome as SO
+    scans = [r for r in rows if not r.get("walk_only") and r.get("outcome")]
+    if not scans:
+        return
+    try:
+        walks = walk_links([r["id"] for r in scans])
+    except Exception as e:                                   # noqa: BLE001
+        print("[discovery] contract outcome", type(e).__name__, str(e)[:90])
+        return
+    for r in scans:
+        r["contract_outcome"] = SO.combine(r["outcome"], walks.get(int(r["id"])))
+
+
+def walk_links(run_ids: list) -> dict:
+    """{holder-scan run id: {state, why, walk_run_id, traders}} for the
+    top-traders walks these runs asked for -- the request row's state
+    (QUEUED / RUNNING / DONE / FAILED; the link on the run goes stale the
+    moment the walk moves), the walk's ranked count once it finished, and
+    for a run with no request row the link on the run itself (EVM ->
+    UNSUPPORTED, OFF, NOT_REQUESTED, a refusal at start). Batched. The ONE
+    read of "what became of a scan's walk" for the contract list and the
+    Rescan job (`discovery_queue.job_status`)."""
+    out: dict = {}
+    ids = [int(i) for i in run_ids if i]
+    for i in range(0, len(ids), 400):
+        chunk = ids[i:i + 400]
+        for q in engine.query(
+                "SELECT discovery_run_id, state, error, walk_run_id, "
+                "finished_at FROM top_traders_requests WHERE "
+                "discovery_run_id IN ("
+                + ",".join("?" * len(chunk)) + ")", tuple(chunk)) or []:
+            out[int(q["discovery_run_id"])] = {
+                "state": str(q.get("state") or ""), "why": q.get("error"),
+                "walk_run_id": q.get("walk_run_id"),
+                "finished_at": q.get("finished_at")}
+    missing = [i for i in ids if i not in out]
+    for i in range(0, len(missing), 400):
+        chunk = missing[i:i + 400]
+        for r in engine.query(
+                "SELECT id, stages FROM discovery_runs WHERE id IN ("
+                + ",".join("?" * len(chunk)) + ")", tuple(chunk)) or []:
+            st = engine.decode(r.get("stages")) or {}
+            link = (st.get("top_traders") if isinstance(st, dict)
+                    and isinstance(st.get("top_traders"), dict) else {})
+            out[int(r["id"])] = {"state": str(link.get("state") or ""),
+                                 "why": link.get("why"),
+                                 "walk_run_id": link.get("run_id"),
+                                 "traders": None, "finished_at": None}
+    wids = sorted({int(v["walk_run_id"]) for v in out.values()
+                   if v.get("walk_run_id")})
+    walk_rows = {}
+    for i in range(0, len(wids), 400):
+        chunk = wids[i:i + 400]
+        # `stopped` without decoding every walk's stages (a 100-trader walk
+        # is ~80 KB of JSON, and this runs on every Discovery poll): a
+        # cheap text test first, the decode only for the rare walk it
+        # flags. Both spellings: SQLite stores `encode`'s compact JSON,
+        # Postgres' JSONB prints a space after the colon.
+        for w in engine.query(
+                "SELECT id, status, qualified, finished_at, CASE WHEN "
+                "CAST(stages AS TEXT) LIKE ? OR CAST(stages AS TEXT) LIKE ? "
+                "THEN 1 ELSE 0 END AS cut FROM discovery_runs WHERE id IN ("
+                + ",".join("?" * len(chunk)) + ")",
+                ('%"stopped":"%', '%"stopped": "%', *chunk)) or []:
+            walk_rows[int(w["id"])] = w
+    stops = _walk_stops([wid for wid, w in walk_rows.items()
+                         if w.get("status") == DONE and int(w.get("cut") or 0)])
+    for v in out.values():
+        w = walk_rows.get(int(v["walk_run_id"])) if v.get("walk_run_id") \
+            else None
+        done = bool(w) and w.get("status") == DONE
+        v["traders"] = (int(w["qualified"]) if done
+                        and w.get("qualified") is not None else None)
+        # When the walk ENDED (the request row's time; for a link with no
+        # request row, the finished walk run's): the Rescan job ends on its
+        # last walk (`discovery_queue.job_status`).
+        if not v.get("finished_at") and done:
+            v["finished_at"] = w.get("finished_at")
+        # A FINISHED walk cut short by a refusal (`coverage.stopped`, which
+        # only a refusal sets -- `top_traders.walk_solana`): the request
+        # reads DONE, yet part of the history went unread. Said, so the
+        # contract is PARTIAL (`scan_outcome.combine`), never COMPLETE, and
+        # never skipped by Rescan all as "complete".
+        v["stopped"] = stops.get(int(v["walk_run_id"])) if done else None
+    return out
+
+
+def _walk_stops(walk_ids: list) -> dict:
+    """{walk run id: why it stopped} for the finished walks given whose
+    coverage says a refusal cut them short. Decodes only those rows."""
+    out: dict = {}
+    ids = [int(i) for i in walk_ids if i]
+    for i in range(0, len(ids), 200):
+        chunk = ids[i:i + 200]
+        for r in engine.query(
+                "SELECT id, stages FROM discovery_runs WHERE id IN ("
+                + ",".join("?" * len(chunk)) + ")", tuple(chunk)) or []:
+            st = engine.decode(r.get("stages")) or {}
+            tt = st.get("top_traders") if isinstance(st, dict) else None
+            cov = tt.get("coverage") if isinstance(tt, dict) else None
+            why = cov.get("stopped") if isinstance(cov, dict) else None
+            if why:
+                out[int(r["id"])] = str(why)
+    return out
+
+
+def _attach_last_attempt(rows: list) -> None:
+    """A contract's NEWER holder-scan attempt that did not finish -- failed
+    or still running -- as `last_attempt` {run_id, status, started_at,
+    outcome}, beside the stored result the row shows (master prompt
+    2026-10-14, 3.2: a truthful outcome per CONTRACT). The list is the
+    newest FINISHED scan of each contract, so a rescan refused by a used-up
+    Helius allowance or a timeout was invisible here: the row kept saying
+    "Last scanned" with the old answer and no word that the newer read
+    failed. One read for the page's contracts; a failed read attaches
+    nothing (the row is still true -- it never claims a newer attempt)."""
+    if not rows:
+        return
+    try:
+        toks = sorted({r["token"] for r in rows if r.get("token")})
+        low = min(int(r["id"]) for r in rows)
+        found = engine.query(
+            "SELECT id, chain, token, status, error, stages, started_at, "
+            "finished_at FROM discovery_runs WHERE status<>? AND id>? AND "
+            "NOT (" + _IS_WALK + ") AND token IN ("
+            + ",".join("?" * len(toks)) + ") ORDER BY id DESC",
+            (DONE, low, *toks)) or []
+    except Exception as e:                                   # noqa: BLE001
+        print("[discovery] last attempt", type(e).__name__, str(e)[:90])
+        return
+    newest: dict = {}
+    for f in found:
+        newest.setdefault((f["chain"], f["token"]), f)
+    for r in rows:
+        f = newest.get((r.get("chain"), r.get("token")))
+        if not f or int(f["id"]) <= int(r["id"]):
+            continue
+        r["last_attempt"] = {
+            "run_id": int(f["id"]), "status": f.get("status"),
+            "started_at": f.get("started_at"),
+            "finished_at": f.get("finished_at"),
+            "outcome": holder_outcome(f)}
 
 
 @safe([])
@@ -2544,6 +2766,52 @@ def all_scanned_contracts(*, source: str | None = None,
         f"SELECT gc AS chain, gt AS token, gsym AS symbol FROM ({groups}) q "
         f"ORDER BY COALESCE(sid, wid) DESC LIMIT ?",
         (*args, max(1, int(limit)))) or []
+
+
+@safe([])
+def retryable_failed_contracts(*, limit: int = 5000) -> list:
+    """Contracts with NO finished holder scan whose NEWEST holder scan
+    FAILED with a retryable outcome (`holder_outcome`: a used-up Helius
+    allowance, a rate limit, a timeout, a provider down): {chain, token,
+    symbol, outcome}.
+
+    Rescan all's other half (the review of 2026-10-14). The contract list
+    is the FINISHED scans (`_contract_groups`), so a contract whose every
+    scan failed -- every Solana /scan made while production's Helius
+    allowance was used up -- was never revisited, and nothing picked them
+    up when the quota recovered. A permanent failure (invalid address,
+    unsupported chain, a key nobody set) stays out: asking again changes
+    nothing. One indexed read (`ix_drun_status`); only each contract's
+    newest failed row is decoded."""
+    from services import scan_outcome as SO
+    done = {(r["gc"], r["gt"]) for r in engine.query(
+        "SELECT DISTINCT chain AS gc, token AS gt FROM discovery_runs "
+        "WHERE status=? AND NOT (" + _IS_WALK + ")", (DONE,)) or []}
+    # A newer scan of it running now is the contract's latest try too: not
+    # "failed" (and `create_job` skips it as being scanned).
+    live = {(r["gc"], r["gt"]) for r in engine.query(
+        "SELECT chain AS gc, token AS gt FROM discovery_runs WHERE status=? "
+        "AND NOT (" + _IS_WALK + ")", (RUNNING,)) or []}
+    newest: dict = {}
+    for r in engine.query(
+            "SELECT id, chain, token, symbol, status, error, stages FROM "
+            "discovery_runs WHERE status=? AND NOT (" + _IS_WALK + ") "
+            "ORDER BY id DESC", (FAILED,)) or []:
+        k = (r["chain"], r["token"])
+        if k in done or k in live or k in newest:
+            continue
+        newest[k] = r
+        if len(newest) >= int(limit):
+            break
+    out = []
+    for (chain, token), r in newest.items():
+        oc = holder_outcome(r) or {}
+        if not oc.get("retryable") or oc.get("code") in (
+                SO.INVALID_ADDRESS, SO.UNSUPPORTED_CHAIN):
+            continue
+        out.append({"chain": chain, "token": token, "symbol": r.get("symbol"),
+                    "outcome": oc.get("code")})
+    return out
 
 
 @safe([])
@@ -2779,31 +3047,81 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     from audit import chains as _chains
     from audit.redact import redact as _redact
 
+    from services import scan_outcome as SO
+
     ch = _chains.get(chain or None)
     if not ch:
-        return {"ok": False, "error": f"unknown chain {chain!r}", "status": 400}
+        return {"ok": False, "error": f"unknown chain {chain!r}", "status": 400,
+                "outcome": SO.outcome(SO.UNSUPPORTED_CHAIN,
+                                      f"unknown chain {chain!r}",
+                                      retryable=False)}
     ok, why = chain_supported(ch.key)
     if not ok:
         # NOT AN EMPTY RESULT. An empty list reads as "no good wallets
         # here", which is a claim about the token rather than about the
         # chain's free providers.
-        return {"ok": False, "status": 422, "error": why}
+        return {"ok": False, "status": 422, "error": why,
+                "outcome": SO.outcome(SO.UNSUPPORTED_CHAIN, why,
+                                      retryable=False)}
+    # REFUSED BEFORE ANY SPEND, and no run recorded: nothing was read, and
+    # a FAILED row would stand as the contract's "latest scan" in front of
+    # the last good one (`_contract_groups`). A malformed address is
+    # permanent; a used-up Helius allowance resumes when it recovers
+    # (`scan_outcome.helius_block` reads the quota state only -- the one
+    # probe is spent by the next real call once the cooldown runs out).
+    bad = address_problem(ch, token)
+    if bad:
+        return {"ok": False, "status": 400, "error": bad,
+                "outcome": SO.outcome(SO.INVALID_ADDRESS, bad,
+                                      retryable=False)}
+    if not ch.is_evm:
+        block = SO.helius_block("holders")
+        if block:
+            return {"ok": False, "status": 503,
+                    "error": f"{block['why']}. {SO.HELIUS_MESSAGE}",
+                    "outcome": block, "blocked": True}
 
     run_id = start_run(ch.key, token, symbol=symbol,
                        requested_by=requested_by,
                        token_context=token_context, source=source)
     if not run_id:
         return {"ok": False, "status": 503,
-                "error": "the durable store is unavailable"}
+                "error": "the durable store is unavailable",
+                "outcome": SO.outcome(SO.INTERNAL_ERROR,
+                                      "the durable store is unavailable")}
 
     started = _time.time()
+    mode = mode if mode in (BOTH_MODE, NOTABLE) else DEFAULT_MODE
     try:
-        holders, summary = await read_holders_and_token(ch.key, token)
+        # A DEADLINE (3.1: provider timeouts). Without one a provider that
+        # never answers left the run RUNNING and the button spinning; the
+        # Telegram /scan has had its HARD_TIMEOUT all along.
+        holders, summary = await asyncio.wait_for(
+            read_holders_and_token(ch.key, token), timeout=scan_timeout_s())
     except Exception as e:                                   # noqa: BLE001
+        oc = SO.classify(e)
+        if oc["code"] == SO.EMPTY:
+            # A holder list that answered with nobody on it is a valid,
+            # empty scan -- recorded as done, never as a failure, and never
+            # as a token with holders we could not read.
+            finish_run(run_id, counts={"holders_read": 0, "notable": 0},
+                       status=DONE,
+                       stages={"outcome": oc, "scan_mode": mode},
+                       duration_ms=int((_time.time() - started) * 1000))
+            tt = {"state": "NOT_REQUESTED",
+                  "why": "the holder list answered with no holders"}
+            link_top_traders(run_id, tt)
+            return {"ok": True, "run_id": run_id, "symbol": symbol,
+                    "mode": mode, "counts": {"holders_read": 0, "notable": 0},
+                    "outcome": oc, "top_traders": tt}
         finish_run(run_id, counts={}, status=FAILED,
+                   stages={"outcome": oc, "scan_mode": mode},
+                   duration_ms=int((_time.time() - started) * 1000),
                    error=f"{type(e).__name__}: {_redact(e)[:200]}")
-        return {"ok": False, "status": 502, "run_id": run_id,
-                "error": f"could not read holders: {type(e).__name__}"}
+        return {"ok": False, "status": _STATUS_OF.get(oc["code"], 502),
+                "run_id": run_id, "outcome": oc,
+                "error": f"could not read holders: {oc['why'] or type(e).__name__}"
+                         + (f". {SO.HELIUS_MESSAGE}" if oc.get("helius") else "")}
 
     # The scan read the token's ticker, name and market. Kept on the run so
     # the page and the history name the token rather than its address.
@@ -2835,12 +3153,36 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     # A person's Discovery run is a scan: its wallets jump the backfill's
     # line. A bulk QUEUE re-scan is not, and stays under the background cap
     # -- forty-one re-scanned contracts must not refill the scan line.
-    mode = mode if mode in (BOTH_MODE, NOTABLE) else DEFAULT_MODE
-    out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
-                  token_context=context, scan=(source == "DASHBOARD"),
-                  extra_stages={"scan_mode": mode})
+    oc = SO.of_holders(len(holders or []))
+    try:
+        out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
+                      token_context=context, scan=(source == "DASHBOARD"),
+                      extra_stages={"scan_mode": mode, "outcome": oc})
+    except Exception as e:                                   # noqa: BLE001
+        # The holders WERE read; storing what they showed failed. Never
+        # left RUNNING, never called a provider failure.
+        oc = SO.outcome(SO.INTERNAL_ERROR,
+                        f"the holders were read but the scan could not be "
+                        f"stored: {type(e).__name__}")
+        finish_run(run_id, counts={}, status=FAILED,
+                   stages={"outcome": oc, "scan_mode": mode},
+                   error=oc["why"])
+        return {"ok": False, "status": 500, "run_id": run_id,
+                "outcome": oc, "error": oc["why"]}
     set_cost(run_id, duration_ms=(_time.time() - started) * 1000,
              provider_calls=summary.get("provider_calls"))
+    # A DB WRITE THAT FAILED IS NOT A FINISHED RUN (3.1). `finish_run` is
+    # @safe: a full volume or a locked store returned False and the run
+    # stood RUNNING for ever, the button saying "scanning" to the next
+    # visitor. Read back; close it honestly if the write did not land.
+    if _run_status(run_id) == RUNNING:
+        oc = SO.outcome(SO.INTERNAL_ERROR,
+                        "the scan's result could not be written to the store")
+        finish_run(run_id, counts={}, status=FAILED,
+                   stages={"outcome": oc, "scan_mode": mode},
+                   error=oc["why"])
+        return {"ok": False, "status": 503, "run_id": run_id,
+                "outcome": oc, "error": oc["why"]}
     # THE OTHER HALF OF THE CONTRACT (.399): its top 30 TRADERS, not only
     # its holders -- the wallets that made the most usually sold, which a
     # holder list cannot show. Started in the background (never awaited
@@ -2850,13 +3192,18 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     if mode == NOTABLE:
         tt = {"state": "NOT_REQUESTED", "why": NOTABLE_ONLY_WHY}
         link_top_traders(run_id, tt)
-    elif source == "DASHBOARD":
+    elif source in ("DASHBOARD", RESCAN_SOURCE):
         # The pool from the market this run's own holder read reported
-        # (`token_summary`), read as the run started.
-        tt = request_top_traders(ch.key, token, discovery_run_id=run_id,
-                                 source="DISCOVERY",
-                                 pool=_pool_of_market(summary,
-                                                      read_at=int(started)))
+        # (`token_summary`), read as the run started. A RESCAN (Rescan
+        # all, the 2026-10-14 master prompt 3.4) walks too -- "refresh
+        # holders, walk top traders with the pool rule" -- but its asks
+        # queue BEHIND every person's (`top_traders_queue.RESCAN`), one
+        # walk at a time as always, and a walk of the token inside
+        # REUSE_SECONDS at the pool answers it without a walk.
+        tt = request_top_traders(
+            ch.key, token, discovery_run_id=run_id,
+            source=("DISCOVERY" if source == "DASHBOARD" else RESCAN_SOURCE),
+            pool=_pool_of_market(summary, read_at=int(started)))
     else:
         tt = {"state": "NOT_REQUESTED",
               "why": "bulk re-scans from the queue do not walk top traders "
@@ -2864,7 +3211,128 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
                      "contract from Discovery or the Top Traders page"}
         link_top_traders(run_id, tt)
     return {"ok": True, "run_id": run_id, "symbol": sym, "mode": mode,
-            **(out or {"counts": {}}), "top_traders": tt}
+            **(out or {"counts": {}}), "outcome": oc, "top_traders": tt}
+
+
+#: The source a Rescan-all job runs its contracts under (`discovery_queue`
+#: jobs). Stored on the run as DASHBOARD (`start_run` knows two sources);
+#: the job id rides in the run's token context (`rescan_job`).
+RESCAN_SOURCE = "RESCAN"
+
+#: The HTTP status each failure answers with on the dashboard route.
+_STATUS_OF = {"PROVIDER_RATE_LIMITED": 503, "QUOTA_OR_KEY": 503,
+              "TIMEOUT": 504, "INVALID_ADDRESS": 400,
+              "UNSUPPORTED_CHAIN": 422, "INTERNAL_ERROR": 500}
+
+
+def scan_timeout_s() -> float:
+    """`DISCOVERY_SCAN_TIMEOUT_S` (default 600, the Telegram /scan's
+    HARD_TIMEOUT), read at call time; at least a minute."""
+    try:
+        v = float(os.environ.get("DISCOVERY_SCAN_TIMEOUT_S") or 600)
+    except (TypeError, ValueError):
+        v = 600.0
+    return max(60.0, v)
+
+
+def address_problem(ch, token: str) -> str | None:
+    """Why `token` cannot be a contract on chain `ch`, or None. Checked
+    BEFORE a run opens or a provider is asked: a Solana mint is base58 of
+    32-44 characters, an EVM contract 0x + 40 hex. The chain's own reader
+    still decides whether the address is a token."""
+    from audit import evm as _evm
+    tok = (token or "").strip()
+    if not tok:
+        return "a token contract address is required"
+    if getattr(ch, "is_evm", False):
+        if not _evm.EVM_ADDRESS.match(tok):
+            return (f"that is not a {ch.name} contract address "
+                    f"(0x followed by 40 hex characters)")
+        return None
+    if not _evm.B58_ADDRESS.match(tok):
+        return ("that is not a Solana mint address (base58, 32 to 44 "
+                "characters)")
+    return None
+
+
+@safe(None)
+def _run_status(run_id: int) -> str | None:
+    return engine.scalar("SELECT status FROM discovery_runs WHERE id=?",
+                         (int(run_id),), default=None)
+
+
+#: A holder scan still RUNNING this long after it started is dead: the
+#: Discovery route answers inside `scan_timeout_s` (600s) and a Telegram
+#: scan inside HARD_TIMEOUT (600s). Boot closes every one older than the
+#: process; this is the bound for a run some earlier process left.
+STALE_SCAN_S = 15 * 60
+
+
+@safe(0)
+def close_interrupted(before_ts: int | None = None) -> int:
+    """Close HOLDER SCANS left RUNNING by a process that died (3.1: "a run
+    stuck RUNNING after a restart must be closed honestly"). At boot every
+    holder scan started before this process is dead -- nothing in the new
+    process holds it -- so `before_ts` is the boot time; with none (the
+    re-scan worker's idle sweep, `app.discovery_queue_worker`), only those
+    older than STALE_SCAN_S and past the scan deadline -- a scan hung in
+    THIS process is closed too, never left "scanning" for the next
+    visitor. FAILED with the reason, outcome
+    INTERNAL_ERROR (retryable): an interrupted scan proved nothing about
+    the token. Walks (TOPTRADERS) are not touched: `top_traders` and its
+    queue close their own (`STALE_RUNNING`, `top_traders_queue.settle`)."""
+    from services import scan_outcome as SO
+    # Never inside a live scan's own deadline: a raised timeout would let
+    # this close a run the route is still about to finish.
+    stale = max(STALE_SCAN_S, int(scan_timeout_s()) + 300)
+    cutoff = int(before_ts) if before_ts else _now() - stale
+    rows = engine.query(
+        "SELECT id, stages FROM discovery_runs WHERE status=? AND "
+        "started_at < ? AND NOT (" + _IS_WALK + ")", (RUNNING, cutoff)) or []
+    oc = SO.outcome(SO.INTERNAL_ERROR,
+                    ("interrupted by a restart before it finished; scan it "
+                     "again") if before_ts else
+                    (f"still running {stale // 60} minutes after it started, "
+                     f"past every deadline -- closed as dead; scan it again"),
+                    retryable=True)
+    n = 0
+    for r in rows:
+        st = engine.decode(r.get("stages")) or {}
+        st = st if isinstance(st, dict) else {}
+        st["outcome"] = oc
+        if engine.affected(
+                "UPDATE discovery_runs SET status=?, finished_at=?, error=?, "
+                "stages=? WHERE id=? AND status=?",
+                (FAILED, _now(), oc["why"], engine.encode(st), int(r["id"]),
+                 RUNNING)):
+            n += 1
+    return n
+
+
+@safe(None)
+def running_scans(limit: int = 5) -> list:
+    """Holder scans RUNNING right now: {run_id, chain, token, symbol,
+    started_at, source}. Read with the re-scan queue's status on the one
+    poll the Discovery page already makes (`discovery_queue.status`), so a
+    "Run holder scan" or a row's Rescan pressed before a reload -- or in
+    another tab -- still shows as scanning, with its start time, after it.
+    Only live runs: one a dead process left is closed at boot and one past
+    every deadline by the worker's sweep (`close_interrupted`), so this
+    never lists a dead scan as running."""
+    rows = engine.query(
+        "SELECT id, chain, token, symbol, started_at, source, token_context "
+        "FROM discovery_runs WHERE status=? AND NOT (" + _IS_WALK + ") "
+        "ORDER BY id DESC LIMIT ?", (RUNNING, max(1, int(limit)))) or []
+    out = []
+    for r in rows:
+        ctx = engine.decode(r.get("token_context")) or {}
+        ctx = ctx if isinstance(ctx, dict) else {}
+        out.append({"run_id": int(r["id"]), "chain": r.get("chain"),
+                    "token": r.get("token"), "symbol": r.get("symbol"),
+                    "started_at": r.get("started_at"),
+                    "source": r.get("source"),
+                    "rescan_job": ctx.get("rescan_job")})
+    return out
 
 
 async def read_holders_and_token(chain: str, token: str, *,
@@ -3030,20 +3498,33 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
                        identity=identity)
     if not run_id:
         return None
+    from services import scan_outcome as SO
     if not ok or not result:
-        finish_run(run_id, counts={}, status=FAILED,
-                   error=str(error or "the scan did not finish")[:200],
+        # ITS OUTCOME, in the one vocabulary (3.2): the Telegram path hands
+        # the error as text ("HeliusQuotaExhausted: ...", "timed out after
+        # 10 minutes"), so it is classified from the words. A holder list
+        # that answered empty is a valid EMPTY scan, recorded as done.
+        oc = SO.classify(error=str(error or "the scan did not finish"))
+        empty = oc["code"] == SO.EMPTY
+        finish_run(run_id,
+                   counts={"holders_read": 0, "notable": 0} if empty else {},
+                   status=DONE if empty else FAILED,
+                   stages={"outcome": oc},
+                   error=None if empty else
+                   str(error or "the scan did not finish")[:200],
                    duration_ms=int(duration_ms) if duration_ms else None)
         # No walk for a scan that never read the token: it may not be one.
         link_top_traders(run_id, {"state": "NOT_REQUESTED",
-                                  "why": "the scan did not finish"})
+                                  "why": "the holder list answered with no "
+                                         "holders" if empty else
+                                         "the scan did not finish"})
         _set_scan_mode(run_id, mode)
         return run_id
     mode = mode if mode in SCAN_MODES else DEFAULT_MODE
     holders, summary = rows_from_scan(result)
     set_token(run_id, symbol=summary.get("symbol"),
               token_context={k: v for k, v in summary.items() if v is not None})
-    extra = {"scan_mode": mode}
+    extra = {"scan_mode": mode, "outcome": SO.of_holders(len(holders))}
     if diff is not None:
         extra["diff"] = {"available": bool(diff.get("available")),
                          "reason": diff.get("reason"),
@@ -3283,11 +3764,19 @@ def request_top_traders(chain: str | None, token: str, *,
         except RuntimeError:
             on_loop = False
         # FIRST IN LINE ONLY: a request that finds others waiting queues
-        # behind them rather than taking the slot they are waiting for.
-        if on_loop and not TT.busy() and not Q.waiting():
+        # behind them rather than taking the slot they are waiting for --
+        # except bulk Rescan-all asks, which a person's never waits behind
+        # (`top_traders_queue.waiting(ahead_of=)`).
+        # And never while the walk's Helius allowance is used up: the walk
+        # would be refused before its first call and its ask failed for
+        # it. Queued instead, it walks when the quota recovers (3.4).
+        from services import scan_outcome as _so
+        if (on_loop and not TT.busy() and not Q.waiting(ahead_of=source)
+                and not _so.helius_block("walk")):
             st = TT.start(ch, tok, source=source, identity=identity,
                           context={"discovery_run_id": int(discovery_run_id)},
-                          pool=pool)
+                          pool=pool,
+                          complete_only=source in Q.BULK_ORIGINS)
             if st.get("state") == TT.OK:
                 reused = bool(st.get("reused"))
                 Q.record_started(discovery_run_id, ch, tok, origin=source,
@@ -3381,8 +3870,11 @@ def _walk_block(walk_id: int, r: dict, *, holders: set) -> dict:
         x.update(vs.get((x["chain"], x["wallet"])) or {})
     return {"state": state, "why": why, "rows": rows,
             # This walk's own pool (30, or 100 above a verified $50M cap)
-            # and the reason, and the realised cut beside it.
+            # and the reason, and HOW it was filled (`pool_rule`:
+            # "interleaved" = exactly that many unique wallets; "union" =
+            # an older walk's three cuts together, said as such).
             "candidate_cap": res.get("candidate_cap") or TT.CANDIDATES,
+            "pool_rule": res.get("pool_rule"),
             "realised_cap": res.get("realised_cap"),
             "pool": res.get("pool"),
             "symbol": res.get("symbol"), "walk_status": status,

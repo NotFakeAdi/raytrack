@@ -3598,10 +3598,11 @@ def _top_traders_pool_rule() -> dict:
     from services import top_traders as _tt
     return {"default": _tt.CANDIDATES, "large": _tt.large_pool(),
             "large_cap_usd": _tt.large_cap_usd(),
-            "realised_extra_max": _tt.REALISED_EXTRA_MAX,
-            # Top traders by P&L $ AND P&L % (the 2026-10-14 report): the
-            # best returns over this much priced cost are kept beside them.
-            "return_extra_max": _tt.RETURN_EXTRA_MAX,
+            # EXACTLY that many unique wallets (master prompt 2026-10-14,
+            # section 5), taken in turn from these rankings; the return %
+            # ranking counts only over this much priced cost.
+            "rule": _tt.POOL_RULE,
+            "rankings": list(_tt.POOL_RANKINGS),
             "return_min_cost_usd": _tt.pct_min_cost_usd(),
             "budget": {"default": _tt.walk_budget(_tt.CANDIDATES),
                        "large": _tt.walk_budget(_tt.large_pool())}}
@@ -3720,10 +3721,19 @@ def discovery_contracts(limit: int = Query(10, ge=1, le=100),
                         source: str | None = None,
                         authorization: str | None = Header(default=None)):
     """Previously scanned contracts, one row each (latest HOLDER SCAN -- a
-    scan's top-traders walk never stands in for it), newest first."""
+    scan's top-traders walk never stands in for it), newest first.
+
+    `failed_only`: the contracts Rescan all ALSO takes -- every scan of
+    them failed for a reason worth asking again, so they are no row here.
+    Without it the button was disabled on a ledger of failed scans only,
+    the very contracts it was fixed to revisit (the review)."""
     _auth(authorization)
-    return wallet_discovery.recent_contracts(limit=limit, offset=offset,
-                                             source=source or None)
+    out = wallet_discovery.recent_contracts(limit=limit, offset=offset,
+                                            source=source or None)
+    if not source and isinstance(out, dict):
+        from services import discovery_queue
+        out = {**out, "failed_only": discovery_queue.failed_only_count()}
+    return out
 
 
 @router.get("/discovery/runs/{run_id}")
@@ -3819,23 +3829,59 @@ async def discovery_queue_add(request: Request,
     from services import discovery_queue
     body = await request.json()
     items = body.get("items") or []
-    if body.get("all"):
-        # THE SET THE BUTTON COUNTS. This read `runs_page(limit=1000)` --
-        # RUN rows, newest first -- while the button's number comes from
-        # `recent_contracts`, which is DISTINCT contracts. Past a
-        # thousand runs the two diverge, and what fell off the end was
-        # the OLDEST contracts: exactly the ones a re-scan is for.
-        items = [{"chain": r.get("chain"), "token": r.get("token"),
-                  "symbol": r.get("symbol")}
-                 for r in wallet_discovery.all_scanned_contracts()]
-    if not items:
+    everything = bool(body.get("all"))
+    if not everything and not items:
         raise HTTPException(400, "nothing to queue")
-    out = discovery_queue.enqueue(items, requested_by="dashboard")
-    # The caller asked for N and may have got fewer: `enqueue` leaves a
-    # row already waiting alone, and the read above is itself bounded.
-    # Saying how many were ASKED FOR is what lets the page tell "already
-    # queued" from "quietly dropped".
-    return {**out, "requested": len(items), **discovery_queue.status()}
+    # ONE JOB (master prompt 2026-10-14, 3.3-3.4): Rescan all and Queue
+    # selected both open -- or join -- the persistent job the page shows
+    # live. `all` reads THE SET THE BUTTON COUNTS on the server
+    # (`all_scanned_contracts`, the same groups as `recent_contracts`):
+    # this once read `runs_page(limit=1000)`, RUN rows, and past a
+    # thousand runs the OLDEST contracts -- the ones a re-scan is for --
+    # fell off the end. Ineligible contracts (unsupported chain, bad
+    # address, already queued, rescanned recently with a complete result)
+    # are SKIPPED with their reasons, never silently dropped.
+    #
+    # OFF THE EVENT LOOP (the review): this route is `async def`, and
+    # `create_job` is one SELECT and one committed INSERT per contract (up
+    # to 5,000) plus the freshness and walk reads -- on the loop the
+    # webhook and the alert path share. `wake()` is thread-safe.
+    import asyncio as _aio
+    out = await _aio.to_thread(discovery_queue.create_job, items,
+                               all_contracts=everything,
+                               requested_by="dashboard")
+    if not out.get("ok"):
+        raise HTTPException(503, out.get("error") or "could not queue")
+    return {**out, **(await _aio.to_thread(discovery_queue.status))}
+
+
+@router.post("/discovery/jobs/{job_id}/cancel")
+def discovery_job_cancel(job_id: int,
+                         authorization: str | None = Header(default=None)):
+    """Stop a Rescan job: its waiting contracts are CANCELLED (kept, with
+    the reason); the one in flight finishes and is recorded."""
+    _auth(authorization)
+    from services import discovery_queue
+    out = discovery_queue.cancel(job_id)
+    if not out.get("ok"):
+        raise HTTPException(404, out.get("error") or "no such job")
+    return {**out, **discovery_queue.status()}
+
+
+@router.post("/discovery/jobs/{job_id}/retry")
+def discovery_job_retry(job_id: int,
+                        authorization: str | None = Header(default=None)):
+    """Resume a Rescan job: its retryable failures and cancelled contracts go
+    back in the line with their attempts cleared, and a partial one gets
+    back only what it is missing (its walk, or its holders). 409 while
+    another job is running."""
+    _auth(authorization)
+    from services import discovery_queue
+    out = discovery_queue.retry(job_id)
+    if not out.get("ok"):
+        raise HTTPException(int(out.get("status") or 404),
+                            out.get("error") or "no such job")
+    return {**out, **discovery_queue.status()}
 
 
 @router.delete("/discovery/queue")
@@ -3904,8 +3950,12 @@ async def discovery_start(request: Request,
         token_context=body.get("token_context"), source="DASHBOARD",
         mode=mode)
     if not out.get("ok"):
+        # The outcome code leads the sentence (3.2: distinguishable), so
+        # "TIMEOUT" and "QUOTA_OR_KEY" never read alike on the page.
+        oc = out.get("outcome") or {}
         raise HTTPException(int(out.get("status") or 400),
-                            out.get("error") or "discovery failed")
+                            (f"{oc['code']}: " if oc.get("code") else "")
+                            + (out.get("error") or "discovery failed"))
     return out
 
 

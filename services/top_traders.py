@@ -47,15 +47,16 @@ THE POOL IS 30, OR 100 ABOVE A VERIFIED $50M CAP (owner, 2026-10-11)
     else 30. A cap the index gave only as FDV, a stale reading, a reading
     with no price, or no reading at all stays at 30 with the reason stored
     on the walk (`stages.top_traders.pool`). A 100 walk reads more of the
-    history (`walk_budget`: up to 25 Helius calls, not 20) and keeps at
-    most REALISED_EXTRA_MAX realised winners beside the 100 -- more
-    candidates, never 100 good wallets: large caps bring exchanges, market
-    makers and routers, and those are left out (`_infrastructure`).
+    history (`walk_budget`: up to 25 Helius calls, not 20) and its pool is
+    exactly 100 unique wallets -- more candidates, never 100 good wallets:
+    large caps bring exchanges, market makers and routers, and those are
+    left out (`_infrastructure`).
 
 THE POOL IS A CANDIDATE POOL, NOT GOOD WALLETS
-    The top 30 by TOTAL P&L ON THIS TOKEN -- realised, plus the open bag
-    marked at the walk's price (`_mark_of`), with the top 30 by realised
-    kept beside them (`rank`) -- go through the same
+    Exactly N UNIQUE wallets (30, or 100) taken in turn from three
+    rankings ON THIS TOKEN -- TOTAL P&L (realised, plus the open bag marked
+    at the walk's price, `_mark_of`), realised P&L, and return % over the
+    cost floor (`rank`, `interleave`) -- go through the same
     pipeline as
     /scan and Discovery: a sighting (`registry.observe`, source TOP_TRADERS),
     a `discovery_runs` row (source TOPTRADERS: Scan History's TOPTRADERS
@@ -88,15 +89,20 @@ OBSERVE_SOURCE = "TOP_TRADERS"
 RUN_SOURCE = "TOPTRADERS"
 #: The default size of the candidate pool (`pool_for` may raise it).
 CANDIDATES = 30
-#: Realised winners below the total cut kept beside the pool, at most. At
-#: 30 this is today's union (top 30 by total + top 30 by realised); at 100
-#: it is still 30.
-REALISED_EXTRA_MAX = CANDIDATES
-#: The best RETURNS kept beside the pool, at most (the 2026-10-14 report:
-#: "if we find 25 top traders based on pnl $ and pnl %"). The same bound
-#: as the realised half, so one walk adds at most N + 30 + 30 wallets to
-#: the backfill's scan line (90 at 30; 160 at 100).
-RETURN_EXTRA_MAX = CANDIDATES
+#: HOW the pool is filled, stored on every walk (`stages.top_traders.
+#: pool_rule`). "interleaved" (owner, 2026-10-14 master prompt section 5:
+#: the pool must be EXACTLY the number of UNIQUE wallets it claims): N
+#: unique wallets taken in turn from the total, realised and return-%
+#: rankings (`interleave`). A walk stored before carries no rule and was
+#: the UNION of three top-N cuts -- up to N + 60 wallets under a "top 30"
+#: heading -- and every surface says so for it.
+POOL_RULE = "interleaved"
+#: The rankings the pool is filled from, in turn order. Total first: the
+#: owner's rank is total P&L; realised keeps a real seller a paper-gain
+#: holder would push out (the review); return % (over the cost floor)
+#: keeps a small, sharp trader the dollar cuts miss (the 2026-10-14
+#: report: "top traders based on pnl $ and pnl %").
+POOL_RANKINGS = ("total", "realised", "return")
 #: What the pool is ranked by, stored on every walk: realised plus the open
 #: bag at the walk's price (the 2026-10-10 report). A walk stored before
 #: this carries no basis and was ranked by realised alone.
@@ -973,14 +979,46 @@ def entry_exit(stats: dict, facts: dict) -> dict:
     }
 
 
+def interleave(n: int, rankings) -> dict:
+    """{wallet: the ranking that took it}: EXACTLY `n` unique wallets (fewer
+    only when the rankings together hold fewer), taken ONE AT A TIME in
+    turn -- the best not-yet-taken wallet of the first ranking, then of the
+    second, then of the third, round after round. A ranking that runs out
+    is skipped; a wallet two rankings share is taken once, by the first to
+    reach it.
+
+    THE OWNER'S RULE (2026-10-14 master prompt, section 5): "the trader
+    candidate pool must be EXACTLY the number of UNIQUE wallets it claims".
+    The union this replaces kept the top N of EACH ranking -- up to N + 60
+    wallets under a "top 30" heading -- so every surface's "top 30" was a
+    floor nobody stated. Pure; no provider, no store."""
+    n = max(0, int(n))
+    picked: dict = {}
+    seq = [(name, list(rows)) for name, rows in rankings]
+    pos = [0] * len(seq)
+    while len(picked) < n:
+        moved = False
+        for i, (name, rows) in enumerate(seq):
+            if len(picked) >= n:
+                break
+            while pos[i] < len(rows) and rows[pos[i]]["wallet"] in picked:
+                pos[i] += 1
+            if pos[i] < len(rows):
+                picked[rows[pos[i]]["wallet"]] = name
+                pos[i] += 1
+                moved = True
+        if not moved:
+            break
+    return picked
+
+
 def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
-         coverage: dict | None = None,
-         realised_limit: int | None = None,
-         return_limit: int | None = None) -> dict:
+         coverage: dict | None = None) -> dict:
     """Group by wallet, rebuild each position, drop infrastructure, and
-    keep the top `limit` by TOTAL P&L on the token: realised plus the open
-    bag marked at the walk's price (`_mark_of`, `trader_stats`) -- with the
-    top `limit` by realised kept beside them (below).
+    keep EXACTLY `limit` unique wallets taken in turn from three rankings
+    on the token (`interleave`): TOTAL P&L -- realised plus the open bag
+    marked at the walk's price (`_mark_of`, `trader_stats`) -- realised
+    P&L, and return % over the cost floor (below).
 
     THE 2026-10-10 REPORT: ranked by realised alone, $QI's walk saw 68
     traders and ranked 2 -- a wallet that never sold had no number, so the
@@ -995,27 +1033,28 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
     it was a STRONG play (`strong_of`) -- the filter that keeps the rank
     from being read as the verdict.
 
-    THE POOL IS THE TOP `limit` BY TOTAL *AND* THE TOP `limit` BY REALISED
-    (the review). Cut by total alone, 35 launch holders each +$400 on paper
-    filled all 30 slots and the 10 traders who actually sold for +100% were
-    never judged, never observed, never read -- "Strong plays: 0" on exactly
-    the winning tokens, and a strong play needs a realised exit. The union
-    is shown in total order; a realised winner below the total cut is kept
-    (`kept_for` "realised") and ranks after it.
+    REALISED TAKES ITS TURNS (the review). Cut by total alone, 35 launch
+    holders each +$400 on paper filled all 30 slots and the 10 traders who
+    actually sold for +100% were never judged, never observed, never read
+    -- "Strong plays: 0" on exactly the winning tokens, and a strong play
+    needs a realised exit. A wallet the realised ranking took is
+    `kept_for` "realised" and, shown in total order, may rank below
+    wallets the total ranking took.
 
-    `realised_limit` (default min(limit, REALISED_EXTRA_MAX)) bounds the
-    realised half: at 30 it is the same 30, at 100 it is still 30 (owner,
-    2026-10-11: "Top 100 = more candidates, never 100 good").
-
-    AND THE TOP BY RETURN % (the 2026-10-14 report: "if we find 25 top
+    AND RETURN % TAKES ITS TURNS (the 2026-10-14 report: "if we find 25 top
     traders based on pnl $ and pnl %"). A trader who turned $400 into
     $4,000 is a top trader the dollar cut can miss on a token where whales
     made $20K. Ranked by `return_pct` (realised over the priced cost its
     sales took out) only where that cost is at least `pct_min_cost_usd()`
     ($250): by % alone, launch dust at 50x would fill every slot. Unknown
-    return is never ranked. Bounded like the realised half (`return_limit`,
-    default min(limit, RETURN_EXTRA_MAX)), kept as `kept_for` "return",
-    and shown in total order like every other row."""
+    return is never ranked. Kept as `kept_for` "return".
+
+    EXACTLY `limit` UNIQUE WALLETS (owner, 2026-10-14 master prompt,
+    section 5). The three cuts used to be a UNION of top-N each -- up to
+    N + 60 wallets under a "top 30" heading. Now the turns stop at N, so
+    "top 30" / "top 100" is the count, and the backfill's scan line takes
+    at most N from one walk. Shown in total order; `by_total`,
+    `realised_extra` and `return_extra` count which ranking took each."""
     by: dict = {}
     for t in trades:
         by.setdefault(t["wallet"], []).append(t)
@@ -1029,30 +1068,31 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
              for w, ts in by.items() if w not in infra]
     measured = [s for s in stats if s["total_usd"] is not None]
     n = max(0, int(limit))
-    nr = max(0, int(min(n, REALISED_EXTRA_MAX) if realised_limit is None
-                    else realised_limit))
-    npct = max(0, int(min(n, RETURN_EXTRA_MAX) if return_limit is None
-                      else return_limit))
     floor = pct_min_cost_usd()
     by_total = sorted(measured, key=lambda s: (-s["total_usd"], s["wallet"]))
-    by_realised = sorted((s for s in measured if s["realised_usd"] is not None),
+    # THE BEST OF EACH RANKING, NOT ITS TAIL (the review). In strict turns,
+    # once the profitable sellers ran out the realised and return turns took
+    # LOSING wallets -- a $-2,000 seller labelled "top realised P&L on this
+    # token" -- and pushed out positive-total traders the old union always
+    # kept. Only a realised PROFIT and a positive return take a turn there;
+    # a ranking with nothing positive left gives its turns to the others.
+    by_realised = sorted((s for s in measured
+                          if s["realised_usd"] is not None
+                          and s["realised_usd"] > 0),
                          key=lambda s: (-s["realised_usd"], s["wallet"]))
     # Unknown return is never ranked, and a return over less than the floor
     # of priced cost is not a top trader's return -- it is dust.
     by_return = sorted((s for s in measured
                         if s.get("return_pct") is not None
+                        and s["return_pct"] > 0
                         and (s.get("return_cost_usd") or 0) >= floor),
                        key=lambda s: (-s["return_pct"], s["wallet"]))
-    in_total = {s["wallet"] for s in by_total[:n]}
-    in_realised = {s["wallet"] for s in by_realised[:nr]}
-    in_return = {s["wallet"] for s in by_return[:npct]}
-    keep = in_total | in_realised | in_return
-    top = [s for s in by_total if s["wallet"] in keep]
+    took = interleave(n, (("total", by_total), ("realised", by_realised),
+                          ("return", by_return)))
+    top = [s for s in by_total if s["wallet"] in took]
     for i, s in enumerate(top, 1):
         s["rank"] = i
-        s["kept_for"] = ("total" if s["wallet"] in in_total
-                         else "realised" if s["wallet"] in in_realised
-                         else "return")
+        s["kept_for"] = took[s["wallet"]]
         s.update(entry_exit(s, facts))
         s["strong"], s["strong_why"] = strong_of(s)
     return {"rows": top,
@@ -1060,17 +1100,16 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
             "low_usd": facts["low"], "high_usd": facts["high"],
             "mark": facts.get("mark"),
             "rank_basis": RANK_BASIS,
-            # How the pool was made: the top `limit` by total, and how many
-            # realised winners -- and best returns -- below that cut were
-            # kept beside them.
-            "by_total": len(in_total),
+            # How the pool was made: N unique wallets in turn, and how many
+            # each ranking took (they add up to the pool).
+            "pool_rule": POOL_RULE,
+            "by_total": sum(1 for s in top if s["kept_for"] == "total"),
             "realised_extra": sum(1 for s in top
                                   if s["kept_for"] == "realised"),
             "return_extra": sum(1 for s in top if s["kept_for"] == "return"),
-            # The cuts this pool was made with (30, 30, 30; or 100, 30, 30)
-            # and the cost floor the return half applied.
-            "candidate_cap": n, "realised_cap": nr,
-            "return_cap": npct, "return_min_cost_usd": floor,
+            # The pool's size (30, or 100) and the cost floor the return
+            # ranking applied.
+            "candidate_cap": n, "return_min_cost_usd": floor,
             "traders": len(by),
             "measured": len(measured),
             # Of the ranked pool: how many had a realised figure, and how
@@ -1113,14 +1152,18 @@ _REUSE_LOOKBACK = 5
 
 @safe(None)
 def recent_run(chain: str, token: str, *, max_age: int = REUSE_SECONDS,
-               min_pool: int | None = None):
+               min_pool: int | None = None, complete_only: bool = False):
     """The newest finished run of this token younger than `max_age` whose
     pool was at least `min_pool` -- {"id", "pool"} or None.
 
     A TOP 30 WALK NEVER ANSWERS A TOP 100 ASK (owner, 2026-10-11): reused
     inside the half hour, a 30 walk would have handed a large cap's ask 30
     candidates and called it done. A walk stored before the pool rule was
-    a 30 walk. A 100 walk answers a 30 ask (it holds those 30)."""
+    a 30 walk. A 100 walk answers a 30 ask (it holds those 30).
+
+    `complete_only`: a walk a refusal cut short (`coverage.stopped`) is no
+    answer either -- a Rescan's ask (and Retry of a PARTIAL contract) must
+    walk again, or it is handed back the same gap it is retrying."""
     rows = engine.query(
         "SELECT id, stages FROM discovery_runs WHERE source=? AND chain=? "
         "AND token=? AND status='done' AND started_at>=? ORDER BY id DESC "
@@ -1131,10 +1174,21 @@ def recent_run(chain: str, token: str, *, max_age: int = REUSE_SECONDS,
     for r in rows:
         stored = _stored_pool(r.get("stages"))
         size = pool_size(stored)
+        if complete_only and _cut_short(r.get("stages")):
+            continue
         if size >= need:
             return {"id": r["id"], "pool": size,
                     "basis": (stored or {}).get("basis")}
     return None
+
+
+def _cut_short(stages) -> bool:
+    """Did a refusal stop this walk part-way (`coverage.stopped`, which only
+    a refusal sets -- `walk_solana`)?"""
+    st = stages if isinstance(stages, dict) else (engine.decode(stages) or {})
+    tt = st.get("top_traders") if isinstance(st, dict) else None
+    cov = tt.get("coverage") if isinstance(tt, dict) else None
+    return bool(isinstance(cov, dict) and cov.get("stopped"))
 
 
 def reusable_for_any_ask(prior: dict | None) -> bool:
@@ -1245,18 +1299,62 @@ def _play_of(r: dict, coverage: dict | None,
     }
 
 
+def pool_rule_of(tt: dict | None) -> str | None:
+    """How a stored walk's pool was filled: "interleaved" (exactly N
+    unique wallets, `interleave`), "union" (a walk stored before: top N by
+    total + top N by realised [+ top N by return %], up to N + 60), or None
+    (ranked by a single cut, before either)."""
+    tt = tt if isinstance(tt, dict) else {}
+    if tt.get("pool_rule"):
+        return str(tt["pool_rule"])
+    return "union" if tt.get("by_total") is not None else None
+
+
+def pool_sentence(tt: dict | None, cap: int, count: int | None = None) -> str:
+    """The pool's rule in one sentence, for THIS walk -- an interleaved
+    walk says how many unique wallets it HOLDS (`count`, its ranked rows),
+    up to its cap; an older union walk keeps the words that were true of it
+    (its own stored cuts), never the new rule.
+
+    THE COUNT, NOT THE CAP (the review): a token with fewer traders with a
+    P&L than the pool printed "the top 30 unique wallets" over three rows."""
+    tt = tt if isinstance(tt, dict) else {}
+    floor = tt.get("return_min_cost_usd")
+    rule = pool_rule_of(tt)
+    if rule == POOL_RULE:
+        n = int(cap) if count is None else min(int(cap), int(count))
+        size = (f"the top {n} unique wallets" if n >= int(cap) else
+                f"{n} unique wallet{'' if n == 1 else 's'} (of up to "
+                f"{int(cap)}: no more had a P&L)")
+        return (f"The pool is {size}, taken in "
+                f"turn from the best by total, by realised and by return % "
+                f"over at least ${float(floor if floor is not None else pct_min_cost_usd()):,.0f}"
+                f" of priced cost. ")
+    if rule == "union":
+        rcap = tt.get("realised_cap") or min(int(cap), CANDIDATES)
+        return (f"The top {rcap} by realised are kept beside the top "
+                f"{int(cap)} by total (walked before the pool was exactly "
+                f"{int(cap)}). "
+                + (f"So are the top {tt.get('return_cap')} by return % "
+                   f"over at least ${float(floor or 0):,.0f} of priced cost. "
+                   if tt.get("return_cap") is not None else ""))
+    return ""
+
+
 def _because(r: dict, cap: int | None = None) -> str:
     """Why a trader was kept, in the words of what its rank was made of --
     an unrealised-only row is never called a realised result. `cap` is the
     walk's own pool (30, or 100 above a verified $50M cap)."""
     basis = r.get("pnl_basis")
+    # One pool of `cap` unique wallets, filled in turn (`interleave`): the
+    # words name the ranking that took this one, never "kept beside" a
+    # second pool that no longer exists.
+    pool = f"one of the top {int(cap or CANDIDATES)}"
     if r.get("kept_for") == "realised":
-        return ("top realised P&L on this token (kept beside the top "
-                f"{int(cap or CANDIDATES)} by total)")
+        return f"top realised P&L on this token ({pool})"
     if r.get("kept_for") == "return":
         return ("top return % on this token, over at least "
-                f"${pct_min_cost_usd():,.0f} of priced cost (kept beside "
-                f"the top {int(cap or CANDIDATES)} by total)")
+                f"${pct_min_cost_usd():,.0f} of priced cost ({pool})")
     if basis == "unrealised":
         return "top P&L on this token (open bag, unrealised)"
     if basis == "realised+unrealised":
@@ -1288,9 +1386,13 @@ def adopt(run_id: int, chain: str, token: str, rows: list,
     org = origin or {}
     try:
         from services.top_traders_queue import WINNER as _WINNER
+        from services.top_traders_queue import RESCAN as _RESCAN
     except Exception:                                        # noqa: BLE001
-        _WINNER = None
-    winner = bool(_WINNER) and org.get("origin") == _WINNER
+        _WINNER = _RESCAN = None
+    # A Rescan-all walk's traders are bulk work too (master prompt
+    # 2026-10-14, 3.4): behind every person's scan, never pushing one out
+    # of the line -- forty-one walks of 30 would otherwise fill it.
+    winner = bool(_WINNER) and org.get("origin") in (_WINNER, _RESCAN)
     try:
         from services import wallet_backfill as _bf
         from services.wallet_discovery import DISCOVERY_BACKFILL_PRIORITY
@@ -1431,15 +1533,14 @@ async def execute(run_id: int, chain: str, token: str, *,
                "rows": ranked["rows"], "measured": ranked["measured"],
                "strong": ranked.get("strong"),
                "rank_basis": ranked.get("rank_basis"),
+               "pool_rule": ranked.get("pool_rule"),
                "by_total": ranked.get("by_total"),
                "realised_extra": ranked.get("realised_extra"),
                "return_extra": ranked.get("return_extra"),
-               # The pool this walk was made at and why, and the cuts
+               # The pool this walk was made at and why, and its size
                # (`rank`): every surface prints these, never the constant.
                "pool": pool,
                "candidate_cap": ranked.get("candidate_cap"),
-               "realised_cap": ranked.get("realised_cap"),
-               "return_cap": ranked.get("return_cap"),
                "return_min_cost_usd": ranked.get("return_min_cost_usd"),
                "realised_count": ranked.get("realised_count"),
                "marked": ranked.get("marked"),
@@ -1506,9 +1607,10 @@ def release(chain: str, token: str) -> None:
 def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
           identity: dict | None = None, requested_by=None,
           fresh: bool = False, context: dict | None = None,
-          pool: dict | None = None) -> dict:
+          pool: dict | None = None, complete_only: bool = False) -> dict:
     """Open (or reuse) a run. Returns {"state", "run_id", "reused", "why",
-    "pool"}.
+    "pool"}. `complete_only` reuses no walk a refusal cut short
+    (`recent_run`): a Rescan's asks pass it.
 
     The caller decides how to run it: the dashboard spawns `execute` and
     returns at once; Telegram awaits it behind a progress message.
@@ -1533,7 +1635,8 @@ def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
                 "why": "that is an EVM address, not a Solana mint"}
     token = norm_address(chain, token)
     if not fresh:
-        prior = recent_run(chain, token, min_pool=pool_size(pool))
+        prior = recent_run(chain, token, min_pool=pool_size(pool),
+                           complete_only=complete_only)
         if prior:
             return {"state": OK, "run_id": prior["id"], "reused": True,
                     "chain": chain, "token": token, "pool": pool,
@@ -1690,10 +1793,7 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
     pool = _stored_pool(stages) or (ctx.get("pool") if isinstance(
         ctx.get("pool"), dict) else None)
     cap = pool_size(pool)
-    try:
-        rcap = int(tt.get("realised_cap") or 0) or min(cap, REALISED_EXTRA_MAX)
-    except (TypeError, ValueError):
-        rcap = min(cap, REALISED_EXTRA_MAX)
+    rule = pool_rule_of(tt)
     return {"run_id": r["id"], "chain": chain, "token": r.get("token"),
             "symbol": symbol, "status": status,
             # Which door the walk came through, and the Discovery run that
@@ -1709,10 +1809,13 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             "rows": rows,
             "candidates": len(rows),
             # 30, or 100 above a verified $50M cap -- this walk's, with the
-            # reason (`pool.why`); the realised winners kept beside it are
-            # at most `realised_cap`.
+            # reason (`pool.why`). `pool_rule` says how it was filled:
+            # "interleaved" = exactly that many unique wallets; "union" (a
+            # walk stored before) = up to three top-N cuts together, which
+            # every surface words as such; None = ranked by one cut.
             "candidate_cap": cap,
-            "realised_cap": rcap,
+            "pool_rule": rule,
+            "realised_cap": tt.get("realised_cap"),
             "pool": pool or default_pool("walked before the pool rule (30)"),
             "measured": tt.get("measured"),
             # What the rank was by: "total" (realised + the open bag at the
@@ -1722,9 +1825,8 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             "realised_count": tt.get("realised_count"),
             "marked": tt.get("marked"),
             "mark": (tt.get("coverage") or {}).get("mark"),
-            # The pool: the top CANDIDATES by total, plus the realised
-            # winners below that cut kept beside them (None on a walk
-            # stored before the union).
+            # How many each ranking took (they add up to the pool on an
+            # interleaved walk; None on a walk stored before the union).
             "by_total": tt.get("by_total"),
             "realised_extra": tt.get("realised_extra"),
             # The best returns over the cost floor kept beside them (the
@@ -1748,14 +1850,7 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
                       "plus the open bag valued at "
                       + _mark_words((tt.get("coverage") or {}).get("mark"))
                       + " (unrealised, said apart). "
-                      + (f"The top {rcap} by realised are kept beside "
-                         f"the top {cap} by total. "
-                         if tt.get("by_total") is not None else "")
-                      + (f"So are the top {tt.get('return_cap')} by return % "
-                         f"over at least "
-                         f"${float(tt.get('return_min_cost_usd') or 0):,.0f}"
-                         f" of priced cost. "
-                         if tt.get("return_cap") is not None else "")
+                      + pool_sentence(tt, cap, len(rows))
                       if tt.get("rank_basis") == RANK_BASIS else
                       "Ranked by realised P&L on this token only (walked "
                       "before open bags were marked). ") + "These are "

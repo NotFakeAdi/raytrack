@@ -3298,6 +3298,14 @@ async def candle_worker() -> None:
         print("[candle worker]", type(e).__name__, str(e)[:120])
 
 
+#: When this process started: a holder scan still RUNNING from before it is
+#: dead (`wallet_discovery.close_interrupted`), one started after is ours.
+_PROCESS_STARTED = int(time.time())
+#: How often the re-scan worker's idle tick closes holder scans hung past
+#: every deadline in THIS process (`wallet_discovery.close_interrupted`).
+_STALE_SWEEP_S = 300
+
+
 async def discovery_queue_worker() -> None:
     """Drain the re-scan queue, ONE contract at a time.
 
@@ -3311,31 +3319,74 @@ async def discovery_queue_worker() -> None:
     one call: a loop that starts the next read the millisecond the last
     returns is the same forty-one back-to-back reads wearing a queue's
     name.
+
+    RESCAN ALL (owner, 2026-10-14 master prompt 3.3-3.4). A row with a
+    `job_id` runs as RESCAN -- holders AND the top-traders walk, queued
+    behind every person's -- and its outcome code goes on the row
+    (`Q.finish`: bounded backoff, permanent failures named). At start, a
+    row the last process died holding goes back in the line (`Q.recover`)
+    and a holder scan it left RUNNING is closed as interrupted
+    (`close_interrupted`). While the Helius allowance is used up no
+    Solana row is claimed (the job shows PAUSED with that reason; EVM rows
+    carry on) and none is failed for it; when the cooldown runs out the
+    next scan's first call is the one probe. A finished job is closed and
+    its summary frozen on the idle tick (`Q.finalize`).
     """
     try:
         from services import discovery_queue as Q
+        from services import scan_outcome as SO
         from services import wallet_discovery
+        try:
+            n = Q.recover()
+            m = wallet_discovery.close_interrupted(before_ts=_PROCESS_STARTED)
+            if n or m:
+                print(f"[discovery queue] {n} re-scan(s) back in the line, "
+                      f"{m} interrupted scan(s) closed")
+        except Exception as e:                               # noqa: BLE001
+            print("[discovery queue] recover", type(e).__name__, str(e)[:120])
+        swept = 0.0
         while True:
-            job = Q.claim_next()
+            held = ("solana",) if SO.helius_block("holders") else ()
+            job = Q.claim_next(skip_chains=held)
             if not job:
-                await asyncio.sleep(10)
+                # In a thread: `finalize` reads every row of the job and its
+                # walks (`job_status`), and this tick runs every 10s on the
+                # loop the webhook and the alerts share.
+                await asyncio.to_thread(Q.finalize)
+                # A holder scan hung in THIS process past every deadline is
+                # closed too (boot only catches the last process's), at most
+                # every `_STALE_SWEEP_S`: one indexed read (`ix_drun_status`).
+                if time.time() - swept >= _STALE_SWEEP_S:
+                    swept = time.time()
+                    await asyncio.to_thread(wallet_discovery.close_interrupted)
+                await Q.wait(10)
                 continue
+            rescan = bool(job.get("job_id"))
             try:
                 out = await wallet_discovery.run_pipeline(
                     job["chain"], job["token"], symbol=job.get("symbol"),
-                    requested_by=job.get("requested_by"), source="QUEUE")
-                if out.get("ok"):
-                    Q.finish(int(job["id"]), run_id=out.get("run_id"))
-                else:
-                    # The reason travels onto the row. A queue entry that
-                    # just says FAILED sends somebody to the logs.
-                    Q.finish(int(job["id"]), run_id=out.get("run_id"),
-                             error=str(out.get("error") or "failed"))
+                    requested_by=job.get("requested_by"),
+                    token_context=({"rescan_job": int(job["job_id"])}
+                                   if rescan else None),
+                    source=(wallet_discovery.RESCAN_SOURCE if rescan
+                            else "QUEUE"))
+                counts = out.get("counts") or {}
+                # The reason travels onto the row. A queue entry that just
+                # says FAILED sends somebody to the logs.
+                Q.finish(int(job["id"]), run_id=out.get("run_id"),
+                         outcome=out.get("outcome"),
+                         error=(None if out.get("ok")
+                                else str(out.get("error") or "failed")),
+                         holders=counts.get("notable"),
+                         holders_read=counts.get("holders_read"))
             except asyncio.CancelledError:
                 raise
             except Exception as e:                           # noqa: BLE001
-                Q.finish(int(job["id"]),
-                         error=f"{type(e).__name__}: {str(e)[:160]}")
+                # The CLASSIFIED why, which is redacted: the raw text went on
+                # the row and `job_status` serves it on the page, and a
+                # provider URL in an exception's message carries its key.
+                oc = SO.classify(e)
+                Q.finish(int(job["id"]), outcome=oc, error=oc.get("why"))
             await asyncio.sleep(Q.GAP_SECONDS)
     except asyncio.CancelledError:
         raise

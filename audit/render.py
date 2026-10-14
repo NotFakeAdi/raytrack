@@ -5193,17 +5193,28 @@ def top_traders_card(res: dict, page: int = 0) -> str:
         L += [_tt_row(r, chain) for r in part]
     cap = res.get("candidate_cap") or 30
     rcap = res.get("realised_cap") or cap
+    # HOW THE POOL WAS FILLED, for THIS walk (master prompt 2026-10-14,
+    # section 5): an "interleaved" walk is exactly `cap` unique wallets in
+    # turn from total / realised / return %; an older walk (`by_total`
+    # stored, no rule) was the union of those cuts and keeps its words.
+    interleaved = res.get("pool_rule") == "interleaved"
+    # THE COUNT, NOT THE CAP (the review): "30 in turn" sat under "RANKED
+    # 1–3 OF 3". An interleaved walk holds min(cap, ranked) wallets.
+    held = min(int(cap), total)
+    floor = f"{float(res.get('return_min_cost_usd') or 0):,.0f}"
     # Kept SHORT: the notes are one element, and a card of ten long rows
     # leaves them about 800 characters before fit() drops the whole block.
     notes = [
         ("Ranked by total P&amp;L on <b>this token only</b> — realised + "
          "open bag (unrealised, " + _tt_mark_note(mk) + ")"
-         # Only a walk ranked over the union says so (`by_total` stored).
-         + (f"; the top {rcap} by realised stay in too"
-            + (", and the best returns on $"
-               f"{float(res.get('return_min_cost_usd') or 0):,.0f}+ cost."
-               if res.get("return_extra") else ".")
-            if res.get("by_total") is not None else ".")
+         + (f"; {held} in turn by total, realised, return %"
+            + (f" (up to {cap})." if held < int(cap) else ".")
+            if interleaved else
+            # Only a walk ranked over the union says so (`by_total` stored).
+            (f"; the top {rcap} by realised stay in too"
+             + (f", and the best returns on ${floor}+ cost."
+                if res.get("return_extra") else ".")
+             if res.get("by_total") is not None else "."))
          if by_total else
          "Ranked by realised P&amp;L on <b>this token only</b>.")
         + " Candidates, not good wallets: quality is the wallet's own "

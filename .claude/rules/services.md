@@ -154,6 +154,110 @@ CURRENT (young and complete) / PARTIAL / STALE / UNAVAILABLE, with age,
 source and missing fields. Never decide "LIVE" from age alone, and keep the
 watch's own state (`watch_state`) apart from `market_state`.
 
+### Discovery reliability: outcomes, Rescan all, live progress (master prompt 2026-10-14, section 3)
+
+- **One outcome vocabulary** (`services/scan_outcome.py`, pure):
+  PROVIDER_RATE_LIMITED / QUOTA_OR_KEY / TIMEOUT / INVALID_ADDRESS /
+  UNSUPPORTED_CHAIN / EMPTY / PARTIAL / INTERNAL_ERROR / COMPLETE, each with
+  `retryable`. Stored on the run (`stages.outcome`) by `run_pipeline` AND
+  `record_scan` (the Telegram path classifies its error text), and on each
+  re-scan row (`discovery_queue.outcome`). `SUCCESS` = COMPLETE, EMPTY --
+  PARTIAL is never success. `combine` = the CONTRACT's (holders read, walk
+  failed -> PARTIAL). The owner's Helius sentence (`HELIUS_MESSAGE`) only on
+  Helius evidence (the client's exception type or words, or the quota
+  state), never a key value; a keyless provider's 401/403 is a refusal
+  (retryable), Helius's is QUOTA_OR_KEY (permanent until the env var is set).
+- **A failed read is not a finding.** `audit/scan` raises a refused holder
+  page as itself (it was "No holders found. Check the mint address.");
+  only a list that ANSWERED empty is EMPTY (done, not failed).
+  `run_pipeline` refuses a malformed address and a used-up Helius allowance
+  (`helius_block`, quota state only, never the probe) BEFORE a run opens;
+  wraps the holder read in `scan_timeout_s` (600s); a store write that did
+  not land is read back and closed FAILED, never left RUNNING.
+- **Stale runs are closed honestly** (`close_interrupted`): at boot every
+  holder scan older than the process; on the re-scan worker's idle tick
+  (`app._STALE_SWEEP_S`) any past `max(STALE_SCAN_S, timeout + 300)`.
+  Walks close their own (`STALE_RUNNING`, `top_traders_queue.settle`).
+- **Rescan all is ONE persistent job** (`discovery_jobs` + `discovery_queue.
+  job_id`): `create_job` skips unsupported chains, bad addresses, rows
+  already live and contracts whose latest holder scan finished inside
+  `fresh_seconds()` (6h) with a STORED COMPLETE/EMPTY and no walk owed
+  (unknown is not complete), counting each reason; a second press JOINS the
+  ACTIVE job. Rows run as `RESCAN_SOURCE` (stored DASHBOARD, `rescan_job`
+  in the context): holders, then a walk asked as `top_traders_queue.RESCAN`
+  -- claimed after every person's ask, never ahead of one, traders behind
+  every person's scan in the backfill line. `finish`: retryable failures
+  back off BASE*2^(n-1) (<= 900s), FAILED after `MAX_ATTEMPTS`; a Helius
+  quota refusal goes back QUEUED with no attempt (the worker claims no
+  Solana row while `helius_block`; walk asks requeue, `_requeue_for_quota`).
+  `recover` puts a dead process's RUNNING rows back. `cancel` keeps rows
+  (CANCELLED + reason); `retry` re-queues failed/cancelled/partial; `clear`
+  never deletes the ACTIVE job's rows ("stop" cancels them). `finalize`
+  freezes the summary on the idle tick.
+- **Progress is computed, never stored** (`job_status`, from the rows and
+  their walks on every read): queued / running / paused / completed /
+  partial / failed / cancelled; processed of total, success / partial /
+  failed / skipped by reason, holders, traders (each walk once), ETA only
+  from OBSERVED throughput after `ETA_MIN_SAMPLES`, the blocker (Helius
+  first, then a backoff). It rides `/discovery/queue` -- the page's one
+  poll, `live` tier while anything moves -- with `scans_running` (holder
+  runs RUNNING now, so a single "Run holder scan" survives a reload) and
+  `fresh_seconds`. `ScanProgress.tsx` fetches nothing.
+- **A contract says its last try** (`recent_contracts` ->
+  `_attach_last_attempt`): a NEWER holder scan that failed or is running,
+  beside the older finished result the row shows.
+- **The adversarial review's rules (each with a `test_review_discovery_*`).**
+  - A provider refusal is never a verdict: `_PROVIDER_DOWN` / a 5xx status /
+    `ExplorerDown` / an httpx transport error are PROVIDER_RATE_LIMITED
+    (label "provider refused"), checked BEFORE the address words -- the EVM
+    holder refusal says "not a token with no holders", and a bare "not a
+    token" filed Base's routine Blockscout refusal INVALID_ADDRESS,
+    permanent. "That contract does not answer on <chain>" is the explorer
+    answering 404: INVALID_ADDRESS. A status (5xx, 401/403, 429) counts
+    only right after a word naming HTTP, a status, an error, a refusal or a
+    provider (`_STATUS_CTX`): our own "top 500 holders: KeyError" read
+    "provider refused" and held its chain.
+  - A walk a refusal cut short (`coverage.stopped`) is PARTIAL: `walk_links`
+    adds `stopped` (a text test, decoding only the flagged walks), `combine`
+    and `run_outcome` read it; a Rescan ask never reuses such a walk
+    (`recent_run(complete_only=)`, `start(complete_only=)` for
+    `BULK_ORIGINS`).
+  - Rescan all also takes `retryable_failed_contracts` (no finished scan,
+    newest holder scan FAILED retryably -- the quota-refused /scans), ONE
+    set (`rescan_all_items`) for the press and the button's count (the
+    contracts route's `failed_only`, so a ledger of failed scans only can
+    press it); `create_job`'s `failed_only` is OF THE ADDED, never of the
+    asked. `_recent_reliable` reads the CONTRACT
+    outcome: FRESH_COMPLETE skips, WALK_OWED ("top traders still being
+    walked") skips, a retryable EMPTY (the EVM "returned no holders") never
+    counts as reliable. A press with nothing to do opens NO job (`job_id`
+    None).
+  - Provider-aware cooldown: a row ending PROVIDER_RATE_LIMITED / TIMEOUT
+    holds its CHAIN until its `next_at` (`cooling_chains`, read inside
+    `claim_next`); a row that gave up keeps the backoff it would have waited.
+    The hold is the job's blocker when no row is backing off
+    (`cooling_detail`: the give-up's words, `retry_at`) -- a contract that
+    gave up is FAILED, so no waiting row carried the reason.
+  - Cancel stops the row in flight (`finish` -> CANCELLED when its job is
+    CANCELLED; `claim_next` never claims a cancelled job's row). No row is
+    ever left QUEUED under a cancelled job: `cancel` marks the JOB before its
+    rows, `finish` settles by a conditional UPDATE after its write (never a
+    read before it), and `recover` CANCELs a cancelled job's RUNNING / QUEUED
+    rows instead of putting them back. Retry: only
+    `retryable` failures and cancelled rows; a PARTIAL row gets only what it
+    is missing -- its walk (`top_traders_queue.reask`, the run's own request
+    row back to QUEUED) or its holders; 409 while another job is ACTIVE;
+    stamps `discovery_jobs.resumed_at`, and elapsed / ETA count from it
+    (`timed_from`). A job ends on the last row OR walk it waited for
+    (`walk_links` `finished_at`); a resumed one only on what ended after the
+    resume, else its end is unknown (no "took"). `job_status.retryable` is
+    the button's N.
+  - `finish` stores a REDACTED why (it is served); the worker passes the
+    classified why. `POST /discovery/queue` runs `create_job` in a thread;
+    the worker's idle `finalize` / sweep too. A queued walk's `position` is
+    `claim_next`'s order (people first) and its why is the quota while
+    `helius_block("walk")`.
+
 ### Winner excavation (`.394`)
 
 `wallet_import.excavation_pass` runs on the wallet-alpha clock: a watch at
@@ -264,8 +368,10 @@ person's unapplied preview (apply only takes the NEWEST run).
 **Every /scan and Discovery run also walks its token's top 30 (`.399`).**
 `wallet_discovery.request_top_traders` is the ONE entry, called by
 `record_scan` (a thread: always QUEUED) and `run_pipeline` for DASHBOARD
-runs only -- a bulk re-scan from the queue records NOT_REQUESTED, since
-41 queued contracts would be 41 20-call walks on the alert key. EVM is
+and RESCAN runs -- a job-less bulk re-scan from the queue records
+NOT_REQUESTED; a Rescan-all job's contract walks as `RESCAN`, queued behind
+every person's ask (the master prompt 3.4: "walk top traders with the pool
+rule"), one walk at a time as always, reused inside REUSE_SECONDS. EVM is
 UNSUPPORTED on the run; `SCAN_TOP_TRADERS=0` is OFF. Started on the loop
 when the slot is free (paced, `BACKGROUND_PAUSE_S`), else QUEUED in
 `top_traders_requests` and drained ONE at a time (`top_traders_queue`):
@@ -379,18 +485,32 @@ Discovery's run page leads with exactly these (the 2026-10-14 report).
   `total_usd`, `pnl_basis` apart; `strong_of` still needs a realised exit
   (a paper gain is never strong). A walk stored before has no basis and
   every surface says realised. The review's rules, each with its test:
-  - **The pool is top N by total UNION top N by realised UNION top N by
-    return %** (`kept_for` total / realised / return), shown in total order.
-    Cut by total alone, 35 paper-gain holders pushed out 10 real +100%
-    sellers: "Strong plays: 0" on the winning tokens. The return half (the
+  - **The pool is EXACTLY N unique wallets** (master prompt 2026-10-14,
+    section 5; it was the UNION of three top-N cuts, up to N + 60 under a
+    "top 30" heading). `top_traders.interleave` takes the best
+    not-yet-taken wallet of the TOTAL, then REALISED, then RETURN-%
+    ranking, round after round, until N (fewer only when the rankings hold
+    fewer); `kept_for` names the ranking that took it, shown in total
+    order; `by_total` + `realised_extra` + `return_extra` = the pool, and
+    the walk stores `pool_rule` "interleaved" (`POOL_RULE`). Realised takes
+    turns because cut by total alone, 35 paper-gain holders pushed out 10
+    real +100% sellers ("Strong plays: 0"). The return ranking (the
     2026-10-14 report: "top traders based on pnl $ and pnl %") ranks
     `return_pct` only where `return_cost_usd` -- the priced cost the return
     is OVER, what its sales took out -- is >= `pct_min_cost_usd()`
     (`TOPTRADERS_PCT_MIN_COST_USD`, $250): by % alone a $5 buy sold at 50x
-    fills every slot. Unknown return is never ranked. Both extra halves are
-    bounded at min(N, 30) (`REALISED_EXTRA_MAX`, `RETURN_EXTRA_MAX`), so a
-    walk adds at most N + 60 wallets to the scan line; the walk stores
-    `return_extra` / `return_cap` / `return_min_cost_usd` beside the rest.
+    fills every slot. Unknown return is never ranked; infrastructure is
+    excluded before any ranking. Only a realised PROFIT and a POSITIVE
+    return take the realised / return turns (the Discovery review: in
+    strict turns a $-80 seller was "top realised P&L"); a ranking with
+    nothing positive left gives its turns away. Every surface states the
+    COUNT the pool holds, "up to" the cap when fewer (`pool_sentence(...,
+    count)`, the card's "3 in turn ... (up to 30)", `poolWords`). A walk
+    adds at most N wallets to the scan line. A walk stored BEFORE has no `pool_rule` (`pool_rule_of` -> "union"
+    when `by_total` is stored) and every surface keeps its old words for it
+    (`pool_sentence`, the /toptraders card note, the Discovery panel); an
+    interleaved walk's panel reads "N of top 30". The /scan card's "top 30
+    traders" line is unchanged -- it is now exactly true.
   - **The mark is `_mark_of`**: the MEDIAN price of the newest
     `MARK_TRADES` (5) priced trades of >= `TOPTRADERS_MARK_MIN_USD` ($5) by
     non-infrastructure wallets, within `MARK_WINDOW_S` (1h) of the newest.

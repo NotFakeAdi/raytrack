@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 56
+SCHEMA_VERSION = 57
 
 # Tables a deleted subsystem left behind.
 #
@@ -2517,7 +2517,43 @@ CREATE TABLE IF NOT EXISTS discovery_queue (
   finished_at  INT_,
   run_id       INT_,
   error        TEXT_,
+  job_id       INT_,
+  outcome      TEXT_,
+  retryable    INT_,
+  attempts     INT_,
+  next_at      INT_,
+  holders      INT_,
+  holders_read INT_,
   UNIQUE (chain, token)
+)"""
+
+# Rescan all / Queue selected as ONE persistent JOB (owner, 2026-10-14
+# master prompt 3.3-3.4): what was asked, what was skipped and why, and --
+# once it ends -- the frozen summary. The contracts themselves are
+# `discovery_queue` rows carrying `job_id` (their `outcome` is the
+# `services/scan_outcome` code, `attempts` / `next_at` the bounded retry);
+# progress is computed from those rows and the linked walks on every read,
+# so a reload or a restart shows the same job, and a job whose rows are
+# all finished is never shown running. `skipped_detail` = {reason: count}
+# plus a few examples; `summary` is written once, when the job ends, so a
+# later job reusing a contract's row cannot rewrite this one's history.
+# `resumed_at` is when Retry last resumed it: elapsed and the ETA count from
+# there, never across the original run's day-old rows.
+TABLES["discovery_jobs"] = """
+CREATE TABLE IF NOT EXISTS discovery_jobs (
+  id             PK_,
+  kind           TEXT_ NOT NULL,
+  state          TEXT_ NOT NULL,
+  requested_by   TEXT_,
+  created_at     INT_ NOT NULL,
+  finished_at    INT_,
+  cancelled_at   INT_,
+  resumed_at     INT_,
+  asked          INT_,
+  total          INT_,
+  skipped        INT_,
+  skipped_detail JSON_,
+  summary        JSON_
 )"""
 
 # ---- scantraders ----
@@ -2650,6 +2686,8 @@ INDEXES = [
     # The candle retention keeps the most recently fetched tokens.
     "CREATE INDEX IF NOT EXISTS ix_candlestate_fetched ON token_candle_state(fetched_at)",
     "CREATE INDEX IF NOT EXISTS ix_dqueue_state ON discovery_queue(state, requested_at)",
+    # A job's contracts, read on every Discovery poll (`discovery_queue.status`).
+    "CREATE INDEX IF NOT EXISTS ix_dqueue_job ON discovery_queue(job_id, state)",
     # ---- scantraders ---- the drain's "oldest waiting", and the Discovery
     # list's "tokens a discovery request walked".
     "CREATE INDEX IF NOT EXISTS ix_ttreq_state ON top_traders_requests(state, requested_at)",
@@ -2703,6 +2741,10 @@ INDEXES = [
     # v26: Scan History filters by source and by who asked, newest first.
     "CREATE INDEX IF NOT EXISTS ix_drun_source ON discovery_runs(source, started_at)",
     "CREATE INDEX IF NOT EXISTS ix_drun_tg ON discovery_runs(telegram_id, started_at)",
+    # v57: holder scans RUNNING now, read on every Discovery poll
+    # (`wallet_discovery.running_scans`) and by the stale-run sweep
+    # (`close_interrupted`): a handful of rows out of every run ever.
+    "CREATE INDEX IF NOT EXISTS ix_drun_status ON discovery_runs(status, id)",
     # The results table, ordered the way the page reads it: qualified first,
     # best rank first, for one run.
     "CREATE INDEX IF NOT EXISTS ix_dwallet_run ON discovery_wallets(run_id, excluded, rank)",

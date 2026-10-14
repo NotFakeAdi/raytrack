@@ -2217,8 +2217,13 @@ def _panel(which: str):
             return render.top_traders_card({
                 "run_id": 7, "chain": "solana", "token": HIGGS,
                 "symbol": "HIGGS", "state": "OK", "status": "done",
+                # An interleaved pool (up to 30 unique wallets in turn, the
+                # 2026-10-14 master prompt): what a walk stores now. This
+                # token held only 3 -- the card says 3, never "30 in turn".
                 "rank_basis": "total", "candidate_cap": 30, "by_total": 3,
-                "realised_cap": 30, "pool": _pool(30, 1_100_000),
+                "realised_extra": 0, "return_extra": 0,
+                "pool_rule": "interleaved", "return_min_cost_usd": 250.0,
+                "pool": _pool(30, 1_100_000),
                 "excluded_count": 2, "queued": 1, "mark": mark,
                 "coverage": {"signatures_seen": 4_812,
                              "transactions_read": 4_790,

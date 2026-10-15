@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.465",
+        "headline": "Tracked wallets redesigned as a portfolio",
+        "changed": [
+            "Tracked wallets opens with four figures (realised P&amp;L, open value, wallets active in 24h, DCA adds this week), each saying what it covers.",
+            "Each wallet is one large card: where it alerts, its realised P&amp;L, open value and last trade, its largest open positions and its newest buys and sells. A side list of every wallet in view jumps to its card and stays in place as you scroll.",
+        ],
+    },
+    {
         "version": "2026.09.25.464",
         "headline": "Command Centre and the system pages in the new design",
         "changed": [

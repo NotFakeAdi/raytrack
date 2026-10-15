@@ -699,6 +699,28 @@ slot.
   `Spark` walk the days from the first stored row to the last; a missing
   day or an unpriced total breaks the line. Fewer than two days draws
   nothing: not tracked long enough is not flat.
+- **Tracked Wallets is a portfolio workspace (the redesign, 2026-10-15;
+  `test_redesign_tracked_wallets_is_kpi_cards_then_large_wallet_cards_...`):**
+  Whose / Chain as `.lfield`s with the build time and export; KPI cards
+  where Unrealised is DRAWN only when reliable (its why on Open value's
+  basis, said once -- not again under an unread note); then `page-grid
+  with-side`: one large card per wallet, ALWAYS open (no accordion: it hid
+  every other wallet's positions), four `--panel-2` figure tiles, its
+  `POSITIONS_ON_CARD` largest positions as a compact LIST (`.tw-pos`, no
+  `Table`: its scroll track drew under rows that never scroll) beside its
+  `ACTIVITY_SHOWN` newest moves (`.tw-timeline`), the rest one exact link
+  away (both caps <= the service's `POSITIONS_SHOWN` / `RECENT_SHOWN`);
+  since-when is a tag, Edit tracking is in the head, the foot only for
+  entries, an unread card ONE line in the server's words (no per-card
+  block or Retry). The review (M1/M2/L3): the side column is EVERY wallet
+  as one row (`WalletIndex`: realised over open value, last trade, a press
+  jumps to the card), FIRST in the DOM and when stacked; beside the cards
+  it is sticky under the top bar's MEASURED height (`StuckTop` ->
+  `--stuck-top`, re-measured by a ResizeObserver) and capped at the window
+  with the list scrolling inside -- a sticky column taller than the window
+  never shows its bottom. Latest moves / largest positions are gone: cards
+  are newest-trade first, so they repeated the first card beside it. The
+  one-wallet view (and a view of one) drops the side column.
 - **Every way in links here:** a Tracked Wallets card's "Alerts →"
   (`trackedAlertsHref`), Wallet Alerts' "Buy · Sell · DCA → Tracked" (it
   used to grey those out as "not written" and claim it listed tracked

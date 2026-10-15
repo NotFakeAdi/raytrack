@@ -48858,8 +48858,10 @@ def test_tracked_wallet_performance_says_when_its_figures_were_built_and_how_muc
                    encoding="utf-8").read()
     check("the page prints when the server built the figures",
           # In a reader's words (the wallet-pages QA, L7: "figures built ·
-          # rebuilt at most every 45s").
-          ("live.data.generated_at" in page, "figures as of" in page,
+          # rebuilt at most every 45s"). Changed 2026-10-15 (the redesign
+          # brief): the line stands on its own in the filter row now, so it
+          # is a sentence -- "Figures as of".
+          ("live.data.generated_at" in page, "Figures as of" in page,
            "refreshed at most every" in page, "cache_ttl_s" in page,
            "rebuilt at most every" in page,
            "entries are recorded from this release on" in page),
@@ -48977,16 +48979,28 @@ def test_owner_tracked_wallets_is_a_portfolio_workspace_of_wallet_cards():
            "s.uncosted_positions" in code, "t.uncosted_positions" in code,
            "so no total" in code),
           (True, True, False, True, True, True))
-    check("a card per wallet: collapsible, the first open, its state its own",
+    # Changed 2026-10-15 (the redesign brief: "each wallet as a large
+    # card"): the accordion -- collapsible, the first open -- hid every
+    # other wallet's positions behind a press, so the page read as one-line
+    # rows. Every card is open; nothing toggles.
+    check("a card per wallet, always open: no accordion left",
           ("<article className=\"tw-card\"" in code,
            "aria-expanded={open}" in code,
            "useState(!!(focus || first))" in code, "first={i === 0}" in code),
-          (True, True, True, True))
-    check("current positions: priced bags in the table, the rest in one line",
-          ('head={["Token", "Size", "Cost", "Value", "P&L %"]}' in code,
+          (True, False, False, False))
+    # Changed 2026-10-15 (the redesign review, M2/L5): the positions are a
+    # compact LIST, not a Table -- eight table rows per card was the long
+    # page the owner rejected, and the Table drew a scroll track under rows
+    # that never scroll. Each row still says token, size, cost, value, P&L %.
+    pos = code[code.index("function Positions("):code.index("function actOf(")]
+    check("current positions: priced bags in a compact list, the rest in one line",
+          ('<ul className="tw-pos">' in pos, "<Table" in pos,
+           "{qty(p.qty)} · held {held(p.hold_seconds)}" in pos,
+           "cost {usd(p.cost_basis_usd)}" in pos, "{usd(p.value_usd)}</b>" in pos,
+           "{pct(heldPct(p))}" in pos,
            "p.value_usd != null && p.unrealised_usd != null" in code,
            "without a recent price" in code, "at an unknown cost" in code),
-          (True, True, True, True))
+          (True, False, True, True, True, True, True, True, True))
     check("recent activity: each line to that token's Tracked Alerts thread",
           ("trackedAlertsHref(r.chain, r.address, x.token)" in code,
            "r.recent.slice(0, ACTIVITY_SHOWN)" in code), (True, True))
@@ -49189,22 +49203,162 @@ def test_review_tracked_wallets_card_claims_and_layout():
            "(t?.unvalued_positions ?? 0) - unpriced.length" in code,
            "(t?.uncosted_positions ?? 0) - uncosted.length" in code),
           (False, True, True, True))
+    # Changed 2026-10-15 (the redesign brief): the build time lives in the
+    # filter row above the summary, on every view, so the one-wallet view's
+    # "One wallet" row holds only the way back -- still no blank band.
     built = code[code.index('<div className="tw-built'):code.index('<div className="tw-cards">')]
-    check("one-wallet view: 'One wallet' shares the build time's row",
-          ("One wallet." in built, "figures as of" in built,
+    filters = code[code.index('<div className="lfields tw-filters">'):code.index("<Body live={live}")]
+    check("one-wallet view: 'One wallet' is one row; the build time is in the filter row",
+          ("One wallet." in built, "Figures as of" in filters,
            code.count("One wallet."), '<p className="tw-built' in code),
           (True, True, 1, False))
-    check("the card foot names its coverage, never a lone 'Coverage'",
-          ('"Coverage"' in code, "Trades from history reads only" in code),
+    # Changed 2026-10-15 (the redesign review, L6): the coverage is a quiet
+    # tag in the card's head now (`Since`), lower case like the tags beside it.
+    check("the card names its coverage, never a lone 'Coverage'",
+          ('"Coverage"' in code, "trades from history reads only" in code),
           (False, True))
     check("the card name takes the head's room",
           re.search(r"\.tw-name \.wl-name \{[^}]*max-width: none", css) is not None,
           True)
-    check("aria-controls always names an element in the DOM",
-          ('id={body} hidden={!open}' in code, "aria-controls={body}" in code,
+    # Changed 2026-10-15 (the redesign brief): the cards no longer
+    # collapse, so there is no toggle and no aria-controls to keep honest --
+    # and none may point at nothing.
+    check("no toggle is left whose aria-controls could name nothing",
+          ('id={body} hidden={!open}' in code, "aria-controls=" in code,
            ".tw-card-body[hidden]" in css,
            '{open && (\n        <div className="tw-card-body"' in page),
-          (True, True, True, False))
+          (False, False, False, False))
+
+
+def test_redesign_tracked_wallets_is_kpi_cards_then_large_wallet_cards_beside_a_side_column():
+    """The redesign override (owner, 2026-10-15): "The main pages must look
+    visibly and meaningfully different in hierarchy, composition and
+    usability" -- Tracked wallets was a tile strip over collapsed accordion
+    rows. Now: the scope as labelled fields (172.jpg); the money as KPI
+    cards where Unrealised is DRAWN only when every open bag is priced and
+    costed (otherwise its why rides Open value's basis -- a dash card read as
+    a fifth figure of equal weight); then MAIN + SIDE: one large card per
+    wallet, always open (mark, name, where its alerts go, Alerts / Open
+    wallet, four figure tiles, positions beside a short timeline). Still
+    one clock.
+    The review of that build (2026-10-15, M1/M2/L1-L6): the side column
+    (latest moves, largest positions) repeated the first card beside it and
+    ended at y=1570 of a 6,059px page; every card drew 8 position rows and 5
+    moves, so comparing wallets meant scrolling 6,000px. Now the side column
+    is EVERY wallet as one row that jumps to its card, sticky under the
+    MEASURED top bar and first when stacked; a card shows its few largest
+    positions as a compact list (no Table, no dead scroll track) and its
+    newest few moves, the rest one link away; since-when is a tag, Edit
+    tracking is in the head, and the foot is drawn only for entries; an
+    unread card is ONE line; the KPI cards stay four across at 1024."""
+    import io
+    import re
+    from services import tracked_wallets as tw
+    page = io.open("dashboard/web/src/pages/TrackedWallets.tsx", encoding="utf-8").read()
+    code = re.sub(r"//[^\n]*|/[*].*?[*]/|[{]/[*].*?[*]/[}]", "", page, flags=re.S)
+    tiles = code[code.index("function SummaryTiles("):code.index("const chainOf")]
+    check("Unrealised is a KPI card only when its total is reliable; its why "
+          "rides Open value",
+          ("{un.v != null && (\n        <SummaryTile label=\"Unrealised P&L\"" in tiles,
+           "const unLeftOut = !unread && un.v == null && !!open && un.why;" in tiles,
+           "{unLeftOut && <span className=\"tw-basis-why\">" in tiles,
+           "no unrealised total · ${un.short ?? un.why}" in tiles),
+          (True, True, True, True))
+    check("four KPI cards across down to 1024: a narrower minimum, a smaller "
+          "figure while the row is narrow, a floor said quieter than the figure",
+          ('<div className="tw-kpis">' in tiles, "min={150}" in tiles, "min={190}" in tiles,
+           '<span className="tw-floor">at least</span> {usd(s.value_usd)}' in tiles,
+           '<SummaryTile label="Open value" value={openValue}' in tiles),
+          (True, True, False, True, True))
+    check("the scope is labelled fields, the build time and export beside them",
+          ('<div className="lfields tw-filters">' in code,
+           code.count('<div className="lfield">'), "<span>Whose</span>" in code,
+           "<span>Chain</span>" in code, "<ExportMenu" in code),
+          (True, 2, True, True, True))
+    check("how often the figures are rebuilt is on the as-of line's hover, not "
+          "beside the live pill",
+          ("title={`${stamp(live.data.generated_at)}${live.data.cache_ttl_s" in code,
+           "{live.data.cache_ttl_s ? ` · refreshed" in code), (True, False))
+    grid = code[code.index('<StuckTop className="page-grid with-side tw-layout">'):]
+    check("main + side: every wallet as one row, FIRST in the DOM, then the cards; "
+          "the old side lists are gone; a view of ONE wallet draws no list of one",
+          ("<WalletIndex rows={rows} />" in grid,
+           grid.index("<WalletIndex rows={rows} />") < grid.index('<div className="tw-cards">{cards}</div>'),
+           "<LatestMoves" in code, "<LargestPositions" in code, "SIDE_SHOWN" in code,
+           "rows.length === 1 ? (" in code),
+          (True, True, False, False, False, True))
+    check("the one-wallet view draws neither the summary nor the side column",
+          ("{rows.length > 0 && !only && <SummaryTiles" in code,
+           ") : only ? (\n                <div className=\"tw-cards\">{cards}</div>" in code),
+          (True, True))
+    card = code[code.index("function WalletCard("):code.index("function IndexRow(")]
+    check("a large card: the mark, where it alerts and since when, Alerts / Open "
+          "wallet / Edit tracking in its head, the tiles, positions beside the timeline",
+          ("<Avatar r={r} />" in card, "<Rooms r={r} />" in card, "<Since r={r} />" in card,
+           "trackedAlertsHref(r.chain, r.address)}" in card, ">Open wallet<" in card,
+           card.index('label="Edit tracking"') < card.index("</header>"),
+           "<CardFigures r={r} un={un} />" in card, "<Positions r={r} />" in card,
+           "<Activity r={r} />" in card, "setOpen" in card, "id={cardId(r)}" in card),
+          (True, True, True, True, True, True, True, True, True, False, True))
+    check("an unread card is ONE line in the server's words; the foot only for entries",
+          ("<ReadFailedBlock" in card, '<p className="tw-unread"' in card,
+           "The server said: {r.read_error}" in card,
+           "const entries = !noTrades && !r.read_error && (!r.entries || r.entries.total > 0);" in card,
+           "{entries && (" in card, "No entry recorded yet" in code,
+           "if (!e.total) return null;" in code, "${ENTRIES_CAVEAT}" in code),
+          (False, True, True, True, True, False, True, True))
+    figs = code[code.index("function CardFigures("):code.index("function Positions(")]
+    check("four figure tiles, a floor said in words, unrealised only when reliable",
+          (re.findall(r'<Fig label="([^"]+)"', figs),
+           '<span className="tw-floor">at least</span>' in figs,
+           "un && un.v != null" in figs),
+          (["Realised P&L", "Open value", "Last trade", "30 days"], True, True))
+    check("recent activity is a timeline, each line to its Tracked Alerts thread",
+          ('<ol className="tw-timeline">' in code,
+           "trackedAlertsHref(r.chain, r.address, x.token)" in code,
+           'data-tone={a.tone}' in code), (True, True, True))
+    acts = int(re.search(r"const ACTIVITY_SHOWN = (\d+);", code).group(1))
+    on_card = int(re.search(r"const POSITIONS_ON_CARD = (\d+);", code).group(1))
+    pos = code[code.index("function Positions("):code.index("function actOf(")]
+    check("a card shows its FEW largest positions and newest moves; the rest is "
+          "one exact count -- the card's few never exceed what the service sends",
+          (acts <= 3, on_card <= 4, acts <= tw.RECENT_SHOWN, on_card <= tw.POSITIONS_SHOWN,
+           "const shown = priced.slice(0, POSITIONS_ON_CARD);" in pos,
+           "const more = (priced.length - shown.length) + (r.positions_more ?? 0);" in pos,
+           "r.recent.length > ACTIVITY_SHOWN" in code),
+          (True, True, True, True, True, True, True))
+    idx = code[code.index("function IndexRow("):code.index("function StuckTop(")]
+    check("the side column: every wallet, one row each, a press jumps to its "
+          "card; unread and no-trade said, never $0",
+          ("{rows.map((r) => <IndexRow" in idx, "document.getElementById(cardId(r))" in idx,
+           "scrollBehavior()" in idx, '"not read"' in idx or ">not read<" in idx,
+           "no trade yet" in idx, "<Money v={t.realised_usd} />" in idx,
+           "usd(t.realised_usd ?? 0)" in idx, "atLeast(t.value_usd, floor)" in idx,
+           '<Link to="/admin/tracked-alerts">' in idx),
+          (True, True, True, True, True, True, False, True, True))
+    stuck = code[code.index("function StuckTop("):code.index("function TrackByAddress(")]
+    css = _css_code()
+    check("sticky beside the cards under the MEASURED top bar, never a copied px; "
+          "a jump lands below it",
+          ('querySelector<HTMLElement>(".topbar")' in stuck, "new ResizeObserver(fit)" in stuck,
+           '"--stuck-top"' in stuck,
+           ".tw-layout > .tw-side { grid-column: 2; grid-row: 1; position: sticky;" in css,
+           "top: calc(var(--stuck-top, 0px) + var(--gap));" in css,
+           "max-height: calc(100vh - var(--stuck-top, 0px) - 2 * var(--gap));" in css,
+           bool(re.search(r"\.tw-card \{[^}]*scroll-margin-top: calc\(var\(--stuck-top, 0px\) \+ var\(--sp-3\)\)", css))),
+          (True, True, True, True, True, True, True))
+    check("still ONE read on ONE clock", (code.count("useLive<"), "REFRESH.active" in code),
+          (1, True))
+    check("the new pieces are styled from tokens, the tiles inside the card "
+          "are tiles (no card in a card); the dropped pieces' rules are gone",
+          (bool(re.search(r"\.tw-fig \{[^}]*background: var\(--panel-2\)[^}]*var\(--r-pop\)", css)),
+           '.tw-ev[data-tone="info"]::before { background: var(--accent); }' in css,
+           "@container twcard (min-width: 620px)" in css,
+           ".tw-floor {" in css, "@container twkpi (max-width: 820px)" in css,
+           ".tw-pos > li {" in css, ".tw-index-row {" in css,
+           ".tw-card-foot > .tw-edit" in css, ".tw-big" in css, ".tw-tok" in css,
+           ".tw-controls {" in css, ".tw-toggle" in css),
+          (True, True, True, True, True, True, True, False, False, False, False, False))
 
 
 @_restores_admin_env
@@ -78861,10 +79015,16 @@ def test_ux_the_wallet_and_alert_pages_adopt_the_shared_header_tiles_and_state_b
            "isEmpty: (d) => !(d as { series?: unknown[] }).series?.length" in al,
            'empty="No alert has been measured at this horizon."' in al), (True, True, True))
     tw = _tsx_code(f"{web}/TrackedWallets.tsx")
+    # Changed 2026-10-15 (the redesign review, L4): an unread card says the
+    # server's refusal in ONE line, no per-card block or Retry -- eight
+    # identical boxed warnings, each Retry the same whole-page read. The
+    # summary's PartialBlock (none read) keeps the page's one Retry.
     check("Tracked: no ledger read is ONE partial block; a card's refusal is the server's",
           ("<PartialBlock" in tw,
-           '<ReadFailedBlock what="this wallet\'s figures" refusal={r.read_error}' in tw,
-           "primary={<TrackByAddress onChanged={live.reload} />}" in tw), (True, True, True))
+           '<ReadFailedBlock what="this wallet\'s figures"' in tw,
+           '<p className="tw-unread"' in tw, "The server said: {r.read_error}" in tw,
+           "primary={<TrackByAddress onChanged={live.reload} />}" in tw),
+          (True, False, True, True, True))
     wd = _tsx_code(f"{web}/WalletDetail.tsx")
     check("the wallet page's refusal is the shared block, said as the server's",
           ('<ReadFailedBlock what="the wallet document"' in wd,

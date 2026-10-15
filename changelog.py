@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.457",
+        "headline": "Good wallets redesigned: figures first, every wallet a decision card",
+        "changed": [
+            "Good wallets opens with four figures: how many good wallets (and how they were found), how many you do not track yet, how many are under the rule, and the median win rate for the window you picked (only from wallets actually measured).",
+            "Each wallet is a card: its avatar and name, chain and traits, the win rate for the selected window in large type with the other two windows beneath, realised P&amp;L, trades and tokens, consistency, last trade, and Track / Open / Remove. Click a card to see every other figure and the full reason.",
+            "Recent changes and the wallets you removed sit side by side under the list. On a phone each wallet is a stacked card with the decision figures first.",
+        ],
+    },
+    {
         "version": "2026.09.25.456",
         "headline": "A new look for the whole dashboard: bigger type, calmer surfaces, a cleaner shell",
         "changed": [

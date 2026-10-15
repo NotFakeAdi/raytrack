@@ -438,6 +438,26 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   confidence, follow, worth, good since, first tx and observations are
   `secondary` in Columns under `tableId="good-wallets-v2"`. No Order, no
   blurb, no note; sections stay.
+- **Good wallets is FOUR FIGURES and ROW CARDS (the visual redesign
+  override, 2026-10-15, redesign_brief.md; SUPERSEDES the table half of the
+  bullet above; `test_redesign_good_wallets_is_four_figures_and_row_cards_that_fit`).**
+  Header; `RosterFigures` (good, not tracked yet, under the rule, the
+  SELECTED window's median win rate over the page's MEASURED records, "N of
+  M", "on this page" when the roster runs past one -- none is a dash, never
+  0%), drawn by WalletSetTable's `lead` from the list's own payload; the
+  "Roster" card with labelled fields (window pills, Chain only while the
+  strip is drawn -- `.gw-chain:has(.tabs)`, Sort, Columns) OUTSIDE the
+  read's Body, so a window switch never takes the controls away; then
+  Recent changes (a feed) beside Removed by you (`page-grid with-side`).
+  The list is `GoodList`, not DataTable: identicon (`WalletAvatar`, accent
+  hues only), figures aligned by ONE grid template (`goodGrid`, the same
+  numbers `.gw-row`'s CSS mirrors), the win rate big, the reason as the
+  row's own second line, Track the primary, Open, Remove, a chevron; every
+  column not in the row is in the row's detail. `useListMode` MEASURES the
+  list: one line only when the whole row fits (never a sideways scroll), a
+  two-tier card below, a phone card (figures first) under 600px. A press
+  inside a portalled dialog is not the row's (`currentTarget.contains`).
+  The set layout (Freshies, Whales, Dormant, Worth watching) is untouched.
 - **Good wallets is the roster and NOTHING else** (`members("GOOD")`, total
   = `wallet_roster.good_count()`, the only set announced; the 2026-10-11
   spec: "Do NOT mix unqualified candidates or merely promising wallets").

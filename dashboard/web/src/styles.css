@@ -3723,28 +3723,217 @@ td.right .pair, .right > .pair { align-items: flex-end; }
   gap: var(--space-2, 8px); white-space: nowrap; }
 .wr-one { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.25; }
 .wr-one > b { font-variant-numeric: tabular-nums; }
-/* Good wallets (master prompt, 2026-10-14): the SELECTED window's win rate
-   leads, the other two small beneath it; a member's warning and how it was
-   found sit under its reason; the row's actions stay on one line. */
-.wr-main { display: flex; flex-direction: column; align-items: flex-end;
-  line-height: 1.25; white-space: nowrap; }
-.wr-main > b { font-variant-numeric: tabular-nums; font-size: var(--fs-md); }
-.wr-others { display: inline-flex; gap: 8px; font-size: var(--fs-xs); color: var(--muted); }
-.gw-prov { font-size: var(--fs-sm); color: var(--dim); max-width: 32ch; white-space: normal; }
+/* `.gw-warn`: a member's warning (RosterWarnings), on Good wallets, a
+   play's good wallets and All wallets; `.gw-actions`: All wallets' row
+   actions, which kept the Good table's name. */
 .gw-warn { font-size: var(--fs-sm); color: var(--warn); max-width: 32ch; white-space: normal;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-/* The reason column keeps room to read: auto layout squeezed it to a
-   word per line beside eleven columns. */
-.gw-why { min-width: 26ch; }
 .gw-actions { display: inline-flex; gap: 4px; align-items: center; flex-wrap: nowrap; }
-/* Good wallets' roster line (the 2026-10-14 UX brief): the figures lead,
-   the words beside them stay quiet; a warning count keeps its colour. */
-.gw-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 20px;
-  margin: 0 0 var(--sp-4); font-size: var(--fs-md); color: var(--dim); }
-.gw-summary b { font-size: var(--fs-lg); font-weight: var(--fw-semibold);
+@container page (max-width: 640px) {
+  /* A lapse line may not widen its table column past the figures beside
+     it (All wallets on a phone): a narrower measure, one more line. */
+  .gw-warn { max-width: 24ch; -webkit-line-clamp: 3; }
+}
+
+/* GOOD WALLETS AS ROW CARDS (the visual redesign override, 2026-10-15;
+   175.jpg, `GoodList` in WalletSetTable.tsx). The roster is a list of
+   rounded tiles on the card, 8px apart, each one wallet: an identicon,
+   the name and chain, the figures in columns that line up down the list
+   (one grid template, `--gw-cols`, shared with the quiet head), the reason
+   on its own line beneath, Track / Open / Remove and a chevron. `data-mode`
+   is MEASURED from the list's width (`useListMode`): one line when the
+   whole row fits, a two-tier card below that, a phone card under 600px.
+   Colour transitions only -- nothing about a row moves. */
+.gw-body { min-width: 0; }
+.gw-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3) var(--sp-5);
+  margin: 0 0 var(--sp-5); min-width: 0; }
+/* The window's Segmented reads as a labelled field: its word above the
+   pills, like the Chain and Sort fields beside it (172.jpg). */
+.gw-toolbar > .filter-group { flex-direction: column; align-items: flex-start; gap: 6px; }
+.gw-toolbar > .filter-group > label { color: var(--dim); }
+.gw-chain { min-width: 0; max-width: 100%; }
+.gw-chain:not(:has(.tabs)) { display: none; }
+.gw-sort > select { min-width: 180px; }
+.gw-tools-end { margin-left: auto; display: inline-flex; align-items: flex-end; }
+.gw-tools-end .col-chooser > .chip { height: var(--control-h); padding: 0 14px; font-size: var(--fs-md); }
+
+.gw-list { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.gw-head { display: grid; grid-template-columns: var(--gw-cols); column-gap: 10px;
+  align-items: end; padding: 0 14px 2px; }
+.gw-th { min-width: 0; font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: left; }
+.gw-th.right { text-align: right; justify-content: flex-end; }
+button.gw-th { height: auto; padding: 2px 0; border: 0; background: none; border-radius: var(--r-xs);
+  font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--muted); gap: 0; }
+button.gw-th:hover { background: none; color: var(--text); }
+button.gw-th.on { color: var(--text); }
+button.gw-th:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.gw-th.on .sort-mark { color: inherit; }
+
+.gw-group { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.gw-group + .gw-group { margin-top: var(--sp-4); }
+.gw-group-title { display: flex; align-items: baseline; gap: 8px; margin: var(--sp-2) 0 2px;
+  font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--text); }
+.gw-group-count { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--muted);
   font-variant-numeric: tabular-nums; }
-.gw-summary > span:not(.warn):not(.muted) > b { color: var(--text); }
-.gw-summary-note { flex-basis: 100%; }
+.gw-rows { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+  gap: var(--sp-2); }
+
+.gw-row { display: grid; grid-template-columns: var(--gw-cols); column-gap: 10px; row-gap: 8px;
+  align-items: center; padding: 12px 14px; min-width: 0; cursor: pointer;
+  background: var(--panel-2); border: 1px solid transparent; border-radius: var(--r-pop);
+  transition: background-color var(--dur-fast) var(--ease-out), border-color var(--dur-fast) var(--ease-out); }
+.gw-row:hover { background: var(--btn-hover); }
+.gw-row.open { border-color: var(--line); }
+.gw-row > * { min-width: 0; }
+.gw-figs { display: contents; }
+/* The reason is the row's second line on a wide list: from the wallet's
+   edge to the last figure, under the columns. */
+.gw-list[data-mode="wide"] .gw-why-cell { grid-row: 2; grid-column: 1 / -3; }
+.gw-list[data-mode="wide"] :is(.gw-acts-cell, .gw-chev) { grid-row: 1 / span 2; }
+.gw-list[data-mode="wide"] .gw-cell-label { position: absolute; width: 1px; height: 1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+
+.gw-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.gw-cell.right { align-items: flex-end; text-align: right; }
+.gw-cell-label { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--muted);
+  line-height: var(--lh-tight); white-space: nowrap; }
+.gw-row .pair { max-width: 100%; }
+.gw-row .pair > b { font-size: var(--fs-base); font-weight: var(--fw-semibold); white-space: nowrap; }
+.gw-row .pair > span { font-size: var(--fs-xs); white-space: nowrap; overflow: hidden;
+  text-overflow: ellipsis; max-width: 100%; }
+.gw-row .pair > span.warn { color: var(--warn); }
+/* THE DECISION FIGURE: the selected window's win rate, big. */
+.gw-row .gw-wr > b { font-size: var(--fs-num); font-weight: var(--fw-bold); line-height: 1.1;
+  letter-spacing: var(--ls-tight); }
+.gw-row .gw-wr > b.gw-none { font-weight: var(--fw-semibold); }
+
+/* The wallet: an identicon from the address (one of the accent hues on its
+   own tint -- a face to find the row by, never a verdict), the name, the
+   chain and what the wallet is. */
+.gw-avatar { flex: none; display: inline-grid; place-items: center; width: 40px; height: 40px;
+  border-radius: var(--r-md); background: color-mix(in srgb, currentColor 14%, transparent); }
+.gw-avatar.sm { width: 30px; height: 30px; border-radius: var(--r-sm); }
+.gw-avatar > svg { display: block; width: 70%; height: 70%; }
+.gw-ident { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.gw-ident-text { display: flex; flex-direction: column; align-items: flex-start; gap: 5px; min-width: 0; }
+.gw-ident-text > .wallet-link { max-width: 100%; }
+/* A long nickname gives way first (its own ellipsis), the short address
+   beside it stays whole: the address is the identity. */
+.gw-ident-text > .wallet-link > a { display: inline-flex; align-items: baseline; gap: 4px;
+  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-base); }
+.gw-ident-text .wl-name { max-width: none; min-width: 0; flex: 0 1 auto; }
+.gw-ident-text .wl-addr { flex: none; }
+.gw-ident-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.gw-ident-sub :is(.chip, .qchip, .badge) { min-height: 20px; padding: 0 7px; font-size: var(--fs-tag); }
+
+/* Why it qualifies: the roster's word, how it was found, the reason -- one
+   line, the whole of it on hover and in the row's detail. A member under
+   the rule leads with its warning instead. */
+.gw-why { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.gw-why-head { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex: none;
+  max-width: 55%; }
+.gw-why-head > .badge { flex: none; }
+.gw-src { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-sm); color: var(--muted); }
+.gw-src::before { content: "·"; margin-right: 8px; color: var(--faint); }
+.gw-reason { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: var(--fs-sm); color: var(--dim); }
+.gw-why .gw-warn { flex: 1 1 0; min-width: 0; max-width: none; -webkit-line-clamp: 1; }
+
+/* Track (the row's one primary action), Open, Remove: a fixed first slot,
+   so Open and Remove line up whether the first is Track or "tracked". */
+.gw-acts { display: grid; grid-auto-flow: column; grid-template-columns: 62px; grid-auto-columns: auto;
+  align-items: center; justify-content: end; justify-items: start; gap: 6px; }
+.gw-chev > .icon { transition: transform var(--dur-fast) var(--ease-out); }
+.gw-row.open .gw-chev > .icon { transform: rotate(180deg); }
+
+/* The row's detail: every other figure, plainly -- rows of words inside
+   the tile, never a card inside a card. */
+.gw-detail { grid-column: 1 / -1; display: grid; gap: var(--sp-3) var(--sp-6); cursor: default;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); margin-top: 4px;
+  padding-top: var(--sp-3); border-top: 1px solid var(--line-soft); }
+.gw-detail-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.gw-detail-line { margin: 0; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap;
+  font-size: var(--fs-sm); color: var(--dim); line-height: var(--lh-base); }
+.gw-detail-key { flex: none; width: 110px; font-size: var(--fs-label); font-weight: var(--fw-medium);
+  color: var(--muted); }
+.gw-detail-line .gw-warn { display: inline; max-width: none; -webkit-line-clamp: unset; }
+.gw-detail-windows { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; }
+.gw-detail-windows b { color: var(--text); font-weight: var(--fw-semibold); }
+.gw-detail-acts { padding-left: 120px; }
+.gw-facts { margin: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: var(--sp-3) var(--sp-4); align-content: start; }
+.gw-fact { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.gw-fact > dt { font-size: var(--fs-label); font-weight: var(--fw-medium); color: var(--muted); }
+.gw-fact > dd { margin: 0; min-width: 0; font-size: var(--fs-md); }
+
+/* A TWO-TIER card (a list too narrow for the one line, e.g. 1024): the
+   wallet and its actions, then the figures labelled in a row, then why. */
+.gw-list[data-mode="medium"] .gw-row { grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "ident acts chev" "figs figs figs" "why why why"; row-gap: 12px; }
+.gw-list[data-mode="medium"] .gw-figs { grid-area: figs; display: grid; gap: 10px 14px;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr)); }
+.gw-list:not([data-mode="wide"]) .gw-cell.right,
+.gw-list:not([data-mode="wide"]) .gw-cell.right > .pair { align-items: flex-start; text-align: left; }
+.gw-list[data-mode="medium"] .gw-ident-cell { grid-area: ident; }
+.gw-list[data-mode="medium"] .gw-acts-cell { grid-area: acts; }
+.gw-list[data-mode="medium"] .gw-chev { grid-area: chev; }
+.gw-list[data-mode="medium"] .gw-why-cell { grid-area: why; }
+
+/* A PHONE card: the wallet, the DECISION FIGURES first (two by two), why,
+   then Track as a full button with Open and Remove beside it. */
+.gw-list[data-mode="narrow"] .gw-row { grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "ident chev" "figs figs" "why why" "acts acts"; row-gap: 12px;
+  padding: 12px; }
+.gw-list[data-mode="narrow"] .gw-figs { grid-area: figs; display: grid; gap: 12px;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* An odd last figure (Last trade) takes the whole line, said in one row. */
+.gw-list[data-mode="narrow"] .gw-figs > .gw-cell:last-child:nth-child(odd) { grid-column: 1 / -1;
+  flex-direction: row; align-items: baseline; gap: 10px; }
+.gw-list[data-mode="narrow"] .gw-figs > .gw-cell:last-child:nth-child(odd) > .pair {
+  flex-direction: row; align-items: baseline; gap: 8px; }
+.gw-list[data-mode="narrow"] .gw-ident-cell { grid-area: ident; }
+.gw-list[data-mode="narrow"] .gw-acts-cell { grid-area: acts; }
+.gw-list[data-mode="narrow"] .gw-chev { grid-area: chev; align-self: start; }
+.gw-list[data-mode="narrow"] .gw-why-cell { grid-area: why; }
+.gw-list[data-mode="narrow"] .gw-why { flex-direction: column; align-items: flex-start; gap: 4px; }
+.gw-list[data-mode="narrow"] .gw-why-head { max-width: 100%; }
+.gw-list[data-mode="narrow"] .gw-why .gw-warn { -webkit-line-clamp: 2; }
+.gw-list[data-mode="narrow"] :is(.gw-reason, .gw-why .gw-warn) { flex: none; max-width: 100%; }
+.gw-list[data-mode="narrow"] .gw-reason { white-space: normal; display: -webkit-box;
+  -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.gw-list[data-mode="narrow"] .gw-acts { grid-template-columns: minmax(0, 1fr) auto auto;
+  justify-content: stretch; }
+.gw-list[data-mode="narrow"] .gw-acts > :first-child { justify-self: stretch; justify-content: center; }
+.gw-list[data-mode="narrow"] :is(.gw-acts .tiny, .gw-acts .badge) { height: var(--control-h-sm); }
+.gw-list:not([data-mode="wide"]) .gw-detail { grid-template-columns: minmax(0, 1fr); }
+.gw-list[data-mode="narrow"] .gw-detail-key { width: auto; flex-basis: 100%; }
+.gw-list[data-mode="narrow"] .gw-detail-acts { padding-left: 0; }
+.gw-foot { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); color: var(--muted); }
+
+/* The figures row's rebuild line, and the supporting column under the
+   list: recent changes as a feed, the wallets you removed beside it. */
+.gw-rebuild { margin: calc(-1 * var(--sp-2)) 0 var(--gap); }
+@container page (max-width: 560px) {
+  .gw-figures > .sum-row > * { flex-basis: calc((100% - var(--gap)) / 2); }
+}
+.gw-lower { margin-bottom: var(--gap); }
+.gw-feed, .gw-removed { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.gw-feed-item, .gw-removed-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 12px; align-items: start; padding: 12px 0; border-top: 1px solid var(--line-soft); }
+.gw-feed-item:first-child, .gw-removed-item:first-child { border-top: 0; padding-top: 0; }
+.gw-feed-main, .gw-removed-main { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.gw-feed-who { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.gw-feed-move { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: var(--fs-sm); color: var(--dim); }
+.gw-feed-why, .gw-removed-note { font-size: var(--fs-sm); color: var(--muted); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gw-feed-at { font-size: var(--fs-sm); color: var(--muted); white-space: nowrap;
+  font-variant-numeric: tabular-nums; }
+.gw-feed-foot { margin: var(--sp-3) 0 0; }
+.gw-removed-sub { font-size: var(--fs-sm); color: var(--dim); }
 /* All wallets (the 2026-10-14 UX brief): six columns, one row of filters.
    The filters sit in the panel as a plain row -- a bordered band inside a
    bordered panel read as a second box of chips. A cell the record cannot
@@ -3773,17 +3962,6 @@ td.right .pair, .right > .pair { align-items: flex-end; }
   .dw-phone { display: inline-flex; padding-left: var(--sp-3); }
 }
 .dw-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
-/* Good wallets on a phone (the wallet-pages QA, M8): the Chain column is
-   `wide` and left out, so the wallet cell carries the chain as a dot, and
-   the reason column gives up some width so its word sits on screen. */
-.gw-dot { display: none; }
-@container page (max-width: 640px) {
-  .gw-dot { display: inline-block; }
-  .gw-why { min-width: 20ch; }
-  /* A lapse line may not widen its column past the figures beside it: a
-     narrower measure, one more line for the reason after the date. */
-  .gw-warn { max-width: 24ch; -webkit-line-clamp: 3; }
-}
 .dw-roles { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 24ch; }
 .dw-perf { display: inline-flex; flex-direction: column; align-items: flex-end;
   line-height: 1.25; white-space: nowrap; }

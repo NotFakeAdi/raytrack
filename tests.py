@@ -59663,14 +59663,18 @@ def test_owner_good_wallets_are_one_list_divided_by_how_each_was_found():
     src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
     table, dt, page = (src("components/WalletSetTable.tsx"),
                        src("components/DataTable.tsx"), src("pages/GoodWallets.tsx"))
-    check("the page draws ONE table with a header per section, counted, and "
+    # 2026-10-15 (redesign_brief.md, the Good list as row cards): the
+    # sections are GoodList's own headings over its card list, not a
+    # DataTable `section=` row; each still counts the payload's `groups`.
+    check("the page draws ONE list with a heading per section, counted, and "
           "the both-ways chip",
-          ("section={good && p.grouped ?" in table, "p.groups?.[k]" in table,
-           ">also a holder</Badge>" in table, 'className="table-section"' in dt,
-           'layout="good"' in page),
+          ('const k = p.grouped ? (r.found_group ?? "other") : "";' in table,
+           "p.groups?.[g.key]" in table, '<h3 className="gw-group-title">' in table,
+           ">also a holder</Badge>" in table, 'layout="good"' in page),
           (True, True, True, True, True))
-    check("a sort never interleaves the sections",
-          "first.get(section(a)?.key" in dt, True)
+    check("a sort never interleaves the sections (the list's own and the table's)",
+          ("(first.get(a.key) ?? 0) - (first.get(b.key) ?? 0)" in table,
+           "first.get(section(a)?.key" in dt), (True, True))
 
 
 def test_pgcheck_seeds_through_the_real_writers_and_sweeps_every_router():
@@ -70667,7 +70671,9 @@ def test_qa_the_wallet_lists_lead_with_the_decision_in_plain_words():
           (False, True))
     check("M6: a lapsed member leads with an amber 'under the rule', its "
           "joining reason only on hover, on Good wallets and All wallets",
-          ('const lapsed = !!r.good_warnings?.some((x) => x.kind === "lapsed")' in table,
+          # 2026-10-15 (redesign_brief.md, the Good list as row cards): the
+          # lapse test is one helper, read by the row's line and its detail.
+          ('const lapsedOf = (r: SetRow) => !!r.good_warnings?.some((x) => x.kind === "lapsed")' in table,
            "{!lapsed && r.good_why &&" in table,
            '["good · under the rule", "warn"]' in dw),
           (True, True, True))
@@ -70680,16 +70686,20 @@ def test_qa_the_wallet_lists_lead_with_the_decision_in_plain_words():
            "verdictWords(s)" in dw, ">not named yet</span>" in table,
            'state="insufficient" note="Too few completed positions' in table),
           (True, True, True, True, False))
+    # 2026-10-15 (redesign_brief.md, the Good list as row cards): Good has
+    # no Chain column and no phone dot any more -- the chain is a chip in
+    # every row's wallet cell, and a phone gets a CARD with the decision
+    # figures first instead of a table with columns left out.
     check("M8: supporting columns are `wide` (left out on a phone); the "
-          "verdict rides in the wallet cell there; Good's chain becomes a dot",
+          "verdict rides in the wallet cell there; Good is a phone card",
           ('{ key: "found_as", label: "Found as", wide: true' in dw,
            '{ key: "verdict", label: "Verdict", wide: true' in dw,
            '<span className="dw-phone"><Verdict r={r} brief /></span>' in dw,
-           '{ key: "chain", label: "Chain", wide: true' in table,
-           "dw-dot gw-dot" in table, '"col-wide"' in dt,
-           ".table-wrap .col-wide { display: none; }" in css,
+           '{ key: "chain", label: "Chain"' in table, "gw-dot" in table,
+           'grid-template-areas: "ident chev" "figs figs" "why why" "acts acts"' in css,
+           '"col-wide"' in dt, ".table-wrap .col-wide { display: none; }" in css,
            "if (r.width === 0) return;" in tf),
-          (True,) * 8)
+          (True, True, True, False, False, True, True, True, True))
     ct = src("components/ChainTabs.tsx")
     wp = src("pages/Wallets.tsx")
     check("L1: no lone ALL when no chain is offered; All wallets' strip "
@@ -70704,9 +70714,12 @@ def test_qa_the_wallet_lists_lead_with_the_decision_in_plain_words():
            '<Link className="button-link ghost" to="/admin/worth-watching"' in good),
           (True, False))
     removed = good.split("function RemovedByYou(", 1)[1].split("\n}\n", 1)[0]
+    # 2026-10-15 (redesign_brief.md, the Good list as row cards): the
+    # Removed list is the side column's card, a list with Add back per row.
     check("L11: the Removed list sits on a panel",
-          ('<Panel title="Removed by you"' in removed, "<DataTable rows={m.rows}" in removed),
-          (True, True))
+          ('<Panel title="Removed by you"' in removed, '<ul className="gw-removed">' in removed,
+           'mode="restore"' in removed),
+          (True, True, True))
     cols = src("lib/columns.tsx")
     check("L6: the Columns drawer names an unlabelled column in Title Case "
           "and says where Row density lives",
@@ -74338,7 +74351,9 @@ def test_the_good_wallet_roster_route_reads_the_store_and_calls_no_provider():
     panel = page.split("function RosterChanges", 1)[1].split(
         "\nfunction ", 1)[0]
     check("the Good wallets tab shows the panel, on the page's one slow read",
-          ('title="Good wallets — recent changes"' in panel,
+          # 2026-10-15 (redesign_brief.md, the Good list as row cards):
+          # "Recent changes" under the page's own title, a feed.
+          ('title="Recent changes"' in panel,
            "<WalletLink" in panel, "useLive" in panel, "<RosterChanges" in page,
            page.count("useLive<"), "`/wallets/roster${q}`" in page,
            "REFRESH.slow" in page), (True, True, False, True, 1, True, True))
@@ -74764,28 +74779,35 @@ def test_good_wallets_table_is_the_owners_columns_in_order_with_the_rest_in_the_
              or re.match(r"^    (\w+),$", ln))
         if m and "secondary: true" not in ln:
             drawn.append(m.group(1))
+    # 2026-10-15 (redesign_brief.md, the Good list as row cards): the
+    # chain is a chip in the wallet cell (no Chain column), behaviour moved
+    # to the row's detail, and characteristics are chips in the wallet cell.
     check("the owner's columns, in the owner's order",
-          drawn, ["wallet", "chain", "verdict", "win_rate", "realised",
-                  "trades", "consistency", "behaviour", "characteristics",
-                  "activity", "actions"])
+          drawn, ["wallet", "verdict", "win_rate", "realised", "trades",
+                  "consistency", "activity", "actions"])
     secondary = (re.findall(r"\{ \.\.\.(\w+), secondary: true \}", block)
                  + re.findall(r'\{ key: "(\w+)"[^\n]*secondary: true', block))
-    check("the secondary metrics are in the chooser, hidden by default",
-          sorted(secondary), sorted(["evidence", "quality", "confidence",
+    check("the secondary metrics are in each row's detail and the chooser, "
+          "hidden from the row by default",
+          sorted(secondary), sorted(["behaviour", "evidence", "quality", "confidence",
                                      "follow", "worth", "firstTx",
                                      "observations", "good_since"]))
-    check("its own chooser id, still its own scroll box",
-          ('tableId={good ? "good-wallets-v2" : `set-${label.toLowerCase()}`}'
-           in table, "box={good ? true : undefined}" in table), (True, True))
+    check("its own chooser id; no sideways scroll box -- the row fits or folds",
+          ('good ? "good-wallets-v2" : ""' in table,
+           "box={good ? true : undefined}" in table,
+           "const { need } = goodGrid(choice.visible);" in table), (True, False, True))
     wallet = block.split('key: "wallet"', 1)[1].split("\n    {", 1)[0]
-    check("the wallet is pinned and named (WalletLink reads the nickname)",
-          ('sticky: true' in wallet, "<WalletLink" in wallet), (True, True))
+    check("the wallet is pinned and named (WalletLink reads the nickname), "
+          "with its avatar, chain and characteristics",
+          ('sticky: true' in wallet, "<WalletLink" in wallet, "<WalletAvatar" in wallet,
+           "<Chain chain={r.chain} />" in wallet, "<CharacteristicChips" in wallet),
+          (True,) * 5)
     acts = table.split("const goodActions = (r: SetRow) => (", 1)[1].split(
         "\n  );\n", 1)[0]
-    order = [acts.find(k) for k in ("<TrackButton", "<WalletRowActions",
-                                    'mode="remove"')]
-    check("actions are Track / Open / Remove, in that order",
-          (all(i >= 0 for i in order), order == sorted(order)), (True, True))
+    order = [acts.find(k) for k in ("<TrackButton", ">\n        Open\n", 'mode="remove"')]
+    check("actions are Track / Open / Remove, in that order, Track the primary",
+          (all(i >= 0 for i in order), order == sorted(order),
+           'className="tiny primary" label="Track"' in acts), (True, True, True))
     why = block.split('key: "verdict"', 1)[1].split('{ key: "win_rate"', 1)[0]
     check("why it is good carries the reason, the provenance and the warning",
           ("r.good_why" in why, "provenance(r)" in why,
@@ -74795,11 +74817,13 @@ def test_good_wallets_table_is_the_owners_columns_in_order_with_the_rest_in_the_
           ("`top trader on ${tok}${rank}${more}`" in table,
            '` (#${p.rank}${p.of != null ? ` of ${p.of}` : ""})`' in table),
           (True, True))
-    check("no Order control on Good",
-          ("{!good && (" in table and '<Segmented label="Order"' in table), True)
-    check("no blurb and no note under the Good table",
-          ("{blurb && <p" in table,
-           'good ? "" : (tableNote ??' in table), (True, True))
+    good_branch = table.split("if (good) {", 1)[1].split("\n  }\n", 1)[0]
+    check("no Order control on Good: it is drawn only after the Good branch",
+          ('<Segmented label="Order"' in good_branch,
+           '<Segmented label="Order"' in table), (False, True))
+    check("no blurb and no note under the Good list",
+          ("{blurb && <p" in good_branch, "tableNote" in good_branch,
+           "{blurb && <p" in table), (False, False, True))
     page = src("pages/GoodWallets.tsx")
     check("the page: no how-it's-checked panel, no Run check, no Tracked filter",
           ("HowWalletsGetChecked" in page, "CheckNowButton" in page,
@@ -74808,10 +74832,10 @@ def test_good_wallets_table_is_the_owners_columns_in_order_with_the_rest_in_the_
           "d.events.slice(0, 5)" in page, True)
     css = src("styles.css")
     check("the classes the cells use are defined",
-          [c for c in (".wr-main {", ".wr-others {", ".set-why {", ".gw-prov {",
-                       ".gw-warn {", ".gw-actions {") if c not in css], [])
-    check("the other lists keep their own columns",
-          "columns={good ? goodColumns : setColumns}" in table, True)
+          [c for c in (".gw-wr > b {", ".gw-row .pair > b {", ".set-why {", ".gw-src {",
+                       ".gw-warn {", ".gw-acts {", ".gw-reason {") if c not in css], [])
+    check("the other lists keep their own columns; Good is the card list",
+          ("columns={setColumns}" in table, "<GoodList p={p}" in good_branch), (True, True))
 
 
 def test_the_good_wallets_win_rate_selector_drives_the_column_and_its_sort():
@@ -74967,7 +74991,9 @@ def test_the_good_wallets_page_reads_the_roster_and_offers_track():
           ('useUrlState<string>("tracked"' in page, "tracked={tracked}" in page),
           (False, False))
     check("the header says N good, M not tracked yet, and a rebuild",
-          ("not tracked yet" in page, 'd.baseline !== "LIVE"' in page,
+          # 2026-10-15 (redesign_brief.md, the Good list as row cards): the
+          # count is the "Not tracked yet" figure of the KPI row.
+          ('label="Not tracked yet"' in page, 'd.baseline !== "LIVE"' in page,
            "being rebuilt after a rules change" in page,
            "changes are not announced until it finishes" in page),
           (True, True, True, True))
@@ -75246,17 +75272,136 @@ def test_ux_good_wallets_leads_with_one_line_and_the_roster_figures():
     check("no count or pill in the header; Worth watching is its action",
           ("<HeadCount" in head, "<Freshly" in head,
            'to="/admin/worth-watching"' in head), (False, False, True))
-    header = page.split("function Header(", 1)[1].split("\nfunction ", 1)[0]
-    check("the roster line: figures first, unreadable said, the lapsed apart",
-          ('<div className="gw-summary">' in header, "<b>{num(d.good)}</b>" in header,
-           "<b>{num(d.not_tracked)}</b> not tracked yet" in header,
-           "could not be read" in header, "d.lapsed ?" in header,
-           "<ReadFailedBlock" in header), (True, False, True, True, True, True))
+    # 2026-10-15 (redesign_brief.md, the Good list as row cards): the one
+    # roster line (`gw-summary`) became the figures row -- four SummaryTiles
+    # -- so it is checked there; the rules it kept are the same.
+    figs = page.split("function RosterFigures(", 1)[1].split("\nfunction ", 1)[0]
+    check("the roster figures: from the payload, unreadable said, the lapsed apart",
+          ("<SummaryRow" in figs, 'label="Good wallets"' in figs,
+           'label="Not tracked yet"' in figs, "could not be read" in figs,
+           'label="Under the rule"' in figs, 'tone={d?.lapsed ? "warn" : undefined}' in figs,
+           "<ReadFailedBlock" in figs, "?? 0" in figs),
+          (True, True, True, True, True, True, True, False))
     check("no new toggle: the one control is still the win-rate window",
           (page.count("<Segmented"), page.count("useLive<"), "box={good ? true" in
-           src("components/WalletSetTable.tsx")), (1, 1, True))
-    check("the line's classes are defined",
-          [c for c in (".gw-summary {", ".gw-summary-note {") if c not in _css_code()], [])
+           src("components/WalletSetTable.tsx")), (1, 1, False))
+    check("the figures' classes are defined",
+          [c for c in (".sum-row {", ".gw-rebuild {") if c not in _css_code()], [])
+
+
+@_restores_admin_env
+def test_redesign_good_wallets_is_four_figures_and_row_cards_that_fit():
+    """The visual redesign override (owner, 2026-10-15, redesign_brief.md):
+    "The result still looks like the same dense, dark, table-heavy internal
+    dashboard ... Make visible structural changes to the actual pages." The
+    foundation's row-card TABLE still scrolled four columns off the right at
+    1440, the reason squeezed into 170px of three clamped lines, the roster
+    one sentence. Good wallets is now: the header; FOUR FIGURES (good, not
+    tracked yet, under the rule, the selected window's median win rate); the
+    roster as row cards (Definest, 175.jpg) -- an identicon, the name and
+    chain, the figures in aligned columns with the win rate BIG, the reason
+    as its own line, Track as the row's one primary action, every other
+    figure in the row's detail -- laid out from the list's OWN width (one
+    line only when the whole row fits, a two-tier card, a phone card with
+    the decision figures first); then recent changes as a feed beside the
+    wallets you removed.
+
+    Through the real routes the figures read fields the payloads carry; in
+    the source, the median is over MEASURED windows only (never a 0% for an
+    unknown), the default row fits the list at 1440 beside the sidebar, and
+    every class the cards draw is defined."""
+    import io
+    import re
+    from services import wallet_roster as WR
+    client, h = _admin_client("rd-good.db")
+    WR.build()
+    roster = client.get("/admin/api/wallets/roster", headers=h).json()
+    check("the figures' roster fields are on the roster read",
+          [k for k in ("good", "not_tracked", "lapsed", "baseline", "events",
+                       "removed_manually") if k not in roster], [])
+    lst = client.get("/admin/api/intel/characteristic/GOOD?horizon=60d&limit=50",
+                     headers=h).json()
+    check("the median's fields are on the list read (its rows, total, window, floor)",
+          [k for k in ("rows", "total", "horizon", "win_rate_min", "groups", "grouped")
+           if k not in lst], [])
+
+    web = "dashboard/web/src"
+    page = _tsx_code(f"{web}/pages/GoodWallets.tsx")
+    wst = _tsx_code(f"{web}/components/WalletSetTable.tsx")
+    css = _css_code()
+    body = page[page.index("<PageHeader"):]
+    order = [body.find(m) for m in ("<PageHeader", "<WalletSetTable",
+                                    "lead={(d) => <RosterFigures", 'className="page-grid with-side gw-lower"',
+                                    "<RosterChanges", "<RemovedByYou")]
+    check("the page reads: header, the figures and the roster, then the changes "
+          "beside the wallets you removed",
+          (all(i >= 0 for i in order), order == sorted(order)), (True, True))
+    branch = wst.split("if (good) {", 1)[1].split("\n  }\n", 1)[0]
+    check("the figures lead the roster card (the list's own payload), the window "
+          "and chain are labelled fields inside it",
+          (branch.index("{lead?.(d ?? null)}") < branch.index('title="Roster"')
+           < branch.index('className="gw-toolbar"') < branch.index("<Body live={live}"),
+           '<div className="lfield gw-chain">' in branch, '<label className="lfield gw-sort">' in branch,
+           "<ColumnChooser choice={choice} />" in branch),
+          (True, True, True, True))
+    figs = page.split("function RosterFigures(", 1)[1].split("\nfunction ", 1)[0]
+    check("four figures, one of them the selected window's median win rate",
+          (figs.count("<SummaryTile "), 'label="Median win rate"' in figs,
+           "`${H} · ${num(rates.length)} of ${num(rows.length)} measured" in figs),
+          (4, True, True))
+    check("the median counts MEASURED windows only; none is a dash with why, never 0%",
+          ('recs.filter((x) => x?.state === "measured" && x.win_rate != null)' in figs,
+           'value={mid == null ? "—" : `${mid.toFixed(0)}%`}' in figs,
+           "no wallet here has enough completed trades yet" in figs,
+           '" on this page"' in figs, "list.record_error" in figs, '"0%"' in figs),
+          (True, True, True, True, True, False))
+    check("the row card: avatar, the big window figure with the other two beneath, "
+          "the reason as one line with the whole on hover, Track the primary",
+          ("<WalletAvatar address={r.wallet} />" in wst,
+           '<span className="pair gw-wr"' in wst,
+           '<span className="gw-reason" title={r.good_why}>' in wst,
+           'className="tiny primary" label="Track"' in wst),
+          (True, True, True, True))
+    check("every other figure opens under the row (row click or the chevron), "
+          "a portalled dialog's click is not the row's",
+          ("aria-expanded={isOpen} aria-controls={id}" in wst,
+           'const hidden = all.filter((c) => !shown.has(c.key) && c.key !== "actions");' in wst,
+           "if (!e.currentTarget.contains(t)) return;" in wst,
+           'className="gw-detail"' in wst),
+          (True, True, True, True))
+    check("the layout is measured from the list's own width: one line only when "
+          "the WHOLE row fits -- never a sideways scroll",
+          ('const next: ListMode = w >= need ? "wide" : w >= NARROW_MAX ? "medium" : "narrow";' in wst,
+           "new ResizeObserver(fit)" in wst,
+           bool(re.search(r"\.gw-(?:list|row|body)[^{]*\{[^}]*overflow-x", css))),
+          (True, True, False))
+    # The default row at 1440: 1425px of document beside the 256px sidebar,
+    # 32px of page room each side, the card's 24px room and its border --
+    # 1055px of list. The tracks, gaps and side room are the TSX's own.
+    raw = io.open(f"{web}/components/WalletSetTable.tsx", encoding="utf-8").read()
+    tracks = dict((k, int(v)) for k, v in re.findall(
+        r"(\w+): \[(\d+)(?:, [\d.]+)?\]", raw.split("const GOOD_TRACKS", 1)[1].split("};", 1)[0]))
+    num_of = lambda name: int(re.search(r"const " + name + r" = (\d+);", raw).group(1))
+    drawn = ["wallet", "win_rate", "realised", "trades", "consistency", "activity", "actions"]
+    need = (sum(tracks[k] for k in drawn) + num_of("CHEV_W")
+            + num_of("ROW_GAP") * len(drawn) + num_of("ROW_PAD") * 2)
+    check("the default row fits the list at 1440 beside the sidebar",
+          (need <= 1425 - 256 - 2 * 32 - 2 * 24 - 2, need), (True, need))
+    check("the CSS mirrors the TSX's gap and side room",
+          (f"column-gap: {num_of('ROW_GAP')}px" in css.split(".gw-row {", 1)[1].split("}", 1)[0],
+           f"padding: 12px {num_of('ROW_PAD')}px" in css.split(".gw-row {", 1)[1].split("}", 1)[0]),
+          (True, True))
+    used = set()
+    for src in (wst, page):
+        for cls in re.findall(r'className=(?:"([^"]+)"|\{`([^`]+)`\})', src):
+            for name in re.findall(r"\bgw-[a-z-]+", " ".join(cls)):
+                used.add(name)
+    check("every gw- class the cards and the page draw is defined",
+          sorted(c for c in used if not re.search(r"\." + re.escape(c) + r"[\s{.,:>\[)]", css)), [])
+    check("no new upper-casing, no literal colour in the new rules",
+          (bool(re.search(r"\.gw-[^{]*\{[^}]*text-transform: uppercase", css)),
+           bool(re.search(r"\.gw-[^{]*\{[^}]*(?:#[0-9a-fA-F]{3,8}\b|rgba?\()", css))),
+          (False, False))
 
 
 def test_the_good_wallets_page_answers_the_owners_asks_on_screen():
@@ -76976,7 +77121,8 @@ def test_ux_the_wallet_and_alert_pages_adopt_the_shared_header_tiles_and_state_b
     # on the changes panel it lists.
     gh = good.split("<PageHeader", 1)[1].split("\n      />", 1)[0]
     check("Good wallets: the roster pill on its changes panel, no count or pill in the header",
-          ('<Panel title="Good wallets — recent changes" live={live}' in good,
+          # 2026-10-15 (redesign_brief.md, the Good list as row cards).
+          ('<Panel title="Recent changes" live={live}' in good,
            "<Freshly" in gh, "<HeadCount" in good), (True, False, False))
 
     # M1 (the adopt review, 2026-10-15): the header's only pill was the

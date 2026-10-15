@@ -7,56 +7,56 @@
 // shortlist of wallets to add -- the Candidates inbox's job, by the rule
 // that already decides good rather than a second one.
 //
-// Every number is the roster's own: the header reads `/wallets/roster`
+// Every number is the roster's own: the figures read `/wallets/roster`
 // (`good_count()`, the baseline) and the list reads the characteristic
 // route with the label GOOD (`wallet_overview.members`, rows joined to
-// `wallet_roster`), so the header, the list's total and the Home-group card
-// cannot disagree. (No quoted path in this note: the route-exists test
-// reads quoted paths as calls.) The "recent changes" panel moved here from the old
-// Wallets overview, with the page's one read of the roster.
+// `wallet_roster`), so the figures, the list's sections and the Home-group
+// card cannot disagree. (No quoted path in this note: the route-exists test
+// reads quoted paths as calls.)
 //
 // ROSTER ONLY (the 2026-10-11 spec: "Good Wallets must contain ONLY wallets
 // that pass the canonical quality rules ... Do NOT mix unqualified
-// candidates or merely promising wallets"). The 2026-10-10 report had put
-// "Worth watching" beside Good, with both as the default view; it is now its
-// own research page (More -> Worth watching, WorthWatching.tsx), linked from
-// the header, and this list is the roster and nothing else. Run check now and
-// "How wallets get checked" (WalletCheck.tsx) ride the roster read, so the
-// page keeps its one clock.
+// candidates or merely promising wallets"). Worth watching is its own
+// research page (More -> Worth watching, WorthWatching.tsx), linked from
+// the header, and this list is the roster and nothing else.
 //
-// ONE LIST, DIVIDED BY HOW EACH WALLET WAS FOUND (the 2026-10-14 report: "if
-// we find 25 top traders ... we might get 2-5 good wallets, from notable
-// wallets, might get 2-3 good wallets, I need them all together"): Top
-// traders (found among a scanned token's top traders), Notable holders (kept
-// by a holder scan), Other (tracked, /watch alerts, winners' early buyers,
-// candidates). The server decides the group and counts each over the whole
-// roster in the same read (`wallet_overview.found_groups`); a wallet found
-// both ways is listed once, under Top traders, with "also a holder". The
-// group is display only: how a wallet was found never makes it good.
+// ONE LIST, DIVIDED BY HOW EACH WALLET WAS FOUND (the 2026-10-14 report):
+// Top traders, Notable holders, Other -- the server decides the group and
+// counts each over the whole roster in the same read; a wallet found both
+// ways is listed once, under Top traders, with "also a holder". The group
+// is display only: how a wallet was found never makes it good.
 //
-// THE WIN-RATE SELECTOR (the master prompt, 2026-10-14, 7.1 -- back after
-// the same day's "no selector"): 30D / 60D / 90D, URL key `horizon` (in
-// KEEPS_PAGE: switching windows keeps the page). It goes to the list and the
-// export; the selected window drives the win-rate column's value AND its
-// sort, the other two show small beneath; the server recalculates each
-// row's position win rate from the ledger, and says insufficient / not
-// measured with the reason where there is no finding -- never a 0%.
+// THE WIN-RATE SELECTOR (the master prompt, 2026-10-14, 7.1): 30D / 60D /
+// 90D, URL key `horizon` (in KEEPS_PAGE: switching windows keeps the page).
+// It goes to the list and the export; the selected window drives the win
+// rate's value AND its sort, the other two show small beneath; the server
+// says insufficient / not measured with the reason -- never a 0%.
 //
 // MEMBERSHIP IS PERMANENT (master prompt 6.2): no automated check takes a
 // wallet off this list. A member whose record no longer meets the rule
-// stays, its warning in the "Why it's good" cell; the header counts them.
-// Only the owner removes one (Remove on its row, or its page's ••• menu,
-// both behind a dialog naming it), and "Removed by you" lists those with
-// Add back. Both actions ride the roster read's refresh (`refreshNow`).
+// stays, its warning on its row; the figures count them. Only the owner
+// removes one (Remove on its row, or its page's ••• menu, both behind a
+// dialog naming it), and "Removed by you" lists those with Add back.
+//
+// THE STRUCTURAL REDESIGN (the visual redesign override, 2026-10-15,
+// redesign_brief.md: "The main pages must look visibly and meaningfully
+// different in hierarchy, composition and usability"). In order: the
+// header and its purpose; FOUR FIGURES (good wallets, not tracked yet,
+// under the rule, the selected window's median win rate -- a KPI row, not a
+// sentence); the roster as Definest-style ROW CARDS with the window as pill
+// tabs in the card's own labelled fields (WalletSetTable's Good layout);
+// then the supporting column -- recent changes as a feed beside the
+// wallets you removed. The roster read's ONE live pill is on the changes
+// it lists; the list's is on the list.
 
 import { Link } from "react-router-dom";
-import { Column, DataTable } from "../components/DataTable";
 import { RosterButton } from "../components/RosterAction";
 import { Segmented } from "../components/Segmented";
+import { EmptyBlock, ReadFailedBlock } from "../components/StateBlock";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { type CheckStatus } from "../components/WalletCheck";
-import WalletSetTable from "../components/WalletSetTable";
+import WalletSetTable, { type SetPayload, WalletAvatar } from "../components/WalletSetTable";
 import { PageHeader } from "../components/PageHeader";
-import { ReadFailedBlock } from "../components/StateBlock";
 import { REFRESH, type Live, useLive } from "../lib/refresh";
 import { Badge, Body, Chain, Panel, StaleNote, WalletLink, ago, num } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
@@ -131,94 +131,191 @@ const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLo
 /** The rule, once, in the words `wallet_roster.judge` decides it by. */
 const RULE = "A wallet joins when it is a consistent or proven trader, a proven lifetime, or a consistent lifetime gone quiet or dormant — not marked poor, do-not-follow or not a trader, however it was found. Once on, it stays: a record that no longer meets the rule is a warning, and only you remove a wallet.";
 
+/** The middle of a sorted list: half the measured wallets win more often. */
+function median(xs: number[]): number | null {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
 /**
- * GOOD WALLETS — RECENT CHANGES (.399). The latest wallets that entered or
- * left the roster the Home group's "Good wallets update" reports, with the
- * quality word before and after and why. A change made during a
- * re-assessment after a rules change is marked as the silent baseline it
- * was, never as news.
+ * THE ROSTER IN FOUR FIGURES (the redesign override, 2026-10-15: "KPI row
+ * of 3-4 cards with one big number + a delta or basis line"). It replaced
+ * the one-line `gw-summary` sentence. Each figure is a payload's own:
+ *   * Good wallets -- the roster's count, the list's sections as its basis;
+ *   * Not tracked yet -- the roster's count; unreadable said, never 0;
+ *   * Under the rule -- members kept and warned (`lapsed`);
+ *   * the SELECTED window's median win rate over the wallets this page of
+ *     the list holds that the ledger measured in it, said as "N of M" (and
+ *     "on this page" when the roster runs past one page) -- none measured is
+ *     a dash with why, never 0%.
+ * A refused roster read is the shared block, with the server's reason and a
+ * Retry; the rebuild after a rules change is said under the figures.
+ */
+function RosterFigures({ live, list, horizon }: {
+  live: Live<Roster>; list: SetPayload | null; horizon: string;
+}) {
+  const d = live.data;
+  if (d && d.ok === false) {
+    return <ReadFailedBlock what="the good-wallet roster" refusal={d.reason ?? "the server refused"}
+                            onRetry={live.reload} />;
+  }
+  const H = horizon.toUpperCase();
+  const loading = !d;
+  const g = list?.grouped ? list.groups : null;
+  const groupsLine = g
+    ? [g.top_traders ? `${num(g.top_traders)} top traders` : "",
+       g.holders ? `${num(g.holders)} holders` : "",
+       g.other ? `${num(g.other)} other` : ""].filter(Boolean).join(" · ")
+    : "on the roster until you remove them";
+  const rows = list?.rows ?? [];
+  const recs = rows.map((r) => r.records?.[horizon] ?? (list?.horizon === horizon ? r.record : null));
+  const rates = recs.filter((x) => x?.state === "measured" && x.win_rate != null).map((x) => x!.win_rate!);
+  const mid = median(rates);
+  const whole = !!list && rows.length >= list.total;
+  const tracked = d && d.good != null && d.not_tracked != null ? d.good - d.not_tracked : null;
+  return (
+    <>
+      {/* Four across a desktop, two by two at 1024 and on a phone (the
+          phone's pair is `.gw-figures`' own rule: one per row was a screen
+          of figures before any wallet). */}
+      <div className="gw-figures">
+      <SummaryRow min={170} label="The roster in figures">
+        <SummaryTile label="Good wallets" loading={loading}
+                     value={num(d?.good ?? null)}
+                     basis={groupsLine || "on the roster until you remove them"}
+                     term="Counted by the roster itself: the same number the Home group's update reports. How a wallet was found never decides it." />
+        {/* A count that could not be read is said, never 0. */}
+        <SummaryTile label="Not tracked yet" loading={loading}
+                     value={d?.not_tracked == null ? "—" : num(d.not_tracked)}
+                     basis={d && d.not_tracked == null ? "The not-tracked count could not be read"
+                       : tracked != null ? `${num(tracked)} already tracked` : null}
+                     term="Good wallets nobody tracks yet: the shortlist to decide on." />
+        {/* Members under the rule today: kept, each warned on its row. */}
+        <SummaryTile label="Under the rule" loading={loading}
+                     tone={d?.lapsed ? "warn" : undefined}
+                     value={d?.lapsed == null ? "—" : num(d.lapsed)}
+                     basis={d && d.lapsed == null ? "Could not be read"
+                       : d?.lapsed ? "Kept, warned on their rows" : "Every member meets the rule"}
+                     term="Membership is permanent: a member whose record no longer meets the rule stays, its warning on its row, until you remove it." />
+        <SummaryTile label="Median win rate" loading={!list}
+                     value={mid == null ? "—" : `${mid.toFixed(0)}%`}
+                     basis={!list ? null
+                       : list.record_error ? `The ledger read did not answer: ${list.record_error}`
+                       : rates.length
+                         ? `${H} · ${num(rates.length)} of ${num(rows.length)} measured${whole ? "" : " on this page"}`
+                         : `${H} · no wallet here has enough completed trades yet`}
+                     term={`Half the measured wallets won more often than this, over trades that closed in the last ${H}. A wallet with fewer than ${list?.win_rate_min ?? "the minimum"} graded trades in the window is not measured — never counted as 0%.`} />
+      </SummaryRow>
+      </div>
+      {d && d.baseline && d.baseline !== "LIVE" && (
+        <p className="gw-rebuild muted small">
+          The list is being rebuilt after a rules change
+          {d.baseline_older ? ` (${num(d.baseline_older)} verdicts still on older rules)` : ""};
+          changes are not announced until it finishes.
+        </p>
+      )}
+    </>
+  );
+}
+
+/** A change's state, as the badge the feed leads with. */
+function ChangeBadge({ r }: { r: RosterEvent }) {
+  if (r.change === "ADDED") {
+    return r.manual
+      ? <Badge tone="ok" title={`Added back by hand${r.actor ? ` (${r.actor})` : ""}`}>Added back</Badge>
+      : <Badge tone="ok">Added</Badge>;
+  }
+  if (r.manual) {
+    return (
+      <Badge tone="bad" title={`Removed by hand${r.actor ? ` (${r.actor})` : ""}. It keeps its history and is never re-added by itself.`}>
+        Removed by you
+      </Badge>
+    );
+  }
+  if (r.quiet) {
+    return (
+      <Badge tone="muted"
+             title="Announced as gone quiet under the earlier rules. A quiet wallet with a consistent lifetime stays good now. It keeps everything.">
+        Went quiet
+      </Badge>
+    );
+  }
+  // An automatic removal: only rows from before permanent membership
+  // (2026-10-14) -- shown as what they were.
+  return <Badge tone="bad" title="Removed by the rules in force before membership became permanent">Removed</Badge>;
+}
+
+/**
+ * RECENT CHANGES (.399; a feed since the 2026-10-15 redesign, beside the
+ * wallets you removed). The latest wallets that entered or left the roster
+ * the Home group's "Good wallets update" reports, with the quality word
+ * before and after and why. A change made during a re-assessment after a
+ * rules change is marked as the silent baseline it was, never as news.
  */
 function RosterChanges({ live }: { live: Live<Roster> }) {
-  const columns: Column<RosterEvent>[] = [
-    { key: "at", label: "When", sort: (r) => r.at,
-      cell: (r) => <span className="small">{ago(r.at)} ago</span> },
-    { key: "wallet", label: "Wallet", sticky: true,
-      cell: (r) => (
-        <span className="stack">
-          <WalletLink chain={r.chain} address={r.wallet} from="Good wallets" />
-          <Chain chain={r.chain} />
-        </span>
-      ) },
-    { key: "change", label: "Change",
-      cell: (r) => (
-        r.change === "ADDED" ? (
-          r.manual ? <Badge tone="ok" title={`Added back by hand${r.actor ? ` (${r.actor})` : ""}`}>Added back</Badge>
-            : <Badge tone="ok">Added</Badge>
-        ) : r.manual ? (
-          <Badge tone="bad" title={`Removed by hand${r.actor ? ` (${r.actor})` : ""}. It keeps its history and is never re-added by itself.`}>
-            Removed by you
-          </Badge>
-        ) : r.quiet ? (
-            <Badge tone="muted"
-                   title="Announced as gone quiet under the earlier rules. A quiet wallet with a consistent lifetime stays good now. It keeps everything.">
-              Went quiet
-            </Badge>
-          ) : (
-            // An automatic removal: only rows from before permanent
-            // membership (2026-10-14) -- shown as what they were.
-            <Badge tone="bad" title="Removed by the rules in force before membership became permanent">Removed</Badge>
-          )
-      ) },
-    { key: "moved", label: "Before → after",
-      cell: (r) => (r.manual ? (
-        <span className="small">
-          {r.change === "ADDED" ? <>off → <b>{word(r.after) || "on the roster"}</b></>
-            : <>{word(r.before) || "good"} → <b>off, by hand</b></>}
-        </span>
-      ) : (
-        <span className="small">
-          {/* No word before an ADDED change is a FIRST verdict (`observe`
-              stores none when no earlier verdict existed): never "not
-              good", a state All wallets keeps apart from "not judged yet"
-              (the wallet-pages QA, M7: 36 first verdicts read "not good →
-              proven"). Unknown is not "not good". */}
-          {word(r.before) || (r.change === "ADDED"
-            ? <span className="muted" title="Judged for the first time: there was no earlier verdict">first verdict</span>
-            : "good")}
-          {" → "}
-          <b>{word(r.after) || (r.change === "ADDED" ? "good" : "not good")}</b>
-        </span>
-      )) },
-    { key: "why", label: "Why",
-      cell: (r) => (
-        <span className="small">
-          {r.manual ? (r.why ? <>note: {r.why}</> : <span className="muted">no note</span>)
-            : r.why ?? <span className="muted">no reason recorded</span>}
-          {r.silent && (
-            <span className="muted"> · baseline, not announced</span>
-          )}
-        </span>
-      ) },
-  ];
   return (
     // The roster read's ONE live pill is here, beside the changes it
     // lists. In the page header it sat directly over the list panel's own
-    // identical pill (the adopt review, 2026-10-15): two "live -- updated"
-    // pills one above the other, for two different reads.
-    <Panel title="Good wallets — recent changes" live={live}
-           note="promoted, removed or added back by you, newest first (older rows from before membership became permanent read as they were)">
+    // identical pill (the adopt review, 2026-10-15).
+    <Panel title="Recent changes" live={live}
+           note="Promoted, removed or added back by you, newest first. Older rows from before membership became permanent read as they were.">
       <Body live={live} rows={3} what="the roster changes">
         {(d) => (
           <>
-            <p className="muted small">
+            {/* The five newest: the Home group already hears every change. */}
+            {d.events.length ? (
+              <ul className="gw-feed">
+                {d.events.slice(0, 5).map((r) => (
+                  <li key={r.id} className="gw-feed-item">
+                    <WalletAvatar address={r.wallet} size="sm" />
+                    <div className="gw-feed-main">
+                      <span className="gw-feed-who">
+                        <WalletLink chain={r.chain} address={r.wallet} from="Good wallets" />
+                        <Chain chain={r.chain} />
+                      </span>
+                      <span className="gw-feed-move">
+                        <ChangeBadge r={r} />
+                        {r.manual ? (
+                          <span>
+                            {r.change === "ADDED" ? <>off → <b>{word(r.after) || "on the roster"}</b></>
+                              : <>{word(r.before) || "good"} → <b>off, by hand</b></>}
+                          </span>
+                        ) : (
+                          <span>
+                            {/* No word before an ADDED change is a FIRST verdict
+                                (`observe` stores none when no earlier verdict
+                                existed): never "not good", a state All wallets
+                                keeps apart from "not judged yet" (the
+                                wallet-pages QA, M7). Unknown is not "not good". */}
+                            {word(r.before) || (r.change === "ADDED"
+                              ? <span className="muted" title="Judged for the first time: there was no earlier verdict">first verdict</span>
+                              : "good")}
+                            {" → "}
+                            <b>{word(r.after) || (r.change === "ADDED" ? "good" : "not good")}</b>
+                          </span>
+                        )}
+                      </span>
+                      <span className="gw-feed-why"
+                            title={r.manual ? (r.why ? `note: ${r.why}` : undefined) : (r.why ?? undefined)}>
+                        {r.manual ? (r.why ? <>note: {r.why}</> : <span className="muted">no note</span>)
+                          : r.why ?? <span className="muted">no reason recorded</span>}
+                        {r.silent && <span className="muted"> · baseline, not announced</span>}
+                      </span>
+                    </div>
+                    <span className="gw-feed-at">{ago(r.at)} ago</span>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyBlock title="No wallet has entered or left the good category yet." />
+            )}
+            <p className="gw-feed-foot muted small">
               {d.last_digest_at
                 ? `Last Home-group update ${ago(d.last_digest_at)} ago.`
                 : "No Home-group update has gone out yet."}
             </p>
-            {/* The five newest: the Home group already hears every change. */}
-            <DataTable rows={d.events.slice(0, 5)} columns={columns} dense
-                       rowKey={(r) => String(r.id)}
-                       empty="No wallet has entered or left the good category yet." />
           </>
         )}
       </Body>
@@ -226,117 +323,78 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
   );
 }
 
-/** The roster in one line, figures first (the 2026-10-14 UX brief: the
- *  conclusion, then the evidence): M not tracked yet, K under the rule now
- *  (kept, warned), and the baseline when changes are not being announced.
- *  The good count is the list panel's title ("6 good wallets"), said ONCE:
- *  a header count beside it repeated it (the adopt review, 2026-10-15). A
- *  count that could not be read says so -- never 0. A refused roster read
- *  is the shared block, with the server's reason and a Retry. */
-function Header({ live }: { live: Live<Roster> }) {
-  const d = live.data;
-  if (!d) return null;
-  if (d.ok === false) {
-    return <ReadFailedBlock what="the good-wallet roster" refusal={d.reason ?? "the server refused"}
-                            onRetry={live.reload} />;
-  }
-  return (
-    <div className="gw-summary">
-      {d.not_tracked == null
-        ? <span className="muted">The not-tracked count could not be read</span>
-        : <span><b>{num(d.not_tracked)}</b> not tracked yet</span>}
-      {/* Members under the rule today: kept, each warned on its row. Said
-          only when there are some; unreadable says nothing rather than "0". */}
-      {d.lapsed ? (
-        <span className="warn" title="Membership is permanent: a member whose record no longer meets the rule stays, its warning on its row, until you remove it.">
-          <b>{num(d.lapsed)}</b> no longer meeting the rule (kept, warned)
-        </span>
-      ) : null}
-      {d.baseline && d.baseline !== "LIVE" && (
-        <span className="gw-summary-note muted small">
-          The list is being rebuilt after a rules change
-          {d.baseline_older ? ` (${num(d.baseline_older)} verdicts still on older rules)` : ""};
-          changes are not announced until it finishes.
-        </span>
-      )}
-    </div>
-  );
-}
-
 /**
  * "Removed by you": the wallets the owner took off Good Wallets, each with
  * when, the word it had and the note, and Add back (behind its own dialog).
- * They keep their history and are never re-added by the rule. Drawn only
- * when there are some; a list that could not be read says so.
+ * They keep their history and are never re-added by the rule. The side
+ * column's card since the 2026-10-15 redesign: always drawn, so a list that
+ * could not be read says so and an empty one says none -- never a blank.
  */
 function RemovedByYou({ d }: { d: Roster | null }) {
   if (!d || d.ok === false) return null;
   const m = d.removed_manually;
-  if (m === null) {
-    return <p className="muted small">The wallets you removed could not be read.</p>;
-  }
-  if (!m?.rows?.length) return null;
-  const columns: Column<RemovedRow>[] = [
-    { key: "wallet", label: "Wallet", sticky: true,
-      cell: (r) => <WalletLink chain={r.chain} address={r.wallet} from="Good wallets" /> },
-    { key: "chain", label: "Chain", cell: (r) => <Chain chain={r.chain} /> },
-    { key: "at", label: "Removed", sort: (r) => r.removed_at,
-      cell: (r) => <span className="small">{ago(r.removed_at)} ago</span> },
-    { key: "was", label: "Was",
-      cell: (r) => <span className="small">{word(r.label) || "good"}</span> },
-    { key: "note", label: "Note",
-      cell: (r) => (r.removed_note ? <span className="small set-why" title={r.removed_note}>{r.removed_note}</span>
-        : <span className="muted small">no note</span>) },
-    { key: "actions", label: "",
-      cell: (r) => <RosterButton chain={r.chain} address={r.wallet} mode="restore" /> },
-  ];
   return (
-    <details className="run-more">
-      <summary>Removed by you · {num(m.total)}</summary>
-      {/* On a panel like every other list here: drawn straight on the page,
-          its pinned column read as white blocks on the grid (the
-          wallet-pages QA, L11). */}
-      <Panel title="Removed by you"
-             note="Off Good Wallets by your hand: never added back by the rule, history and trades kept.">
-        <DataTable rows={m.rows} columns={columns} dense
-                   rowKey={(r) => `${r.chain}:${r.wallet}`} />
-      </Panel>
-    </details>
+    <Panel title="Removed by you"
+           note="Never added back by the rule; history and trades kept.">
+      {m === null ? (
+        <p className="muted small">The wallets you removed could not be read.</p>
+      ) : !m?.rows?.length ? (
+        <p className="muted small">None. Remove is on each row, behind a dialog that names the wallet.</p>
+      ) : (
+        <ul className="gw-removed">
+          {m.rows.map((r) => (
+            <li key={`${r.chain}:${r.wallet}`} className="gw-removed-item">
+              <WalletAvatar address={r.wallet} size="sm" />
+              <div className="gw-removed-main">
+                <WalletLink chain={r.chain} address={r.wallet} from="Good wallets" />
+                <span className="gw-removed-sub">
+                  {ago(r.removed_at)} ago · was {word(r.label) || "good"}
+                </span>
+                {r.removed_note
+                  ? <span className="gw-removed-note" title={r.removed_note}>{r.removed_note}</span>
+                  : <span className="gw-removed-note muted">no note</span>}
+              </div>
+              <RosterButton chain={r.chain} address={r.wallet} mode="restore" label="Add back" />
+            </li>
+          ))}
+        </ul>
+      )}
+      {m && m.total > m.rows.length && (
+        <p className="muted small">The {num(m.rows.length)} most recent of {num(m.total)}.</p>
+      )}
+    </Panel>
   );
 }
 
 export default function GoodWallets() {
-  // The chain WalletSetTable's ChainTabs writes, so the header and the
-  // changes panel count the chain the list is showing.
+  // The chain WalletSetTable's ChainTabs writes, so the figures and the
+  // changes count the chain the list is showing.
   const [chain] = useUrlState<string>("chain", "");
   // The win-rate window (master prompt 7.1): the column's value and sort.
   const [horizon, setHorizon] = useUrlState<string>("horizon", WIN_HORIZONS[0], WIN_HORIZONS);
   const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
-  // ONE read of the roster for the header, the changes panel and the
-  // Removed by you list.
+  // ONE read of the roster for the figures, the changes and the Removed by
+  // you list.
   const roster = useLive<Roster>(`/wallets/roster${q}`, { interval: REFRESH.slow });
-  // Still simple (the owner, 2026-10-14: "minimize everything"): a one-line
-  // header, the 30D / 60D / 90D selector, the list, the five newest roster
-  // changes and, folded, the wallets you removed. No Tracked filter, no
-  // Order, no "how wallets get checked" panel and no Run check here (it
-  // stays on All wallets).
+  // Still simple (the owner, 2026-10-14: "minimize everything"): four
+  // figures, the 30D / 60D / 90D window, the list, the five newest roster
+  // changes and the wallets you removed. No Tracked filter, no Order, no
+  // "how wallets get checked" panel and no Run check here (it stays on All
+  // wallets).
   return (
     <>
       {/* The shared header (the 2026-10-14 UX brief): the title, ONE line
           of purpose with the rule one hover away, and Worth watching as the
-          secondary way out. No count and no pill, as on Freshies, Whales
-          and Worth watching (the adopt review, 2026-10-15): the list panel
-          right under it says "N good wallets" with its own pill, and the
-          roster read's pill is on the recent-changes panel it lists. */}
+          secondary way out. No count and no pill (the adopt review,
+          2026-10-15): the figures say the count, and each read's pill sits
+          on the card it describes. */}
       <PageHeader
         title="Good wallets"
         purpose="Wallets that pass RayTrack's one rule: consistent or proven traders, removed only by you."
         note={RULE}
         actions={
           // A real (secondary) button, not a ghost: the page's one way
-          // out read as a bare link, and wrapped under the purpose its
-          // padding indented the text off the title's edge (the
-          // wallet-pages QA, L5).
+          // out read as a bare link (the wallet-pages QA, L5).
           <Link className="button-link" to="/admin/worth-watching"
                 title="The promising wallets that are not good yet">
             Worth watching →
@@ -344,7 +402,6 @@ export default function GoodWallets() {
         }
       />
       <StaleNote reads={[{ what: "the good-wallet roster", ...roster }]} />
-      <Header live={roster} />
       <WalletSetTable
         label="GOOD"
         title="Good wallets"
@@ -352,16 +409,22 @@ export default function GoodWallets() {
         horizon={horizon}
         from="Good wallets"
         track
+        lead={(d) => <RosterFigures live={roster} list={d} horizon={horizon} />}
         controls={(d) => (
+          // The window as pill tabs in the card's labelled fields (172.jpg).
           <Segmented label="Win rate" value={horizon} onChange={setHorizon}
-                     title="The window the win-rate column shows and sorts by; the other two are beneath it."
+                     title="The window the win rate shows and sorts by; the other two are beneath it."
                      options={(d?.horizons?.length ? d.horizons : [...WIN_HORIZONS])
                        .map((h) => [h, h.toUpperCase()] as [string, string])} />
         )}
         empty="No wallet is on the good-wallet roster yet. Wallets are judged as their history is read; the list fills as they pass."
       />
-      <RosterChanges live={roster} />
-      <RemovedByYou d={roster.data ?? null} />
+      {/* The supporting column (the redesign brief's main + side): what
+          changed on the roster, beside the wallets you took off it. */}
+      <div className="page-grid with-side gw-lower">
+        <div><RosterChanges live={roster} /></div>
+        <aside><RemovedByYou d={roster.data ?? null} /></aside>
+      </div>
     </>
   );
 }

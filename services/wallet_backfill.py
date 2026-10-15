@@ -1353,6 +1353,35 @@ def get(chain: str, wallet: str) -> dict | None:
                       (chain, norm_address(chain, wallet)))
 
 
+def read_blocker(chain: str) -> str | None:
+    """Why NO history read of `chain` can run now, in words -- no provider
+    is usable on this plan, or Helius is the only one and its allowance is
+    used up (`audit.helius_quota`) -- else None. State only, never a
+    request; an unreadable plan is None (unknown is never "blocked").
+
+    The wallet page's history banner reads it (the wallet-pages QA,
+    2026-10-15, M2): a QUEUED read promised "the figures fill in as it
+    lands; this page re-checks every 10s" right above a Recent checkup
+    saying no provider can read the chain -- on production, whenever the
+    Helius key or its allowance is out."""
+    try:
+        from providers import registry
+        plan = registry.plan(chain, "history") or []
+    except Exception:                                        # noqa: BLE001
+        return None
+    usable = [p for p in plan if p.get("usable")]
+    if not usable:
+        return "no history provider can read this chain right now"
+    if all(p.get("provider") == "helius" for p in usable):
+        try:
+            from audit import helius_quota as HQ
+            if HQ.blocked(HQ.BACKFILL if HQ.dedicated() else HQ.ALERT):
+                return "the Helius allowance is used up"
+        except Exception:                                    # noqa: BLE001
+            return None
+    return None
+
+
 def status(chain: str, wallet: str) -> dict:
     """The job as the page and /walletcheck describe it."""
     row = get(chain, wallet)

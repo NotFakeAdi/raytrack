@@ -29,6 +29,7 @@ import { useNickname } from "../lib/nicknames";
 import { useRefresh } from "../lib/refresh";
 import { toast } from "../lib/toast";
 import { Chain, short } from "../lib/ui";
+import { verdictWords } from "../lib/words";
 
 export type RosterMode = "remove" | "restore";
 
@@ -193,19 +194,26 @@ export interface RosterWarning {
 const dayOf = (ts: number) =>
   new Date(ts * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
 
-/** "no longer meets the rule since 12 Oct: lifetime PROMISING, under
- *  CONSISTENT" -- two lines at most, the whole sentence on hover. Nothing
- *  when there is no warning: never an empty "ok". */
+/** "Under the rule since 12 Oct: lifetime promising, under consistent" --
+ *  the state and its DATE first, in bold, so a two-line clamp can only cut
+ *  the reason (the wallet-pages QA, M6: at 768 the line stopped at "no
+ *  longer meets the rule since…", before the date), the engine's words in
+ *  plain lower case (M10), the whole sentence on hover. Nothing when there
+ *  is no warning: never an empty "ok". */
 export function RosterWarnings({ warnings }: { warnings?: RosterWarning[] | null }) {
   if (!warnings?.length) return null;
   return (
     <>
       {warnings.map((w) => {
-        const text = `${w.text}${w.since ? ` since ${dayOf(w.since)}` : ""}${w.why ? `: ${w.why}` : ""}`;
+        const head = w.kind === "lapsed" && w.since
+          ? `Under the rule since ${dayOf(w.since)}`
+          : `${w.text.charAt(0).toUpperCase()}${w.text.slice(1)}${w.since ? ` since ${dayOf(w.since)}` : ""}`;
+        const why = verdictWords(w.why);
+        const text = `${head}${why ? `: ${why}` : ""}`;
         return (
           <span key={w.kind} className="gw-warn"
                 title={`${text}. Still on Good Wallets: membership is permanent until it is removed by hand.`}>
-            {text}
+            <b>{head}</b>{why ? `: ${why}` : ""}
           </span>
         );
       })}

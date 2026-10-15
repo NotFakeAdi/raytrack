@@ -1959,10 +1959,14 @@ def found_as_of(*, holder: bool, trader: bool, watch: bool) -> str:
 #: tab's, never a second reading of the verdicts. NOT_GOOD has a stored
 #: verdict and is not on the roster. NOT_JUDGED has no verdict yet and
 #: always says why (`_not_judged_why`) -- unknown is not bad, and a failed
-#: read is never a finding.
+#: read is never a finding. REMOVED is the OWNER's act, never RayTrack's
+#: judgement (the wallet-pages QA, 2026-10-15, H2): a wallet removed by hand
+#: on a proven, 77%-won record read as a red "not good" and was counted
+#: under Not good -- a verdict the data does not support.
 GOOD, NOT_GOOD, NOT_JUDGED = "GOOD", "NOT_GOOD", "NOT_JUDGED"
+REMOVED = "REMOVED"
 VERDICT_FILTERS = {"good": GOOD, "not_good": NOT_GOOD,
-                   "not_judged": NOT_JUDGED}
+                   "not_judged": NOT_JUDGED, "removed": REMOVED}
 #: The Type filter's words -> `groups_of` groups. A dormant whale is in
 #: Whales AND Dormants; a trader no scan kept as a holder has no group.
 GROUP_FILTERS = {"whales": "whale", "rich": "rich", "dormants": "dormant",
@@ -2117,7 +2121,8 @@ JOINING_ROSTER_WHY = ("good on the new rules, joining the roster at the "
                       "next pass")
 #: A wallet the OWNER removed from Good Wallets (`wallet_roster_manual`):
 #: whatever its verdict says, it never rejoins by itself (master prompt
-#: 6.2), so it is NOT_GOOD with this word -- never "joining the roster".
+#: 6.2), so it is REMOVED with this word -- never "joining the roster", and
+#: never NOT_GOOD, which is a verdict RayTrack reached.
 REMOVED_LABEL = "REMOVED BY YOU"
 REMOVED_WHY = "removed from Good wallets by hand; it is never re-added by itself"
 
@@ -2141,8 +2146,9 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
                   caller hands the backfill `history` and `trades` counts,
                   else "not assessed yet" -- never "not good". Also a
                   verdict `judge` calls GOOD with no roster row yet
-                  (`JOINING_ROSTER_WHY`): pending, never NOT_GOOD -- unless
-                  the owner removed it by hand: NOT_GOOD, `REMOVED_LABEL`
+                  (`JOINING_ROSTER_WHY`): pending, never NOT_GOOD
+      REMOVED     the owner removed it by hand (`REMOVED_LABEL`), whatever
+                  its verdict: the owner's act, never "not good"
 
     The verdict is keyed (chain, wallet), so a wallet found as a holder and
     as a trader has exactly one, and every surface (All wallets, the run's
@@ -2179,6 +2185,11 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
                 "history_complete": (bool(v.get("history_complete"))
                                      if v and v.get("history_complete")
                                      is not None else None)}
+        if g is None and key in manual:
+            out[key] = {**base, "verdict_state": REMOVED,
+                        "verdict_label": REMOVED_LABEL,
+                        "verdict_reason": REMOVED_WHY}
+            continue
         if g is not None:
             out[key] = {**base, "verdict_state": GOOD,
                         "verdict_label": g.get("label"),
@@ -2194,11 +2205,6 @@ def _verdict_states(pairs: list, *, history: dict | None = None,
             if not isinstance(row.get("concerns"), list):
                 row["concerns"] = []
             j = judge(row) if judge else {}
-            if key in manual:
-                out[key] = {**base, "verdict_state": NOT_GOOD,
-                            "verdict_label": REMOVED_LABEL,
-                            "verdict_reason": REMOVED_WHY}
-                continue
             if j.get("state") == "GOOD":
                 # Good by today's rule with no roster row: between a deploy
                 # and the wave or build, a quiet-route row showed NOT_GOOD
@@ -2243,9 +2249,10 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     and the export are the filtered set's.
 
     Each row also says whether the wallet is good (the 2026-10-09 brief):
-    `verdict_state` GOOD / NOT_GOOD / NOT_JUDGED (see GOOD), `verdict_why`
-    for a NOT_JUDGED one, and `group`, the Type groups of its scan-time
-    category. `verdict` (all / good / not_good / not_judged) and `group`
+    `verdict_state` GOOD / NOT_GOOD / NOT_JUDGED / REMOVED (see GOOD),
+    `verdict_why` for a NOT_JUDGED one, and `group`, the Type groups of its
+    scan-time category. `verdict` (all / good / not_good / not_judged /
+    removed) and `group`
     (all / whales / rich / dormants / freshies) filter on the server like
     `found_as`. Each filter's counts are over the rows the OTHER filters
     keep (`_discovered_page`): `verdict_counts`, by `verdict_state`, under
@@ -2278,7 +2285,8 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     ck = (chain or "", order or "recent")
     hit = _DISCOVERED_CACHE.get(ck)
     if hit and time.time() - hit[0] < _DISCOVERED_TTL:
-        return _discovered_page(hit[1], fa, limit, offset, vf, gf)
+        return {**_discovered_page(hit[1], fa, limit, offset, vf, gf),
+                "chains": _discovered_chains()}
 
     where = ["d.excluded=0", "r.notable IS NOT NULL"]
     args: list = []
@@ -2503,7 +2511,22 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
         for old in sorted(_DISCOVERED_CACHE,
                           key=lambda k: _DISCOVERED_CACHE[k][0])[:20]:
             _DISCOVERED_CACHE.pop(old, None)
-    return _discovered_page(ordered, fa, limit, offset, vf, gf)
+    return {**_discovered_page(ordered, fa, limit, offset, vf, gf),
+            "chains": _discovered_chains()}
+
+
+def _discovered_chains() -> list | None:
+    """The chains the WHOLE list holds a row on, from a fresh all-chain
+    build (any order holds the same rows) -- the page's chain strip offers
+    only those (`ChainTabs only=`). All wallets offered ETHEREUM over zero
+    rows (the wallet-pages QA, 2026-10-15, L1). None when no all-chain
+    build is fresh (a chain-filtered read builds only its own chain):
+    unknown, so the strip hides nothing and keeps the last answer."""
+    now = time.time()
+    for (c, _o), (at, rows) in list(_DISCOVERED_CACHE.items()):
+        if c == "" and now - at < _DISCOVERED_TTL:
+            return sorted({r["chain"] for r in rows if r.get("chain")})
+    return None
 
 
 def _discovered_page(ordered: list, found_as: str, limit: int,
@@ -2551,7 +2574,7 @@ def _discovered_page(ordered: list, found_as: str, limit: int,
         tracked_error = ("who is tracked could not be read, so the "
                          "tracked wallets cannot be listed")
     found_counts = {p: 0 for p in FOUND_PARTS}
-    verdict_counts = {GOOD: 0, NOT_GOOD: 0, NOT_JUDGED: 0}
+    verdict_counts = {GOOD: 0, NOT_GOOD: 0, NOT_JUDGED: 0, REMOVED: 0}
     tracked_n = 0
     rows = []
     for x in ordered:

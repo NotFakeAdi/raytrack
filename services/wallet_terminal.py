@@ -257,7 +257,11 @@ def _backfill(chain: str, addr: str) -> dict | None:
             "tx_seen": st.get("tx_seen"), "trades_new": st.get("trades_new"),
             "transfers_new": st.get("transfers_new"),
             "funding_new": st.get("funding_new"), "error": st.get("error"),
-            "tried": d.get("tried"), "why": st.get("why")}
+            "tried": d.get("tried"), "why": st.get("why"),
+            # Why no read can run NOW (None: one can, or unknown): the page
+            # promises a queued read only when it can happen (the QA's M2).
+            "blocked": (None if st.get("state") in (_bf.COMPLETE, _bf.RUNNING)
+                        else _bf.read_blocker(chain))}
 
 
 def history_complete(prof: dict) -> bool:
@@ -969,6 +973,9 @@ def outcomes_for(chain: str, addr: str, book: dict, **kw) -> dict:
     from services import token_candles as tc
     got = ledger.outcomes(book, **kw)
     rows = [*(got.get("wins") or []), *(got.get("losses") or [])]
+    # Each row is ONE round trip (`ledger.outcomes`); its own events and
+    # holding window ride as `_trip`, never served.
+    trips = [r.pop("_trip", None) for r in rows]
     found = fr.rows_for_txs(chain, addr,
                             [r.get("first_buy_tx") for r in rows]) or {}
     keep = ("buy_ts", "entry_usd", "meaningful", "entry_mcap_usd",
@@ -987,25 +994,38 @@ def outcomes_for(chain: str, addr: str, book: dict, **kw) -> dict:
     # whose snapshot measurement left a cell empty gets it from STORED
     # candles; one whose candles are not stored yet is queued for the
     # background pass (no provider call here) and reads "fetching".
-    books = book.get("books") or {}
+    # Candles and the peak are read over each TRIP's own window. The readers
+    # are keyed by token, so a token traded twice is read in LAYERS (its
+    # first listed trip in the first, its second in the next): one grouped
+    # read per layer, a handful for any page.
     now = int(book.get("now") or _now())
-    need = {}
-    for r in rows:
-        e = r.get("entry") or {}
-        need[r["token"]] = (e.get("mfe_pct") is None
-                            or e.get("peak_capture") is None
-                            or e.get("entry_timing") in (None, "UNKNOWN"))
-    mine = {r["token"]: books[r["token"]] for r in rows if r["token"] in books}
-    cs = tc.read(chain, mine, need=need, now=now) if mine else {}
-    peaks = ledger.peak_caps(chain, book, list(mine), candles=cs, now=now)
-    for r in rows:
-        p = peaks.get(r["token"]) or {}
-        r["peak_mcap"] = p.get("mcap_usd")
-        r["peak_mcap_kind"] = p.get("kind")
-        r["peak_mcap_note"] = p.get("note")
-        b = books.get(r["token"])
-        if b is not None:
-            tc.cells(r, b, cs.get(r["token"]), now=now)
+    layers: list = []
+    seen: dict = {}
+    for r, trip in zip(rows, trips):
+        if trip is None:
+            continue
+        k = seen.get(r["token"], 0)
+        seen[r["token"]] = k + 1
+        if k == len(layers):
+            layers.append({})
+        layers[k][r["token"]] = (r, trip)
+    for layer in layers:
+        mine = {t: trip for t, (_, trip) in layer.items()}
+        need = {}
+        for t, (r, _) in layer.items():
+            e = r.get("entry") or {}
+            need[t] = (e.get("mfe_pct") is None
+                       or e.get("peak_capture") is None
+                       or e.get("entry_timing") in (None, "UNKNOWN"))
+        cs = tc.read(chain, mine, need=need, now=now) if mine else {}
+        peaks = ledger.peak_caps(chain, {"books": mine, "now": now},
+                                 list(mine), candles=cs, now=now)
+        for t, (r, trip) in layer.items():
+            p = peaks.get(t) or {}
+            r["peak_mcap"] = p.get("mcap_usd")
+            r["peak_mcap_kind"] = p.get("kind")
+            r["peak_mcap_note"] = p.get("note")
+            tc.cells(r, trip, cs.get(t), now=now)
     return got
 
 

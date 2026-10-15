@@ -47,7 +47,7 @@
 // the page's summary: good / not good / not judged yet, each a filter),
 // then Found as and Type as labelled selects.
 
-import { useId } from "react";
+import { useEffect, useId } from "react";
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
@@ -61,6 +61,7 @@ import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
 import { Badge, Body, DataState, Panel, TokenLink, WalletLink, ago, num, price, stamp, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import { verdictWords, words } from "../lib/words";
 
 /** What the walk measured for the wallet ON the token it was found on. */
 interface TraderSide {
@@ -117,7 +118,7 @@ interface Row {
   sells?: number | null;
   /** The roster's one rule on this wallet (the 2026-10-09 brief). Absent on
    *  a server that does not judge this list yet -- unknown, not "not good". */
-  verdict_state?: "GOOD" | "NOT_GOOD" | "NOT_JUDGED" | null;
+  verdict_state?: "GOOD" | "NOT_GOOD" | "NOT_JUDGED" | "REMOVED" | null;
   /** Why a NOT_JUDGED wallet is waiting ("history not read yet", ...). */
   verdict_why?: string | null;
   /** Owner, 2026-10-11 (E): the one engine's words for the verdict --
@@ -158,14 +159,17 @@ interface Row {
  *  (GOOD / NOT_GOOD / NOT_JUDGED), never by the filter's own key. The page
  *  read `vc.good` and the Verdict options never showed a count (found in
  *  the 2026-10-14 UX pass: a field-name mismatch renders as missing data). */
-type VerdictCounts = Partial<Record<"GOOD" | "NOT_GOOD" | "NOT_JUDGED", number>>;
+type VerdictCounts = Partial<Record<"GOOD" | "NOT_GOOD" | "NOT_JUDGED" | "REMOVED", number>>;
 /** The Verdict filter's key -> the state the server counts it under. */
 const VERDICT_STATE: Record<string, keyof VerdictCounts> = {
-  good: "GOOD", not_good: "NOT_GOOD", not_judged: "NOT_JUDGED",
+  good: "GOOD", not_good: "NOT_GOOD", not_judged: "NOT_JUDGED", removed: "REMOVED",
 };
 
 interface Page {
   rows: Row[]; total: number;
+  /** The chains the WHOLE list holds a row on (the page's chain strip
+   *  offers only those); null when unknown, absent on an older server. */
+  chains?: string[] | null;
   counts?: { holder: number; trader: number; "holder+trader": number };
   /** Per way found, inclusive (a holder+watch wallet counts under each):
    *  the Found as chips' numbers. Absent on an older server. */
@@ -193,8 +197,12 @@ const HISTORY: Record<string, [string, "ok" | "warn" | "muted" | "info" | "bad"]
   NOT_STARTED: ["not read", "muted"],
 };
 
+/** "Removed by you" is offered only while it lists something (or is the
+ *  URL's filter): the owner's own act, apart from every verdict RayTrack
+ *  reached (the wallet-pages QA, H2), without a fifth option on every visit. */
 const VERDICTS: [string, string][] = [
   ["all", "All"], ["good", "Good"], ["not_good", "Not good"], ["not_judged", "Not judged yet"],
+  ["removed", "Removed by you"],
 ];
 const GROUPS: [string, string][] = [
   ["all", "Any"], ["whales", "Whale"], ["rich", "Rich"], ["dormants", "Dormant"],
@@ -209,6 +217,9 @@ const ORDER_WORDS: Record<string, string> = {
 const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const VERDICT_WORD: Record<string, [string, "ok" | "bad" | "muted"]> = {
   GOOD: ["good", "ok"], NOT_GOOD: ["not good", "bad"], NOT_JUDGED: ["not judged yet", "muted"],
+  // The owner's act, never a red verdict: a wallet removed by hand on a
+  // proven record read "not good" (the wallet-pages QA, H2).
+  REMOVED: ["removed by you", "muted"],
 };
 
 /** A cell the record cannot fill: LEFT BLANK, its why on hover and to a
@@ -221,30 +232,44 @@ function Blank({ why }: { why: string }) {
 /** The Verdict cell: good / not good / not judged yet, WHY on hover -- the
  *  roster's label and reason, the not-judged reason, what backs it. A row
  *  with no verdict field at all is unknown, never "not good". */
-function Verdict({ r }: { r: Row }) {
+function Verdict({ r, brief = false }: { r: Row; brief?: boolean }) {
   if (!r.verdict_state) {
     return <DataState state="unknown" note="This server does not report a verdict on this list yet." />;
   }
-  const [w, tone] = VERDICT_WORD[r.verdict_state] ?? [r.verdict_state.toLowerCase(), "muted"];
+  // A member kept UNDER THE RULE leads with that, in amber -- never the
+  // green word and the reason it joined on (the wallet-pages QA, M6: a
+  // -$18.4K, 19%-won member read "good" first).
+  const lapsed = r.verdict_state === "GOOD"
+    && !!r.verdict_warnings?.some((x) => x.kind === "lapsed");
+  const [w, tone]: [string, "ok" | "bad" | "muted" | "warn"] = lapsed
+    ? ["good · under the rule", "warn"]
+    : VERDICT_WORD[r.verdict_state] ?? [r.verdict_state.toLowerCase(), "muted"];
   // The verdict's own words, passing or failing (`_verdict_states`), and
-  // what backs it -- in the chip's hover, no new column.
-  const backing = [r.evidence_state && `evidence ${r.evidence_state.toLowerCase()}`,
+  // what backs it -- in the chip's hover, no new column -- in plain words,
+  // never the engine's enum values (the QA's M10: "REMOVED BY YOU",
+  // "evidence early_evidence", "trader quality PROMISING").
+  const backing = [r.evidence_state && `evidence: ${words(r.evidence_state)}`,
                    r.coverage_mode && `history ${r.coverage_mode.replace(/_/g, " ")}`
                      + (r.history_complete ? " (complete)" : "")]
     .filter(Boolean) as string[];
+  const said = (s: string | null | undefined) => (s ? [verdictWords(s)] : []);
   const why = r.verdict_state === "NOT_JUDGED"
     ? [r.verdict_why || "no reason recorded"]
+    : r.verdict_state === "REMOVED"
+      ? ["You removed it from Good wallets; it is never re-added by itself (Add back is on its page's ••• menu)",
+         ...backing]
     : r.verdict_state === "GOOD"
-      ? ["on the good-wallet roster", ...(r.verdict_label ? [r.verdict_label] : []),
-         ...(r.verdict_reason ? [r.verdict_reason] : []), ...backing]
-      : [...(r.verdict_label ? [r.verdict_label] : []),
-         ...(r.verdict_reason ? [r.verdict_reason] : []), ...backing];
+      ? [lapsed ? "on the good-wallet roster, kept under the rule (membership is permanent)"
+                : "on the good-wallet roster",
+         ...said(r.verdict_label && `joined as ${r.verdict_label}`),
+         ...said(r.verdict_reason), ...backing]
+      : [...said(r.verdict_label), ...said(r.verdict_reason), ...backing];
   return (
     <span className="stack">
       <VerdictChip label="Verdict" state={w} tone={tone} why={why.length ? why : undefined} />
       {/* A member kept under the rule showed plain "good" here with its
           old reason (the review): its warning, as on Good wallets. */}
-      {r.verdict_state === "GOOD" && <RosterWarnings warnings={r.verdict_warnings} />}
+      {r.verdict_state === "GOOD" && !brief && <RosterWarnings warnings={r.verdict_warnings} />}
     </span>
   );
 }
@@ -415,7 +440,12 @@ function FilterSelect({ label, value, onChange, options, title }: {
   );
 }
 
-export default function DiscoveredWallets({ chain }: { chain: string }) {
+export default function DiscoveredWallets({ chain, onChains }: {
+  chain: string;
+  /** Hands the list's own chains up to the page's chain strip (`only=`):
+   *  a tab over zero rows was offered (the wallet-pages QA, L1). */
+  onChains?: (chains: string[]) => void;
+}) {
   const [, peek] = usePeek();
   // `clears: ["doff"]` because this list's pager is not spelled `offset`
   // (two lists share this URL), so the automatic reset could not see it.
@@ -446,6 +476,11 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
     interval: REFRESH.slow,
     isEmpty: (d) => !(d as Page).rows?.length,
   });
+  const chainKey = live.data?.chains ? live.data.chains.join(",") : null;
+  useEffect(() => {
+    // Unknown (null) hands nothing up: the strip keeps its last answer.
+    if (chainKey != null) onChains?.(chainKey ? chainKey.split(",") : []);
+  }, [chainKey, onChains]);
   const counts = live.data?.counts;
   // Inclusive per-way counts; an older server has only the exact combos.
   const fc = live.data?.found_counts;
@@ -463,22 +498,32 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
   const columns: Column<Row>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
-        <span className="dw-wallet">
-          {/* The chain as a dot in its token colour, named on hover. */}
-          <i className="dw-dot" role="img" aria-label={r.chain} title={r.chain}
-             style={{ background: `var(--chain-${r.chain}, var(--muted))` }} />
-          <WalletLink chain={r.chain} address={r.wallet}
-                      from={r.run_id != null ? `discovery:${r.run_id}`
-                        : partsOf(r).includes("trader") ? "Top Traders from Plays" : "All wallets: from watches"} />
+        <span className="stack">
+          <span className="dw-wallet">
+            {/* The chain as a dot in its token colour, named on hover. */}
+            <i className="dw-dot" role="img" aria-label={r.chain} title={r.chain}
+               style={{ background: `var(--chain-${r.chain}, var(--muted))` }} />
+            <WalletLink chain={r.chain} address={r.wallet}
+                        from={r.run_id != null ? `discovery:${r.run_id}`
+                          : partsOf(r).includes("trader") ? "Top Traders from Plays" : "All wallets: from watches"} />
+          </span>
+          {/* On a phone the Verdict column is left out and its chip rides
+              under the name (`.dw-phone`), beside Performance. */}
+          <span className="dw-phone"><Verdict r={r} brief /></span>
         </span>
       ) },
-    { key: "found_as", label: "Found as",
+    // `wide` (Found as, Verdict, Recent activity): left out on a phone,
+    // where the verdict rides in the wallet cell, so the wallet, its
+    // verdict and its Performance -- what a person decides on -- are on a
+    // 375px screen (the wallet-pages QA, M8: Wallet, Found as and a cut
+    // "not good" were; the figures sat four columns away).
+    { key: "found_as", label: "Found as", wide: true,
       hint: "How the wallet was found — a top HOLDER a scan kept, one of the top TRADERS of a token a /scan or Discovery run walked, a /WATCH alert on a watched token, or several — and TRACKED when somebody tracks it now. Why it was found, never whether it is good.",
       cell: (r) => <FoundAs r={r} /> },
-    { key: "verdict", label: "Verdict",
+    { key: "verdict", label: "Verdict", wide: true,
       hint: "Good: on the good-wallet roster (a consistent or proven trader, not marked poor, do-not-follow or not a trader). Hover a verdict for why; not judged yet always says why, and waiting is never not good.",
       cell: (r) => <Verdict r={r} /> },
-    { key: "activity", label: "Recent activity", abbr: "Activity",
+    { key: "activity", label: "Recent activity", abbr: "Activity", wide: true,
       hint: "The newest trade RayTrack holds for the wallet; with none, when RayTrack last saw it (a scan, an alert) or found it. Blank: no time recorded.",
       cell: (r) => <Activity r={r} /> },
     { key: "realised", label: "Performance", align: "right", orderKey: "realised",
@@ -594,8 +639,9 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
             the scroll fade) -- styles.css lays it two by two there. */}
         <div className="dw-verdicts">
         <Segmented label="Verdict" value={verdict} onChange={setVerdict}
-                   title="Good is the Good wallets tab's rule. Not judged yet: its history is not read, or it has no trades recorded; never a bad record."
-                   options={VERDICTS.map(([k, l]) => {
+                   title="Good is the Good wallets tab's rule. Not judged yet: its history is not read, or it has no trades recorded; never a bad record. Removed by you: wallets you took off Good wallets — your call, not a verdict."
+                   options={VERDICTS.filter(([k]) => k !== "removed" || verdict === k
+                                               || (vc?.REMOVED ?? 0) > 0).map(([k, l]) => {
                      // All: every wallet the other filters keep (the three
                      // counts are over those rows). No counts -- an older
                      // server, or unknown -- draws the bare labels.
@@ -655,7 +701,10 @@ export default function DiscoveredWallets({ chain }: { chain: string }) {
             // The ORDER the list is in (the review, 2026-10-14: it always
             // said "newest found first", also under a Performance sort).
             // "Over the whole list" is the server-sort cue's, beside it.
-            note={`${upper(ORDER_WORDS[order] ?? ORDER_WORDS.recent)}. A blank cell has its why on hover; it is never a zero.`}
+            // Words that hold on a phone too (the QA's M9: "hover" means
+            // nothing on touch); a blank cell still carries its reason as
+            // its tooltip and its label for a screen reader.
+            note={`${upper(ORDER_WORDS[order] ?? ORDER_WORDS.recent)}. A blank cell means nothing is recorded there — never a zero.`}
           />
         )}
       </Body>

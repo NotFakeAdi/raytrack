@@ -81,6 +81,9 @@ const PATHS: Record<string, string[]> = {
   chevronUp: ["m6 15 6-6 6 6"],
   chevronDown: ["m6 9 6 6 6-6"],
   more: ["M5 12h.01", "M12 12h.01", "M19 12h.01"],
+  // The nickname button drew the text glyph ✎, which a phone's font drew
+  // as a stray "·" beside the wallet's name (the wallet-pages QA, L4).
+  pencil: ["M4 20h4L19 9l-4-4L4 16z", "m13.5 6.5 4 4"],
 };
 
 export type IconName = keyof typeof PATHS;

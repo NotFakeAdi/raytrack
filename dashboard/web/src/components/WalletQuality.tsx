@@ -17,6 +17,7 @@ import { Badge, DataState, Panel, Prov, Table, num, pct, stamp, usd } from "../l
 import type { HorizonRow, Intel } from "../lib/walletintel";
 import { dur } from "./WalletIntel";
 import type { LifeRecord, WindowRecord } from "./WalletSetTable";
+import { evidenceWords } from "../lib/words";
 
 type Tone = "ok" | "warn" | "bad" | "info" | "muted";
 
@@ -289,9 +290,14 @@ export function QualityPanel({ q, generatedAt }: {
             ? <Badge tone={followTone(q.follow)}>{followWord(q.follow)}</Badge>
             : undefined}
         </Axis>
+        {/* The summary card's word for the rung (`evidenceWords`): how
+            MUCH record, never a quality word beside Trader quality's. */}
         <Axis label="Evidence" state={q.evidence_state}
               tone={QUALITY_TONES.evidence[q.evidence_state]}
-              why={q.evidence?.why} missing={q.evidence?.why_not} next={q.evidence?.next} />
+              why={q.evidence?.why} missing={q.evidence?.why_not} next={q.evidence?.next}>
+          <Badge tone={QUALITY_TONES.evidence[q.evidence_state] ?? "muted"}
+                 title={`evidence rung: ${word(q.evidence_state)}`}>{evidenceWords(q.evidence_state)}</Badge>
+        </Axis>
         <Axis label="Trader quality" state={q.trader_quality}
               tone={QUALITY_TONES.quality[q.trader_quality ?? ""]}
               why={q.quality?.why} missing={q.quality?.why_not} next={q.quality?.next} />
@@ -434,7 +440,22 @@ export function reasonWords(line: string): { text: string; code?: string } {
 /** What the summary card already said: how many of `whyLines` its "Why it
  *  matters" took, the concerns it named, and which verdict its ONE chip
  *  is (the follow or the trader-quality word, when it is one of those). */
-export type Said = { lines: number; concerns: string[]; verdict?: "follow" | "trader" | null };
+export type Said = { lines: number; concerns: string[]; verdict?: "follow" | "trader" | null;
+                     /** The roster chip's label ("CONSISTENT", "LIFETIME PROVEN"): the
+                      *  trader / lifetime chip that would repeat its word is left out. */
+                     roster?: string | null };
+
+/** Which of the Why block's quality chips the roster chip's label already
+ *  says: "CONSISTENT" is the trader-quality route's word, "LIFETIME X" /
+ *  "X DORMANT" / "X · QUIET" the lifetime's (`wallet_roster.judge`). */
+function rosterSays(label: string | null | undefined, tq?: string | null, lq?: string | null) {
+  const l = (label ?? "").toUpperCase();
+  return {
+    trader: !!tq && l === tq.toUpperCase(),
+    lifetime: !!lq && (l === `LIFETIME ${lq.toUpperCase()}` || l === `${lq.toUpperCase()} DORMANT`
+                       || l.startsWith(`${lq.toUpperCase()} ·`)),
+  };
+}
 
 /**
  * WHY, on the page: the reasons the summary card did not already say (at
@@ -472,6 +493,10 @@ export function WalletWhy({ q, said = null }: { q: Intel["quality"]; said?: Said
   const next = q.why_not?.evidence;
   const lq = q.lifetime_quality?.state;
   const form = q.recent_form?.state;
+  // What the summary card's roster chip already says, left out here: one
+  // word, said once (the wallet-pages QA, M4: "good · consistent" over
+  // "Trader consistent").
+  const chip = rosterSays(said?.roster, q.trader_quality, lq);
   return (
     <Panel title="Why">
       {reasons.length ? (
@@ -496,12 +521,15 @@ export function WalletWhy({ q, said = null }: { q: Intel["quality"]; said?: Said
         </p>
       )}
       <div className="wd-verdicts">
+        {/* "Follow? yes", never "Follow follow" (the QA's M4, an EVM
+            wallet's FOLLOW verdict under its own label). */}
         {q.follow?.state && said?.verdict !== "follow" && (
-          <span><i>Follow</i>
-            <VerdictChip label="Follow" state={q.follow.state} text={followWord(q.follow)}
+          <span><i>Follow?</i>
+            <VerdictChip label="Follow" state={q.follow.state}
+                         text={q.follow.state === "FOLLOW" ? "yes" : followWord(q.follow)}
                          tone={followTone(q.follow)} why={q.follow.why} /></span>
         )}
-        {q.trader_quality && said?.verdict !== "trader" && (
+        {q.trader_quality && said?.verdict !== "trader" && !chip.trader && (
           <span><i>Trader</i>
             <VerdictChip label="Trader quality" state={q.trader_quality}
                          tone={QUALITY_TONES.quality[q.trader_quality]}
@@ -510,7 +538,7 @@ export function WalletWhy({ q, said = null }: { q: Intel["quality"]; said?: Said
         )}
         {/* Section 29: the lifetime ladder beside the current form, so
             "proven, weak quarter" is said rather than averaged. */}
-        {lq && (
+        {lq && !chip.lifetime && (
           <span><i>Lifetime</i>
             <VerdictChip label="Lifetime" state={lq}
                          tone={QUALITY_TONES.quality[lq] ?? "muted"}
@@ -518,12 +546,20 @@ export function WalletWhy({ q, said = null }: { q: Intel["quality"]; said?: Said
                          missing={q.lifetime_quality?.why_not}
                          next={q.lifetime_quality?.next} />
             {form && (
-              <Badge tone={QUALITY_TONES.form[form] ?? "muted"}>recent {word(form)}</Badge>
+              <Badge tone={QUALITY_TONES.form[form] ?? "muted"}>recent form {word(form)}</Badge>
             )}
           </span>
         )}
+        {lq && chip.lifetime && form && (
+          <span><i>Recent form</i>
+            <Badge tone={QUALITY_TONES.form[form] ?? "muted"}
+                   title={(q.recent_form?.why ?? []).join("\n") || undefined}>{word(form)}</Badge></span>
+        )}
+        {/* Labelled, so the category tags read as their own group, not as
+            one more verdict pill in another style (the QA's M4). */}
         {!!q.characteristics?.length && (
-          <CharacteristicChips labels={q.characteristics} detail={q.characteristic_detail} />
+          <span><i>Traits</i>
+            <CharacteristicChips labels={q.characteristics} detail={q.characteristic_detail} /></span>
         )}
       </div>
     </Panel>

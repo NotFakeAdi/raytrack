@@ -79,13 +79,22 @@ export function useOffscreen(deps: unknown[]) {
                                         || th.classList.contains("sticky-pick"));
       const edge = pinned.reduce((m, th) => Math.max(m, th.getBoundingClientRect().right),
                                  box.left);
+      // A column BEFORE the first pinned one (Recent changes' When, left of
+      // its sticky Wallet) scrolls off the box's own edge, never under the
+      // pin: measured against the pin it read "← 1 column back" on a table
+      // at its first column (the wallet-pages QA, L12).
+      const firstPin = pinned.length ? ths.indexOf(pinned[0]) : -1;
       let left = 0, right = 0;
-      for (const th of ths) {
-        if (pinned.includes(th)) continue;
+      ths.forEach((th, i) => {
+        if (pinned.includes(th)) return;
         const r = th.getBoundingClientRect();
+        // A column left out on this width (`.col-wide` on a phone) has no
+        // box: it is not off either edge, it is not drawn ("2 columns
+        // back" on a table scrolled to its start).
+        if (r.width === 0) return;
         if (r.right > box.right + 1) right += 1;
-        else if (r.left < edge - 1) left += 1;
-      }
+        else if (r.left < (i < firstPin ? box.left : edge) - 1) left += 1;
+      });
       const next = { left, right, up, down, scrolls };
       setOff((o) => (same(o, next) ? o : next));
     };

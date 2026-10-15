@@ -1963,9 +1963,11 @@ def test_ux_the_recent_checkup_panel_leads_with_what_changed():
            '"since its history was last read" if mark' in src), (True, True))
     panel = comp[comp.index("export function CheckupPanel"):]
     order = [panel.index(s) for s in (
-        '{r.checked ? "Partly checked." : "Not checked."}',
+        # The reason leads the banner; the state is the badge's (the
+        # wallet-pages QA, M3: "Not checked." said three times).
+        "<b>{plainWhy(r)}.</b>",
         "{r.checked && <Conclusion chain={chain} r={r} />}",
-        '<div className="ck-figs">', "<b>Recent form</b>", "<b>Verdict</b>",
+        '<div className="ck-figs">', "<b>Recent form</b>", "<b>Verdict:</b>",
         '<p className="ck-line ck-muted ck-gaps">', '<details className="ck-tech">',
         "Read ${num(f.pages)} page", "History read ${when(hist.from_ts)}")]
     check("not-read banner, conclusion, evidence, ONE missing line, then the "
@@ -1985,8 +1987,12 @@ def test_ux_the_recent_checkup_panel_leads_with_what_changed():
           ".filter((m) => !(r?.why && m.endsWith(`: ${r.why}`)))" in panel, True)
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
     check("the conclusion and the collapsed detail are styled, tokens only",
-          all(s in css for s in (".ck-head {", ".ck-tech > summary {", ".ck-gaps > span + span::before")),
+          all(s in css for s in (".ck-head {", ".ck-tech > summary {", ".ck-gaps {")),
           True)
+    check("the Missing line is whole sentences joined by a space (QA, M3: "
+          "'...was not read.Not covered')",
+          ('<b>Missing:</b> {missParts.join(" ")}' in panel,
+           "if (rcGap && rc && r?.checked)" in panel), (True, True))
 
 
 def test_ux_review_the_checkup_banner_is_plain_and_unread_figures_are_on_record():
@@ -2046,7 +2052,7 @@ def test_ux_review_the_checkup_banner_is_plain_and_unread_figures_are_on_record(
     panel = comp[comp.index("export function CheckupPanel"):]
     banner = panel[panel.index('{r && r.state !== "COMPLETE" && ('):panel.index("{r && (\n")]
     check("the banner says ONE plain sentence, never the server's diagnostic",
-          ("{` ${plainWhy(r)}.`}" in banner, "r.why" in banner,
+          ("<b>{plainWhy(r)}.</b>" in banner, "r.why" in banner,
            'return "No history provider can read this chain right now";' in plain,
            'if (f?.quota) return "The Helius allowance is used up";' in plain,
            '"CHECKUP_PAGES_PER_HOUR=0"' in plain), (True, False, True, True, True))
@@ -2509,8 +2515,10 @@ def test_review_checkup_the_panel_shows_every_gap_its_history_and_when_it_ran():
     check("every missing line but the banner's why, in every state",
           ("(r?.coverage?.missing ?? []).filter((m) => m !== r?.why)" in comp,
            'r.state === "COMPLETE" ? ` · not covered' in comp,
-           "{`Not covered: ${missing.join(\"; \")}.`}" in comp,
-           "{missing.length > 0 && <span>" in comp),
+           # The wallet-pages QA (M3): whole sentences, "Not covered:" only
+           # beside a change left out (alone, "Missing:" says it).
+           'missParts.push(sentenceOf(`${missParts.length ? "not covered: " : ""}${missing.join("; ")}`));' in comp,
+           '<b>Missing:</b> {missParts.join(" ")}' in comp),
           (True, False, True, True))
     check("one muted line: the history read and when the checkup ran",
           ("History read ${when(hist.from_ts)} → ${when(hist.to_ts)}" in comp,
@@ -2868,8 +2876,10 @@ def test_review2_checkup_older_history_read_since_the_last_checkup_is_never_a_mo
         CK.reset_for_tests()
     comp = io.open("dashboard/web/src/components/RecentCheckup.tsx",
                    encoding="utf-8").read()
+    # (The wallet-pages QA, M3: the Missing line is whole sentences built in
+    # `missParts`.)
     check("the panel says why a realised change is left out",
-          "no change shown: {rc.why}" in comp, True)
+          "no change shown: ${rc.why}" in comp, True)
 
 
 def test_review2_checkup_another_providers_mark_is_covered_once_the_read_reaches_back_past_it():
@@ -40673,8 +40683,10 @@ def test_discovery_top_wallets_get_their_history_read():
     # believed it was paused, and a failing route was retried at full speed
     # for ever. What must hold is the BEHAVIOUR -- re-read while the
     # backfill runs, stop when it finishes -- not the mechanism.
+    # (The wallet-pages QA, M2: a QUEUED read no provider can run is not
+    # "reading" -- `readBlocked` -- so the page asks no 10s re-check for it.)
     check("the wallet page re-checks while the read runs",
-          'bfState === "QUEUED" || bfState === "RUNNING"' in page
+          'bfState === "RUNNING" || (bfState === "QUEUED" && !readBlocked)' in page
           and "{ interval: 10, skip: !reading }" in page, True)
     check("and it is the shared clock, not a timer of its own",
           "setInterval(" in page, False)
@@ -40950,6 +40962,57 @@ def test_wins_and_losses_show_entry_and_exit_mc_without_a_market_reading():
                               {"age": 60, "source": "test"})
     check("a holding with no stored cap gets MC now from the supply",
           round(h["rows"][0]["mcap_usd"]), 400_000)
+
+
+def test_qa_wins_and_losses_list_every_round_trip_never_a_token_sum():
+    """The wallet-pages QA (2026-10-15, H1): a wallet trading each of its
+    tokens three or four times read "32 won / 8 lost" and "Worst position
+    -$180" in Performance, and two panels down "Every win and loss >
+    Losses: No position has been sold at a loss that could be priced" --
+    the summary's Wins & losses listed winners only. `outcomes` summed every
+    trip in a token into ONE row, each token netted a profit, and the eight
+    losing trips vanished. A position is a round trip everywhere now: the
+    list is cut by `_round_trips`, the rule `closed_positions` reads."""
+    import time
+    from services import wallet_ledger as wl
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    W = "QaTrips" + "t" * 37
+    T = "QaTripTok" + "a" * 35
+    # Three trips in ONE token: +$50, -$40, +$30 -- the token nets +$40.
+    trips = [(100.0, 150.0, 30, 29), (100.0, 60.0, 20, 19), (100.0, 130.0, 10, 9)]
+    for n, (cost, proceeds, opened, closed) in enumerate(trips):
+        _q_trade(W, T, "buy", cost, now - opened * 86400, n)
+        _q_trade(W, T, "sell", proceeds, now - closed * 86400, n)
+    book = wl.ledger("solana", W)
+    cp = wl.closed_positions(book)["rows"]
+    check("the stats count three positions, one a loss",
+          sorted(round(r["realised_usd"]) for r in cp), [-40, 30, 50])
+    got = wt.outcomes_for("solana", W, book)
+    check("THE CALL: the page's list has the losing trip under Losses",
+          [round(r["realised_usd"]) for r in got["losses"]], [-40])
+    check("and each winning trip as its own row, best first",
+          [round(r["realised_usd"]) for r in got["wins"]], [50, 30])
+    check("the list and the stats count the same positions",
+          len(got["wins"]) + len(got["losses"]), len(cp))
+    lost = got["losses"][0]
+    check("a trip's own capital, ROI and hold -- never the token's",
+          (lost["capital_usd"], round(lost["roi_pct"]), lost["hold_seconds"],
+           lost["first_buy_tx"]),
+          (100.0, -40, 86400, f"{W}-1-buy"))
+    check("nothing private is served",
+          [k for r in got["wins"] + got["losses"] for k in r if k.startswith("_")], [])
+    check("a filter is per trip: since the last ten days, the third only",
+          [round(r["realised_usd"]) for r in wl.outcomes(
+              book, since=now - 10 * 86400)["wins"]], [30])
+    # A bag still open after a part sale: that sale is a "part open" row.
+    _q_trade(W, T, "buy", 100.0, now - 5 * 86400, 7)
+    _q_trade(W, T, "sell", 80.0, now - 4 * 86400, 7, qty=50.0)
+    o = wt.outcomes_for("solana", W, wl.ledger("solana", W))
+    part = [r for r in o["wins"] + o["losses"] if r["still_open"]]
+    check("the open trip's priced sale is listed once, as part open",
+          [(round(r["realised_usd"]), r["capital_usd"]) for r in part], [(30, 100.0)])
 
 
 @_restores_admin_env
@@ -41846,7 +41909,10 @@ def test_ux_the_wallet_profile_is_one_summary_card_of_measured_figures_and_two_e
           "Why block starts after it",
           ("<h2>Why it matters</h2>" in card, "const matters = mattersOf(q);" in page,
            "whyLines(q).slice(0, MATTERS_LINES)" in page,
-           "<WalletWhy q={q} said={matters && { ...matters, verdict: verdictSaid }} />" in page,
+           # (The wallet-pages QA, M4: `said` also carries the roster chip's
+           # label and the card's confidence concern.)
+           "<WalletWhy q={q} said={matters && {" in page
+           and "...matters, verdict: verdictSaid," in page,
            "const from = said?.lines ?? 0;" in q), (True,) * 5)
     matters = page[page.index("function mattersOf"):page.index("/**", page.index("function mattersOf"))]
     check("worded by standing: removed by the owner first, then a lapsed member, "
@@ -41959,7 +42025,10 @@ def test_ux_review_the_card_leads_with_do_not_follow_and_says_each_reason_once()
     check("and the Why block leaves out the verdict the chip already says",
           ('const verdictSaid = kind === "follow" || kind === "trader" ? kind : null;' in page,
            '{q.follow?.state && said?.verdict !== "follow" && (' in wq,
-           '{q.trader_quality && said?.verdict !== "trader" && (' in wq), (True, True, True))
+           # (The wallet-pages QA, M4: and the trader chip whose word the
+           # roster chip says, `chip.trader`.)
+           '{q.trader_quality && said?.verdict !== "trader" && !chip.trader && (' in wq),
+          (True, True, True))
     check("one reading of 'refused': a record's DO NOT FOLLOW, never the thin-data 'not yet'",
           'return f?.state === "DO_NOT_FOLLOW" && f.basis !== "insufficient_evidence";' in wq,
           True)
@@ -47097,9 +47166,13 @@ def test_tracked_wallet_performance_says_when_its_figures_were_built_and_how_muc
     page = io.open("dashboard/web/src/pages/TrackedWallets.tsx",
                    encoding="utf-8").read()
     check("the page prints when the server built the figures",
-          ("live.data.generated_at" in page, "figures built" in page,
-           "rebuilt at most every" in page, "cache_ttl_s" in page),
-          (True, True, True, True))
+          # In a reader's words (the wallet-pages QA, L7: "figures built ·
+          # rebuilt at most every 45s").
+          ("live.data.generated_at" in page, "figures as of" in page,
+           "refreshed at most every" in page, "cache_ttl_s" in page,
+           "rebuilt at most every" in page,
+           "entries are recorded from this release on" in page),
+          (True, True, True, True, False, False))
     check("and how much of a priced sum it covers",
           ("open positions priced" in page,
            "s.unvalued_positions" in page,
@@ -47427,7 +47500,7 @@ def test_review_tracked_wallets_card_claims_and_layout():
           (False, True, True, True))
     built = code[code.index('<div className="tw-built'):code.index('<div className="tw-cards">')]
     check("one-wallet view: 'One wallet' shares the build time's row",
-          ("One wallet." in built, "figures built" in built,
+          ("One wallet." in built, "figures as of" in built,
            code.count("One wallet."), '<p className="tw-built' in code),
           (True, True, 1, False))
     check("the card foot names its coverage, never a lone 'Coverage'",
@@ -53645,9 +53718,10 @@ def test_owner_a_wallet_removed_by_hand_stays_off_through_every_sweep_until_adde
               (b["held_out"], b["added"], b["removed"],
                WR.good_member("solana", W)), (1, 0, 0, False))
         st = wd._verdict_states([("solana", W)])[("solana", W)]
-        check("found-wallet surfaces say removed by you, never joining",
+        check("found-wallet surfaces say removed by you, never joining "
+              "and never 'not good' (the owner's act, the QA's H2)",
               (st["verdict_state"], st["verdict_label"]),
-              (wd.NOT_GOOD, wd.REMOVED_LABEL))
+              (wd.REMOVED, wd.REMOVED_LABEL))
         mem = WR.membership("solana", W)
         check("its page knows it was removed, and by whom",
               (mem["good"], mem["removed"]["by"], mem["removed"]["note"]),
@@ -54398,7 +54472,8 @@ def test_good_wallets_chain_tabs_offer_only_chains_the_list_has_rows_on():
     check("the strip hides only when the list's rows are all on one chain",
           ("const oneList = rows ? rows.length <= 1 : offered.length <= 1;"
            in tabs,
-           "((feature && support.loaded) || rows) && oneList && !stray) "
+           # (The wallet-pages QA, L1: or when no chain is offered at all.)
+           "((feature && support.loaded) || rows) && (oneList || nothing) && !stray) "
            "return null" in tabs,
            "rows) && offered.length <= 1 && !stray" in tabs),
           (True, True, False))
@@ -54447,7 +54522,7 @@ def test_wallet_pages_hide_chains_their_feature_cannot_serve_and_say_why():
            # (2026-10-15: `rows` = the list's counts, or its last ones
            # while it reloads -- the motion-theme review's L1.)
            "rows ? rows.length <= 1 : offered.length <= 1" in tabs
-           and "oneList && !stray) return null" in tabs),
+           and "(oneList || nothing) && !stray) return null" in tabs),
           (True, False, True))
     check("a chain the URL carries and the page does not offer stays lit, saying why",
           ("const stray = current && !offered.includes(current)" in tabs,
@@ -67502,7 +67577,9 @@ def test_tracked_wallet_performance_reads_the_ledger_and_never_zeroes_unknowns()
     nav = io.open("dashboard/web/src/lib/nav.ts", encoding="utf-8").read()
     main = io.open("dashboard/web/src/main.tsx", encoding="utf-8").read()
     check("the page is in the registry, as a Wallets tab",
-          ('{ path: "tracked", title: "Tracked Wallet Performance",' in nav,
+          # Named as its h1 and tab name it (the wallet-pages QA, L3: the
+          # trail said "Tracked Wallet Performance" over "Tracked wallets").
+          ('{ path: "tracked", title: "Tracked Wallets",' in nav,
            '"compare", "tracked",' in nav), (True, True))
     check("and routed", '{ path: "tracked", element: <TrackedWallets /> }' in main, True)
     routes.pages.cache_clear()
@@ -69124,7 +69201,7 @@ def test_all_wallets_filters_good_and_type_on_the_server():
            "N": "history not read yet", "T": "history not read yet"})
     check("verdict_counts counts the whole set",
           got["verdict_counts"],
-          {wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5})
+          {wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5, wd.REMOVED: 0})
     check("the groups are the scan-time category's; a trader has none",
           {k: by[w[k]]["group"] for k in "GBQFENT"},
           {"G": ["whale"], "B": ["rich", "dormant"], "Q": ["freshie"],
@@ -69291,12 +69368,12 @@ def test_ux_all_wallets_counts_each_filter_over_the_rows_the_others_keep():
     every = page()
     check("no filter: the whole set's counts, as before",
           (every["verdict_counts"], every["found_counts"]),
-          ({wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5},
+          ({wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5, wd.REMOVED: 0},
            {"holder": 6, "trader": 2, "watch": 0}))
     traders = page(found_as="trader")
     check("Found as = top traders: the verdicts of the traders only",
           (traders["verdict_counts"], traders["total"]),
-          ({wd.GOOD: 1, wd.NOT_GOOD: 0, wd.NOT_JUDGED: 1}, 2))
+          ({wd.GOOD: 1, wd.NOT_GOOD: 0, wd.NOT_JUDGED: 1, wd.REMOVED: 0}, 2))
     good = page(verdict="good")
     check("Verdict = good: the ways the good wallets were found",
           (good["found_counts"], good["total"]),
@@ -69304,7 +69381,7 @@ def test_ux_all_wallets_counts_each_filter_over_the_rows_the_others_keep():
     whales = page(group="whales")
     check("Type = whale narrows both strips",
           (whales["verdict_counts"], whales["found_counts"]),
-          ({wd.GOOD: 1, wd.NOT_GOOD: 0, wd.NOT_JUDGED: 1},
+          ({wd.GOOD: 1, wd.NOT_GOOD: 0, wd.NOT_JUDGED: 1, wd.REMOVED: 0},
            {"holder": 2, "trader": 1, "watch": 0}))
     check("and every count is the rows its option lists",
           [page(found_as="trader", verdict=v)["total"]
@@ -69419,7 +69496,8 @@ def test_review_all_wallets_verdict_counts_are_unknown_not_zero_when_tracked_is_
                bool(got.get("error"))), (None, None, 0, True))
         every = wd.discovered_wallets(chain="solana", limit=200)
         check("any way: the verdict counts need no tracking read",
-              every["verdict_counts"], {wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5})
+              every["verdict_counts"],
+              {wd.GOOD: 1, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5, wd.REMOVED: 0})
     finally:
         personal.tracked_addresses = real
         wd._DISCOVERED_CACHE.clear()
@@ -69429,6 +69507,301 @@ def test_review_all_wallets_verdict_counts_are_unknown_not_zero_when_tracked_is_
     check("absent = an older server (options disabled); null = unknown (no counts)",
           ("const noVerdicts = !!live.data && vc === undefined;" in dw,
            "const n = !vc ? null" in dw), (True, True))
+
+
+@_restores_admin_env
+def test_qa_a_wallet_removed_by_hand_is_never_shown_or_counted_as_not_good():
+    """The wallet-pages QA (2026-10-15, H2): QaW1Go...Zeee was removed by hand
+    ("copies a bot") on a proven, 77%-won, +$8.4K record. All wallets still
+    drew a red "not good" and counted it under "Not good · 26"; only the hover
+    said REMOVED BY YOU. Removal is the OWNER's act, never a verdict RayTrack
+    reached: its own state, its own count, its own filter, a muted chip."""
+    import io
+    from services import wallet_discovery as wd
+    from services import wallet_overview as WO
+    from services import wallet_roster as R
+    rid, wid, w = _good_scan_fixture()
+    G = w["G"]
+    check("G starts on the roster", R.good_member("solana", G), True)
+    R.remove("solana", G, by="qa", note="copies a bot")
+    wd._DISCOVERED_CACHE.clear()
+    try:
+        every = wd.discovered_wallets(chain="solana", limit=200)
+        row = next(r for r in every["rows"] if r["wallet"] == G)
+        check("THE CALL: the row is REMOVED, never NOT_GOOD",
+              (row["verdict_state"], row["verdict_label"]),
+              (wd.REMOVED, wd.REMOVED_LABEL))
+        check("counted apart: Not good keeps only RayTrack's own verdicts",
+              every["verdict_counts"],
+              {wd.GOOD: 0, wd.NOT_GOOD: 1, wd.NOT_JUDGED: 5, wd.REMOVED: 1})
+        check("its filter lists exactly it; Not good does not",
+              ([r["wallet"] for r in wd.discovered_wallets(
+                  chain="solana", limit=200, verdict="removed")["rows"]],
+               G in [r["wallet"] for r in wd.discovered_wallets(
+                   chain="solana", limit=200, verdict="not_good")["rows"]]),
+              ([G], False))
+        check("Top traders' counts line says it apart too",
+              (WO.trader_counts().get("removed"), WO.trader_counts().get("not_good")),
+              (1, 0))
+        # The page's route takes the new filter (it was a 400 in the browser:
+        # the route kept its own list of verdict words).
+        import os
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from dashboard import api as dapi
+        os.environ["ADMIN_API_TOKEN"] = "qa-removed-token"
+        app = FastAPI()
+        app.include_router(dapi.router)
+        got = TestClient(app).get(
+            "/admin/api/discovery/wallets?chain=solana&verdict=removed",
+            headers={"Authorization": "Bearer qa-removed-token"})
+        check("THE ROUTE: ?verdict=removed answers with the wallet",
+              (got.status_code, [r["wallet"] for r in got.json().get("rows", [])]),
+              (200, [G]))
+    finally:
+        wd._DISCOVERED_CACHE.clear()
+    _st_reset()
+    dw = io.open("dashboard/web/src/components/DiscoveredWallets.tsx",
+                 encoding="utf-8").read()
+    check("the page draws it muted, in words, with its own option",
+          ('REMOVED: ["removed by you", "muted"]' in dw,
+           'removed: "REMOVED"' in dw, '["removed", "Removed by you"]' in dw),
+          (True, True, True))
+
+
+def test_qa_the_wallet_lists_lead_with_the_decision_in_plain_words():
+    """The wallet-pages QA (2026-10-15), the list pages:
+      M6  a member kept UNDER THE RULE led with a green "consistent" and the
+          reason it joined on, its lapse cut off in small text ("…since" at
+          768, before the date);
+      M7  "recent changes" printed a FIRST verdict as "not good → proven" --
+          `observe` stores no word before when no verdict existed, and "not
+          good" is a state All wallets keeps apart from "not judged yet";
+      M8  on a phone the decision columns were off screen;
+      M9  the table foot squeezed two notes into 80px columns, said "hover"
+          to a touch screen and "ordered by the database";
+      M10 raw enum values were the explanation."""
+    import io
+    from services import wallet_roster as R
+    rid, wid, w = _good_scan_fixture()
+    ev = [e for e in R.recent()["events"] if e["wallet"] == w["G"]]
+    check("M7: a first promotion is stored with no word before it",
+          [(e["change"], e["before"]) for e in ev][:1], [(R.ADDED, None)])
+    # L1: All wallets offered ETHEREUM over zero rows -- the list now says
+    # which chains it holds rows on, from an all-chain build only.
+    from services import wallet_discovery as wd
+    wd._DISCOVERED_CACHE.clear()
+    try:
+        check("L1: a chain-filtered read with no all-chain build: unknown",
+              wd.discovered_wallets(chain="solana", limit=5).get("chains"), None)
+        check("L1: THE CALL: the all-chain list names its chains",
+              wd.discovered_wallets(limit=5).get("chains"), ["solana"])
+        check("L1: and a chain-filtered read reuses that build's answer",
+              wd.discovered_wallets(chain="solana", limit=5).get("chains"),
+              ["solana"])
+    finally:
+        wd._DISCOVERED_CACHE.clear()
+    _st_reset()
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    good, table, dw = (src("pages/GoodWallets.tsx"),
+                       src("components/WalletSetTable.tsx"),
+                       src("components/DiscoveredWallets.tsx"))
+    ra, words, dt, css = (src("components/RosterAction.tsx"), src("lib/words.ts"),
+                          src("components/DataTable.tsx"), src("styles.css"))
+    tf = src("components/TableFrame.tsx")
+    check("M7: an ADDED change with no word before reads 'first verdict', "
+          "never 'not good'",
+          ('r.change === "ADDED" ? "not good"' in good, "first verdict" in good),
+          (False, True))
+    check("M6: a lapsed member leads with an amber 'under the rule', its "
+          "joining reason only on hover, on Good wallets and All wallets",
+          ('const lapsed = !!r.good_warnings?.some((x) => x.kind === "lapsed")' in table,
+           "{!lapsed && r.good_why &&" in table,
+           '["good · under the rule", "warn"]' in dw),
+          (True, True, True))
+    check("M6: the warning says its state and DATE first, in bold",
+          ("`Under the rule since ${dayOf(w.since)}`" in ra, "<b>{head}</b>" in ra),
+          (True, True))
+    check("M10: the engine's words in plain lower case wherever a verdict "
+          "is explained",
+          ("export function verdictWords" in words, "verdictWords(w.why)" in ra,
+           "verdictWords(s)" in dw, ">not named yet</span>" in table,
+           'state="insufficient" note="Too few completed positions' in table),
+          (True, True, True, True, False))
+    check("M8: supporting columns are `wide` (left out on a phone); the "
+          "verdict rides in the wallet cell there; Good's chain becomes a dot",
+          ('{ key: "found_as", label: "Found as", wide: true' in dw,
+           '{ key: "verdict", label: "Verdict", wide: true' in dw,
+           '<span className="dw-phone"><Verdict r={r} brief /></span>' in dw,
+           '{ key: "chain", label: "Chain", wide: true' in table,
+           "dw-dot gw-dot" in table, '"col-wide"' in dt,
+           ".table-wrap .col-wide { display: none; }" in css,
+           "if (r.width === 0) return;" in tf),
+          (True,) * 8)
+    ct = src("components/ChainTabs.tsx")
+    wp = src("pages/Wallets.tsx")
+    check("L1: no lone ALL when no chain is offered; All wallets' strip "
+          "offers only the chains its list holds rows on",
+          ("const nothing = offered.length === 0;" in ct,
+           '<ChainTabs feature="discover" value={String(f.chain)} only={listChains}' in wp,
+           "onChains={setListChains}" in wp,
+           "if (chainKey != null) onChains?.(chainKey ? chainKey.split(\",\") : []);" in dw),
+          (True, True, True, True))
+    check("L5: Worth watching is a secondary button, never a ghost link",
+          ('<Link className="button-link" to="/admin/worth-watching"' in good,
+           '<Link className="button-link ghost" to="/admin/worth-watching"' in good),
+          (True, False))
+    removed = good.split("function RemovedByYou(", 1)[1].split("\n}\n", 1)[0]
+    check("L11: the Removed list sits on a panel",
+          ('<Panel title="Removed by you"' in removed, "<DataTable rows={m.rows}" in removed),
+          (True, True))
+    cols = src("lib/columns.tsx")
+    check("L6: the Columns drawer names an unlabelled column in Title Case "
+          "and says where Row density lives",
+          (": c.key.charAt(0).toUpperCase() + c.key.slice(1)," in cols,
+           "Row density (in the admin menu, top right)" in cols,
+           "Density sets the starting point" in cols), (True, True, False))
+    check("L12: a column BEFORE the pinned one is measured against the box's "
+          "own edge, so a table at its first column says no column back",
+          ("else if (r.left < (i < firstPin ? box.left : edge) - 1) left += 1;" in tf,
+           "else if (r.left < edge - 1) left += 1;" in tf), (True, False))
+    check("M9: the foot's notes wrap by a basis, in words for any screen",
+          (".table-foot .note { flex: 1 1 18rem; }" in css,
+           ".table-foot .note { flex: 1; }" in css,
+           "ordered by the database — every matching row" in dt,
+           "sorted over every matching row, not just this page" in dt,
+           "A blank cell has its why on hover" in dw),
+          (True, False, False, True, False))
+
+
+def test_qa_a_queued_history_read_no_provider_can_run_is_said_never_promised():
+    """The wallet-pages QA (2026-10-15, M2): a QUEUED history read promised
+    "the figures fill in as it lands; this page re-checks every 10s" right
+    above a Recent checkup saying no provider can read the chain -- on
+    production whenever the Helius key or its allowance is out -- and an
+    earlier load of the same wallet said "History not read yet" instead.
+    The page's backfill block now carries WHY no read can run, from the same
+    plan the reader walks, and the page says that once, in one sentence."""
+    import io
+    from audit import helius_quota as HQ
+    from services import wallet_backfill as WB
+    from services import wallet_terminal as WT
+    W = "QaM2Blocked" + "b" * 33
+    HQ.reset_for_tests()
+    try:
+        with _with_env(**_CK_NO_KEYS):
+            check("no usable provider: the reason, in words",
+                  WB.read_blocker("solana"),
+                  "no history provider can read this chain right now")
+            check("THE CALL: the wallet page's backfill block carries it",
+                  (WT._backfill("solana", W) or {}).get("blocked"),
+                  "no history provider can read this chain right now")
+        with _with_env(**_CK_ENV):
+            check("a usable provider: nothing blocks the read (never 'blocked' "
+                  "on a guess)", WB.read_blocker("solana"), None)
+            HQ.trip(HQ.ALERT, "max usage reached")
+            check("Helius the only usable provider, its allowance used up",
+                  WB.read_blocker("solana"), "the Helius allowance is used up")
+    finally:
+        HQ.reset_for_tests()
+    src = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    check("the page re-checks only a read that can run, and NOT_STARTED and a "
+          "blocked QUEUED read say one sentence",
+          ('const reading = bfState === "RUNNING" || (bfState === "QUEUED" && !readBlocked);' in src,
+           "Figures are what alerts recorded." in src,
+           "<><b>History not read yet</b>" in src), (True, False, True))
+
+
+def test_qa_the_wallet_page_says_each_word_once_and_backs_its_badge():
+    """The wallet-pages QA (2026-10-15), the profile:
+      H3  a member with no measured figures read "good · proven" beside
+          Evidence "New" and Follow / Trader / Lifetime all "unproven": its
+          badge claimed a record the page could not show;
+      M1  at 768 the summary card had a ~72px empty band (the column card
+          inherited `.detail-head`'s `flex-wrap: wrap`);
+      M3  the checkup said "not checked" three times, the badge red under an
+          amber banner;
+      M4  "consistent" meant four things on one card (the chip, the evidence
+          rung, Trader, Lifetime), and an EVM wallet read "Follow follow";
+      M5  the P&L panel's 30D said "75% of 4" (profitable SELLS) while the
+          Windows tables refused 30D for the same closes."""
+    import io
+    import re
+    from services import wallet_overview as wo
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    page, intel, qual = (src("pages/WalletDetail.tsx"),
+                         src("components/WalletIntel.tsx"),
+                         src("components/WalletQuality.tsx"))
+    ck, words, css = (src("components/RecentCheckup.tsx"), src("lib/words.ts"),
+                      src("styles.css"))
+    unmeasured = page.split("function rosterUnmeasured(", 1)[1].split("\n}\n", 1)[0]
+    check("H3: a member the page measures nothing for is said as the stored "
+          "record's, and a lapsed one says its lapse instead",
+          ('q.evidence_state === "NEW" || q.evidence_state === "INSUFFICIENT"' in unmeasured,
+           'w.kind === "lapsed"' in unmeasured,
+           "if (rosterUnmeasured(q)) {" in page,
+           "record not on this page" in page,
+           "on Good wallets from its stored record: " in page),
+          (True,) * 5)
+    rule = css.split(".detail-head.wd-sum {", 1)[1].split("}", 1)[0]
+    check("M1: the column card never wraps (no phantom row height)",
+          "flex-wrap: nowrap" in rule, True)
+    check("M3: a BLOCKED checkup's badge is amber like its banner, the header "
+          "note says WHEN, and the banner leads with the reason",
+          ('BLOCKED: "warn"' in ck, "`ran ${ago(r.finished_at)} ago`" in ck,
+           '{r.checked ? "Partly checked." : "Not checked."}' in ck,
+           # ...and an unread checkup's Missing line does not repeat it
+           # ("Missing: Not covered: history not read yet.").
+           '.filter((m) => r?.checked || m !== "history not read yet")' in ck),
+          (True, True, False, True))
+    # L9: a second press inside the cooldown was a 429 shown as a red "!"
+    # error toast, the button still enabled.
+    check("L9: the button waits out the cooldown from the status's own "
+          "next_allowed_at, saying it ran, never 'checked'",
+          ("const until = status?.next_allowed_at ?? null;" in ck,
+           "disabled={busy || running || cooling}" in ck,
+           'cooling ? "Ran just now"' in ck, '"Checked just now"' in ck),
+          (True, True, True, False))
+    hz = re.search(r"export const HORIZONS = \[([^\]]*)\]",
+                   src("lib/walletintel.ts")).group(1)
+    offered = re.findall(r'"([^"]+)"', hz)
+    check("M5: every period the P&L panel offers has a record (one win rate "
+          "per window, the Windows tables')",
+          [h for h in offered if h not in wo.PAGE_WINDOWS], [])
+    check("M5: the panel prints the record, a custom range its profitable "
+          "sells under that name",
+          ("const rec = p.records?.[horizon] as WindowRecord | undefined;" in intel,
+           '<span className="muted">Profitable sells</span>' in intel), (True, True))
+    check("M4: one evidence word, read by the card and Full analysis",
+          ("export const evidenceWords" in words,
+           "cap1(evidenceWords(q.evidence_state))" in intel,
+           "{evidenceWords(q.evidence_state)}</Badge>" in qual,
+           'CONSISTENT: "sustained"' in words), (True,) * 4)
+    check("M4: the Why block leaves out the chip's word, says 'Follow? yes', "
+          "and labels the traits",
+          ("!chip.trader" in qual, "!chip.lifetime" in qual,
+           '<span><i>Follow?</i>' in qual, '<span><i>Traits</i>' in qual,
+           'q.follow.state === "FOLLOW" ? "yes"' in qual), (True,) * 5)
+    # L4: the h1's text and accessible name were "ProfGo…✎Add nickname", and
+    # on a phone the ✎ glyph drew as a stray "·" beside every list name.
+    nick = src("components/NicknameEditor.tsx")
+    h1 = page.split('<h1 className={nick ? "wallet-title" : "mono"}>', 1)[1].split("</h1>", 1)[0]
+    check("L4: the nickname button sits beside the h1, never in it, and is "
+          "an icon, never a font glyph",
+          ("NicknameEditor" in h1, '<div className="wd-name">' in page,
+           '<Icon name="pencil" size={13} />' in nick, "✎" in nick,
+           "✎</span>" in nick),
+          (False, True, True, False, False))
+    # L8: every row of an alerted-buys wallet read "— → —" under Avg entry →
+    # exit MC, and the card said "first seen not recorded · last seen not
+    # recorded".
+    check("L8: the market-cap column only when a row has a cap, in both "
+          "outcome tables; an unrecorded sighting is one phrase",
+          ("const mc = hasMc([...wins, ...losses]);" in intel,
+           "const mc = hasMc([...(o.wins ?? []), ...(o.losses ?? [])]);" in intel,
+           "head={OUTCOME_HEAD}" in intel,
+           'if (!first && !last) return "no sighting recorded";' in page),
+          (True, True, False, True))
 
 
 def test_review_all_wallets_win_rate_is_the_ledger_record_the_wallet_page_reads():

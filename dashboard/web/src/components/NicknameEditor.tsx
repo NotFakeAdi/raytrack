@@ -20,6 +20,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { saveNickname, useNickname } from "../lib/nicknames";
 import { usePresence } from "../lib/motion";
+import { Icon } from "../lib/icons";
 
 function shortAddr(a: string): string {
   return a.length > 12 ? `${a.slice(0, 6)}…${a.slice(-4)}` : a;
@@ -64,7 +65,7 @@ export function NicknameEditor({
           setOpen((v) => !v);
         }}
       >
-        <span aria-hidden="true">✎</span>
+        <Icon name="pencil" size={13} />
         {showLabel && <span className="nick-edit-word">{name ? "Edit" : "Add nickname"}</span>}
       </button>
       {pop.mounted && (

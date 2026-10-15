@@ -1093,60 +1093,99 @@ def closed_positions(book: dict) -> dict:
     transferred: list = []
     orphans = 0
     for token, b in (book.get("books") or {}).items():
-        cyc = None
-        bought_total = 0.0
-        for e in b.get("events") or []:
-            if e["side"] == "buy":
-                bought_total += e["qty"] or 0.0
-                if cyc is None:
-                    cyc = {"token": token, "symbol": b.get("symbol"),
-                           "opened_ts": e.get("ts"), "cost_usd": 0.0,
-                           "buys": 0, "priced_buys": 0, "sells": 0,
-                           "proceeds_usd": 0.0, "realised": [],
-                           "ungraded_sells": 0, "transfers_out": 0,
-                           "internal_transfers": 0,
-                           "transferred_cost_usd": 0.0}
-                cyc["buys"] += 1
-                if e.get("usd") is not None:
-                    cyc["cost_usd"] += e["usd"]
-                    cyc["priced_buys"] += 1
-            elif e["side"] == "transfer_out":
-                # Section 31: tokens that LEFT, not sold. The cost they took
-                # with them is not capital this round trip traded, so a later
-                # sale is graded over the cost that stayed. A round trip that
-                # a transfer EMPTIED is not a completed trade at all: it is
-                # listed apart (`transferred`), never graded, never in a win
-                # rate, never in a "last 100".
-                if cyc is None:
-                    continue
-                cyc["transfers_out"] += 1
-                cyc["transferred_cost_usd"] += max(
-                    0.0, (e.get("cost_before") or 0.0)
-                    - (e.get("cost_after") or 0.0))
-                if (e.get("trade") or {}).get("internal"):
-                    cyc["internal_transfers"] += 1
-                if (e.get("qty_after") or 0.0) <= max(1e-9,
-                                                      bought_total * 1e-9):
-                    transferred.append(_finish_transferred(cyc, e.get("ts")))
-                    cyc = None
-            elif e["side"] == "sell":
-                if cyc is None:
-                    orphans += 1
-                    continue
-                cyc["sells"] += 1
-                if e.get("usd") is not None:
-                    cyc["proceeds_usd"] += e["usd"]
-                if e.get("realised_here") is None:
-                    cyc["ungraded_sells"] += 1
-                else:
-                    cyc["realised"].append(e["realised_here"])
-                if (e.get("qty_after") or 0.0) <= max(1e-9,
-                                                      bought_total * 1e-9):
-                    rows.append(_finish_position(cyc, e.get("ts")))
-                    cyc = None
+        trips, lost = _round_trips(b)
+        orphans += lost
+        for evs, end in trips:
+            if end == TRIP_OPEN:
+                continue
+            cyc = _trip_sums(token, b, evs)
+            if end == TRIP_TRANSFERRED:
+                transferred.append(_finish_transferred(cyc, evs[-1].get("ts")))
+            else:
+                rows.append(_finish_position(cyc, evs[-1].get("ts")))
     rows.sort(key=lambda r: (r["closed_ts"] or 0, r["token"]))
     transferred.sort(key=lambda r: (r["closed_ts"] or 0, r["token"]))
     return {"rows": rows, "orphan_exits": orphans, "transferred": transferred}
+
+
+#: How a round trip ended (`_round_trips`): sold flat, emptied by a
+#: transfer (section 31: never graded), or still open.
+TRIP_SOLD, TRIP_TRANSFERRED, TRIP_OPEN = "sold", "transferred", "open"
+
+
+def _round_trips(b: dict) -> tuple:
+    """ONE token book's events cut into ROUND TRIPS -- the one rule
+    `closed_positions` and `outcomes` both read, so "a position" means the
+    same thing in a win rate and in the list of wins and losses.
+
+    A trip opens at the first buy into an empty bag and ends at the sell (or
+    the transfer out, section 31) that empties it, by the dust rule
+    `Position.is_open` uses; the trailing trip that never emptied is OPEN.
+    A sell before any buy (`orphan_exits`) is no trip: there is no entry to
+    measure it against. Returns ([(events, end)], orphan sells)."""
+    trips: list = []
+    cur = None
+    orphans = 0
+    bought_total = 0.0
+    for e in b.get("events") or []:
+        side = e["side"]
+        if side == "buy":
+            bought_total += e["qty"] or 0.0
+            if cur is None:
+                cur = []
+            cur.append(e)
+        elif side in ("sell", "transfer_out"):
+            if cur is None:
+                orphans += int(side == "sell")
+                continue
+            cur.append(e)
+            if (e.get("qty_after") or 0.0) <= max(1e-9, bought_total * 1e-9):
+                trips.append((cur, TRIP_SOLD if side == "sell"
+                              else TRIP_TRANSFERRED))
+                cur = None
+    if cur:
+        trips.append((cur, TRIP_OPEN))
+    return trips, orphans
+
+
+def _trip_sums(token: str, b: dict, evs: list) -> dict:
+    """One round trip's sums, from the replay's own per-event figures -- no
+    new accounting: realised is the `realised_here` each sell produced."""
+    cyc = {"token": token, "symbol": b.get("symbol"),
+           "opened_ts": evs[0].get("ts") if evs else None, "cost_usd": 0.0,
+           "buys": 0, "priced_buys": 0, "sells": 0,
+           "proceeds_usd": 0.0, "realised": [],
+           "ungraded_sells": 0, "transfers_out": 0,
+           "internal_transfers": 0,
+           "transferred_cost_usd": 0.0}
+    for e in evs:
+        if e["side"] == "buy":
+            cyc["buys"] += 1
+            if e.get("usd") is not None:
+                cyc["cost_usd"] += e["usd"]
+                cyc["priced_buys"] += 1
+        elif e["side"] == "transfer_out":
+            # Section 31: tokens that LEFT, not sold. The cost they took with
+            # them is not capital this round trip traded, so a later sale is
+            # graded over the cost that stayed. A round trip that a transfer
+            # EMPTIED is not a completed trade at all: it is listed apart
+            # (`transferred`), never graded, never in a win rate, never in a
+            # "last 100".
+            cyc["transfers_out"] += 1
+            cyc["transferred_cost_usd"] += max(
+                0.0, (e.get("cost_before") or 0.0)
+                - (e.get("cost_after") or 0.0))
+            if (e.get("trade") or {}).get("internal"):
+                cyc["internal_transfers"] += 1
+        elif e["side"] == "sell":
+            cyc["sells"] += 1
+            if e.get("usd") is not None:
+                cyc["proceeds_usd"] += e["usd"]
+            if e.get("realised_here") is None:
+                cyc["ungraded_sells"] += 1
+            else:
+                cyc["realised"].append(e["realised_here"])
+    return cyc
 
 
 def _finish_transferred(c: dict, closed_ts) -> dict:
@@ -1566,64 +1605,105 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
 
 def outcomes(book: dict, *, order_by: str = "pnl", limit: int = 10,
              since: int | None = None, min_capital: float | None = None) -> dict:
-    """Wins and losses, from realised results only.
+    """Wins and losses, from realised results only: ONE ROW PER ROUND TRIP
+    (`_round_trips`, the cut `closed_positions` makes), never per token.
+
+    Reported (the wallet-pages QA, 2026-10-15): a wallet that traded each of
+    12 tokens three or four times read "32 won / 8 lost", "Worst position
+    -$180" -- and, two panels down, "No position has been sold at a loss
+    that could be priced", with a Wins & losses table of winners only. This
+    list summed every trip in a token into one row, every token netted a
+    profit, and the eight losing trips vanished inside them: "position" meant
+    a round trip in the win rate and a token here. A re-entry is a second
+    decision (`closed_positions`), so it is a second row.
 
     An open position is NOT a win. It may be up, it may be a bag, and a page
     that ranks it beside realised results is inviting somebody to read an
-    unsold position as money made. Open positions have their own section.
+    unsold position as money made. The OPEN trip's sells so far are a row
+    (`still_open`, "part open"); its bag is in the positions section.
+
+    Each row carries `_trip` (the trip's events and windows) for
+    `wallet_terminal.outcomes_for`, which pops it before serving.
     """
     rows = []
     for b in (book.get("books") or {}).values():
-        if b["realised_usd"] is None or not b["priced_sells"]:
-            continue
-        # The custom query: only results realised since a date, and only
-        # positions that put at least this much in. Filters, never a new sum.
-        if since and (b.get("last_sell_ts") or 0) < since:
-            continue
-        if min_capital and (b.get("invested_usd") or 0) < min_capital:
-            continue
-        # The cost that stayed to be traded: a part sent away by transfer
-        # took its cost with it and earned nothing here (section 31).
-        traded = ((b["invested_usd"] or 0.0)
-                  - (b.get("transferred_cost_usd") or 0.0))
-        first_buy = next((e for e in b.get("events") or []
-                          if e["side"] == "buy"), None)
-        rows.append({
-            "token": b["token"], "symbol": b["symbol"],
-            "capital_usd": b["invested_usd"],
-            "realised_usd": b["realised_usd"],
-            "realised_state": b["realised_state"],
-            "roi_pct": (100.0 * b["realised_usd"] / traded
-                        if b["invested_usd"] and traded > 1e-9 else None),
-            "transferred_cost_usd": b.get("transferred_cost_usd"),
-            # The entry's own transaction, so the wallet page can join the
-            # stored entry-quality row of exactly that buy -- not whichever
-            # buy of the token happened to be measured.
-            "first_buy_tx": ((first_buy.get("trade") or {}).get("tx_hash")
-                             if first_buy else None),
-            # AVERAGES on one supply (`_avg_market`): Exit / Entry is the
-            # price ratio the ROI beside them is made of.
-            "entry_mcap": b["entry_market"].get("mcap_usd"),
-            "entry_mcap_basis": b["entry_market"].get("basis"),
-            "entry_mcap_kind": b["entry_market"].get("kind"),
-            "exit_mcap": b["exit_market"].get("mcap_usd"),
-            "exit_mcap_basis": b["exit_market"].get("basis"),
-            "exit_mcap_kind": b["exit_market"].get("kind"),
-            "avg_entry_usd": b.get("avg_entry_usd"),
-            "avg_exit_usd": b.get("avg_exit_usd"),
-            # Filled by `peak_caps` (wallet_terminal.outcomes_for): the
-            # highest reading over THIS position's holding window, never
-            # below a cap it traded at.
-            "peak_mcap": b.get("peak_mcap"),
-            "peak_mcap_note": b.get("peak_mcap_note"),
-            "peak_mcap_kind": b.get("peak_mcap_kind"),
-            "hold_seconds": b["hold_seconds"],
-            "first_buy_ts": b["first_buy_ts"],
-            "last_sell_ts": b["last_sell_ts"],
-            "buys": b["buys"], "sells": b["sells"],
-            "still_open": b["open"],
-            "unrealised_usd": b["unrealised_usd"],
-        })
+        supply, src = b.get("mcap_supply"), b.get("mcap_supply_source")
+        trips, _ = _round_trips(b)
+        for evs, end in trips:
+            c = _trip_sums(b["token"], b, evs)
+            # Realised against a known cost only (`ledger`'s `backed`): a
+            # trip with no priced buy, or no sell that realised a figure,
+            # has no realised result to list -- unknown, never zero.
+            if not c["priced_buys"] or not c["realised"]:
+                continue
+            sells = [e for e in evs if e["side"] == "sell"]
+            last_sell_ts = max((e.get("ts") or 0) for e in sells) or None
+            # The custom query: only results realised since a date, and only
+            # positions that put at least this much in. Filters, never a new
+            # sum.
+            if since and (last_sell_ts or 0) < since:
+                continue
+            if min_capital and (c["cost_usd"] or 0) < min_capital:
+                continue
+            realised = sum(c["realised"])
+            # The cost that stayed to be traded: a part sent away by transfer
+            # took its cost with it and earned nothing here (section 31).
+            traded = c["cost_usd"] - c["transferred_cost_usd"]
+            first_buy = next((e for e in evs if e["side"] == "buy"), None)
+            is_open = end == TRIP_OPEN
+            entry_market = _avg_market(evs, "buy", supply, src)
+            exit_market = _avg_market(evs, "sell", supply, src)
+            first_ts = c["opened_ts"]
+            last_ts = max((e.get("ts") or 0) for e in evs) or None
+            now = int(book.get("now") or _now())
+            trip = {"token": b["token"], "symbol": b.get("symbol"),
+                    "events": evs, "open": is_open,
+                    "first_buy_ts": first_ts, "last_event_ts": last_ts,
+                    "last_sell_ts": last_sell_ts,
+                    "mcap_supply": supply, "mcap_supply_source": src,
+                    "traded_high": _traded_high(evs, supply),
+                    "avg_entry_usd": entry_market.get("price_usd"),
+                    "avg_exit_usd": exit_market.get("price_usd")}
+            rows.append({
+                "token": b["token"], "symbol": b.get("symbol"),
+                "capital_usd": c["cost_usd"],
+                "realised_usd": realised,
+                # Every sell of the trip realised a figure, or only some.
+                "realised_state": ("partial" if c["ungraded_sells"]
+                                   else "measured"),
+                "roi_pct": (100.0 * realised / traded
+                            if traded > 1e-9 else None),
+                "transferred_cost_usd": c["transferred_cost_usd"] or None,
+                # The entry's own transaction, so the wallet page can join
+                # the stored entry-quality row of exactly that buy -- not
+                # whichever buy of the token happened to be measured.
+                "first_buy_tx": ((first_buy.get("trade") or {}).get("tx_hash")
+                                 if first_buy else None),
+                # AVERAGES on one supply (`_avg_market`) over THIS trip's
+                # trades: Exit / Entry is the price ratio its ROI is made of.
+                "entry_mcap": entry_market.get("mcap_usd"),
+                "entry_mcap_basis": entry_market.get("basis"),
+                "entry_mcap_kind": entry_market.get("kind"),
+                "exit_mcap": exit_market.get("mcap_usd"),
+                "exit_mcap_basis": exit_market.get("basis"),
+                "exit_mcap_kind": exit_market.get("kind"),
+                "avg_entry_usd": trip["avg_entry_usd"],
+                "avg_exit_usd": trip["avg_exit_usd"],
+                # Filled by `peak_caps` (wallet_terminal.outcomes_for): the
+                # highest reading over THIS trip's holding window, never
+                # below a cap it traded at.
+                "peak_mcap": None, "peak_mcap_note": None,
+                "peak_mcap_kind": None,
+                "hold_seconds": ((now - first_ts) if is_open and first_ts
+                                 else (max(0, last_ts - first_ts)
+                                       if last_ts and first_ts else None)),
+                "first_buy_ts": first_ts,
+                "last_sell_ts": last_sell_ts,
+                "buys": c["buys"], "sells": c["sells"],
+                "still_open": is_open,
+                "unrealised_usd": b["unrealised_usd"] if is_open else None,
+                "_trip": trip,
+            })
 
     keys = {"pnl": lambda r: r["realised_usd"] or 0,
             "roi": lambda r: r["roi_pct"] if r["roi_pct"] is not None else 0,

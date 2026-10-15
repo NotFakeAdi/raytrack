@@ -23,6 +23,7 @@ import {
   type ActivityRow, type Holding, type HorizonRow,
   type Intel, type OutcomeRow, type TokenRow, type TradeRow,
 } from "../lib/walletintel";
+import { evidenceWords } from "../lib/words";
 import type { LifeRecord, WindowRecord } from "./WalletSetTable";
 
 /** Seconds as something a person reads: "3d 4h", "22m". */
@@ -232,6 +233,7 @@ const WIN_FALLBACK: [string, string] = ["all", "Lifetime"];
 
 const cap1 = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
 
+
 /**
  * THE SUMMARY CARD'S FIGURES (the UX pass, 2026-10-14, modelled on the
  * owner's reference 164.png: "a 2x2 of key figures"). Four KEY figures --
@@ -379,8 +381,9 @@ export function WalletKpis({ f, p, q, mode }: {
   if (q?.evidence_state) {
     const ev = q.evidence;
     tiles.push({ k: "evidence", key: true, label: "Evidence quality",
-                 value: cap1(words(q.evidence_state)),
-                 hint: [...(ev?.why ?? []),
+                 value: cap1(evidenceWords(q.evidence_state)),
+                 hint: [`evidence rung: ${words(q.evidence_state)} (how much record backs the verdicts, never how good it is)`,
+                        ...(ev?.why ?? []),
                         ev?.next ? `next: ${words(ev.next)}${ev.why_not?.length ? ` — needs ${ev.why_not.slice(0, 2).join("; ")}` : ""}` : ""]
                    .filter(Boolean).join("\n") || undefined });
   }
@@ -833,6 +836,13 @@ export function TimingBadge({ timing, basis, why }: {
 const OUTCOME_HEAD = ["Token", "Capital", "Realised", "ROI", "Avg entry → exit MC", "Held"];
 const OUTCOME_ALIGN: ("left" | "right" | undefined)[] =
   [undefined, "right", "right", "right", "right", "right"];
+/** The market-cap column only when a row has a cap: a column that is
+ *  "— → —" on every row is a figure the record cannot produce, LEFT OUT
+ *  (the wallet-pages QA, L8: every row of an alerted-buys wallet). */
+const MC_COL = 4;
+const hasMc = (rows: OutcomeRow[]) => rows.some((r) => r.entry_mcap != null || r.exit_mcap != null);
+const outcomeHead = (mc: boolean) => (mc ? OUTCOME_HEAD : OUTCOME_HEAD.filter((_, i) => i !== MC_COL));
+const outcomeAlign = (mc: boolean) => (mc ? OUTCOME_ALIGN : OUTCOME_ALIGN.filter((_, i) => i !== MC_COL));
 
 /** What else is measured about one round trip, for its token's hover: the
  *  stored entry cells and the peak while held. Only values that exist. */
@@ -852,8 +862,8 @@ function outcomeHover(r: OutcomeRow): string | undefined {
   return bits.length ? bits.join(" · ") : undefined;
 }
 
-function outcomeRow(chain: string, r: OutcomeRow): React.ReactNode[] {
-  return [
+function outcomeRow(chain: string, r: OutcomeRow, mc = true): React.ReactNode[] {
+  const cells = [
     <span title={outcomeHover(r)}>
       <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
       {r.still_open && (
@@ -878,6 +888,7 @@ function outcomeRow(chain: string, r: OutcomeRow): React.ReactNode[] {
     </span>,
     dur(r.hold_seconds),
   ];
+  return mc ? cells : cells.filter((_, i) => i !== MC_COL);
 }
 
 /**
@@ -903,11 +914,12 @@ export function WinsLosses({ chain, o }: { chain: string; o: Intel["outcomes"] |
   const lead = by === "capital"
     ? `${wins.length} winning and ${losses.length} losing realised round trips, ordered by capital`
     : `The ${wins.length} best and ${losses.length} worst realised round trips ${ORDER_WORDS[by] ?? `by ${by}`}`;
+  const mc = hasMc([...wins, ...losses]);
   return (
     <Panel title="Wins & losses"
-           note={`${lead}. Market caps are averages on one supply; hover a token for what else was measured.`}>
-      <Table dense head={OUTCOME_HEAD} align={OUTCOME_ALIGN}
-             rows={[...wins, ...losses].map((r) => outcomeRow(chain, r))} />
+           note={`${lead}.${mc ? " Market caps are averages on one supply;" : ""} Hover a token for what else was measured.`}>
+      <Table dense head={outcomeHead(mc)} align={outcomeAlign(mc)}
+             rows={[...wins, ...losses].map((r) => outcomeRow(chain, r, mc))} />
     </Panel>
   );
 }
@@ -935,6 +947,8 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
       .then(setQ).catch(() => setQ(null));
   }, [custom, period, minCap, limit, order, chain, address]);
   const o = (custom && q) ? q : stored;
+  // One column set for both tables, from either's caps.
+  const mc = hasMc([...(o.wins ?? []), ...(o.losses ?? [])]);
   return (
     <Panel
       title="Every win and loss"
@@ -968,12 +982,12 @@ export function Outcomes({ chain, o: stored, order, onOrder, address }: {
       }
     >
       <h4 className="ok">Wins</h4>
-      <Table dense head={OUTCOME_HEAD} align={OUTCOME_ALIGN}
-             rows={(o.wins ?? []).map((r) => outcomeRow(chain, r))}
+      <Table dense head={outcomeHead(mc)} align={outcomeAlign(mc)}
+             rows={(o.wins ?? []).map((r) => outcomeRow(chain, r, mc))}
              empty="No position has been sold at a profit that could be priced." />
       <h4 className="bad">Losses</h4>
-      <Table dense head={OUTCOME_HEAD} align={OUTCOME_ALIGN}
-             rows={(o.losses ?? []).map((r) => outcomeRow(chain, r))}
+      <Table dense head={outcomeHead(mc)} align={outcomeAlign(mc)}
+             rows={(o.losses ?? []).map((r) => outcomeRow(chain, r, mc))}
              empty="No position has been sold at a loss that could be priced." />
     </Panel>
   );
@@ -1770,6 +1784,13 @@ export function PnlPanel({ chain, address, p, horizon, onHorizon }: {
     } catch (e) { setErr(String(e)); } finally { setBusy(false); }
   };
   const h = p.horizons?.[horizon];
+  // A named period's win rate is the page's ONE record for that window
+  // (`performance.records`, the Good list's rule and floor) -- never the
+  // ledger row's sell count. The wallet-pages QA (M5): for the same 4
+  // closes in 30D this panel said "75% of 4" while Windows and Every window
+  // refused 30D with a dash. A custom range has no record: it counts its
+  // profitable SELLS and says so.
+  const rec = p.records?.[horizon] as WindowRecord | undefined;
   const view = custom && win ? {
     realised: win.realised_usd, unrealised: win.unrealised_usd, total: win.total_pnl_usd,
     volume: win.volume_usd, buys: win.buys, sells: win.sells, graded: win.graded_sells,
@@ -1845,8 +1866,19 @@ export function PnlPanel({ chain, address, p, horizon, onHorizon }: {
             <span className="fin-kv"><span className="muted">Volume</span> <b>{view.volume != null ? usd(view.volume) : "unpriced"}</b></span>
             {view.capital != null && <span className="fin-kv"><span className="muted">Bought</span> <b>{usd(view.capital)}</b></span>}
             {view.proceeds != null && <span className="fin-kv"><span className="muted">Sold for</span> <b>{usd(view.proceeds)}</b></span>}
-            <span className="fin-kv"><span className="muted">Win rate</span> <b>{view.winRate != null ? `${view.winRate.toFixed(0)}%` : view.graded ? "—" : "no graded exits"}</b>
-              {view.winRate != null && <span className="muted small"> of {num(view.graded)}</span>}</span>
+            {custom ? (
+              <span className="fin-kv"><span className="muted">Profitable sells</span> <b>{view.winRate != null ? `${view.winRate.toFixed(0)}%` : view.graded ? "—" : "no graded exits"}</b>
+                {view.winRate != null && <span className="muted small"> of {num(view.graded)} priced sells</span>}</span>
+            ) : (
+              <span className="fin-kv"
+                    title={rec?.why || "no win-rate record is kept for this window"}>
+                <span className="muted">Win rate</span>{" "}
+                <b>{rec?.state === "measured" && rec.win_rate != null ? `${rec.win_rate.toFixed(0)}%` : "—"}</b>
+                {rec?.state === "measured" && rec.win_rate != null && (
+                  <span className="muted small"> of {num(rec.graded ?? 0)} positions</span>
+                )}
+              </span>
+            )}
             {view.best && <span className="fin-kv"><span className="muted">Best exit</span> <b className="ok">{usd(view.best.usd)}</b> {view.best.symbol ?? ""}</span>}
             {view.worst && !(view.best && view.best.token === view.worst.token && view.best.usd === view.worst.usd) && (
               <span className="fin-kv"><span className="muted">Worst exit</span> <b className={(view.worst.usd ?? 0) >= 0 ? "ok" : "bad"}>{usd(view.worst.usd)}</b> {view.worst.symbol ?? ""}</span>)}

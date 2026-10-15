@@ -62,6 +62,14 @@ export interface Column<T> {
    * tick away instead of a sideways scroll nobody finds).
    */
   secondary?: boolean;
+  /**
+   * Drawn only where the page has room (`.col-wide`, hidden on a phone-width
+   * page): supporting detail that would otherwise push the columns a person
+   * DECIDES on off a 375px screen (the wallet-pages QA, M8: All wallets
+   * showed Wallet, Found as and a cut verdict; the figures were four
+   * columns away). The row's identity and actions never take it.
+   */
+  wide?: boolean;
 }
 
 /** The chooser's baseline: every column but a `secondary` one. Module
@@ -193,6 +201,8 @@ export function DataTable<T>({
   if (!rows.length) return <p className="empty">{empty}</p>;
 
   const pinned = (c: Column<T>) => (c.key === stickyKey ? "sticky-col" : "");
+  const wideOnly = (c: Column<T>) => (c.wide && c.key !== stickyKey && c.key !== "actions"
+    ? "col-wide" : "");
   const boxed = box ?? view.length > BOX_ROWS;
   const foot = (
     <>
@@ -203,8 +213,10 @@ export function DataTable<T>({
         the ordering really did come back from the database.
       */}
       {serverSort?.keys?.length ? (
+        // Said in the reader's words, not the backend's (the wallet-pages
+        // QA, M9: "ordered by the database").
         <span className="note">
-          ordered by the database — every matching row, not just this page
+          sorted over every matching row, not just this page
         </span>
       ) : null}
       {sort && (
@@ -294,6 +306,7 @@ export function DataTable<T>({
                       pageOnly ? "page-sorted" : "",
                       active ? `sorted ${dir}` : "",
                       pinned(c),
+                      wideOnly(c),
                     ].join(" ")}
                     onClick={
                       onServer
@@ -375,7 +388,7 @@ export function DataTable<T>({
                   {columns.map((c) => (
                     <td key={c.key}
                         className={[c.align === "right" ? "right" : "", c.wrap ? "wrap" : "",
-                                    pinned(c)].join(" ").trim() || undefined}>
+                                    pinned(c), wideOnly(c)].join(" ").trim() || undefined}>
                       {c.cell ? c.cell(r, i) : String((r as never)[c.key] ?? "—")}
                     </td>
                   ))}

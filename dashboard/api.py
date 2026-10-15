@@ -3707,9 +3707,11 @@ def discovery_run_records(run_id: int, days: int = Query(30, ge=1, le=400),
 
 
 #: All wallets' Verdict and Type filters (the 2026-10-09 brief). Verdict is
-#: the roster's one rule (good / not good) or "not judged yet"; Type is the
-#: scan-time size/behaviour group a holder was kept for (traders have none).
-DISCOVERED_VERDICTS = ("all", "good", "not_good", "not_judged")
+#: the roster's one rule (good / not good), "not judged yet" or "removed by
+#: you"; Type is the scan-time size/behaviour group a holder was kept for
+#: (traders have none). The reader's own words, so a new state cannot be
+#: refused here while the page offers it (the QA's H2 filter was a 400).
+DISCOVERED_VERDICTS = ("all", *wallet_discovery.VERDICT_FILTERS)
 DISCOVERED_GROUPS = ("all", "whales", "rich", "dormants", "freshies")
 
 
@@ -3742,8 +3744,8 @@ def discovery_wallets(chain: str | None = None, order: str = "recent",
     a /scan or Discovery run walked and (the 2026-10-10 report) every
     wallet a /watch alert named, `found_as` all / holder / trader / watch /
     tracked (the role filter: listed wallets somebody tracks),
-    `verdict` all / good / not_good / not_judged and `group` (the holder's
-    scan-time type), all filtered on the server."""
+    `verdict` all / good / not_good / not_judged / removed and `group` (the
+    holder's scan-time type), all filtered on the server."""
     _auth(authorization)
     return wallet_discovery.discovered_wallets(chain=chain or None, order=order,
                                                limit=limit, offset=offset,

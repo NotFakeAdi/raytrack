@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.453",
+        "headline": "Wallet pages: no more contradictions between figures",
+        "fixed": [
+            "A wallet's wins and losses list every round trip, so it never says \"no loss\" beside \"8 lost\". The 30-day win rate is the same number everywhere on the page.",
+            "A wallet you removed from Good wallets says \"removed by you\", never \"not good\". A Good wallet whose record is not on the page no longer claims \"proven\" beside \"nothing measured\".",
+            "Wallets no longer meeting the Good rule lead with why, not with the praise from when they joined. Recent changes says \"first verdict\" for a wallet judged for the first time.",
+            "When a wallet's history cannot be read right now, the page says so once instead of promising a read that will not happen. The checkup panel says \"not checked\" once, with the reason first.",
+            "On a phone, All wallets and Good wallets show the columns you decide on first.",
+        ],
+    },
+    {
         "version": "2026.09.25.452",
         "headline": "Smoother tabs, charts and dialogs; easier-to-read Light mode",
         "changed": [

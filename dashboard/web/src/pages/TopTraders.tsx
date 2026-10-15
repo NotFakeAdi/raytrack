@@ -85,6 +85,9 @@ interface Counts {
    *  an older server. */
   good_under_rule?: number;
   not_good: number;
+  /** Taken off Good wallets by the owner: never counted as not good.
+   *  Absent on an older server. */
+  removed?: number;
   /** In the history-reading line, or read and waiting for its verdict. */
   checking: number;
   /** Never put in that line: nothing is checking it yet. */
@@ -198,6 +201,10 @@ function CountsLine({ c }: { c: Counts | null | undefined }) {
           {" "}({num(c.good_under_rule)} under the rule now)</span>
       )}
       {" "}· {num(c.not_good)} not good · {num(c.checking)} still being checked
+      {(c.removed ?? 0) > 0 && (
+        <span title="You removed them from Good wallets — your call, not a verdict RayTrack reached.">
+          {" "}· {num(c.removed)} removed by you</span>
+      )}
       {c.not_read > 0 && (
         <span title="Never put in the history-reading line, so nothing is checking them yet — unknown, not 'not good'.">
           {" "}· {num(c.not_read)} not read yet</span>

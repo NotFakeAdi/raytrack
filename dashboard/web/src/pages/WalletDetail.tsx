@@ -86,6 +86,9 @@ import { EmptyBlock, ReadFailedBlock } from "../components/StateBlock";
  *  than printing a dash that reads like "just now". */
 function seenWords(first: number | null | undefined,
                    last: number | null | undefined): string {
+  // Neither recorded: one phrase, not "first seen not recorded · last seen
+  // not recorded" on the calm card (the wallet-pages QA, L8).
+  if (!first && !last) return "no sighting recorded";
   return `first seen ${first ? `${ago(first)} ago` : "not recorded"} · `
     + `last seen ${last ? `${ago(last)} ago` : "not recorded"}`;
 }
@@ -167,6 +170,14 @@ function mattersOf(q: Intel["quality"]): (Said & { text: string }) | null {
       text: `Do not follow${why ? `: ${why.text.replace(/[.;,\s]+$/, "")}` : ""}.`,
       lines: 0, concerns: why?.code ? [why.code] : [] };
   }
+  // A member whose record this page cannot show (H3): the roster's reason is
+  // said AS the stored record's, and that the trades behind it are not here.
+  if (rosterUnmeasured(q)) {
+    const stored = sentence(lines, "on Good wallets from its stored record: ");
+    return {
+      text: `${stored || "On Good wallets from its stored record."} The trades this page reads do not show a completed position behind it yet.`,
+      lines: lines.length, concerns: [] };
+  }
   // The roster's reason says why it is ON Good wallets; the engine's
   // `why_notable` why it is notable -- each sentence says which it is.
   const said = sentence(lines, r?.good ? "on Good wallets: " : "notable: ");
@@ -217,6 +228,21 @@ function useFrom(): string | undefined {
  * The chip carries its verdict's reasons on hover, and the Why block
  * leaves that verdict out (`chipOf` -> `Said.verdict`): said once.
  */
+/**
+ * A member whose roster word this page cannot show the record behind: on
+ * Good wallets from its STORED verdict, while the trades this page reads
+ * measure no completed position at all (evidence NEW / INSUFFICIENT). The
+ * wallet-pages QA (2026-10-15, H3): the card read "good · proven" beside
+ * Evidence "New", "No realised P&L, win rate or completed position is
+ * measured" and Follow / Trader / Lifetime all "unproven" -- proven and
+ * unproven at once, with no figure behind its own badge. A lapsed member
+ * says its lapse instead.
+ */
+function rosterUnmeasured(q: Intel["quality"]): boolean {
+  if (!q?.roster?.good || q.roster.warnings?.some((w) => w.kind === "lapsed")) return false;
+  return q.evidence_state === "NEW" || q.evidence_state === "INSUFFICIENT";
+}
+
 function chipOf(q: Intel["quality"]): "roster" | "removed" | "follow" | "trader" | null {
   if (q?.roster?.good) return "roster";
   if (q?.roster?.removed) return "removed";
@@ -230,6 +256,22 @@ function VerdictWord({ q }: { q: Intel["quality"] }) {
     // A member whose record no longer meets the rule is still a member
     // (membership is permanent): said beside the word, never instead of it.
     const warn = q.roster.warnings?.[0];
+    // No word the page cannot show the evidence for: "good", and why the
+    // figures behind it are not here (H3).
+    if (rosterUnmeasured(q)) {
+      return (
+        <>
+          <Badge tone="ok"
+                 title={`On Good wallets: it joined as ${lower(q.roster.label) || "a good wallet"} on its stored record${q.roster.reason ? ` (${q.roster.reason})` : ""}.`}>
+            good
+          </Badge>
+          <Badge tone="muted"
+                 title="The trades this page reads measure no completed position yet, so it cannot show the record behind the roster's word.">
+            record not on this page
+          </Badge>
+        </>
+      );
+    }
     return (
       <>
         <Badge tone="ok" title={q.roster.reason ?? "on the good-wallet roster"}>
@@ -371,13 +413,19 @@ export default function WalletDetail() {
   const bf = (d.data?.profile as { backfill?: {
     state?: string; tx_seen?: number | null; trades_new?: number | null;
     provider?: string | null; stopped?: string | null; error?: string | null;
+    /** Why no history read can run now (`wallet_backfill.read_blocker`). */
+    blocked?: string | null;
   } } | undefined)?.backfill;
   const bfState = bf?.state;
   // While the history read is queued or running, re-read the document every
   // ten seconds so the figures fill in as it lands -- it reloaded once after
   // 20s, which on a busy wallet or a queue was too early, and the page then
   // sat at NOT MEASURED with nothing saying a read was still going.
-  const reading = bfState === "QUEUED" || bfState === "RUNNING";
+  // A QUEUED read no provider can run is NOT "reading" (the wallet-pages QA,
+  // M2: that promise sat above a checkup saying no provider can read the
+  // chain): it says why, once, and asks for no 10s re-check.
+  const readBlocked = bfState !== "RUNNING" ? bf?.blocked ?? null : null;
+  const reading = bfState === "RUNNING" || (bfState === "QUEUED" && !readBlocked);
   // A RAW `setInterval` IS A SECOND CLOCK. It ignored Pause, the speed
   // control, the hidden-tab slowdown and the failure backoff that every
   // other read on this dashboard obeys -- so a wallet page left open in a
@@ -544,10 +592,15 @@ export default function WalletDetail() {
                   {/* The title slot names the wallet when it has a name;
                       the full address stays on the line below, so the
                       identity is never hidden behind a label. */}
-                  <h1 className={nick ? "wallet-title" : "mono"}>
-                    {nick ?? short(w.address, 10, 8)}
+                  {/* The editor sits BESIDE the h1, never in it: inside, the
+                      page's title and its accessible name read "...✎Add
+                      nickname" (the wallet-pages QA, L4). */}
+                  <div className="wd-name">
+                    <h1 className={nick ? "wallet-title" : "mono"}>
+                      {nick ?? short(w.address, 10, 8)}
+                    </h1>
                     <NicknameEditor address={w.address} showLabel />
-                  </h1>
+                  </div>
                   <p className="wd-sub">
                     <Chain chain={w.chain} />
                     {style && (
@@ -625,7 +678,12 @@ export default function WalletDetail() {
                         <><b>History read {bfState === "RATE_LIMITED" ? "rate-limited" : "failed"}</b>
                           {bf.error ? ` — ${bf.error}` : ""}. It retries on its own.</>
                       ) : (
-                        <><b>History not read yet.</b> Figures are what alerts recorded.</>
+                        // NOT_STARTED and a QUEUED read that cannot run say
+                        // the SAME sentence: opening the page queues the read,
+                        // and the banner changed between loads (QA, M2).
+                        <><b>History not read yet</b>
+                          {readBlocked ? `: ${readBlocked}` : ""}. The figures are what RayTrack had
+                          already recorded{readBlocked ? "; the read runs once a provider can" : ""}.</>
                       )}
                     </p>
                   )}
@@ -676,7 +734,15 @@ export default function WalletDetail() {
 
             <div className="wd-pair">
               <section id="quality">
-                <WalletWhy q={q} said={matters && { ...matters, verdict: verdictSaid }} />
+                {/* Also left out there: the trader / lifetime chip whose
+                    word the roster chip says, and the "low confidence"
+                    concern -- the card's confidence line already says the
+                    data confidence (the wallet-pages QA, M4). */}
+                <WalletWhy q={q} said={matters && {
+                  ...matters, verdict: verdictSaid,
+                  roster: kind === "roster" && !rosterUnmeasured(q) ? q?.roster?.label : null,
+                  concerns: [...matters.concerns, ...(q?.data_confidence ? ["LOW_CONFIDENCE"] : [])],
+                }} />
               </section>
               <section id="windows">
                 <WalletWindows p={w.performance} />

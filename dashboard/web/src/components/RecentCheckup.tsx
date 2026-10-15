@@ -16,11 +16,12 @@
 //   * it never claims a Good-wallets change: the roster pass decides, and
 //     the panel says so in the server's words.
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError, api } from "../lib/api";
 import { toast } from "../lib/toast";
 import { Icon } from "../lib/icons";
 import { Badge, Panel, TokenLink, ago, num, stamp, usd } from "../lib/ui";
+import { verdictWords } from "../lib/words";
 
 type Rec = { state?: string | null; win_rate?: number | null; graded?: number | null;
              why?: string | null } | null | undefined;
@@ -102,25 +103,41 @@ export function CheckupButton({ chain, address, status, onStarted, className, ic
   const [busy, setBusy] = useState(false);
   const running = status?.running === true;
   const pages = status?.rules?.pages;
+  // ONE checkup per wallet per `cooldown_s`: the button waits it out from
+  // the status's own `next_allowed_at`, so a second press is not a 429
+  // shown as a red "!" error toast (the wallet-pages QA, L9). One timer to
+  // re-enable it -- no ticking clock. "Ran", never "Checked": a run that
+  // could not read the chain is "not checked" in the panel below.
+  const until = status?.next_allowed_at ?? null;
+  const [, rerender] = useState(0);
+  const cooling = !running && until != null && until * 1000 > Date.now();
+  useEffect(() => {
+    if (!cooling || until == null) return;
+    const t = setTimeout(() => rerender((n) => n + 1), until * 1000 - Date.now() + 250);
+    return () => clearTimeout(t);
+  }, [cooling, until]);
   async function go() {
     setBusy(true);
     try {
       await api.post(checkupPath(chain, address), {});
       onStarted();
     } catch (e) {
-      toast.err(e instanceof ApiError ? e.message : String(e));
+      const msg = e instanceof ApiError ? e.message : String(e);
+      toast.err(msg ? msg[0].toUpperCase() + msg.slice(1) : msg);
     } finally {
       setBusy(false);
     }
   }
   return (
-    <button className={className} onClick={() => void go()} disabled={busy || running}
+    <button className={className} onClick={() => void go()} disabled={busy || running || cooling}
             aria-busy={running || busy}
-            title={"Read what is new on the chain since this wallet's last checkup"
-              + (pages ? ` (at most ${pages} pages of 100 transactions)` : "")
-              + " and summarise it from the ledger. Never changes Good-wallets membership."}>
+            title={cooling
+              ? `${status?.rules?.cooldown_s ? `One checkup per wallet per ${status.rules.cooldown_s}s: t` : "T"}he next is allowed from ${stamp(until)}.`
+              : "Read what is new on the chain since this wallet's last checkup"
+                + (pages ? ` (at most ${pages} pages of 100 transactions)` : "")
+                + " and summarise it from the ledger. Never changes Good-wallets membership."}>
       {icon && <Icon name="clock" size={18} />}
-      <span>{running || busy ? "Checking…" : "Run recent checkup"}</span>
+      <span>{running || busy ? "Checking…" : cooling ? "Ran just now" : "Run recent checkup"}</span>
     </button>
   );
 }
@@ -133,8 +150,10 @@ const STAGE_WORDS: Record<string, string> = {
 
 // BUSY (the worker was reading the wallet) is its own state: stored as
 // PARTIAL, its badge read "partly checked" beside "Not checked." (review).
+// BLOCKED is amber like its banner: nothing about the wallet failed, a read
+// could not run (the wallet-pages QA, M3: a red badge over an amber banner).
 const STATE_TONE: Record<string, "ok" | "warn" | "bad" | "info" | "muted"> = {
-  COMPLETE: "ok", PARTIAL: "warn", BLOCKED: "bad", BUSY: "warn", FAILED: "bad",
+  COMPLETE: "ok", PARTIAL: "warn", BLOCKED: "warn", BUSY: "warn", FAILED: "bad",
   INTERRUPTED: "warn", RUNNING: "info",
 };
 
@@ -284,10 +303,13 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
   // While one runs (or after one was cut off) the stored result is the
   // PREVIOUS checkup's: it is still worth showing, never as this one's.
   const earlier = running || s.state === "INTERRUPTED";
+  // WHEN, never the state again: the badge says the state, the banner why
+  // (the wallet-pages QA, M3: "not checked 3s ago", a "not checked" badge
+  // and "Not checked." -- one fact said three times, the first unclear).
   const note = running
     ? "reading now"
     : earlier ? (s.started_at ? `started ${ago(s.started_at)} ago` : undefined)
-    : r?.finished_at ? `${STATE_WORD[state] ?? state.toLowerCase()} ${ago(r.finished_at)} ago` : undefined;
+    : r?.finished_at ? `ran ${ago(r.finished_at)} ago` : undefined;
 
   const act = r?.activity;
   const ch = r?.change;
@@ -353,8 +375,12 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
   // `plainWhy`; the server's own `why` leads this line for a read that got
   // part of the way (it says what was not covered), and sits in the
   // collapsed technical detail for one that did not read at all.
+  // A checkup that read nothing: "history not read yet" is the banner's
+  // fact again ("Missing: Not covered: history not read yet." under "No
+  // history provider can read this chain", the wallet-pages QA, M3).
   const rest = (r?.coverage?.missing ?? []).filter((m) => m !== r?.why)
-    .filter((m) => !(r?.why && m.endsWith(`: ${r.why}`)));
+    .filter((m) => !(r?.why && m.endsWith(`: ${r.why}`)))
+    .filter((m) => r?.checked || m !== "history not read yet");
   const missing = r?.checked && r.why && r.state !== "COMPLETE"
     ? [r.why.replace(/\.$/, ""), ...rest] : rest;
   // A realised / unrealised change the server left out says why, never a
@@ -362,6 +388,20 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
   const rcGap = !!(rc && rc.change == null && rc.why && rc.after != null);
   const ucGap = !!(uc && uc.change == null && uc.after != null);
   const f = r?.fetch;
+  const sentenceOf = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1).replace(/[.\s]+$/, "")}.`;
+  const missParts: string[] = [];
+  // Unread: "no change shown: the chain was not read" is the banner's fact.
+  if (rcGap && rc && r?.checked) {
+    missParts.push(sentenceOf(`realised total now ${usd(rc.after)}; no change shown: ${rc.why}`));
+  }
+  if (ucGap && uc && r?.checked) {
+    missParts.push(sentenceOf(`unrealised now ${usd(uc.after)}${uc.if_still_held ? " if still held" : ""}`
+      + (uc.why ? `; no change shown: ${uc.why}` : "")));
+  }
+  // "Not covered:" only beside a change left out: alone, "Missing:" says it.
+  if (missing.length > 0) {
+    missParts.push(sentenceOf(`${missParts.length ? "not covered: " : ""}${missing.join("; ")}`));
+  }
 
   return (
     <Panel title="Recent checkup" note={note}
@@ -385,8 +425,8 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
           blocked one never reads "nothing new". */}
       {r && r.state !== "COMPLETE" && (
         <p className="gap-note warn ck-line">
-          <b>{r.checked ? "Partly checked." : "Not checked."}</b>
-          {` ${plainWhy(r)}.`}
+          {/* The reason leads; the state is the badge's. */}
+          <b>{plainWhy(r)}.</b>
           {f?.retry_at ? (f.quota ? ` The key is asked again from ${stamp(f.retry_at)}.`
             : ` The next read is allowed from ${stamp(f.retry_at)}.`) : ""}
           {nextStart(r)}
@@ -419,27 +459,23 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
           )}
           {(tq || v?.roster?.note) && (
             <p className="ck-line">
-              <b>Verdict</b>{" "}
-              {tq ? `trader quality ${tq.toLowerCase()}` : ""}
-              {tq && was && was !== tq ? ` (was ${was.toLowerCase()})` : ""}
-              {v?.roster?.note ? `${tq ? " · " : ""}${v.roster.note}` : ""}
+              {/* A sentence, not a run of labels ("Verdict trader quality
+                  consistent", the QA's M3). */}
+              <b>Verdict:</b>{" "}
+              {tq ? `trader quality is ${verdictWords(tq).toLowerCase()}` : ""}
+              {tq && was && was !== tq ? ` (was ${verdictWords(was).toLowerCase()})` : ""}
+              {v?.roster?.note ? `${tq ? " · " : ""}${verdictWords(v.roster.note)}` : ""}
             </p>
           )}
-          {/* What is missing, in ONE line: a change the server left out
-              (with its why) and every gap the read did not cover. */}
-          {(rcGap || ucGap || missing.length > 0) && (
+          {/* What is missing, in ONE line of whole sentences: a change the
+              server left out (with its why) and every gap the read did not
+              cover. A change left out because the chain was not read is
+              the banner's sentence already -- not said twice -- and the
+              parts are joined with a space ("...was not read.Not covered:",
+              the QA's M3). */}
+          {(missParts.length > 0) && (
             <p className="ck-line ck-muted ck-gaps">
-              <b>Missing</b>{" "}
-              {rcGap && rc && (
-                <span>Realised total now {usd(rc.after)}; no change shown: {rc.why}.</span>
-              )}
-              {ucGap && uc && (
-                <span>
-                  Unrealised now {usd(uc.after)}{uc.if_still_held ? " if still held" : ""}
-                  {uc.why ? `; no change shown: ${uc.why}` : ""}.
-                </span>
-              )}
-              {missing.length > 0 && <span>{`Not covered: ${missing.join("; ")}.`}</span>}
+              <b>Missing:</b> {missParts.join(" ")}
             </p>
           )}
           {/* HOW it was read, collapsed: the pages, the period's basis,

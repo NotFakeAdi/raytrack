@@ -89,7 +89,11 @@ export function useColumnChoice<T extends { key: string; label?: React.ReactNode
         key: c.key,
         // A column headed by an icon or an empty string still needs a name
         // in this list, or it is a tickbox for something unidentifiable.
-        label: typeof c.label === "string" && c.label.trim() ? c.label : c.key,
+        // An unlabelled column (the row actions) is named from its key, as
+        // a label: "Actions" among Title Case items, never "actions" (the
+        // wallet-pages QA, L6).
+        label: typeof c.label === "string" && c.label.trim() ? c.label
+          : c.key.charAt(0).toUpperCase() + c.key.slice(1),
         on: on(c),
         locked: locked(c),
       })),
@@ -237,9 +241,11 @@ export function ColumnChooser<T>({ choice }: { choice: ColumnChoice<T> }) {
                 {c.locked && <i>always</i>}
               </label>
             ))}
+            {/* Named where it lives: "Density" read as a control this page
+                lacked (the wallet-pages QA, L6). */}
             <p className="col-note">
-              Density sets the starting point; a tick here overrides it for this
-              browser.
+              Row density (in the admin menu, top right) sets the starting
+              point; a tick here overrides it for this browser.
             </p>
           </div>
         </>, document.body

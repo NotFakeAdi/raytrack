@@ -175,7 +175,10 @@ function PerfSpark({ days }: { days: PerfDay[] | undefined }) {
  *  out of "best", and said. */
 function EntryLine({ e }: { e: EntrySummary | null | undefined }) {
   if (!e) return <span className="muted">Entries could not be read.</span>;
-  if (!e.total) return <span className="muted">No entry recorded yet: entries are recorded from this release on.</span>;
+  // Plain words for the caveat (the wallet-pages QA, L7: "recorded from
+  // this release on" is a developer's sentence): older entries were never
+  // kept, so none is not "it never entered".
+  if (!e.total) return <span className="muted">No entry recorded yet; entries before tracking began were not kept.</span>;
   const best = e.best_peak === null ? null : `${e.best_peak.toFixed(e.best_peak >= 10 ? 0 : 1)}x`;
   return (
     <span>
@@ -804,8 +807,10 @@ export default function TrackedWallets() {
                   <span className="spacer" />
                   {live.data && live.data.generated_at ? (
                     <span title={stamp(live.data.generated_at)}>
-                      figures built {clock(live.data.generated_at)}
-                      {live.data.cache_ttl_s ? ` · rebuilt at most every ${live.data.cache_ttl_s}s` : ""}
+                      {/* Said as a reader asks it, never in the cache's
+                          words ("figures built", the wallet-pages QA, L7). */}
+                      figures as of {clock(live.data.generated_at)}
+                      {live.data.cache_ttl_s ? ` · refreshed at most every ${live.data.cache_ttl_s}s` : ""}
                     </span>
                   ) : null}
                 </div>

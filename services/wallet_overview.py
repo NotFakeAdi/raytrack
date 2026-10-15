@@ -97,8 +97,10 @@ WIN_HORIZONS = ("30d", "60d", "90d")
 #: and Full analysis's every-window table. All of them read the record this
 #: module builds, so the strip and the table beside it cannot print two
 #: win rates for one window (the review: "30D 100% of 2" beside a strip
-#: that refused 30D for the same two round trips).
-PAGE_WINDOWS = ("7d", "30d", "60d", "90d", "180d", "1y", "last100", "all")
+#: that refused 30D for the same two round trips). "5d" because Full
+#: analysis's P&L panel offers it and prints the record too (the
+#: wallet-pages QA, M5: its sell count said "75% of 4" beside a refused 30D).
+PAGE_WINDOWS = ("5d", "7d", "30d", "60d", "90d", "180d", "1y", "last100", "all")
 #: The words a window's sentence uses where its key is not a duration.
 _WINDOW_WORDS = {"all": "its recorded history",
                  "last100": "its last 100 positions"}
@@ -975,7 +977,7 @@ def trader_counts(chain: str | None = None) -> dict:
                   pairs)} if pairs else {}
     vs = _wd._verdict_states(pairs, history=history, trades=trades)
     out = {"tokens": int(tokens or 0), "traders": len(pairs), "good": 0,
-           "good_under_rule": 0, "not_good": 0, "checking": 0,
+           "good_under_rule": 0, "not_good": 0, "removed": 0, "checking": 0,
            "not_read": 0, "no_verdict": 0}
     for key in pairs:
         st = (vs.get(key) or {}).get("verdict_state") or _wd.NOT_JUDGED
@@ -990,6 +992,10 @@ def trader_counts(chain: str | None = None) -> dict:
                 for w in (vs.get(key) or {}).get("verdict_warnings") or [])
         elif st == _wd.NOT_GOOD:
             out["not_good"] += 1
+        elif st == _wd.REMOVED:
+            # The owner's act, said apart: never a "not good" RayTrack
+            # reached (the wallet-pages QA, H2).
+            out["removed"] += 1
         elif hist == "FAILED" or (hist in ("COMPLETE", "PARTIAL")
                                   and not trades.get(key)):
             out["no_verdict"] += 1

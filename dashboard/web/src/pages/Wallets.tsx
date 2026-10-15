@@ -122,6 +122,9 @@ export default function Wallets() {
   const [f, setF] = useUrlFilters(emptyFilters);
   const [offset, setOffset] = useUrlNumber("offset", 0);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  // The chains Found by scans holds rows on, from its own read (undefined
+  // until it answers: the strip hides nothing).
+  const [listChains, setListChains] = useState<string[] | undefined>(undefined);
   const [bulk, setBulk] = useState<string | null>(null);
   const [bulkMsg, setBulkMsg] = useState<string | null>(null);
   // Part 38. Two of the bulk moves need a second click: WATCHER starts
@@ -442,11 +445,12 @@ export default function Wallets() {
             history; watches there never sweep wallets) -- so those tabs
             are hidden, named in the note with the server's why. */}
         {view === "discovered" && (
-          <ChainTabs feature="discover" value={String(f.chain)}
+          <ChainTabs feature="discover" value={String(f.chain)} only={listChains}
                      onChange={(v) => set("chain", v)} />
         )}
       </div>
-      {view === "discovered" ? <DiscoveredWallets chain={String(f.chain || "")} /> : (
+      {view === "discovered"
+        ? <DiscoveredWallets chain={String(f.chain || "")} onChains={setListChains} /> : (
       <>
 
       <div className="filters">

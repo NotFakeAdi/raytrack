@@ -177,7 +177,14 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
         </span>
       ) : (
         <span className="small">
-          {word(r.before) || (r.change === "ADDED" ? "not good" : "good")}
+          {/* No word before an ADDED change is a FIRST verdict (`observe`
+              stores none when no earlier verdict existed): never "not
+              good", a state All wallets keeps apart from "not judged yet"
+              (the wallet-pages QA, M7: 36 first verdicts read "not good →
+              proven"). Unknown is not "not good". */}
+          {word(r.before) || (r.change === "ADDED"
+            ? <span className="muted" title="Judged for the first time: there was no earlier verdict">first verdict</span>
+            : "good")}
           {" → "}
           <b>{word(r.after) || (r.change === "ADDED" ? "good" : "not good")}</b>
         </span>
@@ -286,11 +293,14 @@ function RemovedByYou({ d }: { d: Roster | null }) {
   return (
     <details className="run-more">
       <summary>Removed by you · {num(m.total)}</summary>
-      <p className="muted small">
-        Off Good Wallets by your hand: never added back by the rule, history and trades kept.
-      </p>
-      <DataTable rows={m.rows} columns={columns} dense
-                 rowKey={(r) => `${r.chain}:${r.wallet}`} />
+      {/* On a panel like every other list here: drawn straight on the page,
+          its pinned column read as white blocks on the grid (the
+          wallet-pages QA, L11). */}
+      <Panel title="Removed by you"
+             note="Off Good Wallets by your hand: never added back by the rule, history and trades kept.">
+        <DataTable rows={m.rows} columns={columns} dense
+                   rowKey={(r) => `${r.chain}:${r.wallet}`} />
+      </Panel>
     </details>
   );
 }
@@ -323,7 +333,11 @@ export default function GoodWallets() {
         purpose="Wallets that pass RayTrack's one rule: consistent or proven traders, removed only by you."
         note={RULE}
         actions={
-          <Link className="button-link ghost" to="/admin/worth-watching"
+          // A real (secondary) button, not a ghost: the page's one way
+          // out read as a bare link, and wrapped under the purpose its
+          // padding indented the text off the title's edge (the
+          // wallet-pages QA, L5).
+          <Link className="button-link" to="/admin/worth-watching"
                 title="The promising wallets that are not good yet">
             Worth watching →
           </Link>

@@ -1662,7 +1662,11 @@ details.run-more.diag > summary { width: auto; line-height: var(--lh-base); }
 .table-foot { display: flex; align-items: center; gap: 8px 12px; padding-top: 10px;
   font-size: var(--fs-sm); color: var(--muted); flex-wrap: wrap; }
 .table-foot:empty { display: none; }
-.table-foot .note { flex: 1; }
+/* A basis, not `flex: 1` (basis 0): with two notes and a cue, `flex: 1`
+   never wrapped, and at 375px each note was a 6-line column ~80px wide
+   (the wallet-pages QA, M9). Now a note too narrow for its basis takes a
+   line of its own. */
+.table-foot .note { flex: 1 1 18rem; }
 .pager { display: inline-flex; align-items: center; gap: 4px;
   font-variant-numeric: tabular-nums; }
 .pager button { height: 28px; min-width: 28px; padding: 0 8px; justify-content: center; }
@@ -2629,10 +2633,20 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
    actions (stacked under 880px of page). Its figures are type, not tiles:
    a 2x2 with three measured figures leaves a quiet gap inside the card,
    never a bordered hole. */
-.detail-head.wd-sum { display: flex; flex-direction: column; align-items: stretch;
+/* `nowrap`: `.detail-head`'s `flex-wrap: wrap` made this a MULTI-LINE
+   column, which sizes each row's height before its width is stretched --
+   at 768 `.wd-sum-top` was 195px tall for 123px of content, laid out as if
+   the verdict aside had wrapped under the name (the wallet-pages QA, M1). */
+.detail-head.wd-sum { display: flex; flex-direction: column; flex-wrap: nowrap;
+  align-items: stretch;
   gap: var(--sp-4); padding: var(--sp-5) var(--sp-6) var(--sp-5) calc(var(--sp-6) + var(--sp-0)); }
 .wd-sum-top { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--sp-3) var(--sp-5); }
 .wd-id { min-width: 0; flex: 1 1 380px; }
+/* The name and its nickname button, side by side: the button is NOT in the
+   h1 (the wallet-pages QA, L4). */
+.wd-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); min-width: 0; }
+.wd-name > h1 { min-width: 0; overflow-wrap: anywhere; }
+.wd-name > button.nick-edit.labelled { margin-left: 0; }
 .wd-over { display: block; margin-bottom: var(--sp-1); font-size: var(--fs-xs);
   font-weight: var(--fw-semibold); color: var(--muted); text-transform: uppercase;
   letter-spacing: var(--ls-overline); }
@@ -2755,7 +2769,9 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
 .ck-head { margin: 0 0 var(--sp-1); font-size: var(--fs-lg); font-weight: var(--fw-semibold);
   color: var(--text); overflow-wrap: anywhere; }
 .ck-changed { margin-top: var(--sp-1h); }
-.ck-gaps > span + span::before { content: " · "; }
+/* The Missing line is whole sentences (RecentCheckup's `missParts`): a long
+   one wraps under its label, never past the panel. */
+.ck-gaps { overflow-wrap: anywhere; }
 .ck-tech { margin-top: var(--sp-2); }
 .ck-tech > summary { cursor: pointer; width: fit-content; font-size: var(--fs-sm); color: var(--muted); }
 .ck-tech[open] > summary { margin-bottom: var(--sp-1h); color: var(--dim); }
@@ -3088,7 +3104,7 @@ a.entity.named { font-family: var(--font); }
 .wl-name { font-weight: var(--fw-semibold); max-width: 20ch; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; display: inline-block; vertical-align: bottom; }
 .wl-addr { font-size: 0.85em; font-weight: var(--fw-regular); color: var(--muted); }
-button.nick-edit { background: none; border: 0; padding: 0 2px; height: auto;
+button.nick-edit { display: inline-flex; align-items: center; background: none; border: 0; padding: 0 2px; height: auto;
   min-height: 0; line-height: 1; font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--muted);
   opacity: 0; transition: opacity var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 .wallet-link:hover button.nick-edit, .wallet-link:focus-within button.nick-edit,
@@ -3375,6 +3391,12 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
   /* A pinned wallet may not take the whole phone: the rest has to scroll. */
   .table-wrap .sticky-col { max-width: 46vw; overflow: hidden; text-overflow: ellipsis; }
 }
+/* A column a table marks `wide` (DataTable): supporting detail, left out on
+   a phone-width page so the columns a person decides on are the ones on
+   screen (the wallet-pages QA, M8). */
+@container page (max-width: 640px) {
+  .table-wrap .col-wide { display: none; }
+}
 .table-foot .scroll-cue { flex: none; color: var(--accent); }
 .table-foot .scroll-cue.more { order: 9; margin-left: auto; }
 /* COMPACT HEADERS: a long label ellipsizes inside `.th-label`; its full
@@ -3449,7 +3471,24 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
     white-space: normal; }
 }
 .dw-wallet { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
+/* All wallets on a phone: the Verdict column is `wide` (left out) and its
+   chip rides under the wallet's name instead (the wallet-pages QA, M8). */
+.dw-phone { display: none; }
+@container page (max-width: 640px) {
+  .dw-phone { display: inline-flex; padding-left: var(--sp-3); }
+}
 .dw-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
+/* Good wallets on a phone (the wallet-pages QA, M8): the Chain column is
+   `wide` and left out, so the wallet cell carries the chain as a dot, and
+   the reason column gives up some width so its word sits on screen. */
+.gw-dot { display: none; }
+@container page (max-width: 640px) {
+  .gw-dot { display: inline-block; }
+  .gw-why { min-width: 20ch; }
+  /* A lapse line may not widen its column past the figures beside it: a
+     narrower measure, one more line for the reason after the date. */
+  .gw-warn { max-width: 24ch; -webkit-line-clamp: 3; }
+}
 .dw-roles { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 24ch; }
 .dw-perf { display: inline-flex; flex-direction: column; align-items: flex-end;
   line-height: 1.25; white-space: nowrap; }

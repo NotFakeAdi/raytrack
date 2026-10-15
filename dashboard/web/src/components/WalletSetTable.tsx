@@ -305,9 +305,11 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
     hint: "The largest known figure for the wallet; a floor is marked as one.",
     cell: (r) => <Worth usd={r.worth_usd} kind={r.worth_kind} /> };
   const behaviour: Column<SetRow> = { key: "behaviour", label: "Behaviour",
+    // Words, never a clipped upper-case "INSUFFICIENT DATA" (the
+    // wallet-pages QA, M10); the reason is the cell's hover.
     cell: (r) => (r.behaviour && r.behaviour !== "UNKNOWN"
       ? <Badge tone="info">{word(r.behaviour)}</Badge>
-      : <DataState state="insufficient" note="Too few completed positions to name how it trades." />) };
+      : <span className="muted small" title="Too few completed positions to name how it trades.">not named yet</span>) };
   const category: Column<SetRow> = { key: "category", label: "Category",
     hint: "What the wallet is (dormant, freshie, whale, rich) — never how good it is.",
     cell: (r) => <CharacteristicChips labels={r.characteristics} /> };
@@ -421,24 +423,45 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
     { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
         <span className="stack">
-          <WalletLink chain={r.chain} address={r.wallet} from={from} />
+          <span className="dw-wallet">
+            {/* The chain, as a dot, only where the Chain column is left
+                out (a phone: `.gw-dot`). */}
+            <i className="dw-dot gw-dot" role="img" aria-label={r.chain} title={r.chain}
+               style={{ background: `var(--chain-${r.chain}, var(--muted))` }} />
+            <WalletLink chain={r.chain} address={r.wallet} from={from} />
+          </span>
           {/* Found both ways: listed once, under Top traders. */}
           {r.also_holder && <span><Badge tone="info" title="A holder scan also kept it as a notable holder">also a holder</Badge></span>}
         </span>
       ) },
-    { key: "chain", label: "Chain",
+    // `wide`: on a phone the chain is the wallet cell's dot, and this
+    // column's width goes to why the wallet is good (the QA's M8).
+    { key: "chain", label: "Chain", wide: true,
       cell: (r) => <Chain chain={r.chain} /> },
     { key: "verdict", label: "Why it's good",
       hint: "The roster's quality word and the stored reason it qualified, how it was found (display only: how a wallet was found never makes it good), and any warning. Membership is permanent: a wallet whose record no longer meets the rule stays, warned, until it is removed by hand.",
       cell: (r) => {
         const prov = provenance(r);
+        // A member kept UNDER THE RULE leads with that, in amber, and its
+        // lapse reason -- the word and reason it JOINED on are history, on
+        // the pill's hover (the wallet-pages QA, M6: a -$18.4K, PF 0.3
+        // member led with a green "consistent" and "positive expectancy
+        // +$200/trade", its lapse cut off in small text under them).
+        const lapsed = !!r.good_warnings?.some((x) => x.kind === "lapsed");
         return (
           <span className="stack gw-why">
-            {r.good_label ? <span><Badge tone="ok">{word(r.good_label)}</Badge></span>
+            {lapsed ? (
+              <span>
+                <Badge tone="warn"
+                       title={`Joined as ${word(r.good_label) || "a good wallet"}${r.good_why ? `: ${r.good_why}` : ""}. Its record no longer meets the rule; it stays on Good wallets until you remove it.`}>
+                  under the rule
+                </Badge>
+              </span>
+            ) : r.good_label ? <span><Badge tone="ok">{word(r.good_label)}</Badge></span>
               : <span className="muted small">on the roster</span>}
-            {r.good_why && <span className="small set-why" title={r.good_why}>{r.good_why}</span>}
-            {prov && <span className="gw-prov" title="How RayTrack found it — never what made it good">{prov}</span>}
+            {!lapsed && r.good_why && <span className="small set-why" title={r.good_why}>{r.good_why}</span>}
             <RosterWarnings warnings={r.good_warnings} />
+            {prov && <span className="gw-prov" title="How RayTrack found it — never what made it good">{prov}</span>}
           </span>
         );
       } },

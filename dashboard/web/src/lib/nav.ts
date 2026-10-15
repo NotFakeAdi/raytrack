@@ -253,7 +253,7 @@ export const PAGES: PageDef[] = [
                "candidates", "inbox"] },
   // Owner section 43: every tracked wallet with positions, recent trades,
   // DCA and realised/unrealised P&L from the one ledger.
-  { path: "tracked", title: "Tracked Wallet Performance", icon: "binoculars", group: "Monitor", workspace: "wallets", tabLabel: "Tracked", keywords: ["tracked", "track", "pnl", "positions", "dca", "my wallets", "performance", "nickname"] },
+  { path: "tracked", title: "Tracked Wallets", icon: "binoculars", group: "Monitor", workspace: "wallets", tabLabel: "Tracked", keywords: ["tracked", "track", "pnl", "positions", "dca", "my wallets", "performance", "nickname"] },
   // .389: the wallet-intelligence backends on screen (sections 26, 27, 33).
   // Hidden; LinkedWallets and Wallet Cleanup still link to Operators.
   { path: "operators", title: "Operators", icon: "users", group: "Monitor",

@@ -182,7 +182,11 @@ export default function ChainTabs({
   // stored verdicts still listed) makes ALL and SOLANA different lists, so
   // the strip stays.
   const oneList = rows ? rows.length <= 1 : offered.length <= 1;
-  if (((feature && support.loaded) || rows) && oneList && !stray) return null;
+  // NO CHAIN OFFERED AT ALL: a lone ALL is a control that cannot change
+  // anything (the wallet-pages QA, L1: Good wallets on a server where no
+  // chain the roster holds works) -- no strip either.
+  const nothing = offered.length === 0;
+  if (((feature && support.loaded) || rows) && (oneList || nothing) && !stray) return null;
   return (
     <>
       <div className="tabs chain-tabs" ref={ref} role="tablist" aria-label="Chain">

@@ -298,10 +298,27 @@ scattered ... if u cant fetch then simply eliminate it, we need
 cumulative, not realtime ... you really think I am gonna read this long to
 see a wallet? hell na").** This SUPERSEDES the `.180` rule ("the layout is
 the owner's choice -- do not redesign it"); the owner asked for the
-redesign. For EVERY wallet, in order (`test_the_wallet_page_is_one_concise_screen`):
-- ONE SUMMARY CARD (the UX pass, 2026-10-14, modelled on the owner's
+redesign. For EVERY wallet, in order (`test_the_wallet_page_is_one_concise_screen`).
+**The composition (the visual redesign override, 2026-10-15: "make visible
+structural changes"; `test_redesign_the_wallet_profile_is_a_hero_then_main_and_side`):**
+a HERO card (`.card.wd-hero`), then a MAIN + SIDE grid (`.page-grid.with-side
+.wd-layout`, stacked main-first under a 1040px content column; 640-1039px
+pairs the side's short cards two by two) -- main = the EVIDENCE: Performance
+(`WalletWindows`: the realised line over time, drawn only over a measured
+lifetime row with two priced sells, then the measured windows as row cards;
+Full analysis's `WalletCharts` no longer repeats the line), Open positions and
+Wins & losses, both `variant="cards"` with the ROI / hold paired beneath
+(`.pair`) in a `.wd-rows` wrapper (cells step in on a phone); side = the
+DECISION: the Recent checkup card FIRST (beside the hero that asked), "Why it
+qualified" (that title only for a member still meeting the rule, else
+"Reasons and verdicts"; the verdicts as labelled rows), Found because
+(`FoundBecause`, a card of labelled rows, each only when recorded), Linked
+wallets + Shared funders (their cells step in and wrap at the side's width).
+- ONE HERO / SUMMARY CARD (the UX pass, 2026-10-14, modelled on the owner's
   reference 164.png; it REPLACED the header card + figure strip,
-  `test_ux_the_wallet_profile_is_one_summary_card_...`): overline, name
+  `test_ux_the_wallet_profile_is_one_summary_card_...`; since 2026-10-15
+  the hero: an identity mark `.wd-avatar` -- initials, aria-hidden -- and the
+  key figures as a ROW of KPI tiles, `data-n` columns, never a hole): overline, name
   (editable), chain · behaviour (`STYLE_WORDS`, UNKNOWN left out) · tracked
   / lifecycle as words, address + copy, seen/last trade; ONE verdict chip
   top right -- the GOOD-ROSTER label when on it (`quality.roster`, from
@@ -335,12 +352,14 @@ redesign. For EVERY wallet, in order (`test_the_wallet_page_is_one_concise_scree
   (`Said`: lines, concerns named) and the Why block starts after it: no
   reason, concern or verdict twice on one screen. Two EQUAL actions --
   Track wallet and Run recent checkup (`CheckupButton`; the press opens
-  its ONE panel under the card and scrolls it into view when it is below
-  the fold or under the sticky bar, whose bottom edge is MEASURED at the
-  press into `--stuck-top` -- never a copied 56px / 104px;
-  `RecentCheckup.tsx`, see `services.md`).
-  Found because is ONE quiet line UNDER the card (`FoundLine`); "last seen
-  on" joins it only when the latest sighting differs.
+  its ONE card at the top of the side column and scrolls it into view when
+  it is below the fold or under the sticky bar, whose bottom edge is
+  MEASURED at the press into `--stuck-top` -- never a copied 56px / 104px;
+  `RecentCheckup.tsx`, see `services.md`), in the hero's last row beside
+  "Why it matters" (`.wd-hero-foot`).
+  Found because is ONE short side card (`FoundBecause`; it was the one
+  line `FoundLine`); "last seen on" is a row only when the latest sighting
+  differs.
 - The Recent checkup panel leads with the CONCLUSION (`Conclusion`: "N new
   trades since the last checkup" in the server's period words, "at least"
   on a partial read, the position moves) -- after the not-read banner,
@@ -352,9 +371,9 @@ redesign. For EVERY wallet, in order (`test_the_wallet_page_is_one_concise_scree
   checkup's figures are "on record", never "in period"; the realised
   CHANGE tile is drawn only when it differs from the period's realised.
 - Why (`WalletWhy`: <= 4 reasons after the ones the card said; concerns; the
-  follow / trader / lifetime chips, no chip for an unreached verdict) beside
-  Windows (`WalletWindows`: 7D/30D/90D/1Y/Lifetime, measured rows with a
-  close only); open positions (`OpenPositions`: priced bags with a known
+  follow / trader / lifetime chips, no chip for an unreached verdict) in the
+  side column; Windows (`WalletWindows`: 7D/30D/90D/1Y/Lifetime, measured
+  rows with a close only, under the realised line) in the main; open positions (`OpenPositions`: priced bags with a known
   cost in a table, every other bag -- unpriced, unknown cost, cash -- in ONE
   line, no refresh button); ONE wins & losses table (`WinsLosses`, 5 + 5;
   Entry timing / MFE 24h / Capture are never columns, only the token's

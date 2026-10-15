@@ -6,27 +6,29 @@
 // three entry columns read "fetching", eleven verdict chips, three panels
 // of tiles and two of UNKNOWN): "it's exactly what I need but it's too
 // scattered ... you really think I am gonna read this long to see a wallet?
-// hell na." So the page is, in order, for EVERY wallet:
+// hell na." So the page is, for EVERY wallet (the redesign override,
+// 2026-10-15: "make visible structural changes to the actual pages" -- a
+// hero, then a main + side composition):
 //
-//   1  ONE summary card     (the UX pass, 2026-10-14, modelled on the
-//                           owner's reference 164.png; it replaced the
-//                           header card AND the figure strip) name, chain ·
-//                           style, address, ONE verdict chip, when it was
-//                           seen; the key figures in a 2x2, MEASURED only,
-//                           the rest in one quiet line, one muted line of
-//                           how much of the record they read; "Why it
-//                           matters" in one sentence; Track wallet and Run
-//                           recent checkup as two equal actions; Copy link
-//                           · Explorer · ONE ••• menu
-//   2  Found because        one quiet line under the card; then ONE Recent
-//                           checkup panel, only once a checkup ran (owner,
-//                           2026-10-14, section 9) -- the press opens it
-//   3  Why · Windows        the reasons the card did not say and the four
-//                           verdicts that decide; measured windows only
-//   4  Open positions       priced bags in a table; the rest in ONE line
-//   5  Wins & losses        one table, five best and five worst
-//   6  Linked wallets       a line and the strongest direct links
-//   7  Full analysis        ONE collapsed <details>: every other block, each
+//   1  THE HERO             (the summary card of the owner's reference
+//                           164.png, bigger and with more room) name, chain
+//                           · style, address, ONE verdict chip, when it was
+//                           seen; the key figures as a row of KPI tiles,
+//                           MEASURED only, the rest in one quiet line, one
+//                           muted line of how much of the record they read;
+//                           "Why it matters" in one sentence beside Track
+//                           wallet and Run recent checkup, two equal
+//                           actions; Copy link · Explorer · ONE ••• menu
+//   2  MAIN                 the evidence: Performance (the realised line
+//                           over time and the measured windows), Open
+//                           positions (priced bags; the rest in ONE line),
+//                           Wins & losses (five best, five worst)
+//   3  SIDE                 the decision: ONE Recent checkup card, only once
+//                           a checkup ran (owner, 2026-10-14, section 9) --
+//                           the press opens it; Why it qualified (the
+//                           reasons the hero did not say, the verdicts that
+//                           decide); Found because; Linked wallets
+//   4  Full analysis        ONE collapsed <details>: every other block, each
 //                           LEFT OUT when it has no measured value
 //
 // A figure the record cannot produce is left out, never drawn as a tile or
@@ -64,7 +66,7 @@ import { scrollBehavior } from "../lib/motion";
 import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
   AlertHistory, Behaviour, BehaviourChangePanel, ConfidenceLine, Coverage,
-  DormantEvidence, DormantLine, FoundLine, FreshieEvidence, Funding, Inflows,
+  DormantEvidence, DormantLine, FoundBecause, FreshieEvidence, Funding, Inflows,
   OpenPositions, OutsideLedger, Outcomes, PnlPanel, ReconciliationNotes, WalletDNAPanel,
   WalletKpis, WinsLosses, LeaderFollowerPanel, dur,
 } from "../components/WalletIntel";
@@ -120,6 +122,17 @@ function sentence(lines: string[], lead = ""): string {
 
 /** A sentence's first letter in capitals. */
 const cap = (s: string) => `${s.charAt(0).toUpperCase()}${s.slice(1)}`;
+
+/** The hero's identity mark (172.jpg's portfolio initial): the nickname's
+ *  first two words' initials, else the address's first two characters
+ *  after any "0x". Decoration only -- it is aria-hidden and claims nothing. */
+function initialsOf(nick: string | null | undefined, address: string): string {
+  const words = (nick ?? "").trim().split(/\s+/).filter(Boolean);
+  if (words.length) {
+    return words.slice(0, 2).map((x) => Array.from(x)[0] ?? "").join("").toUpperCase();
+  }
+  return address.replace(/^0x/i, "").slice(0, 2).toUpperCase();
+}
 
 /**
  * WHY IT MATTERS, in one sentence (the UX pass, 2026-10-14, the reference
@@ -577,16 +590,18 @@ export default function WalletDetail() {
 
         return (
           <>
-            {/* THE SUMMARY CARD (the UX pass, 2026-10-14, modelled on the
-                owner's reference 164.png: "one calm card"). It REPLACES the
-                header card and the figure strip under it: identity and ONE
-                verdict chip; the key figures in a 2x2, MEASURED only, every
-                other measured figure in one quiet line; "Why it matters" in
-                one sentence; two equal actions, Track wallet and Run recent
-                checkup; Copy link, Explorer and the ••• menu for the rest.
-                Found because is one quiet line UNDER it. */}
-            <div className="detail-head wd-sum">
+            {/* THE HERO (the redesign override, 2026-10-15: "make visible
+                structural changes"; the summary card of the owner's
+                reference 164.png, bigger and with more room). Identity and
+                ONE verdict chip; the key figures as a ROW of tiles at the
+                KPI size, MEASURED only, every other measured figure in one
+                quiet line; then "Why it matters" in one sentence beside the
+                two equal actions, Track wallet and Run recent checkup. Copy
+                link, Explorer and the ••• menu for the rest. The evidence
+                is the main column under it, the decision the side. */}
+            <section className="card wd-hero">
               <div className="wd-sum-top">
+                <span className="wd-avatar" aria-hidden="true">{initialsOf(nick, w.address)}</span>
                 <div className="wd-id">
                   <span className="wd-over">Wallet profile</span>
                   {/* The title slot names the wallet when it has a name;
@@ -654,127 +669,144 @@ export default function WalletDetail() {
                 </section>
               )}
 
-              <div className="wd-sum-body">
-                <section id="money" className="wd-sum-figs">
-                  {/* What the ledger is waiting on, said above the numbers
-                      it explains -- a figure left out beside a running read
-                      is a different fact from one left out with none. */}
-                  {bf && bfState && bfState !== "COMPLETE" && (
-                    <p className="gap-note wd-bf">
-                      {reading ? (
-                        <>
-                          <b>Reading this wallet's history</b> ({bfState.toLowerCase()}
-                          {bf.provider ? ` · ${bf.provider}` : ""}
-                          {bf.tx_seen ? ` · ${bf.tx_seen.toLocaleString()} transactions so far` : ""}).
-                          The figures fill in as it lands; this page re-checks every 10s.
-                        </>
-                      ) : bfState === "PARTIAL" ? (
-                        <>
-                          <b>History read part-way</b>
-                          {bf.tx_seen ? ` — ${bf.tx_seen.toLocaleString()} transactions, ${(bf.trades_new ?? 0).toLocaleString()} trades recorded` : ""}.
-                          {bf.stopped ? ` ${bf.stopped}.` : ""} Figures cover what was read.
-                        </>
-                      ) : bfState === "FAILED" || bfState === "RATE_LIMITED" ? (
-                        <><b>History read {bfState === "RATE_LIMITED" ? "rate-limited" : "failed"}</b>
-                          {bf.error ? ` — ${bf.error}` : ""}. It retries on its own.</>
-                      ) : (
-                        // NOT_STARTED and a QUEUED read that cannot run say
-                        // the SAME sentence: opening the page queues the read,
-                        // and the banner changed between loads (QA, M2).
-                        <><b>History not read yet</b>
-                          {readBlocked ? `: ${readBlocked}` : ""}. The figures are what RayTrack had
-                          already recorded{readBlocked ? "; the read runs once a provider can" : ""}.</>
-                      )}
-                    </p>
-                  )}
-                  <WalletKpis f={w.financials} p={w.performance} q={q}
-                              mode={w.profile?.coverage_mode ?? q?.coverage_mode} />
-                  <ConfidenceLine f={w.financials} p={w.performance} q={q} r={w.reconciliation} />
-                </section>
-                <div className="wd-sum-side">
-                  {matters && (
-                    <div className="wd-matters">
-                      <h2>Why it matters</h2>
-                      <p>{matters.text}</p>
-                    </div>
-                  )}
-                  {/* Two EQUAL actions (the reference). Track opens the
-                      small in-page modal and tracks through the ONE service
-                      (owner section 39); Run recent checkup (section 9)
-                      opens its ONE panel under the card. */}
-                  <div className="detail-actions wd-acts">
-                    <button className="wd-act" aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>
-                      <Icon name="usercheck" size={18} />
-                      <span>{p.tracked ? "Tracking settings" : "Track wallet"}</span>
-                    </button>
-                    <CheckupButton className="wd-act" icon chain={w.chain} address={w.address}
-                                   status={ck.data}
-                                   onStarted={() => { setCkAsked(true); ck.reload(); }} />
+              <section id="money" className="wd-sum-figs">
+                {/* What the ledger is waiting on, said above the numbers
+                    it explains -- a figure left out beside a running read
+                    is a different fact from one left out with none. */}
+                {bf && bfState && bfState !== "COMPLETE" && (
+                  <p className="gap-note wd-bf">
+                    {reading ? (
+                      <>
+                        <b>Reading this wallet's history</b> ({bfState.toLowerCase()}
+                        {bf.provider ? ` · ${bf.provider}` : ""}
+                        {bf.tx_seen ? ` · ${bf.tx_seen.toLocaleString()} transactions so far` : ""}).
+                        The figures fill in as it lands; this page re-checks every 10s.
+                      </>
+                    ) : bfState === "PARTIAL" ? (
+                      <>
+                        <b>History read part-way</b>
+                        {bf.tx_seen ? ` — ${bf.tx_seen.toLocaleString()} transactions, ${(bf.trades_new ?? 0).toLocaleString()} trades recorded` : ""}.
+                        {bf.stopped ? ` ${bf.stopped}.` : ""} Figures cover what was read.
+                      </>
+                    ) : bfState === "FAILED" || bfState === "RATE_LIMITED" ? (
+                      <><b>History read {bfState === "RATE_LIMITED" ? "rate-limited" : "failed"}</b>
+                        {bf.error ? ` — ${bf.error}` : ""}. It retries on its own.</>
+                    ) : (
+                      // NOT_STARTED and a QUEUED read that cannot run say
+                      // the SAME sentence: opening the page queues the read,
+                      // and the banner changed between loads (QA, M2).
+                      <><b>History not read yet</b>
+                        {readBlocked ? `: ${readBlocked}` : ""}. The figures are what RayTrack had
+                        already recorded{readBlocked ? "; the read runs once a provider can" : ""}.</>
+                    )}
+                  </p>
+                )}
+                <WalletKpis f={w.financials} p={w.performance} q={q}
+                            mode={w.profile?.coverage_mode ?? q?.coverage_mode} />
+                <ConfidenceLine f={w.financials} p={w.performance} q={q} r={w.reconciliation} />
+              </section>
+
+              {/* The hero's last row: the conclusion in one sentence, and
+                  the two things to do about it right beside it. */}
+              <div className="wd-hero-foot">
+                {matters && (
+                  <div className="wd-matters">
+                    <h2>Why it matters</h2>
+                    <p>{matters.text}</p>
                   </div>
-                  {trackOpen && (
-                    <TrackWalletModal chain={w.chain} address={w.address}
-                                      onClose={() => setTrackOpen(false)}
-                                      onTracked={() => d.reload()} />
-                  )}
+                )}
+                {/* Two EQUAL actions (the reference). Track opens the
+                    small in-page modal and tracks through the ONE service
+                    (owner section 39); Run recent checkup (section 9)
+                    opens its ONE card at the top of the side column. */}
+                <div className="detail-actions wd-acts">
+                  <button className="wd-act" aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>
+                    <Icon name="usercheck" size={18} />
+                    <span>{p.tracked ? "Tracking settings" : "Track wallet"}</span>
+                  </button>
+                  <CheckupButton className="wd-act" icon chain={w.chain} address={w.address}
+                                 status={ck.data}
+                                 onStarted={() => { setCkAsked(true); ck.reload(); }} />
                 </div>
+                {trackOpen && (
+                  <TrackWalletModal chain={w.chain} address={w.address}
+                                    onClose={() => setTrackOpen(false)}
+                                    onTracked={() => d.reload()} />
+                )}
               </div>
+            </section>
+
+            {/* MAIN + SIDE (the redesign override, 2026-10-15): the evidence
+                is the main column -- performance over time and by window,
+                what is still open, the best and worst round trips -- and
+                the decision is the side: the checkup just run, why it
+                qualified, how it was found, who it is linked to. Stacked,
+                main first, when the content column is narrow. */}
+            <div className="page-grid with-side wd-layout">
+              <div className="wd-main">
+                <section id="windows">
+                  <WalletWindows p={w.performance} />
+                </section>
+
+                <section id="holdings">
+                  <OpenPositions chain={w.chain} rows={w.positions?.open ?? w.holdings?.rows}
+                                 verified={(w.positions?.holding_verified
+                                            ?? w.financials?.holding_verified) === true} />
+                </section>
+
+                <section id="results">
+                  <WinsLosses chain={w.chain} o={w.outcomes} />
+                </section>
+              </div>
+
+              <aside className="wd-side" aria-label="Why, provenance and links">
+                {/* The press's answer leads the side column, so it lands
+                    in view beside the hero that asked for it. */}
+                {ckShown && (
+                  <section id="checkup" className="wd-ck">
+                    <CheckupPanel chain={w.chain} s={ck.data} />
+                  </section>
+                )}
+
+                <section id="quality">
+                  {/* Also left out there: the trader / lifetime chip whose
+                      word the roster chip says, and the "low confidence"
+                      concern -- the card's confidence line already says the
+                      data confidence (the wallet-pages QA, M4). */}
+                  <WalletWhy q={q} said={matters && {
+                    ...matters, verdict: verdictSaid,
+                    roster: kind === "roster" && !rosterUnmeasured(q) ? q?.roster?.label : null,
+                    concerns: [...matters.concerns, ...(q?.data_confidence ? ["LOW_CONFIDENCE"] : [])],
+                  }} />
+                </section>
+
+                {/* Provenance: what RayTrack saw, where and when ("last
+                    seen on" only when it differs), as its own short card. */}
+                <section id="found">
+                  <FoundBecause chain={w.chain} d={w.discovery_context} />
+                </section>
+
+                {/* Only when the wallet is in an operator group: evidence and
+                    strength (POSSIBLE / LIKELY), never more than that. */}
+                {group && (
+                  <section id="linked">
+                    <LinkedWallets chain={w.chain} address={w.address} group={group} />
+                  </section>
+                )}
+                {(w.quality?.shared_funders?.rows?.length ?? 0) > 0 && (
+                  <section id="funders">
+                    <SharedFundersPanel chain={w.chain} f={w.quality!.shared_funders!} />
+                  </section>
+                )}
+              </aside>
             </div>
-
-            {/* Provenance, ONE quiet line under the card: what RayTrack saw,
-                where and when ("last seen on" only when it differs). */}
-            <section id="found" className="wd-prov">
-              <FoundLine chain={w.chain} d={w.discovery_context} />
-            </section>
-
-            {ckShown && (
-              <section id="checkup" className="wd-ck">
-                <CheckupPanel chain={w.chain} s={ck.data} />
-              </section>
-            )}
-
-            <div className="wd-pair">
-              <section id="quality">
-                {/* Also left out there: the trader / lifetime chip whose
-                    word the roster chip says, and the "low confidence"
-                    concern -- the card's confidence line already says the
-                    data confidence (the wallet-pages QA, M4). */}
-                <WalletWhy q={q} said={matters && {
-                  ...matters, verdict: verdictSaid,
-                  roster: kind === "roster" && !rosterUnmeasured(q) ? q?.roster?.label : null,
-                  concerns: [...matters.concerns, ...(q?.data_confidence ? ["LOW_CONFIDENCE"] : [])],
-                }} />
-              </section>
-              <section id="windows">
-                <WalletWindows p={w.performance} />
-              </section>
-            </div>
-
-            <section id="holdings">
-              <OpenPositions chain={w.chain} rows={w.positions?.open ?? w.holdings?.rows}
-                             verified={(w.positions?.holding_verified
-                                        ?? w.financials?.holding_verified) === true} />
-            </section>
-
-            <section id="results">
-              <WinsLosses chain={w.chain} o={w.outcomes} />
-            </section>
-
-            {/* Only when the wallet is in an operator group: evidence and
-                strength (POSSIBLE / LIKELY), never more than that. */}
-            {group && (
-              <section id="linked">
-                <LinkedWallets chain={w.chain} address={w.address} group={group} />
-              </section>
-            )}
-            {(w.quality?.shared_funders?.rows?.length ?? 0) > 0 && (
-              <section id="funders">
-                <SharedFundersPanel chain={w.chain} f={w.quality!.shared_funders!} />
-              </section>
-            )}
 
             <details className="wd-full" open={full}
                      onToggle={(e) => setFull((e.currentTarget as HTMLDetailsElement).open)}>
-              <summary>Full analysis</summary>
+              <summary>
+                <span className="wd-full-title">Full analysis</span>
+                <span className="wd-full-what">Every window, every verdict, the charts, trade quality and the details</span>
+              </summary>
               {full && (<>
             {w.dormant?.applies && (
               <section id="dormancy-evidence">

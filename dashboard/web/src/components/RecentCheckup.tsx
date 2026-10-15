@@ -440,7 +440,9 @@ export function CheckupPanel({ chain, s }: { chain: string; s: CheckupStatus | n
             <div className="ck-figs">
               {figs.map((x) => (
                 <div className="ck-fig" key={x.k} title={x.hint}>
-                  <span className="wd-kpi-label">{x.label}</span>
+                  {/* Its own label class: the strip's `wd-kpi-label`
+                      ellipsized "Realised P&L change" in a two-up tile. */}
+                  <span className="ck-fig-label">{x.label}</span>
                   <span className="ck-fig-value">{x.value}</span>
                 </div>
               ))}

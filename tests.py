@@ -1912,16 +1912,21 @@ def test_owner_run_recent_checkup_is_a_post_and_a_get_on_the_wallet_page():
     # 2026-10-14, the UX pass (ux_brief.md, wallet profile): the header card
     # and the figure strip became ONE summary card; the button is one of
     # its two equal actions and the panel opens under the card.
-    head = page[page.index('<div className="detail-head wd-sum">'):
-                page.index('<section id="found"')]
-    check("the summary card carries Run recent checkup",
+    # 2026-10-15, the visual redesign override (redesign_brief.md: "make
+    # visible structural changes"): the summary card is the HERO,
+    # and the result opens as the FIRST card of the side column beside it --
+    # in view under the hero that asked -- above Why it qualified.
+    head = page[page.index('<section className="card wd-hero">'):
+                page.index('<div className="page-grid with-side wd-layout">')]
+    check("the hero carries Run recent checkup",
           "<CheckupButton" in head, True)
-    check("ONE result panel, under the card's figures and its Found line",
+    check("ONE result card, leading the side column, after the hero's figures",
           (page.count('<section id="checkup"'),
            page.index('<section id="money"')
-           < page.index('<section id="found"')
+           < page.index('<aside className="wd-side"')
            < page.index('<section id="checkup"')
-           < page.index('<section id="quality">')), (1, True))
+           < page.index('<section id="quality">')
+           < page.index('<section id="found"')), (1, True))
     check("the button POSTs the route; the panel reads its GET",
           ("api.post" in comp, "/checkup" in comp,
            "useLive<CheckupStatus>(" in page), (True, True, True))
@@ -42392,7 +42397,10 @@ def test_the_concise_wallet_page_claims_only_what_it_measured():
     check("4. the balance read's age is IN the tile, stale said there",
           ('className="wd-kpi-sub"' in kpis, "port.fresh === false" in kpis,
            ".wd-kpi-sub {" in css), (True, True, True))
-    found = comp[comp.index("export function FoundLine"):comp.index("export function DormantLine")]
+    # 2026-10-15, the visual redesign override (redesign_brief.md: "make
+    # visible structural changes"): Found because is a side card,
+    # `FoundBecause` (it was the one line `FoundLine`).
+    found = comp[comp.index("export function FoundBecause"):comp.index("export function DormantLine")]
     check("5. no sighting: 'may have been', or where it was opened from",
           ("it may have been reached by address" in found, "opened by address or from a list" in found,
            "`opened from ${opened}`" in found), (True, False, True))
@@ -42515,13 +42523,18 @@ def test_the_wallet_page_is_one_concise_screen():
     # checkup panel, drawn once a checkup ran. 2026-10-14, the UX pass
     # (ux_brief.md): the summary card holds the dormancy line and the
     # figures; Found because is one line UNDER the card, then the checkup.
+    # 2026-10-15, the visual redesign override (redesign_brief.md: "make
+    # visible structural changes"): the summary card is the HERO;
+    # then a MAIN + SIDE grid -- main: windows (with the realised line),
+    # positions, wins/losses; side: the checkup, why, found because, links.
     order = [page.index(s) for s in (
-        '<div className="detail-head wd-sum">', '<section id="dormancy"',
-        '<section id="money"', '<section id="found"', '<section id="checkup"',
-        '<section id="quality">', '<section id="windows">', '<section id="holdings">',
-        '<section id="results">', '<section id="linked">')]
-    check("top to bottom: the summary card (dormancy, figures), Found because, the "
-          "recent checkup, why, windows, positions, wins/losses, links -- then Full analysis",
+        '<section className="card wd-hero">', '<section id="dormancy"',
+        '<section id="money"', '<div className="page-grid with-side wd-layout">',
+        '<section id="windows">', '<section id="holdings">', '<section id="results">',
+        '<aside className="wd-side"', '<section id="checkup"', '<section id="quality">',
+        '<section id="found"', '<section id="linked">')]
+    check("top to bottom: the hero (dormancy, figures), then main (windows, positions, "
+          "wins/losses) beside side (checkup, why, found because, links) -- then Full analysis",
           order == sorted(order) and order[-1] < full, True)
     check("everything else is inside the ONE collapsed Full analysis",
           all(page.index(f'<section id="{s}">') > full for s in (
@@ -42532,7 +42545,8 @@ def test_the_wallet_page_is_one_concise_screen():
            'className="fin-hero"' in page, 'className="holding-cards"' in comp,
            "<FinancialSnapshot" in page, "<TopHoldings" in page), (False,) * 6)
     # 2026-10-14, the UX pass: the header is the summary card.
-    head = page[page.index('<div className="detail-head wd-sum">'):page.index('<section id="found"')]
+    head = page[page.index('<section className="card wd-hero">'):
+                page.index('<div className="page-grid with-side wd-layout">')]
     menu = page[page.index("function MoreMenu"):page.index("export default function WalletDetail")]
     check("the card's actions are Track, Run recent checkup (section 9), Copy "
           "link, Explorer and ONE menu",
@@ -42591,9 +42605,12 @@ def test_the_wallet_page_is_one_concise_screen():
            "w.quality?.trade_quality?.measured &&" in page,
            "if (!panels.length) return null;" in q,
            'if (!graded || life.state !== "measured") return null;' in q), (True,) * 4)
+    # 2026-10-15, the visual redesign override (redesign_brief.md): the
+    # scan's holding is a labelled row of the Found because card now,
+    # sentence case ("Held at scan").
     check("with the precision the old cards had: the scan's holding, its category, "
           "the costed share",
-          ("held at scan" in comp, "(f.categories ?? []).length" in comp, "% costed" in comp),
+          ("Held at scan" in comp, "(f.categories ?? []).length" in comp, "% costed" in comp),
           (True, True, True))
     rules = io.open(".claude/rules/dashboard.md", encoding="utf-8").read()
     check("the rule file carries the new layout, and the old 'do not redesign' rule is gone",
@@ -42656,7 +42673,11 @@ def test_ux_the_wallet_profile_is_one_summary_card_of_measured_figures_and_two_e
     comp = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
     q = io.open("dashboard/web/src/components/WalletQuality.tsx", encoding="utf-8").read()
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    card = page[page.index('<div className="detail-head wd-sum">'):page.index('<section id="found"')]
+    # 2026-10-15, the visual redesign override (redesign_brief.md: "make
+    # visible structural changes"): the summary card is the hero,
+    # ending where the main + side grid starts.
+    card = page[page.index('<section className="card wd-hero">'):
+                page.index('<div className="page-grid with-side wd-layout">')]
     check("ONE card: the overline, the name, chain · style, ONE verdict chip",
           ('<span className="wd-over">Wallet profile</span>' in card,
            "<Chain chain={w.chain} />" in card, "STYLE_WORDS[q.behaviour]" in page,
@@ -42707,16 +42728,22 @@ def test_ux_the_wallet_profile_is_one_summary_card_of_measured_figures_and_two_e
     check("two EQUAL actions: Track wallet and Run recent checkup, one class, one size",
           (acts.count('className="wd-act"'), "setTrackOpen(true)" in acts,
            "<CheckupButton" in acts,
-           ".detail-actions.wd-acts { margin: auto 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css),
+           ".detail-actions.wd-acts { margin: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));" in css),
           (2, True, True, True))
-    check("the press opens the panel under the card and scrolls it into view",
+    # 2026-10-15, the visual redesign override (redesign_brief.md: "make
+    # visible structural changes"): the panel is the side column's
+    # first card (beside the hero, not under it), and provenance a side
+    # card of labelled rows rather than one line under the card.
+    check("the press opens the side column's first card and scrolls it into view",
           ("onStarted={() => { setCkAsked(true); ck.reload(); }}" in card,
            'el.scrollIntoView({ behavior: scrollBehavior(), block: "start" })' in page,
-           page.index('<section id="found"') < page.index('<section id="checkup"')),
+           page.index('<aside className="wd-side"') < page.index('<section id="checkup"')
+           < page.index('<section id="found"')),
           (True, True, True))
-    check("provenance is one quiet line under the card",
-          ('<section id="found" className="wd-prov">' in page, ".wd-prov {" in css),
-          (True, True))
+    check("provenance is a short side card",
+          ('<section id="found">' in page,
+           "<FoundBecause chain={w.chain} d={w.discovery_context} />" in page,
+           ".wd-facts {" in css), (True, True, True))
 
 
 def _tsx_regex(src, name):
@@ -42890,6 +42917,122 @@ def test_ux_review_the_pressed_checkup_lands_under_the_measured_top_bar():
     check("the two actions are sized from the control scale",
           ("min-height: calc(var(--control-h) * 1.5)" in act, "48px" in act), (True, False))
 
+
+
+def test_redesign_the_wallet_profile_is_a_hero_then_main_and_side():
+    """The visual redesign override (owner, 2026-10-15; redesign_brief.md):
+    "The latest implementation still does NOT meet the requested visual
+    redesign ... Make visible structural changes to the actual pages." The
+    wallet profile had kept its composition under softer styling: one card,
+    a quiet line, then a stack of full-width panels. It is now
+      * a HERO (the 164.png summary card, bigger): an identity mark, the
+        name, ONE verdict chip, the key figures as a row of KPI tiles (as
+        many columns as figures were measured -- never a hole), then "Why
+        it matters" beside the two equal actions;
+      * a MAIN + SIDE grid -- main: Performance (the realised line over time,
+        drawn ONCE, over the measured windows as row cards), Open positions
+        and Wins & losses as row cards with paired values; side: the Recent
+        checkup card (first, beside the hero that asked for it), Why it
+        qualified, Found because as a card of labelled rows, Linked wallets;
+      * Full analysis still ONE collapsed block.
+    Measured only throughout: the line needs a measured lifetime row and two
+    priced sells, and "Why it qualified" is said only of a member that
+    still meets the rule."""
+    import io
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_terminal as wt
+    _fresh_store()
+    now = int(time.time())
+    W, N = "RdProf" + "w" * 38, "RdNone" + "n" * 38
+    for i in range(4):
+        tok = f"RdTok{i}" + "t" * 38
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"rdp{i}b", wallet=W, token=tok,
+                                side="buy", qty=100, usd=100, ts=now - (30 - i) * 86400,
+                                source="t"))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"rdp{i}s", wallet=W, token=tok,
+                                side="sell", qty=100, usd=140, ts=now - (29 - i) * 86400,
+                                source="t"))
+    repo.ingest_trade(Trade(chain="solana", tx_hash="rdn1", wallet=N, token="RdTokN" + "t" * 38,
+                            side="buy", qty=10, usd=100, ts=now - 86400, source="t"))
+    doc, none = wt.intelligence("solana", W), wt.intelligence("solana", N)
+    # THE CALL: the Performance card's line is what the one document carries.
+    series = doc["performance"]["series"]
+    check("the document carries the realised line: one point per priced sell, cumulative",
+          (doc["performance"]["horizons"]["all"]["state"], len(series),
+           [p["realised_usd"] for p in series]),
+          ("measured", 4, [40.0, 80.0, 120.0, 160.0]))
+    check("a wallet with one buy has no line to draw -- the card leaves it out",
+          none["performance"]["series"], [])
+
+    page = _tsx_code("dashboard/web/src/pages/WalletDetail.tsx")
+    wi = _tsx_code("dashboard/web/src/components/WalletIntel.tsx")
+    wq = _tsx_code("dashboard/web/src/components/WalletQuality.tsx")
+    css = _css_code()
+    hero = page[page.index('<section className="card wd-hero">'):
+                page.index('<div className="page-grid with-side wd-layout">')]
+    check("the hero: an identity mark, ONE verdict chip, the figures, why + two actions",
+          ('<span className="wd-avatar" aria-hidden="true">' in hero,
+           hero.count("<VerdictWord q={q} />"), '<section id="money"' in hero,
+           '<div className="wd-hero-foot">' in hero,
+           hero.index("<h2>Why it matters</h2>") < hero.index('<div className="detail-actions wd-acts">')),
+          (True, 1, True, True, True))
+    kpis = wi[wi.index("export function WalletKpis"):wi.index("const DIFFER_KINDS")]
+    check("the key figures are a row of tiles, as many columns as were measured",
+          ('<div className="wd-figs" data-n={keyTiles.length}>' in kpis,
+           '.wd-figs[data-n="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }' in css,
+           '.wd-figs[data-n="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }' in css,
+           "font-size: var(--fs-num-lg)" in css[css.index(".wd-fig-value {"):]
+           .split("}", 1)[0]), (True, True, True, True))
+    grid = page[page.index('<div className="page-grid with-side wd-layout">'):
+                page.index('<details className="wd-full"')]
+    main = grid[:grid.index('<aside className="wd-side"')]
+    side = grid[grid.index('<aside className="wd-side"'):]
+    check("main is the evidence: performance, positions, wins & losses",
+          [s_ for s_ in ("windows", "holdings", "results", "checkup", "quality", "found", "linked")
+           if f'<section id="{s_}"' in main], ["windows", "holdings", "results"])
+    check("side is the decision: the checkup first, why, found because, links",
+          [s_ for s_ in ("checkup", "quality", "found", "linked", "funders")
+           if f'<section id="{s_}"' in side]
+          == ["checkup", "quality", "found", "linked", "funders"]
+          and side.index('id="checkup"') < side.index('id="quality"')
+          < side.index('id="found"') < side.index('id="linked"'), True)
+    perf = wq[wq.index("export function WalletWindows"):wq.index("const RECENCY")]
+    charts = wq[wq.index("export function WalletCharts"):]
+    check("Performance: the realised line only over a measured lifetime and two "
+          "priced sells, the windows as row cards, nothing drawn without either",
+          ('p?.horizons?.all?.state === "measured"' in perf, "points.length >= 2" in perf,
+           'variant="cards"' in perf, "if (!rows.length && !line) return null;" in perf),
+          (True, True, True, True))
+    check("the realised line is drawn ONCE: Full analysis's charts no longer repeat it",
+          ("Realised P&amp;L over time" in perf, "Realised P&L over time" in charts,
+           "p?.series" in charts), (True, False, False))
+    wl = wi[wi.index("export function WinsLosses"):wi.index("export function Outcomes")]
+    check("Wins & losses: ONE table of row cards, the ROI and the hold paired beneath",
+          ('<Table variant="cards"' in wl, "[...wins, ...losses].map((r) => winRow(chain, r, mc))" in wl,
+           wl.count("<Table"), '<span className="pair" title={outcomeHover(r)}>' in wi,
+           "{r.roi_pct != null && <span>{pct(r.roi_pct)}</span>}" in wi), (True, True, 1, True, True))
+    op = wi[wi.index("export function OpenPositions"):wi.index("export function ReconciliationNotes")]
+    check("Open positions: row cards, the ROI beneath the unrealised figure",
+          ('variant="cards"' in op, '<span className="pair">' in op), (True, True))
+    why = wq[wq.index("export function WalletWhy"):wq.index("const WINDOWS")]
+    check("'Why it qualified' only for a member still meeting the rule",
+          ('const qualified = !!q.roster?.good && !q.roster.warnings?.some((w) => w.kind === "lapsed");' in why,
+           '<Panel title={qualified ? "Why it qualified" : "Reasons and verdicts"}>' in why),
+          (True, True))
+    found = wi[wi.index("export function FoundBecause"):wi.index("export function DormantLine")]
+    check("Found because: a card of labelled rows, each row only when recorded",
+          ('<Panel title="Found because">' in found, '<dl className="wd-facts">' in found,
+           "if (f.capital_usd != null)" in found, "if (f.entry_mcap != null)" in found,
+           "{!!facts.length && (" in found, "not read" in found), (True, True, True, True, True, False))
+    check("the side column's link tables fit it: cells step in and words wrap",
+          (".wd-side > :is(#linked, #funders) { --cell-x: 8px; }" in css,
+           ".page-grid.with-side { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }" in css),
+          (True, True))
+    check("Full analysis is still ONE collapsed block after the grid",
+          (page.count('<details className="wd-full"'),
+           page.index('</aside>') < page.index('<details className="wd-full"')), (1, True))
 
 def test_an_open_tab_says_when_the_server_has_moved_on():
     """Reported "still no trace" of Discovery's categories after they shipped:
@@ -60350,8 +60493,11 @@ def test_the_wallet_page_shows_the_engine_without_moving_the_owners_layout():
          ("money", "quality", "windows", "holdings", "results", "verdicts",
           "metrics", "charts", "details")}
     full = page.index('<details className="wd-full"')
-    check("why and windows sit on the page, under the figures",
-          i["money"] < i["quality"] < i["windows"] < i["holdings"] < i["results"] < full, True)
+    # 2026-10-15, the visual redesign override (redesign_brief.md: "make
+    # visible structural changes"): windows, positions and results
+    # are the main column; Why (quality) leads the side column after them.
+    check("windows and why sit on the page, under the figures",
+          i["money"] < i["windows"] < i["holdings"] < i["results"] < i["quality"] < full, True)
     check("the full verdicts, the metrics and the charts are in Full analysis",
           full < i["verdicts"] < i["metrics"] < i["charts"] < i["details"], True)
     # Owner section 9 (2026-10-14) added Run recent checkup: ONE one-shot
@@ -70989,9 +71135,13 @@ def test_qa_the_wallet_page_says_each_word_once_and_backs_its_badge():
            "record not on this page" in page,
            "on Good wallets from its stored record: " in page),
           (True,) * 5)
-    rule = css.split(".detail-head.wd-sum {", 1)[1].split("}", 1)[0]
+    # 2026-10-15, the visual redesign override (redesign_brief.md: "make
+    # visible structural changes"): the column card is `.card.wd-hero`,
+    # which never inherits `.detail-head`'s `flex-wrap: wrap`.
+    rule = css.split(".card.wd-hero {", 1)[1].split("}", 1)[0]
     check("M1: the column card never wraps (no phantom row height)",
-          "flex-wrap: nowrap" in rule, True)
+          ("flex-direction: column" in rule, "flex-wrap: wrap" in rule,
+           'className="detail-head' in page), (True, False, False))
     check("M3: a BLOCKED checkup's badge is amber like its banner, the header "
           "note says WHEN, and the banner leads with the reason",
           ('BLOCKED: "warn"' in ck, "`ran ${ago(r.finished_at)} ago`" in ck,

@@ -478,7 +478,7 @@ function rosterSays(label: string | null | undefined, tq?: string | null, lq?: s
 export function WalletWhy({ q, said = null }: { q: Intel["quality"]; said?: Said | null }) {
   if (!q || !q.evidence_state) {
     return (
-      <Panel title="Why">
+      <Panel title="Reasons and verdicts">
         <p className="muted small">
           The quality engine could not read this wallet's ledger on this load — a failed
           read, not a finding.
@@ -497,8 +497,13 @@ export function WalletWhy({ q, said = null }: { q: Intel["quality"]; said?: Said
   // word, said once (the wallet-pages QA, M4: "good · consistent" over
   // "Trader consistent").
   const chip = rosterSays(said?.roster, q.trader_quality, lq);
+  // The side column's card (the redesign override, 2026-10-15) is "Why it
+  // qualified" only for a member that still meets the rule: a lapsed,
+  // removed or never-judged wallet did not qualify NOW, and the title must
+  // not say it did -- its reasons and verdicts are just that.
+  const qualified = !!q.roster?.good && !q.roster.warnings?.some((w) => w.kind === "lapsed");
   return (
-    <Panel title="Why">
+    <Panel title={qualified ? "Why it qualified" : "Reasons and verdicts"}>
       {reasons.length ? (
         <ul className="q-notable wd-why">
           {reasons.map((r) => <li key={r} title={r}>{r}</li>)}
@@ -610,38 +615,64 @@ function windowRatios(p: Intel["performance"] | undefined, k: string, h: Horizon
 }
 
 /**
- * WINDOWS: closed, win rate, realised and profit factor per window,
- * MEASURED rows only. A window the ledger refused (it cannot see that far
- * back, or the book is truncated) is LEFT OUT -- never answered from a
- * shorter one and never a row of dashes -- and so is a window in which no
- * position closed. The ratios are `windowRatios`: the strip's own records.
+ * PERFORMANCE, the main column's first card (the redesign override,
+ * 2026-10-15: "windows / performance chart" -- 172.jpg's performance card,
+ * 176.jpg's one calm chart): the realised P&L line over time, cumulative at
+ * each priced sell, over the measured WINDOWS as rows of cards -- closed,
+ * win rate, realised and profit factor per window.
+ *
+ * MEASURED only, both halves. The line is drawn only while the ledger's
+ * lifetime row is measured (a truncated book is refused, not charted) and
+ * it has two priced sells; a buy moves cost, not profit. A window the
+ * ledger refused (it cannot see that far back, or the book is truncated)
+ * is LEFT OUT -- never answered from a shorter one and never a row of
+ * dashes -- and so is a window in which no position closed. The ratios are
+ * `windowRatios`: the strip's own records. With neither half, no card.
  */
 export function WalletWindows({ p }: { p: Intel["performance"] | undefined }) {
   const rows = WINDOWS.map(([k, label]) => ({ k, label, h: p?.horizons?.[k] }))
     .filter((x): x is { k: string; label: string; h: HorizonRow } =>
       x.h?.state === "measured" && (x.h.closed_positions ?? 0) > 0);
-  if (!rows.length) return null;
+  const points = p?.horizons?.all?.state === "measured"
+    ? (p?.series ?? []).map((s) => ({ x: s.ts, y: s.realised_usd })) : [];
+  const line = points.length >= 2;
+  if (!rows.length && !line) return null;
   return (
-    <Panel title="Windows"
-           note="Measured windows only. Realised is over the completed positions closed in the window; a win rate or profit factor over too few graded positions is a dash, as on the Good list.">
-      <Table
-        dense
-        head={["Window", "Closed", "Win rate", "Realised", "Profit factor"]}
-        align={[undefined, "right", "right", "right", "right"]}
-        rows={rows.map(({ k, label, h }) => {
-          const { winRate, pf } = windowRatios(p, k, h);
-          return [
-            <b key={k}>{label}</b>,
-            <span title={`${num(h.graded_positions ?? 0)} with a fully priced result`}>
-              {num(h.closed_positions ?? 0)}</span>,
-            winRate,
-            h.realised_positions_usd != null
-              ? <span className={h.realised_positions_usd >= 0 ? "ok" : "bad"}>{usd(h.realised_positions_usd)}</span>
-              : gapCell("no completed position in this window has a fully priced result"),
-            pf,
-          ];
-        })}
-      />
+    <Panel title="Performance over time"
+           note="Measured only. The line is realised P&L at each priced sell (a buy moves cost, not profit). Realised in a window is over the completed positions closed in it; a win rate or profit factor over too few graded positions is a dash, as on the Good list.">
+      {line && (
+        <div className="wd-perf-chart">
+          <p className="wd-perf-k">Realised P&amp;L over time</p>
+          <LineChart points={points} zeroLine height={150} format={(v) => usd(v)} />
+        </div>
+      )}
+      {!!rows.length && (
+        <div className="wd-rows">
+          {line && <p className="wd-perf-k">By window</p>}
+          {/* The window with its closed count beneath (175.jpg's paired
+              values): four columns, so the row fits a phone. */}
+          <Table
+            variant="cards"
+            head={["Window", "Win rate", "Realised", "Profit factor"]}
+            align={[undefined, "right", "right", "right"]}
+            rows={rows.map(({ k, label, h }) => {
+              const { winRate, pf } = windowRatios(p, k, h);
+              return [
+                <span key={k} className="pair"
+                      title={`${num(h.graded_positions ?? 0)} with a fully priced result`}>
+                  <b>{label}</b>
+                  <span>{num(h.closed_positions ?? 0)} closed</span>
+                </span>,
+                winRate,
+                h.realised_positions_usd != null
+                  ? <span className={h.realised_positions_usd >= 0 ? "ok" : "bad"}>{usd(h.realised_positions_usd)}</span>
+                  : gapCell("no completed position in this window has a fully priced result"),
+                pf,
+              ];
+            })}
+          />
+        </div>
+      )}
     </Panel>
   );
 }
@@ -888,9 +919,11 @@ const HOLD_BUCKETS: [string, number, number][] = [
 ];
 
 /**
- * Four charts, each one where a picture says more than the table beside it
- * (spec 49): the realised line over time, how outcomes are distributed, how
- * long positions are held, and the recent windows against the lifetime.
+ * Three charts, each one where a picture says more than the table beside it
+ * (spec 49): how outcomes are distributed, how long positions are held, and
+ * the recent windows against the lifetime. The realised line over time is
+ * the page's Performance card (`WalletWindows`, the redesign override,
+ * 2026-10-15) -- drawn once, never here as well.
  * Exact numbers stay in the tables. A chart with nothing to draw is LEFT
  * OUT (owner, 2026-10-14: never a wall of UNKNOWN), and a wallet with no
  * chart at all draws no block.
@@ -910,19 +943,12 @@ export function WalletCharts({ p, positions }: {
       && c.hold_seconds < hi).length,
   })), [closed]);
   const unknownRoi = closed.filter((c) => c.roi_pct == null).length;
-  const points = (p?.series ?? []).map((s) => ({ x: s.ts, y: s.realised_usd }));
   // A refused window is not measured -- never its lifetime figure -- so it
   // is not a bar at all.
   const windows = RECENCY.map(([k, label]) => ({ k, label, h: p?.horizons?.[k] }))
     .filter((x) => x.h?.state === "measured" && x.h.expectancy_usd != null);
   const total = (b: { n: number }[]) => b.reduce((a, x) => a + x.n, 0);
   const panels = [
-    points.length >= 2 && (
-      <Panel key="pnl" title="Realised P&L over time" note="Cumulative, at each priced sell. A buy moves cost, not profit.">
-        <LineChart points={points} zeroLine format={(v) => usd(v)}
-                   note="Fewer than two priced sells, so there is no line to draw yet." />
-      </Panel>
-    ),
     // PER TOKEN, and labelled so. `positions.closed` is one book per token
     // -- every round trip in a token together -- so a wallet that traded
     // one token three times is one entry here.

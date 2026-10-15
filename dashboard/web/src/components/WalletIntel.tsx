@@ -121,14 +121,16 @@ export function Cap({ value, basis, kind }: {
 const words = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 /**
- * FOUND BECAUSE, as ONE line under the header: what RayTrack saw, on which
- * token, when, the capital and the entry cap -- and "last seen on" in the
- * same line only when the latest sighting is a different one. The owner,
- * 2026-10-14: the two sighting cards (first and latest) printed the
- * same sighting twice and the page was "too scattered". A figure nobody
- * recorded is left out of the line, never printed as "not read".
+ * FOUND BECAUSE, a short card in the wallet page's side column (the
+ * redesign override, 2026-10-15: the decision beside the evidence): what
+ * RayTrack saw, on which token, when, then the capital and the entry cap as
+ * labelled rows -- and "last seen on" only when the latest sighting is a
+ * different one. The owner, 2026-10-14: the two sighting cards (first and
+ * latest) printed the same sighting twice and the page was "too
+ * scattered" -- it is still ONE sighting, said once. A figure nobody
+ * recorded is left out, never printed as "not read".
  */
-export function FoundLine({ chain, d }: {
+export function FoundBecause({ chain, d }: {
   chain: string; d: Intel["discovery_context"] | undefined;
 }) {
   const f = d?.found;
@@ -138,14 +140,13 @@ export function FoundLine({ chain, d }: {
     // opened from (`opened_from`, from the URL's `from=`): "may have been",
     // never "was" -- the line is a fact about our record, not the wallet.
     return (
-      <p className="wd-found">
-        <span className="wd-found-k">Found because</span>
-        <span className="muted">
-          no sighting is recorded — {opened
+      <Panel title="Found because">
+        <p className="wd-found-none">
+          No sighting is recorded — {opened
             ? `opened from ${opened}`
-            : "it may have been reached by address or from a holder list"}
-        </span>
-      </p>
+            : "it may have been reached by address or from a holder list"}.
+        </p>
+      </Panel>
     );
   }
   const latest = d?.latest;
@@ -156,33 +157,54 @@ export function FoundLine({ chain, d }: {
   const tx = f.tx_hash ? explorer(chain, "tx", f.tx_hash) : null;
   const hover = [...(f.reasons ?? []), opened ? `opened from ${opened}` : "",
                  f.filled_from ?? ""].filter(Boolean).join("\n");
-  return (
-    <p className="wd-found" title={hover || undefined}>
-      <span className="wd-found-k">Found because</span>
-      <span className="qchip">{what}{f.action ? ` · ${words(f.action)}` : ""}</span>
-      {f.token && <TokenLink chain={chain} token={f.token} symbol={f.symbol} />}
-      {f.detected_at && <span className="muted">{ago(f.detected_at)} ago</span>}
-      {f.capital_usd != null ? (
-        <span>· capital <b>{usd(f.capital_usd)}</b></span>
-      ) : f.scan_read?.held_usd != null ? (
-        <span title="what the holder scan saw it holding — no buy of it is recorded">
-          · held at scan <b>{usd(f.scan_read.held_usd)}</b></span>
-      ) : null}
-      {f.entry_mcap != null && (
-        <span>· entry MC <b><Cap value={f.entry_mcap} basis={f.entry_mcap_basis} /></b></span>
-      )}
-      {other && latest && (
-        <span>
-          · last seen on{" "}
+  const facts: { k: string; label: string; value: React.ReactNode; title?: string }[] = [];
+  if (f.capital_usd != null) {
+    facts.push({ k: "capital", label: "Capital", value: usd(f.capital_usd) });
+  } else if (f.scan_read?.held_usd != null) {
+    facts.push({ k: "held", label: "Held at scan", value: usd(f.scan_read.held_usd),
+                 title: "what the holder scan saw it holding — no buy of it is recorded" });
+  }
+  if (f.entry_mcap != null) {
+    facts.push({ k: "mc", label: "Entry MC",
+                 value: <Cap value={f.entry_mcap} basis={f.entry_mcap_basis} /> });
+  }
+  if (other && latest) {
+    facts.push({
+      k: "latest", label: "Last seen on",
+      value: (
+        <>
           {latest.token
             ? <TokenLink chain={chain} token={latest.token} symbol={latest.symbol} />
             : words(latest.signal ?? "a sighting")}
-          {latest.detected_at ? ` ${ago(latest.detected_at)} ago` : ""}
-        </span>
+          {latest.detected_at ? <span className="muted"> {ago(latest.detected_at)} ago</span> : null}
+        </>
+      ),
+    });
+  }
+  return (
+    <Panel title="Found because">
+      <p className="wd-found" title={hover || undefined}>
+        <span className="qchip">{what}{f.action ? ` · ${words(f.action)}` : ""}</span>
+        {f.token && <TokenLink chain={chain} token={f.token} symbol={f.symbol} />}
+        {f.detected_at && <span className="muted">{ago(f.detected_at)} ago</span>}
+      </p>
+      {!!facts.length && (
+        <dl className="wd-facts">
+          {facts.map((x) => (
+            <div key={x.k} title={x.title}>
+              <dt>{x.label}</dt>
+              <dd>{x.value}</dd>
+            </div>
+          ))}
+        </dl>
       )}
-      {tx && <a className="wd-found-link" href={tx} target="_blank" rel="noreferrer">tx ↗</a>}
-      {f.alert_id ? <Link className="wd-found-link" to={`/admin/alerts/${f.alert_id}`}>alert →</Link> : null}
-    </p>
+      {(tx || f.alert_id) && (
+        <p className="wd-found-links">
+          {tx && <a href={tx} target="_blank" rel="noreferrer">Transaction ↗</a>}
+          {f.alert_id ? <Link to={`/admin/alerts/${f.alert_id}`}>The alert →</Link> : null}
+        </p>
+      )}
+    </Panel>
   );
 }
 
@@ -353,9 +375,11 @@ export function WalletKpis({ f, p, q, mode }: {
     // the closed count only when every completed position was graded.
     const across = closed > 0 && graded === closed && life.graded_tokens != null
       ? life.graded_tokens : null;
+    // The count is the figure; "across M tokens" its unit, a step down,
+    // so a hero tile at the KPI size holds it on one line.
     tiles.push({ k: "closed", key: true, label: "Completed positions",
                  value: across != null
-                   ? `${num(closed)} across ${num(across)} token${across === 1 ? "" : "s"}`
+                   ? <>{num(closed)}<small className="wd-fig-unit"> across {num(across)} token{across === 1 ? "" : "s"}</small></>
                    : num(closed),
                  sub: across != null ? undefined : (
                    <span className="wd-kpi-sub">
@@ -394,7 +418,10 @@ export function WalletKpis({ f, p, q, mode }: {
   return (
     <div className="wd-kpis">
       {!!keyTiles.length && (
-        <div className="wd-figs">
+        // `data-n`: how many key figures were measured, so the row is
+        // that many columns wide (a hole is never left for a figure the
+        // record could not produce).
+        <div className="wd-figs" data-n={keyTiles.length}>
           {keyTiles.map((t) => (
             <div className="wd-fig" key={t.k} title={t.hint}>
               <span className="wd-fig-label">{t.label}</span>
@@ -648,10 +675,13 @@ export function OpenPositions({ chain, rows, verified }: {
            note={verified ? undefined
              : "Built from the buys RayTrack saw; it does not see this wallet's sells, so not proof it still holds them."}>
       {!!shown.length && (
-        <Table
-          dense
-          head={["Token", verified ? "Value" : "If still held", "Unrealised", "ROI", "Avg entry MC", "MC now", "Age"]}
-          align={[undefined, "right", "right", "right", "right", "right", "right"]}
+        // Rows as cards (the redesign override, 2026-10-15; 175.jpg): the
+        // ROI beneath the unrealised figure it is the return of, and the
+        // average entry cap beside the cap now in one cell.
+        <div className="wd-rows"><Table
+          variant="cards"
+          head={["Token", verified ? "Value" : "If still held", "Unrealised", "Avg entry → MC now", "Age"]}
+          align={[undefined, "right", "right", "right", "right"]}
           rows={shown.map((r) => [
             <span title={r.discrepancy
               ? `Balance ${num(r.discrepancy.balance_qty)} vs ledger ${num(r.discrepancy.ledger_qty)}: ${r.discrepancy.why}`
@@ -663,18 +693,25 @@ export function OpenPositions({ chain, rows, verified }: {
               {usd(r.value_usd)}
             </span>,
             r.unrealised_usd != null ? (
-              <span>
-                <Money value={r.unrealised_usd} tone />
-                {r.cost_coverage != null && r.cost_coverage < 0.95 && (
-                  <span className="muted small"> on {Math.max(1, Math.round(r.cost_coverage * 100))}% costed</span>)}
+              <span className="pair">
+                <b><Money value={r.unrealised_usd} tone /></b>
+                {(r.roi_pct != null || (r.cost_coverage != null && r.cost_coverage < 0.95)) && (
+                  <span>
+                    {r.roi_pct != null ? pct(r.roi_pct) : ""}
+                    {r.cost_coverage != null && r.cost_coverage < 0.95
+                      && ` on ${Math.max(1, Math.round(r.cost_coverage * 100))}% costed`}
+                  </span>
+                )}
               </span>
             ) : <span className="muted" title={r.cost_why ?? undefined}>—</span>,
-            r.roi_pct != null ? pct(r.roi_pct) : "—",
-            <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />,
-            <Cap value={r.mcap_usd} basis="latest stored reading" />,
+            <span className="wd-mc">
+              <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} />
+              <span className="muted"> → </span>
+              <Cap value={r.mcap_usd} basis="latest stored reading" />
+            </span>,
             <span title={r.age_basis ?? undefined}>{dur(r.age_seconds)}</span>,
           ])}
-        />
+        /></div>
       )}
       {!!rest.length && (
         <p className="wd-rest">
@@ -891,6 +928,46 @@ function outcomeRow(chain: string, r: OutcomeRow, mc = true): React.ReactNode[] 
   return mc ? cells : cells.filter((_, i) => i !== MC_COL);
 }
 
+/** The wins & losses rows as cards (the redesign override, 2026-10-15;
+ *  175.jpg's paired values): the token with how long it was held beneath,
+ *  the capital, the realised result with its ROI beneath, and the average
+ *  entry -> exit caps -- four columns where the custom query's table has
+ *  six. The token's hover carries what else was measured, as there. */
+const WINS_HEAD = ["Token", "Capital", "Realised", "Avg entry → exit MC"];
+const WINS_ALIGN: ("left" | "right" | undefined)[] = [undefined, "right", "right", "right"];
+const WINS_MC = 3;
+
+function winRow(chain: string, r: OutcomeRow, mc: boolean): React.ReactNode[] {
+  const cells = [
+    <span className="pair" title={outcomeHover(r)}>
+      <b>
+        <TokenLink chain={chain} token={r.token} symbol={r.symbol} />
+        {r.still_open && (
+          <>{" "}<Badge tone="info" title="Part of this position is still open">part open</Badge></>
+        )}
+      </b>
+      {r.hold_seconds != null && <span>held {dur(r.hold_seconds)}</span>}
+    </span>,
+    <Money value={r.capital_usd} />,
+    <span className="pair" title={r.realised_state === "partial"
+      ? "Part of this position had no recorded cost, so the realised figure covers the priced share only."
+      : undefined}>
+      <b>
+        <Money value={r.realised_usd} tone />
+        {r.realised_state === "partial" && <i className="muted"> ~</i>}
+      </b>
+      {r.roi_pct != null && <span>{pct(r.roi_pct)}</span>}
+    </span>,
+    <span className="wd-mc">
+      <Cap value={r.entry_mcap} basis={r.entry_mcap_basis} kind={r.entry_mcap_kind ?? undefined} />
+      <span className="muted"> → </span>
+      <Cap value={r.exit_mcap} basis={r.exit_mcap_basis ?? "reading recorded at the sell"}
+           kind={r.exit_mcap_kind ?? undefined} />
+    </span>,
+  ];
+  return mc ? cells : cells.filter((_, i) => i !== WINS_MC);
+}
+
 /**
  * WINS & LOSSES on the page: ONE table, the five best then the five worst
  * realised round trips, each row the cumulative stored record. The custom
@@ -918,8 +995,12 @@ export function WinsLosses({ chain, o }: { chain: string; o: Intel["outcomes"] |
   return (
     <Panel title="Wins & losses"
            note={`${lead}.${mc ? " Market caps are averages on one supply;" : ""} Hover a token for what else was measured.`}>
-      <Table dense head={outcomeHead(mc)} align={outcomeAlign(mc)}
-             rows={[...wins, ...losses].map((r) => outcomeRow(chain, r, mc))} />
+      <div className="wd-rows">
+        <Table variant="cards"
+               head={mc ? WINS_HEAD : WINS_HEAD.filter((_, i) => i !== WINS_MC)}
+               align={mc ? WINS_ALIGN : WINS_ALIGN.filter((_, i) => i !== WINS_MC)}
+               rows={[...wins, ...losses].map((r) => winRow(chain, r, mc))} />
+      </div>
     </Panel>
   );
 }

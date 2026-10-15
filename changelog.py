@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.460",
+        "headline": "The wallet page redesigned: one hero card, then performance beside the reasons",
+        "changed": [
+            "A wallet's page opens with one large card: who it is, its verdict, four big figures (realised P&amp;L, win rate, completed positions across tokens, evidence), why it matters, and Track wallet / Run recent checkup.",
+            "Below it, the main column shows realised P&amp;L over time and the record for each window, then wins and losses; the side column shows why it qualified, how it was found and the Recent checkup. Everything else stays folded in Full analysis.",
+        ],
+    },
+    {
         "version": "2026.09.25.459",
         "headline": "Tokens redesigned: the token list is the workspace",
         "changed": [

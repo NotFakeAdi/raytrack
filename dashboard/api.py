@@ -3813,9 +3813,12 @@ def discovery_contracts(limit: int = Query(10, ge=1, le=100),
         # And what refuses a scan NOW (the Track D re-review, N3): the
         # rows' outcomes are each try's, so the page's "Blocked" tile read a
         # quota refusal of long ago as today's state. State only, no request.
+        # And how many of Rescan all's set the press would skip as refused
+        # now (a key nobody set): the button counts what it queues (H3).
         out = {**out, "failed_only": discovery_queue.failed_only_count(),
                "never_read": wallet_discovery.never_read_contracts(),
-               "blocked_now": scan_outcome.blocked_now()}
+               "blocked_now": scan_outcome.blocked_now(),
+               "refused_now": discovery_queue.refused_counts()}
     return out
 
 
@@ -3930,9 +3933,13 @@ async def discovery_queue_add(request: Request,
     # to 5,000) plus the freshness and walk reads -- on the loop the
     # webhook and the alert path share. `wake()` is thread-safe.
     import asyncio as _aio
+    # `skip_refused`: the page counts and sends only what the job can run
+    # now -- a chain refused by a key nobody set is skipped, by name (the
+    # qa-discovery audit, H3).
     out = await _aio.to_thread(discovery_queue.create_job, items,
                                all_contracts=everything,
-                               requested_by="dashboard")
+                               requested_by="dashboard",
+                               skip_refused=bool(body.get("skip_refused")))
     if not out.get("ok"):
         raise HTTPException(503, out.get("error") or "could not queue")
     return {**out, **(await _aio.to_thread(discovery_queue.status))}
@@ -3952,19 +3959,28 @@ def discovery_job_cancel(job_id: int,
 
 
 @router.post("/discovery/jobs/{job_id}/retry")
-def discovery_job_retry(job_id: int,
-                        authorization: str | None = Header(default=None)):
+async def discovery_job_retry(job_id: int, request: Request,
+                              authorization: str | None = Header(default=None)):
     """Resume a Rescan job: its retryable failures and cancelled contracts go
     back in the line with their attempts cleared, and a partial one gets
     back only what it is missing (its walk, or its holders). 409 while
-    another job is running."""
+    another job is running. `skip_refused` (the page's Retry) leaves the
+    rows on a chain refused now by a key nobody set as they are (M1)."""
     _auth(authorization)
     from services import discovery_queue
-    out = discovery_queue.retry(job_id)
+    try:
+        body = await request.json()
+    except Exception:                                        # noqa: BLE001
+        body = {}
+    import asyncio as _aio
+    out = await _aio.to_thread(
+        discovery_queue.retry, job_id,
+        skip_refused=bool((body or {}).get("skip_refused")
+                          if isinstance(body, dict) else False))
     if not out.get("ok"):
         raise HTTPException(int(out.get("status") or 404),
                             out.get("error") or "no such job")
-    return {**out, **discovery_queue.status()}
+    return {**out, **(await _aio.to_thread(discovery_queue.status))}
 
 
 @router.delete("/discovery/queue")

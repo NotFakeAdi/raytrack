@@ -74,6 +74,8 @@ export interface ChainSupport {
   loaded: boolean;
   /** The server's words for the feature ("" without one). */
   words: string;
+  /** The server's words for EVERY feature (Health names what cannot run). */
+  featureWords: Partial<Record<FeatureKey, string>>;
   cell: (r: ChainRow | undefined) => FeatureCell | undefined;
 }
 
@@ -83,14 +85,15 @@ export function useChainSupport(feature?: FeatureKey): ChainSupport {
   const cell = (r: ChainRow | undefined) =>
     (feature && r?.features ? r.features[feature] : undefined);
   const words = (feature && v.data?.features?.[feature]) || "";
+  const featureWords = v.data?.features ?? {};
   if (!rows) {
     return { shown: FALLBACK.map((key) => ({ key, name: key.toUpperCase() })),
-             hidden: [], unavailable: [], loaded: false, words, cell };
+             hidden: [], unavailable: [], loaded: false, words, featureWords, cell };
   }
   const hidden = rows.filter((r) => cell(r)?.state === "UNSUPPORTED");
   const shown = rows.filter((r) => cell(r)?.state !== "UNSUPPORTED");
   const unavailable = shown.filter((r) => cell(r)?.state === "UNAVAILABLE");
-  return { shown, hidden, unavailable, loaded: true, words, cell };
+  return { shown, hidden, unavailable, loaded: true, words, featureWords, cell };
 }
 
 /** The chain keys a page offers for `feature` (every chain without one). */

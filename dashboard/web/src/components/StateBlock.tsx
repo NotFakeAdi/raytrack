@@ -30,7 +30,9 @@ import { Icon, type IconName } from "../lib/icons";
 import { useSecondTick } from "../lib/ticker";
 import type { FailureCause } from "../lib/refresh";
 
-type Tone = "bad" | "warn" | "info" | "muted";
+// "ok" only for a NoticeBlock whose payload concluded success (a scan's
+// COMPLETE outcome); no read state below is ever ok.
+type Tone = "bad" | "warn" | "info" | "muted" | "ok";
 
 /** The raw text, folded. Nothing at all when there is none. */
 export function TechDetails({ text }: { text?: string | null }) {
@@ -50,7 +52,8 @@ function Block({ kind, tone, icon, title, children, actions, details, className 
   title: React.ReactNode;
   children?: React.ReactNode;
   actions?: React.ReactNode;
-  details?: string | null;
+  /** The raw text, folded; or a caller's own folded list (NoticeBlock). */
+  details?: React.ReactNode;
   className?: string;
 }) {
   return (
@@ -61,9 +64,39 @@ function Block({ kind, tone, icon, title, children, actions, details, className 
         <p className="sb-title">{title}</p>
         {children}
         {actions && <div className="sb-actions">{actions}</div>}
-        <TechDetails text={details} />
+        {typeof details === "string" || details == null
+          ? <TechDetails text={details as string | null | undefined} /> : details}
       </div>
     </div>
+  );
+}
+
+/**
+ * A state its PAYLOAD already explains in its own words, in the same shape
+ * as every block here: Discovery's scan outcomes (the Discovery adoption,
+ * 2026-10-15), whose badge and which-try lead the title, whose ONE served
+ * sentence (`scan_outcome.sentence`) is the line, and whose actions --
+ * Open saved result, Rescan -- sit under it. The caller picks the tone and
+ * the icon from the payload's code; nothing here classifies or rewords it.
+ * The raw details are folded like every block's (`details`: the raw text,
+ * or the caller's own collapsed list).
+ */
+export function NoticeBlock({ kind = "notice", tone, icon, title, children, actions,
+                              details, className }: {
+  kind?: string;
+  tone: Tone;
+  icon: IconName;
+  title: React.ReactNode;
+  children?: React.ReactNode;
+  actions?: React.ReactNode;
+  details?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <Block kind={kind} tone={tone} icon={icon} title={title} actions={actions}
+           details={details} className={className}>
+      {children}
+    </Block>
   );
 }
 
@@ -275,20 +308,23 @@ export function ProviderFailureBlock({ provider, state, reason, env, until, acti
   env?: string;
   /** Epoch SECONDS when calls resume (cooldown end, next probe). */
   until?: number | null;
-  /** Replaces the state's default action line. */
+  /** Replaces the state's default action line; `null` draws none, for a
+   *  `reason` that already says what to do (a served sentence: a second
+   *  "Set HELIUS_API_KEY" line under "Check Helius usage/quota" said the
+   *  action twice, the Discovery adoption). */
   action?: React.ReactNode;
   details?: string | null;
   onRetry?: () => void;
 }) {
   const s = PROVIDER_SAYS[state];
   const resume = until ? ` Calls resume at ${clockOf(until * 1000)}.` : "";
-  const act = action ?? (env && (state === "unavailable" || state === "exhausted")
-    ? `Set ${env} in Railway.` : s.act);
+  const act = action !== undefined ? action
+    : env && (state === "unavailable" || state === "exhausted") ? `Set ${env} in Railway.` : s.act;
   return (
     <Block kind="provider" tone={s.tone} icon="plug" title={`${provider} ${s.title}`}
            details={details} actions={<Retry onRetry={onRetry} />}>
       <p className="sb-line">{reason ?? s.why}{resume}</p>
-      <p className="sb-line sb-hint">{act}</p>
+      {act && <p className="sb-line sb-hint">{act}</p>}
     </Block>
   );
 }
@@ -439,7 +475,7 @@ export function describeFailure(error?: string | null, cause?: FailureCause): Fa
  * Technical details. A 200 that says `ok: false` passes its `refusal`: the
  * server's own reason is plain words, said as the server's.
  */
-export function ReadFailedBlock({ what, error, cause, refusal, onRetry }: {
+export function ReadFailedBlock({ what, error, cause, refusal, onRetry, title: said }: {
   /** The read, in the reader's words: "the token list". */
   what?: string;
   error?: string | null;
@@ -447,8 +483,11 @@ export function ReadFailedBlock({ what, error, cause, refusal, onRetry }: {
   /** A 200 `{ok: false, reason}`: the server could not read it, and said why. */
   refusal?: string;
   onRetry?: () => void;
+  /** The conclusion when what failed was an ACTION of ours, not a read
+   *  ("That scan could not be started"): "Could not load" would misname it. */
+  title?: string;
 }) {
-  const title = `Could not ${refusal !== undefined ? "read" : "load"} ${what ?? "this"}`;
+  const title = said ?? `Could not ${refusal !== undefined ? "read" : "load"} ${what ?? "this"}`;
   if (refusal !== undefined)
     return (
       <Block kind="refused-read" tone="warn" icon="alert" title={title}

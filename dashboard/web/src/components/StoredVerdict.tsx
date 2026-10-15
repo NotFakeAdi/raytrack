@@ -42,17 +42,23 @@ export function StoredVerdictChips({ v }: { v: StoredVerdict | null | undefined 
     );
   }
   const poor = v.concerns?.includes("POOR");
+  // Two axes that land on the SAME word are one chip (the qa-discovery
+  // audit, M8: "unproven / insufficient / unproven" stacked in one cell);
+  // its title names both.
+  const same = !!v.follow_state && !!v.trader_quality
+    && word(v.follow_state) === word(v.trader_quality);
   return (
     <span className="qchips">
       {v.follow_state && (
-        <Badge tone={FOLLOW_TONE[v.follow_state] ?? "muted"} title="Follow verdict">
+        <Badge tone={FOLLOW_TONE[v.follow_state] ?? "muted"}
+               title={same ? "Follow verdict and trader quality" : "Follow verdict"}>
           {word(v.follow_state)}
         </Badge>
       )}
       <VerdictChip label="Evidence" state={v.evidence_state}
                    tone={QUALITY_TONES.evidence[v.evidence_state ?? ""]}
                    why={v.why ? [v.why] : undefined} />
-      {v.trader_quality && (
+      {v.trader_quality && !same && (
         <VerdictChip label="Trader quality" state={v.trader_quality}
                      tone={QUALITY_TONES.quality[v.trader_quality]} />
       )}

@@ -58,7 +58,9 @@ export type Freshness = "loading" | "live" | "stale" | "error" | "empty";
  */
 export type FailureCause = number | "timeout" | "network" | "answer" | null;
 
-function causeOf(err: unknown): FailureCause {
+/** Exported for a page's own hand-made reads (Discovery's ledger, its
+ *  presses): one classifier, so a 503 there is the 503 it is here. */
+export function causeOf(err: unknown): FailureCause {
   if (err instanceof ApiError) return err.status;
   // `fetch` rejects with a TypeError when nothing answered; `res.json()`
   // with a SyntaxError when what answered was not JSON (an HTML error page).

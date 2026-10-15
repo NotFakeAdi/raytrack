@@ -694,7 +694,16 @@ def pipelines(state: dict) -> list[dict]:
             f"{rl * 100:.0f}% of DexScreener calls are failing; fallbacks "
             f"are answering", state.get("market"))
     else:
-        add("Market data", HEALTHY, state.get("market") or "answering")
+        # A sentence, never the raw counter (the qa-discovery audit, L6:
+        # "dexscreener 0/0" was the card's whole why). `api` is the usage
+        # table's last day; the process counters stay in `detail`.
+        calls = int(dex.get("calls") or 0) if isinstance(dex, dict) else 0
+        fails = int(dex.get("failures") or 0) if isinstance(dex, dict) else 0
+        add("Market data", HEALTHY,
+            (f"{calls - fails:,} of {calls:,} DexScreener reads answered in "
+             f"the last day") if calls
+            else "no DexScreener read in the last day, so nothing has failed",
+            state.get("market"))
 
     # --- explorers / wallet history ---------------------------------------
     # `explorer_health` returns a DICT once calls have been made and a plain

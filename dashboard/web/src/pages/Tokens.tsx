@@ -105,7 +105,18 @@ export function MarketBadge({ m }: { m?: MarketState | null }) {
   return <Badge tone={tone} title={title}>{label}</Badge>;
 }
 
-function Reading({ v, ts, fresh }: { v: number | null; ts: number | null; fresh?: string }) {
+/** A figure the row has no reading for at all is a quiet dash: the Data
+ *  column already says NO DATA once for the row, and four uppercase "NOT
+ *  MEASURED" pills beside it were a wall of grey as the page's main content
+ *  (the qa-discovery audit, M9). A reading that exists but lacks THIS field
+ *  still says so -- that is news about the reading. Unknown, never 0. */
+export function Unread({ why }: { why: string }) {
+  return <span className="muted unread" title={why} aria-label={why}>—</span>;
+}
+
+function Reading({ v, ts, fresh, none }: { v: number | null; ts: number | null; fresh?: string;
+                                           none?: boolean }) {
+  if (v == null && none) return <Unread why="No market reading for this token yet: not measured, not zero." />;
   if (v == null) return <DataState state="not_measured" />;
   return (
     <span title={ts ? `read ${ago(ts)} ago${fresh === "STALE" ? " — stale" : ""}` : undefined}
@@ -149,6 +160,8 @@ export default function Tokens() {
   });
   const sm = live.data?.summary;
 
+  // No reading at all: the state the Data column names NO DATA (or none).
+  const noReading = (t: T) => !t.market_state || t.market_state.state === "UNAVAILABLE";
   const columns: Column<T>[] = [
     { key: "token", label: "Token", orderKey: "token",
       cell: (t) => <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} /> },
@@ -165,7 +178,7 @@ export default function Tokens() {
       sort: (t) => t.mcap_usd,
       cell: (t) => (
         <span>
-          <Reading v={t.mcap_usd} ts={t.market_ts} fresh={t.market_freshness} />
+          <Reading v={t.mcap_usd} ts={t.market_ts} fresh={t.market_freshness} none={noReading(t)} />
           {t.mcap_measure === "fdv" && (
             <span className="muted small"
                   title="No market cap was reported for this reading; this is fully diluted value."> FDV</span>
@@ -173,12 +186,12 @@ export default function Tokens() {
         </span>
       ) },
     { key: "liquidity", label: "Liquidity", align: "right", sort: (t) => t.liquidity_usd,
-      cell: (t) => <Reading v={t.liquidity_usd} ts={t.market_ts} fresh={t.market_freshness} /> },
+      cell: (t) => <Reading v={t.liquidity_usd} ts={t.market_ts} fresh={t.market_freshness} none={noReading(t)} /> },
     { key: "volume", label: "Volume 24h", align: "right", sort: (t) => t.volume24h,
-      cell: (t) => <Reading v={t.volume24h} ts={t.market_ts} fresh={t.market_freshness} /> },
+      cell: (t) => <Reading v={t.volume24h} ts={t.market_ts} fresh={t.market_freshness} none={noReading(t)} /> },
     { key: "holders", label: "Holders", align: "right", orderKey: "holders",
       cell: (t) => t.holder_count != null ? num(t.holder_count)
-        : <DataState state="not_measured" note="Holders were never read for this token." /> },
+        : <Unread why="Holders were never read for this token: not measured, not zero." /> },
     { key: "alerts", label: "Alerts", align: "right", orderKey: "alerts",
       cell: (t) => (
         <b title={`dormant ${t.dormant} · fresh ${t.freshie} · whale ${t.whale}`}>{num(t.alerts)}</b>

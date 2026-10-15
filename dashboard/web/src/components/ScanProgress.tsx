@@ -23,12 +23,20 @@
 //   * the blocker is the most useful one the server names, in its sentence;
 //     the Helius advice appears ONLY when the server marks the evidence as
 //     Helius's, and names the env var, never a key;
-//   * the indicator animates only while work is live and stops under
-//     reduced motion (`.scan-progress` in styles.css).
+//   * the bar is the shared ProgressBar (the Discovery adoption,
+//     2026-10-15): the REAL fraction, its sheen only while work is live,
+//     none under reduced motion -- a single scan in flight is 0 of 1, never
+//     a sweep standing in for progress;
+//   * every outcome, blocker and refusal is a state block (StateBlock's
+//     NoticeBlock / ProviderFailureBlock): the served sentence is the line,
+//     the raw why folded under Technical details.
 
 import type { ReactNode } from "react";
 import { useSecondTick } from "../lib/ticker";
+import type { IconName } from "../lib/icons";
 import { dur } from "./WalletIntel";
+import { ProgressBar } from "./ProgressBar";
+import { NoticeBlock, ProviderFailureBlock, type ProviderState } from "./StateBlock";
 import { Badge, num, stamp } from "../lib/ui";
 
 /** One outcome in `services/scan_outcome`'s vocabulary. */
@@ -44,6 +52,11 @@ export interface ScanOutcome {
   /** THE line a person reads (`scan_outcome.sentence`): what happened, what
    *  was preserved, what to do. Absent on an older server. */
   sentence?: string;
+  /** The same line WITHOUT its action (`with_sentence`'s `fact`): what
+   *  happened and what was kept. A row on a chain refused NOW says the
+   *  refusal in the action's place -- "Rescan it in a moment" sat beside a
+   *  Rescan greyed for that refusal (the Discovery adoption, L1). */
+  fact?: string;
   /** How urgently a person is needed (`scan_outcome.severity`): critical
    *  (a key or an allowance), high (RayTrack's own failure), medium (worth
    *  retrying), low (permanent). Served with the sentence, never stored. */
@@ -78,6 +91,8 @@ export interface JobFailure {
   run_id?: number | null;
   /** The ONE sentence, said for a job (`discovery_queue._explain`). */
   sentence?: string | null;
+  /** That sentence without its action (see `ScanOutcome.fact`). */
+  fact?: string | null;
   severity?: Severity | null;
   /** The contract's saved result this failure left in place. */
   preserved_run_id?: number | null;
@@ -100,6 +115,10 @@ export interface RescanJob {
   /** What Retry would put back: retryable failures, partials, cancelled --
    *  never a permanent failure. */
   retryable?: number | null;
+  /** The rows Retry leaves as they are because their chain is refused NOW
+   *  by a key nobody set (`discovery_queue.refused_chains`): not in
+   *  `retryable`, said beside the button (the qa-discovery audit, M1). */
+  retry_held?: { count: number; chains: Record<string, string> } | null;
   finished_at?: number | null;
   elapsed_s?: number | null;
   total: number;
@@ -191,13 +210,30 @@ function Elapsed({ since, skew, mono = true }: {
 export const outcomeLine = (o: ScanOutcome) =>
   o.sentence ?? `${o.label ?? o.code}${o.why ? ` — ${o.why}` : ""}`;
 
+/** The outcome's FACT -- what happened, what was kept -- for a line that
+ *  says the action itself (a chain refused now). An older payload has no
+ *  `fact`: its whole sentence, never nothing. */
+export const factOf = (o: ScanOutcome) => o.fact ?? outcomeLine(o);
+
+/** Each outcome's icon in the state blocks' vocabulary (StateBlock.tsx): a
+ *  provider's refusal is the plug, a cooldown or a timeout the clock, a gap
+ *  the layers, an empty answer the search, a bad address the filter, and
+ *  our own failure the alert. */
+const OUTCOME_ICON: Record<string, IconName> = {
+  COMPLETE: "chart", EMPTY: "search", PARTIAL: "layers",
+  PROVIDER_RATE_LIMITED: "clock", QUOTA_OR_KEY: "plug", TIMEOUT: "clock",
+  INVALID_ADDRESS: "filter", UNSUPPORTED_CHAIN: "shield", INTERNAL_ERROR: "alert",
+  MALFORMED_RESPONSE: "alert", NOT_SAVED: "alert",
+};
+
 /** The raw details of an outcome, collapsed: the code, whether asking again
  *  can help, and the server's redacted why. Nothing here is a sentence a
- *  person has to read to know what to do. */
+ *  person has to read to know what to do. (`sb-tech`: the state blocks'
+ *  disclosure, so it reads as theirs.) */
 export function TechDetails({ o, extra }: { o?: ScanOutcome | null; extra?: ReactNode }) {
   if (!o && !extra) return null;
   return (
-    <details className="tech-details">
+    <details className="sb-tech tech-details">
       <summary>Technical details</summary>
       <dl>
         {o && <><dt>Outcome</dt><dd className="mono">{o.code}{o.label ? ` (${o.label})` : ""}</dd></>}
@@ -210,40 +246,105 @@ export function TechDetails({ o, extra }: { o?: ScanOutcome | null; extra?: Reac
   );
 }
 
-/** The blocker, in its sentence (the Helius advice only when the server
- *  says the evidence is Helius's), the raw why behind a disclosure. */
-export function BlockerLine({ b, lead }: { b: ScanOutcome; lead?: ReactNode }) {
+/** Why a Rescan is greyed on a chain refused NOW, in words: the button's
+ *  title AND a line on the row (the Discovery adoption, L3: the reason lived
+ *  only in a hover title, so a phone -- and anyone not hovering -- saw a
+ *  grey button and no reason). */
+/** A refusal in PLAIN words (the qa-discovery audit, M2-M4): "Helius not set
+ *  up", never "HELIUS_API_KEY not set" as a headline, a pill or a row tag --
+ *  the variable's NAME is said once, in the provider block's sentence and the
+ *  technical details. Helius's own refusals only on the payload's Helius
+ *  flag; anything else keeps its served words. */
+const KEY_NOT_SET = /\bnot set\b/i;
+export function refusedWords(b: ScanOutcome): string {
+  if (b.helius && b.code === "QUOTA_OR_KEY") {
+    if (b.retryable) return "Helius allowance used up";
+    return KEY_NOT_SET.test(`${b.why ?? ""} ${b.short ?? ""}`) ? "Helius not set up" : "Helius refused the key";
+  }
+  return b.short ?? b.label ?? "Refused now";
+}
+/** What the refusal waits for. A key nobody set does not RESET: "fixed or
+ *  resets" was the allowance's wording said of both (M3). */
+export function refusedUntil(b: ScanOutcome): string {
+  if (b.retryable) return "it resets";
+  return b.helius && KEY_NOT_SET.test(`${b.why ?? ""} ${b.short ?? ""}`) ? "it is set up" : "it is fixed";
+}
+export const refusedWhy = (b: ScanOutcome) =>
+  `a Rescan of this contract will not start until ${refusedUntil(b)}`;
+
+/** The present refusal, said on the row in its action's place (L1: "Rescan
+ *  it in a moment" beside a Rescan greyed for that very refusal). One open
+ *  result says it once; a LIST says it once above its rows and tags each
+ *  held row (`HeldTag`) -- the sentence under every Solana row was the same
+ *  fact eleven times on one screen (M3). */
+export function RefusedNow({ b }: { b: ScanOutcome }) {
   return (
-    <div className={`scan-blocker ${b.helius ? "helius" : ""}`} role="status">
-      <span><b>{lead ?? b.label ?? b.code}</b> — {outcomeLine(b)}</span>
-      {b.retry_at ? <span className="muted"> · next try {stamp(b.retry_at)}</span> : null}
-      {b.sentence && b.why ? <TechDetails o={b} /> : null}
-    </div>
+    <p className="sb-line refused-now">
+      <b>Now</b> {refusedWords(b)} — {refusedWhy(b)}.
+    </p>
   );
 }
 
-/** One outcome as a notice: its sentence first, actions beside it, the raw
- *  details collapsed. `tone` follows the code; `title` says which try. */
-export function OutcomeNotice({ o, title, actions, extra }: {
+/** A held row's few words beside its greyed Rescan: the reason without a
+ *  hover (a phone has none), short enough to repeat down a list. */
+export function HeldTag({ b }: { b: ScanOutcome }) {
+  return <span className="held-tag" title={`${refusedWords(b)} — ${refusedWhy(b)}`}>{refusedWords(b)}</span>;
+}
+
+/** A blocker -- what refuses a holder scan NOW (`blocked_now`), or what
+ *  holds the Rescan job (`job.blocker`) -- as a state block, its ONE
+ *  sentence the line and the next try beside it, the raw why folded. One
+ *  the payload marks as Helius's is a NAMED provider's (ProviderFailureBlock:
+ *  the allowance used up, the key not set, a cooldown, no answer); its
+ *  sentence already says what to do, so no second action line. Anything
+ *  else -- or a key Helius REFUSED, which "not set up" would misname --
+ *  keeps its own label. */
+export function BlockerBlock({ b }: { b: ScanOutcome }) {
+  const line = <>{outcomeLine(b)}{b.retry_at ? ` Next try ${stamp(b.retry_at)}.` : ""}</>;
+  const state: ProviderState | null = !b.helius ? null
+    : b.code === "QUOTA_OR_KEY"
+      ? (b.retryable ? "exhausted" : /\bnot set\b/i.test(b.why ?? "") ? "unavailable" : null)
+      : b.code === "PROVIDER_RATE_LIMITED" ? "rate_limited"
+        : b.code === "TIMEOUT" ? "failed" : null;
+  if (state)
+    return <ProviderFailureBlock provider="Helius" state={state} reason={line} action={null}
+                                 details={b.why ?? null} />;
+  const tone = OUTCOME_TONE[b.code] === "bad" ? "bad" : "warn";
+  return (
+    <NoticeBlock kind="blocker" tone={tone} icon={OUTCOME_ICON[b.code] ?? "alert"}
+                 title={b.label ?? b.code} details={b.why ?? null}>
+      <p className="sb-line">{line}</p>
+    </NoticeBlock>
+  );
+}
+
+/** One outcome as a state block: its badge and which try lead the title,
+ *  its ONE sentence is the line, its actions under it, the raw details
+ *  collapsed. `tone` and the icon follow the code; `title` says which try.
+ *  `now`: what refuses this contract's Rescan at this moment -- the line is
+ *  then the outcome's FACT and the refusal is said in its action's place
+ *  (the caller greys its Rescan). */
+export function OutcomeNotice({ o, title, actions, extra, now }: {
   o: ScanOutcome; title?: ReactNode; actions?: ReactNode; extra?: ReactNode;
+  now?: ScanOutcome | null;
 }) {
   const tone = OUTCOME_TONE[o.code] ?? "muted";
   return (
-    <div className={`outcome-notice tone-${tone}`} role="status">
-      <div className="outcome-notice-head">
-        <Badge tone={tone}>{o.label ?? o.code}</Badge>
-        {title ? <span className="outcome-notice-title">{title}</span> : null}
-        {actions ? <span className="outcome-notice-actions">{actions}</span> : null}
-      </div>
-      <p className="outcome-notice-text">{outcomeLine(o)}</p>
-      <TechDetails o={o} extra={extra} />
-    </div>
+    <NoticeBlock kind="outcome" tone={tone} icon={OUTCOME_ICON[o.code] ?? "alert"}
+                 className="outcome-notice"
+                 title={<><Badge tone={tone}>{o.label ?? o.code}</Badge>{title ? <> {title}</> : null}</>}
+                 actions={actions} details={<TechDetails o={o} extra={extra} />}>
+      <p className="sb-line">{now ? factOf(o) : outcomeLine(o)}</p>
+      {now && <RefusedNow b={now} />}
+    </NoticeBlock>
   );
 }
 
 /** A holder scan in flight: this page's press, or one the server says is
- *  running (pressed before a reload, or in another tab). One contract: the
- *  bar cannot say how far a single read has got, so it says it is moving. */
+ *  running (pressed before a reload, or in another tab). One contract, 0 of
+ *  1 done until it ends: the bar shows that real fraction (an empty track)
+ *  and never a sweep pretending to know how far one read has got -- the
+ *  pulsing dot and the elapsed clock say it is moving. */
 export function ScanLine({ name, chain, since, skew, stage }: {
   name: string; chain: string; since: number | null | undefined; skew: number; stage: string;
 }) {
@@ -252,11 +353,16 @@ export function ScanLine({ name, chain, since, skew, stage }: {
       <div className="scan-head">
         <span className="dot pulse ok" aria-hidden="true" />
         <b>{stage}</b> <span>{name}</span> <span className="muted small">{chain}</span>
-        <span className="muted small">
-          {" "}· started {stamp(since ?? null)} · <Elapsed since={since} skew={skew} /> elapsed · 0 of 1 done
+        {/* Each part its own phrase, no leading "·" to strand at the start
+            of a wrapped line on a phone (the qa-discovery audit, L2). */}
+        <span className="muted small scan-meta">
+          <span>started {stamp(since ?? null)}</span>
+          <span><Elapsed since={since} skew={skew} /> elapsed</span>
+          <span>0 of 1 done</span>
         </span>
       </div>
-      <div className="scan-bar indeterminate" aria-hidden="true"><span /></div>
+      <ProgressBar value={0} max={1} running size="sm" label={`${stage} ${name}`}
+                   valueText="0 of 1 contracts done, reading now" />
     </div>
   );
 }
@@ -285,7 +391,14 @@ export function JobProgress({ job, skew, busy, onCancel }: {
 }) {
   const st = String(job.state);
   const live = jobIsLive(job);
-  const pct = job.total > 0 ? Math.min(100, Math.round((job.processed / job.total) * 100)) : 0;
+  // FLOORED, as the bar's own figure is (ProgressBar): 199 of 200 was
+  // rounded to "100%" beside a job still running.
+  const pct = job.total > 0
+    ? (job.processed >= job.total ? 100 : Math.floor((job.processed / job.total) * 100)) : 0;
+  // The fill's status hue: done green, a gap or a pause amber, failed red;
+  // a live or cancelled job keeps the accent (cancelled is no success).
+  const barTone = st === "completed" ? "ok" : st === "partial" || st === "paused" ? "warn"
+    : st === "failed" ? "bad" : "accent";
   // A resumed job is timed from the resume (the server's `timed_from`), so
   // a retry the next morning never reads "1d elapsed".
   const began = job.timed_from ?? job.started_at ?? job.created_at ?? null;
@@ -330,20 +443,24 @@ export function JobProgress({ job, skew, busy, onCancel }: {
       </div>
 
       <div className="job-timeline">
-        <div className={`scan-bar job-bar ${live && st !== "paused" ? "moving" : ""}`}
-             role="progressbar" aria-valuemin={0} aria-valuemax={job.total}
-             aria-valuenow={job.processed}
-             aria-label={`${job.processed} of ${job.total} contracts processed`}>
-          <span style={{ transform: `scaleX(${pct / 100})` }} />
-        </div>
+        {/* The shared bar: processed / total, its sheen only while the job
+            is moving (never paused), none under reduced motion. */}
+        <ProgressBar value={job.processed} max={job.total} running={live && st !== "paused"}
+                     tone={barTone} label={`${job.kind === "SELECTED" ? "Rescan selected" : "Rescan all"} job #${job.id}`}
+                     valueText={`${num(job.processed)} of ${num(job.total)} contracts processed`} />
         <div className="job-axis small">
           <span>
             <span className="job-axis-label">{job.resumed_at ? "Resumed" : "Started"}</span>
             <b>{stamp(began)}</b>
           </span>
+          {/* A FINISHED job says what it processed, not "100%" in the
+              accent over an amber bar -- two status colours, and it read as
+              done for a job that ended 1 complete / 1 partial / 2 failed
+              (the qa-discovery audit, L1). */}
           <span className="job-axis-mid">
-            <span className="job-axis-label">Progress</span>
-            <b>{pct}%</b>
+            <span className="job-axis-label">{live ? "Progress" : "Processed"}</span>
+            {live ? <b>{pct}%</b>
+              : <b className="job-axis-done">{num(job.processed)} of {num(job.total)}</b>}
           </span>
           <span className="job-axis-end">
             <span className="job-axis-label">{live ? "ETA" : "Finished"}</span>
@@ -363,7 +480,10 @@ export function JobProgress({ job, skew, busy, onCancel }: {
         <span className={`job-chip ${job.failed ? "bad" : "zero"}`}>{num(job.failed)} failed</span>
         {live && <span className="job-chip info">{num(job.remaining)} waiting</span>}
         {!!job.cancelled && <span className="job-chip zero">{num(job.cancelled)} cancelled</span>}
-        {!!job.skipped && <span className="job-chip zero" title={skipped.map(([why, n]) => `${num(n ?? null)} ${why}`).join(" · ")}>{num(job.skipped)} skipped</span>}
+        {/* Skipped contracts never entered the job, so they are not part
+            of the bar's total: said apart (L2: 3 + 4 + 3 chips over a bar
+            of 7). */}
+        {!!job.skipped && <span className="job-chip zero job-chip-apart" title={skipped.map(([why, n]) => `${num(n ?? null)} ${why}`).join(" · ")}>{num(job.skipped)} skipped, not in the {num(job.total)}</span>}
       </div>
 
       <div className="job-stats">
@@ -392,7 +512,7 @@ export function JobProgress({ job, skew, busy, onCancel }: {
           {job.current.started_at ? <span className="muted"> · <Elapsed since={job.current.started_at} skew={skew} /></span> : null}
         </div>
       )}
-      {job.blocker && <BlockerLine b={job.blocker} />}
+      {job.blocker && <BlockerBlock b={job.blocker} />}
       {summary && <p className="scan-summary">{summary}</p>}
       {skipped.length > 0 && (
         <p className="muted small job-skipped">
@@ -426,7 +546,9 @@ const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2,
  *  is a PRESENT state, so what it counts is judged against `blocked_now`
  *  (`severityNow`), never a try's stored word alone. */
 export const SEVERITY_WORDS: [Severity, string, string, "bad" | "warn" | "muted", string][] = [
-  ["critical", "Blocked", "a key or an allowance refusing now — rescan once it is fixed or resets", "bad", "blocked"],
+  // The tile's hint when no chain is read as refusing NOW: each try's own
+  // refusal. A chain refused now replaces it with that refusal by name.
+  ["critical", "Blocked", "a key or an allowance refused the last try — rescan once it is fixed or resets", "bad", "blocked"],
   ["high", "RayTrack's error", "not saved, or failed inside RayTrack", "bad", "RayTrack's error"],
   ["medium", "Worth retrying", "refused, timed out, unreadable, or cut short", "warn", "worth retrying"],
   ["low", "Permanent", "a bad address or an unsupported chain — nothing to do now", "muted", "permanent"],
@@ -441,11 +563,15 @@ const sevOf = (it: AttentionItem): Severity =>
  *  retrying" though its Rescan would be refused. On a chain the server read
  *  (`blocked_now`): refused now -> Blocked (a permanent one stays
  *  permanent); answering now -> a Helius key/allowance refusal of the past
- *  is worth retrying. A chain not read keeps the try's word. */
+ *  is worth retrying. A chain not read keeps the try's word.
+ *  RayTrack's OWN failure (high: not saved, failed inside RayTrack) stays
+ *  RayTrack's under a refusal too (the Discovery adoption, L2): a store that
+ *  would not write is ours to fix whatever the allowance does, and counting
+ *  it under "Blocked" sent the owner to Helius for our bug. */
 export function severityNow(it: AttentionItem, now: BlockedNow | null | undefined): Severity {
   const stored = (it.outcome.severity ?? "medium") as Severity;
   if (!now || !(it.chain in now)) return stored;
-  if (now[it.chain]) return stored === "low" ? stored : "critical";
+  if (now[it.chain]) return stored === "low" || stored === "high" ? stored : "critical";
   return it.outcome.code === "QUOTA_OR_KEY" && it.outcome.helius ? "medium" : stored;
 }
 
@@ -473,29 +599,48 @@ export function AttentionSummary({ items, compact, onOpen, now = [] }: {
   if (compact) {
     const top = SEVERITY_WORDS.find(([k]) => n[k]);
     if (!top && !now.length) return null;
+    // ONE count and the most urgent part of it (the qa-discovery audit, M2):
+    // the pill repeated all four tiles and printed "HELIUS_API_KEY not set
+    // now" as headline content -- a three-line red blob on a phone. The
+    // tiles and the provider block are one click away. A refusal now that
+    // touches no listed contract is still said, in plain words (N3).
+    const split = now.length && !n.critical
+      ? now.map(refusedWords).join(" · ")
+      : top ? `${num(n[top[0]])} ${top[4]}${top[0] === "critical" && now.length ? " now" : ""}` : "";
     return (
       <button className={`attention-pill tone-${now.length ? "bad" : top![3]}`} onClick={onOpen}
               title="Jump to Needs attention">
-        {items.length
-          ? <>{num(items.length)} need{items.length === 1 ? "s" : ""} attention</>
-          : "Blocked now"}
-        <span className="attention-pill-split">
-          {[...now.map((b) => `${b.short ?? b.label ?? b.code}${items.length ? " now" : ""}`),
-            ...SEVERITY_WORDS.filter(([k]) => n[k]).map(([k, , , , short]) => `${num(n[k])} ${short}`)]
-            .join(" · ")}
+        <span className="attention-pill-head">
+          {items.length
+            ? <>{num(items.length)} need{items.length === 1 ? "s" : ""} attention</>
+            : "Blocked now"}
         </span>
+        {split && <span className="attention-pill-split">{split}</span>}
       </button>
     );
   }
   return (
     <div className="attention-sev" role="list" aria-label="Needs attention, by severity">
-      {SEVERITY_WORDS.map(([k, word, hint, tone]) => (
-        <div key={k} role="listitem" className={`sev-tile ${n[k] ? `tone-${tone}` : "zero"}`} title={hint}>
-          <b className="sev-count">{num(n[k] ?? 0)}</b>
-          <span className="sev-word">{word}</span>
-          <span className="sev-hint">{hint}</span>
-        </div>
-      ))}
+      {SEVERITY_WORDS.map(([k, word, hint, tone]) => {
+        // THE BLOCKED TILE SAYS WHAT BLOCKS (the Discovery adoption, L4):
+        // "Blocked · a key or an allowance refusing now" counted a timed-out
+        // Solana row beside "Timed out" and never named the refusal that
+        // moved it there. With a chain refused NOW it is "Blocked now" and
+        // names it; with none read as refusing, the count is each try's
+        // own refusal and says so -- never a present state it did not read.
+        const blocked = k === "critical" && !!n[k];
+        const w = blocked && now.length ? "Blocked now" : word;
+        const h = blocked && now.length
+          ? `${now.map(refusedWords).join(" · ")} — their Rescan waits until ${now.length === 1 ? refusedUntil(now[0]) : "each is fixed or resets"}`
+          : hint;
+        return (
+          <div key={k} role="listitem" className={`sev-tile ${n[k] ? `tone-${tone}` : "zero"}`} title={h}>
+            <b className="sev-count">{num(n[k] ?? 0)}</b>
+            <span className="sev-word">{w}</span>
+            <span className="sev-hint">{h}</span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -523,6 +668,12 @@ export function JobFailures({ items, job, busy, shown = 6, onRetry, onRescan, on
   const retryable = job ? (job.retryable ?? ((job.failed || 0) + (job.partial || 0) + (job.cancelled || 0))) : 0;
   const row = (it: AttentionItem) => {
     const refused = now?.[it.chain] ?? null;
+    // A key failure is not retried on a timer, but its sentence says "fix
+    // it, then rescan": the button is the "then".
+    const offered = it.outcome.retryable !== false || it.outcome.code === "QUOTA_OR_KEY";
+    // Its Rescan greyed by a refusal NOW: the row says that refusal in the
+    // action's place, as text (L1 / L3), and the try's fact before it.
+    const held = offered && !!refused;
     return (
     <li key={it.key} className="attention-item">
       <div className="attention-head">
@@ -537,17 +688,15 @@ export function JobFailures({ items, job, busy, shown = 6, onRetry, onRescan, on
             <button className="ghost tiny" onClick={() => onOpenRun(it.preserved_run_id!)}
                     title="The saved result this try left in place">Open saved result</button>
           ) : null}
-          {/* A key failure is not retried on a timer, but its sentence says
-              "fix it, then rescan": the button is the "then". */}
-          {(it.outcome.retryable !== false || it.outcome.code === "QUOTA_OR_KEY") && (
-            <button className="tiny" disabled={busy || !!refused} onClick={() => onRescan(it.chain, it.token)}
-                    title={refused
-                      ? `${refused.short ?? refused.label ?? "Refused now"} — a Rescan of this contract will not start until that is fixed or resets`
+          {held && refused && <HeldTag b={refused} />}
+          {offered && (
+            <button className="tiny" disabled={busy || held} onClick={() => onRescan(it.chain, it.token)}
+                    title={held && refused ? `${refusedWords(refused)} — ${refusedWhy(refused)}`
                       : "Scan this contract's holders again, now"}>Rescan</button>
           )}
         </span>
       </div>
-      <p className="attention-text">{outcomeLine(it.outcome)}</p>
+      <p className="attention-text">{held ? factOf(it.outcome) : outcomeLine(it.outcome)}</p>
       <TechDetails o={it.outcome} extra={<>
         {it.attempts ? <><dt>Attempts</dt><dd>{num(it.attempts)}</dd></> : null}
         {it.run_id ? <><dt>Run</dt><dd><button className="ghost tiny" onClick={() => onOpenRun(it.run_id!)}>Open run #{it.run_id}</button></dd></> : null}
@@ -556,6 +705,15 @@ export function JobFailures({ items, job, busy, shown = 6, onRetry, onRescan, on
     </li>
     );
   };
+  // Retry's N leaves out a chain refused NOW by a key nobody set (M1: "Retry
+  // 2" over a Solana row whose own Rescan was greyed): said, never offered.
+  // The press asks the server to skip them too (`skip_refused`).
+  const heldN = Math.min(job?.retry_held?.count ?? 0, retryable);
+  const canRetry = retryable - heldN;
+  const heldOn = Object.entries(job?.retry_held?.chains ?? {}).map(([c, short]) => {
+    const b = now?.[c];
+    return `${c}, ${b ? refusedWords(b) : short}`;
+  }).join("; ");
   const first = items.slice(0, shown);
   const rest = items.slice(shown);
   return (
@@ -563,13 +721,18 @@ export function JobFailures({ items, job, busy, shown = 6, onRetry, onRescan, on
       {job && !live && retryable > 0 && (
         <div className="attention-retry small">
           <span>
-            Rescan job #{job.id}: {num(retryable)} can be asked again (a permanent failure — a bad
-            address, an unsupported chain — is left as it is).
+            Rescan job #{job.id}: {canRetry > 0
+              ? <>{num(canRetry)} can be asked again</>
+              : <>nothing can be asked again now</>}
+            {heldN > 0 && <> · {num(heldN)} held ({heldOn})</>}
+            {" "}— a permanent failure (a bad address, an unsupported chain) is left as it is.
           </span>
-          <button className="primary tiny" disabled={busy} onClick={onRetry}
-                  title="Put the retryable failures and the cancelled contracts back in the line, attempts cleared; a partial one gets back only what it is missing (its top-traders walk, or its holders). A permanent failure stays as it is.">
-            Retry {num(retryable)}
-          </button>
+          {canRetry > 0 && (
+            <button className="primary tiny" disabled={busy} onClick={onRetry}
+                    title="Put the retryable failures and the cancelled contracts back in the line, attempts cleared; a partial one gets back only what it is missing (its top-traders walk, or its holders). A permanent failure stays as it is, and so does a contract on a chain that cannot be scanned now.">
+              Retry {num(canRetry)}
+            </button>
+          )}
         </div>
       )}
       <ul className="attention-list">{first.map(row)}</ul>

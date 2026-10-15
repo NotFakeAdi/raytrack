@@ -48,7 +48,7 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/Kpi.tsx` | The Command Centre instrument: value, `TrendChip` against the previous window, `Spark`, age, link |
 | `src/lib/providerhour.ts` | `hourWord`: a provider's last hour as ONE word (RATE LIMITED / FAILING / DEGRADED / OK) from calls already made (`/command` `providers` = `/health` `providers_1h`). The Command Centre's provider panel and the Providers verdict both read it. "Answering" is MEASURED -- called in the last hour, and it came back: the registry's keyless rows are always "ok", and Providers once said "All configured providers answering" over 5 of 5 calls refused (the adopt-system review). Not called is not judged, never answering |
 | `src/components/PageHeader.tsx` | The ONE page header (the 2026-10-14 UX brief): `h1`, ONE purpose line defaulting to the page's `purpose` in `nav.ts` (every primary page has one; none on a detail URL), `note` as an (i), `meta` (`HeadCount` + ONE `Freshly`), `actions`, `primary` last (first under 640px). Pages with a hand-written `.page-head` adopt it |
-| `src/components/StateBlock.tsx` | Every state a read can be in, one shape: Loading / Empty (what was checked) / Partial / Stale / ProviderFailure (a NAMED provider from a payload only) / Insufficient / ReadFailed, raw text folded under Technical details. `Body`, `Loading`, `StaleNote` and `Skeleton` render them; `describeFailure` classifies from `useLive`'s `cause` (status / timeout / network / answer), never from a server's detail text -- our 500 quoting a provider's 429 is OUR failure. Imports no `ui.tsx` |
+| `src/components/StateBlock.tsx` | Every state a read can be in, one shape: Loading / Empty (what was checked) / Partial / Stale / ProviderFailure (a NAMED provider from a payload only; `action={null}` when its `reason` already says what to do) / Insufficient / ReadFailed (`title` when an ACTION of ours failed), raw text folded under Technical details; `NoticeBlock` is the same shape for a state its payload explains in its own words (Discovery's scan outcomes), the caller's tone, icon and words. `Body`, `Loading`, `StaleNote` and `Skeleton` render them; `describeFailure` classifies from `useLive`'s `cause` (status / timeout / network / answer), never from a server's detail text -- our 500 quoting a provider's 429 is OUR failure. Imports no `ui.tsx` |
 | `src/components/SummaryTile.tsx` | `SummaryTile` (label, figure, ONE `basis` line, `DeltaChip` only for a known change, `term` tip, whole-tile link) in a `SummaryRow` that balances its columns from its own width: no holes. Not on the Command Centre |
 | `src/components/ProgressBar.tsx` | The real fraction (`scaleX`, never `width`), no fill when unknown, floored percent, `role="progressbar"`; the `--sheen` sweeps inside the fill only while `running`, none under reduced motion |
 | `src/components/Segmented.tsx` | A labelled segmented filter; `UrlSegmented` binds one to a URL key. Options can be disabled with a reason |
@@ -485,8 +485,8 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   that very try; `pressSeq` re-reads the open contract's row after every
   press. A plain visit opens the newest saved result (no URL write, no
   scroll; "Latest result"). Needs attention adds `never_read`, is ordered
-  `bySeverity`, and leads with `AttentionSummary` (also one line under the
-  header's purpose, `.sub.head-status`, that jumps there).
+  `bySeverity`, and leads with `AttentionSummary` (also the header's
+  `meta` pill, which jumps there).
   The re-review's rules (`test_review2_trackd_*`): "Latest result" is the
   RUN's label (`autoId`, still `recent[0]` of the first page), and a ?run=
   removed under the mounted page reopens the latest; a press refused with
@@ -498,6 +498,20 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   `severityNow` against the contracts read's `blocked_now`, said once as a
   "Now" line; `never_read: null` is said, never zero rows; every jump is
   `jumpTo` (the sticky bar MEASURED into `--stuck-top`, never a copied px).
+  The adoption (2026-10-15, `test_ux_discovery_adopts_...`,
+  `test_review3_trackd_*`): `PageHeader` (the registry's purpose, the long
+  words in `note`, Scan History an action, the attention pill in `meta`),
+  the scan form right under it as the primary action area; every outcome,
+  blocker and failure is a state block (`OutcomeNotice` = StateBlock's
+  `NoticeBlock`, `BlockerBlock` = `ProviderFailureBlock` only on the
+  payload's `helius` flag, `ReadFailedBlock` with `causeOf`, `EmptyBlock`,
+  `PartialBlock`); both bars are `ProgressBar` (one scan is 0 of 1, never a
+  sweep). A row (or an open result's notice) whose Rescan a refusal NOW
+  greys says the outcome's `fact` (`with_sentence` / `_explain`: the
+  sentence without its action) and then the refusal as TEXT (`RefusedNow`),
+  never "Rescan it in a moment" beside a grey button; RayTrack's own error
+  (high) stays RayTrack's under a refusal; the Blocked tile is "Blocked
+  now" naming the refusal, else "refused the last try".
 - **A Discovery run LEADS with "Good wallets from this play"**
   (`PlayGoodWallets`, from `run.wallet_check.good_wallets` -- `role`,
   `trader` figures, `position_usd`): the outcome line, then Top traders

@@ -230,7 +230,9 @@ watch's own state (`watch_state`) apart from `market_state`.
     env var NAME; the Helius advice only on Helius evidence; `gave_up` (a
     job row that ENDED) names the job's Retry, a waiting row "the job will
     retry". Readers attach it (`with_sentence`); it is never stored, so a
-    wording change reaches old rows. The page shows it; the raw why only in
+    wording change reaches old rows. Beside it rides `fact` (`act=False`:
+    what happened and what was kept, no action) for a reader that says
+    the action itself -- Discovery's row on a chain refused NOW. The page shows it; the raw why only in
     collapsed Technical details.
   - **The review's rules (each with a `test_review_trackd_*`).** A key the
     provider REFUSED ("invalid api key", a keyed 401/403) is never "not

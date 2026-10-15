@@ -8,6 +8,7 @@ import {
 import { PageHeader } from "../components/PageHeader";
 import { EmptyBlock } from "../components/StateBlock";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
+import { useChainSupport, type ChainRow, type FeatureCell, type FeatureKey } from "../components/ChainTabs";
 import { HeliusQuotaBlocks, heliusExhausted, heliusKeyName, type HeliusQuota,
          Verdict } from "./OpsCommon";
 
@@ -45,8 +46,47 @@ interface H {
   providers?: { helius_quota?: HeliusQuota };
 }
 
-/** Problems first: BLOCKED, then DEGRADED, then everything else. */
-const RANK: Record<string, number> = { BLOCKED: 0, DEGRADED: 1 };
+/** Problems first: BLOCKED, then DEGRADED (and a LIMITED chain), then
+ *  everything else. */
+const RANK: Record<string, number> = { BLOCKED: 0, DEGRADED: 1, LIMITED: 1 };
+
+/** WHAT A CHAIN CAN DO NOW (the qa-discovery audit, H4): Health read
+ *  "Every part of the system is working ... none degraded or blocked" and
+ *  "Solana HEALTHY · 9 capabilities" -- the static registry's list -- while
+ *  Providers said helius was not configured and Discovery refused every
+ *  Solana holder scan. A chain's card is judged from the capability map
+ *  (`coverage.chain_features`, `/chains`, the one map every chain control
+ *  reads): a feature built but UNAVAILABLE now makes it LIMITED and names
+ *  what cannot run and the key that would change it. UNSUPPORTED is no
+ *  fault (no code path there). Before the map answers nothing is claimed. */
+interface ChainNow { down: string[]; need: string; ok: number; built: number }
+const featureName = (w: string | undefined, k: string) =>
+  (w ?? k).replace(/\s*\(.*\)\s*$/, "");
+function chainNow(row: ChainRow | undefined,
+                  words: Partial<Record<FeatureKey, string>>): ChainNow | null {
+  if (!row?.features) return null;
+  const cells = Object.entries(row.features) as [FeatureKey, FeatureCell][];
+  const down = cells.filter(([, f]) => f.state === "UNAVAILABLE");
+  // The key that would change them ALL when there is one (Solana: the one
+  // Helius key), else each feature's first.
+  // A list of four alternatives is no instruction: past two, the map's own
+  // short words for the first feature ("no history provider configured").
+  const sets = down.map(([, f]) => f.env ?? []);
+  const common = sets.length ? sets[0].filter((e) => sets.every((s) => s.includes(e))) : [];
+  const env = common.length ? common : [...new Set(sets.map((s) => s[0]).filter(Boolean))];
+  const need = env.length && env.length <= 2 ? `needs ${env.join(" or ")}`
+    : (down[0]?.[1].short ?? "nothing configured serves them");
+  return {
+    down: down.map(([k]) => featureName(words[k], k)),
+    need,
+    ok: cells.filter(([, f]) => f.state === "OK").length,
+    built: cells.filter(([, f]) => f.state !== "UNSUPPORTED").length,
+  };
+}
+// What would change it FIRST, then the count, then the names: a card clamps
+// its line, and the key is what an operator acts on.
+const limitedWhy = (n: ChainNow) =>
+  `${n.need} · ${n.down.length} of ${n.built} features cannot run now: ${n.down.join(", ")}`;
 const byConcern = (a: Pipeline, b: Pipeline) =>
   (RANK[a.status] ?? 2) - (RANK[b.status] ?? 2);
 
@@ -68,9 +108,9 @@ function useDashboardRow(): { pipeline: Pipeline; stats: typeof liveStats;
           failing.map((r) => r.path.split("?")[0]).join(", ")}` }
     : stale.length
       ? { name: "Dashboard", status: "DEGRADED",
-          why: `${stale.length} live read(s) showing their last good answer after a failed refresh` }
+          why: `${stale.length} live read${stale.length === 1 ? " is" : "s are"} showing the last good answer after a failed refresh` }
       : { name: "Dashboard", status: "HEALTHY",
-          why: `${resources.length} live read(s) answering from this tab` };
+          why: `${resources.length} live read${resources.length === 1 ? "" : "s"} answering from this tab` };
   return { pipeline, stats: { ...liveStats }, resources };
 }
 
@@ -91,7 +131,7 @@ function ServiceCard({ name, status, why, detail }: {
 }) {
   const tone =
     status === "HEALTHY" ? "ok"
-      : status === "DEGRADED" ? "warn"
+      : status === "DEGRADED" || status === "LIMITED" ? "warn"
         : status === "PARTIAL" || status === "UNSUPPORTED" ? "muted"
           : "bad";
   return (
@@ -132,13 +172,21 @@ export default function Health() {
   // the verdict said "every part is working" directly above the block that
   // said Helius had no credits left. It is named in the conclusion too.
   const helius = heliusExhausted(live.data?.providers?.helius_quota);
+  // Each chain against the capability map (H4): a LIMITED chain is a part
+  // that needs attention too, named in the verdict.
+  const support = useChainSupport();
+  const nowOf = (key: string) => support.loaded
+    ? chainNow(support.shown.find((r) => r.key === key), support.featureWords) : null;
+  const limited = (live.data?.chains ?? [])
+    .map((c) => ({ c, n: nowOf(c.key) }))
+    .filter((x): x is { c: H["chains"][number]; n: ChainNow } => !!x.n && x.n.down.length > 0);
   // THIS DASHBOARD IS A PART TOO. `count` left it out, so with /health's
   // refreshes failing the header said STALE, the Dashboard card DEGRADED,
   // and the verdict -- amber, alert icon -- "Every part of the system is
   // working" over the line saying the reads had failed (the 2026-10-14 UX
   // brief's review, M1). When the server stops answering, the first thing
   // this page says must not be that everything works.
-  const count = concerns.length + helius.length + (dashBad ? 1 : 0);
+  const count = concerns.length + helius.length + limited.length + (dashBad ? 1 : 0);
   // The server's verdicts are its LAST GOOD answer while /health is stale.
   const lastGood = live.state === "stale";
 
@@ -160,12 +208,13 @@ export default function Health() {
       {pipelines && (
         <Verdict
           tone={overall === "BLOCKED" || helius.length ? "bad"
-            : overall === "DEGRADED" || dashBad ? "warn"
+            : overall === "DEGRADED" || dashBad || limited.length ? "warn"
               : overall === "HEALTHY" ? "ok" : "muted"}
           icon={count ? "alert" : "heart"}
           title={count
             ? `${count} part${count === 1 ? "" : "s"} of the system need${count === 1 ? "s" : ""} attention: ${
                 [...concerns.map((p) => p.name), ...helius.map(heliusKeyName),
+                 ...limited.map(({ c }) => c.name || c.key),
                  ...(dashBad ? ["This dashboard"] : [])].join(", ")}`
             : overall === "HEALTHY" ? "Every part of the system is working"
               : `System health: ${(overall ?? "unknown").toLowerCase()}`}>
@@ -175,6 +224,9 @@ export default function Health() {
           {concerns.length > 3 && (
             <p className="sb-line sb-hint">and {concerns.length - 3} more below.</p>
           )}
+          {limited.slice(0, Math.max(0, 3 - concerns.length)).map(({ c, n }) => (
+            <p key={c.key} className="sb-line"><b>{c.name || c.key}</b> {limitedWhy(n)}</p>
+          ))}
           {/* A used-up Helius key is NAMED in the title only: the provider
               block directly below says it in full, and a line here said the
               same thing again (the review, L6). */}
@@ -198,7 +250,10 @@ export default function Health() {
           cannot disagree. Problems first. */}
       {pipelines && (
         <Panel
-          title={`System health — ${live.data?.overall ?? "unknown"}`}
+          // The server's word covers its pipelines; a LIMITED chain below
+          // is not "HEALTHY" (H4).
+          title={`System health — ${live.data?.overall === "HEALTHY" && limited.length
+            ? "LIMITED" : live.data?.overall ?? "unknown"}`}
           // How a verdict is derived is the page header's note (said once).
           note="Each part of the system, and one sentence saying why."
         >
@@ -215,20 +270,26 @@ export default function Health() {
                 which folds them all into one "Wallet history" row. A chain
                 that cannot read wallets at all is a different fact from an
                 explorer having a bad minute, and §25 asks for both. */}
-            {(live.data?.chains ?? []).map((c) => (
-              <ServiceCard
-                key={`chain:${c.key}`}
-                name={c.name || c.key}
-                status={c.missing_signals?.length ? "PARTIAL" : "HEALTHY"}
-                why={
-                  c.missing_signals?.length
-                    ? `cannot look for: ${c.missing_signals.join(", ")}`
-                    : `${c.capabilities.length} capabilities · watching ${c.watching}`
-                }
-                detail={{ capabilities: c.capabilities,
-                          missing: c.missing_signals }}
-              />
-            ))}
+            {(live.data?.chains ?? []).map((c) => {
+              const n = nowOf(c.key);
+              return (
+                <ServiceCard
+                  key={`chain:${c.key}`}
+                  name={c.name || c.key}
+                  status={n?.down.length ? "LIMITED"
+                    : c.missing_signals?.length ? "PARTIAL" : "HEALTHY"}
+                  why={
+                    n?.down.length ? limitedWhy(n)
+                      : c.missing_signals?.length
+                        ? `cannot look for: ${c.missing_signals.join(", ")}`
+                        : n ? `${n.ok} of ${n.built} features working now · watching ${num(c.watching)}`
+                          : `watching ${num(c.watching)}`
+                  }
+                  detail={{ capabilities: c.capabilities,
+                            missing: c.missing_signals }}
+                />
+              );
+            })}
           </div>
         </Panel>
       )}

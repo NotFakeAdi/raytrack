@@ -24,11 +24,11 @@ import { ApiError, api } from "../lib/api";
 import { TrackButton } from "../components/TrackWalletModal";
 import { RosterWarnings, type RosterWarning } from "../components/RosterAction";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
-import { REFRESH, useLive, useRefresh, type Freshness } from "../lib/refresh";
+import { REFRESH, causeOf, useLive, useRefresh, type FailureCause, type Freshness } from "../lib/refresh";
 import { scrollBehavior } from "../lib/motion";
 import { useSearchParams } from "react-router-dom";
 import { Segmented, type SegOption } from "../components/Segmented";
-import { WalletActions, WalletRowActions } from "../components/WalletActions";
+import { WalletRowActions } from "../components/WalletActions";
 import { Who, type LedgerRun } from "./Scans";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
@@ -36,11 +36,13 @@ import { Kpi, dur } from "../components/WalletIntel";
 import { StoredVerdictChips, type StoredVerdict } from "../components/StoredVerdict";
 import type { FeatureCell } from "../components/ChainTabs";
 import {
-  AttentionSummary, BlockerLine, JobFailures, JobProgress, OUTCOME_TONE, OutcomeNotice, ScanLine,
-  TechDetails, bySeverity, jobIsLive, nameOf, severityNow,
+  AttentionSummary, BlockerBlock, JobFailures, JobProgress, OUTCOME_TONE, OutcomeNotice,
+  ScanLine, TechDetails, bySeverity, jobIsLive, nameOf, refusedWhy, refusedWords, severityNow,
   type AttentionItem, type BlockedNow, type LocalScan, type RescanJob, type RunningScan,
   type ScanOutcome,
 } from "../components/ScanProgress";
+import { PageHeader } from "../components/PageHeader";
+import { EmptyBlock, NoticeBlock, PartialBlock, ReadFailedBlock } from "../components/StateBlock";
 import { toast } from "../lib/toast";
 import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
@@ -202,6 +204,20 @@ interface NeverRead {
           outcome: ScanOutcome }[];
   total: number;
   permanent: number;
+}
+
+/** A chain's name in a sentence (the chip shows the key). */
+const CHAIN_WORD: Record<string, string> = {
+  solana: "Solana", ethereum: "Ethereum", base: "Base", bnb: "BNB Chain", robinhood: "Robinhood Chain",
+};
+
+/** Of Rescan all's set, how many the press skips NOW (`discovery_queue.
+ *  refused_counts`): listed rows and failed-only contracts on a chain
+ *  refused by a key nobody set, and that refusal's short words by chain. */
+interface RefusedCounts {
+  listed: number;
+  failed_only: number;
+  chains: Record<string, string>;
 }
 
 /** Scroll `el` into view BELOW the sticky top bar, whose bottom edge is
@@ -649,12 +665,16 @@ function WalletCheckPanel({ check, chain, runId, walk = false }: {
   const more = (check.good ?? 0) - good.length;
   const out = check.outcome;
   const roles = check.by_role;
+  // ONE vocabulary (the qa-discovery audit, M8: "14 waiting" beside "11
+  // pending" beside "11 still being analysed", and "3 judged" beside "0
+  // read"): a role's line is good of found, judged, and still being
+  // checked -- the outcome's words.
   const role = (k: "holders" | "traders", label: string) => {
     const r = roles?.[k];
     if (!r) return null;
-    return `${label}: ${num(r.found)} found · ${num(r.judged)} judged · ${num(r.good)} good`
-      + (r.pending ? ` · ${num(r.pending)} pending` : "")
-      + (r.insufficient ? ` · ${num(r.insufficient)} insufficient history` : "");
+    return `${label}: ${num(r.good)} good of ${num(r.found)} found · ${num(r.judged)} judged`
+      + (r.pending ? ` · ${num(r.pending)} still being checked` : "")
+      + (r.insufficient ? ` · ${num(r.insufficient)} with too little history` : "");
   };
   const roleLines = [
     check.mode !== "traders" ? role("holders", "Notable holders") : null,
@@ -679,28 +699,33 @@ function WalletCheckPanel({ check, chain, runId, walk = false }: {
           {!!check.overlap && ` · ${num(check.overlap)} found as both, judged once`}
         </p>
       )}
-      <p>
-        <b>{n(check.found)} found</b>
-        {(check.holders != null || check.traders != null) && (
-          <span className="muted"> ({n(check.holders)} holders, {n(check.traders)} traders)</span>
-        )}
-        {" · "}{n(check.read)} read
-        {" · "}<span title="In the history-reading line, not read yet. Not judged, never not good.">
-          {n(check.waiting)} waiting</span>
+      {/* THE HISTORY READS, said as what they are: a wallet can already be
+          judged from a record RayTrack held before this scan while this
+          scan's own read of it still waits -- "3 judged" beside "0 read"
+          was that, unlabelled (M8). Judged and good are the lines above. */}
+      <p className="small">
+        <span className="muted">History reads for this scan's {n(check.found)} wallets
+          {(check.holders != null || check.traders != null)
+            ? ` (${n(check.holders)} holders, ${n(check.traders)} traders)` : ""}:</span>{" "}
+        {n(check.read)} done
+        {" · "}<span title="In the history-reading line, not read yet. Never not good.">
+          {n(check.waiting)} in the line</span>
         {!!check.not_queued && (
           <span title="Never put in the history-reading line, so nothing has been read for these.">
             {" · "}{num(check.not_queued)} not queued</span>
         )}
-        {check.judged != null && <>{" · "}{num(check.judged)} judged</>}
-        {" · "}<b className={check.good ? "ok" : undefined}>{n(check.good)} good</b>
       </p>
       {good.length > 0 ? (
         <p className="small">
           {good.map((g, i) => {
             const w = typeof g === "string" ? g : g.wallet;
             const c = (typeof g === "string" ? null : g.chain) || chain;
-            const label = typeof g === "string" ? null : g.label;
             const reason = typeof g === "string" ? null : g.why;
+            // Not "consistent (consistent record across 15 tokens)" (M8):
+            // a label the reason already starts with is left out.
+            const raw = typeof g === "string" ? null : g.label;
+            const label = raw && reason
+              && reason.toLowerCase().startsWith(String(raw).replace(/_/g, " ").toLowerCase()) ? null : raw;
             const shown = label || reason;
             return (
               <span key={`${c}:${w}`} title={reason || undefined}>
@@ -790,22 +815,54 @@ function PlayGoodWallets({ check, chain, runId, walk = false }: {
   );
   // The member's warning under its reason: one kept under the rule read
   // as qualifying on its old reason alone (the review).
+  // The label is left out when the reason already starts with it (the
+  // qa-discovery audit, M6: "consistent · consistent record across 15
+  // tokens").
   const why = (g: { label?: string | null; why?: string | null;
-                    warnings?: RosterWarning[] | null }) => (
-    <span key="y" className="stack">
-      <span className="small" title={g.why ?? undefined}>
-        {g.label ? <b>{String(g.label).replace(/_/g, " ").toLowerCase()}</b> : null}
-        {g.label && g.why ? " · " : null}
-        {g.why ?? (g.label ? null : <span className="muted">on the good-wallet roster</span>)}
+                    warnings?: RosterWarning[] | null }) => {
+    const word = g.label ? String(g.label).replace(/_/g, " ").toLowerCase() : "";
+    const said = !!word && !!g.why && g.why.toLowerCase().startsWith(word);
+    return (
+      <span key="y" className="stack">
+        <span className="small" title={g.why ?? undefined}>
+          {word && !said ? <b>{word}</b> : null}
+          {word && !said && g.why ? " · " : null}
+          {g.why ?? (word ? null : <span className="muted">on the good-wallet roster</span>)}
+        </span>
+        <RosterWarnings warnings={g.warnings} />
       </span>
-      <RosterWarnings warnings={g.warnings} />
-    </span>
+    );
+  };
+  // A PHONE GETS A LIST (M6: at 375 "Why it qualified" and Track sat behind
+  // "2 more columns", so the decision needed sideways scrolling). The same
+  // wallets, figure, why and Track; the table shows on a wider page and
+  // this list on a narrow one, by a container query.
+  const cards = (rows: Exclude<GoodRef, string>[],
+                 figure: (g: Exclude<GoodRef, string>) => ReactNode) => (
+    <ul className="play-good-cards">
+      {rows.map((g) => {
+        const c = g.chain || chain;
+        return (
+          <li key={`${c}:${g.wallet}`}>
+            <div className="pg-head">
+              <WalletLink chain={c} address={g.wallet} from={from} />
+              {figure(g)}
+              <span className="pg-track"><TrackButton chain={c} address={g.wallet} /></span>
+            </div>
+            {why(g)}
+          </li>
+        );
+      })}
+    </ul>
   );
-  /** "None good yet — 4 still being checked" / "None of 12 passed". */
+  /** "None of 12 passed". While some are still being checked the division's
+   *  head says so ("0 good of 5 found · 5 still being checked") and the
+   *  outcome line above it: a third line saying it again, with an internal
+   *  rule as copy, was the M7 report. Waiting is never "not good". */
   const none = (k: "holders" | "traders") => {
     const r = check.by_role?.[k];
     if (!r) return "None good.";
-    if (r.pending) return `None good yet — ${num(r.pending)} still being checked (waiting is never "not good").`;
+    if (r.pending) return "";
     if (!r.found) return "None found to judge.";
     return `None of ${num(r.found)} passed the Good wallets rule${r.insufficient ? ` (${num(r.insufficient)} had too little history to judge)` : ""}.`;
   };
@@ -823,6 +880,7 @@ function PlayGoodWallets({ check, chain, runId, walk = false }: {
   return (
     <Panel title="Good wallets from this play"
            note="judged by the Good wallets rule — how a wallet was found never makes it good">
+      <div className="play-good">
       {out && (
         <p className="discovery-outcome">
           <b className={tone}>{out.text}</b>
@@ -835,7 +893,8 @@ function PlayGoodWallets({ check, chain, runId, walk = false }: {
       {showTraders && (
         <>
           {head("traders", "Top traders", traders.length)}
-          {traders.length ? (
+          {traders.length ? (<>
+            <div className="play-good-table">
             <Table
               dense
               head={["Wallet", "P&L on token", "P&L %", "Why it qualified", ""]}
@@ -853,14 +912,21 @@ function PlayGoodWallets({ check, chain, runId, walk = false }: {
                 ];
               })}
             />
-          ) : (
+            </div>
+            {cards(traders, (g) => g.trader
+              ? <span className="pg-fig"><GoodPnl t={g.trader} /> <GoodReturn t={g.trader} /></span>
+              : <span className="muted">not read</span>)}
+          </>) : (
             <>
               {/* The walk's state in its SENTENCE, the raw why folded (the
                   Track D review: "The walk: HeliusError: ..."). */}
-              <p className="muted small">{check.walk && check.walk.state !== "done"
-                && (check.walk.sentence || check.walk.why)
-                ? `${none("traders")} ${check.walk.sentence
-                    ?? `The walk: ${check.walk.why}.`}` : none("traders")}</p>
+              {(() => {
+                const line = (check.walk && check.walk.state !== "done"
+                  && (check.walk.sentence || check.walk.why)
+                  ? `${none("traders")} ${check.walk.sentence
+                      ?? `The walk: ${check.walk.why}.`}` : none("traders")).trim();
+                return line ? <p className="muted small">{line}</p> : null;
+              })()}
               {check.walk?.outcome && <TechDetails o={check.walk.outcome} />}
             </>
           )}
@@ -874,7 +940,8 @@ function PlayGoodWallets({ check, chain, runId, walk = false }: {
               {num(traders.filter((g) => g.also_holder).length)} more found both ways — listed once, under Top traders.
             </p>
           )}
-          {holders.length ? (
+          {holders.length ? (<>
+            <div className="play-good-table">
             <Table
               dense
               head={["Wallet", "Position", "Why it qualified", ""]}
@@ -890,12 +957,17 @@ function PlayGoodWallets({ check, chain, runId, walk = false }: {
                 ];
               })}
             />
-          ) : <p className="muted small">{none("holders")}</p>}
+            </div>
+            {cards(holders, (g) => g.position_usd != null
+              ? <span className="pg-fig">{usd(g.position_usd)}</span>
+              : <span className="muted">not read</span>)}
+          </>) : none("holders") ? <p className="muted small">{none("holders")}</p> : null}
         </>
       )}
       {more > 0 && (
         <p className="muted small">and {num(more)} more on <Link to="/admin/good-wallets">Good wallets</Link>.</p>
       )}
+      </div>
     </Panel>
   );
 }
@@ -989,9 +1061,12 @@ export default function Discovery() {
   // details" (Track D, 2026-10-14: "the raw exception only in collapsed
   // technical details"). A press refused before any run opened keeps its
   // outcome (`press`): its ONE sentence leads.
-  const [error, setError] = useState<{ what: string; raw: string } | null>(null);
+  // `cause` classifies it (`causeOf`, the live store's one classifier), so
+  // the block says "could not reach the server" or "the server failed" from
+  // the status -- never from the text, which may quote a provider.
+  const [error, setError] = useState<{ what: string; raw: string; cause: FailureCause } | null>(null);
   const fail = (what: string) => (e: unknown) =>
-    setError({ what, raw: e instanceof ApiError ? e.message : String(e) });
+    setError({ what, raw: e instanceof ApiError ? e.message : String(e), cause: causeOf(e) });
   // THE PRESS'S OWN ANSWER (the Track D review, D1): a press refused
   // BEFORE any run opened -- the Helius allowance used up, a malformed
   // address, a store that would not open a run -- records nothing, so the
@@ -1001,7 +1076,7 @@ export default function Discovery() {
   // none), `savedId` the saved result it opened (null = none).
   const [press, setPress] = useState<{
     chain: string; token: string; outcome: ScanOutcome | null; raw: string;
-    runId: number | null; savedId: number | null; at: number } | null>(null);
+    cause: FailureCause; runId: number | null; savedId: number | null; at: number } | null>(null);
   // Every press moves this, so the open contract's row is read again (D2:
   // a Rescan of the result already open re-opened the same id, nothing
   // re-read its row, and its new last try never showed).
@@ -1032,17 +1107,23 @@ export default function Discovery() {
   const [neverReadFailed, setNeverReadFailed] = useState(false);
   // What refuses a scan NOW (N3): the rows' outcomes are each try's.
   const [blockedNow, setBlockedNow] = useState<BlockedNow | null>(null);
+  // Of Rescan all's set, the contracts the press SKIPS now (a key nobody
+  // set: `discovery_queue.refused_counts`), so the button counts what it
+  // queues (the qa-discovery audit, H3). Null = not read: nothing claimed.
+  const [refusedNow, setRefusedNow] = useState<RefusedCounts | null>(null);
   const [recentOffset, setRecentOffset] = useUrlNumber("roff", 0);
   // WHEN the ledger was last read, and whether the latest read failed. The
   // failure was swallowed (`.catch(() => undefined)`), so a ledger that
   // never loaded rendered "Nothing scanned yet" -- a finding made out of
   // our own failure to read -- and one that stopped refreshing kept its
   // old rows with nothing saying so.
-  const [recentRead, setRecentRead] = useState<{ at: number | null; error: string | null }>(
-    { at: null, error: null });
+  const [recentRead, setRecentRead] = useState<{ at: number | null; error: string | null;
+                                                 cause: FailureCause }>(
+    { at: null, error: null, cause: null });
   const loadRecent = useCallback(() => {
     api.get<{ rows: ContractRow[]; total: number; failed_only?: number | null;
-              never_read?: NeverRead | null; blocked_now?: BlockedNow | null }>(
+              never_read?: NeverRead | null; blocked_now?: BlockedNow | null;
+              refused_now?: RefusedCounts | null }>(
       `/discovery/contracts?limit=${HISTORY_PAGE}&offset=${recentOffset}`)
       .then((d) => {
         setRecent(d.rows);
@@ -1051,10 +1132,11 @@ export default function Discovery() {
         setNeverRead(d.never_read ?? null);
         setNeverReadFailed(d.never_read === null);
         setBlockedNow(d.blocked_now ?? null);
-        setRecentRead({ at: Date.now(), error: null });
+        setRefusedNow(d.refused_now ?? null);
+        setRecentRead({ at: Date.now(), error: null, cause: null });
       })
       .catch((e) => setRecentRead((r) => ({
-        ...r, error: e instanceof ApiError ? e.message : String(e) })));
+        ...r, error: e instanceof ApiError ? e.message : String(e), cause: causeOf(e) })));
   }, [recentOffset]);
   const recentState = readState(recentRead);
   // "Refresh now" reaches this page too (.190): its reads are its own, not
@@ -1099,7 +1181,12 @@ export default function Discovery() {
       .get<Vocab>("/discovery/vocabulary")
       .then((v) => {
         setVocab(v);
-        const first = v.chains.find((c) => c.can_discover);
+        // The default is a chain that can scan NOW (the qa-discovery audit,
+        // M4: the select opened on "Solana (needs HELIUS_API_KEY)", the one
+        // offered chain that could not, with the main button greyed). A
+        // chain the URL names still wins; an older server has no cell.
+        const first = v.chains.find((c) => c.can_discover && (c.discover?.state ?? "OK") === "OK")
+          ?? v.chains.find((c) => c.can_discover);
         const asked = v.chains.find((c) => c.key === params.get("chain") && c.can_discover);
         if (asked) setChain(asked.key);
         else if (first) setChain(first.key);
@@ -1156,7 +1243,7 @@ export default function Discovery() {
         setWalletsRead({ at: Date.now(), error: null });
       } catch (e) {
         const msg = e instanceof ApiError ? e.message : String(e);
-        setError({ what: "This run's wallets could not be read", raw: msg });
+        setError({ what: "This run's wallets could not be read", raw: msg, cause: causeOf(e) });
         setWalletsRead((r) => ({ ...r, error: msg }));
       }
     },
@@ -1293,7 +1380,7 @@ export default function Discovery() {
       // a try that came back with no holders opens the contract's saved
       // result, this try beside it (the contract's read-back above).
       if (res.preserved_run_id != null) {
-        setPress({ chain: onChain, token, outcome: res.outcome ?? null, raw: "",
+        setPress({ chain: onChain, token, outcome: res.outcome ?? null, raw: "", cause: null,
                    runId: res.run_id ?? null, savedId: res.preserved_run_id,
                    at: Date.now() / 1000 });
       }
@@ -1310,7 +1397,7 @@ export default function Discovery() {
       const tried = typeof body?.run_id === "number" ? body.run_id : null;
       setPress({ chain: onChain, token,
                  outcome: (body?.outcome as ScanOutcome | undefined) ?? null,
-                 raw: e instanceof ApiError ? e.message : String(e),
+                 raw: e instanceof ApiError ? e.message : String(e), cause: causeOf(e),
                  runId: tried, savedId: kept, at: Date.now() / 1000 });
       // With neither, the sentence is drawn under the form and scrolled
       // into view (the effect on `press`, below) -- never off screen.
@@ -1363,6 +1450,22 @@ export default function Discovery() {
     !(localScan && s.token === localScan.token && s.chain === localScan.chain)
     && !(jobIsLive(job) && s.rescan_job === job?.id));
 
+  // WHAT A RESCAN FROM THIS LIST WOULD DO NOW (the qa-discovery audit, H3:
+  // Needs attention greyed every Solana Rescan as refused while this list
+  // offered the same press live, and Rescan all / Rescan selected counted
+  // and queued them). A row's own Rescan is greyed on a chain refused now
+  // (`blocked_now`, the press the server refuses before a run opens); the
+  // two bulk buttons leave out what the job would skip (`refused_now`: a key
+  // nobody set -- a used-up allowance is HELD by the job, not skipped).
+  const skipsNow = refusedNow?.chains ?? {};
+  const pickedRows = recent.filter((r) => picked.has(key(r)));
+  const pickedOk = pickedRows.filter((r) => !(r.chain in skipsNow));
+  const allListed = Math.max(0, recentTotal - (refusedNow?.listed ?? 0));
+  const allFailed = Math.max(0, failedOnly - (refusedNow?.failed_only ?? 0));
+  const allHeld = (refusedNow?.listed ?? 0) + (refusedNow?.failed_only ?? 0);
+  const blockedRows = Object.entries(blockedNow ?? {})
+    .filter((e): e is [string, ScanOutcome] => !!e[1] && recent.some((r) => r.chain === e[0]));
+
   const toggle = (k: string) =>
     setPicked((p) => {
       const n = new Set(p);
@@ -1374,11 +1477,13 @@ export default function Discovery() {
     setQueueBusy(true);
     setError(null);
     try {
+      // `skip_refused`: what a key nobody set refuses is left out, by name
+      // -- the button counted only the rest (the qa-discovery audit, H3).
       const body = all
-        ? { all: true }
-        : { items: recent.filter((r) => picked.has(key(r)))
+        ? { all: true, skip_refused: true }
+        : { items: pickedOk
               .map((r) => ({ chain: r.chain, token: r.token,
-                             symbol: r.symbol })) };
+                             symbol: r.symbol })), skip_refused: true };
       // ONE JOB (3.4): Rescan all and Rescan selected open -- or join --
       // the persistent job drawn below. What was skipped is said, by
       // reason, never silently dropped.
@@ -1420,7 +1525,9 @@ export default function Discovery() {
         // Each route spelled out: the QA audit matches a page's reads
         // against the mounted routes, and `${what}` matched none.
         what === "cancel" ? `/discovery/jobs/${job.id}/cancel`
-          : `/discovery/jobs/${job.id}/retry`, {});
+          : `/discovery/jobs/${job.id}/retry`,
+        // Retry leaves a chain refused now as it is (M1), as its N says.
+        what === "cancel" ? {} : { skip_refused: true });
       toast.ok(what === "cancel"
         ? `Rescan job #${job.id} cancelled: ${num(res.cancelled ?? 0)} waiting contracts stopped (kept, with the reason).`
         : `Rescan job #${job.id} resumed: ${num(res.rescans ?? res.requeued ?? 0)} contracts back in the line`
@@ -1473,7 +1580,7 @@ export default function Discovery() {
         add({ key: `job-${f.id}`, chain: f.chain, token: f.token, symbol: f.symbol,
               outcome: { code: f.code, label: f.label ?? undefined, why: f.why,
                          retryable: f.retryable, helius: f.helius,
-                         sentence: f.sentence ?? undefined,
+                         sentence: f.sentence ?? undefined, fact: f.fact ?? undefined,
                          severity: f.severity ?? undefined },
               source: `Rescan job #${job.id}`, attempts: f.attempts, run_id: f.run_id,
               preserved_run_id: f.preserved_run_id });
@@ -1566,30 +1673,33 @@ export default function Discovery() {
   const notResult = !!run && run.status !== "running" && !isWalk(run)
     && (run.status === "failed" || run.preserved_run_id != null);
 
+  // What refuses the OPEN run's Rescan now (`blocked_now`): its notices say
+  // the refusal in their action's place and grey their Rescan, as Needs
+  // attention's rows do -- the sibling of L1 / L3.
+  const refusedRun = run ? blockedNow?.[run.chain] ?? null : null;
+  const rescanWhy = refusedRun ? `${refusedWords(refusedRun)} — ${refusedWhy(refusedRun)}` : undefined;
+
   return (
     <>
-      <div className="page-head">
-        <h1>Discovery</h1>
-        <span className="sub">
-          Paste a contract to find the wallets worth tracking: its notable holders and its top
-          traders, each judged by the Good wallets rule. Every past run — Telegram /scan and
-          dashboard — is in{" "}
-          <a href="/admin/scans" onClick={(e) => { e.preventDefault(); nav("/admin/scans"); }}>Scan History</a>.
-        </span>
-        {/* STATUS FIRST (D10, 165.jpg): what needs a person, counted by
-            severity, one click from the list below. Nothing when nothing does. */}
-        {/* A second line under the purpose (`.sub`), never squeezed beside it. */}
-        {(attention.length > 0 || nowBlocked.length > 0) && (
-          <div className="sub head-status">
-            <AttentionSummary items={attention} compact now={nowBlocked}
-                              onOpen={() => jumpTo(attentionRef.current)} />
-          </div>
-        )}
-      </div>
+      {/* THE SHARED HEADER (the Discovery adoption, 2026-10-15): the title,
+          the registry's one-line purpose, the longer explanation one hover
+          away, Scan History as the secondary action. The scan form right
+          under it is the page's primary action area. */}
+      <PageHeader
+        note="Paste a contract to find the wallets worth tracking: its notable holders and its top traders, each judged by the Good wallets rule. Every past run — Telegram /scan and dashboard — is in Scan History."
+        meta={(attention.length > 0 || nowBlocked.length > 0) ? (
+          // STATUS FIRST (D10, 165.jpg): what needs a person, counted by
+          // severity, one click from the list below. Nothing when nothing does.
+          <AttentionSummary items={attention} compact now={nowBlocked}
+                            onOpen={() => jumpTo(attentionRef.current)} />
+        ) : undefined}
+        actions={<Link className="button-link" to="/admin/scans">Scan History</Link>}
+      />
 
       <StaleNote reads={[
         { what: "the scanned-contracts ledger", state: recentState,
-          updatedAt: recentRead.at, error: recentRead.error, reload: loadRecent },
+          updatedAt: recentRead.at, error: recentRead.error, cause: recentRead.cause,
+          reload: loadRecent },
         { what: "the re-scan queue", ...queue },
         ...(run ? [{ what: `run #${run.id}'s wallets`, state: readState(walletsRead),
                      updatedAt: walletsRead.at, error: walletsRead.error,
@@ -1612,7 +1722,9 @@ export default function Discovery() {
               <option key={c.key} value={c.key}
                       title={c.discover?.state === "UNAVAILABLE" ? (c.discover.why ?? undefined) : undefined}>
                 {c.name}
-                {c.discover?.state === "UNAVAILABLE" ? ` (${c.discover.short ?? "unavailable"})` : ""}
+                {/* Plain words in the control; the variable is in the line
+                    under the form and this option's title (M4). */}
+                {c.discover?.state === "UNAVAILABLE" ? " — not set up" : ""}
               </option>
             ))}
           </select>
@@ -1682,16 +1794,34 @@ export default function Discovery() {
 
         {/* §38: a chain that cannot answer says so, rather than returning an
             empty list that reads as "no good wallets here". */}
+        {/* A chain offered but not set up says so ON the page, not only in
+            the greyed button's hover title, which a phone never shows (M4). */}
+        {selected && selected.can_discover && keyless && (
+          <NoticeBlock kind="chain-unavailable" tone="warn" icon="plug" className="form-state"
+                       title={`${selected.name} cannot be scanned right now`}>
+            <p className="sb-line">
+              {selected.discover?.why
+                ? `${selected.discover.why.charAt(0).toUpperCase()}${selected.discover.why.slice(1)}.`
+                : `Nothing configured on the server serves it.`}
+              {offered.some((c) => c.discover?.state === "OK")
+                ? ` Pick ${offered.filter((c) => c.discover?.state === "OK").map((c) => c.name).join(" or ")} to scan now.`
+                : ""}
+            </p>
+          </NoticeBlock>
+        )}
         {selected && !selected.can_discover && (
-          <div className="gap-note">
-            {selected.discover?.why ?? (
-              `${selected.name} cannot supply wallet history on a free provider, so `
-              + `there would be nothing to judge. Missing: `
-              + `${selected.missing.join(", ") || "wallet history"}.`)}
-          </div>
+          <NoticeBlock kind="chain-refused" tone="warn" icon="plug" className="form-state"
+                       title={`${selected.name} cannot be scanned right now`}>
+            <p className="sb-line">
+              {selected.discover?.why ?? (
+                `${selected.name} cannot supply wallet history on a free provider, so `
+                + `there would be nothing to judge. Missing: `
+                + `${selected.missing.join(", ") || "wallet history"}.`)}
+            </p>
+          </NoticeBlock>
         )}
         {notOffered.length > 0 && (
-          <p className="muted small" style={{ margin: "6px 0 0" }}>
+          <p className="muted small not-offered">
             Not offered here:{" "}
             <span className="chain-note" tabIndex={0}
                   title={notOffered.map((c) => `${c.name}: ${c.discover?.why ?? "no discovery path"}`).join("\n")}>
@@ -1709,11 +1839,16 @@ export default function Discovery() {
                              title={<>That scan of {pressName} did not start</>}
                              extra={<><dt>Server said</dt><dd><code>{press.raw}</code></dd></>} />
             ) : (
-              <ErrorNote what="That scan could not be started." raw={press.raw} />
+              <ReadFailedBlock title="That scan could not be started" error={press.raw}
+                               cause={press.cause} />
             )}
           </div>
         )}
-        {error && <ErrorNote what={`${error.what}.`} raw={error.raw} />}
+        {error && (
+          <div className="form-state">
+            <ReadFailedBlock title={error.what} error={error.raw} cause={error.cause} />
+          </div>
+        )}
       </Panel>
 
       {/* 2. THE WORK IN FLIGHT (3.3): a scan pressed here or running on the
@@ -1721,8 +1856,11 @@ export default function Discovery() {
           read of the ONE queue poll, so a reload, another tab or a restart
           shows the same job and never a dead one running. */}
       {moving && (
-        <Panel title="Scan progress"
-               note={jobIsLive(job) ? "live — from the server's rows on every read" : undefined}>
+        // A job that has ENDED stays a day as the "Last job", never under
+        // "Scan progress" with a full bar (the qa-discovery audit, L1); and
+        // the note is the reader's word, not the implementation's (L2).
+        <Panel title={localScan || serverScans.length || jobIsLive(job) ? "Scan progress" : "Last job"}
+               note={jobIsLive(job) ? "updates as it runs" : undefined}>
           <div className="progress-stack">
             {localScan && (
               <ScanLine name={`${localScan.token.slice(0, 4)}…${localScan.token.slice(-4)}`}
@@ -1781,8 +1919,10 @@ export default function Discovery() {
                     {run.source === "TELEGRAM" ? "Telegram" : "Dashboard"}
                   </Badge>
                 )}{" "}
+                {/* "by" never strands at a line end without its user (the
+                    qa-discovery audit, L3). */}
                 {!isWalk(run) && run.source === "TELEGRAM" && (
-                  <span className="small dim">by <Who r={run as unknown as LedgerRun} /></span>
+                  <span className="small dim run-by">by <Who r={run as unknown as LedgerRun} /></span>
                 )}
               </h2>
               {/* A walk is the top-30 read OF A SCAN: it says so and goes
@@ -1801,19 +1941,27 @@ export default function Discovery() {
                   )}
                 </p>
               )}
+              {/* L3: the address and its Copy are one unit (on a phone the
+                  address shortens, never leaving "copy" alone on a line), and
+                  the market figures are phrases with no leading "·" to start
+                  a wrapped line. */}
               <div className="addr">
                 <Chain chain={run.chain} />
-                <code>{run.token}</code>
-                <Copy value={run.token} />
-                {typeof run.token_context?.mcap === "number" && (
-                  <span className="small dim">MC {usd(run.token_context.mcap as number)}</span>
-                )}
-                {typeof run.token_context?.liquidity === "number" && (
-                  <span className="small dim">· Liq {usd(run.token_context.liquidity as number)}</span>
-                )}
-                {typeof run.token_context?.holders === "number" && (
-                  <span className="small dim">· {num(run.token_context.holders as number)} holders</span>
-                )}
+                <span className="addr-ca">
+                  <code title={run.token}>{run.token}</code>
+                  <Copy value={run.token} />
+                </span>
+                <span className="small dim scan-meta">
+                  {typeof run.token_context?.mcap === "number" && (
+                    <span>MC {usd(run.token_context.mcap as number)}</span>
+                  )}
+                  {typeof run.token_context?.liquidity === "number" && (
+                    <span>Liq {usd(run.token_context.liquidity as number)}</span>
+                  )}
+                  {typeof run.token_context?.holders === "number" && (
+                    <span>{num(run.token_context.holders as number)} holders</span>
+                  )}
+                </span>
               </div>
             </div>
             <div className="detail-actions">
@@ -1863,12 +2011,13 @@ export default function Discovery() {
                                </button>
                              ) : null}
                              {run.outcome.retryable !== false && (
-                               <button className="tiny" disabled={busy}
+                               <button className="tiny" disabled={busy || !!refusedRun} title={rescanWhy}
                                        onClick={() => discover({ chain: run.chain, token: run.token })}>
                                  Rescan
                                </button>
                              )}
-                           </>} />
+                           </>}
+                           now={run.outcome.retryable !== false ? refusedRun : null} />
           )}
           {!notResult && run.outcome && run.status !== "running"
             && !["COMPLETE"].includes(run.outcome.code) && (
@@ -1888,15 +2037,18 @@ export default function Discovery() {
                                  </button>
                                )}
                                {press.outcome.retryable !== false && (
-                                 <button className="tiny" disabled={busy}
+                                 <button className="tiny" disabled={busy || !!refusedRun} title={rescanWhy}
                                          onClick={() => discover({ chain: run.chain, token: run.token })}>
                                    Rescan
                                  </button>
                                )}
-                             </>} />
+                             </>}
+                             now={press.outcome.retryable !== false ? refusedRun : null} />
             ) : (
-              <ErrorNote what="Your rescan just now could not be started; this saved result was kept."
-                         raw={press.raw} />
+              <div className="outcome-notice">
+                <ReadFailedBlock title="Your rescan just now could not be started; this saved result was kept"
+                                 error={press.raw} cause={press.cause} />
+              </div>
             )
           )}
           {lastTry && lastTry.status !== "running" && lastTry.outcome && (
@@ -1907,12 +2059,13 @@ export default function Discovery() {
                                Open that try
                              </button>
                              {lastTry.outcome.retryable !== false && (
-                               <button className="tiny" disabled={busy}
+                               <button className="tiny" disabled={busy || !!refusedRun} title={rescanWhy}
                                        onClick={() => discover({ chain: run.chain, token: run.token })}>
                                  Rescan
                                </button>
                              )}
-                           </>} />
+                           </>}
+                           now={lastTry.outcome.retryable !== false ? refusedRun : null} />
           )}
           {lastTry && lastTry.status === "running" && (
             <p className="muted small">
@@ -1979,32 +2132,37 @@ export default function Discovery() {
                    hint="made money by a margin on a real size — realised, never a paper gain" />
             </div>
           ) : (
-          <div className="kpi-strip" style={{ marginBottom: 10 }}>
-            <Kpi label="Top holders read"
-                 value={run.holders_read != null ? num(run.holders_read)
-                   : run.stages?.stage1_holders != null ? num(run.stages.stage1_holders) : "not recorded"}
-                 hint="the holders the scan read for this contract (top 50)" />
-            <Kpi label="Top wallets" value={notableCount != null ? num(notableCount)
-                   : run.notable != null ? num(run.notable) : "not recorded"}
-                 hint="freshie, dormant, whale — or $100K+ in the wallet, the holding or stablecoins" />
-            <Kpi label="Enriched" value={run.enriched != null ? num(run.enriched) : "not recorded"}
-                 hint="profiled from RayTrack's records; their trade history is queued for reading" />
+          // THE SCAN AS ONE FUNNEL SENTENCE (the qa-discovery audit, M8: seven
+          // raw counter tiles led the section -- the brief's "group them into
+          // a meaning"). Each figure keeps its definition one hover away, and
+          // null is "this run never recorded it", never 0.
+          <p className="run-funnel">
+            <span title="the holders the scan read for this contract (top 50)">
+              <b>{run.holders_read != null ? num(run.holders_read)
+                : run.stages?.stage1_holders != null ? num(run.stages.stage1_holders) : "not recorded"}</b>{" "}
+              top holders read</span>
+            {" → "}
+            <span title="freshie, dormant, whale — or $100K+ in the wallet, the holding or stablecoins">
+              <b>{notableCount != null ? num(notableCount)
+                : run.notable != null ? num(run.notable) : "not recorded"}</b> kept as top wallets</span>
             {run.usable != null ? (
-              <Kpi label="Usable" value={num(run.usable)}
-                   hint="top wallets with enough history to judge" />
+              <span className="muted">
+                {" "}(<span title="top wallets with enough history to judge">{num(run.usable)} with enough history to judge</span>,{" "}
+                <span title="top wallets RayTrack has too few of its own sightings of to judge yet">
+                  {run.needs_evidence != null ? num(run.needs_evidence) : "not recorded"} needing more evidence</span>)
+              </span>
             ) : (
-              <Kpi label="Not excluded (old run)" value={num(run.qualified)}
-                   hint="this run predates the usable / needs-evidence split, so this is the old combined count" />
+              <span className="muted" title="this run predates the usable / needs-evidence split, so this is the old combined count">
+                {" "}({num(run.qualified)} not excluded — an older run)</span>
             )}
-            {/* Null is "this run never measured it", never 0. */}
-            <Kpi label="Needs evidence"
-                 value={run.needs_evidence != null ? num(run.needs_evidence) : "not recorded"}
-                 hint="top wallets RayTrack has too few of its own sightings of to judge yet" />
-            <Kpi label="Excluded" value={num(run.excluded)}
-                 hint="a filter rejected these — exchange, pool, bot, dust" />
-            <Kpi label="Discarded" value={run.not_notable != null ? num(run.not_notable) : "not recorded"}
-                 hint="under $100K in wallet, holding and stables, and not a freshie, dormant wallet or whale — never enriched" />
-          </div>
+            <span className="muted">
+              {" · "}<span title="a filter rejected these — exchange, pool, bot, dust">{num(run.excluded)} excluded by a filter</span>
+              {" · "}<span title="under $100K in wallet, holding and stables, and not a freshie, dormant wallet or whale — never enriched">
+                {run.not_notable != null ? num(run.not_notable) : "not recorded"} not notable</span>
+              {" · "}<span title="profiled from RayTrack's records; their trade history is queued for reading">
+                {run.enriched != null ? num(run.enriched) : "not recorded"} enriched</span>
+            </span>
+          </p>
           )}
 
           {run.wallet_check && (
@@ -2098,10 +2256,19 @@ export default function Discovery() {
                         ? (w.evidence?.missing ?? []).join(", ")
                         : "nothing named — every input this score reads was present"}
                     </div>
-                    <div style={{ marginTop: 10, paddingTop: 8, borderTop: "1px solid var(--line-soft)" }}>
-                      <WalletActions chain={w.chain} address={w.wallet}
-                                     compare={{ on: false, toggle: () => nav(
-                                       `/admin/compare?w=${top.map((x) => `${x.chain}:${x.wallet}`).join(",")}`) }} />
+                    {/* OPEN + ••• and Compare, never the full WalletActions
+                        row: its eleven controls were 573px in a 356px card,
+                        so card #1's "txt copy explorer compare" was drawn
+                        under card #2's buttons and a phone scrolled the whole
+                        page sideways to 613px (the qa-discovery audit, H1/H2).
+                        The rest sit in the row menu, as on every table. */}
+                    <div className="cand-actions">
+                      <WalletRowActions chain={w.chain} address={w.wallet} />
+                      <button className="tiny" title="compare the top candidates side by side"
+                              onClick={() => nav(
+                                `/admin/compare?w=${top.map((x) => `${x.chain}:${x.wallet}`).join(",")}`)}>
+                        compare
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -2123,7 +2290,9 @@ export default function Discovery() {
                   {" "}· a <span className="src-tag">tagged</span> figure comes from the scan, not the ledger
                 </span>
               </div>
-              <div className="kpi-strip">
+              {/* The labels wrap here (the qa-discovery audit, L4: "AVG
+                  ENTRY MC · THIS T…" at 375); the shared strip clamps them. */}
+              <div className="kpi-strip rec-strip">
                 <Kpi label="Avg entry MC · this token"
                      value={records.summary.avg_entry_mcap != null
                        ? usd(records.summary.avg_entry_mcap)
@@ -2279,21 +2448,15 @@ export default function Discovery() {
       )}
       {!run && (
         <Panel title="Latest result">
-          <div className="empty-explained">
-            {/* Only the list's first page opens the latest by itself. */}
-            <p className="empty-title">{recent[0] && !recentOffset ? "Opening the latest result…" : "No contract open."}</p>
-            <p>
-              Scan one above, or open one you scanned before — its good wallets from the play
-              show here first, the rest of its wallets one click below them.
-            </p>
-            {recent[0] && (
-              <p>
-                <button onClick={() => openRun(recent[0].id)}>
-                  Open the latest: {nameOf(recent[0])}
-                </button>
-              </p>
-            )}
-          </div>
+          {/* Only the list's first page opens the latest by itself. */}
+          <EmptyBlock
+            title={recent[0] && !recentOffset ? "Opening the latest result…" : "No contract open."}
+            why="Scan one above, or open one you scanned before — its good wallets from the play show here first, the rest of its wallets one click below them."
+            action={recent[0] ? (
+              <button onClick={() => openRun(recent[0].id)}>
+                Open the latest: {nameOf(recent[0])}
+              </button>
+            ) : undefined} />
         </Panel>
       )}
 
@@ -2309,10 +2472,10 @@ export default function Discovery() {
               below count each listed contract against it. */}
           {nowBlocked.length > 0 && (
             <div className="attention-now">
-              {nowBlocked.map((b, i) => <BlockerLine key={i} b={b} lead="Now" />)}
+              {nowBlocked.map((b, i) => <BlockerBlock key={i} b={b} />)}
             </div>
           )}
-          {attention.length > 0 && <AttentionSummary items={attention} />}
+          {attention.length > 0 && <AttentionSummary items={attention} now={nowBlocked} />}
           <JobFailures items={attention} job={showJob ? job : null} busy={queueBusy || busy}
                        onRetry={() => jobAction("retry")}
                        onRescan={(c, t) => discover({ chain: c, token: t })}
@@ -2325,11 +2488,15 @@ export default function Discovery() {
             </p>
           )}
           {neverReadFailed && (
-            <p className="gap-note">
-              The contracts whose every scan failed could not be read just now, so any of them
-              are missing from this list — it is not "none failed".{" "}
-              <Link to="/admin/scans?result=false">Scan History</Link> lists each failed try.
-            </p>
+            <div className="attention-partial">
+              <PartialBlock
+                title="The contracts whose every scan failed could not be read just now"
+                read={["each scanned contract's last try", ...(job ? ["the Rescan job"] : [])]}
+                failed={["the contracts whose every scan failed"]}
+                note={<>Any of them are missing from this list — it is not "none failed".{" "}
+                  <Link to="/admin/scans?result=false">Scan History</Link> lists each failed try.</>}
+                onRetry={loadRecent} />
+            </div>
           )}
         </Panel>
       )}
@@ -2345,12 +2512,15 @@ export default function Discovery() {
               ONE background job: holders again, then each top-traders walk
               behind every person's, one at a time; a contract rescanned
               recently with a complete result is skipped and said. */}
-          <button disabled={queueBusy || picked.size === 0}
-                  title="Rescan the ticked contracts as one background job, one at a time"
+          <button disabled={queueBusy || pickedOk.length === 0}
+                  title={"Rescan the ticked contracts as one background job, one at a time"
+                    + (pickedRows.length > pickedOk.length
+                      ? ` — ${num(pickedRows.length - pickedOk.length)} ticked on a chain that cannot be scanned now are left out`
+                      : "")}
                   onClick={() => enqueue(false)}>
-            Rescan {picked.size || ""} selected
+            Rescan {pickedOk.length || ""} selected
           </button>
-          <button className="primary" disabled={queueBusy || recentTotal + failedOnly === 0}
+          <button className="primary" disabled={queueBusy || allListed + allFailed === 0}
                   title={`Rescan every previously scanned contract as one background job — one scan every ${
                     queue.data?.gap_seconds ?? 20}s, so it costs no burst; its holders, then its top traders. `
                     + `Also takes contracts whose every scan failed for a reason worth retrying (a used-up allowance, a refusal, a timeout). `
@@ -2360,10 +2530,7 @@ export default function Discovery() {
                       : "recently with a complete result. ")
                     + `${jobIsLive(job) ? "A job is running: pressing again adds to it." : ""}`}
                   onClick={() => enqueue(true)}>
-            {jobIsLive(job) ? "Rescan all (add to job)" : "Rescan all"}{" "}
-            {failedOnly
-              ? (recentTotal ? `${num(recentTotal)} + ${num(failedOnly)} failed` : `${num(failedOnly)} failed`)
-              : num(recentTotal)}
+            {jobIsLive(job) ? "Add all to the job" : "Rescan all"} · {num(allListed + allFailed)}
           </button>
           <Pager offset={recentOffset} limit={HISTORY_PAGE}
                  total={recentTotal} onOffset={setRecentOffset} />
@@ -2372,36 +2539,89 @@ export default function Discovery() {
         {/* Loading is a skeleton and a failed FIRST read is an error with a
             retry -- never the empty sentence, which is a claim that nothing
             was ever scanned. */}
+        {/* WHAT RESCAN ALL TAKES, in words (L8: "Rescan all 12 + 4 failed"
+            never said what the second number was), and what cannot be
+            rescanned now, once for the list (H3) -- never per row. */}
+        {recentState !== "loading" && recentState !== "error" && (allFailed > 0 || allHeld > 0 || blockedRows.length > 0) && (
+          <p className="rescan-scope">
+            Rescan all asks again for {num(allListed + allFailed)} contract{allListed + allFailed === 1 ? "" : "s"}
+            {allFailed > 0 ? <>: {num(allListed)} listed here and {num(allFailed)} whose every scan
+              failed (under Needs attention)</> : ""}.
+            {blockedRows.map(([c, b]) => (
+              <span key={c}>
+                {" "}{CHAIN_WORD[c] ?? c}: {refusedWords(b)}, so its rows cannot be rescanned now
+                {c in skipsNow ? " and Rescan all leaves them out" : " — Rescan all holds them until it resets"}.
+              </span>
+            ))}
+          </p>
+        )}
         {recentState === "loading" ? <Skeleton rows={5} /> : recentState === "error" ? (
-          <div className="load-error">
-            <p>Could not read the scanned-contracts ledger.</p>
-            <button className="ghost tiny" onClick={loadRecent}>Retry</button>
-            <details>
-              <summary>Technical details</summary>
-              <code>{recentRead.error}</code>
-            </details>
-          </div>
+          <ReadFailedBlock what="the scanned-contracts ledger" error={recentRead.error}
+                           cause={recentRead.cause} onRetry={loadRecent} />
+        ) : recent.length === 0 ? (
+          // The read SUCCEEDED with no row. Contracts whose every scan
+          // failed have none, so they are said, never "nothing scanned";
+          // and a page past the last row is that, never an empty ledger.
+          recentTotal > 0 ? (
+            <EmptyBlock title="No contract on this page."
+                        why={`The ledger holds ${num(recentTotal)}; the pager goes back to them.`}
+                        at={recentRead.at} />
+          ) : (
+            <EmptyBlock
+              title={failedOnly || (neverRead?.total ?? 0) ? "No contract has a saved result yet." : "Nothing scanned yet."}
+              checked="every contract scanned from Telegram or here"
+              why={failedOnly || (neverRead?.total ?? 0)
+                ? "No scan has saved holders yet — the failed ones are under Needs attention, and Rescan all asks again for the ones worth retrying."
+                : "Paste a contract above, or /scan one in Telegram."}
+              at={recentRead.at} />
+          )
         ) : <Table
+          // THE ROW'S IDENTITY AND ITS TWO ACTIONS ARE ONE PINNED CELL (the
+          // qa-discovery audit, M12: at 768 and 375 Open and Rescan -- the
+          // only actions -- sat behind "4 more columns", and the squeezed
+          // last column stacked them, 89px a row for one line of content).
+          // The tick, the contract, its chain, then Open / Rescan under it;
+          // the rest scrolls beside it.
+          stickyFirst
           head={[
-            <input key="all" type="checkbox" aria-label="select every row"
-                   checked={recent.length > 0
-                     && recent.every((r) => picked.has(key(r)))}
-                   onChange={(e) => setPicked(e.target.checked
-                     ? new Set(recent.map(key)) : new Set())} />,
-            "Token", "Chain", "Last scanned", "By", "Scans", "Top wallets", ""]}
+            <span key="all" className="ps-id-head">
+              <input type="checkbox" aria-label="select every row"
+                     checked={recent.length > 0
+                       && recent.every((r) => picked.has(key(r)))}
+                     onChange={(e) => setPicked(e.target.checked
+                       ? new Set(recent.map(key)) : new Set())} />
+              Contract
+            </span>,
+            "Last scanned", "Top wallets", "Scans", "By"]}
           empty="Nothing scanned yet. Paste a contract above, or /scan one in Telegram."
           rows={recent.map((r) => [
-            <input key="s" type="checkbox"
-                   aria-label={`select ${r.symbol || r.token}`}
-                   checked={picked.has(key(r))}
-                   onChange={() => toggle(key(r))} />,
-            <span key="t" title={r.token}>
-              {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
-              <span className="muted small mono">{r.token.slice(0, 4)}…{r.token.slice(-4)}</span>
-              {run?.chain === r.chain && run?.token === r.token && (
-                <Badge key="o" tone="info">open</Badge>)}
+            <span key="t" className="ps-id">
+              <span className="ps-name">
+                <input type="checkbox"
+                       aria-label={`select ${r.symbol || r.token}`}
+                       checked={picked.has(key(r))}
+                       onChange={() => toggle(key(r))} />
+                <span title={r.token}>
+                  {r.symbol ? <b>${r.symbol}</b> : <span className="muted">unnamed</span>}{" "}
+                  <span className={`muted small mono${r.symbol ? " ps-ca" : ""}`}>{r.token.slice(0, 4)}…{r.token.slice(-4)}</span>
+                </span>
+                <Chain chain={r.chain} />
+                {run?.chain === r.chain && run?.token === r.token && (
+                  <Badge tone="info">open</Badge>)}
+              </span>
+              <span className="ps-acts">
+                <button className="tiny" onClick={() => openRun(r.id)}>Open</button>
+                {/* A fresh holder scan of the same contract: a new run, the old
+                    one kept. It reads the holders again, so it is a button. */}
+                <button className="tiny" disabled={busy || !!blockedNow?.[r.chain]}
+                        title={blockedNow?.[r.chain]
+                          ? `${refusedWords(blockedNow[r.chain]!)} — ${refusedWhy(blockedNow[r.chain]!)}`
+                          : "Scan this contract's holders again, now"}
+                        onClick={() => discover({ chain: r.chain, token: r.token })}>
+                  {busy && ca === r.token ? "scanning…" : "↻ Rescan"}
+                </button>
+              </span>
             </span>,
-            <Chain key="c" chain={r.chain} />,
             // ITS OUTCOME (3.2): the shown scan's when it is not a plain
             // complete read (empty, partial), and a NEWER attempt that did
             // not finish -- refused, timed out, or running now -- so the
@@ -2427,11 +2647,6 @@ export default function Discovery() {
                 </span>
               )}
             </span>,
-            <span key="b">{r.walk_only ? "Top traders walk"
-              : r.source === "TELEGRAM"
-                ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
-            <span key="sc" title={r.walks ? `${r.walks} top-traders walk${r.walks === 1 ? "" : "s"} beside ${r.walk_only ? "no holder scan" : "these scans"}` : undefined}>
-              {num(r.scans ?? 1)}</span>,
             // A contract only ever WALKED was never holder-scanned: it has
             // no top wallets to rank, which is not "not ranked".
             r.walk_only
@@ -2439,33 +2654,15 @@ export default function Discovery() {
               : r.notable != null
                 ? <b key="n">{num(r.notable)}</b>
                 : <span key="n" className="muted small" title="Recorded before the top-wallet rule — rescan to rank">not ranked</span>,
-            <span key="o" className="row">
-              <button onClick={() => openRun(r.id)}>Open</button>
-              {/* A fresh holder scan of the same contract: a new run, the old
-                  one kept. It reads the holders again, so it is a button. */}
-              <button disabled={busy} title="Scan this contract's holders again, now"
-                      onClick={() => discover({ chain: r.chain, token: r.token })}>
-                {busy && ca === r.token ? "scanning…" : "↻ Rescan"}
-              </button>
-            </span>,
+            <span key="sc" title={r.walks ? `${r.walks} top-traders walk${r.walks === 1 ? "" : "s"} beside ${r.walk_only ? "no holder scan" : "these scans"}` : undefined}>
+              {num(r.scans ?? 1)}</span>,
+            <span key="b">{r.walk_only ? "Top traders walk"
+              : r.source === "TELEGRAM"
+                ? <>Telegram · <Who r={r as unknown as LedgerRun} /></> : "Dashboard"}</span>,
           ])}
         />}
       </Panel>
     </>
-  );
-}
-
-/** A failure of this page's own reads or actions: what failed in a
- *  sentence, the raw text behind "Technical details". */
-function ErrorNote({ what, raw }: { what: string; raw: string }) {
-  return (
-    <div className="load-error">
-      <p>{what}</p>
-      <details>
-        <summary>Technical details</summary>
-        <code>{raw}</code>
-      </details>
-    </div>
   );
 }
 
@@ -2578,13 +2775,14 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
       {/* THE WALK'S FAILURE IN ITS SENTENCE (the Track D review, D7: the
           raw why was the message); the raw text only in technical details. */}
       {d.state === "failed" && (
-        <div className="outcome-notice tone-bad" role="status">
-          <p className="outcome-notice-text">
-            {d.sentence ?? "The top-traders walk failed."} A failed read is not a
-            finding — nothing is said about who traded this token.
+        <NoticeBlock kind="walk-failed" tone="bad" icon="alert" className="outcome-notice"
+                     title="The top-traders walk failed"
+                     details={<TechDetails o={d.outcome ?? { code: "INTERNAL_ERROR", why: d.why }} />}>
+          {d.sentence && <p className="sb-line">{d.sentence}</p>}
+          <p className="sb-line sb-hint">
+            A failed read is not a finding — nothing is said about who traded this token.
           </p>
-          <TechDetails o={d.outcome ?? { code: "INTERNAL_ERROR", why: d.why }} />
-        </div>
+        </NoticeBlock>
       )}
       {d.state === "done" && cov && (
         <p className="muted small" style={{ margin: "0 0 8px" }}>

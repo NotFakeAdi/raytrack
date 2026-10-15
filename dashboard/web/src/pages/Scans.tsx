@@ -146,12 +146,17 @@ export default function Scans() {
                         at={live.updatedAt} />
           ) : (
             <Table
-              head={["Run", "When", "Source", "User", "Token", "CA", "Chain", "Status",
-                     "Holders read", "Notable", "Categories", "Took", "What changed"]}
-              // Counts line up on the right; "What changed" wraps rather
-              // than widening a thirteen-column table.
-              align={[, , , , , , , , "right", "right", , "right"]}
-              wrap={[, , , , , , , , , , , , true]}
+              // WHAT AND HOW IT ENDED FIRST (the qa-discovery audit, M11: 13
+              // columns put "What changed" behind a sideways scroll at 1440,
+              // and on a phone Token, Chain and Status -- the outcome -- sat
+              // behind "9 more columns" while Run, When, Source and User took
+              // the width). Nine now: the token with its address, chain and
+              // outcome lead; the run number rides with When, Source with
+              // User, holders read with Notable.
+              head={["Token", "Chain", "Status", "When", "By", "Top wallets",
+                     "Categories", "What changed", "Took"]}
+              align={[, , , , , "right", , , "right"]}
+              wrap={[, , , , , , , true]}
               label="Scan history; scrolls to show every column"
               // Every run opens on its run page -- a walk too: the page reads
               // `run.kind` and heads a walk as the walk of its scan, with its
@@ -159,24 +164,38 @@ export default function Scans() {
               // good wallets now, not walks: the 2026-10-14 report.)
               onRow={(i) => nav(`/admin/discovery?run=${d.scans[i].id}`)}
               rows={d.scans.map((s) => [
-                `#${s.id}`,
-                `${ago(s.started_at)} ago`,
-                <Badge key="s" tone={s.source === "TELEGRAM" ? "info" : "muted"}>
-                  {s.source === "TELEGRAM" ? "Telegram"
-                    : s.source === "TOPTRADERS" ? "Top traders" : "Dashboard"}</Badge>,
-                <Who key="w" r={s} />,
-                <TokenLink key="t" chain={s.chain} token={s.token} symbol={s.symbol} />,
-                <span key="ca" className="mono small muted" title={s.token}>{short(s.token, 4, 4)}</span>,
+                // A token with no symbol is its address ONCE (L5: the cell
+                // repeated the truncated contract beside a CA column).
+                <span key="t" className="stack">
+                  <TokenLink chain={s.chain} token={s.token} symbol={s.symbol} />
+                  {s.symbol && <span className="mono small muted" title={s.token}>{short(s.token, 4, 4)}</span>}
+                </span>,
                 <Chain key="c" chain={s.chain} />,
                 // THE OUTCOME'S WORD, its sentence on hover (the Track D
                 // review, D7: this printed the raw exception cut at 28
                 // characters). The raw text is on the run's page, folded.
                 <Status key="st" s={s} />,
-                s.holders_read != null ? num(s.holders_read) : <span className="muted">not read</span>,
-                s.notable != null ? num(s.notable) : <span className="muted">not recorded</span>,
+                <span key="when" className="stack">
+                  <span>{ago(s.started_at)} ago</span>
+                  <span className="muted small">run #{s.id}</span>
+                </span>,
+                <span key="by">
+                  {s.source === "TELEGRAM" ? <>Telegram · <Who r={s} /></>
+                    : s.source === "TOPTRADERS" ? "Top traders" : "Dashboard"}
+                </span>,
+                // ONE quiet dash for a figure the run never recorded (L5:
+                // "not read", "not recorded", "not recorded" on one row).
+                s.notable != null
+                  ? <span key="n" title={s.holders_read != null ? `of ${num(s.holders_read)} holders read` : undefined}>
+                      <b>{num(s.notable)}</b>
+                      {s.holders_read != null && <span className="muted small"> of {num(s.holders_read)}</span>}
+                    </span>
+                  : <Unrecorded key="n" why={s.holders_read != null
+                      ? `${num(s.holders_read)} holders read; top wallets not recorded`
+                      : "not recorded for this run"} />,
                 <Cats key="cat" c={s.categories} />,
-                s.duration_ms ? `${(s.duration_ms / 1000).toFixed(1)}s` : <span className="muted">not timed</span>,
                 <Changed key="ch" r={s} />,
+                <Took key="took" ms={s.duration_ms} />,
               ])}
             />
           )}
@@ -192,9 +211,10 @@ export default function Scans() {
  *  exception text. */
 function Status({ s }: { s: LedgerRun }) {
   const o = s.outcome;
-  if (s.status === "running") return <span className="muted">running</span>;
+  // Every status is a pill (L5: "done" was plain green text beside pills).
+  if (s.status === "running") return <Badge tone="info">running</Badge>;
   if (!o || (o.code === "COMPLETE" && s.status === "done")) {
-    return s.status === "done" ? <span className="ok">done</span>
+    return s.status === "done" ? <Badge tone="ok">done</Badge>
       : <Badge tone="bad" title="Open the run for what happened">{s.status}</Badge>;
   }
   return (
@@ -205,10 +225,24 @@ function Status({ s }: { s: LedgerRun }) {
   );
 }
 
+/** A figure the run never recorded: one quiet dash, the why on hover. */
+function Unrecorded({ why }: { why: string }) {
+  return <span className="muted unread" title={why} aria-label={why}>—</span>;
+}
+
+/** How long the scan took, one way for every row (L5: "0.0s" on one row,
+ *  "not timed" on another). Under a tenth of a second is said so; a run
+ *  with no time is the quiet dash. */
+function Took({ ms }: { ms: number | null }) {
+  if (ms == null) return <Unrecorded why="not timed" />;
+  if (ms < 100) return <span title={`${ms} ms`}>&lt;0.1s</span>;
+  return <>{(ms / 1000).toFixed(1)}s</>;
+}
+
 /** Whales / dormants / freshies the run found, as the ledger recorded them.
  *  Runs from before cohorts were counted say so rather than showing zeros. */
 function Cats({ c }: { c?: Record<string, number> | null }) {
-  if (!c) return <span className="muted small">not recorded</span>;
+  if (!c) return <Unrecorded why="categories not recorded for this run" />;
   // Category TAGS in the category colours, not emoji: an emoji renders in
   // a different style on every platform and is the one thing on the page
   // that does not look like the rest of it.

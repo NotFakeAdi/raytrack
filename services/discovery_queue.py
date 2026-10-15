@@ -498,6 +498,24 @@ def rescan_all_items() -> tuple[list, set]:
     return items + extra, {key(i) for i in extra}
 
 
+def refused_chains() -> dict:
+    """{chain: outcome} for each chain whose holder scan is refused NOW by
+    something that does not reset on its own -- a key nobody set
+    (`scan_outcome.blocked_now`, not retryable). A job would only FAIL those
+    contracts, one by one, so the press skips them and says why (the
+    qa-discovery audit, H3: Rescan all counted and queued every Solana
+    contract while the page greyed each one's Rescan as "HELIUS_API_KEY not
+    set"). A used-up ALLOWANCE is retryable and is not here: the job takes
+    those contracts and holds them until it recovers (its blocker says so).
+    Reads state only, never a request; {} when it cannot be read."""
+    try:
+        from services import scan_outcome as SO
+        return {c: b for c, b in (SO.blocked_now() or {}).items()
+                if isinstance(b, dict) and not b.get("retryable")}
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
 @safe(None)
 def failed_only_count() -> int | None:
     """How many contracts Rescan all takes beyond the listed ones (their
@@ -508,9 +526,34 @@ def failed_only_count() -> int | None:
     return len(rescan_all_items()[1])
 
 
+@safe(None)
+def refused_counts() -> dict | None:
+    """Of Rescan all's set (`rescan_all_items`, the button's own), how many
+    sit on a chain the press skips NOW (`refused_chains`): {"listed": n,
+    "failed_only": m, "chains": {chain: short reason}}, so the button counts
+    what it will queue -- never the contracts it would refuse. None when
+    the read raised (the button then says nothing about it)."""
+    refused = refused_chains()
+    out = {"listed": 0, "failed_only": 0,
+           "chains": {c: (b.get("short") or b.get("label") or "refused now")
+                      for c, b in refused.items()}}
+    if not refused:
+        return out
+    items, failed_keys = rescan_all_items()
+    for it in items:
+        chain = (it.get("chain") or "").strip().lower()
+        if chain not in refused:
+            continue
+        raw = (it.get("token") or "").strip()
+        k = (chain, norm_address(chain, raw) if chain else raw)
+        out["failed_only" if k in failed_keys else "listed"] += 1
+    return out
+
+
 @safe(dict)
 def create_job(items: list | None = None, *, all_contracts: bool = False,
-               requested_by: str | None = None) -> dict:
+               requested_by: str | None = None,
+               skip_refused: bool = False) -> dict:
     """Rescan all (`all_contracts`) or the ticked contracts, as ONE job.
 
     ELIGIBLE = a chain Discovery can run (`wallet_discovery.
@@ -567,6 +610,11 @@ def create_job(items: list | None = None, *, all_contracts: bool = False,
     # read: asking again would read the same holders twice in a minute.
     scanning = {(s["chain"], s["token"])
                 for s in (WD.running_scans(limit=200) or [])}
+    # `skip_refused` (the page's two buttons): a chain refused NOW by a key
+    # nobody set -- every contract on it would fail in turn (H3) -- is
+    # skipped by that refusal's short words, the set `refused_counts` takes
+    # off the button's number.
+    refused = refused_chains() if skip_refused else {}
     for it in cand:
         k = (it["chain"], it["token"])
         if k in in_job:
@@ -575,6 +623,10 @@ def create_job(items: list | None = None, *, all_contracts: bool = False,
         ok, why = WD.chain_supported(it["chain"])
         if not ok:
             skip(it, "unsupported chain")
+            continue
+        if it["chain"] in refused:
+            b = refused[it["chain"]]
+            skip(it, b.get("short") or b.get("label") or "refused now")
             continue
         ch = _chains.BY_KEY.get(it["chain"])
         if WD.address_problem(ch, it["token"]):
@@ -741,7 +793,7 @@ def _retryable_sql() -> str:
 
 
 @safe(dict)
-def retry(job_id: int) -> dict:
+def retry(job_id: int, *, skip_refused: bool = False) -> dict:
     """Resume a job: its retryable FAILED contracts and its CANCELLED ones go
     back in the line with their attempts cleared; a PARTIAL one gets back
     only what it is missing -- its walk asked again when the holders were
@@ -763,15 +815,24 @@ def retry(job_id: int) -> dict:
                 "error": f"rescan job #{other['id']} is running; retry this "
                          f"one when it has ended"}
     from services import top_traders_queue as _ttq
-    done = engine.query("SELECT * FROM discovery_queue WHERE job_id=? AND "
-                        "state=?", (int(job_id), DONE)) or []
+    # `skip_refused` (the page's Retry): a chain refused NOW by a key nobody
+    # set stays as it is -- every row on it would fail again (the
+    # qa-discovery audit, M1); `job_status.retry_held` counts them, and the
+    # button's N leaves them out.
+    refused = sorted(refused_chains()) if skip_refused else []
+    done = [r for r in engine.query("SELECT * FROM discovery_queue WHERE "
+                                    "job_id=? AND state=?",
+                                    (int(job_id), DONE)) or []
+            if r.get("chain") not in refused]
     holder_partial, walk_partial = _partition_partial(done)
     t = _now()
+    held_sql = (" AND chain NOT IN (" + ",".join("?" * len(refused)) + ")"
+                if refused else "")
     n = engine.affected(
         "UPDATE discovery_queue SET state=?, requested_at=?, attempts=0, "
         "next_at=NULL, started_at=NULL, finished_at=NULL, error=NULL "
-        "WHERE job_id=? AND (" + _retryable_sql() + " OR state=?)",
-        (QUEUED, t, int(job_id), FAILED, CANCELLED))
+        "WHERE job_id=? AND (" + _retryable_sql() + " OR state=?)" + held_sql,
+        (QUEUED, t, int(job_id), FAILED, CANCELLED, *refused))
     for r in holder_partial:
         n += engine.affected(
             "UPDATE discovery_queue SET state=?, requested_at=?, attempts=0, "
@@ -846,9 +907,12 @@ def _explain(failures: list, blocker: dict | None = None, *,
         gid = (kept or {}).get((f.get("chain"), f.get("token")))
         # Every listed row has ENDED (FAILED, or a partial that is done):
         # the job's Retry asks again, never the job by itself.
-        f["sentence"] = SO.sentence(
-            oc, in_job=True, gave_up=True, job_live=live,
-            preserved=(None if kept is None else bool(gid)))
+        ctx = dict(in_job=True, gave_up=True, job_live=live,
+                   preserved=(None if kept is None else bool(gid)))
+        f["sentence"] = SO.sentence(oc, **ctx)
+        # The line without its action: the page says the action itself on
+        # a chain refused NOW ("Rescan it here" beside a greyed Rescan).
+        f["fact"] = SO.sentence(oc, act=False, **ctx)
         f["severity"] = SO.severity(oc)
         f["preserved_run_id"] = gid
     if isinstance(blocker, dict) and blocker.get("code"):
@@ -876,7 +940,13 @@ def job_status(job: dict | None) -> dict | None:
     succeeded = partial = failed = pending_walks = 0
     # What Retry would put back (`retry`): retryable failures, partials and
     # cancelled rows -- never a permanent failure (the button counted them).
+    # `retry_held`: how many of them sit on a chain refused NOW by a key
+    # nobody set (`refused_chains`, the qa-discovery audit M1: "Retry 2" over
+    # a Solana row whose own Rescan was greyed). The page's Retry asks to
+    # skip those (`retry(skip_refused=True)`) and counts N without them.
     retryable_n = 0
+    retry_held = 0
+    refused = refused_chains()
     holders = holders_read = 0
     traders_by_walk: dict = {}
     failures: list = []
@@ -894,6 +964,8 @@ def job_status(job: dict | None) -> dict | None:
         if st == CANCELLED or (st == FAILED and (
                 r.get("retryable") is None or int(r["retryable"]))):
             retryable_n += 1
+            if r.get("chain") in refused:
+                retry_held += 1
         if st == RUNNING:
             current = {"chain": r["chain"], "token": r["token"],
                        "symbol": r.get("symbol"),
@@ -932,6 +1004,8 @@ def job_status(job: dict | None) -> dict | None:
         elif code == SO.PARTIAL:
             partial += 1
             retryable_n += 1
+            if r.get("chain") in refused:
+                retry_held += 1
         elif code in SO.SUCCESS:
             succeeded += 1
         if (st == FAILED or code == SO.PARTIAL) and len(failures) < FAILURES_SHOWN:
@@ -1062,9 +1136,11 @@ def job_status(job: dict | None) -> dict | None:
         over = [e for e in flying if e > max(2 * per, per + 10)]
         if over:
             eta_state = "on_hold"
+            # In words a person reads (the qa-discovery audit, L2: "past
+            # the 1s a contract has taken so far" read as an odd figure).
             on_hold = (f"on hold: the contract being read has run "
-                       f"{_span_words(max(over))}, past the "
-                       f"{_span_words(per)} a contract has taken so far")
+                       f"{_span_words(max(over))}; the ones before it took "
+                       f"about {_span_words(per)} each")
         else:
             eta_state = "measured"
             eta = int(counts[QUEUED] * per
@@ -1095,6 +1171,9 @@ def job_status(job: dict | None) -> dict | None:
         "traders": sum(traders_by_walk.values()),
         "walks_pending": pending_walks,
         "retryable": retryable_n,
+        "retry_held": ({"count": retry_held, "chains": {
+            c: (b.get("short") or b.get("label") or "refused now")
+            for c, b in refused.items()}} if retry_held else None),
         "eta_s": eta, "eta_state": eta_state, "eta_basis": (
             f"observed: {measured} contracts in {span}s"
             + (" since it was resumed" if resumed else "")
@@ -1147,6 +1226,12 @@ def _frozen(job: dict) -> dict | None:
     # Frozen before sentences existed, or since: said on the read, so a
     # wording change reaches yesterday's summary too.
     _explain([f for f in (s.get("failures") or []) if isinstance(f, dict)])
+    # What a chain refused NOW holds out of Retry is a PRESENT fact (M1),
+    # so it is read from the rows while one is -- only then, and only for
+    # the job the page shows (`status` -> latest). The frozen N stays.
+    if s.get("retryable") and refused_chains():
+        live = job_status(job) or {}
+        s = {**s, "retry_held": live.get("retry_held")}
     return {**s, "id": int(job["id"]), "kind": job.get("kind"),
             "created_at": job.get("created_at"), "finished_at": end,
             "elapsed_s": max(0, int((end or _now()) - (began or 0))),

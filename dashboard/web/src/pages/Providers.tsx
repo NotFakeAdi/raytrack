@@ -42,14 +42,15 @@ interface Doc {
 }
 
 // The provider layer's own words, mapped onto §37's. `ok` is the only one
-// that becomes HEALTHY: `unavailable` means no key, which is
-// NOT_CONFIGURED and must never read as a fault, and `unsupported` means
-// the plan refuses — which is neither a fault nor a success.
+// that becomes HEALTHY: `unavailable` means no key, which must never read
+// as a fault, and `unsupported` means the plan refuses — which is neither a
+// fault nor a success. No key is "not set up" in the table, its note and
+// the verdict alike (the qa-discovery audit, L7: three words for one state).
 const AS_STATE: Record<string, string> = {
   ok: "HEALTHY",
   rate_limited: "DEGRADED",
   unsupported: "UNSUPPORTED",
-  unavailable: "NOT_CONFIGURED",
+  unavailable: "NOT_SET_UP",
 };
 
 /** /health `providers_1h`: each provider's calls over the last hour, or the
@@ -102,6 +103,7 @@ export default function Providers() {
   // The per-provider table is the raw diagnostics: folded, and rendered
   // only while open.
   const [every, setEvery] = useState(false);
+  const [plan, setPlan] = useState(false);
   // HELIUS'S ALLOWANCE lives on /health (audit/helius_quota), not on the
   // provider registry's row -- which said "ok" while the key answered "max
   // usage reached". The status bar polls /health every 20s on every page,
@@ -180,11 +182,14 @@ export default function Providers() {
                 ? `; ${num(shaky.length)} answering with some calls failing (${shaky.map((p) =>
                     `${p.provider}: ${num(hour![p.provider].failures)} of ${num(hour![p.provider].calls)}`).join(", ")})`
                 : ""}
+              {/* COUNTS, the names one hover away (the qa-discovery audit,
+                  M10: the line was a run-on list of thirteen provider ids);
+                  every one is a row of "Every provider" below. */}
               {hourKnown && idle.length
-                ? `; ${num(idle.length)} not called in the last hour, so not judged: ${list(idle)}`
+                ? <>; <span className="has-tip" title={list(idle)}>{num(idle.length)} not called in the last hour</span>, so not judged</>
                 : ""}
               {unset.length
-                ? `; ${num(unset.length)} not set up (no key, so nothing is asked of ${unset.length === 1 ? "it" : "them"}): ${list(unset)}`
+                ? <>; <span className="has-tip" title={list(unset)}>{num(unset.length)} not set up</span> (no key, so nothing is asked of {unset.length === 1 ? "it" : "them"})</>
                 : ""}.
             </p>
           </Verdict>
@@ -230,15 +235,17 @@ export default function Providers() {
               <SummaryRow label="Providers at a glance" min={130}>
                 <SummaryTile label="Configured" value={on.length}
                              basis={`${d.providers.length} known`} />
+                {/* A zero is plain, never green (L7: two zeros green, one
+                    plain); only a count that needs a look carries a tone. */}
                 <SummaryTile label="Cooling down" value={cooling.length}
-                             tone={cooling.length ? "warn" : "ok"}
+                             tone={cooling.length ? "warn" : undefined}
                              basis="rate limited; the fallback is in use" />
                 <SummaryTile label="Refused by plan" value={unsupported.length}
                              tone={unsupported.length ? "warn" : undefined} />
                 {/* Unknown is not zero: no hour read, no figure. */}
                 <SummaryTile label="Refusing calls · 1h" loading={!healthIn}
                              value={hourKnown ? lastHour.length : null}
-                             tone={lastHour.length ? "warn" : hourKnown ? "ok" : undefined}
+                             tone={lastHour.length ? "warn" : undefined}
                              basis={hourKnown ? "429s, or most calls failing, in the last hour"
                                : "the last hour's calls could not be read"} />
                 <SummaryTile label="Backfill queue"
@@ -258,7 +265,7 @@ export default function Providers() {
         </summary>
         {every && (
       <Panel title="Every provider"
-             note="Unavailable means no key is set — not that the provider is down">
+             note="Not set up means no key is set — not that the provider is down">
         <Body live={live} what="the provider list">
           {(d) => (
             <Table
@@ -276,8 +283,12 @@ export default function Providers() {
                          ? `unsupported: ${p.unsupported.join(", ")}`
                          : undefined} />,
                 <code className="muted">{p.env.join(", ")}</code>,
-                p.calls_today ?? <span className="muted">—</span>,
-                p.remaining_today ?? <span className="muted">—</span>,
+                // No key: nothing is asked of it, said the same way for
+                // every such row (L7: "—" for one, "0" for the rest).
+                !p.configured
+                  ? <span className="muted" title="No key is set, so nothing is asked of it">—</span>
+                  : p.calls_today != null ? num(p.calls_today) : <span className="muted">—</span>,
+                p.remaining_today != null ? num(p.remaining_today) : <span className="muted">—</span>,
                 p.cooldown_s
                   ? <span className="warn">{p.cooldown_s}s</span>
                   : <span className="muted">—</span>,
@@ -294,12 +305,25 @@ export default function Providers() {
         )}
       </details>
 
+      {/* THE ROUTING PLAN IS A DIAGNOSTIC (the qa-discovery audit, M10: the
+          page's biggest open section was raw routing keys -- "solana:history",
+          "primary:helius → secondary:solscan" -- against the brief's "raw
+          details only when necessary, collapsed"). Folded like Every
+          provider; its order wraps, so a phone never scrolls for it. */}
+      <details className="run-more diag" open={plan}
+               onToggle={(e) => setPlan((e.target as HTMLDetailsElement).open)}>
+        <summary>
+          Who answers what: the order each chain and data kind is tried in
+          {live.data?.plan && <span className="diag-sum"> · {num(Object.keys(live.data.plan).length)} routes</span>}
+        </summary>
+        {plan && (
       <Panel title="Who answers what"
              note="The order each chain and data kind is tried in">
         <Body live={live} what="the provider plan" empty="No plan is registered.">
           {(d) => (
             <Table
               head={["Chain and kind", "Order"]}
+              wrap={[false, true]}
               empty="No plan is registered."
               rows={Object.entries(d.plan ?? {}).map(([k, v]) => [
                 <code>{k}</code>,
@@ -309,6 +333,8 @@ export default function Providers() {
           )}
         </Body>
       </Panel>
+        )}
+      </details>
     </div>
   );
 }

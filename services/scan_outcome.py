@@ -476,7 +476,7 @@ def provider_of(oc: dict | None) -> str | None:
 def sentence(oc: dict | None, *, preserved: bool | None = None,
              in_job: bool = False, gave_up: bool = False,
              job_live: bool = False, kept: str | None = None,
-             subject: str = "Holder scan") -> str:
+             subject: str = "Holder scan", act: bool = True) -> str:
     """The outcome as ONE line a person reads: what happened, what was kept,
     what to do. `preserved` True = a saved result of this contract exists
     and is untouched; False = none exists yet; None = not known here (said
@@ -623,7 +623,12 @@ def sentence(oc: dict | None, *, preserved: bool | None = None,
         action = (gave() if by_hand else
                   "The job will retry it" if in_job else
                   "Rescan it; if it fails again, the technical details say where")
-    return ". ".join(p for p in (happened, kept, action) if p) + "."
+    # `act=False` is the FACT alone -- what happened and what was kept --
+    # for a reader that says the action itself: Discovery's row on a chain
+    # refused NOW read "Rescan it in a moment" beside a Rescan greyed for
+    # that refusal (the Discovery adoption's L1), so it says the refusal
+    # in the action's place (`fact`).
+    return ". ".join(p for p in (happened, kept, action if act else "") if p) + "."
 
 
 #: HOW URGENTLY A PERSON IS NEEDED, for the page's status-first summary
@@ -654,11 +659,14 @@ def severity(oc: dict | None) -> str | None:
 
 
 def with_sentence(oc: dict | None, **ctx) -> dict | None:
-    """`oc` with its `sentence` (see `sentence`) and its `severity`, for a
-    reader to serve. Never stored: a wording change reaches old rows."""
+    """`oc` with its `sentence` (see `sentence`), its `fact` (the same line
+    without the action, for a reader that says the action itself -- a row
+    on a chain refused NOW) and its `severity`, for a reader to serve.
+    Never stored: a wording change reaches old rows."""
     if not isinstance(oc, dict) or not oc.get("code"):
         return oc
-    return {**oc, "sentence": sentence(oc, **ctx), "severity": severity(oc)}
+    return {**oc, "sentence": sentence(oc, **ctx),
+            "fact": sentence(oc, act=False, **ctx), "severity": severity(oc)}
 
 
 def helius_block(kind: str = "holders") -> dict | None:

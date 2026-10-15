@@ -1369,6 +1369,11 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
   overflow-wrap: anywhere; }
 div.addr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .detail-head .addr { margin-top: 4px; }
+/* A run's address with its Copy, one unit that shortens rather than
+   wrapping Copy onto a line of its own (qa-discovery L3). */
+.addr-ca { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; }
+.addr-ca > code { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-by { white-space: nowrap; }
 .detail-actions { margin-left: auto; display: flex; gap: 8px; align-items: center;
   flex-wrap: wrap; }
 .back { font-size: var(--fs-sm); color: var(--muted); }
@@ -1429,8 +1434,9 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 
 /* Discovery's live scan progress (`components/ScanProgress.tsx`, the
    2026-10-14 master prompt 3.3): a running scan or Rescan-all job, its bar,
-   its counts, its blocker. The bar MOVES only while work is live, and not
-   at all under reduced motion -- the fill alone still says how far. */
+   its counts, its blocker. The bar is the shared `.pbar` (the Discovery
+   adoption, 2026-10-15): its sheen only while work is live, none under
+   reduced motion; the blocker is a state block. */
 .scan-progress { background: var(--panel-2); border: 1px solid var(--line-soft);
   border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3);
   margin-bottom: var(--sp-2); display: flex; flex-direction: column; gap: var(--sp-1h);
@@ -1441,24 +1447,6 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 .scan-progress b { color: var(--text); }
 .scan-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2); }
 .scan-actions { margin-left: auto; display: inline-flex; gap: var(--sp-1h); }
-.scan-bar { position: relative; height: 6px; border-radius: var(--r-pill);
-  background: var(--line-soft); overflow: hidden; }
-/* The fill is SCALED, never resized: a transition on `width` re-lays-out
-   the panel every frame (the no-layout-animation rule, owner §53). */
-.scan-bar > span { position: absolute; inset: 0; border-radius: var(--r-pill);
-  background: var(--accent); transform-origin: left center;
-  transition: transform var(--dur-base) var(--ease-out); }
-.scan-progress.done .scan-bar > span { background: var(--ok); }
-.scan-progress.partial .scan-bar > span, .scan-progress.paused .scan-bar > span { background: var(--warn); }
-.scan-progress.failed .scan-bar > span { background: var(--bad); }
-.scan-bar.moving::after, .scan-bar.indeterminate > span { content: ""; position: absolute;
-  inset: 0; width: 35%; border-radius: var(--r-pill); background: var(--accent-soft);
-  animation: scan-sweep 1.6s var(--ease-out) infinite; }
-.scan-bar.indeterminate > span { background: var(--accent); }
-@keyframes scan-sweep { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
-.scan-blocker { border-left: 3px solid var(--warn-line); padding: var(--sp-1) var(--sp-2);
-  background: var(--warn-soft); border-radius: var(--r-xs); font-size: var(--fs-sm);
-  color: var(--text); }
 .scan-summary { margin: 0; color: var(--text); }
 .contract-attempt { display: block; margin-top: 2px; }
 .progress-stack { display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -1467,20 +1455,13 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 /* THE RESCAN JOB AS A MISSION CONTROL CARD (Track D, 2026-10-14; 168.jpg):
    a timeline bar with start / progress / ETA under it, a row of status
    chips, four figures each with what it is counted against. Surfaces and
-   status hues from the tokens only; the bar keeps `.scan-bar`'s motion
-   rules (and their reduced-motion stop). */
+   status hues from the tokens only; the bar is the shared `.pbar`, a little
+   taller here, its sheen inside the fill (a sweep over the empty track read
+   as a second stretch of progress, the light-theme QA pass). */
 .job-card { gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); }
 .job-title { font-size: var(--fs-lg); }
 .job-timeline { display: flex; flex-direction: column; gap: var(--sp-1h); }
-.job-bar { height: 10px; }
-/* The job's motion runs INSIDE the fill (the QA pass, light theme: a sweep
-   over the empty track read as a second stretch of progress). The fill is
-   scaled, so its child is too and never leaves it. */
-.job-bar.moving::after { content: none; }
-.job-bar.moving > span { overflow: hidden; }
-.job-bar.moving > span::after { content: ""; position: absolute; inset: 0; width: 35%;
-  background: var(--on-accent); opacity: 0.22;
-  animation: scan-sweep 1.6s var(--ease-out) infinite; }
+.job-timeline > .pbar .pbar-track { height: 10px; }
 .job-axis { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   gap: var(--sp-2); color: var(--muted); }
 .job-axis > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
@@ -1523,24 +1504,23 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 }
 
 /* AN OUTCOME IN ONE SENTENCE (Track D, 2026-10-14: what happened, what was
-   preserved, the action; the raw text only in "Technical details"). The
-   edge carries the tone; the sentence is body text, never a red wall. */
-.outcome-notice { display: flex; flex-direction: column; gap: var(--sp-1);
-  margin: 0 0 var(--sp-3); padding: var(--sp-2) var(--sp-3);
-  border: 1px solid var(--line); border-left-width: 3px; border-radius: var(--r-md);
-  background: var(--panel-2); }
-.outcome-notice.tone-ok { border-left-color: var(--ok); }
-.outcome-notice.tone-warn { border-left-color: var(--warn); }
-.outcome-notice.tone-bad { border-left-color: var(--bad); }
-.outcome-notice.tone-muted { border-left-color: var(--line-strong); }
-.outcome-notice-head { display: flex; flex-wrap: wrap; align-items: center;
+   preserved, the action; the raw text only in "Technical details"). A
+   state block since the Discovery adoption (StateBlock's NoticeBlock): the
+   icon and the edge carry the tone, the badge leads the title, the
+   sentence is body text, never a red wall. Its folded list is `.sb-tech`'s
+   disclosure with the outcome's fields in a grid. */
+.outcome-notice { margin: 0 0 var(--sp-3); }
+.outcome-notice > .sb-body > .sb-title { display: flex; flex-wrap: wrap; align-items: center;
   gap: var(--sp-1h) var(--sp-2); }
-.outcome-notice-title { font-weight: var(--fw-semibold); color: var(--text); font-size: var(--fs-md); }
-.outcome-notice-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: var(--sp-1h); }
-.outcome-notice-text { margin: 0; color: var(--text); font-size: var(--fs-base);
-  line-height: var(--lh-base); }
-.tech-details > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--muted);
-  width: max-content; }
+.outcome-notice > .sb-body > .sb-line { color: var(--text); }
+/* What refuses this row's Rescan NOW, said on the row in its action's place
+   (the Discovery adoption, L1 / L3). */
+.refused-now { color: var(--text); }
+.refused-now > b { margin-right: var(--sp-1); }
+/* A state block inside the scan form (a chain that cannot be scanned, a
+   failed press or read) keeps the form's rhythm. */
+.form-state, .press-notice { margin-top: var(--sp-2); }
+.press-notice > .outcome-notice { margin-bottom: 0; }
 .tech-details dl { display: grid; grid-template-columns: max-content minmax(0, 1fr);
   gap: 2px var(--sp-3); margin: var(--sp-1) 0 0; font-size: var(--fs-sm); }
 .tech-details dt { color: var(--muted); }
@@ -1561,6 +1541,30 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 .attention-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2); }
 .attention-actions { margin-left: auto; display: inline-flex; flex-wrap: wrap; gap: var(--sp-1h); }
 .attention-text { margin: 0; color: var(--text); font-size: var(--fs-md); line-height: var(--lh-base); }
+.attention-item > .refused-now { margin: 0; font-size: var(--fs-md); }
+/* A held row's few words beside its greyed Rescan (qa-discovery M3): the
+   sentence is said once above the list, the row only names it. */
+.held-tag { align-self: center; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+/* Previously scanned: what Rescan all takes and what cannot be rescanned
+   now, ONE line over the list (qa-discovery H3 / L8). */
+.rescan-scope { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); color: var(--dim); line-height: var(--lh-base); }
+/* A previously scanned contract's pinned cell: the tick, the contract and
+   its chain, then Open / Rescan under it (M12). */
+.ps-id-head { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.ps-id { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
+.ps-name { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.ps-acts { display: inline-flex; gap: var(--sp-1h); padding-left: calc(var(--sp-2) + 14px); }
+/* The pinned column is capped on a phone: a named contract drops its short
+   address there (it is the cell's title), never the chain. */
+@container page (max-width: 560px) {
+  .ps-name { gap: var(--sp-1h); }
+  .ps-name .ps-ca { display: none; }
+  /* The shared 46vw cap cut "SOLANA" by a few pixels: this cell is the
+     whole row's identity and actions, so it gets a little more. */
+  .table-wrap td.sticky-col:has(> .ps-id) { max-width: 54vw; }
+}
+/* The every-scan-failed read failing, said as the partial read it is. */
+.attention-partial { margin-top: var(--sp-1); }
 .attention-more > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--dim);
   margin-bottom: var(--sp-2); }
 /* STATUS FIRST (the Track D review, after 165.jpg): what needs a person,
@@ -1598,7 +1602,9 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 .attention-pill.tone-bad { border-color: var(--bad-line); background: var(--bad-soft); color: var(--bad); }
 .attention-pill.tone-warn { border-color: var(--warn-line); background: var(--warn-soft); color: var(--warn); }
 .attention-pill-split { font-weight: var(--fw-regular); color: var(--dim); }
-.head-status { margin-top: 2px; }
+/* Each part is one unbroken phrase: the pill wraps BETWEEN them, never
+   inside one ("1" and "permanent" on two lines at 375, qa-discovery M2). */
+.attention-pill-head, .attention-pill-split { white-space: nowrap; }
 /* A jump lands BELOW the sticky top bar: its bottom edge is MEASURED at the
    jump (`--stuck-top`, set by `jumpTo` -- one row on a desktop, two on a
    phone), never a copied 72px that left the panel title under the phone's
@@ -1610,11 +1616,6 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
    visit, or the one asked for. */
 .result-overline { margin: var(--sp-2) 0 2px; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
   text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted); }
-@media (prefers-reduced-motion: reduce) {
-  .scan-bar.moving::after, .scan-bar.indeterminate > span { animation: none; }
-  .scan-bar.indeterminate > span { width: 100%; opacity: 0.5; transform: none; }
-  .job-bar.moving > span::after { animation: none; display: none; }
-}
 
 /* ------------------------------------------------------------------- gate */
 
@@ -1824,6 +1825,11 @@ td .row-actions button, td .row-actions a { flex: none; }
 .cand > footer .status-control input.reason { min-width: 150px; flex: 1 1 150px; }
 .candidates { display: grid; gap: 14px; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
 .candidate { padding: 14px; min-width: 0; }
+/* A card has no sideways scroll to hide a long row in: the actions wrap
+   inside it (qa-discovery H1/H2, a row 573px wide in a 356px card). */
+.cand-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.cand-actions .row-actions { opacity: 1; }
 /* The page container, not the viewport (dashboard.md). */
 @container page (max-width: 680px) { .cand-why { grid-template-columns: 1fr; } }
 
@@ -1888,7 +1894,55 @@ table.compare tr.group td { padding-top: 14px; }
 /* The scan mode under the input: one row, wrapping on a phone. */
 .discover-mode { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
   margin-top: 10px; }
+/* Three long modes never fit one row on a phone, and a strip that scrolls
+   hid "Top traders only" past the panel edge with nothing saying so
+   (qa-discovery M5). On a narrow page they STACK, the label above -- the
+   lit marker glides in y as well as x -- rather than wrapping raggedly. */
+@container page (max-width: 560px) {
+  .discover-mode > .filter-group { flex-wrap: wrap; width: 100%; }
+  .discover-mode .tabs { flex-direction: column; align-items: stretch; width: 100%;
+    overflow-x: visible; }
+  .discover-mode .tabs button { text-align: left; }
+}
+/* The chains Discovery does not offer: the chip wraps here rather than
+   cutting its reason mid-word at 375 (M5). */
+.not-offered { margin: 6px 0 0; }
+.not-offered .chain-note { white-space: normal; height: auto; min-height: 24px;
+  padding: 2px 8px; border-radius: var(--r-md); }
 .discovery-outcome { margin: 0 0 6px; }
+/* A scan line's meta: phrases that wrap whole, set apart by space alone --
+   a drawn "·" started the wrapped line on a phone (L2). */
+.scan-meta { display: inline-flex; flex-wrap: wrap; column-gap: var(--sp-3); }
+/* A finished job's middle figure is in the text colour (L1). */
+.job-axis-mid b.job-axis-done { color: var(--text); }
+/* Skipped is outside the bar's total: set apart from the outcome chips. */
+.job-chip-apart { margin-left: var(--sp-2); }
+/* A figure nothing has read: one quiet dash with its why on hover (Tokens,
+   qa-discovery M9), never a pill per cell. */
+.unread { cursor: help; }
+/* A count whose names are one hover away (Providers' verdict, M10). */
+.has-tip { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
+/* A holder scan's counts as one funnel sentence over the details (M8). */
+.run-funnel { margin: 0 0 var(--sp-3); font-size: var(--fs-md); line-height: var(--lh-base); }
+/* A run's good wallets (qa-discovery M6): the reason and a member's lapse
+   are the point of the section, so they wrap in full here -- the shared
+   two-line clamp cut "no longer meets the rule since Oct 15: lifetime
+   PROMISING, under..." mid-sentence. On a narrow page the tables give way
+   to one list (figure, Track, then why), never a table behind sideways
+   scrolling. */
+.play-good .stack > .small { white-space: normal; max-width: 48ch; }
+.play-good .gw-warn { display: block; -webkit-line-clamp: unset; overflow: visible; max-width: 48ch; }
+.play-good-cards { display: none; list-style: none; margin: 0; padding: 0; }
+.play-good-cards > li { display: flex; flex-direction: column; gap: var(--sp-1);
+  padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); min-width: 0; }
+.play-good-cards > li:last-child { border-bottom: 0; }
+.pg-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-3); }
+.pg-fig { display: inline-flex; align-items: baseline; gap: var(--sp-2); }
+.pg-track { margin-left: auto; }
+@container page (max-width: 640px) {
+  .play-good-table { display: none; }
+  .play-good-cards { display: flex; flex-direction: column; }
+}
 
 /* --- rule cards (§31) --------------------------------------------------- */
 /* One rule per card rather than a table: each is a sentence to read. A
@@ -2243,6 +2297,9 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .svc-warn { border-left-color: var(--warn); }
 .svc-bad { border-left-color: var(--bad); }
 .svc-muted { border-left-color: var(--line); }
+/* A muted state on a card is still a pill (qa-discovery L6: PARTIAL read as
+   plain grey text, its fill the card's own surface). */
+.svc .badge.muted { box-shadow: inset 0 0 0 1px var(--line); }
 
 /* Search results, grouped by kind (§28). */
 .hit-group { display: flex; align-items: center; gap: 6px; padding: 8px 10px 4px;
@@ -2635,6 +2692,7 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   min-width: 0; }
 .kpi-strip .kpi:hover { transform: none; border-color: var(--line-soft); }
 .kpi-strip .kpi-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rec-strip .kpi-label { white-space: normal; overflow: visible; }
 .kpi-strip .kpi-value { font-size: var(--fs-lg); font-weight: var(--fw-bold); font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere; }
 .fold-note { margin: 8px 0 0; font-size: var(--fs-sm); color: var(--muted); }

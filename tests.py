@@ -14401,10 +14401,14 @@ def test_owner_discovery_progress_survives_a_reload_and_each_contract_says_its_l
            "queue.data?.scans_running" in page, "<JobProgress" in page,
            '"Rescan all"' in page, "eta_seconds / 60" in page),
           (3, True, True, True, True, False))
-    rm = css[css.index(".scan-bar.moving::after"):]
-    check("the bar's motion stops under reduced motion",
-          "@media (prefers-reduced-motion: reduce) {\n  .scan-bar.moving::after"
-          in rm, True)
+    # 2026-10-15, the Discovery adoption: the bars are the shared ProgressBar,
+    # whose sheen stops under reduced motion (held by
+    # test_ux_every_page_shares_one_header_one_set_of_state_blocks_tiles_and_bars);
+    # no page-local sweep is left to stop.
+    check("the bar's motion stops under reduced motion: the shared bar, no "
+          "page-local sweep",
+          ("<ProgressBar" in tsx, ".scan-bar" in css, "scan-sweep" in css),
+          (True, False, False))
 
 
 def _trackd_evm_payload(tok: str, now: int, *, holders: int = 12,
@@ -14891,9 +14895,11 @@ def test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it():
                   encoding="utf-8").read()
     api = io.open("dashboard/web/src/lib/api.ts", encoding="utf-8").read()
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    body = page[page.index("  return (\n    <>\n      <div className=\"page-head\">"):]
-    marks = ['<h1>Discovery</h1>', 'title="Scan a contract"', '<Segmented label="Find"',
-             'Top traders: {num(vocab.pool.default)}', 'title="Scan progress"',
+    # 2026-10-15, the Discovery adoption: the shared PageHeader leads.
+    body = page[page.index("      <PageHeader\n"):]
+    marks = ['<PageHeader', 'title="Scan a contract"', '<Segmented label="Find"',
+             # the qa-discovery audit (L1): an ended job is the "Last job"
+             'Top traders: {num(vocab.pool.default)}', '? "Scan progress" : "Last job"',
              "<JobProgress", "ref={resultsRef}", "<PlayGoodWallets",
              'title="Needs attention"', "<JobFailures", 'title="Previously scanned"']
     at = [body.find(m) for m in marks]
@@ -14909,12 +14915,15 @@ def test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it():
           (1, 3, True, False))
     check("the job card: a real bar over processed / total, the server's ETA "
           "only, the counts as chips, four figures, motion only while live",
-          ('role="progressbar"' in tsx, "aria-valuenow={job.processed}" in tsx,
+          # 2026-10-15, the Discovery adoption: the shared ProgressBar (its
+          # own role="progressbar" and aria-valuenow), moving only while live.
+          ("<ProgressBar value={job.processed} max={job.total}" in tsx,
+           'running={live && st !== "paused"}' in tsx,
            "job.eta_s != null" in tsx, "eta_seconds" in tsx,
            all(x in tsx for x in ('"Contracts processed"', '"Holders found"',
                                   '"Traders ranked"', "complete</span>",
                                   "partial</span>", "failed</span>")),
-           'live && st !== "paused" ? "moving" : ""' in tsx),
+           "Math.floor((job.processed / job.total) * 100)" in tsx),
           (True, True, True, False, True, True))
     check("a press that came back with no result opens the SAVED result, the "
           "try beside it -- never over it",
@@ -14927,7 +14936,10 @@ def test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it():
           "collapsed technical details, never as the message",
           ("o.sentence ??" in tsx, "<summary>Technical details</summary>" in tsx,
            '{error && <div className="gap-note">{error}</div>}' in page,
-           "<ErrorNote" in page, "{b.message}" in tsx),
+           # 2026-10-15, the Discovery adoption: the shared failed-read block
+           # (raw text under its Technical details), not a page-local note.
+           "<ReadFailedBlock" in page and "function ErrorNote" not in page,
+           "{b.message}" in tsx),
           (True, True, False, True, False))
     check("needs attention: each failure's sentence, its Rescan, the saved "
           "result, and the job's Retry counted by the server",
@@ -14939,15 +14951,18 @@ def test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it():
            "throw new ApiError(detail, res.status, body)" in api), (True, True))
     missing = [c for c in ("job-card", "job-timeline", "job-axis", "job-chip",
                            "job-stats", "job-stat-value", "outcome-notice",
-                           "outcome-notice-text", "tech-details", "attention",
+                           "refused-now", "form-state", "attention-partial",
+                           "tech-details", "attention",
                            "attention-item", "attention-retry", "progress-stack",
                            "results-anchor")
                if not re.search(r"\." + re.escape(c) + r"[\s{.,:>]", css)]
     check("every class the workspace draws is defined (a class nobody "
           "defined fails silently)", missing, [])
-    rm = css[css.index("@media (prefers-reduced-motion: reduce) {\n  .scan-bar.moving::after"):]
-    check("the job bar's motion stops under reduced motion too",
-          ".job-bar.moving > span::after { animation: none" in rm[:400], True)
+    # 2026-10-15, the Discovery adoption: the job bar is the shared one; its
+    # reduced-motion stop is `.pbar`'s (the shared-components test).
+    check("the job bar's motion stops under reduced motion too: the shared bar",
+          ("job-bar" in css, ".job-timeline > .pbar .pbar-track" in css),
+          (False, True))
 
 
 def test_review_trackd_a_refused_press_says_its_sentence_beside_the_saved_result():
@@ -15264,8 +15279,11 @@ def test_review_trackd_a_given_up_row_while_the_job_runs_points_at_a_control_tha
                   encoding="utf-8").read()
     check("the page draws the row's Rescan for every retryable failure (and a "
           "key failure: 'then rescan'), and the job's Retry only once it ended",
-          ('(it.outcome.retryable !== false || it.outcome.code === "QUOTA_OR_KEY")'
-           in tsx, "{job && !live && retryable > 0 && (" in tsx), (True, True))
+          # 2026-10-15, the Discovery adoption: the rule is named once
+          # (`offered`) -- the row also needs it to say a refusal now.
+          ('const offered = it.outcome.retryable !== false || it.outcome.code === "QUOTA_OR_KEY";'
+           in tsx and "{offered && (" in tsx,
+           "{job && !live && retryable > 0 && (" in tsx), (True, True))
     _ = job
 
 
@@ -15422,7 +15440,10 @@ def test_review_trackd_the_workspace_opens_on_its_conclusion_status_first():
           # 2026-10-15, the Track D re-review (N3): each item is judged
           # against the state now (`severityNow`) before the order -- it
           # was `return bySeverity(out);` over each try's stored word.
-          ("return bySeverity(out.map(" in page, "<AttentionSummary items={attention} />" in page,
+          # 2026-10-15, the Discovery adoption (L4): the tiles get the state
+          # now too, so the Blocked tile names what blocks.
+          ("return bySeverity(out.map(" in page,
+           "<AttentionSummary items={attention} now={nowBlocked} />" in page,
            "<AttentionSummary items={attention} compact" in page,
            "export function bySeverity(" in tsx,
            "SEVERITY_RANK[sevOf(a[0])]" in tsx),
@@ -15521,7 +15542,7 @@ def _trackd_refused_alone():
            'jumpTo(pressNoticeRef.current, "nearest")' in eff),
           (True, True))
     notice = page[page.index("{press && pressAlone && ("):]
-    notice = notice[:notice.index("{error && <ErrorNote")]
+    notice = notice[:notice.index("{error && (")]
     check("the notice is the scrolled element and names the contract",
           ('<div ref={pressNoticeRef} className="press-notice">' in notice,
            "That scan of {pressName} did not start" in notice),
@@ -15537,12 +15558,16 @@ def _trackd_refused_alone():
     _, tsx, _ = _discovery_src()
     jf = tsx[tsx.index("export function JobFailures("):]
     jf = jf[:jf.index("const first = items.slice(0, shown);")]
+    # 2026-10-15, the Discovery adoption (L3): the reason is one function,
+    # the button's title AND words on the row. The qa-discovery audit (M3):
+    # "or resets" was the allowance's wording, said of a key nobody set too.
     check("a row on a chain refused now has its Rescan greyed, saying why",
           ("now?: BlockedNow | null;" in jf,
            "const refused = now?.[it.chain] ?? null;" in jf,
-           "disabled={busy || !!refused}" in jf,
-           "will not start until that is fixed or resets" in jf),
-          (True, True, True, True))
+           "disabled={busy || held}" in jf,
+           "${refusedWhy(refused)}" in jf,
+           "a Rescan of this contract will not start until ${refusedUntil(b)}" in tsx),
+          (True, True, True, True, True))
     check("the page hands Needs attention the state now (the call)",
           "onOpenRun={(id) => openRun(id)} now={blockedNow} />" in page, True)
 
@@ -15622,7 +15647,9 @@ def _trackd_blocked_now():
           "key/allowance refusal of the past is worth retrying; a chain not "
           "read keeps the try's word",
           ("if (!now || !(it.chain in now)) return stored;" in fn,
-           'if (now[it.chain]) return stored === "low" ? stored : "critical";' in fn,
+           # 2026-10-15, the Discovery adoption (L2): RayTrack's own error
+           # stays RayTrack's under a refusal too.
+           'if (now[it.chain]) return stored === "low" || stored === "high" ? stored : "critical";' in fn,
            'it.outcome.code === "QUOTA_OR_KEY" && it.outcome.helius ? "medium" : stored' in fn,
            "(it.severity ?? it.outcome.severity" in tsx),
           (True, True, True, True))
@@ -15631,13 +15658,19 @@ def _trackd_blocked_now():
           ("severity: severityNow(it, blockedNow)" in page,
            "setBlockedNow(d.blocked_now ?? null)" in page,
            "<AttentionSummary items={attention} compact now={nowBlocked}" in page,
-           '<BlockerLine key={i} b={b} lead="Now" />' in page,
+           # 2026-10-15, the Discovery adoption: a state block (the named
+           # provider's, ProviderFailureBlock) in place of the "Now" strip.
+           '<BlockerBlock key={i} b={b} />' in page,
            ".attention-now {" in _discovery_src()[2]),
           (True, True, True, True, True))
+    # 2026-10-15, the Discovery adoption (L4): with a chain refused now the
+    # tile is "Blocked now" and names the refusal; with none read so, it
+    # counts each try's own refusal and says that.
     check("the tile no longer promises a present state it never read",
           ("a key or an allowance to fix — nothing moves until it is" in tsx,
-           '"Blocked", "a key or an allowance refusing now' in tsx),
-          (False, True))
+           '"Blocked", "a key or an allowance refused the last try' in tsx,
+           'blocked && now.length ? "Blocked now" : word' in tsx),
+          (False, True, True))
 
 
 def test_review2_trackd_another_open_drops_the_last_press_answer():
@@ -15717,6 +15750,540 @@ def test_review2_trackd_a_jump_lands_below_the_measured_top_bar():
           (page.count("scrollIntoView("), "scroll-margin-top: 72px" in css,
            "jumpTo(attentionRef.current)" in page, "jumpTo(resultsRef.current)" in page),
           (1, False, True, True))
+
+
+def test_review3_trackd_a_row_refused_now_says_the_refusal_where_its_action_was():
+    before = os.environ.get("ADMIN_API_TOKEN")
+    try:
+        _trackd_refused_row()
+    finally:
+        if before is None:
+            os.environ.pop("ADMIN_API_TOKEN", None)
+        else:
+            os.environ["ADMIN_API_TOKEN"] = before
+
+
+def _trackd_refused_row():
+    """The Track D re-review's lows, 2026-10-15 (L1, L3): with the Helius
+    allowance used up, a Needs attention row read "... Rescan it in a
+    moment." beside its Rescan -- greyed for that very refusal, the reason
+    only in the button's hover title, so a phone (and anyone not hovering)
+    saw a grey button, no reason, and a sentence telling them to press it.
+    The served outcome now carries its FACT (the sentence without the
+    action) beside the sentence, and a row whose Rescan a refusal NOW greys
+    says the fact, then the refusal as text in the action's place. Through
+    the real routes (the contracts read, the job's failures), then the page."""
+    from audit import helius_quota as HQ
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import scan_outcome as SO
+    from services import wallet_discovery as wd
+
+    w = SO.with_sentence(SO.outcome(SO.TIMEOUT, "ReadTimeout", helius=True), preserved=True)
+    check("the fact is the sentence without its action: what happened and what "
+          "was kept, never 'Rescan it in a moment'",
+          ("Rescan it in a moment" in w["sentence"], "Rescan" in w["fact"],
+           w["fact"], w["sentence"].startswith(w["fact"][:-1] + ". ")),
+          (True, False,
+           "Holder scan timed out waiting for Helius. Previously saved results are preserved.",
+           True))
+    check("an outcome with no action keeps one line: the fact is the sentence",
+          SO.with_sentence(SO.outcome(SO.COMPLETE))["fact"], "Holder scan completed.")
+
+    client, H = _admin_client("trackd_refused_row.db")
+    _st_reset()
+    tok = "Refus" + "r" * 39
+    wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana", token=tok,
+                   error="HeliusError: Helius 429 after retries")
+    try:
+        with _with_env(HELIUS_API_KEY="qa-test-key"):
+            HQ.reset_for_tests()
+            HQ.trip(HQ.ALERT, "max usage reached")
+            got = client.get("/admin/api/discovery/contracts?limit=10", headers=H).json()
+    finally:
+        HQ.reset_for_tests()
+    row = ((got.get("never_read") or {}).get("rows") or [{}])[0]
+    oc = row.get("outcome") or {}
+    check("the contracts read serves the fact beside the sentence, with the "
+          "state now that greys the row's Rescan",
+          (oc.get("code"), "cooled down" in (oc.get("sentence") or ""),
+           bool(oc.get("fact")), "cooled down" in (oc.get("fact") or ""),
+           ((got.get("blocked_now") or {}).get("solana") or {}).get("short")),
+          ("PROVIDER_RATE_LIMITED", True, True, False, "Helius allowance used up"))
+
+    _rv_store("trackd_refused_row_job.db")
+    _st_reset()
+    toks = ["0x" + c * 40 for c in "cd"]
+    Q.create_job([{"chain": "base", "token": t} for t in toks])
+    first = Q.claim_next()
+    e.execute("UPDATE discovery_queue SET attempts=? WHERE id=?",
+              (Q.MAX_ATTEMPTS - 1, int(first["id"])), write=True)
+    Q.finish(int(first["id"]), outcome={"code": "TIMEOUT", "why": "ReadTimeout",
+                                         "retryable": True})
+    f = (Q.job_status(Q.latest_job()).get("failures") or [{}])[0]
+    check("a job's failure carries its fact too: the action ('rescan it here', "
+          "Retry) only in the sentence",
+          ("rescan it here" in (f.get("sentence") or ""), bool(f.get("fact")),
+           "rescan" in (f.get("fact") or "").lower(), "Retry" in (f.get("fact") or "")),
+          (True, True, False, False))
+
+    page, tsx, css = _discovery_src()
+    jf = tsx[tsx.index("export function JobFailures("):]
+    jf = jf[:jf.index("const first = items.slice(0, shown);")]
+    # The qa-discovery audit (M3): the sentence under EVERY held row was one
+    # fact eleven times on a screen; the list says it once (the provider
+    # block above it) and each held row names it in a few words, as text.
+    check("a row whose Rescan a refusal now greys says the fact, then the "
+          "refusal as TEXT on the row -- not only in the hover title",
+          ("const held = offered && !!refused;" in jf,
+           "{held ? factOf(it.outcome) : outcomeLine(it.outcome)}" in jf,
+           "{held && refused && <HeldTag b={refused} />}" in jf,
+           "<RefusedNow" in jf,
+           "export const factOf = (o: ScanOutcome) => o.fact ?? outcomeLine(o);" in tsx),
+          (True, True, True, False, True))
+    rn = tsx[tsx.index("export function RefusedNow("):]
+    rn = rn[:rn.index("\n}\n")]
+    check("the line names what refuses and why the Rescan waits",
+          ("{refusedWords(b)} — {refusedWhy(b)}." in rn, "<b>Now</b>" in rn), (True, True))
+    check("the page hands each job failure's fact to its row (the call)",
+          "fact: f.fact ?? undefined" in page, True)
+    # The sibling: the open result's notices offer the same Rescan.
+    check("the open result's notices say the refusal and grey their Rescan too",
+          (page.count("disabled={busy || !!refusedRun} title={rescanWhy}"),
+           page.count("? refusedRun : null} />"),
+           "const refusedRun = run ? blockedNow?.[run.chain] ?? null : null;" in page),
+          (3, 3, True))
+    on = tsx[tsx.index("export function OutcomeNotice("):]
+    on = on[:on.index("\n}\n")]
+    check("a notice told the state now says its fact, then the refusal",
+          ("{now ? factOf(o) : outcomeLine(o)}" in on,
+           "{now && <RefusedNow b={now} />}" in on), (True, True))
+    check("the line has a rule", ".refused-now {" in css, True)
+
+
+def test_review3_trackd_our_own_error_stays_ours_and_the_blocked_tile_names_what_blocks():
+    """The Track D re-review's lows, 2026-10-15. L2: with the Helius
+    allowance used up, a Solana contract whose last scan was NOT_SAVED (the
+    store refused the write) or INTERNAL_ERROR was counted under "Blocked"
+    -- the owner was sent to Helius for RayTrack's own bug. A refusal now
+    moves only what it blocks, a worth-retrying row; RayTrack's own error
+    stays RayTrack's error, a permanent one permanent. L4: the Blocked tile
+    read "Blocked · a key or an allowance refusing now" over timed-out
+    Solana rows, never naming the refusal that moved them there -- and
+    claimed a present refusal on a chain nobody read. With a chain refused
+    now it is "Blocked now" and names it; otherwise it counts each try's
+    own refusal and says so."""
+    from services import scan_outcome as SO
+    page, tsx, _ = _discovery_src()
+    fn = tsx[tsx.index("export function severityNow("):]
+    fn = fn[:fn.index("\n}\n")]
+    check("a refusal now leaves RayTrack's own error (and a permanent one) as it was",
+          'if (now[it.chain]) return stored === "low" || stored === "high" ? stored : "critical";'
+          in fn, True)
+    check("the codes it keeps are the server's 'high' ones",
+          [SO.severity(SO.outcome(c, "x")) for c in (SO.NOT_SAVED, SO.INTERNAL_ERROR)],
+          ["high", "high"])
+    summ = tsx[tsx.index("export function AttentionSummary("):]
+    summ = summ[:summ.index("\n}\n")]
+    check("the Blocked tile names the refusal now, and only when it counts something",
+          ('const blocked = k === "critical" && !!n[k];' in summ,
+           'blocked && now.length ? "Blocked now" : word' in summ,
+           "now.map(refusedWords)" in summ, "their Rescan waits until" in summ),
+          (True, True, True, True))
+    words = tsx[tsx.index("export const SEVERITY_WORDS"):]
+    words = words[:words.index("];")]
+    check("with no chain read as refusing, the tile says the try's refusal, "
+          "never a present one",
+          ("refused the last try" in words, "refusing now" in words), (True, False))
+    check("the tiles get the state now (the call)",
+          "<AttentionSummary items={attention} now={nowBlocked} />" in page, True)
+
+
+def test_ux_discovery_adopts_the_shared_header_state_blocks_and_bars():
+    """The 2026-10-14 UX brief, the Discovery adoption (2026-10-15): the page
+    and its progress component still drew a hand-written header (a
+    three-line purpose with a link in it, the status pill as a second
+    `.sub`), page-local notices (`ErrorNote`'s `.load-error`, `.gap-note`s,
+    an `.empty-explained`, a "Now" strip, an outcome box of their own) and a
+    page-local bar (`.scan-bar`, an indeterminate sweep standing in for one
+    scan's progress). They are the shared pieces now -- without changing
+    what the page says or does: the outcome sentences, the saved result
+    kept, the order and the one poll stay (the one-workspace test)."""
+    import re
+    web = "dashboard/web/src"
+    page = _tsx_code(f"{web}/pages/Discovery.tsx")
+    tsx = _tsx_code(f"{web}/components/ScanProgress.tsx")
+    sb = _tsx_code(f"{web}/components/StateBlock.tsx")
+    nav = _tsx_code(f"{web}/lib/nav.ts")
+    css = _css_code()
+    head = page[page.index("<PageHeader"):page.index("<StaleNote")]
+    check("the shared header: the registry's one-line purpose, the longer "
+          "words one hover away, Scan History an action, the status pill in "
+          "its meta -- no hand-written head",
+          ('className="page-head"' in page, "<h1>" in page, "purpose=" in head,
+           "Every past run — Telegram /scan and dashboard — is in Scan History." in head,
+           '<Link className="button-link" to="/admin/scans">Scan History</Link>' in head,
+           "<AttentionSummary items={attention} compact now={nowBlocked}" in head,
+           bool(re.search(r'path: "discovery".*?purpose: "[^"]+"', nav, re.S))),
+          (False, False, False, True, True, True, True))
+    check("the scan form is the primary action area, right under the header",
+          page.index("<PageHeader") < page.index('title="Scan a contract"')
+          < page.index('? "Scan progress" : "Last job"'), True)
+    check("no page-local notice is left: failures, empties and the partial "
+          "read are the state blocks",
+          ("function ErrorNote" in page, 'className="load-error"' in page,
+           "empty-explained" in page, "<BlockerLine" in page,
+           '<ReadFailedBlock what="the scanned-contracts ledger"' in page,
+           page.count("<ReadFailedBlock"), page.count("<EmptyBlock"),
+           "<PartialBlock" in page, "<BlockerBlock key={i} b={b} />" in page),
+          (False, False, False, False, True, 4, 3, True, True))
+    check("an empty ledger beside contracts whose every scan failed is never "
+          "'Nothing scanned yet', nor is a page past the last row",
+          ('failedOnly || (neverRead?.total ?? 0) ? "No contract has a saved result yet." '
+           ': "Nothing scanned yet."' in page,
+           'recentTotal > 0 ? (\n            <EmptyBlock title="No contract on this page."' in page),
+          (True, True))
+    check("the partial read names the job as read only when there is one",
+          '"each scanned contract\'s last try", ...(job ? ["the Rescan job"] : [])' in page,
+          True)
+    check("the progress is the shared bar: the job's processed / total, one "
+          "scan's real 0 of 1 -- no sweep standing in for progress",
+          (tsx.count("<ProgressBar"), "scan-bar" in tsx, "indeterminate" in tsx,
+           "<ProgressBar value={0} max={1} running" in tsx,
+           "<ProgressBar value={job.processed} max={job.total}" in tsx),
+          (2, False, False, True, True))
+    check("every outcome, blocker and walk failure is a state block; the raw "
+          "why folded under the blocks' disclosure",
+          ("<NoticeBlock" in tsx, "<ProviderFailureBlock" in tsx,
+           '<details className="sb-tech tech-details">' in tsx,
+           'className="outcome-notice tone-' in page + tsx,
+           '<NoticeBlock kind="walk-failed"' in page),
+          (True, True, True, False, True))
+    bb = tsx[tsx.index("export function BlockerBlock("):]
+    bb = bb[:bb.index("\n}\n")]
+    check("a blocker names Helius only on the payload's own Helius flag, never "
+          "calls a key Helius refused 'not set up', and says its action once",
+          ("!b.helius ? null" in bb, '/\\bnot set\\b/i.test(b.why ?? "")' in bb,
+           "action={null}" in bb), (True, True, True))
+    nb = sb[sb.index("export function NoticeBlock("):]
+    nb = nb[:nb.index("\n}\n")]
+    check("NoticeBlock is the shared shape with the caller's tone, icon and "
+          "words -- nothing reworded",
+          "<Block kind={kind} tone={tone} icon={icon} title={title} actions={actions}" in nb,
+          True)
+    pf = sb[sb.index("export function ProviderFailureBlock("):]
+    pf = pf[:pf.index("\n}\n")]
+    check("a provider block whose reason already says what to do draws no second "
+          "action line; undefined keeps the default (Providers relies on it)",
+          ("const act = action !== undefined ? action" in pf,
+           '{act && <p className="sb-line sb-hint">{act}</p>}' in pf), (True, True))
+    rf = sb[sb.index("export function ReadFailedBlock("):]
+    check("an action's failure is named as one, never 'Could not load'",
+          "const title = said ?? `Could not" in rf, True)
+    check("Discovery's own reads classify their failures with the live store's "
+          "one rule (the cause, never the text)",
+          ("export function causeOf(" in _tsx_code(f"{web}/lib/refresh.tsx"),
+           page.count("causeOf(e)")), (True, 4))
+    check("the page-local bar, sweep, strip and status line are gone from the "
+          "stylesheet",
+          [c for c in (".scan-bar", "scan-sweep", ".scan-blocker", ".head-status",
+                       ".job-bar", ".outcome-notice-head") if c in css], [])
+    check("what the adoption draws has a rule",
+          [c for c in ("refused-now", "form-state", "attention-partial", "outcome-notice")
+           if not re.search(r"\." + c + r"(?![\w-])", css)], [])
+
+
+def test_qa_discovery_h1_a_top_candidate_card_holds_its_own_actions():
+    """The qa-discovery visual audit (2026-10-15), H1/H2: each Top candidates
+    card drew the full WalletActions row -- open, track, candidate, watcher,
+    four export formats, copy, explorer, compare -- 573px of nowrap buttons
+    in a 356px card. Card #1's 'txt copy explorer compare' was drawn under
+    card #2's buttons, and on a phone opening 'Show every wallet' made the
+    page 613px wide on a 375 viewport. The card carries OPEN + the row menu
+    and Compare, in a strip that wraps."""
+    import re
+    page = _tsx_code("dashboard/web/src/pages/Discovery.tsx")
+    css = _css_code()
+    card = page[page.index('<div className="candidate"'):]
+    card = card[:card.index("</Panel>")]
+    check("the card draws the compact actions, never the eleven-control row",
+          ("<WalletRowActions" in card, "<WalletActions " in card,
+           'className="cand-actions"' in card), (True, False, True))
+    rule = re.search(r"\.cand-actions\s*\{([^}]*)\}", css)
+    check("the strip wraps inside the card", bool(rule and "flex-wrap: wrap" in rule.group(1)),
+          True)
+
+
+def test_qa_discovery_h3_a_rescan_the_server_would_refuse_is_never_offered():
+    """The qa-discovery visual audit (2026-10-15), H3 and M1. Needs attention
+    greyed every Solana Rescan as "HELIUS_API_KEY not set" while Previously
+    scanned, a few hundred pixels lower, offered '↻ Rescan' live on the same
+    contracts; 'Rescan selected' and 'Rescan all 12 + 4 failed' counted and
+    QUEUED them, and the job's 'Retry 2' put back a Solana row whose own
+    Rescan was greyed. A key nobody set does not reset: every one of those
+    contracts would only fail in turn. The press skips them and says why,
+    the button counts what it queues, Retry leaves them held and says so,
+    and a used-up allowance is still HELD by the job (it recovers)."""
+    import io
+    from audit import helius_quota as HQ
+    from data import engine as e
+    from services import discovery_queue as Q
+    from services import wallet_discovery as wd
+    sol = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+    base = "0x" + "e" * 40
+    _rv_store("qa_disc_h3_press.db")
+    _st_reset()
+    wd.record_scan(None, source="TELEGRAM", ok=False, chain="solana", token=sol,
+                   error="TimeoutError: holder read timed out")
+    try:
+        with _with_env(HELIUS_API_KEY=None, HELIUS_BACKFILL_API_KEY=None):
+            HQ.reset_for_tests()
+            refused = Q.refused_chains()
+            counts = Q.refused_counts()
+            res = Q.create_job([{"chain": "solana", "token": sol},
+                                {"chain": "base", "token": base}], skip_refused=True)
+        with _with_env(HELIUS_API_KEY="qa-test-key"):
+            HQ.reset_for_tests()
+            HQ.trip(HQ.ALERT, "max usage reached")
+            quota = Q.refused_chains()
+    finally:
+        HQ.reset_for_tests()
+    check("a key nobody set refuses Solana now; a used-up allowance is held, not refused",
+          (list(refused), (refused.get("solana") or {}).get("short"), quota),
+          (["solana"], "HELIUS_API_KEY not set", {}))
+    check("the button's count leaves out what the press skips (the failed-only "
+          "Solana contract)", (counts or {}).get("failed_only"), 1)
+    check("the page's press skips the refused chain BY that refusal, and queues the rest",
+          (res.get("added"), res.get("skipped_by_reason")),
+          (1, {"HELIUS_API_KEY not set": 1}))
+
+    _rv_store("qa_disc_h3_retry.db")
+    _st_reset()
+    try:
+        with _with_env(HELIUS_API_KEY="qa-test-key"):
+            HQ.reset_for_tests()
+            job = Q.create_job([{"chain": "solana", "token": sol},
+                                {"chain": "base", "token": base}])
+            for _ in range(2):
+                row = Q.claim_next()
+                e.execute("UPDATE discovery_queue SET attempts=? WHERE id=?",
+                          (Q.MAX_ATTEMPTS - 1, int(row["id"])), write=True)
+                Q.finish(int(row["id"]), outcome={"code": "TIMEOUT", "why": "ReadTimeout",
+                                                   "retryable": True})
+        with _with_env(HELIUS_API_KEY=None, HELIUS_BACKFILL_API_KEY=None):
+            HQ.reset_for_tests()
+            st = Q.job_status(Q.latest_job()) or {}
+            back = Q.retry(int(job["job_id"]), skip_refused=True)
+            states = {r["chain"]: r["state"] for r in e.query(
+                "SELECT chain, state FROM discovery_queue") or []}
+    finally:
+        HQ.reset_for_tests()
+    check("the job says which of what Retry could put back is held by a refusal now",
+          (st.get("retryable"), (st.get("retry_held") or {}).get("count"),
+           list((st.get("retry_held") or {}).get("chains") or {})),
+          (2, 1, ["solana"]))
+    check("and the page's Retry puts back only the rest",
+          (back.get("rescans"), states.get("solana"), states.get("base")),
+          (1, Q.FAILED, Q.QUEUED))
+
+    web = "dashboard/web/src"
+    page = _tsx_code(f"{web}/pages/Discovery.tsx")
+    tsx = _tsx_code(f"{web}/components/ScanProgress.tsx")
+    api = io.open("dashboard/api.py", encoding="utf-8").read()
+    check("the contracts read serves the press's skip counts, and both routes "
+          "pass the page's skip (the calls)",
+          ('"refused_now": discovery_queue.refused_counts()' in api,
+           'skip_refused=bool(body.get("skip_refused"))' in api,
+           'discovery_queue.retry, job_id,' in api), (True, True, True))
+    prev = page[page.index('title="Previously scanned"'):]
+    prev = prev[:prev.index("const TT_MOVING")]
+    check("Previously scanned greys a row's Rescan on a chain refused now, and "
+          "the bulk buttons count and send only what the job will take",
+          ("disabled={busy || !!blockedNow?.[r.chain]}" in prev,
+           "Rescan {pickedOk.length || \"\"} selected" in prev,
+           "{num(allListed + allFailed)}" in prev,
+           "items: pickedOk" in page,
+           "setRefusedNow(d.refused_now ?? null)" in page,
+           page.count("skip_refused: true"), "{ skip_refused: true });" in page),
+          (True, True, True, True, True, 3, True))
+    check("what Rescan all takes is said in words, once, over the list (L8)",
+          ('<p className="rescan-scope">' in prev, "whose every scan" in prev,
+           "failed (under Needs attention)" in prev, "+ ${num(failedOnly)} failed" in page),
+          (True, True, True, False))
+    jf = tsx[tsx.index("export function JobFailures("):]
+    jf = jf[:jf.index("\n}\n")]
+    check("the job's Retry is offered only for what it will put back, and the "
+          "held ones are said beside it",
+          ("{canRetry > 0 && (" in jf, "const canRetry = retryable - heldN;" in jf,
+           "Retry {num(canRetry)}" in jf, "held ({heldOn})" in jf), (True, True, True, True))
+
+
+def test_qa_discovery_m9_tokens_say_no_reading_once_per_row():
+    """The qa-discovery visual audit (2026-10-15), M9: with no market
+    reading, every Tokens row was 'not recorded' + 'NO DATA' + four
+    uppercase 'NOT MEASURED' pills (MC, liquidity, volume, holders) -- a wall
+    of identical grey pills as the page's main content. The Data column says
+    NO DATA once; the figures are a quiet dash with the why on hover. A
+    reading that exists but lacks one field still says that field is not
+    measured, and unknown is never 0."""
+    tk = _tsx_code("dashboard/web/src/pages/Tokens.tsx")
+    check("no reading at all: a dash with its why, never a pill per cell",
+          ('const noReading = (t: T) => !t.market_state || t.market_state.state === "UNAVAILABLE";' in tk,
+           tk.count("none={noReading(t)}"),
+           'if (v == null && none) return <Unread why=' in tk,
+           'if (v == null) return <DataState state="not_measured" />;' in tk),
+          (True, 3, True, True))
+    check("holders never read: the same quiet dash, saying not zero",
+          ('<Unread why="Holders were never read for this token: not measured, not zero." />' in tk,
+           '<DataState state="not_measured" note="Holders were never read' in tk), (True, False))
+
+
+def test_qa_discovery_m10_providers_fold_the_routing_plan_and_count_in_words():
+    """The qa-discovery visual audit (2026-10-15), M10 and L7. Providers'
+    biggest open section was the raw routing plan ('solana:history',
+    'primary:helius → secondary:solscan'), its Order cut at 375; the
+    verdict was a run-on list of thirteen provider ids. L7: no key was 'not
+    configured' in the table, 'Unavailable' in its note and 'not set up' in
+    the verdict; two zero tiles were green and one plain; Remaining read
+    '90000'; Today was '—' for one unkeyed provider and '0' for the rest."""
+    pv = _tsx_code("dashboard/web/src/pages/Providers.tsx")
+    plan = pv[pv.index("Who answers what: the order"):]
+    check("M10: the routing plan is folded and rendered only while open, its order wrapping",
+          ('<details className="run-more diag" open={plan}' in pv, "{plan && (" in plan,
+           "wrap={[false, true]}" in plan), (True, True, True))
+    check("M10: the verdict counts, the names one hover away",
+          ('title={list(idle)}>{num(idle.length)} not called in the last hour</span>' in pv,
+           'title={list(unset)}>{num(unset.length)} not set up</span>' in pv,
+           "so not judged: ${list(idle)}" in pv), (True, True, False))
+    check("L7: one word for no key; a zero carries no tone; numbers grouped; "
+          "an unkeyed row's Today said one way",
+          ('unavailable: "NOT_SET_UP"' in pv, 'note="Not set up means no key is set' in pv,
+           'tone={cooling.length ? "warn" : undefined}' in pv,
+           'tone={lastHour.length ? "warn" : undefined}' in pv,
+           "p.remaining_today != null ? num(p.remaining_today)" in pv,
+           '!p.configured\n                  ? <span className="muted" title="No key is set' in pv),
+          (True, True, True, True, True, True))
+    check("the hover class is defined", ".has-tip {" in _css_code(), True)
+
+
+def test_qa_discovery_m11_scan_history_leads_with_what_and_how_it_ended():
+    """The qa-discovery visual audit (2026-10-15), M11 and L5. Scan History
+    had 13 columns: at 1440 'What changed' sat behind a sideways scroll; at
+    375 Token, Chain and Status -- the outcome -- were behind '9 more
+    columns' while Run, When, Source and User took the width. L5: a failed
+    row said 'not read', 'not recorded', 'not recorded'; Took was '0.0s' on
+    one row and 'not timed' on another; a token with no symbol repeated its
+    truncated contract beside the CA column; 'done' was plain green text
+    while every other status was a pill."""
+    sc = _tsx_code("dashboard/web/src/pages/Scans.tsx")
+    check("M11: nine columns, the token, chain and outcome first",
+          ('head={["Token", "Chain", "Status", "When", "By", "Top wallets",\n'
+           '                     "Categories", "What changed", "Took"]}' in sc,
+           '"Holders read", "Notable"' in sc), (True, False))
+    check("L5: the address once, one dash for what was never recorded, one way "
+          "to say how long, every status a pill",
+          ("{s.symbol && <span className=\"mono small muted\"" in sc,
+           sc.count("<Unrecorded "), "not timed</span>" in sc,
+           'if (ms < 100) return <span title={`${ms} ms`}>&lt;0.1s</span>;' in sc,
+           '<span className="ok">done</span>' in sc, '<Badge tone="ok">done</Badge>' in sc),
+          (True, 3, False, True, False, True))
+
+
+def test_qa_discovery_lows_the_job_card_and_the_run_header_read_cleanly():
+    """The qa-discovery visual audit (2026-10-15), L1-L4. L1: a job that had
+    ended stayed a day under "SCAN PROGRESS" with a full bar and a blue
+    "100%" over an amber fill -- it read as done for 1 complete / 1 partial /
+    2 failed. L2: the ETA said "past the 1s a contract has taken so far";
+    the chips added up to 10 (skipped included) over a bar of 7; the panel
+    note was implementation wording; the scan line wrapped with a leading
+    "·". L3: the run header stranded "by", started a line with "·" and left
+    "copy" alone. L4: the track record labels were cut ("AVG ENTRY MC · THIS
+    T…")."""
+    import io
+    import re
+    page = _tsx_code("dashboard/web/src/pages/Discovery.tsx")
+    tsx = _tsx_code("dashboard/web/src/components/ScanProgress.tsx")
+    css = _css_code()
+    src = io.open("services/discovery_queue.py", encoding="utf-8").read()
+    check("L1: an ended job is the Last job, its middle figure the count in the text colour",
+          ('? "Scan progress" : "Last job"' in page,
+           '{live ? "Progress" : "Processed"}' in tsx,
+           "<b className=\"job-axis-done\">{num(job.processed)} of {num(job.total)}</b>" in tsx,
+           ".job-axis-mid b.job-axis-done { color: var(--text); }" in css),
+          (True, True, True, True))
+    check("L2: the hold says what the others took, in words",
+          ('the ones before it took "\n                       f"about {_span_words(per)} each"' in src,
+           'f"{_span_words(per)} a contract has taken so far"' in src), (True, False))
+    check("L2: skipped is said apart from the bar's total; no implementation note; "
+          "the scan line's phrases wrap whole",
+          ("skipped, not in the {num(job.total)}" in tsx,
+           "live — from the server's rows on every read" in page,
+           '<span className="muted small scan-meta">' in tsx,
+           bool(re.search(r"\.scan-meta \{[^}]*column-gap", css))),
+          (True, False, True, True))
+    check("L3: 'by' keeps its user, the address keeps its Copy, the market "
+          "figures are phrases",
+          ('className="small dim run-by"' in page, '<span className="addr-ca">' in page,
+           "· Liq {usd(" in page, ".run-by { white-space: nowrap; }" in css),
+          (True, True, False, True))
+    check("L4: the track record's labels wrap",
+          ('<div className="kpi-strip rec-strip">' in page,
+           ".rec-strip .kpi-label { white-space: normal; overflow: visible; }" in css),
+          (True, True))
+
+
+def test_qa_discovery_m4_the_scan_form_opens_on_a_chain_that_can_scan():
+    """The qa-discovery visual audit (2026-10-15), M4/M5. The chain select
+    opened on "Solana (needs HELIUS_API_KEY)" -- the one offered chain that
+    could not scan, an env-var name inside the primary control -- with "Run
+    holder scan" greyed and its reason only in a hover title, which a phone
+    never shows. At 375 the Find strip hid "Top traders only" past the
+    panel edge with nothing saying it scrolled, and "Not offered here" was
+    cut mid-word."""
+    import re
+    page = _tsx_code("dashboard/web/src/pages/Discovery.tsx")
+    css = _css_code()
+    check("the default is a chain that can scan now; a chain the URL names still wins",
+          ('v.chains.find((c) => c.can_discover && (c.discover?.state ?? "OK") === "OK")' in page,
+           'c.key === params.get("chain") && c.can_discover' in page), (True, True))
+    check("the option says 'not set up' in words, never the variable",
+          ('" — not set up"' in page, 'c.discover.short ?? "unavailable"' in page), (True, False))
+    check("a chain offered but not set up says so on the page, with what can scan now",
+          ('{selected && selected.can_discover && keyless && (' in page,
+           'kind="chain-unavailable"' in page, "to scan now." in page), (True, True, True))
+    m5 = re.search(r"@container page \(max-width: 560px\) \{\s*\.discover-mode([^@]*)", css)
+    check("M5: on a narrow page the modes stack instead of scrolling out of sight",
+          bool(m5 and "flex-direction: column" in m5.group(1)), True)
+    panel = page.split("function PlayGoodWallets", 1)[1].split("\nfunction ", 1)[0]
+    check("M6: a run's good wallets say the reason once, the warning in full, "
+          "and a phone gets a list, not a table behind sideways scrolling",
+          ("const said = !!word && !!g.why && g.why.toLowerCase().startsWith(word);" in panel,
+           panel.count('<div className="play-good-table">'), panel.count("{cards("),
+           bool(re.search(r"\.play-good \.gw-warn \{[^}]*-webkit-line-clamp: unset", css)),
+           bool(re.search(r"@container page \(max-width: 640px\) \{\s*\.play-good-table "
+                          r"\{ display: none; \}", css))),
+          (True, 2, 2, True, True))
+    sv = _tsx_code("dashboard/web/src/components/StoredVerdict.tsx")
+    check("M8: two verdict axes on the same word are one chip; a good wallet's "
+          "label is not said again before a reason that starts with it; the "
+          "scan's counts are one funnel line, not seven tiles",
+          ("{v.trader_quality && !same && (" in sv,
+           "reason.toLowerCase().startsWith(String(raw)" in page,
+           '<p className="run-funnel">' in page, '<Kpi label="Discarded"' in page),
+          (True, True, True, False))
+    prev = page[page.index('title="Previously scanned"'):]
+    prev = prev[:prev.index("const TT_MOVING")]
+    check("M12: Previously scanned pins the contract with its Open and Rescan, "
+          "so the only actions never sit behind 'N more columns'",
+          ("stickyFirst" in prev, '<span key="t" className="ps-id">' in prev,
+           '<span className="ps-acts">' in prev,
+           '"Last scanned", "Top wallets", "Scans", "By"]' in prev,
+           '<span key="o" className="row">' in prev),
+          (True, True, True, True, False))
+    check("M5: the not-offered chip wraps rather than cutting its reason",
+          ('className="muted small not-offered"' in page,
+           bool(re.search(r"\.not-offered \.chain-note \{[^}]*white-space: normal", css))),
+          (True, True))
 
 
 def test_owner_rescan_all_is_one_resumable_job_with_live_progress():
@@ -17820,9 +18387,12 @@ def test_review_discovery_rescan_all_counts_failed_only_of_the_added_and_runs_on
                   encoding="utf-8").read()
     check("the button counts the failed-only contracts, so a ledger of "
           "failed scans can press it",
-          ("recentTotal + failedOnly === 0" in tsx,
+          # The qa-discovery audit (H3): less what the press skips as refused
+          # now -- still the failed-only contracts counted in.
+          ("const allFailed = Math.max(0, failedOnly - (refusedNow?.failed_only ?? 0));" in tsx,
+           "disabled={queueBusy || allListed + allFailed === 0}" in tsx,
            "setFailedOnly(d.failed_only" in tsx,
-           "recentTotal === 0}" in tsx), (True, True, False))
+           "recentTotal === 0}" in tsx), (True, True, True, False))
 
 
 def test_review_more_wallets_a_winner_walk_never_pushes_back_or_drops_a_persons_scan():
@@ -20341,7 +20911,8 @@ def _discovery_lead():
           (True, True, False))
     check("everything else for a run is behind it, not deleted",
           all(body.index(x) > more for x in (
-              "<Kpi label=\"Top holders read\"", "<WalletCheckPanel",
+              # the qa-discovery audit (M8): the counts are one funnel line
+              '<p className="run-funnel">', "<WalletCheckPanel",
               'className="cat-tiles"', "<TopTradersPanel")), True)
     panel = src.split("function PlayGoodWallets", 1)[1].split("\nfunction ", 1)[0]
     check("two divisions, each compact: wallet, figure, why, Track",
@@ -20350,8 +20921,12 @@ def _discovery_lead():
            '["Wallet", "Position", "Why it qualified", ""]' in panel,
            "<TrackButton" in panel, "out.text" in panel),
           (True, True, True, True, True, True))
+    # The qa-discovery audit (M7): the waiting count is said once, in the
+    # division's head -- a third line repeating it printed the rule as copy.
     check("a division with none still being checked never says not good",
-          "still being checked (waiting is never" in panel, True)
+          ('if (r.pending) return "";' in panel,
+           '{r.pending ? ` · ${num(r.pending)} still being checked` : ""}' in panel,
+           "waiting is never \"not good\")." in panel), (True, True, False))
 
 
 def test_dashboard_discovery_mode_control_reads_the_served_modes():
@@ -39663,14 +40238,21 @@ def test_a_scans_wallet_check_says_waiting_and_not_queued_never_not_good():
     panel = page.split("function WalletCheckPanel", 1)[1].split("\nfunction ", 1)[0]
     check("drawn only when the run carries a check",
           "{run.wallet_check && (" in page, True)
-    check("found, holders and traders, read, waiting and good, in that order",
-          [panel.index(w) for w in ("found</b>", "holders, ", "traders)",
-                                    "} read", "waiting</span>", "good</b>")]
-          == sorted(panel.index(w) for w in ("found</b>", "holders, ", "traders)",
-                                             "} read", "waiting</span>", "good</b>")),
+    # The qa-discovery audit (M8): good / judged / still being checked are
+    # the role lines' words; the reads are said AS history reads (done, in
+    # the line), so "3 judged" never sits beside "0 read" unexplained.
+    check("found, holders and traders, then the history reads: done, in the line",
+          [panel.index(w) for w in ("History reads for this scan's", "holders, ", "traders)",
+                                    "} done", "in the line</span>")]
+          == sorted(panel.index(w) for w in ("History reads for this scan's", "holders, ",
+                                             "traders)", "} done", "in the line</span>")),
           True)
+    check("one vocabulary: good of found, judged, still being checked",
+          ("good of ${num(r.found)} found · ${num(r.judged)} judged" in panel,
+           "still being checked` : \"\")" in panel, "pending` : \"\")" in panel),
+          (True, True, False))
     check("waiting is never not good, and says so",
-          ("Not judged, never not good." in panel,
+          ("Never not good." in panel,
            "waiting for their history to be read, not judged not good" in panel),
           (True, True))
     check("a wallet never put in the line is said to be not queued",
@@ -75807,7 +76389,8 @@ def test_ux_the_monitor_and_system_pages_adopt_the_header_tiles_and_state_blocks
     # dashboard's row -- `test_ux_adopt_system_review_...` holds why.
     check("Health: the verdict counts the server's concerns AND a used-up Helius key",
           ("const helius = heliusExhausted(live.data?.providers?.helius_quota);" in h,
-           "const count = concerns.length + helius.length + (dashBad ? 1 : 0);" in h,
+           # (the qa-discovery audit, H4: and each LIMITED chain)
+           "const count = concerns.length + helius.length + limited.length + (dashBad ? 1 : 0);" in h,
            '...helius.map(heliusKeyName)' in h), (True, True, True))
     check("Health: problems first in the cards",
           "[...pipelines].sort(byConcern).map(" in h, True)
@@ -75923,7 +76506,8 @@ def test_ux_adopt_system_review_health_and_providers_never_conclude_past_their_r
     h = _tsx_code(f"{web}/pages/Health.tsx")
     # M1: this dashboard is a part; the all-clear needs a zero count.
     check("M1: the verdict counts this dashboard's own row",
-          ("const count = concerns.length + helius.length + (dashBad ? 1 : 0);" in h,
+          # (the qa-discovery audit, H4: and each LIMITED chain)
+          ("const count = concerns.length + helius.length + limited.length + (dashBad ? 1 : 0);" in h,
            '...(dashBad ? ["This dashboard"] : [])' in h), (True, True))
     check("M1: the all-clear only on a zero count, the icon from the count alone",
           ('icon={count ? "alert" : "heart"}' in h, "{!count && overall === \"HEALTHY\" && (" in h,
@@ -75951,7 +76535,8 @@ def test_ux_adopt_system_review_health_and_providers_never_conclude_past_their_r
           ('const answering = calm.filter((p) => used(p) && hourWord(hour![p.provider]) === "OK");' in pv,
            "const idle = calm.filter((p) => !used(p));" in pv,
            '"Every provider called in the last hour answered"' in pv,
-           "not called in the last hour, so not judged" in pv), (True, True, True, True))
+           # the qa-discovery audit (M10): the names moved to the hover
+           "not called in the last hour</span>, so not judged" in pv), (True, True, True, True))
     check("M2: a last-hour refusal or failure is a refusal, with its own tile",
           ('if (word === "RATE LIMITED")' in pv, 'if (word === "FAILING")' in pv,
            'const lastHour = by("hour");' in pv, 'label="Refusing calls · 1h"' in pv,
@@ -75962,6 +76547,57 @@ def test_ux_adopt_system_review_health_and_providers_never_conclude_past_their_r
     check("L1: the verdict waits for /health too",
           ('const healthIn = health.data != null || health.state === "error";' in pv,
            "{rows && healthIn && (" in pv, "{rows && (" in pv), (True, True, False))
+
+
+def test_qa_discovery_h4_health_judges_each_chain_by_what_can_run_now():
+    """The qa-discovery visual audit (2026-10-15), H4: Health's verdict read
+    "Every part of the system is working ... none degraded or blocked" and
+    the Solana card "HEALTHY · 9 capabilities" -- the STATIC registry list
+    -- while Providers listed helius as not configured and Discovery
+    refused every Solana holder scan. A chain is judged from the capability
+    map (`coverage.chain_features`, served on `/chains`): a feature built but
+    UNAVAILABLE now makes the chain LIMITED, named in the verdict with what
+    cannot run and the key that would change it. L6: "Market data ·
+    dexscreener 0/0" was a raw counter, "1 live read(s)" a placeholder
+    plural, and a muted PARTIAL pill was plain grey text."""
+    from services import coverage
+    web = "dashboard/web/src"
+    h = _tsx_code(f"{web}/pages/Health.tsx")
+    with _with_env(HELIUS_API_KEY=None, HELIUS_BACKFILL_API_KEY=None):
+        sol = coverage.chain_features("solana")
+    check("with no Helius key the map says Solana's scans cannot run now (the "
+          "fact the card reads)",
+          (sol["discover"]["state"], "HELIUS_API_KEY" in sol["discover"]["env"]),
+          ("UNAVAILABLE", True))
+    cards = h[h.index("(live.data?.chains ?? []).map((c) => {"):]
+    cards = cards[:cards.index("</div>")]
+    check("a chain card reads the map, never the registry's capability count",
+          ("const n = nowOf(c.key);" in cards, 'n?.down.length ? "LIMITED"' in cards,
+           "c.capabilities.length} capabilities" in h,
+           "features working now" in cards), (True, True, False, True))
+    check("the verdict counts and names each LIMITED chain, and the all-clear "
+          "needs none",
+          ("const support = useChainSupport();" in h,
+           "...limited.map(({ c }) => c.name || c.key)," in h,
+           "overall === \"DEGRADED\" || dashBad || limited.length ? \"warn\"" in h,
+           '{!count && overall === "HEALTHY" && (' in h), (True, True, True, True))
+    check("what cannot run is said with the key that would change it first",
+          ("${n.need} · ${n.down.length} of ${n.built} features cannot run now: ${n.down.join(\", \")}" in h,
+           'needs ${env.join(" or ")}' in h,
+           '? "LIMITED" : live.data?.overall' in h), (True, True, True))
+    check("ChainTabs serves every feature's words (the one /chains read)",
+          "featureWords: Partial<Record<FeatureKey, string>>;"
+          in _tsx_code(f"{web}/components/ChainTabs.tsx"), True)
+    rows = {p["name"]: p for p in coverage.pipelines({"api": {}, "store": {"connected": True}})}
+    busy = {p["name"]: p for p in coverage.pipelines(
+        {"api": {"dexscreener": {"calls": 40, "failures": 2}},
+         "store": {"connected": True}, "market": "dexscreener 38/40"})}
+    check("L6: Market data says a sentence, never the raw counter",
+          (rows["Market data"]["why"], busy["Market data"]["why"]),
+          ("no DexScreener read in the last day, so nothing has failed",
+           "38 of 40 DexScreener reads answered in the last day"))
+    check("L6: the dashboard row's plural is a word, and a muted pill keeps its edge",
+          ("live read(s)" in h, ".svc .badge.muted {" in _css_code()), (False, True))
 
 
 def test_ux_adopt_system_review_a_floor_a_failed_read_or_a_switched_off_layer_is_said_as_such():

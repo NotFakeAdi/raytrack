@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.455",
+        "headline": "Discovery and the system pages: the last visual fixes",
+        "fixed": [
+            "On a phone, a scan's candidate cards show Open, a menu and Compare instead of eleven buttons, and nothing pushes the page sideways.",
+            "While a chain cannot scan right now (for example Helius not set up or its allowance used up), its Rescan buttons are greyed with the reason said once; Rescan all and Retry only send contracts that can run, and the chain picker starts on a chain that can scan.",
+            "Problems are worded plainly (\"Helius not set up\"), the wallet check reads as one short sentence, and a token with no market reading shows a quiet dash instead of a warning on every row.",
+            "Discovery uses the shared page header, state boxes and progress bar like the rest of the dashboard.",
+        ],
+    },
+    {
         "version": "2026.09.25.454",
         "headline": "Alert pages: clearer pages, outcomes and charts",
         "fixed": [

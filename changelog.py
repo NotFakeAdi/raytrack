@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.471",
+        "headline": "Run check now's answer no longer squeezes the All wallets title",
+        "fixed": [
+            "After pressing Run check now, its answer was one long line in the page header and squeezed the title to \"All / wal / let / s\". The answer now wraps under the button.",
+        ],
+        "known": [
+            "The press queues nothing while the history queue is full; it says so. With the new history key the queue drains about three times faster, and later presses queue the rest.",
+        ],
+    },
+    {
         "version": "2026.09.25.470",
         "headline": "The win-rate column fills in: what RayTrack has read, else GMGN's 30 days, always labelled",
         "fixed": [

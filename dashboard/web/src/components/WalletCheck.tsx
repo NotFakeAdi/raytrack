@@ -141,7 +141,7 @@ export function CheckNowButton({ nextAllowedAt, chain }: {
   }
 
   return (
-    <span className="stack">
+    <span className="stack check-now">
       <button className="primary" onClick={() => void run()} disabled={busy || cooling}
               title={(cooling
                 ? `One check per 10 minutes; the next is allowed in ${mins(left)} min.`

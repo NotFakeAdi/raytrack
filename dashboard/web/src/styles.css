@@ -410,6 +410,11 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
 .ph-purpose > .note-tip > .note-pop { left: 0; top: calc(100% + 6px); }
 .ph-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
   gap: var(--sp-2) var(--sp-3); min-height: var(--control-h); padding-top: 2px; }
+/* Run check now's answer WRAPS under the button: the actions column is
+   `auto`, so one long unwrapped sentence took the row and squeezed the
+   title to "All / wal / let / s" (owner's screenshot, 2026-10-15). */
+.check-now { max-width: 46ch; }
+.check-now > span { white-space: normal; overflow-wrap: anywhere; }
 @container page (max-width: 640px) {
   .page-head.ph { grid-template-columns: minmax(0, 1fr); }
   .ph-actions { justify-content: flex-start; min-height: 0; }

@@ -38322,6 +38322,21 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
           True)
 
 
+def test_owner_run_check_now_answer_never_squeezes_the_page_title():
+    """Owner, 2026-10-15, after pressing Run check now on All wallets: the
+    title read "All / wal / let / s" because the answer was one unwrapped
+    sentence in the header's `auto` actions column. The answer wraps at a
+    measure under the button."""
+    import io
+    tsx = io.open("dashboard/web/src/components/WalletCheck.tsx", encoding="utf-8").read()
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("the button's stack carries the measure class",
+          'className="stack check-now"' in tsx, True)
+    check("the measure is set and its lines wrap",
+          (".check-now { max-width: 46ch; }" in css,
+           ".check-now > span { white-space: normal;" in css), (True, True))
+
+
 def test_owner_the_win_rate_column_is_not_empty_when_part_of_the_history_is_read():
     """Owner, 2026-10-15, on a scan's Top wallets: "from empty spaces I meant
     was winrate, was empty. across multiple ca's" -- the Record column said

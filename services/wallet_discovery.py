@@ -52,6 +52,7 @@ import os
 import time
 
 from data import engine, registry
+from data import repo as _repo
 from data.models import norm_address
 from data.repo import safe
 from intel import alpha as _alpha
@@ -503,6 +504,9 @@ def start_run(chain: str, token: str, *, symbol=None, requested_by=None,
     and chat for a Telegram run. One table for both, so the history cannot
     split in two again.
     """
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`): an 0x token is never a Solana row.
+    chain = _repo.filed(chain, token, "wallet_discovery.start_run")
     who = identity or {}
     src = source if source in SOURCES else "DASHBOARD"
     return engine.returning_id(
@@ -3177,6 +3181,14 @@ def _failed_only_newest(*, limit: int = 5000) -> dict:
     live = {(r["gc"], r["gt"]) for r in engine.query(
         "SELECT chain AS gc, token AS gt FROM discovery_runs WHERE status=? "
         "AND NOT (" + _IS_WALK + ")", (RUNNING,)) or []}
+    # An 0x contract READ on one EVM chain is read, whatever chain an older
+    # failed try was filed under. A failed /scan has no result to say its
+    # chain, and before 2026-10-15 it took the Base default: ASTEROID, an
+    # Ethereum token with a finished Ethereum scan, sat in Needs attention
+    # as a Base contract "never read", and Rescan all queued a Base scan of
+    # it (the review of the chain repair).
+    from audit.chains import family as _family
+    read_evm = {t for _, t in (done | live) if _family(t) == "evm"}
     newest: dict = {}
     for r in engine.query(
             "SELECT id, chain, token, symbol, status, error, stages, "
@@ -3184,7 +3196,7 @@ def _failed_only_newest(*, limit: int = 5000) -> dict:
             "FROM discovery_runs WHERE status=? AND NOT (" + _IS_WALK + ") "
             "ORDER BY id DESC", (FAILED,)) or []:
         k = (r["chain"], r["token"])
-        if k in done or k in live or k in newest:
+        if k in done or k in live or k in newest or r["token"] in read_evm:
             continue
         newest[k] = r
         if len(newest) >= int(limit):
@@ -3946,10 +3958,24 @@ def record_scan(result: dict | None, *, source: str, identity: dict | None = Non
     A failed or timed-out scan is recorded as FAILED with its error.
     """
     tok = (result or {}).get("token") or {}
-    chain = chain or tok.get("chain") or (result or {}).get("chain") or "solana"
     token = token or tok.get("mint") or (result or {}).get("mint") or ""
     if not token:
         return None
+    # The one decision every writer shares (`audit.chains.chain_for`): what
+    # the caller and the scanner READ, the token's own family deciding. An
+    # 0x scan is never filed under Solana, whatever arrived without a chain.
+    from audit.chains import chain_for
+    chain = chain_for(token, chain, tok.get("chain"),
+                      (result or {}).get("chain"), guess=False)
+    if chain is None:
+        # Nothing this scan READ names an EVM chain (a failed scan has no
+        # result): what the store already read for the token decides
+        # before the Base default -- its finished scans, alerts, watch
+        # (`chain_repair.stored_chain`, no call). Without it a failed
+        # Ethereum /scan was filed under Base beside the Ethereum run, and
+        # the token was split in Scan History and Needs attention again.
+        from data.chain_repair import stored_chain
+        chain = chain_for(token, stored_chain(token))
     run_id = start_run(chain, token, symbol=tok.get("symbol"), source=source,
                        identity=identity)
     if not run_id:

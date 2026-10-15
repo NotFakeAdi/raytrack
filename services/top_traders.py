@@ -342,13 +342,22 @@ def _now() -> int:
 
 
 def chain_of(token: str, chain: str | None = None) -> str:
-    """The chain asked for, else what the address shape says (0x is EVM,
-    base58 is Solana). An EVM address with no chain stays 'evm' -- every EVM
-    chain answers UNSUPPORTED alike, so nothing is guessed."""
+    """The chain asked for, checked against the address by the one shared
+    helper (`audit.chains.chain_for`). An EVM address with no EVM chain
+    stays 'evm' -- every EVM chain answers UNSUPPORTED alike, so nothing is
+    guessed -- and is never 'solana', whatever the caller passed: `chain`
+    was returned as given, so a scan whose chain fell back to Solana asked
+    for a Solana walk (and filed a Solana run) for an 0x token. A chain this
+    bot does not read is returned as asked, to be refused by name."""
+    from audit import chains as _chains
     c = (chain or "").strip().lower()
-    if c:
+    if c and c not in _chains.BY_KEY:
         return c
-    return "evm" if (token or "").lower().startswith("0x") else "solana"
+    got = _chains.chain_for(token, c, guess=False)
+    if got is None or (got == "solana"
+                       and (token or "").lower().startswith("0x")):
+        return "evm"
+    return got
 
 
 def supported(chain: str) -> tuple[bool, str | None]:
@@ -1773,7 +1782,7 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
     if status == "running" and (r.get("started_at") or 0) < _now() - STALE_RUNNING:
         status = "stalled"
     rows = [dict(x) for x in (tt.get("rows") or [])]
-    chain = r.get("chain") or "solana"
+    chain = chain_of(r.get("token") or "", r.get("chain"))
     symbol = r.get("symbol") or _symbol(chain, r.get("token"))
     if rows:
         wallets = [x["wallet"] for x in rows]

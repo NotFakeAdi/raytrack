@@ -61,9 +61,12 @@ def observe_trade(trade, *, market: dict | None = None,
            "wallets_on_token": 0, "tracked_capital_usd": None,
            "milestone": None}
     try:
-        chain = getattr(trade, "chain", None) or "solana"
         wallet = getattr(trade, "wallet", None)
         token = getattr(trade, "token", None)
+        # The token decides (`audit.chains.chain_for`): a trade handed over
+        # without a chain must not open a Solana token watch for an 0x token.
+        from audit.chains import chain_for
+        chain = chain_for(token, getattr(trade, "chain", None))
         side = (getattr(trade, "side", None) or "buy").lower()
         if not (wallet and token):
             return out

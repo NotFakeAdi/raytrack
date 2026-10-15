@@ -26,6 +26,7 @@ from __future__ import annotations
 import time
 
 from . import engine
+from data import repo as _repo
 from .repo import safe, _now
 from .models import norm_address
 
@@ -360,6 +361,9 @@ def open_watch(chain: str, token: str, *, reason: str, symbol=None,
     `first_mc` is the baseline every multiple is measured against, and a
     later read replacing it would silently reset every milestone.
     """
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`): an 0x token is never a Solana row.
+    chain = _repo.filed(chain, token, "universe.open_watch")
     ch = (chain or "").strip().lower()
     tok = norm_address(chain, token)
     if not tok or reason not in WATCH_REASONS:
@@ -434,6 +438,9 @@ def join_watch(watch_id: int, chain: str, token: str, wallet: str, *,
     The FIRST buy is never overwritten -- it is the entry the wallet is
     judged on -- while totals accumulate and `last_action_ts` moves forward.
     """
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`): an 0x token is never a Solana row.
+    chain = _repo.filed(chain, token, "universe.join_watch")
     ch = (chain or "").strip().lower()
     tok = norm_address(chain, token)
     w = norm_address(chain, wallet)
@@ -652,6 +659,9 @@ def record_buyers(chain: str, token: str, buyers: list[dict]) -> int:
     thorough one later: "the first twenty buyers" from the trade table and
     the same phrase from a provider sweep are different claims.
     """
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`): an 0x token is never a Solana row.
+    chain = _repo.filed(chain, token, "universe.record_buyers")
     ch = (chain or "").strip().lower()
     tok = norm_address(chain, token)
     n = 0

@@ -219,6 +219,10 @@ def chain_of(address: str) -> str | None:
     chain comes from the price indexes, which return it -- see
     market.resolve_chain -- and a wallet's cannot be derived at all, which is
     why pasting one asks with buttons instead of guessing.
+
+    NO WRITER calls it (2026-10-15): the scan ledger did, and filed every
+    Ethereum /scan as Base. Writers file through `chains.chain_for`, which
+    takes what was READ first and falls to this default only without one.
     """
     fam = family_of(address)
     if fam == "solana":

@@ -169,6 +169,16 @@ def want(chain: str, token: str, lo: int, hi: int, *, buys=(),
     not -- the list is full -- and the reader must not say "fetching"."""
     if not token or lo is None or hi is None:
         return False
+    # A position filed under a chain its token cannot be on -- an 0x stray
+    # the chain repair could not place, still under Solana -- is never
+    # fetched: GeckoTerminal would be asked the wrong network, and its "no
+    # pool on solana" is no finding about the token (the review of the
+    # chain repair; `data.candles.put_state` drops such a write too).
+    from audit.chains import family
+    fam, on = family(token), str(chain or "").strip().lower()
+    if (fam == "evm" and on == "solana") or (fam == "solana"
+                                             and on not in ("", "solana")):
+        return False
     k = _key(chain, token, lo)
     if k in _busy:
         return True

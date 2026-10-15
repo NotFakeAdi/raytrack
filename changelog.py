@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.467",
+        "headline": "Tokens are no longer duplicated across chains",
+        "fixed": [
+            "Ethereum and Base tokens were sometimes saved under Solana too (CUBE showed twice, ASTEROID too), splitting their alerts and history. Every place that saves a token now takes its chain from a real reading, and an 0x address is never filed under Solana.",
+            "On startup, existing duplicates are merged into the token's real chain, using only what RayTrack already has on record (never a guess). Anything it cannot settle is left in place and counted on the health page.",
+            "An Ethereum /scan is recorded as Ethereum, not Base.",
+        ],
+    },
+    {
         "version": "2026.09.25.466",
         "headline": "Discovery no longer jumps to the top when you pick a category",
         "fixed": [

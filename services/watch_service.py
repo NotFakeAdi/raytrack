@@ -52,7 +52,9 @@ async def start(client, mint: str, chat_id, user_id=None,
         return _no(why, mint=mint)
 
     entry = watch.entry(mint) or {}
-    chain = entry.get("chain") or (token or {}).get("chain") or "solana"
+    # `chains.chain_for`: the entry's chain (the index's reading at
+    # registration), then the token block's; an 0x mint is never Solana.
+    chain = chains.chain_for(mint, entry.get("chain"), (token or {}).get("chain"))
 
     # A WATCH NOTHING SWEEPS IS NOT A WATCH. `poll_evm_all` iterates
     # `chains.EVM_CHAINS`, which is the EVM chains carrying
@@ -115,14 +117,17 @@ async def start(client, mint: str, chat_id, user_id=None,
 
 
 async def stop(mint: str, chat_id) -> dict:
+    # The chain BEFORE the removal. Read after it, the last room's /unwatch
+    # found no entry (the registry drops a token nobody watches), fell to
+    # "solana", and closed a Solana watch_target and token watch that never
+    # existed -- leaving an 0x token's real ones open for ever.
+    chain = watch.entry_chain(mint)
     try:
         gone = await watch.remove(mint, chat_id)
     except Exception as e:
         return _no(f"{type(e).__name__}: {redact(e)[:160]}")
     if not gone:
         return _no("that chat was not watching it", mint=mint)
-    entry = watch.entry(mint) or {}
-    chain = entry.get("chain") or "solana"
     if datarecord:
         datarecord.watch_closed(mint, chat_id, chain=chain)
     # AND CLOSE THE ENGINE'S WATCH, or the sync is one-way. `start` has
@@ -164,8 +169,7 @@ async def stop_everywhere(mint: str) -> dict:
     rooms = watch.chats_for(mint)
     if not rooms:
         return _no("nothing is watching that", mint=mint)
-    entry = watch.entry(mint) or {}
-    chain = entry.get("chain") or "solana"
+    chain = watch.entry_chain(mint)
     stopped, failed = [], []
     for chat_id in rooms:
         try:
@@ -280,7 +284,7 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
     rows: dict = {}
     base = listing() or {}
     for w in base.get("watches") or []:
-        ch = (w.get("chain") or "solana").lower()
+        ch = chains.chain_for(w.get("mint"), w.get("chain"))
         if chain and ch != chain:
             continue
         rows[(ch, w.get("mint"))] = {**w, "source": "registry",
@@ -288,16 +292,36 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
     try:
         from data import universe as _uni
         for w in _uni.watches(status="open", limit=limit) or []:
-            ch = (w.get("chain") or "").lower()
+            raw = (w.get("chain") or "").lower()
+            # Keyed by the chain the row is SHOWN under, like the registry
+            # half: an engine watch of an 0x token the repair left under
+            # Solana was keyed "solana", missed its EVM twin and was listed
+            # twice, both shown as Base (the review). A stray joins the one
+            # EVM row already listed for its address, else the EVM default.
+            tok = w.get("token")
+            evm = chains.family(tok) == "evm"
+            same = [k for k in rows if (str(k[1] or "").lower()
+                                        == str(tok or "").lower()
+                                        if evm else k[1] == tok)]
+            ch = chains.chain_for(tok, raw)
+            if ch != raw:
+                twins = [k for k in same if k[0] in chains.EVM_KEYS]
+                if len(twins) == 1:
+                    ch = twins[0][0]
             if chain and ch != chain:
                 continue
-            key = (ch, w.get("token"))
+            # The registry's spelling of the address when it has the row
+            # (an EVM mint typed checksummed is still one token).
+            key = next((k for k in same if k[0] == ch), (ch, tok))
             prior = rows.get(key)
             if prior:
                 # BOTH, and the registry's clock wins: `until` is what
                 # the sweep actually honours, and the engine row's
                 # `expires_at` is the engine's own bookkeeping.
-                prior["source"] = "both"
+                # (A stray engine copy joining its EVM engine twin is
+                # still one engine watch, not "both".)
+                if prior.get("source") in ("registry", "both"):
+                    prior["source"] = "both"
                 prior["symbol"] = prior.get("symbol") or w.get("symbol")
                 prior["reason"] = w.get("reason") or prior.get("reason")
                 continue
@@ -390,7 +414,7 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
 
 def _shape(row: dict, rooms: int | None = None,
            chats: list | None = None) -> dict:
-    chain = row.get("chain") or "solana"
+    chain = chains.chain_for(row.get("mint"), row.get("chain"))
     return {
         "mint": row.get("mint"),
         "symbol": row.get("symbol"),

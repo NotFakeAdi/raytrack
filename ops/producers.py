@@ -217,7 +217,10 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
     snap = hit.get("token") or {}
     usd = hit.get("buyUsd")
     known = bool(hit.get("usdKnown"))
-    chain = (hit.get("chain") or "solana").lower()
+    # The alert's own chain, decided where `data.record` files it
+    # (`audit.chains.chain_for`): an 0x token is never a Solana signal.
+    from audit.chains import chain_for
+    chain = chain_for(hit.get("mint") or token, hit.get("chain"))
     from audit import cardkit as kit
     from audit import render
     from audit import worth as _worth
@@ -251,7 +254,7 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
     return signal(
         category,
         subject=hit.get("symbol") or token,
-        chain=hit.get("chain") or "solana",
+        chain=chain,
         # The signature, so the same buy seen again later is the SAME fact
         # and reaches a room once.
         event=hit.get("sig") or f"alert:{alert_id}",

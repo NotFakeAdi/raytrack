@@ -9263,8 +9263,10 @@ def test_a_base_watch_does_not_reach_the_solana_webhook():
     check("and the Base one is what the poller reads", watch.base_mints(), ["0xabc"])
 
     src = inspect.getsource(watch.backfill_pools)
+    # `entry_chain` (the one helper over the entry): a chainless registry
+    # row of an 0x token is not Solana either.
     check("the Solana pool widener skips other chains",
-          'chain") not in (None, "solana")' in src, True)
+          'entry_chain(mint, t) != "solana"' in src, True)
 
     # poll_base is a one-line wrapper now; poll_evm owns the sweep. Both are
     # checked, because a guard the entry point no longer reaches is not a guard.
@@ -10747,7 +10749,7 @@ def test_an_ethereum_alert_is_judged_on_ethereum():
     # the chain no longer showed a gap.
     gaps = inspect.getsource(watch.backfill_gaps)
     check("the gap backfill reads the token's own chain",
-          'chains.get((_db["tokens"].get(mint) or {}).get("chain"))' in gaps, True)
+          'chains.get(entry_chain(mint))' in gaps, True)
     check("and uses the EVM reader when that is what the token is on",
           "evm.EvmChain(web, on)" in gaps, True)
 
@@ -11425,8 +11427,10 @@ def test_the_watchlist_falls_back_in_one_call_not_one_each():
     # != "base", which was the whole truth while Base was the only other chain
     # and silently wrong the day Ethereum arrived: every Ethereum row went to
     # Jupiter, which is the exact call the line exists to prevent.
+    # Through the one helper since the chain mis-attribution fix
+    # (2026-10-15): an 0x row with no chain is EVM, never "Solana only".
     check("but is asked only about Solana, not merely 'not Base'",
-          '(t.get("chain") or "solana") == "solana"' in src, True)
+          'chain_for(t.get("mint"), t.get("chain")) == "solana"' in src, True)
     check("and no longer excludes one named chain",
           't.get("chain") != "base"' in src, False)
 
@@ -79278,6 +79282,1175 @@ def test_review_adopt_wallets_an_unknown_alert_is_a_finding_not_a_failed_read():
         q._ready = real
     check("a store that is not there is a refusal, never 'not found'",
           (down.get("ok"), down.get("not_found")), (False, None))
+
+
+# --- CUBE on the Tokens page twice: EVM tokens filed under Solana -----------
+# The owner, 2026-10-15, with a Tokens-page screenshot: CUBE "CUBES OS",
+# 0x33…8b02, listed TWICE -- as Solana (12 alerts, "Stale 9d") and as Base
+# (8 alerts) -- and "a lot of other plays with duplicates on sol and eth, in
+# reality they are on eth, base. it happened with asteroid on eth as well".
+
+_CUBE = "0x33" + "c" * 34 + "8b02"
+_ASTEROID = "0xa5" + "d" * 36 + "0e"
+_CUBE_BUYER = "0x" + "b1" * 20
+
+
+class _old_chain_writers:
+    """Reinstate the OLD chain decisions for the length of a `with`: the
+    alert recorder's `hit.get("chain") or "solana"` and no guard under the
+    writers. Seeds what production's old writers wrote THROUGH the real
+    writers, rather than hand-built rows a writer never produced."""
+
+    def __enter__(self):
+        from data import record, repo
+        self.saved = (record.hit_chain, repo.filed)
+        record.hit_chain = lambda hit: hit.get("chain") or "solana"
+        repo.filed = lambda chain, address, writer="": chain
+        return self
+
+    def __exit__(self, *exc):
+        from data import record, repo
+        record.hit_chain, repo.filed = self.saved
+        return False
+
+
+def _cube_hit(chain=None, *, mint=_CUBE, owner=_CUBE_BUYER, sig=None,
+              kind="dca", usd=1900.0, qty=1.5e6):
+    """A top-up hit in the shape `watch._note` returns (`chain` absent when
+    None, like an old registry row's note)."""
+    hit = {"kind": kind, "mint": mint, "owner": owner, "labels": ["whale"],
+           "buyUsd": usd, "qty": qty, "sig": sig or ("0x" + "5" * 64),
+           "symbol": "CUBE", "token": {"mcap": 569000.0, "price": 0.00057,
+                                       "liquidity": 41000.0},
+           "usdKnown": True, "usdTotal": 9275.0, "ts": 1_700_000_000,
+           "buyTs": 1_700_000_000}
+    if chain is not None:
+        hit["chain"] = chain
+    return hit
+
+
+def test_cube_twice_an_alert_hit_without_a_chain_is_never_filed_under_solana():
+    """`data.record.watch_alert` -- the ONLY writer of `alerts` -- filed a
+    hit with no `chain` under `hit.get("chain") or "solana"`, and the watch
+    event, token, wallet, labels, the buy as a trade (and so its position)
+    and the alert intel went with it. Driven through the real recorder: the
+    token decides (`audit.chains.chain_for`), an 0x mint is never Solana,
+    and a hit that NAMES an EVM chain keeps it."""
+    from data import engine, record, repo
+    _fresh_store()
+    repo.REFILED.clear()
+    aid = record.watch_alert(_cube_hit(), chat_id=7, message_id=70,
+                             intel={"signal": {"score": 50, "band": "mid"}})
+    check("the alert was written", bool(aid), True)
+    where = {}
+    for table, col in (("alerts", "token"), ("watch_events", "token"),
+                       ("tokens", "address"), ("trades", "token"),
+                       ("positions", "token"), ("alert_intel", "token")):
+        where[table] = sorted({r["chain"] for r in engine.query(
+            f"SELECT chain FROM {table} WHERE {col}=?", (_CUBE,)) or []})
+    for table, col in (("wallets", "address"),
+                       ("wallet_classifications", "wallet"),
+                       ("alert_wallets", "wallet")):
+        where[table] = sorted({r["chain"] for r in engine.query(
+            f"SELECT chain FROM {table} WHERE {col}=?", (_CUBE_BUYER,)) or []})
+    check("every row the recorder writes is filed under an EVM chain, none "
+          "under Solana", where,
+          {t: ["base"] for t in where})
+    check("the recorder decided it -- nothing reached the guard below",
+          dict(repo.REFILED), {})
+
+    # A hit that names its chain keeps it: an Ethereum top-up is Ethereum.
+    eth = record.watch_alert(_cube_hit("ethereum", mint=_ASTEROID,
+                                       sig="0x" + "6" * 64), chat_id=7)
+    check("a hit naming Ethereum is filed as Ethereum",
+          engine.scalar("SELECT chain FROM alerts WHERE id=?", (eth,)),
+          "ethereum")
+    # And one that says "solana" for an 0x mint -- what the old top-up note
+    # sent -- is not believed.
+    sol = record.watch_alert(_cube_hit("solana", sig="0x" + "7" * 64),
+                             chat_id=7)
+    check("an 0x hit labelled Solana is still filed under EVM",
+          engine.scalar("SELECT chain FROM alerts WHERE id=?", (sol,)), "base")
+    check("a Solana mint stays Solana",
+          record.hit_chain({"mint": "So11111111111111111111111111111111111111112",
+                            "chain": "base"}), "solana")
+
+    # THE GUARD UNDER THE WRITERS: a writer handed "solana" for an 0x token
+    # files it under EVM and is COUNTED, so a writer that slips shows on
+    # /health instead of as a duplicate on the Tokens page.
+    repo.record_alert("solana", _CUBE, "whale", wallets=[])
+    check("the repo guard re-files and counts the slip",
+          (engine.scalar("SELECT COUNT(*) FROM alerts WHERE chain='solana'"),
+           repo.REFILED.get("record_alert")), (0, 1))
+    repo.REFILED.clear()
+
+
+def test_cube_twice_a_top_up_from_a_chainless_registry_row_takes_the_tokens_chain():
+    """`watch._note` filed `entry.get("chain") or "solana"`: a top-up of an
+    0x token whose registry row carried no chain (a row older than the
+    field) went to Solana -- the CUBE duplicate. It now reads the token
+    through `entry_chain`: the entry's chain, else the chain a market row
+    already in hand names (`market.known_chain`, no call), else the labelled
+    EVM default -- never Solana. Driven through `_note` and the recorder."""
+    import time as _t
+    from audit import market, watch
+    from data import engine, record
+    _fresh_store()
+    hit, _, _, _ = _run_note(None, None, [(1900.0, 152e6)])
+    check("a chainless 0x entry's top-up is EVM, never Solana",
+          hit["chain"], "base")
+    mint = hit["mint"]
+    market._cache[mint] = (_t.time(), {"chainId": "ethereum", "priceUsd": "1"})
+    try:
+        hit, _, asks, _ = _run_note(None, None, [(1900.0, 152e6)])
+        check("with a market row in hand, the top-up takes ITS chain",
+              (hit["chain"], asks[0][1]), ("ethereum", "ethereum"))
+        aid = record.watch_alert(hit, chat_id=7, message_id=71)
+        check("and the recorder files it there",
+              engine.scalar("SELECT chain FROM alerts WHERE id=?", (aid,)),
+              "ethereum")
+    finally:
+        market._cache.pop(mint, None)
+    check("an entry that names its chain keeps it, cache or not",
+          watch.entry_chain(mint, {"chain": "base"}), "base")
+    saved = watch._db
+    watch._db = {"tokens": {mint: {"chain": "ethereum"}, "0x" + "9" * 40: {}}}
+    try:
+        named = watch.registry_chains()
+    finally:
+        watch._db = saved
+    check("the registry hands the repair only the chains entries NAME",
+          named, {mint: "ethereum"})
+
+
+def test_asteroid_on_eth_an_ethereum_scan_is_filed_as_ethereum_not_base():
+    """`audit.command._chain_of` asked `evm.chain_of(mint)` -- Base for ANY
+    0x address, "a fallback, not a reading" -- so every Ethereum /scan's
+    diff snapshot, top-traders request and chart button were filed and
+    linked as Base, and a failed 0x scan was recorded as Base. The scanner
+    stamps the chain it READ (`run_scan_evm` -> `"chain"`), and a failed
+    scan takes any market row in hand. Driven through `_record` and the
+    real ledger writer."""
+    import asyncio
+    import time as _t
+    from audit import command, market
+    from data import engine
+    from services import top_traders, wallet_discovery as WD
+    _fresh_store()
+    eth_scan = {"chain": "ethereum", "token": {"mint": _ASTEROID}}
+    check("an Ethereum scan result is Ethereum", command._chain_of(eth_scan),
+          "ethereum")
+    check("a Solana scan result stays Solana",
+          command._chain_of({"token": {"mint": "So1" + "1" * 41}}), "solana")
+    check("an 0x result with no chain stamped is EVM, never Solana",
+          command._chain_of({"token": {"mint": _ASTEROID}}), "base")
+
+    saved = command.record_scan
+    command.record_scan = WD.record_scan
+    market._cache[_ASTEROID] = (_t.time(), {"chainId": "eth", "priceUsd": "1"})
+    try:
+        asyncio.run(command._record(
+            None, mint=_ASTEROID, chat_id=7, user_id=1, who={},
+            began=_t.time(), ok=False, error="timed out after 10 minutes"))
+    finally:
+        command.record_scan = saved
+        market._cache.pop(_ASTEROID, None)
+    check("a failed Ethereum scan is recorded under Ethereum (the market "
+          "row's reading), not the Base default",
+          [r["chain"] for r in engine.query(
+              "SELECT chain FROM discovery_runs WHERE token=?",
+              (_ASTEROID,)) or []], ["ethereum"])
+    rid = WD.record_scan(None, source="TELEGRAM", ok=False, error="x",
+                         chain="solana", token=_CUBE)
+    check("the ledger writer never files an 0x scan under Solana",
+          engine.scalar("SELECT chain FROM discovery_runs WHERE id=?", (rid,)),
+          "base")
+    check("top traders never walks Solana for an 0x token",
+          (top_traders.chain_of(_ASTEROID, "solana"),
+           top_traders.chain_of(_ASTEROID, "ethereum"),
+           top_traders.chain_of(_ASTEROID)), ("evm", "ethereum", "evm"))
+
+
+def test_cube_twice_unwatching_the_last_room_closes_the_watch_it_opened():
+    """`watch_service.stop` read the token's chain AFTER `watch.remove`, and
+    the last room's removal deletes the registry entry -- so it fell to
+    "solana" and closed a Solana watch target and token watch that never
+    existed, leaving an Ethereum token's real ones open for ever."""
+    import asyncio
+    import time as _t
+    from audit import watch
+    from data import engine, repo
+    from services import watch_service
+    _fresh_store()
+    saved_db, saved_save = watch._db, watch._save
+    watch._db = {"tokens": {_ASTEROID: {
+        "chain": "ethereum", "symbol": "ASTEROID", "pool": "0x" + "1" * 40,
+        "chats": {"7": {"at": 1, "until": _t.time() + 3600}}}}}
+    watch._save = lambda force=True: None
+    try:
+        repo.open_watch("ethereum", _ASTEROID, 7)
+        got = asyncio.run(watch_service.stop(_ASTEROID, 7))
+    finally:
+        watch._db, watch._save = saved_db, saved_save
+    check("the room's watch stopped", bool(got.get("ok")), True)
+    check("and the Ethereum watch target it opened is closed",
+          [(r["chain"], r["active"]) for r in engine.query(
+              "SELECT chain, active FROM watch_targets WHERE token=?",
+              (_ASTEROID,)) or []], [("ethereum", 0)])
+
+
+def test_cube_twice_no_legacy_import_or_side_writer_files_an_0x_token_under_solana():
+    """The other writers that took a chain from somewhere: the legacy import
+    (db.py's tables carry no chain, so every row went in as "solana"), the
+    plays ledger, the tracked-alert and entry-outcome writers and the token
+    watch engine. Each files through the one decision."""
+    import os
+    import sqlite3
+    import tempfile
+    from data import engine, entry_outcomes as EO, migrate, plays as P
+    from data import tracked_alerts as TA, universe as U
+    _fresh_store()
+    legacy = os.path.join(tempfile.mkdtemp(), "legacy.db")
+    con = sqlite3.connect(legacy)
+    con.executescript(
+        "CREATE TABLE first_seen(mint TEXT, ts INT);"
+        "CREATE TABLE events(sig TEXT, wallet TEXT, mint TEXT, side TEXT, "
+        "sol REAL, ts INT);"
+        "CREATE TABLE alerts(mint TEXT, kind TEXT, ts INT, wallets INT);")
+    sol_mint = "Leg" + "1" * 41
+    for m in (sol_mint, _CUBE):
+        con.execute("INSERT INTO first_seen VALUES(?,?)", (m, 100))
+        con.execute("INSERT INTO events VALUES(?,?,?,?,?,?)",
+                    ("sig" + m[:4], "W" + "w" * 43, m, "buy", 1.0, 100))
+        con.execute("INSERT INTO alerts VALUES(?,?,?,?)", (m, "whale", 100, 1))
+    con.commit()
+    con.close()
+    got = migrate.import_legacy(legacy)
+    check("the legacy import takes the Solana mint and leaves the 0x one out",
+          ({r["chain"] for r in engine.query(
+              "SELECT chain FROM tokens WHERE address=?", (sol_mint,)) or []},
+           engine.scalar("SELECT COUNT(*) FROM tokens WHERE address=?", (_CUBE,)),
+           engine.scalar("SELECT COUNT(*) FROM trades WHERE token=?", (_CUBE,)),
+           engine.scalar("SELECT COUNT(*) FROM alerts WHERE token=?", (_CUBE,)),
+           got["alerts"]), ({"solana"}, 0, 0, 0, 1))
+
+    P.record("solana", _CUBE, P.TOP_TRADERS,
+             [{"wallet": _CUBE_BUYER, "strong": True}], role=P.TRADER)
+    TA.record(None, _CUBE, _CUBE_BUYER, "buy", "ev1", 7, "SENT")
+    EO.upsert({"chain": None, "token": _CUBE, "wallet": _CUBE_BUYER,
+               "entry_tx": "0x" + "8" * 64, "entry_ts": 100})
+    U.open_watch("solana", _CUBE, reason=U.MANUAL_WATCH)
+    stray = {t: engine.scalar(
+        f"SELECT COUNT(*) FROM {t} WHERE chain='solana' AND token=?", (_CUBE,))
+        for t in ("wallet_plays", "tracked_alerts", "tracked_entry_outcomes",
+                  "token_watches")}
+    check("no side writer filed CUBE under Solana", stray,
+          {t: 0 for t in stray})
+    check("and each filed it under EVM",
+          engine.scalar("SELECT COUNT(*) FROM token_watches WHERE chain='base' "
+                        "AND token=?", (_CUBE,)), 1)
+
+
+def test_no_writer_keeps_its_own_solana_default():
+    """Two places deciding one fact drift (CLAUDE.md), and a dozen writers
+    each decided a token's chain -- `x or "solana"`, `chain="solana"` -- which
+    is how CUBE, a Base token, reached the Tokens page twice. Every writer
+    of a (chain, token) row decides through `audit.chains.chain_for` (or a
+    wrapper of it: `hit_chain`, `entry_chain`, `_chain_of`, `repo.filed`);
+    this fails on one that goes back to its own default."""
+    import ast
+    import io
+
+    def solana_defaults(node):
+        out = []
+        for n in ast.walk(node):
+            if isinstance(n, ast.BoolOp) and isinstance(n.op, ast.Or):
+                if any(isinstance(v, ast.Constant) and v.value == "solana"
+                       for v in n.values):
+                    out.append(n.lineno)
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for d in n.args.defaults + n.args.kw_defaults:
+                    if isinstance(d, ast.Constant) and d.value == "solana":
+                        out.append(d.lineno)
+        return out
+
+    deciders = ("chain_for", "hit_chain", "entry_chain", "_chain_of",
+                "filed", "_legacy_chain", "_trade_chain", "_hit_chain")
+    writers = {
+        "data/record.py": ("hit_chain", "alert_intel", "watch_alert",
+                           "watch_opened", "watch_closed"),
+        "data/migrate.py": ("_copy_first_seen", "_copy_events",
+                            "_copy_alerts"),
+        "data/plays.py": ("record",),
+        "data/tracked_alerts.py": ("record", "claim", "anchor"),
+        "data/entry_outcomes.py": ("upsert",),
+        "data/candles.py": ("put", "put_state"),
+        "data/tracking.py": ("upsert",),
+        "data/universe.py": ("open_watch", "join_watch", "record_buyers"),
+        "intel/prices.py": ("record",),
+        "audit/watch.py": ("add", "_note", "entry_chain"),
+        "audit/command.py": ("_record", "_chain_of", "_attach_record",
+                             "_attach"),
+        "services/wallet_discovery.py": ("record_scan", "start_run"),
+        "services/watch_service.py": ("start", "stop", "stop_everywhere",
+                                      "_shape"),
+        "services/top_traders.py": ("chain_of",),
+        "services/scan_diff.py": ("capture",),
+        "services/top_traders_queue.py": ("enqueue",),
+        # The review of the chain repair: token-keyed writers that were
+        # outside both this list and `repo.filed` (`perf_history.put` still
+        # read `or "solana"`).
+        "services/discovery_queue.py": ("enqueue",),
+        "data/registry.py": ("observe",),
+        "data/perf_history.py": ("put",),
+        "data/repo.py": ("record_flow",),
+        "services/wallet_alpha.py": ("observe_trade",),
+        "ops/producers.py": ("wallet_alert",),
+        "app.py": ("_hit_chain", "_track_state", "_alert_send_kw",
+                   "_watch_card"),
+    }
+    bad, blind = [], []
+    for path, names in writers.items():
+        tree = ast.parse(io.open(path, encoding="utf-8").read())
+        fns = {n.name: n for n in ast.walk(tree)
+               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        for name in names:
+            fn = fns.get(name)
+            if fn is None:
+                blind.append(f"{path}:{name} missing")
+                continue
+            bad += [f"{path}:{name}:{ln}" for ln in solana_defaults(fn)]
+            called = {c.func.attr if isinstance(c.func, ast.Attribute)
+                      else getattr(c.func, "id", None)
+                      for c in ast.walk(fn) if isinstance(c, ast.Call)}
+            if not called & set(deciders):
+                blind.append(f"{path}:{name} decides no chain")
+    # And two modules where no `or "solana"` may stand at all: the one
+    # writer and every card.
+    for path in ("data/repo.py", "audit/render.py"):
+        tree = ast.parse(io.open(path, encoding="utf-8").read())
+        bad += [f"{path}:{ln}" for ln in solana_defaults(tree)]
+    check("no writer keeps its own Solana default", bad, [])
+    check("every writer decides its chain through the one helper", blind, [])
+
+
+def test_cube_twice_the_boot_repair_refiles_what_the_old_writers_filed():
+    """THE DATA ALREADY ON PRODUCTION. `data/chain_repair.run`, at boot:
+    0x rows filed under Solana move to the one EVM chain the store's own
+    READ evidence names (a sibling row, a finished scan, the watch
+    registry) -- never a call, never a guess; a duplicate of the same event
+    is dropped with its references re-pointed, an aggregate is folded into
+    the EVM row; an address with no evidence (or two chains of it) stays
+    and is COUNTED; Ethereum-vs-Base guesses move only on unambiguous
+    evidence; a second run moves nothing; /health has the counts and no
+    address. And the Tokens list shows ONE row per token afterwards."""
+    import json
+    import time as _t
+    import app
+    from data import chain_repair as CR, engine, record, repo
+    from data import tracking as TR, universe as U
+    from services import query_service as Q, scan_diff, wallet_discovery as WD
+    _fresh_store()
+    now = int(_t.time())
+    AMB = "0xab" + "0" * 38
+    ORPH = "0x0f" + "f" * 38
+    REG = "0x5e" + "9" * 38
+    SOLT = "So1" + "T" * 41
+    S1, S2, S3 = ("0x" + c * 64 for c in "123")
+    # One buyer per token, so each wallet's own evidence is one chain.
+    W_AST, W_AMB, W_STRAY, W_ORPH, W_REG = ("0x" + c * 40 for c in "23456")
+
+    # NEW writers, real paths: CUBE's first buys on Base (judge_base hits),
+    # ASTEROID's finished Ethereum scan, an address seen on two EVM chains,
+    # and a Solana token that must not move.
+    record.watch_alert(_cube_hit("base", sig=S1, kind="major", qty=2e6),
+                       chat_id=7, message_id=1)
+    record.watch_alert(_cube_hit("base", sig=S2, kind="major", qty=1e6),
+                       chat_id=7, message_id=2)
+    run = WD.start_run("ethereum", _ASTEROID, symbol="ASTEROID",
+                       source="TELEGRAM")
+    WD.finish_run(run, counts={"holders_read": 40, "notable": 3})
+    for ch, s in (("base", "0x" + "a" * 64), ("ethereum", "0x" + "b" * 64)):
+        record.watch_alert(_cube_hit(ch, mint=AMB, owner=W_AMB, sig=s,
+                                     kind="major"), chat_id=7)
+    record.watch_alert(_cube_hit("solana", mint=SOLT, owner="W" + "n" * 43,
+                                 sig="solsig1", kind="major"), chat_id=7)
+    base_watch = U.open_watch("base", _CUBE, reason=U.TRACKED_WALLET_BUY)
+    base_sub = TR.upsert(7, "base", _CUBE, starts_at=now, expires_at=now + 86400)
+
+    # The OLD writers, through the same code with the old decisions back:
+    # CUBE's top-ups (one the same buy as a Base row: a duplicate event and
+    # trade), ASTEROID's alerts and its scan snapshot under the Base guess,
+    # a failed ASTEROID scan under the Base guess, the ambiguous and the
+    # orphan addresses, one only the watch registry can place, a manual
+    # watch and a tracking subscription filed under Solana.
+    with _old_chain_writers():
+        legacy = [record.watch_alert(_cube_hit(sig=s, qty=5e5), chat_id=7,
+                                     message_id=10 + i)
+                  for i, s in enumerate((S1, S3, "0x" + "4" * 64))]
+        record.watch_alert(_cube_hit(mint=_ASTEROID, owner=W_AST,
+                                     sig="0x" + "c" * 64), chat_id=7)
+        scan_diff.capture({"market": {"marketCap": 1e6}, "stats": {}},
+                          chat_id=7, chain="base", token=_ASTEROID)
+        WD.record_scan(None, source="TELEGRAM", ok=False, error="timed out",
+                       chain="base", token=_ASTEROID)
+        for m, w, s in ((AMB, W_STRAY, "0x" + "d" * 64),
+                        (ORPH, W_ORPH, "0x" + "e" * 64),
+                        (REG, W_REG, "0x" + "f" * 64)):
+            record.watch_alert(_cube_hit(mint=m, owner=w, sig=s), chat_id=7)
+        stray_watch = U.open_watch("solana", _CUBE, reason=U.MANUAL_WATCH)
+        U.note_watch(stray_watch, "opened", "manual")
+        stray_sub = TR.upsert(7, "solana", _CUBE, starts_at=now - 50,
+                              expires_at=now + 99999)
+        TR.record_check(stray_sub, result="NO_CHANGE", next_check_ts=now + 60,
+                        chat_id=7, chain="solana", token=_CUBE)
+    stray_ev = engine.scalar(
+        "SELECT watch_event_id FROM alerts WHERE id=?", (legacy[0],))
+    check("seeded like production: CUBE under Solana and Base, ASTEROID's "
+          "scan snapshot under Base",
+          (sorted({r["chain"] for r in engine.query(
+              "SELECT chain FROM alerts WHERE token=?", (_CUBE,))}),
+           engine.scalar("SELECT chain FROM scan_snapshots WHERE token=?",
+                         (_ASTEROID,))), (["base", "solana"], "base"))
+
+    out = CR.run(registry={REG: "ethereum", "0x" + "7" * 40: "base"},
+                 force=True)
+    check("the pass finished and stamped its marker",
+          (out["state"], bool(engine.scalar(
+              "SELECT value FROM schema_meta WHERE key=?", (CR.MARKER,)))),
+          ("done", True))
+    check("tokens: CUBE, ASTEROID and the registry's one moved; the "
+          "ambiguous and the orphan counted, not moved",
+          (out["tokens"]["moved"], out["tokens"]["ambiguous"],
+           out["tokens"]["unresolved"]), (3, 1, 1))
+    left = {m: sorted({r["chain"] for r in engine.query(
+        "SELECT chain FROM alerts WHERE token=?", (m,))})
+        for m in (_CUBE, _ASTEROID, REG, AMB, ORPH, SOLT)}
+    check("every alert now sits under its token's chain; the unplaceable "
+          "ones stay where they were",
+          left, {_CUBE: ["base"], _ASTEROID: ["ethereum"], REG: ["ethereum"],
+                 AMB: ["base", "ethereum", "solana"], ORPH: ["solana"],
+                 SOLT: ["solana"]})
+    check("alerts keep their ids", sorted(r["id"] for r in engine.query(
+        "SELECT id FROM alerts WHERE chain='base' AND token=?", (_CUBE,))
+        ) [-3:], sorted(legacy))
+    check("their wallet rows follow them",
+          sorted({r["chain"] for r in engine.query(
+              "SELECT chain FROM alert_wallets WHERE alert_id IN "
+              f"({','.join('?' * len(legacy))})", tuple(legacy))}), ["base"])
+    survivor = engine.scalar(
+        "SELECT id FROM watch_events WHERE chain='base' AND token=? AND "
+        "tx_hash=?", (_CUBE, S1))
+    check("the duplicate watch event is gone and its alert points at the one "
+          "that survived",
+          (engine.scalar("SELECT COUNT(*) FROM watch_events WHERE id=?",
+                         (stray_ev,)),
+           engine.scalar("SELECT watch_event_id FROM alerts WHERE id=?",
+                         (legacy[0],))), (0, survivor))
+    check("the duplicate trade is one row; the top-ups that were not are "
+          "kept under Base",
+          (engine.scalar("SELECT COUNT(*) FROM trades WHERE token=? AND "
+                         "tx_hash=?", (_CUBE, S1)),
+           engine.scalar("SELECT COUNT(*) FROM trades WHERE chain='base' AND "
+                         "token=?", (_CUBE,))), (1, 4))
+    pos = engine.one("SELECT qty, buys FROM positions WHERE chain='base' "
+                     "AND wallet=? AND token=?", (_CUBE_BUYER, _CUBE))
+    check("the position lost its Solana copy and was rebuilt from every "
+          "trade it now has", (pos["buys"], round(pos["qty"]),
+                               engine.scalar(
+                                   "SELECT COUNT(*) FROM positions WHERE "
+                                   "chain='solana' AND token=?", (_CUBE,))),
+          (4, int(2e6 + 1e6 + 5e5 + 5e5), 0))
+    tok = engine.query("SELECT chain FROM tokens WHERE address=?", (_CUBE,))
+    check("the token row is ONE row, under Base", [r["chain"] for r in tok],
+          ["base"])
+    check("the manual watch folded into the Base watch, its history "
+          "re-pointed",
+          ([r["id"] for r in engine.query(
+              "SELECT id FROM token_watches WHERE token=?", (_CUBE,))],
+           engine.scalar("SELECT watch_id FROM token_watch_events WHERE "
+                         "kind='opened' AND detail='manual'")),
+          ([base_watch], base_watch))
+    sub = engine.one("SELECT id, checks, starts_at FROM tracking WHERE "
+                     "token=?", (_CUBE,))
+    check("the two subscriptions are one, the checks counted once each and "
+          "re-pointed",
+          (sub["id"], sub["checks"], sub["starts_at"],
+           engine.scalar("SELECT COUNT(*) FROM tracking WHERE token=?",
+                         (_CUBE,)),
+           {r["tracking_id"] for r in engine.query(
+               "SELECT tracking_id FROM tracking_checks WHERE token=?",
+               (_CUBE,))}),
+          (base_sub, 1, now - 50, 1, {base_sub}))
+    check("the buyer the old writer filed under Solana is one Base row",
+          [r["chain"] for r in engine.query(
+              "SELECT chain FROM wallets WHERE address=?", (_CUBE_BUYER,))],
+          ["base"])
+    check("ASTEROID's Base-guessed scan snapshot and failed scan moved to "
+          "Ethereum on its finished scan's evidence",
+          (engine.scalar("SELECT chain FROM scan_snapshots WHERE token=?",
+                         (_ASTEROID,)),
+           sorted({r["chain"] for r in engine.query(
+               "SELECT chain FROM discovery_runs WHERE token=?",
+               (_ASTEROID,))}), out["evm"]["moved"]),
+          ("ethereum", ["ethereum"], 2))
+
+    again = CR.run(registry={REG: "ethereum"}, force=True)
+    check("a second run moves nothing (idempotent)",
+          (again["tokens"]["moved"], again["wallets"]["moved"],
+           again["evm"]["moved"], again["children"], again["rows"]),
+          (0, 0, 0, 0, {}))
+    check("an unforced run on a stamped store does not run at all",
+          CR.run()["state"], "done earlier")
+    h = app._chain_repair()
+    text = json.dumps(h, default=str)
+    check("/health carries what the repair did -- counts only, no address "
+          "anywhere",
+          ("state" in h, "refiled_at_write" in h,
+           any(a.lower() in text.lower()
+               for a in (_CUBE, _ASTEROID, AMB, ORPH, REG, _CUBE_BUYER))),
+          (True, True, False))
+    import io
+    src = io.open("app.py", encoding="utf-8").read()
+    doc_src = src.split("def _health_doc", 1)[1].split("\ndef ", 1)[0]
+    check("/health builds it", '"chain_repair": _timed(' in doc_src, True)
+
+    # THE TOKENS LIST: one row per token, and no 0x token listed as Solana.
+    rows = Q.token_performance(limit=50)["tokens"]
+    listed = [(r["chain"], r["token"]) for r in rows]
+    check("the Tokens list shows CUBE once, under Base, with every alert",
+          [(r["chain"], r["alerts"]) for r in rows if r["token"] == _CUBE],
+          [("base", 5)])
+    check("and ASTEROID once, under Ethereum",
+          [r["chain"] for r in rows if r["token"] == _ASTEROID], ["ethereum"])
+    check("no 0x token is listed as Solana, the unplaced stray included",
+          [t for c, t in listed if c == "solana" and t.startswith("0x")], [])
+    check("one row per (chain, token), the ambiguous stray grouped with its "
+          "default chain's row and said to be defaulted",
+          (len(listed) == len(set(listed)),
+           sorted((r["chain"], r["chain_guessed"]) for r in rows
+                  if r["token"] == AMB)),
+          (True, sorted([("base", True), ("ethereum", False)])))
+    scans = Q.scans(days=3650)["scans"]
+    check("Scan History lists ASTEROID's scans under one chain",
+          sorted({r["chain"] for r in scans if r["token"] == _ASTEROID}),
+          ["ethereum"])
+
+
+def test_every_chain_keyed_table_is_covered_by_the_chain_repair():
+    """Chain is part of identity in every table that names an address. The
+    repair lists each (chain, address) table it re-files and each it leaves
+    alone with a reason; a NEW table with a chain and an address column
+    fails here until somebody decides which it is -- the next CUBE should
+    not need a new repair because one table was forgotten."""
+    import re
+    from data import chain_repair as CR, schema
+    from data.store import _ddl_columns
+    covered = ({t[0] for t in CR.TOKEN_TABLES} | {t[0] for t in CR.WALLET_TABLES}
+               | {t[0] for t in CR.CHILDREN} | set(CR.NOT_REPAIRED))
+    addressy = re.compile(r"(^|_)(token|address|wallet|mint|contract)$")
+    missing, wrong = [], []
+    for table, ddl in schema.TABLES.items():
+        cols = _ddl_columns(ddl)
+        if "chain" in cols and any(addressy.search(c) for c in cols):
+            if table not in covered:
+                missing.append(table)
+    for spec in CR.TOKEN_TABLES + CR.WALLET_TABLES:
+        table, col, key = spec[0], spec[1], spec[2]
+        cols = _ddl_columns(schema.TABLES.get(table, ""))
+        if col not in cols or any(k not in cols for k in key or ()):
+            wrong.append(table)
+    for table, fk, parent, key in CR.CHILDREN:
+        cols = _ddl_columns(schema.TABLES.get(table, ""))
+        if fk not in cols or "chain" not in cols or parent not in schema.TABLES:
+            wrong.append(table)
+    check("every chain-keyed address table is repaired or named as left "
+          "alone", missing, [])
+    check("and every listed column and key exists", wrong, [])
+
+
+def test_the_boot_runs_the_chain_repair_once_with_the_watch_registry():
+    """Asserted on the CALL: the lifespan schedules the repair, and the
+    boot task hands `data/chain_repair.run` the watch registry's chains (the
+    one piece of evidence `data/` cannot import), in a thread."""
+    import asyncio
+    import io
+    import app
+    from audit import watch
+    from data import chain_repair as CR
+    src = io.open("app.py", encoding="utf-8").read()
+    life = src.split("async def lifespan", 1)[1].split("\nasync def ", 1)[0]
+    check("the lifespan schedules it",
+          "asyncio.create_task(_repair_chains_on_boot())" in life, True)
+    calls = []
+    saved = (CR.run, watch._db)
+    watch._db = {"tokens": {_CUBE: {"chain": "base"}, "So1" + "1" * 41: {}}}
+    CR.run = lambda **kw: calls.append(kw) or {"state": "done"}
+    try:
+        asyncio.run(app._repair_chains_on_boot(delay=0))
+    finally:
+        CR.run, watch._db = saved
+    check("the boot task ran the repair once, with the registry's chains",
+          calls, [{"registry": {_CUBE: "base"}}])
+
+
+def test_a_stray_0x_token_is_never_shown_as_solana():
+    """A row the repair could not place still exists. Every reader that
+    meets one says an EVM chain: the card links (never a Solana chart for an
+    0x token), the dashboard links, the token page (found from the EVM link
+    the list gives it, and saying where its rows really are) and the card
+    meta."""
+    from audit import render
+    from data import engine
+    from services import query_service as Q
+    _fresh_store()
+    with _old_chain_writers():
+        from data import record
+        record.watch_alert(_cube_hit(), chat_id=7)
+    check("the dashboard token link is never /tokens/solana/0x…",
+          render.dashboard_token_url("https://rt.example", "solana", _CUBE),
+          f"https://rt.example/admin/tokens/base/{_CUBE}")
+    check("nor the wallet link",
+          render.dashboard_wallet_url("https://rt.example", None, _CUBE_BUYER),
+          f"https://rt.example/admin/wallets/base/{_CUBE_BUYER}")
+    slot = render._token_slot("solana", _CUBE, "CUBE")
+    check("an 0x token 'on Solana' is not linked to a Solana chart",
+          ("solana" in slot, "dexscreener" in slot, "CUBE" in slot),
+          (False, False, True))
+    note, _, _, _ = _run_note(None, None, [(1900.0, 152e6)])
+    card = render.alert_card({**note, "chain": "solana", "intel": {},
+                              "dashboardUrl": None})
+    check("a card for an 0x token labelled Solana links no Solana page",
+          ("solscan" in card, "dexscreener.com/solana" in card,
+           "/sol/" in card), (False, False, False))
+    page = Q.token_detail("base", _CUBE)
+    check("the token page opened from the list's Base link finds the stray "
+          "and says where its rows are",
+          (page["chain"], page.get("stored_chain"), page["alert_count"]),
+          ("base", "solana", 1))
+    check("and an old /tokens/solana/0x… link never shows a Solana page",
+          Q.token_detail("solana", _CUBE)["chain"], "base")
+    check("the stray is still there to be counted by the repair",
+          engine.scalar("SELECT COUNT(*) FROM alerts WHERE chain='solana'"), 1)
+
+
+# --- The review of the chain repair (2026-10-15) ---------------------------
+# Each test below is one finding of the adversarial review of the CUBE /
+# ASTEROID fix, driven through the real path.
+
+def test_asteroid_on_eth_a_failed_scan_reads_the_store_before_the_base_default():
+    """A failed /scan has no result to say its chain, and `market.
+    known_chain` reads only DexScreener's in-process cache -- empty whenever
+    DexScreener did not answer. So a failed scan of ASTEROID, whose watch
+    entry and finished scan both say Ethereum, was filed under the Base
+    default: discovery_runs [ethereum done, base failed], ASTEROID twice in
+    Scan History, and Rescan all / Needs attention queuing a Base scan of an
+    Ethereum contract. The watch entry, then the store's READ evidence, now
+    decide before the default. Driven through `command._record` and the
+    real ledger writer."""
+    import asyncio
+    import time as _t
+    from audit import command, market, watch
+    from data import engine
+    from services import wallet_discovery as WD
+    _fresh_store()
+    REG_ONLY = "0xa6" + "d" * 38
+    NEITHER = "0xa7" + "d" * 38
+    for m in (_ASTEROID, REG_ONLY, NEITHER):
+        market._cache.pop(m, None)
+    run = WD.start_run("ethereum", _ASTEROID, symbol="ASTEROID",
+                       source="TELEGRAM")
+    WD.finish_run(run, counts={"holders_read": 40, "notable": 3})
+
+    def chains_of(m):
+        return sorted({r["chain"] for r in engine.query(
+            "SELECT chain FROM discovery_runs WHERE token=?", (m,)) or []})
+
+    saved = (command.record_scan, watch._db)
+    command.record_scan = WD.record_scan
+    watch._db = {"tokens": {REG_ONLY: {"chain": "ethereum"}}}
+    try:
+        for m in (_ASTEROID, REG_ONLY, NEITHER):
+            asyncio.run(command._record(
+                None, mint=m, chat_id=7, user_id=1, who={}, began=_t.time(),
+                ok=False, error="timed out after 10 minutes"))
+    finally:
+        command.record_scan, watch._db = saved
+    check("a failed ASTEROID scan, cache empty, is filed beside its finished "
+          "Ethereum scan -- never a second chain",
+          chains_of(_ASTEROID), ["ethereum"])
+    check("the watch entry's chain is a reading too", chains_of(REG_ONLY),
+          ["ethereum"])
+    check("with nothing read anywhere it is the labelled EVM default",
+          chains_of(NEITHER), ["base"])
+
+    # What the OLD failed-scan writer left (`evm.chain_of`'s Base, through
+    # the same ledger writer): never "never read", never a Base rescan.
+    WD.record_scan(None, source="TELEGRAM", ok=False,
+                   error="timed out after 10 minutes", chain="base",
+                   token=_ASTEROID)
+    check("seeded like production: a Base-filed failed ASTEROID scan",
+          chains_of(_ASTEROID), ["base", "ethereum"])
+    retry = [(r["chain"], r["token"]) for r in WD.retryable_failed_contracts()]
+    check("Rescan all does not queue a Base scan of a contract read on "
+          "Ethereum", [k for k in retry if k[1] == _ASTEROID], [])
+    never = WD.never_read_contracts() or {}
+    check("and Needs attention does not list it as never read",
+          [r for r in (never.get("rows") or []) if r.get("token") == _ASTEROID],
+          [])
+    check("a contract whose every scan failed is still listed",
+          ("base", NEITHER) in retry, True)
+    from services import query_service as Q
+    listed = [r for r in Q.scans(days=3650, limit=50)["scans"]
+              if r["token"] == _ASTEROID]
+    check("Scan History lists every ASTEROID scan under Ethereum, the "
+          "Base-filed failure saying where it is filed",
+          sorted((r["chain"], r.get("stored_chain") or "") for r in listed),
+          [("ethereum", ""), ("ethereum", ""), ("ethereum", "base")])
+
+
+def test_asteroid_on_eth_a_successful_ethereum_scan_files_every_call_as_ethereum():
+    """The ASTEROID test checked `_chain_of` and the failed path; nothing
+    drove a FINISHED Ethereum /scan through `_run_inner` to see the calls
+    themselves (CLAUDE.md: assert the call). The diff snapshot, the
+    top-traders request, the chart button and the ledger row all take the
+    chain the scanner READ."""
+    import asyncio
+    from audit import command
+    from data import engine
+    from services import scan_diff, wallet_discovery as WD
+    _fresh_store()
+    result = {"chain": "ethereum", "market": {"marketCap": 1e6},
+              "stats": {}, "holders": [],
+              "token": {"mint": _ASTEROID, "symbol": "ASTEROID",
+                        "chain": "ethereum"}}
+    calls = {"diff": [], "traders": [], "kb": [], "ledger": []}
+
+    async def fake_scan(mint, raw_params=None, on_progress=None):
+        return dict(result)
+
+    async def no_chart(client, mint):
+        return None
+
+    async def reply(client, chat_id, text, reply_to=None, markup=None):
+        return {}
+
+    async def tg(*a, **k):
+        return {}
+
+    real_for_scan, real_kb = scan_diff.for_scan, command.tier_keyboard
+
+    def spy_diff(res, **kw):
+        calls["diff"].append(kw.get("chain"))
+        return real_for_scan(res, **kw)
+
+    def spy_kb(res, sid):
+        kb = real_kb(res, sid)
+        calls["kb"].append([b.get("url") for row in kb["inline_keyboard"]
+                            for b in row if b.get("url")])
+        return kb
+
+    def spy_ledger(res, **kw):
+        calls["ledger"].append(kw.get("chain"))
+        return WD.record_scan(res, **kw)
+
+    saved = (command.run_scan_evm, command._scan_chart, command.summary,
+             command.tier_keyboard, command.scan_top_traders,
+             command.record_scan, scan_diff.for_scan)
+    command.run_scan_evm, command._scan_chart = fake_scan, no_chart
+    command.summary = lambda res: "card"
+    command.tier_keyboard = spy_kb
+    command.scan_top_traders = (lambda chain, token, **kw:
+                                calls["traders"].append(chain) or None)
+    command.record_scan = spy_ledger
+    scan_diff.for_scan = spy_diff
+    try:
+        asyncio.run(command._run_inner(None, 7, _ASTEROID, reply, tg, None, 30,
+                                       user_id=1, who={}))
+    finally:
+        (command.run_scan_evm, command._scan_chart, command.summary,
+         command.tier_keyboard, command.scan_top_traders,
+         command.record_scan, scan_diff.for_scan) = saved
+    check("the diff, the top-traders ask and the chart are Ethereum's",
+          (calls["diff"], calls["traders"],
+           any("/ethereum/" in u for u in (calls["kb"] or [[]])[0])),
+          (["ethereum"], ["ethereum"], True))
+    check("the diff snapshot and the ledger row are filed under Ethereum",
+          (sorted({r["chain"] for r in engine.query(
+              "SELECT chain FROM scan_snapshots WHERE token=?", (_ASTEROID,))
+              or []}),
+           sorted({r["chain"] for r in engine.query(
+               "SELECT chain FROM discovery_runs WHERE token=?", (_ASTEROID,))
+               or []})),
+          (["ethereum"], ["ethereum"]))
+
+
+def test_asteroid_on_eth_toptraders_never_heads_an_unknown_evm_token_base():
+    """`top_traders.chain_of` returns the family placeholder "evm" for an 0x
+    token with no chain word (or "solana"), and `chain_for(token, "evm")`
+    skipped it and returned the Base default -- so `/toptraders 0x<ASTEROID>`
+    was headed "TOP TRADERS · 0xa5d… · Base" with a dexscreener.com/base
+    chart above "Not available on this chain". A wrong-chain claim and a
+    dead link on a user-facing card, the owner's report in miniature.
+    Driven through the command."""
+    import asyncio
+    import commands
+    from audit import render
+    from services import top_traders as TT
+    sent = []
+    real = commands.reply
+
+    async def fake_reply(client, chat_id, text, reply_to=None, markup=None):
+        sent.append(text)
+
+    commands.reply = fake_reply
+    try:
+        for word in (None, "solana", "ethereum"):
+            asyncio.run(commands._toptraders_start(
+                None, 7, None, {"from": {}}, {"type": "private"}, 1,
+                _ASTEROID, word, source="TELEGRAM"))
+        real_run = TT.run
+
+        async def boom(*a, **k):
+            raise RuntimeError("walk exploded")
+
+        TT.run = boom
+        try:
+            asyncio.run(commands._toptraders_finish(None, 7, None, "evm",
+                                                    _ASTEROID, {}))
+        finally:
+            TT.run = real_run
+    finally:
+        commands.reply = real
+    bare, sol, eth, failed = sent
+    for name, text in (("no chain word", bare), ("'solana'", sol),
+                       ("the walk's failure card", failed)):
+        check(f"/toptraders 0x… with {name} claims no chain and links no "
+              "chart", ("Base" in text, "dexscreener.com/base" in text,
+                        "/base/" in text, _ASTEROID in text),
+              (False, False, False, True))
+    check("a chain the person NAMED is still said", "Ethereum" in eth, True)
+    check("the progress card is neutral too",
+          "Base" in render.top_traders_progress(_ASTEROID, "evm"), False)
+    check("a Solana walk keeps its chain",
+          "Solana" in render.top_traders_card(
+              {"token": "So1" + "1" * 41, "chain": "solana",
+               "state": "BUSY", "why": "x"}), True)
+
+
+def test_cube_twice_a_merged_token_watch_keeps_the_baseline_of_its_earliest_buy():
+    """FOLD folded each token-watch column separately, so the merged
+    baseline no longer belonged to its first buy: a Base watch started at
+    now-5000 at $800k by wallet A and a stray started at now-100 at $200k by
+    wallet B merged into "started by A at $200k", and `update_market` at
+    $900k measured 4.5x where the truth was about 1.1x -- a MILESTONE from a
+    fabricated baseline. The baseline, its wallet and its time now travel
+    together from the row with the earliest first buy; the wallet count is
+    recounted from the merged rows."""
+    import time as _t
+    from data import chain_repair as CR, engine, universe as U
+    now = int(_t.time())
+    A, B = "0x" + "a1" * 20, "0x" + "b2" * 20
+    real_now = U._now
+
+    def seed(stray_first: bool):
+        _fresh_store()
+        t_base, t_stray = ((now - 100, now - 5000) if stray_first
+                           else (now - 5000, now - 100))
+        try:
+            U._now = lambda: t_base
+            wid = U.open_watch("base", _CUBE, reason=U.TRACKED_WALLET_BUY,
+                               first_wallet=A, mc=800e3)
+            U.join_watch(wid, "base", _CUBE, A, usd=500.0, mc=800e3, ts=t_base)
+            with _old_chain_writers():
+                U._now = lambda: t_stray
+                sid = U.open_watch("solana", _CUBE,
+                                   reason=U.TRACKED_WALLET_BUY,
+                                   first_wallet=B, mc=200e3)
+                U.join_watch(sid, "solana", _CUBE, B, usd=300.0, mc=200e3,
+                             ts=t_stray)
+        finally:
+            U._now = real_now
+        check("seeded like production: the watch under Base and Solana",
+              sorted(r["chain"] for r in engine.query(
+                  "SELECT chain FROM token_watches WHERE token=?", (_CUBE,))),
+              ["base", "solana"])
+        CR.run(registry={_CUBE: "base"}, force=True)
+        return wid, engine.one(
+            "SELECT * FROM token_watches WHERE token=?", (_CUBE,))
+
+    wid, w = seed(stray_first=False)
+    check("the Base watch's own first buy is kept whole: wallet, time, cap",
+          (w["id"], w["first_tracked_wallet"], w["first_tracked_buy_ts"],
+           w["first_mc"], w["started_at"]),
+          (wid, A, now - 5000, 800e3, now - 5000))
+    check("both wallets are counted on the merged watch",
+          (w["tracked_wallets"], w["tracked_capital_usd"]), (2, 800.0))
+    moved = U.update_market(wid, mc=900e3)
+    check("$900k is about 1.1x of the true baseline, no milestone",
+          (round(moved["multiple"], 3), moved.get("new_milestone")),
+          (1.125, None))
+
+    wid, w = seed(stray_first=True)
+    check("a stray whose first buy came EARLIER gives its baseline whole",
+          (w["first_tracked_wallet"], w["first_tracked_buy_ts"],
+           w["first_mc"]), (B, now - 5000, 200e3))
+
+
+def test_cube_twice_the_repair_reads_every_suspect_page_not_just_the_first():
+    """The EVM pass read `LIMIT max+1` suspects, kept the first page, never
+    set PARTIAL and stamped "done": at a page of one with three Base-guessed
+    Ethereum scan snapshots, one moved and two were never looked at -- and
+    because the suspects include rows already filed right, every later boot
+    would have read the same first page. Every page is read now; only the
+    clock cuts a pass, and then it is PARTIAL, keeps its place and the next
+    boot carries on from there."""
+    from data import chain_repair as CR, engine
+    from services import scan_diff, wallet_discovery as WD
+    toks = ["0xe" + c * 39 for c in "123"]
+
+    def seed():
+        _fresh_store()
+        for t in toks:
+            run = WD.start_run("ethereum", t, source="TELEGRAM")
+            WD.finish_run(run, counts={"holders_read": 5, "notable": 1})
+            # The old `_chain_of` filed every 0x scan's snapshot as Base.
+            scan_diff.capture({"market": {"marketCap": 1e6}, "stats": {}},
+                              chat_id=7, chain="base", token=t)
+
+    def snap_chains():
+        return [engine.scalar("SELECT chain FROM scan_snapshots WHERE token=?",
+                              (t,)) for t in toks]
+
+    seed()
+    out = CR.run(force=True, max_addresses=1)
+    check("pages of one still reach every suspect",
+          (out["state"], out["evm"]["moved"], snap_chains()),
+          ("done", 3, ["ethereum"] * 3))
+    check("a second run moves nothing",
+          CR.run(force=True, max_addresses=1)["evm"]["moved"], 0)
+
+    # The clock: cut after the first suspect, then the next boot resumes.
+    seed()
+    calls = [0]
+    real_late = CR._Run.late
+
+    def late(self):
+        calls[0] += 1
+        if calls[0] >= 3:
+            self.partial = True
+            return True
+        return False
+
+    CR._Run.late = late
+    try:
+        cut = CR.run(force=True, max_addresses=1)
+    finally:
+        CR._Run.late = real_late
+    check("a pass the clock cut is PARTIAL, unstamped, and keeps its place",
+          (cut["state"], cut["evm"]["moved"], snap_chains(),
+           engine.scalar("SELECT value FROM schema_meta WHERE key=?",
+                         (CR.MARKER,)),
+           engine.decode(engine.scalar(
+               "SELECT value FROM schema_meta WHERE key=?", (CR.CURSOR,)))),
+          ("partial", 1, ["ethereum", "base", "base"], None,
+           {"evm": toks[0]}))
+    rest = CR.run(max_addresses=1)
+    check("the next boot carries on after it and finishes",
+          (rest["state"], rest.get("resumed"), rest["evm"]["moved"],
+           snap_chains(),
+           engine.scalar("SELECT COUNT(*) FROM schema_meta WHERE key=?",
+                         (CR.CURSOR,))),
+          ("done", True, 2, ["ethereum"] * 3, 0))
+
+
+def test_cube_twice_merging_a_stray_keeps_its_running_totals_and_its_priced_trade():
+    """Three ways a merge lost history (the review): `token_watch_wallets`
+    (per-wallet running totals) was DEDUPE, so the Solana copy's top-ups
+    were dropped instead of summed; a trade copy under Base with no price
+    won over the priced Solana copy of the same trade; and the wallets
+    MERGE folded only CREATE TABLE columns, so the rollups migrate.py added
+    (`unique_alerts`, `first_observed_ts`, ...) were lost with the stray
+    row. Each through the real writers, then the repair."""
+    from data import chain_repair as CR, engine, record, repo, universe as U
+    from data.models import Trade
+    _fresh_store()
+    wid = U.open_watch("base", _CUBE, reason=U.TRACKED_WALLET_BUY,
+                       first_wallet=_CUBE_BUYER, mc=600e3)
+    for i, ts in enumerate((1_700_000_500, 1_700_000_900)):
+        U.join_watch(wid, "base", _CUBE, _CUBE_BUYER, usd=100.0, mc=600e3,
+                     ts=ts)
+    # The same buy as an UNPRICED trade under Base (a real writer: the
+    # webhook stores an unpriceable payment as None, never 0) ...
+    S = "0x" + "9" * 64
+    repo.ingest_trade(Trade(chain="base", tx_hash=S, wallet=_CUBE_BUYER,
+                            token=_CUBE, side="buy", qty=1.5e6, usd=None,
+                            ts=1_700_000_000, source="webhook"))
+    record.watch_alert(_cube_hit("base", sig="0x" + "1" * 64, kind="major"),
+                       chat_id=7)
+    with _old_chain_writers():
+        sid = U.open_watch("solana", _CUBE, reason=U.TRACKED_WALLET_BUY,
+                           first_wallet=_CUBE_BUYER, mc=500e3)
+        U.join_watch(sid, "solana", _CUBE, _CUBE_BUYER, usd=300.0, mc=500e3,
+                     ts=1_700_000_100)
+        # ... and priced, under Solana, by the old alert recorder.
+        record.watch_alert(_cube_hit(sig=S), chat_id=7)
+    check("seeded like production: the buyer's totals, the trade and the "
+          "wallet under both chains",
+          sorted(r["chain"] for r in engine.query(
+              "SELECT chain FROM token_watch_wallets WHERE wallet=?",
+              (_CUBE_BUYER,))) + sorted(r["chain"] for r in engine.query(
+                  "SELECT chain FROM wallets WHERE address=?", (_CUBE_BUYER,))),
+          ["base", "solana", "base", "solana"])
+    CR.run(registry={_CUBE: "base"}, force=True)
+    tww = engine.one("SELECT * FROM token_watch_wallets WHERE wallet=?",
+                     (_CUBE_BUYER,))
+    check("the running totals are summed, the first buy is the earlier one's",
+          (tww["chain"], tww["trade_count"], tww["total_buy_usd"],
+           tww["first_buy_ts"], tww["first_buy_usd"], tww["first_buy_mc"]),
+          ("base", 3, 500.0, 1_700_000_100, 300.0, 500e3))
+    t = engine.one("SELECT chain, usd FROM trades WHERE tx_hash=?", (S,))
+    check("the one trade left keeps the price the Solana copy had",
+          (t["chain"], t["usd"]), ("base", 1900.0))
+    w = engine.query("SELECT * FROM wallets WHERE address=?", (_CUBE_BUYER,))
+    check("the wallet is one row, its rollups counting both alerts",
+          (len(w), w[0]["chain"], w[0]["unique_alerts"]), (1, "base", 2))
+    check("the later-added columns are folded at all (`_cols`)",
+          {"first_observed_ts", "unique_alerts", "alert_types"}
+          <= set(CR._cols("wallets")), True)
+
+
+def test_cube_twice_a_stray_candle_read_never_overwrites_the_real_chains_state():
+    """`repo.filed` moved a write and not the read behind it: the candle
+    sweep over a leftover (solana, 0x) position asked GeckoTerminal's Solana
+    network, found no pool, and its NO_POOL "on solana" -- re-filed to Base
+    -- overwrote the Base token's own candle state and bumped its attempts.
+    A position on a chain its token cannot be on is never queued, and a
+    finding read there is dropped (counted), never re-filed."""
+    import time as _t
+    from data import candles as DC, engine, record, repo
+    from services import token_candles as TC
+    _fresh_store()
+    now = int(_t.time())
+    hit = _cube_hit("base", sig="0x" + "1" * 64, kind="major")
+    hit["ts"] = hit["buyTs"] = now - 3600
+    record.watch_alert(hit, chat_id=7)
+    stray = _cube_hit(sig="0x" + "2" * 64, owner="0x" + "c3" * 20)
+    stray["ts"] = stray["buyTs"] = now - 1800
+    with _old_chain_writers():
+        record.watch_alert(stray, chat_id=7)
+    check("seeded like production: the token's trades under Base and Solana",
+          sorted({r["chain"] for r in engine.query(
+              "SELECT chain FROM trades WHERE token=?", (_CUBE,))}),
+          ["base", "solana"])
+    TC._want.clear()
+    try:
+        TC.sweep(now)
+        keys = sorted({k[0] for k in TC._want if k[1] == _CUBE})
+    finally:
+        TC._want.clear()
+    check("the sweep queues the Base position and never the Solana stray",
+          keys, ["base"])
+    DC.put_state("base", _CUBE, DC.OK, pool="0x" + "e" * 40, now=now)
+    repo.REFILED.clear()
+    DC.put_state("solana", _CUBE, DC.NO_POOL, now=now,
+                 why="GeckoTerminal lists no pool for this token on solana")
+    st = engine.one("SELECT state, attempts, why FROM token_candle_state "
+                    "WHERE token=?", (_CUBE,))
+    check("a finding read on Solana never overwrites the Base token's state",
+          (st["state"], st["attempts"], engine.scalar(
+              "SELECT COUNT(*) FROM token_candle_state WHERE token=?",
+              (_CUBE,))), (DC.OK, 0, 1))
+    check("and the drop is counted, apart from a re-file",
+          dict(repo.REFILED), {"candles.put_state (dropped)": 1})
+    repo.REFILED.clear()
+
+
+def test_cube_twice_every_token_keyed_writer_files_an_0x_token_under_evm():
+    """The writers the guard did not cover: the Rescan queue, the wallet
+    registry's sightings, the daily performance table (still `or "solana"`)
+    and the transfer recorder. Each handed (solana, 0x...) files it under
+    EVM. And the repair's /health errors are scrubbed of addresses: on
+    Postgres a unique violation's DETAIL quotes the key."""
+    from data import chain_repair as CR, engine, perf_history, registry, repo
+    from services import discovery_queue as DQ
+    _fresh_store()
+    DQ.enqueue([{"chain": "solana", "token": _CUBE, "symbol": "CUBE"}])
+    registry.observe("solana", _CUBE_BUYER, source="WATCH_ALERT", token=_CUBE)
+    perf_history.put([{"wallet": _CUBE_BUYER, "trades": 1}])
+    repo.record_flow("solana", {"token": _CUBE, "sig": "0x" + "3" * 64,
+                                "wallet": _CUBE_BUYER, "direction": "out",
+                                "kind": "transfer_out", "qty": 1.0, "ts": 1})
+    got = {t: sorted({r["chain"] for r in engine.query(
+        f"SELECT chain FROM {t} WHERE {c}=?", (a,)) or []})
+        for t, c, a in (("discovery_queue", "token", _CUBE),
+                        ("wallet_observations", "token", _CUBE),
+                        ("wallet_perf_daily", "wallet", _CUBE_BUYER),
+                        ("token_transfers", "token", _CUBE))}
+    check("no writer files an 0x token or wallet under Solana", got,
+          {t: ["base"] for t in got})
+    r = CR._Run(1, 10)
+    r.error("move wallets", Exception(
+        f"Key (chain, address)=(base, {_CUBE_BUYER}) exists; "
+        "So11111111111111111111111111111111111111112"))
+    text = " ".join(r.errors)
+    check("a repair error on /health carries no address",
+          (_CUBE_BUYER in text, "So1111111111" in text, "<address>" in text),
+          (False, False, True))
+
+
+def test_cube_twice_every_reader_lists_a_stray_once_and_never_as_solana():
+    """Readers that still meet a row the repair could not place: the alerts
+    feed printed it as "solana" (and a Solana filter listed it), the Tokens
+    list's best signal and wallet count were blank for a defaulted row (read
+    under the shown chain only), and the watch list keyed engine rows by the
+    raw chain, so a stray token watch was listed twice, both shown as Base."""
+    from audit import watch
+    from data import engine, record, universe as U
+    from services import query_service as Q, watch_service
+    _fresh_store()
+    record.watch_alert(_cube_hit("base", sig="0x" + "1" * 64, kind="major"),
+                       chat_id=7, intel={"signal": {"score": 40, "band": "mid"}})
+    with _old_chain_writers():
+        record.watch_alert(_cube_hit(sig="0x" + "2" * 64,
+                                     owner="0x" + "c3" * 20),
+                           chat_id=7,
+                           intel={"signal": {"score": 70, "band": "high"}})
+    U.open_watch("base", _CUBE, reason=U.TRACKED_WALLET_BUY)
+    with _old_chain_writers():
+        U.open_watch("solana", _CUBE, reason=U.MANUAL_WATCH)
+    check("seeded like production: CUBE's alerts and watch under both chains",
+          (sorted({r["chain"] for r in engine.query(
+              "SELECT chain FROM alerts WHERE token=?", (_CUBE,))}),
+           sorted({r["chain"] for r in engine.query(
+               "SELECT chain FROM token_watches WHERE token=?", (_CUBE,))})),
+          (["base", "solana"], ["base", "solana"]))
+    feed = Q.alerts(limit=50)["alerts"]
+    check("the alerts feed shows every CUBE alert under Base, the defaulted "
+          "one said",
+          sorted((a["chain"], a["chain_guessed"]) for a in feed
+                 if a["token"] == _CUBE),
+          [("base", False), ("base", True)])
+    check("a Solana filter does not bring the 0x stray back",
+          [a["token"] for a in Q.alerts(limit=50, chain="solana")["alerts"]],
+          [])
+    check("a Base filter lists both",
+          len(Q.alerts(limit=50, chain="base")["alerts"]), 2)
+    rows = [r for r in Q.token_performance(limit=50)["tokens"]
+            if r["token"] == _CUBE]
+    check("the Tokens list's one CUBE row reads its signal and wallets from "
+          "both chains",
+          [(r["chain"], r["chain_guessed"], r["best_signal"], r["wallet_count"])
+           for r in rows], [("base", True, 70, 2)])
+    saved = watch._db
+    watch._db = {"tokens": {}}
+    try:
+        listed = [w for w in watch_service.everything()["watches"]
+                  if str(w.get("mint") or "").lower() == _CUBE]
+    finally:
+        watch._db = saved
+    check("the watch list shows CUBE once, under Base",
+          [(w["chain"], w["source"]) for w in listed], [("base", "engine")])
 
 
 if __name__ == "__main__":

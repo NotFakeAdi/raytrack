@@ -18,6 +18,7 @@ from __future__ import annotations
 import time
 
 from data import engine
+from data import repo as _repo
 from data.models import norm_address
 from data.repo import safe
 
@@ -60,6 +61,11 @@ def put(chain: str, token: str, pool: str | None, tf: str, rows) -> int:
     """Upsert candles `(ts, o, h, l, c, v)` for one token and timeframe.
     A later fetch completes a candle (the newest one is still forming); a
     missing value never blanks a stored one."""
+    # Candles READ on a chain the token cannot be on are no candles of it:
+    # dropped, never re-filed over the real chain's (`read_on_wrong_chain`).
+    if _repo.read_on_wrong_chain(chain, token, "candles.put"):
+        return 0
+    chain = _repo.filed(chain, token, "candles.put")
     if tf not in TF_SEC:
         return 0
     tok = norm_address(chain, token)
@@ -106,6 +112,13 @@ def put_state(chain: str, token: str, state: str, *, why: str | None = None,
     range already stored -- a refusal is not a finding. `first_pool_ts` is
     when the earliest pool the index listed was created: the launch time the
     candle-filled Entry timing ages a token by when nothing else is stored."""
+    # A state READ on a chain the token cannot be on -- GeckoTerminal's
+    # Solana network asked about an 0x token -- is no finding about the
+    # token: re-filed, its NO_POOL "on solana" overwrote the Base token's
+    # own state and bumped its attempts (the review). Dropped instead.
+    if _repo.read_on_wrong_chain(chain, token, "candles.put_state"):
+        return None
+    chain = _repo.filed(chain, token, "candles.put_state")
     tok = norm_address(chain, token)
     t = int(now or time.time())
     cur = engine.one("SELECT pool, ranges, attempts FROM token_candle_state "

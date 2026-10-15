@@ -15,6 +15,8 @@ down costs the bot nothing but the rows.
 """
 from __future__ import annotations
 
+from audit.chains import chain_for
+
 from . import engine, repo
 from .models import Trade, norm_address
 from .repo import redact, safe
@@ -35,6 +37,18 @@ ON_ALERT = None
 # full label set is stored alongside it, so nothing is lost.
 _PRECEDENCE = ("dormant_10d", "dormant_7d", "fresh", "whale", "smart_money",
                "kol", "bot", "arb", "mm")
+
+
+def hit_chain(hit: dict) -> str:
+    """The chain a judged hit is filed under: `audit.chains.chain_for`.
+
+    `hit.get("chain") or "solana"` was the ONLY writer of `alerts`, and it
+    filed every hit that arrived without a chain under Solana -- CUBE, a
+    Base token, ended up on the Tokens page twice (12 alerts as Solana, 8 as
+    Base; the owner, 2026-10-15). The token decides: an 0x mint is never
+    Solana, and its EVM chain is the hit's own when it names one.
+    """
+    return chain_for(hit.get("mint"), hit.get("chain"))
 
 
 def alert_type(labels) -> str:
@@ -84,6 +98,9 @@ def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
     conv = intel.get("conviction") or {}
     cm = conv.get("metrics") or {}
     inputs = ai_inputs(hit)
+    # The one decision, shared with watch_alert: an alert_intel row filed
+    # under a different chain from its alert would join to nothing.
+    chain = hit_chain(hit)
 
     engine.execute(
         "INSERT INTO alert_intel(alert_id,chain,token,wallet,signal_score,"
@@ -100,9 +117,9 @@ def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
         "position_vs_cost_pct) "
         "VALUES(" + ",".join("?" * 51) + ") "
         "ON CONFLICT (chain,alert_id) DO NOTHING",
-        (alert_id, hit.get("chain") or "solana",
-         norm_address(hit.get("chain") or "solana", hit.get("mint") or ""),
-         norm_address(hit.get("chain") or "solana", hit.get("owner") or "") or None,
+        (alert_id, chain,
+         norm_address(chain, hit.get("mint") or ""),
+         norm_address(chain, hit.get("owner") or "") or None,
          sig.get("score"), sig.get("band"), sig.get("confidence"),
          buy.get("score"), buy.get("band"), buy.get("confidence"),
          qq.get("score"), qq.get("confidence"),
@@ -169,7 +186,7 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     performance number afterwards is computed against this row, and a
     fabricated baseline turns "we could not measure it" into a measurement.
     """
-    chain = hit.get("chain") or "solana"
+    chain = hit_chain(hit)
     token = hit.get("mint") or ""
     wallet = hit.get("owner") or ""
     if not token:
@@ -370,13 +387,16 @@ def command(name: str, *, telegram_id=None, chat_id=None, username=None,
 
 
 @safe()
-def watch_opened(mint: str, chat_id, *, chain="solana", user_id=None,
+def watch_opened(mint: str, chat_id, *, chain=None, user_id=None,
                  symbol=None, pool=None, ends_ts=None) -> None:
+    # No `chain="solana"` default: an 0x watch opened without one was a
+    # Solana watch_target beside the Base one the poller reads.
+    chain = chain_for(mint, chain)
     repo.upsert_token(chain, mint, symbol=symbol)
     repo.open_watch(chain, mint, chat_id, user_id=user_id, symbol=symbol,
                     pool=pool, ends_ts=ends_ts)
 
 
 @safe()
-def watch_closed(mint: str, chat_id, *, chain="solana") -> None:
-    repo.close_watch(chain, mint, chat_id)
+def watch_closed(mint: str, chat_id, *, chain=None) -> None:
+    repo.close_watch(chain_for(mint, chain), mint, chat_id)

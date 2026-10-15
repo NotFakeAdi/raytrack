@@ -283,7 +283,8 @@ def _token_page(watch: dict) -> str | None:
         return None
     if not (base and watch.get("token")):
         return None
-    return (f"{base}/admin/tokens/{watch.get('chain') or 'solana'}/"
+    from audit.chains import chain_for
+    return (f"{base}/admin/tokens/{chain_for(watch['token'], watch.get('chain'))}/"
             f"{watch['token']}")
 
 

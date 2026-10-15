@@ -538,6 +538,18 @@ def import_legacy(path: str | None = None, limit: int = 200_000) -> dict:
     return out
 
 
+def _legacy_chain(mint) -> str | None:
+    """The chain a legacy row is imported under, or None to leave it out.
+
+    db.py's tables carry no chain: they were the Solana webhook's. A base58
+    mint is Solana; an 0x one has no reading anywhere in that file, and
+    importing it as "solana" -- what every insert here did -- is the CUBE
+    duplicate made by hand. `chain_for(..., guess=False)` refuses to guess.
+    """
+    from audit.chains import chain_for
+    return chain_for(mint, guess=False)
+
+
 def _tables(old) -> set:
     return {r[0] for r in old.execute(
         "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
@@ -550,6 +562,9 @@ def _copy_first_seen(old, limit: int) -> int:
                        (limit,)).fetchall()
     n = 0
     for r in rows:
+        chain = _legacy_chain(r["mint"])
+        if not chain:
+            continue
         # DO NOTHING rather than taking the earlier of the two timestamps.
         #
         # The obvious version of that reaches for a scalar minimum, and the two
@@ -562,7 +577,7 @@ def _copy_first_seen(old, limit: int) -> int:
         if engine.execute(
                 "INSERT INTO tokens(chain,address,first_seen,last_seen) "
                 "VALUES(?,?,?,?) ON CONFLICT (chain,address) DO NOTHING",
-                ("solana", r["mint"], int(r["ts"] or 0), int(r["ts"] or 0)),
+                (chain, r["mint"], int(r["ts"] or 0), int(r["ts"] or 0)),
                 write=True):
             n += 1
     return n
@@ -579,12 +594,15 @@ def _copy_events(old, limit: int) -> int:
         f"FROM events ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
     n = 0
     for r in rows:
+        chain = _legacy_chain(r["mint"])
+        if not chain:
+            continue
         ok = engine.execute(
             "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,"
             "price_usd,quote_symbol,ts,venue,source) "
             "VALUES(?,?,?,?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT (chain,tx_hash,wallet,token,side) DO NOTHING",
-            ("solana", r["sig"], r["wallet"], r["mint"], r["side"],
+            (chain, r["sig"], r["wallet"], r["mint"], r["side"],
              float(r["qty"] or 0) or None,
              None,          # see the docstring: sol is not dollars
              None, "SOL", int(r["ts"] or 0), r["venue"], "legacy"),
@@ -600,18 +618,21 @@ def _copy_alerts(old, limit: int) -> int:
                        "ORDER BY ts DESC LIMIT ?", (limit,)).fetchall()
     n = 0
     for r in rows:
+        chain = _legacy_chain(r["mint"])
+        if not chain:
+            continue
         # Natural-keyed by hand, because the legacy table has no id and no
         # unique constraint: the same mint and kind at the same second is the
         # same alert, and re-running the import must not duplicate it.
         seen = engine.one(
             "SELECT id FROM alerts WHERE chain=? AND token=? AND alert_type=? "
-            "AND triggered_at=?", ("solana", r["mint"], r["kind"], int(r["ts"] or 0)))
+            "AND triggered_at=?", (chain, r["mint"], r["kind"], int(r["ts"] or 0)))
         if seen:
             continue
         engine.execute(
             "INSERT INTO alerts(chain,token,alert_type,triggered_at,"
             "wallets_involved,payload) VALUES(?,?,?,?,?,?)",
-            ("solana", r["mint"], r["kind"], int(r["ts"] or 0),
+            (chain, r["mint"], r["kind"], int(r["ts"] or 0),
              int(r["wallets"] or 0), engine.encode({"imported": "legacy"})),
             write=True)
         n += 1

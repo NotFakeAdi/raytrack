@@ -228,7 +228,7 @@ def tier_keyboard(result: dict, sid: str) -> dict:
     mint = (result.get("token") or {}).get("mint")
     if mint:
         from . import chains as _chains
-        ch = _chains.get((result.get("token") or {}).get("chain") or _chain_of(result))
+        ch = _chains.get(_chain_of(result))
         rows.append([{"text": "📈 Chart", "url": ch.chart_url.format(mint)},
                      {"text": "📋 Copy CA", "copy_text": {"text": mint}}])
     return {"inline_keyboard": rows}
@@ -513,7 +513,17 @@ async def _record(result, *, mint, chat_id, user_id, who, began, ok=True,
                 "chat_type": w.get("chat_type")}
     chain = None
     if result is None and str(mint).startswith("0x"):
-        chain = _evm.chain_of(mint) or "ethereum"
+        # A failed scan has no result to say which chain it read. Whatever
+        # is already in hand does -- the watch registry's entry (placed from
+        # the index's reading) or a market row this scan or anything else
+        # fetched (`watch.entry_chain`, `market.known_chain`, no call). With
+        # neither it stays None: the ledger asks the store next (a finished
+        # scan, an alert, a watch of the token -- `record_scan`), and only
+        # then the labelled Base default. `_evm.chain_of` WAS that default
+        # for every 0x scan, readings or not; the market cache alone missed
+        # every token DexScreener did not answer for (the review: a failed
+        # ASTEROID scan filed as Base beside its Ethereum run).
+        chain = watch.entry_chain(mint, guess=False)
     try:
         await asyncio.to_thread(
             record_scan, result, source="TELEGRAM", identity=identity,
@@ -772,7 +782,7 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
         from services import scan_diff
         result["diff"] = scan_diff.for_scan(
             result, chat_id=chat_id,
-            chain=(result.get("token") or {}).get("chain") or _chain_of(result),
+            chain=_chain_of(result),
             token=(result.get("token") or {}).get("mint") or mint,
             telegram_id=user_id)
     except Exception as e:
@@ -787,7 +797,7 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
     if scan_top_traders is not None and mode != "notable":
         try:
             result["topTraders"] = scan_top_traders(
-                (result.get("token") or {}).get("chain") or _chain_of(result),
+                _chain_of(result),
                 (result.get("token") or {}).get("mint") or mint,
                 market=result.get("market"), read_at=int(scan_began),
                 mode=mode)
@@ -815,14 +825,20 @@ async def _run_inner(client, chat_id, mint, reply, tg, reply_to, top_n,
 
 
 def _chain_of(result: dict) -> str:
-    """Which chain a scan result belongs to.
+    """Which chain a scan result belongs to: `chains.chain_for` over what
+    the scanner itself said.
 
-    The Solana scanner does not stamp a chain on its token block -- it predates
-    there being more than one -- so an absent value means Solana rather than
-    unknown. Guessing from the address shape would be the fragile version.
+    The EVM scanner stamps the chain it READ on the result (`run_scan_evm`
+    returns `"chain": chain.key`); the Solana scanner stamps none, and its
+    mints are base58, which the helper files as Solana. This used to ask
+    `_evm.chain_of(mint)` -- Base for ANY 0x address -- so every Ethereum
+    /scan's diff snapshot, top-traders request and chart button were filed
+    and linked as Base (the owner, 2026-10-15: "in reality they are on
+    eth").
     """
-    mint = (result.get("token") or {}).get("mint") or ""
-    return _evm.chain_of(mint) or "solana" if mint.startswith("0x") else "solana"
+    tok = result.get("token") or {}
+    return _chains.chain_for(tok.get("mint") or result.get("mint") or "",
+                             tok.get("chain"), result.get("chain"))
 
 
 def _cancel(task) -> None:
@@ -1443,7 +1459,8 @@ def _attach_record(report: dict) -> dict:
     if stored_record is not None:
         try:
             report["raytrack"] = stored_record(
-                report.get("chain") or "solana", report.get("address") or "")
+                _chains.chain_for(report.get("address"), report.get("chain")),
+                report.get("address") or "")
         except Exception:                                    # noqa: BLE001
             report["raytrack"] = None
     if categorise is not None:
@@ -1478,7 +1495,9 @@ async def _attach(report: dict) -> dict:
     if investigate is not None and isinstance(report, dict) \
             and report.get("address"):
         try:
-            await investigate(report.get("chain") or "solana", report["address"])
+            await investigate(_chains.chain_for(report["address"],
+                                                report.get("chain")),
+                              report["address"])
         except Exception as e:                               # noqa: BLE001
             print("[walletcheck investigate]", type(e).__name__, str(e)[:100])
     return _attach_record(report)

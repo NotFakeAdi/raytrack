@@ -268,6 +268,20 @@ def _num(v) -> float | None:
     return f if f > 0 else None
 
 
+def known_chain(mint: str) -> str | None:
+    """The chain a market row ALREADY IN HAND names for this token, or None.
+
+    No call: the in-process cache only, at any age -- a price goes stale in
+    25 seconds, the chain a token trades on does not. It is a reading for
+    `chains.chain_for`, so a writer that has no market row of its own (the
+    top-up note, a failed scan) can still file an Ethereum token as
+    Ethereum instead of taking the Base default.
+    """
+    hit = _cache.get(mint or "")
+    on = _chains.from_index(((hit[1] if hit else None) or {}).get("chainId"))
+    return on.key if on else None
+
+
 async def get_market(client: httpx.AsyncClient, mint: str, attempt: int = 0) -> dict | None:
     hit = _cache.get(mint)
     if hit and time.time() - hit[0] < _CACHE_TTL:

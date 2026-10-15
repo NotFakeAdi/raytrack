@@ -30,6 +30,7 @@ from __future__ import annotations
 import statistics
 import time
 
+from audit.chains import chain_for
 from data import engine
 from data.models import norm_address
 from data.repo import safe
@@ -520,7 +521,7 @@ def backfill_once() -> int:
                 x["strong"], x["strong_why"] = TT.strong_of(x)
             rows.append(TT._play_of(x, tt.get("coverage")))
         if rows and r.get("token"):
-            n += P.record(r.get("chain") or "solana", r["token"],
+            n += P.record(chain_for(r["token"], r.get("chain")), r["token"],
                           P.TOP_TRADERS, rows, role=P.TRADER,
                           symbol=r.get("symbol"), run_id=r["id"],
                           now=r.get("finished_at") or r.get("started_at"))

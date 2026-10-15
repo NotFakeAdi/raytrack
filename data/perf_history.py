@@ -56,8 +56,12 @@ def put(rows: list[dict], *, now: int | None = None) -> int:
     now = int(now or time.time())
     day = day_of(now)
     batch = []
+    from audit.chains import chain_for
     for r in rows or []:
-        chain = (r.get("chain") or "solana").lower()
+        # The one chain decision (`audit.chains.chain_for`): an 0x wallet is
+        # never a Solana row, whatever the caller handed in (it read
+        # `or "solana"`, the default the CUBE duplicate came from).
+        chain = chain_for(r.get("wallet"), r.get("chain"))
         wallet = norm_address(chain, r.get("wallet") or "")
         if not wallet:
             continue

@@ -47,6 +47,10 @@ interface T {
    *  `alerts`; absent from an older server. */
   alerts_24h?: number | null;
   drawdown: number | null; best_mcap: number | null; watching: boolean;
+  /** True when some of this row's alerts are still filed under a chain the
+   *  token cannot be on (an 0x token "on Solana" the chain repair could not
+   *  place) and the chain shown is the EVM default, not a reading. */
+  chain_guessed?: boolean;
   /** Holders as stored on the token row; null when never read. */
   holder_count: number | null;
   /** LIVE / PARTIAL / STALE / NOT_MEASURED for the market reading. */
@@ -239,6 +243,9 @@ function TokenId({ t }: { t: T }) {
         </span>
         <span className="tok-line2">
           <Chain chain={t.chain} />
+          {t.chain_guessed && (
+            <NoteTip text={`Shown on ${chainWord(t.chain)} by default: some of this token's alerts were filed under the wrong chain and no stored reading says which EVM chain it is on.`} />
+          )}
           <span className="mono tok-ca" title={t.token}>{short(t.token, 4, 4)}</span>
         </span>
       </span>

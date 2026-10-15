@@ -334,8 +334,8 @@ def dashboard_url(hit: dict) -> str | None:
         base = config.PUBLIC_URL
     except Exception:                                        # noqa: BLE001
         return None
-    return render.dashboard_wallet_url(base, hit.get("chain") or "solana",
-                                       hit.get("owner"))
+    # `dashboard_wallet_url` files the chain through `chains.chain_for`.
+    return render.dashboard_wallet_url(base, hit.get("chain"), hit.get("owner"))
 
 
 # ------------------------------------------------------------- self-heal --

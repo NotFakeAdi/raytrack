@@ -39,6 +39,7 @@ import asyncio
 import time
 
 from data import engine
+from data import repo as _repo
 from data.models import norm_address
 from data.repo import safe
 
@@ -120,6 +121,9 @@ def enqueue(discovery_run_id: int, chain: str, token: str, *, origin: str,
     """One QUEUED request for this discovery run (idempotent on the run).
     Returns the stored row, or None when the store would not take it.
     `pool` is the asking scan's decision (`top_traders.pool_for`)."""
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`): an 0x token is never a Solana row.
+    chain = _repo.filed(chain, token, "top_traders_queue.enqueue")
     engine.execute(
         "INSERT INTO top_traders_requests(discovery_run_id,chain,token,origin,"
         "identity,state,requested_at,pool) VALUES(?,?,?,?,?,?,?,?) "

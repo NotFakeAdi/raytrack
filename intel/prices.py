@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass
 
 from data import engine
+from data import repo as _repo
 
 # How old a stored price may be and still count as `recent`. Deliberately
 # short: this is the number a P&L is computed against, and an hour-old price on
@@ -85,6 +86,9 @@ def record(chain: str, token: str, usd: float | None, source: str,
     schema says "nobody quoted this", and writing a placeholder would make the
     price history claim a measurement that was never taken.
     """
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`): an 0x token is never a Solana row.
+    chain = _repo.filed(chain, token, "prices.record")
     if usd is None or usd <= 0:
         return
     engine.execute(

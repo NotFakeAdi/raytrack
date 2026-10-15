@@ -96,6 +96,11 @@ def record(chain: str, token: str, source: str, rows: list, *,
     under an empty key.
     """
     ch = (chain or "").strip().lower()
+    # Checked against the token by the one helper: a play of an 0x token
+    # filed under Solana is the duplicate the owner saw on 2026-10-15.
+    if ch:
+        from audit.chains import chain_for
+        ch = chain_for(token, ch)
     tok = norm_address(ch, token or "")
     if not ch or not tok or source not in SOURCES or role not in ROLES:
         return 0

@@ -553,10 +553,13 @@ def _token_slot(chain, mint, symbol) -> str | None:
     a Solana chart on an unknown-chain 0x token (the `_span_short` trap)."""
     if symbol is not None and not str(symbol).strip().lstrip("$"):
         symbol = None
-    if not chain and str(mint or "").lower().startswith("0x"):
+    # An 0x token "on Solana" is a stray the old writers filed (CUBE, the
+    # owner's 2026-10-15 report): no chain at all, as far as a link goes.
+    if (str(mint or "").lower().startswith("0x")
+            and str(chain or "").lower() in ("", "solana")):
         return cardkit.tick(symbol) if symbol else (
             esc(cardkit.short(mint)) if mint else None)
-    chain = chain or "solana"
+    chain = chains.chain_for(mint, chain)
     if symbol:
         return cardkit.ticker_link(chain, mint, symbol)
     if mint:
@@ -1199,7 +1202,8 @@ def _ago_short(seconds) -> str:
 
 def _scan_chain(data: dict) -> str:
     t = data.get("token") or {}
-    return data.get("chain") or t.get("chain") or "solana"
+    # The scanner's own chain first; an 0x token is never Solana.
+    return chains.chain_for(t.get("mint"), data.get("chain"), t.get("chain"))
 
 
 def token_link(t: dict, chain: str) -> str:
@@ -1348,8 +1352,8 @@ def _coord_chain(data: dict) -> str:
     absent = data.get("absent") or {}
     if "bundle" in absent:
         return "evm"
-    return (data.get("chain") or (data.get("token") or {}).get("chain")
-            or "solana")
+    t = data.get("token") or {}
+    return chains.chain_for(t.get("mint"), data.get("chain"), t.get("chain"))
 
 
 def coordination_rows(c: dict | None) -> tuple[str | None, list[str], list[str]]:
@@ -1479,8 +1483,8 @@ def coordination_card(c: dict, token: dict, which: str, i: int) -> str:
     read, and the meta says it is a heuristic.
     """
     token = token or {}
-    chain = token.get("chain") or "solana"
     mint = token.get("mint") or token.get("address")
+    chain = chains.chain_for(mint, token.get("chain"))
     slot = _token_slot(chain, mint, token.get("symbol"))
     tag = "BUNDLE-LIKE" if which == "B" else "CLUSTER"
     rows = c.get("groups" if which == "B" else "cluster_rows") or []
@@ -1689,7 +1693,7 @@ def wallet(h: dict, index: int, total: int) -> str:
     2 who it is (named, linked), then what it holds HERE in the first box and
     titled boxes for its last 30 days everywhere, the wallet's worth and the
     verdict; the full address last, in <code> to copy."""
-    chain = h.get("chain") or "solana"
+    chain = chains.chain_for(h.get("mint") or h.get("owner"), h.get("chain"))
     owner = h.get("owner")
     labels = h.get("labels") or []
     tiers = _badges(labels)
@@ -2082,7 +2086,7 @@ def _check_head(r: dict, brief: bool = True, tag: str = "WALLET") -> list[str]:
     page and the owner's category, line 2 the wallet -- its nickname or what
     it is, linked by its short address -- and, on the brief pages, line 3 its
     style and worth. The full address is the FOOT's `Wallet <code>`."""
-    chain = r.get("chain") or "solana"
+    chain = chains.chain_for(r.get("address"), r.get("chain"))
     addr = r.get("address")
     cat = _category_tag(r.get("category"))
     # The owner's category first, because it is the answer to "what kind of
@@ -2326,11 +2330,12 @@ def _check_verdict(r: dict) -> str:
     # Solana, and only when GMGN answered (`check_wallet` passes gmgn=gmgn;
     # `check_wallet_evm` passes None), so "and the cross-token record" was
     # false on every EVM wallet, whose chain-built record is on page three.
-    if (r.get("chain") or "solana") == "solana" and r.get("gmgn"):
+    on_solana = chains.chain_for(r.get("address"), r.get("chain")) == "solana"
+    if on_solana and r.get("gmgn"):
         notes.append("<i>A score of the wallet, not of any one token. It weighs "
                      "age, what the money is spread across, and the "
                      "cross-token record.</i>")
-    elif (r.get("chain") or "solana") == "solana":
+    elif on_solana:
         notes.append("<i>A score of the wallet, not of any one token. It weighs "
                      "age and what the money is spread across; no cross-token "
                      "record was read, so none is weighed.</i>")
@@ -2833,7 +2838,7 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
     kb = []
     for t in rows[:BUTTON_ROWS]:
         mint = t.get("mint") or ""
-        chain = t.get("chain") or "solana"
+        chain = chains.chain_for(mint, t.get("chain"))
         data = cb("a", "tk", "ed", chain, mint)
         if not mint or not data:
             continue
@@ -3389,13 +3394,15 @@ def dashboard_wallet_url(base, chain, wallet) -> str | None:
     config."""
     if not (base and wallet):
         return None
-    return f"{str(base).rstrip('/')}/admin/wallets/{chain or 'solana'}/{wallet}"
+    return (f"{str(base).rstrip('/')}/admin/wallets/"
+            f"{chains.chain_for(wallet, chain)}/{wallet}")
 
 
 def _watch_meta(hit: dict) -> str | None:
     """Tx · Dashboard (· the chain when it is not Solana), per chain: a Base
     alert offering Solscan was a dead link on a correct card."""
-    return cardkit.meta(chain=hit.get("chain") or "solana", tx=hit.get("sig"),
+    return cardkit.meta(chain=chains.chain_for(hit.get("mint"), hit.get("chain")),
+                        tx=hit.get("sig"),
                         dashboard=hit.get("dashboardUrl"))
 
 
@@ -3421,7 +3428,7 @@ def watch_alert(hit: dict) -> str:
     that says everything is not read at all.
     """
     addr = hit.get("owner") or hit.get("address")
-    chain = hit.get("chain") or "solana"
+    chain = chains.chain_for(hit.get("mint") or addr, hit.get("chain"))
     labels = list(hit.get("labels") or [])
     # A whale badge is a claim about money, so it stands exactly as long as the
     # card can show money. Not "as long as the index answered": a wallet whose
@@ -3531,7 +3538,7 @@ def watch_dca(hit: dict) -> str:
     CA, with the buyer one tap away (📋 Copy wallet).
     """
     intel = hit.get("intel") or {}
-    chain = hit.get("chain") or "solana"
+    chain = chains.chain_for(hit.get("mint") or hit.get("owner"), hit.get("chain"))
     addr = hit.get("owner")
     # The badge is a claim about money, gated exactly as on the first-buy
     # card: the first buy's "whale" label rode into every top-up unchecked.
@@ -3894,7 +3901,7 @@ ROSTER_CARD_ROWS = cardkit.ENTRIES
 def _roster_who(r: dict) -> str:
     """The wallet's nickname (or its short form), linked to its page on its
     own chain."""
-    chain = r.get("chain") or "solana"
+    chain = chains.chain_for(r.get("wallet") or r.get("address"), r.get("chain"))
     name = cardkit.clip(r["name"], 16) if r.get("name") else None
     return cardkit.wallet_link(chain, str(r.get("wallet") or ""), name)
 
@@ -4057,7 +4064,7 @@ def _roster_entry(r: dict, kind: str) -> list[str]:
       👁️ new       `{name} · +$4.1k realised · #3 trader on $WIF`
     A tail is added only while the line fits a phone (`_with_tails`); the
     rest is on the dashboard page."""
-    chain = r.get("chain") or "solana"
+    chain = chains.chain_for(r.get("wallet") or r.get("address"), r.get("chain"))
     where = esc(_chain_name(chain)) if chain != "solana" else None
     word = _roster_word(r.get("after"))
     before = _roster_word(r.get("before")) or "good"
@@ -4335,8 +4342,8 @@ def tracked_multiple(p: dict) -> str:
     labelled FDV. `p` comes from `tracked_outcomes.payload`; the dashboard
     link is passed in (`audit/` never reads config). The buyer and the CA
     are the 📋 copy row the sender attaches (`multiples_pass`)."""
-    chain = p.get("chain") or "solana"
     token, wallet = p.get("token") or "", p.get("wallet") or ""
+    chain = chains.chain_for(token or wallet, p.get("chain"))
     rung = p.get("rung")
     rows = [r for r in (*_multiple_market_rows(p), *_multiple_wallet_rows(p))
             if r]
@@ -4443,7 +4450,8 @@ def followup(step: dict) -> str:
     replies to the alert but may land without it, so the buyer and the CA
     are the 📋 copy row (`followup_worker`) and the CA line below.
     """
-    chain = step.get("chain") or "solana"
+    chain = chains.chain_for(step.get("token") or step.get("mint")
+                             or step.get("wallet"), step.get("chain"))
     hz = str(step.get("horizon") or "").strip()
     state = step.get("state") or "unknown"
     detail = step.get("detail") if isinstance(step.get("detail"), dict) else None
@@ -4661,7 +4669,7 @@ def _chain_name(chain) -> str:
     try:
         return chains.get(chain).name
     except Exception:                                        # noqa: BLE001
-        return str(chain or "solana").title()
+        return str(chain).title() if chain else chains.DEFAULT.name
 
 
 def _explorer_host(chain) -> str:
@@ -4735,7 +4743,7 @@ def _period_row(label: str, h: dict | None) -> str:
     return kv(label, signed(h["total_pnl_usd"]), f"P&amp;L · {tail}")
 
 
-def wallet_record_card(q: dict | None, address: str, *, chain: str = "solana",
+def wallet_record_card(q: dict | None, address: str, *, chain: str | None = None,
                        name: str | None = None, searched=(), others=(),
                        reason: str | None = None,
                        verdict: dict | None = None,
@@ -4754,6 +4762,9 @@ def wallet_record_card(q: dict | None, address: str, *, chain: str = "solana",
     the command asked for one, so "not assessed yet" is printed only after
     a read that answered -- a caller that never asked shows no section.
     """
+    # The address decides when no chain is handed in: an 0x wallet is never
+    # headed "Solana" (`chains.chain_for`).
+    chain = chains.chain_for(address, chain)
     cname = chains.get(chain).name
     head = f"👛 <b>WALLET</b> · {esc(cname)}"
     if name:
@@ -4890,7 +4901,7 @@ def top_wallets_card(res: dict) -> str:
     if not rows:
         L += ["", miss("No wallet has a measured result for this period yet.")]
     for i, r in enumerate(rows, 1):
-        chain = r.get("chain") or "solana"
+        chain = chains.chain_for(r.get("wallet"), r.get("chain"))
         pnl = r.get("total_pnl_usd")
         line = (f"{i}. {_addr_link(chain, r.get('wallet') or '')} · "
                 + (f"<b>{signed(pnl)}</b>" if pnl is not None
@@ -4955,8 +4966,20 @@ def top_wallets_keyboard(periods, current: str) -> dict:
 TOP_TRADERS_PAGE = 10
 
 
+def _tt_chain(res: dict) -> str | None:
+    """The chain a top-traders card may NAME and link, or None.
+
+    `guess=False`: an 0x token whose walk named no EVM chain -- the
+    service's family placeholder "evm", or none -- is headed with no chain
+    at all. `chain_for`'s Base default here headed `/toptraders 0x<an
+    Ethereum token>` "· Base" with a dexscreener.com/base chart above "Not
+    available on this chain" (the review): a wrong-chain claim and a dead
+    link, the owner's report in miniature."""
+    return chains.chain_for(res.get("token"), res.get("chain"), guess=False)
+
+
 def _tt_head(res: dict) -> list[str]:
-    chain = res.get("chain") or "solana"
+    chain = _tt_chain(res)
     token = res.get("token") or ""
     if chain not in chains.BY_KEY:
         return ["🏅 <b>TOP TRADERS</b>", f"<code>{esc(token)}</code>"]
@@ -5144,7 +5167,10 @@ def top_traders_card(res: dict, page: int = 0) -> str:
     own ledger has one. Every figure is a field the service returned.
     """
     res = res or {}
-    chain = res.get("chain") or "solana"
+    # Rows exist only for a walk on a chain this bot walks, which names it;
+    # the fallback is for a row-less card's wallet links, never its head.
+    chain = _tt_chain(res) or chains.chain_for(res.get("token"),
+                                               res.get("chain"))
     L = _tt_head(res)
     state = res.get("state")
     rows = res.get("rows") or []
@@ -5510,8 +5536,8 @@ def volume_surge_card(watch: dict, verdict: dict,
     readings held and whether the buyer count broadened -- the sentence
     that separates more people arriving from the same people trading
     more. A broadening test that could not run is said, never implied."""
-    chain = watch.get("chain") or "solana"
     token = watch.get("token")
+    chain = chains.chain_for(token, watch.get("chain"))
     ratio = verdict.get("ratio")
     held = verdict.get("sustained")
     # `sustained` counts the recent readings at or over the bar, NOT a run:
@@ -5572,8 +5598,8 @@ def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
     proof and never verified, the basis is a row, and the word verified
     never stands as a claim. `crowd` is `token_intel.crowd` with its words:
     linked wallets counted once."""
-    chain = watch.get("chain") or "solana"
     token = watch.get("token")
+    chain = chains.chain_for(token, watch.get("chain"))
     n = int(group.get("wallets") or 0)
     tag = _COORD_TAG.get(str(group.get("kind") or "").upper(), "COORDINATED")
     crowd = crowd or {}
@@ -5889,7 +5915,7 @@ def wallet_track_update(sub: dict, events: list,
     look broken exactly when it was working as built.
     """
     addr = str(sub.get("wallet") or "")
-    chain = sub.get("chain") or "solana"
+    chain = chains.chain_for(addr, sub.get("chain"))
     entries = _wallet_entries(events)
     # A sighting is listed but never counted as a TRADE and never netted:
     # the head counts what the wallet did, not where RayTrack saw it.
@@ -5933,7 +5959,8 @@ def dashboard_token_url(base, chain, token) -> str | None:
     config."""
     if not (base and token):
         return None
-    return f"{str(base).rstrip('/')}/admin/tokens/{chain or 'solana'}/{token}"
+    return (f"{str(base).rstrip('/')}/admin/tokens/"
+            f"{chains.chain_for(token, chain)}/{token}")
 
 
 def tracking_update_keyboard(chain: str, token: str,
@@ -6119,7 +6146,7 @@ def tracking_update(sub: dict, events: list, market: dict | None = None,
     # is the honest fallback and the CA line carries it either way, because
     # the address is the thing somebody pastes somewhere else.
     ca = str(sub.get("token") or "")
-    chain = sub.get("chain") or "solana"
+    chain = chains.chain_for(ca, sub.get("chain"))
     m = market or {}
     # The MARKET reading this check already took is the third place to look.
     # Reported live: a card headed "EygStH…pump — tracking update" for a token

@@ -36,8 +36,10 @@ SEEN: dict = {}
 
 
 def _spy(dbe):
+    # `_q` too: the boot chain repair runs its statements on one cursor per
+    # table (`engine.cursor` + `engine._q`), which the verbs above never see.
     for name in ("execute", "query", "one", "scalar", "affected",
-                 "returning_id", "executemany"):
+                 "returning_id", "executemany", "_q"):
         real = getattr(dbe, name)
 
         def wrapper(sql, *a, _real=real, _name=name, **kw):
@@ -182,6 +184,59 @@ def build_fixture(now: int) -> dict:
     }
 
 
+PG_CUBE = "0x33" + "c" * 34 + "8b02"      # a Base token the old writers
+PG_AST = "0xa5" + "d" * 36 + "0e"          # filed under Solana / as Base
+PG_REG = "0x5e" + "9" * 38                 # placed only by the registry
+PG_BUYER = "0x" + "b1" * 20
+
+
+def chain_repair_fixture(now: int) -> None:
+    """What the old writers filed, written by the REAL writers with the old
+    chain decisions put back for the duration (`hit.get("chain") or
+    "solana"`, no guard below): the duplicates, aggregates and children
+    the repair has to move, fold and re-point."""
+    from data import record, repo, tracking, universe
+    from services import scan_diff, wallet_discovery
+
+    def hit(chain, mint, sig, buyer=PG_BUYER):
+        h = {"kind": "dca", "mint": mint, "owner": buyer,
+             "labels": ["whale"], "buyUsd": 1900.0, "qty": 1.5e6, "sig": sig,
+             "symbol": "CUBE", "token": {"mcap": 569000.0, "price": 0.00057},
+             "usdKnown": True, "usdTotal": 9275.0, "ts": now, "buyTs": now}
+        if chain:
+            h["chain"] = chain
+        return h
+    record.watch_alert(hit("base", PG_CUBE, "0x" + "1" * 64), chat_id=-1)
+    universe.open_watch("base", PG_CUBE, reason=universe.TRACKED_WALLET_BUY)
+    tracking.upsert(-1, "base", PG_CUBE, starts_at=now, expires_at=now + 86400)
+    run = wallet_discovery.start_run("ethereum", PG_AST, source="TELEGRAM")
+    wallet_discovery.finish_run(run, counts={"holders_read": 1})
+    saved = (record.hit_chain, repo.filed)
+    record.hit_chain = lambda h: h.get("chain") or "solana"
+    repo.filed = lambda chain, address, writer="": chain
+    try:
+        record.watch_alert(hit(None, PG_CUBE, "0x" + "1" * 64), chat_id=-1)
+        record.watch_alert(hit(None, PG_CUBE, "0x" + "2" * 64), chat_id=-1)
+        record.watch_alert(hit(None, PG_AST, "0x" + "3" * 64,
+                               "0x" + "a2" * 20), chat_id=-1)
+        record.watch_alert(hit(None, PG_REG, "0x" + "4" * 64,
+                               "0x" + "a3" * 20), chat_id=-1)
+        wid = universe.open_watch("solana", PG_CUBE,
+                                  reason=universe.MANUAL_WATCH)
+        universe.note_watch(wid, "opened", "pgcheck")
+        sid = tracking.upsert(-1, "solana", PG_CUBE, starts_at=now - 5,
+                              expires_at=now + 99)
+        tracking.record_check(sid, result="NO_CHANGE", next_check_ts=now,
+                              chat_id=-1, chain="solana", token=PG_CUBE)
+        scan_diff.capture({"market": {}, "stats": {}}, chat_id=-1,
+                          chain="base", token=PG_AST)
+        wallet_discovery.record_scan(None, source="TELEGRAM", ok=False,
+                                     error="timed out", chain="base",
+                                     token=PG_AST)
+    finally:
+        record.hit_chain, repo.filed = saved
+
+
 def exercise(now: int) -> dict:
     """Drive every path whose SQL this script exists to check: the fixture
     writers, the derivation passes, and every GET on every admin router."""
@@ -214,6 +269,13 @@ def exercise(now: int) -> dict:
     wallet_cleanup.apply(by="pgcheck")
     wallet_cleanup.wallets(cls="linked")
     discovery_effectiveness.report()
+    # The boot-time chain repair (`data/chain_repair.py`) over rows the OLD
+    # writers filed under the wrong chain: every MOVE, DEDUPE, MERGE, the
+    # children, the EVM-guess pass and the wallet pass issue their SQL.
+    chain_repair_fixture(now)
+    from data import chain_repair
+    chain_repair.run(registry={PG_REG: "ethereum"}, force=True)
+    chain_repair.health()
     retention.prune_operator_assignments()
     retention.prune_cleanup_runs()
     retention.prune_expired_cache()

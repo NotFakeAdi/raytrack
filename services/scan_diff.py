@@ -29,10 +29,11 @@ import time
 
 try:
     from data import engine
+    from data import repo as _repo
     from data import store as datastore
     from data.models import norm_address
 except Exception:                                   # pragma: no cover
-    engine = datastore = None
+    engine = datastore = _repo = None
 
     def norm_address(chain, address):               # pragma: no cover
         return address
@@ -156,6 +157,10 @@ def _holders(result: dict) -> list[dict]:
 def capture(result: dict, *, chat_id, chain: str, token: str,
             telegram_id: int | None = None) -> int | None:
     """Store this scan so the NEXT one has something to compare against."""
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`): an 0x token is never a Solana row.
+    if _repo is not None:
+        chain = _repo.filed(chain, token, "scan_diff.capture")
     if not _ready() or not result:
         return None
     m = result.get("market") or {}

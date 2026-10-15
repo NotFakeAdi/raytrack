@@ -152,11 +152,11 @@ sends. **Destructive buttons ask first** and name what will go.
   goes down entirely. Never print a refusal as a verdict. Ethereum's RPC serves
   about 96 blocks of logs. BNB and Robinhood are watch-and-price only. The
   machinery gate is EVM-only.
-- **Store** (`data-store.md`): chain is part of identity. EVM addresses are
-  lower-cased; Solana's NEVER are. `BOOL_` is an integer on both backends: write
-  `ok=0` and `GREATEST`/`LEAST`. `COALESCE(excluded.x, table.x)` on upserts. A
-  NULLABLE column in a unique key turns a dedup off: two NULLs are distinct, so
-  `ON CONFLICT` never fires and every write inserts (`ops.md`).
+- **Store** (`data-store.md`): chain is part of identity, decided by ONE function
+  (`chains.chain_for`; never `x or "solana"`). EVM addresses lower-cased, Solana's
+  NEVER. `BOOL_` is an integer on both backends: `ok=0`, `GREATEST`/`LEAST`.
+  `COALESCE(excluded.x, table.x)` on upserts. A NULLABLE column in a unique key
+  turns a dedup off: two NULLs are distinct, so `ON CONFLICT` never fires (`ops.md`).
 - **Wallet money** (`wallet-ledger.md`):
   - Measured means `repo.measured_sql()` (`'ok'`), never `status='done'`.
   - An unpriced sell still removes its cost from the bag.

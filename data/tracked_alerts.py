@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import time
 
+from audit.chains import chain_for
 from data import engine
 from data.models import norm_address
 from data.repo import safe
@@ -76,7 +77,7 @@ def record(chain: str, token: str, wallet: str, kind: str, event_id: str,
     cooldown" for a card that was in the chat, so the dashboard counted it
     "not sent" and the cooldown and the reply anchor stopped seeing it.
     `settle` (PENDING -> SENT / FAILED) is a separate UPDATE and unaffected."""
-    chain = (chain or "solana").lower()
+    chain = chain_for(token, chain)
     vals = {"chain": chain, "token": norm_address(chain, token or ""),
             "wallet": norm_address(chain, wallet or ""),
             "kind": str(kind or "buy"), "event_id": str(event_id),
@@ -108,7 +109,7 @@ def claim(chain: str, token: str, wallet: str, kind: str, event_id: str,
     this call created it, None when the room already has a row for this
     event (sent, suppressed or in flight). The INSERT is the lock -- a
     SELECT-then-INSERT would race the next pass doing the same."""
-    chain = (chain or "solana").lower()
+    chain = chain_for(token, chain)
     before = engine.one(
         "SELECT id FROM tracked_alerts WHERE chain=? AND event_id=? "
         "AND chat_id=?", (chain, str(event_id), int(chat_id)))
@@ -163,7 +164,7 @@ def anchor(chain: str, chat_id, wallet: str, token: str,
     is the catch-up's upper bound (`rooms_for`): a sell caught up hours
     late must not thread under the card of the bag the wallet opened
     AFTER it."""
-    chain = (chain or "solana").lower()
+    chain = chain_for(token, chain)
     w, t = norm_address(chain, wallet or ""), norm_address(chain, token or "")
     marks = ",".join("?" for _ in ENTRY_KINDS)
     low = int(since or 0)
@@ -199,7 +200,7 @@ def rooms_for(chain: str, wallet: str, token: str,
     reply threaded under the buy card of the wallet's NEXT entry in the
     same token -- "10x since W's buy · exited at 1.5x" under a buy that
     was 2x -- and reached rooms that only ever got that later card."""
-    chain = (chain or "solana").lower()
+    chain = chain_for(token, chain)
     w, t = norm_address(chain, wallet or ""), norm_address(chain, token or "")
     marks = ",".join("?" for _ in ENTRY_KINDS)
     bound, args = "", [chain, w, t, SENT, *ENTRY_KINDS, int(since or 0)]
@@ -231,7 +232,7 @@ def thread_rung(chain: str, chat_id, token: str, reply_to) -> int | None:
     each member's entry found the same card and a single price move sent N
     "2x since X's buy" replies under it, then N more at 3x. The thread is
     the unit a room reads; one reply per rung per card."""
-    chain = (chain or "solana").lower()
+    chain = chain_for(token, chain)
     rows = engine.query(
         "SELECT event_id FROM tracked_alerts WHERE chain=? AND token=? AND "
         "chat_id=? AND kind='multiple' AND reply_to=? AND state IN (?,?,?)",

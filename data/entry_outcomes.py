@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import time
 
+from audit.chains import chain_for
 from data import engine
 from data.models import norm_address
 from data.repo import safe
@@ -65,7 +66,7 @@ def upsert(row: dict, *, now: int | None = None) -> int | None:
     """Write one entry's outcome. Returns its id. `row` carries chain,
     wallet, token, entry_tx, entry_ts, state and any FIELDS it measured."""
     now = int(now or _now())
-    chain = (row.get("chain") or "solana").lower()
+    chain = chain_for(row.get("token"), row.get("chain"))
     vals = {"chain": chain,
             "wallet": norm_address(chain, row.get("wallet") or ""),
             "token": norm_address(chain, row.get("token") or ""),
@@ -98,7 +99,7 @@ def _row(r: dict) -> dict:
 
 @safe(None)
 def get(chain: str, wallet: str, token: str, entry_tx: str) -> dict | None:
-    chain = (chain or "solana").lower()
+    chain = chain_for(token, chain)
     r = engine.one(
         "SELECT * FROM tracked_entry_outcomes WHERE chain=? AND wallet=? "
         "AND token=? AND entry_tx=?",
@@ -111,7 +112,7 @@ def get(chain: str, wallet: str, token: str, entry_tx: str) -> dict | None:
 def open_for(chain: str, wallet: str, token: str) -> dict | None:
     """The newest still-open entry of this wallet on this token -- the
     position a new buy adds to, or a sell trims."""
-    chain = (chain or "solana").lower()
+    chain = chain_for(token, chain)
     marks = ",".join("?" for _ in OPEN_STATES)
     r = engine.one(
         "SELECT * FROM tracked_entry_outcomes WHERE chain=? AND wallet=? "
@@ -165,7 +166,7 @@ def next_entry_ts(chain: str, wallet: str, token: str,
     """When this wallet next entered this token after `after`: the
     entry_ts, 0 when it has not, None when the read failed. Bounds which
     cards belong to a closed entry (`tracked_outcomes.multiples_pass`)."""
-    chain = (chain or "solana").lower()
+    chain = chain_for(token, chain)
     r = engine.one(
         "SELECT MIN(entry_ts) AS n FROM tracked_entry_outcomes WHERE chain=? "
         "AND wallet=? AND token=? AND entry_ts > ?",

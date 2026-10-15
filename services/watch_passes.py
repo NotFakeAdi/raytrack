@@ -27,6 +27,7 @@ pass is wired into the clock that already turns (`app.py`'s alpha worker).
 """
 from __future__ import annotations
 
+from audit.chains import chain_for
 from data import engine, universe as U
 from data.repo import _now
 
@@ -379,7 +380,7 @@ def entry_snapshot_due(rows: list, *, now: int | None = None,
     t = int(now or _now())
     toks: dict = {}
     for r in rows or []:
-        key = (r.get("chain") or "solana", r.get("token"))
+        key = (chain_for(r.get("token"), r.get("chain")), r.get("token"))
         if not key[1]:
             continue
         young = int(r.get("entry_ts") or 0) >= t - ENTRY_YOUNG_FOR

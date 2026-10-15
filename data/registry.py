@@ -104,6 +104,11 @@ def observe(chain: str, wallet: str, *, source: str, token: str | None = None,
     """
     if not chain or not wallet:
         return None
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`), by the token when there is one: a sighting
+    # of an 0x token "on Solana" split its wallets across two chains.
+    from . import repo as _repo
+    chain = _repo.filed(chain, token or wallet, "registry.observe")
     addr = norm_address(chain, wallet)
     tok = norm_address(chain, token) if token else None
     ts = observed_at or _now()

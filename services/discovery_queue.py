@@ -144,9 +144,16 @@ def enqueue(items: list, *, requested_by: str | None = None,
     attempts, outcome and retry time cleared, and the job that asked."""
     added, already = 0, 0
     added_keys: list = []
+    from data import repo as _repo
     for it in items or []:
-        chain = (it.get("chain") or "").strip().lower()
-        token = norm_address(chain, (it.get("token") or "").strip())
+        raw = (it.get("token") or "").strip()
+        # Filed by the one chain decision (`repo.filed` over
+        # `audit.chains.chain_for`): an item handed in as (solana, 0x...) --
+        # a stray row's chain, read back off an old list -- queued a SOLANA
+        # rescan of an EVM contract (the review of the chain repair).
+        chain = _repo.filed((it.get("chain") or "").strip().lower(), raw,
+                            "discovery_queue.enqueue")
+        token = norm_address(chain, raw)
         if not chain or not token:
             continue
         row = engine.one(

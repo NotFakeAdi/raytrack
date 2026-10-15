@@ -56,6 +56,58 @@ Three rules the schema enforces, each of which was a bug once:
 - **Chain is part of identity.** Every unique constraint naming an address
   names a chain first. EVM addresses are lower-cased on the way in and Solana's
   are not — base58 is case-sensitive, and folding it corrupts every mint.
+  **And ONE function decides the chain** (owner, 2026-10-15: CUBE, a Base
+  token, on the Tokens page twice -- 12 alerts as Solana, 8 as Base; "it
+  happened with asteroid on eth as well"). A dozen writers each decided it:
+  `hit.get("chain") or "solana"` in `record.watch_alert` (the only writer
+  of `alerts`), `entry.get("chain") or "solana"` in the top-up note, and
+  `evm.chain_of(mint)` -- Base for ANY 0x, "a fallback, not a reading" --
+  in the scan ledger. Now every writer files through
+  `audit.chains.chain_for(address, *readings)`: base58 is Solana, an 0x
+  address takes the first EVM READING (index chainId, the watch entry,
+  the scanner's own chain, `market.known_chain`), else the labelled Base
+  default (`guess=False` refuses instead) -- never Solana. Under them,
+  `repo.filed` re-files a contradicted chain in every token-keyed writer
+  and COUNTS it (`repo.REFILED`, /health `state.chain_repair.
+  refiled_at_write`, which should stay empty).
+  `test_no_writer_keeps_its_own_solana_default` fails on a writer that
+  goes back to its own default. **The rows already written** are re-filed
+  once at boot by `data/chain_repair.py` (`schema_meta` `chain_repair_v1`,
+  bounded, in a thread): evidence only (a sibling row in a table whose
+  writer READ its chain, a finished scan, the watch registry handed in),
+  never a call; no evidence or two EVM chains = counted, not moved;
+  duplicates dropped with references re-pointed, aggregates folded,
+  positions rebuilt. Its table lists must cover every (chain, address)
+  table (`test_every_chain_keyed_table_is_covered_by_the_chain_repair`).
+  Readers group a stray 0x-under-Solana row under the EVM default and say
+  so (`query_service._shown_chain_sql`, `chain_guessed`; the alerts feed,
+  the Tokens list's extras and `watch_service.everything` too).
+  The adversarial review's rules (each with a `test_cube_twice_*` /
+  `test_asteroid_on_eth_*`):
+  - **A writer that read nothing asks the store before the default.** A
+    failed 0x /scan takes the watch entry (`watch.entry_chain(guess=False)`),
+    then `chain_repair.stored_chain` (the one EVM chain the READ evidence
+    names) -- `market.known_chain` is DexScreener's cache only and is empty
+    whenever DexScreener did not answer. `_failed_only_newest` treats an 0x
+    contract read on ANY EVM chain as read.
+  - **A family placeholder is not a reading.** `chain_for(token, "evm")`
+    is the Base DEFAULT; a card that may only name what was read passes
+    `guess=False` (`render._tt_chain`: `/toptraders 0x…` was headed Base).
+  - **`repo.filed` moves the write, not the read behind it.** A writer
+    whose row is a FINDING read on that chain drops a wrong-family write
+    (`repo.read_on_wrong_chain`, counted as `<writer> (dropped)`): the
+    candle sweep's NO_POOL "on solana" overwrote the Base token's state.
+  - **A merge folds a baseline WHOLE** (`FOLD[...]["together"]`): first
+    MC, its wallet and its time from the row with the earliest first buy,
+    or `update_market` measures a fabricated multiple. Running totals
+    (`token_watch_wallets`) are summed, a priced trade copy fills the
+    survivor's NULLs (trades are MERGE), migrate.py's columns are folded
+    (`_cols`), and derived counts are recounted after (`_refresh_watches`,
+    `_refresh_rollups`).
+  - **A page is not a cap.** Each pass reads every address in pages of
+    `MAX_ADDRESSES`; only the clock cuts one, PARTIAL, with its place in
+    `schema_meta` `chain_repair_v1:cursor` for the next boot. /health errors
+    are `_scrub`bed of addresses (a Postgres DETAIL quotes the key).
 - **Unknown is not zero.** Nullable columns stay NULL. A missing market cap is
   not a market cap of nothing, and `COALESCE(excluded.x, table.x)` on every
   upsert means a failed read cannot blank a good one.

@@ -32,6 +32,7 @@ appears, it is a row here and a set of tests -- not a URL bolted onto this
 comment.
 """
 import os
+import re
 from dataclasses import dataclass, field
 
 # ---------------------------------------------------------------------------
@@ -409,3 +410,90 @@ def from_index(chain_id: str | None) -> Chain | None:
     if not want:
         return None
     return next((c for c in ALL if want in (c.dexscreener, c.gecko)), None)
+
+
+# ---------------------------------------------------------------------------
+# Which chain an address is FILED under. One function, every writer.
+#
+# The owner, 2026-10-15, with a Tokens-page screenshot: CUBE (CUBES OS, a Base
+# token) listed twice -- once as Solana with 12 alerts, once as Base with 8 --
+# and "a lot of other plays with duplicates on sol and eth, in reality they
+# are on eth, base. it happened with asteroid on eth as well". Chain is part
+# of identity, so every reader grouping by (chain, token) split one token in
+# two. The cause was a dozen writers each deciding the chain for themselves:
+# `hit.get("chain") or "solana"` in the alert recorder, `entry.get("chain")
+# or "solana"` in the top-up note (every Base top-up filed under Solana until
+# .417, and still any top-up whose watch entry carries no chain), and
+# `evm.chain_of(mint)` -- Base for ANY 0x address, "a fallback, not a
+# reading" -- in the scan ledger, so an Ethereum scan was filed as Base.
+#
+# Every writer that files a token, a wallet or a contract under a chain now
+# asks THIS, handing over whatever it actually read, most trusted first.
+# `test_no_writer_keeps_its_own_solana_default` fails on a writer that goes
+# back to deciding for itself.
+
+_EVM_SHAPE = re.compile(r"^0[xX][0-9a-fA-F]{40}$")
+_B58_SHAPE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+# Every EVM chain key, explorer or not: "is this a reading of an EVM chain"
+# is a question about the family, not about what the chain can answer.
+EVM_KEYS = tuple(c.key for c in ALL if c.is_evm)
+
+
+def family(address: str | None) -> str | None:
+    """"evm", "solana", or None when the string is neither shape.
+
+    An address says which FAMILY it belongs to and nothing more: the same
+    forty hex digits are valid on Ethereum and on Base at once.
+    """
+    a = (address or "").strip()
+    if _EVM_SHAPE.match(a):
+        return "evm"
+    if _B58_SHAPE.match(a):
+        return "solana"
+    return None
+
+
+def _reading(r) -> Chain | None:
+    """A reading as a chain of ours: a key ("base") or an index's name for
+    one ("eth"). None for anything else -- including top_traders' "evm"
+    placeholder, which names a family and not a chain."""
+    want = (str(r) if r is not None else "").strip().lower()
+    if not want:
+        return None
+    return BY_KEY.get(want) or from_index(want)
+
+
+def chain_for(address: str | None, *readings, guess: bool = True) -> str | None:
+    """THE chain key to file `address` under, from what was READ about it.
+
+    `readings` are chain names in order of trust -- the market index's
+    chainId, the watch entry's chain, the scanner's own chain, the hit's
+    chain -- any of which may be None. The first reading of the address's
+    own FAMILY wins:
+
+      - a base58 address is Solana whatever a reading says: an EVM chain on
+        a Solana mint is a mis-file, not a reading;
+      - an 0x address takes the first EVM reading. A "solana" reading is
+        skipped -- no 0x address is ever on Solana. With no EVM reading at
+        all it is DEFAULT_EVM (Base), a guess labelled as one; `guess=False`
+        returns None instead, for a writer that would rather count than
+        guess (the boot repair, the legacy import);
+      - anything else (a fixture, a malformed paste) takes the first
+        reading given, as written (lower-cased), else DEFAULT: exactly what
+        each `(x or "solana").lower()` this replaced did.
+    """
+    fam = family(address)
+    if fam == "solana":
+        return SOLANA.key
+    if fam == "evm":
+        for r in readings:
+            c = _reading(r)
+            if c is not None and c.is_evm:
+                return c.key
+        return DEFAULT_EVM.key if guess else None
+    for r in readings:
+        want = (str(r) if r is not None else "").strip().lower()
+        if want:
+            return want
+    return DEFAULT.key

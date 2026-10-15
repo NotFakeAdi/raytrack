@@ -1283,7 +1283,7 @@ def track_button(chain, token, state: dict | None) -> list[dict]:
         text, what = "▶️ Resume tracking", "re"
     else:
         text, what = "🔔 Track token", "on"
-    data = cb("a", "tk", what, chain or "solana", token)
+    data = cb("a", "tk", what, chains.chain_for(token, chain), token)
     return [{"text": text, "callback_data": data}] if data else []
 
 

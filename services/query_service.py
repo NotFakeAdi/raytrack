@@ -119,8 +119,12 @@ def alerts(limit: int = 50, chain: str | None = None,
         filter), so a tile counts exactly what pressing it would list."""
         where, args = ["1=1"], []
         if chain:
-            where.append("chain=?")
-            args.append(chain)
+            # The chain the row is SHOWN under (`_shown_chain_where`): an
+            # 0x alert the repair could not place is listed under the EVM
+            # default, so filtering by Solana must not bring it back.
+            cond, cargs = _shown_chain_where("alerts", chain)
+            where.append(cond)
+            args.extend(cargs)
         if alert_type:
             where.append("alert_type=?")
             args.append(alert_type)
@@ -231,6 +235,7 @@ def alerts(limit: int = 50, chain: str | None = None,
     intel_map = _intel_map(ids)
     lead = _lead_wallets(ids)
     names = _room_names_of(r.get("chat_id") for r in rows)
+    from audit.chains import chain_for as _chain_for
     good = _roster_of({(r["chain"], (lead.get(r["id"]) or {}).get("wallet"))
                        for r in rows})
     for r in rows:
@@ -243,6 +248,14 @@ def alerts(limit: int = 50, chain: str | None = None,
             r["lead_wallet"]["roster"] = good.get(
                 (r["chain"], r["lead_wallet"].get("wallet")))
         r["delivery"] = alert_delivery(r, names)
+        # Shown, never as Solana for an 0x token: a row the repair could not
+        # place (still filed under Solana) is listed under the EVM default
+        # and SAYS it was defaulted -- the same rule as the Tokens list
+        # (the review: the feed still printed such a row as "solana"). The
+        # lookups above used the chain the row is filed under.
+        shown = _chain_for(r.get("token"), r.get("chain"))
+        r["chain_guessed"] = shown != r.get("chain")
+        r["chain"] = shown
     return {"ok": True, "alerts": rows, "total": total, "limit": limit,
             "offset": offset, "summary": summary, "tiles": tiles,
             # WHICH HORIZONS ARE REALLY MEASURED. The page offers six and
@@ -638,6 +651,43 @@ def signal_performance(horizon: str = "24h",
 # The orderings the Tokens page offers, named here rather than accepted from
 # the query string. A sort key that reaches SQL from a URL is an injection
 # waiting to happen, and an allowlist costs one dict.
+def _shown_chain_sql(alias: str, col: str = "token") -> str:
+    """The chain a token row is SHOWN and grouped under, as SQL.
+
+    An 0x token is never listed as Solana. The old writers filed EVM tokens
+    under "solana" (the owner, 2026-10-15: CUBE on the Tokens page twice,
+    as Solana and as Base), and `data/chain_repair` re-files every one the
+    store holds evidence for; one it could not place (no evidence, or two
+    EVM chains) is shown under the labelled EVM default rather than as
+    Solana, and grouped with that chain's row so it is not a second line.
+    """
+    from audit import chains as _c
+    return (f"(CASE WHEN {alias}.chain='solana' AND {alias}.{col} >= '0x' "
+            f"AND {alias}.{col} < '0y' AND LENGTH({alias}.{col})=42 "
+            f"THEN '{_c.DEFAULT_EVM.key}' ELSE {alias}.chain END)")
+
+
+def _shown_chain_where(alias: str, chain: str, col: str = "token") -> tuple:
+    """`_shown_chain_sql(alias) = chain`, spelled so the (chain, token)
+    index still serves it: the plain test, widened by the strays for the
+    EVM default and narrowed by them for Solana."""
+    from audit import chains as _c
+    stray = (f"({alias}.chain='solana' AND {alias}.{col} >= '0x' AND "
+             f"{alias}.{col} < '0y' AND LENGTH({alias}.{col})=42)")
+    if chain == _c.DEFAULT_EVM.key:
+        return f"({alias}.chain=? OR {stray})", [chain]
+    if chain == _c.SOLANA.key:
+        return f"({alias}.chain=? AND NOT {stray})", [chain]
+    return f"{alias}.chain=?", [chain]
+
+
+def _stray_sql(alias: str, col: str = "token") -> str:
+    """1 for a row of an 0x token still filed under Solana, else 0."""
+    return (f"(CASE WHEN {alias}.chain='solana' AND {alias}.{col} >= '0x' "
+            f"AND {alias}.{col} < '0y' AND LENGTH({alias}.{col})=42 "
+            f"THEN 1 ELSE 0 END)")
+
+
 TOKEN_ORDERS = {
     "latest": "last_alert DESC",
     "oldest_activity": "last_alert ASC",
@@ -668,10 +718,12 @@ def token_performance(limit: int = 50, chain: str | None = None,
     """
     if not _ready():
         return {"ok": False, "reason": "no durable store"}
+    CH = _shown_chain_sql("a")
     where, args = [], []
     if chain:
-        where.append("a.chain=?")
-        args.append(chain)
+        cond, cargs = _shown_chain_where("a", chain)
+        where.append(cond)
+        args += cargs
     if alert_type:
         where.append("a.alert_type=?")
         args.append(alert_type)
@@ -718,9 +770,14 @@ def token_performance(limit: int = 50, chain: str | None = None,
         having_args.append(now_i - 86400)
     clause = ("WHERE " + " AND ".join(where)) if where else ""
     having_sql = " AND ".join(having)
-    order = TOKEN_ORDERS.get(order_by, TOKEN_ORDERS["latest"])
+    order = TOKEN_ORDERS.get(order_by, TOKEN_ORDERS["latest"]).replace(
+        "a.chain", CH)
     rows = engine.query(
-        f"SELECT a.chain, a.token, MAX(a.symbol) AS symbol, COUNT(*) AS alerts, "
+        f"SELECT {CH} AS chain, a.token, MAX(a.symbol) AS symbol, "
+        f"COUNT(*) AS alerts, "
+        # Whether any of the row's alerts sit under a chain that was
+        # DEFAULTED for display (`_shown_chain_sql`), said rather than hidden.
+        f"MAX({_stray_sql('a')}) AS chain_guessed, "
         # RECENT APART FROM HISTORICAL (the redesign override, 2026-10-15:
         # each row says its last alert AND how many in the last day). Over
         # the same grouping, so the row's 24h count can never disagree
@@ -739,17 +796,18 @@ def token_performance(limit: int = 50, chain: str | None = None,
         # in the database rather than the hundred rows on screen.
         f"MAX(t.holder_count) AS holders "
         f"FROM alerts a LEFT JOIN tokens t ON t.chain=a.chain AND t.address=a.token "
-        f"{clause} GROUP BY a.chain, a.token "
-        f"HAVING {having_sql} ORDER BY {order}, a.chain, a.token LIMIT ? OFFSET ?",
+        f"{clause} GROUP BY {CH}, a.token "
+        f"HAVING {having_sql} ORDER BY {order}, {CH}, a.token LIMIT ? OFFSET ?",
         (now_i - 86400, *args, *having_args, limit, max(0, int(offset))))
     # The same grouping, counted, so the pager can say "of N" about the set.
     total = engine.scalar(
-        f"SELECT COUNT(*) AS n FROM (SELECT a.chain, a.token FROM alerts a "
-        f"{clause} GROUP BY a.chain, a.token HAVING {having_sql}) x",
+        f"SELECT COUNT(*) AS n FROM (SELECT {CH} AS chain, a.token FROM "
+        f"alerts a {clause} GROUP BY {CH}, a.token HAVING {having_sql}) x",
         (*args, *having_args), default=None)
 
     for r in rows:
         r["watching"] = r["token"] in live
+        r["chain_guessed"] = bool(r.get("chain_guessed"))
 
     # Part 21: the page is Token Intelligence, not an alert tally. Name, MC,
     # liquidity and volume from what is already STORED -- the newest snapshot
@@ -811,8 +869,11 @@ def token_performance(limit: int = 50, chain: str | None = None,
         r["name_source"] = "token record" if r["name"] else None
         if not r["name"] and cached and cached.get("name"):
             r["name"], r["name_source"] = cached["name"], cached.get("source")
-            learned.append((r["chain"], r["token"], cached["name"],
-                            cached.get("symbol")))
+            # Never written back under a DEFAULTED chain: a token row there
+            # would read, later, as evidence of a chain nobody read.
+            if not r["chain_guessed"]:
+                learned.append((r["chain"], r["token"], cached["name"],
+                                cached.get("symbol")))
         # Holders as the token row stored them; None when never read, which
         # the page shows as not measured rather than as zero holders.
         r["holder_count"] = t.get("holder_count")
@@ -854,16 +915,21 @@ def _token_summary(chain: str | None, live_by_chain: dict, now: int) -> dict:
     Each is one indexed read. None -- never 0 -- when a read fails, so a
     broken count cannot pass for a quiet day.
     """
-    cond, args = ("WHERE chain=?", [chain]) if chain else ("", [])
+    CH = _shown_chain_sql("alerts")
+    if chain:
+        cond, args = _shown_chain_where("alerts", chain)
+        cond = "WHERE " + cond
+    else:
+        cond, args = "", []
     day = now - 86400
     and_ = "AND" if cond else "WHERE"
     return {
         "total": engine.scalar(
-            f"SELECT COUNT(*) AS n FROM (SELECT chain, token FROM alerts {cond} "
-            f"GROUP BY chain, token) x", tuple(args), default=None),
+            f"SELECT COUNT(*) AS n FROM (SELECT {CH} AS c, token FROM alerts "
+            f"{cond} GROUP BY {CH}, token) x", tuple(args), default=None),
         "active_24h": engine.scalar(
-            f"SELECT COUNT(*) AS n FROM (SELECT chain, token FROM alerts {cond} "
-            f"{and_} triggered_at>=? GROUP BY chain, token) x",
+            f"SELECT COUNT(*) AS n FROM (SELECT {CH} AS c, token FROM alerts "
+            f"{cond} {and_} triggered_at>=? GROUP BY {CH}, token) x",
             (*args, day), default=None),
         "watching": (live_by_chain.get(chain, 0) if chain
                      else sum(live_by_chain.values())),
@@ -883,24 +949,37 @@ def _token_extras(rows: list) -> None:
     """
     if not rows:
         return
-    pairs = [(r["chain"], r["token"]) for r in rows]
+    # A row shown under the EVM default with alerts still filed under Solana
+    # (`chain_guessed`) is read where its rows ARE as well, grouped under the
+    # chain it is shown as -- read under the shown chain alone, its best
+    # signal and wallet count were blank (the review).
+    ach, wch = _shown_chain_sql("a"), _shown_chain_sql("w")
     sig: dict = {}
     seen: dict = {}
-    for i in range(0, len(pairs), 200):
-        chunk = pairs[i:i + 200]
+    # A row's pairs stay in ONE chunk, so a distinct-wallet count is never
+    # split across two reads.
+    for i in range(0, len(rows), 100):
+        chunk = [p for r in rows[i:i + 100] for p in (
+            [(r["chain"], r["token"])]
+            + ([("solana", r["token"])] if r.get("chain_guessed") else []))]
         marks = ",".join("(?,?)" for _ in chunk)
         flat: list = [x for p in chunk for x in p]
         try:
             for d in engine.query(
-                    f"SELECT a.chain, a.token, MAX(i.signal_score) AS best "
+                    f"SELECT {ach} AS chain, a.token, "
+                    f"MAX(i.signal_score) AS best "
                     f"FROM alerts a JOIN alert_intel i ON i.alert_id=a.id "
                     f"WHERE (a.chain, a.token) IN ({marks}) "
-                    f"GROUP BY a.chain, a.token", tuple(flat)) or []:
-                sig[(d["chain"], d["token"])] = d.get("best")
+                    f"GROUP BY {ach}, a.token", tuple(flat)) or []:
+                k = (d["chain"], d["token"])
+                if d.get("best") is not None:
+                    sig[k] = max(sig.get(k) or d["best"], d["best"])
             for d in engine.query(
-                    f"SELECT chain, token, COUNT(DISTINCT wallet) AS n "
-                    f"FROM wallet_observations WHERE (chain, token) IN ({marks}) "
-                    f"GROUP BY chain, token", tuple(flat)) or []:
+                    f"SELECT {wch} AS chain, w.token, "
+                    f"COUNT(DISTINCT w.wallet) AS n "
+                    f"FROM wallet_observations w "
+                    f"WHERE (w.chain, w.token) IN ({marks}) "
+                    f"GROUP BY {wch}, w.token", tuple(flat)) or []:
                 seen[(d["chain"], d["token"])] = d.get("n")
         except Exception:                                    # noqa: BLE001
             continue
@@ -973,7 +1052,33 @@ def scans(limit: int = 50, days: int = 30, chain: str | None = None,
     # Helius 429 afte..."). The row says its outcome's word; the sentence
     # rides beside it, and the raw text stays on the run's own page, folded.
     from services import scan_outcome as _SO
+    from audit import chains as _chains
+    # A FAILED 0x scan's chain was never read (no result) -- before
+    # 2026-10-15 it was the Base default, and one with no stored evidence
+    # at the time still is. Listed under the one EVM chain the store's READ
+    # evidence names now (one batched read for the page, the repair's own
+    # evidence), so ASTEROID's scans read under Ethereum, not split across
+    # Base and Ethereum (the review). The run keeps where it is filed,
+    # said as `stored_chain`.
+    failed_evm = sorted({str(r.get("token")).lower() for r in page["rows"]
+                         if r.get("status") == _wd.FAILED
+                         and _chains.family(r.get("token")) == "evm"})
+    read_on: dict = {}
+    if failed_evm:
+        try:
+            from data import chain_repair as _cr
+            read_on = _cr._evidence(None, failed_evm, _cr.TOKEN_EVIDENCE)
+        except Exception:                                    # noqa: BLE001
+            read_on = {}
     for r in page["rows"]:
+        # An 0x token's scan is never listed as Solana (`chain_for`), so one
+        # token's scans read under one chain.
+        filed = r.get("chain")
+        ev = read_on.get(str(r.get("token")).lower()) or set()
+        r["chain"] = _chains.chain_for(
+            r.get("token"), *(sorted(ev) if len(ev) == 1 else ()), filed)
+        if r["chain"] != filed:
+            r["stored_chain"] = filed
         oc = r.get("outcome")
         if isinstance(oc, dict) and oc.get("code") not in (None, _SO.COMPLETE):
             r["outcome"] = _SO.with_sentence(oc)
@@ -1720,6 +1825,10 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         return {"ok": False, "reason": "no durable store"}
     from audit import chains
     from services import token_intel as _token_intel
+    # Shown under one chain, read where its rows ARE (`_token_page_chain`):
+    # an 0x token is never a Solana page, and a stray the boot repair could
+    # not place is still found from the EVM link the Tokens list gives it.
+    shown, chain = _token_page_chain(chain, token)
     addr = norm_address(chain, token)
 
     row = engine.one("SELECT symbol, name, decimals, holder_count, supply, "
@@ -1800,10 +1909,13 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
                            cached=_cached_market(addr, token))
     holders = _holders_view(chain, addr)
 
-    ch = chains.get(chain)
+    ch = chains.get(shown)
     known_as = token_labels([(chain, addr)]).get((chain, addr)) or {}
     return {
-        "ok": True, "chain": chain, "token": addr,
+        "ok": True, "chain": shown, "token": addr,
+        # Set only when the rows are still filed under another chain (an
+        # unresolved stray): said, so the page never claims more than it read.
+        **({"stored_chain": chain} if chain != shown else {}),
         "identity": {
             "symbol": ((row or {}).get("symbol")
                        or (alerts_rows[0]["symbol"] if alerts_rows else None)
@@ -1866,6 +1978,34 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "note": "peak and drawdown are extremes of what was SAMPLED at the "
                 "measured horizons, not continuous highs",
     }
+
+
+def _token_page_chain(chain: str, token: str) -> tuple:
+    """(chain to SHOW, chain to READ) for one token page.
+
+    Shown: `chain_for` -- an 0x token is never Solana. Read: where its
+    alerts are. Normally the same; an old `/tokens/solana/0x...` link finds
+    the token on the one EVM chain that holds it, and a stray left under
+    Solana by the old writers (the boot repair counts those it could not
+    place) is read there, shown under the EVM chain asked for.
+    """
+    from audit import chains as _c
+    shown = _c.chain_for(token, chain)
+    if _c.family(token) != "evm":
+        return shown, shown
+    addr = norm_address(shown, token)
+    have = {r["chain"] for r in engine.query(
+        f"SELECT DISTINCT chain FROM alerts WHERE chain IN "
+        f"({','.join('?' * len(_c.BY_KEY))}) AND token=?",
+        (*_c.BY_KEY, addr)) or []}
+    if shown in have:
+        return shown, shown
+    evm = sorted(c for c in have if c in _c.EVM_KEYS)
+    if len(evm) == 1:
+        return evm[0], evm[0]
+    if _c.SOLANA.key in have:
+        return shown, _c.SOLANA.key
+    return shown, shown
 
 
 @_safe([])

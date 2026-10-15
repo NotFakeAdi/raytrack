@@ -39,7 +39,7 @@ import repairs
 from . import chains
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
-from .market import market_for
+from .market import known_chain, market_for
 from .solana import SolanaAdapter, dormancy_gap, waking_span
 from . import evm
 
@@ -338,7 +338,7 @@ def dormant_buyers(mint: str, chat_id) -> list[dict]:
                 # namespace and finds nothing for every Ethereum and Base
                 # wallet -- which read as "length not yet read back" forever on
                 # exactly the rows this list is sorted by.
-                w = store.get_wallet(wallet, entry.get("chain")) or {}
+                w = store.get_wallet(wallet, entry_chain(mint, entry)) or {}
                 gap = dormancy_gap(w.get("recentTs") or [],
                                    rec.get("buyTs") or at) or 0
             except Exception:
@@ -478,7 +478,7 @@ async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:
     # the chain no longer shows a gap". The chain shows it perfectly well; the
     # wrong chain was asked. A confident sentence built on a lookup that was
     # never going to work.
-    on = chains.get((_db["tokens"].get(mint) or {}).get("chain"))
+    on = chains.get(entry_chain(mint))
 
     async def _reader():
         """The right client for this chain, and how to close it.
@@ -568,7 +568,7 @@ def positions_readable(mint: str) -> bool:
     first of them chain-aware, every open of an EVM dormant card would queue a
     background fill that had already decided to do nothing.
     """
-    on = chains.get((_db["tokens"].get(mint) or {}).get("chain"))
+    on = chains.get(entry_chain(mint))
     return not on.is_evm
 
 
@@ -702,8 +702,10 @@ def pools() -> list[str]:
     for mint, t in _db["tokens"].items():
         # Solana only. Helius takes a flat address list and does not check what
         # is on it, so a Base pool would be accepted, never match anything, and
-        # quietly spend one of the webhook's address slots forever.
-        if t.get("chain") not in (None, "solana"):
+        # quietly spend one of the webhook's address slots forever. A
+        # chainless entry is Solana only when its mint is: an 0x mint in an
+        # old registry row is an EVM token whatever the row forgot.
+        if entry_chain(mint, t) != "solana":
             continue
         out.append(mint)
         # Older entries carry a single pool; both shapes are read.
@@ -722,7 +724,7 @@ async def backfill_pools(client) -> int:
     from .market import market_for
     widened = 0
     for mint, t in list(_db["tokens"].items()):
-        if t.get("chain") not in (None, "solana"):
+        if entry_chain(mint, t) != "solana":
             continue
         if t.get("pools") or t.get("poolsChecked"):
             continue
@@ -1137,7 +1139,13 @@ async def add(client, mint: str, chat_id, user_id,
                 # truthfully, that nobody is buying.
                 return False, (f"that token trades on {named}, which this bot "
                                "does not read — Solana, Ethereum and Base only"), None
-            chain = resolved.key if resolved else (evm.chain_of(mint) or "solana")
+            # `chains.chain_for`, the one decision every writer shares: the
+            # index's reading first. With none, an 0x address falls to the
+            # labelled Base default -- never to Solana, and never ahead of a
+            # reading (`evm.chain_of` returned Base for ANY 0x address, so an
+            # Ethereum token whose row named no chain became a Base watch).
+            chain = chains.chain_for(mint, resolved.key if resolved else None,
+                                     known_chain(mint))
             if not meta["symbol"] and chain == "solana":
                 try:
                     async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
@@ -1578,8 +1586,12 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     # Solscan and GMGN's /sol/ page, offered /admin/wallets/solana/0x…, was
     # recorded under the wrong chain and could not find the first-buy card it
     # should reply to (judge_base stores that one under the real chain).
-    chain = entry.get("chain") or "solana"
+    #
+    # And when the ENTRY has none (a registry row older than the field), the
+    # token decides, through the one helper: `or "solana"` here filed every
+    # such 0x top-up under Solana -- the CUBE duplicate on the Tokens page.
     snap = await _token_snapshot(client, mint)
+    chain = entry_chain(mint, entry)
     # The position walk is a Solana token ACCOUNT's signatures through Helius.
     # An 0x wallet has none, so off Solana it spent a call to return None --
     # the same None judge_base passes, said here rather than discovered.
@@ -1668,6 +1680,36 @@ def _supported(w: dict, record, labels: list, reasons: list,
             if l in out:
                 out.remove(l)
     return out, reasons
+
+
+def entry_chain(mint: str, entry: dict | None = None, *,
+                guess: bool = True) -> str | None:
+    """The chain a watched token is on: `chains.chain_for` over its entry.
+
+    The registry is keyed by mint alone and rows older than the `chain`
+    field carry none. Every `entry.get("chain") or "solana"` read such a
+    row of an 0x token as Solana -- a top-up filed under Solana, a Base pool
+    offered to Helius. The entry's own chain first, then any market row
+    already in hand; an 0x mint is never Solana. `guess=False`: None for an
+    0x mint neither names, for a caller with another reading to try before
+    the Base default (a failed /scan asks the store next).
+    """
+    if entry is None:
+        entry = _db["tokens"].get(mint) or {}
+    return chains.chain_for(mint, (entry or {}).get("chain"), known_chain(mint),
+                            guess=guess)
+
+
+def registry_chains() -> dict:
+    """{mint: chain} for every registry entry that NAMES a chain.
+
+    Evidence for the boot-time chain repair (`data/chain_repair.py`), which
+    may not call anything: what the watch registry recorded when the watch
+    was placed from the index's reading. Entries with no chain are left out
+    -- an absent field is not a reading.
+    """
+    return {m: t.get("chain") for m, t in (_db.get("tokens") or {}).items()
+            if isinstance(t, dict) and t.get("chain")}
 
 
 def evm_mints(chain_key: str) -> list[str]:

@@ -19,6 +19,7 @@ from __future__ import annotations
 import time
 
 from . import engine
+from data import repo as _repo
 from .repo import norm_address, safe
 
 # The states a subscription can be in, and the two that cost anything.
@@ -193,6 +194,9 @@ def upsert(chat_id: int, chain: str, token: str, *, symbol=None,
     make the provider-call total unreadable exactly when somebody is tuning a
     noisy subscription.
     """
+    # Filed by the one chain decision (`repo.filed` over
+    # `audit.chains.chain_for`): an 0x token is never a Solana row.
+    chain = _repo.filed(chain, token, "tracking.upsert")
     now = _now()
     # Normalised at the CONSTRAINT, not in the verb above it (.197): `token`
     # is half of UNIQUE (chat_id, chain, token) and the join key every check

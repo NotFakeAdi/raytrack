@@ -149,6 +149,10 @@ async def lifespan(_: FastAPI):
         print('[boot] wallet-first engine NOT installed',
               type(e).__name__, e)
     asyncio.create_task(_reclaim_store_space())
+    # Rows the old writers filed under the wrong chain (CUBE twice on the
+    # Tokens page, 2026-10-15), re-filed from stored evidence. Once: a
+    # schema_meta marker, bounded, in a thread; counts on /health.
+    asyncio.create_task(_repair_chains_on_boot())
     _alpha_worker = asyncio.create_task(wallet_alpha_worker())
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())
@@ -538,7 +542,7 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None):
     """
     if config.FOLLOWUP_MIN <= 0:
         return
-    chain = (tok or {}).get("chain") or "solana"
+    chain = audit_chains.chain_for(mint, (tok or {}).get("chain"))
     for chat_id, mid in landed:
         if mid and tracking_service.wants(chat_id, chain, mint):
             db.schedule_followup(mint, chat_id, mid, kind,
@@ -1470,6 +1474,24 @@ async def wallet_alpha_worker() -> None:
         # ten minutes is alive. A stall is the silence, not the error.
         _alpha_beat[0] = time.time()
         await asyncio.sleep(_alpha_every)
+
+
+async def _repair_chains_on_boot(delay: float = 5.0) -> None:
+    """`data/chain_repair.run`, once per store, after the boot settles.
+
+    The watch registry is handed in as evidence (`watch.registry_chains`,
+    what each watch recorded from the index when it was placed) because
+    `data/` does not import the watcher. A thread, because a first pass
+    over a large store reads several tables; nothing waits on it, and a
+    failure costs the repair, never the boot.
+    """
+    await asyncio.sleep(delay)
+    try:
+        from data import chain_repair
+        await asyncio.to_thread(chain_repair.run,
+                                registry=watch.registry_chains())
+    except Exception as e:                                   # noqa: BLE001
+        print("[boot] chain repair failed", type(e).__name__, redact(e)[:120])
 
 
 async def _reclaim_store_space() -> None:
@@ -2818,14 +2840,22 @@ def _watch_card(hit: dict, chat_id: int, intel: dict | None = None) -> str:
                # The links line's Dashboard (the buyer's wallet page, where
                # what left the short card lives); None without PUBLIC_URL.
                "dashboardUrl": audit_render.dashboard_wallet_url(
-                   config.PUBLIC_URL, hit.get("chain") or "solana",
-                   hit.get("owner"))}
+                   config.PUBLIC_URL, _hit_chain(hit), hit.get("owner"))}
     # No tracking footer (CARD SYSTEM v3, owner 2026-10-10): this room's
     # tracking state is the label of the ONE button under the card
     # (`render.alert_keyboard` -> `cardkit.track_button`, from the same
     # `_track_state` in `_alert_send_kw`). Still an OFFER, never a
     # subscription (SS17): nothing here creates anything.
     return audit_render.alert_card(payload)
+
+
+def _hit_chain(hit: dict) -> str:
+    """The chain an alert hit is about: `audit.chains.chain_for`, the same
+    decision `data.record.hit_chain` files the alert under. The thread a
+    top-up replies to is looked up by (chain, token), so a lookup that
+    defaulted to Solana while the row was filed under Base found nothing
+    -- or, before the recorder was fixed, found the Solana duplicate."""
+    return audit_chains.chain_for(hit.get("mint"), hit.get("chain"))
 
 
 def _track_state(hit: dict, chat_id: int) -> dict:
@@ -2835,7 +2865,7 @@ def _track_state(hit: dict, chat_id: int) -> dict:
     than stopping the card. A footer is not worth an alert.
     """
     try:
-        return tracking_service.get(chat_id, hit.get("chain") or "solana",
+        return tracking_service.get(chat_id, _hit_chain(hit),
                                     hit.get("mint") or "")
     except Exception:
         return {"tracking": False}
@@ -2855,12 +2885,12 @@ def _alert_send_kw(hit: dict, chat_id: int) -> dict:
     not answer sends the card unthreaded rather than not at all.
     """
     kw = {"reply_markup": audit_render.alert_keyboard(
-        hit.get("chain") or "solana", hit.get("mint") or "",
+        _hit_chain(hit), hit.get("mint") or "",
         hit.get("owner"), _track_state(hit, chat_id))}
     if hit.get("kind") == "dca" and hit.get("owner"):
         try:
             mid = datastore.repo.alert_message_for(
-                hit.get("chain") or "solana", hit.get("mint") or "",
+                _hit_chain(hit), hit.get("mint") or "",
                 chat_id, hit["owner"])
         except Exception:                                    # noqa: BLE001
             mid = None
@@ -3987,6 +4017,12 @@ def _health_doc():
         # and every classified funder by kind (WALLET / DISTRIBUTOR /
         # EXCHANGE / PROGRAM). Counts only -- never an address.
         "linked_funders": _timed(_t, "linked_funders", _linked_funders),
+        # TOKENS FILED UNDER THE WRONG CHAIN (the owner, 2026-10-15: CUBE,
+        # a Base token, listed as Solana AND Base). What the one-off boot
+        # repair moved per table, the addresses it could not resolve from
+        # stored evidence, and what any writer re-filed since boot (which
+        # should stay empty). Counts only -- never an address or a key.
+        "chain_repair": _timed(_t, "chain_repair", _chain_repair),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -4198,6 +4234,17 @@ def _roster_funnel() -> dict:
     try:
         from services import roster_funnel as _rf
         return _rf.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
+def _chain_repair() -> dict:
+    """The boot-time chain repair for /health: rows re-filed per table,
+    addresses unresolved or ambiguous, and anything a writer re-filed since
+    boot (`data/chain_repair.health`). Counts only -- never an address."""
+    try:
+        from data import chain_repair as _cr
+        return _cr.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

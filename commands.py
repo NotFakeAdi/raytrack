@@ -17,6 +17,7 @@ from audit import render as audit_render
 from audit.render import _left, quoted
 from audit import watch
 from audit import command as audit_cmd
+from audit.chains import chain_for
 # Part 41: /walletcheck shows the stored RayTrack record. Handed across here
 # because `audit/` may not import `services/`.
 def _stored_verdict(chain: str, addr: str) -> tuple[bool, dict | None]:
@@ -1696,8 +1697,12 @@ async def _toptraders_finish(client, chat_id, mid, chain, token, identity, *,
                 {**res, "token": token, "chain": res.get("chain") or chain}), None
     except Exception as e:                                   # noqa: BLE001
         print("[toptraders]", type(e).__name__, str(e)[:160])
+        # The walk's own chain word, as asked ("evm" for an 0x token with
+        # none): the card decides what it may name (`render._tt_chain`). A
+        # `chain_for` here turned "evm" into the Base default and headed an
+        # Ethereum token's card "Base" (the review).
         text, kb = audit_render.top_traders_card(
-            {"token": token, "chain": chain or "solana", "state": "FAILED",
+            {"token": token, "chain": chain, "state": "FAILED",
              "why": "the walk stopped on an internal error"}), None
     if mid:
         await tg(client, "editMessageText", chat_id=chat_id, message_id=mid,
@@ -1851,15 +1856,15 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
             try:
                 from data import repo as _repo
                 snaps = _repo.latest_snapshots(
-                    [(t.get("chain") or "solana", t["mint"]) for t in shown
-                     if t.get("mint")])
+                    [(chain_for(t["mint"], t.get("chain")), t["mint"])
+                     for t in shown if t.get("mint")])
             except Exception:                            # noqa: BLE001
                 snaps = {}
             if snaps:
                 from data.models import norm_address as _norm
                 nowts = int(time.time())
                 for t in shown:
-                    ch = t.get("chain") or "solana"
+                    ch = chain_for(t.get("mint"), t.get("chain"))
                     s = snaps.get((ch, _norm(ch, t.get("mint") or "")))
                     age = nowts - int((s or {}).get("ts") or 0) if s else None
                     if s and s.get("mcap_usd") and age is not None \
@@ -1923,7 +1928,7 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
             # ten-row watchlist that reaches this far went from ten Jupiter
             # calls to two.
             still = [t for t in shown if not t.get("mcap")
-                     and (t.get("chain") or "solana") == "solana"]
+                     and chain_for(t.get("mint"), t.get("chain")) == "solana"]
             if still:
                 try:
                     jrows = await market.jupiter_markets(
@@ -1938,7 +1943,7 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         # with a Telegram front end.
         live = tracking_service.tracked_tokens()
         for t in rows:
-            chain = t.get("chain") or "solana"
+            chain = chain_for(t.get("mint"), t.get("chain"))
             if (chat_id, chain, t.get("mint")) in live:
                 t["tracking"] = tracking_service.get(chat_id, chain, t["mint"])
             else:
@@ -2166,7 +2171,7 @@ def sample_alert_card(hit: dict) -> tuple[str, dict]:
     text = ("🧪 <b>SAMPLE ALERT</b> — not a real signal. Nothing "
             "was bought; this is the card format, rendered by the "
             "same code a real alert uses." + NL2 + card)
-    kb = audit_render.alert_keyboard(hit.get("chain") or "solana",
+    kb = audit_render.alert_keyboard(chain_for(hit.get("mint"), hit.get("chain")),
                                      hit.get("mint"), hit.get("owner"))
     return text, kb
 

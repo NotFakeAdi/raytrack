@@ -19,6 +19,8 @@ import functools
 import os
 import time
 
+from audit.chains import chain_for, family as _family
+
 from . import engine
 from .models import norm_address
 
@@ -52,6 +54,66 @@ def _now() -> int:
     return int(time.time())
 
 
+# ------------------------------------------------------- the chain guard --
+
+# Rows each writer below RE-FILED because the chain it was handed
+# contradicted the address (an 0x token handed over as "solana"). Every
+# caller decides through `audit.chains.chain_for` already, so this should
+# stay empty; a count here is a writer that slipped, made visible on /health
+# (`chain_repair.refiled_at_write`) instead of a duplicate on the Tokens page.
+REFILED: dict = {}
+
+
+def filed(chain, address, writer: str = "") -> str:
+    """The chain a row about `address` is written under.
+
+    The belt under every caller's own `chain_for`: chain is part of identity
+    (CLAUDE.md), and CUBE -- a Base token -- reached the Tokens page twice
+    because one writer handed "solana" to the writers here and they stored
+    it. Not an address (a fixture, a key) -> the caller's word stands.
+    """
+    if _family(address) is None:
+        return chain
+    got = chain_for(address, chain)
+    if got != str(chain or "").strip().lower():
+        REFILED[writer or "?"] = REFILED.get(writer or "?", 0) + 1
+    return got
+
+
+def read_on_wrong_chain(chain, address, writer: str = "") -> bool:
+    """True -- and counted under `<writer> (dropped)` -- when `address`
+    cannot be on `chain` at all (an 0x address "on Solana", a base58 one on
+    an EVM chain).
+
+    For a writer whose row is a FINDING read on that chain, `filed` is the
+    wrong belt: it moves the write and not the read that produced it. The
+    candle pass over a leftover (solana, 0x) position asked GeckoTerminal's
+    Solana network, found no pool, and the NO_POOL "on solana" was re-filed
+    over the Base token's own candle state (the review). A finding about
+    the wrong chain is dropped, never re-filed."""
+    fam = _family(address)
+    if fam is None:
+        return False
+    on = str(chain or "").strip().lower()
+    wrong = (fam == "evm" and on == "solana") or (
+        fam == "solana" and on not in ("", "solana"))
+    if wrong:
+        k = f"{writer or '?'} (dropped)"
+        REFILED[k] = REFILED.get(k, 0) + 1
+    return wrong
+
+
+def _trade_chain(trade, writer: str) -> None:
+    """File a Trade (or Transfer) by its addresses, in place -- only when
+    every address-shaped field agrees on the family. A row whose token and
+    wallet disagree is not one this guard can settle, so the caller's chain
+    stands."""
+    addrs = [a for a in (getattr(trade, "token", None),
+                         getattr(trade, "wallet", None)) if _family(a)]
+    if addrs and len({_family(a) for a in addrs}) == 1:
+        trade.chain = filed(trade.chain, addrs[0], writer)
+
+
 # ------------------------------------------------------------- entities ---
 
 @safe()
@@ -65,6 +127,7 @@ def upsert_wallet(chain: str, address: str, **fields) -> None:
     enforces in memory, applied to the durable copy so a redeploy cannot
     resurrect the bug.
     """
+    chain = filed(chain, address, "upsert_wallet")
     a = norm_address(chain, address)
     if not a:
         return
@@ -83,6 +146,7 @@ def upsert_wallet(chain: str, address: str, **fields) -> None:
 
 @safe()
 def upsert_token(chain: str, address: str, **fields) -> None:
+    chain = filed(chain, address, "upsert_token")
     a = norm_address(chain, address)
     if not a:
         return
@@ -107,6 +171,7 @@ def upsert_contract(chain: str, address: str, **fields) -> None:
     over a good one used to print "Source not published" over published source.
     A NULL coming in leaves the stored value alone.
     """
+    chain = filed(chain, address, "upsert_contract")
     a = norm_address(chain, address)
     if not a:
         return
@@ -154,6 +219,7 @@ def record_trade(trade, **extra) -> int:
     not answered about quickly enough, and the EVM sweep re-reads a block range
     whenever a cursor write loses a race.
     """
+    _trade_chain(trade, "record_trade")
     cols = [k for k in TRADE_EXTRAS if extra.get(k) is not None]
     tail = "".join(f",{c}" for c in cols)
     marks = "".join(",?" for _ in cols)
@@ -179,6 +245,7 @@ def record_trade(trade, **extra) -> int:
 
 @safe(0)
 def record_transfer(t) -> int:
+    _trade_chain(t, "record_transfer")
     return engine.affected(
         "INSERT INTO token_transfers(chain,tx_hash,log_index,token,"
         "from_address,to_address,amount,amount_ui,ts) VALUES(?,?,?,?,?,?,?,?,?) "
@@ -202,6 +269,8 @@ def record_flow(chain: str, row: dict) -> int:
     corrupted every base58 address it stored; it had no caller, so the bug was
     latent until this became the thing that calls it.
     """
+    # Filed by the one chain decision, like every token-keyed writer here.
+    chain = filed(chain, row.get("token") or row.get("wallet"), "record_flow")
     token = norm_address(chain, row.get("token") or "")
     if not token or not row.get("sig"):
         return 0
@@ -416,6 +485,9 @@ def ingest_trade(trade, **extra) -> int:
     cheapest place to get that right is the one place that already knows
     whether the row was new.
     """
+    # Filed once, before both: the position must be rebuilt under the
+    # chain the trade was stored under.
+    _trade_chain(trade, "ingest_trade")
     n = record_trade(trade, **extra)
     if n:
         apply_trade_to_position(trade)
@@ -428,6 +500,39 @@ def ingest_trade(trade, **extra) -> int:
                 # cost us the row we just wrote.
                 print("[on_trade]", type(e).__name__, str(e)[:120])
     return n
+
+
+def _rebuild_position(chain, wallet, token, now=None) -> None:
+    """One (wallet, token) position rebuilt from ALL its stored trades by
+    `intel.positions.build`. Raises on failure: the caller decides whether
+    there is a fallback (the live fold) or not (a repair, which must never
+    fold a trade it did not see)."""
+    from intel import positions as _positions
+    rows = engine.query(
+        "SELECT tx_hash, token, side, qty, usd, price_usd, ts FROM trades "
+        "WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
+        (chain, wallet, token)) or []
+    p = _positions.build(rows, chain=chain, wallet=wallet, token=token)
+    engine.execute(
+        "INSERT INTO positions(chain,wallet,token,qty,cost_usd,"
+        "realised_usd,buys,sells,opened_ts,closed_ts,updated_ts) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?) "
+        "ON CONFLICT (chain,wallet,token) DO UPDATE SET qty=excluded.qty, "
+        "cost_usd=excluded.cost_usd, realised_usd=excluded.realised_usd, "
+        "buys=excluded.buys, sells=excluded.sells, "
+        "opened_ts=COALESCE(excluded.opened_ts, positions.opened_ts), "
+        "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts",
+        (chain, wallet, token, p.qty, p.cost_basis_usd,
+         p.realised_usd, p.buys, p.sells, p.first_entry_ts,
+         None if p.is_open else p.last_exit_ts, now or _now()), write=True)
+
+
+@safe(False)
+def rebuild_position(chain, wallet, token) -> bool:
+    """`_rebuild_position`, wrapped, with NO fallback fold: False when the
+    rebuild could not run (the boot chain repair counts it)."""
+    _rebuild_position(chain, wallet, token)
+    return True
 
 
 @safe()
@@ -459,25 +564,7 @@ def apply_trade_to_position(trade) -> None:
         return
     now = _now()
     try:
-        from intel import positions as _positions
-        rows = engine.query(
-            "SELECT tx_hash, token, side, qty, usd, price_usd, ts FROM trades "
-            "WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
-            (trade.chain, trade.wallet, trade.token)) or []
-        p = _positions.build(rows, chain=trade.chain, wallet=trade.wallet,
-                             token=trade.token)
-        engine.execute(
-            "INSERT INTO positions(chain,wallet,token,qty,cost_usd,"
-            "realised_usd,buys,sells,opened_ts,closed_ts,updated_ts) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT (chain,wallet,token) DO UPDATE SET qty=excluded.qty, "
-            "cost_usd=excluded.cost_usd, realised_usd=excluded.realised_usd, "
-            "buys=excluded.buys, sells=excluded.sells, "
-            "opened_ts=COALESCE(excluded.opened_ts, positions.opened_ts), "
-            "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts",
-            (trade.chain, trade.wallet, trade.token, p.qty, p.cost_basis_usd,
-             p.realised_usd, p.buys, p.sells, p.first_entry_ts,
-             None if p.is_open else p.last_exit_ts, now), write=True)
+        _rebuild_position(trade.chain, trade.wallet, trade.token, now)
         return
     except Exception as e:                                   # noqa: BLE001
         print("[position rebuild]", type(e).__name__, str(e)[:120])
@@ -529,6 +616,7 @@ def get_position(chain: str, wallet: str, token: str) -> dict | None:
 
 @safe()
 def snapshot_position(chain, wallet, token, qty, price_usd) -> None:
+    chain = filed(chain, token, "snapshot_position")
     engine.execute(
         "INSERT INTO position_snapshots(chain,wallet,token,ts,qty,price_usd,"
         "value_usd) VALUES(?,?,?,?,?,?,?)",
@@ -573,6 +661,7 @@ def put_classification(chain: str, wallet: str, label: str, source: str,
     is its own evidence and survives a missing record -- and the store has to
     be able to represent that difference or it cannot be rebuilt from it.
     """
+    chain = filed(chain, wallet, "put_classification")
     now = _now()
     engine.execute(
         "INSERT INTO wallet_classifications(chain,wallet,label,source,"
@@ -598,6 +687,7 @@ def labels_for(chain: str, wallet: str) -> list[dict]:
 @safe()
 def open_watch(chain, token, chat_id, user_id=None, symbol=None, pool=None,
                ends_ts=None, params=None) -> int | None:
+    chain = filed(chain, token, "open_watch")
     return engine.returning_id(
         "INSERT INTO watch_targets(chain,token,chat_id,user_id,symbol,pool,"
         "started_ts,ends_ts,params,active) VALUES(?,?,?,?,?,?,?,?,?,1)",
@@ -607,6 +697,7 @@ def open_watch(chain, token, chat_id, user_id=None, symbol=None, pool=None,
 
 @safe()
 def close_watch(chain, token, chat_id) -> None:
+    chain = filed(chain, token, "close_watch")
     engine.execute(
         "UPDATE watch_targets SET active=0, ended_ts=? WHERE chain=? AND "
         "token=? AND chat_id=? AND active=1",
@@ -623,6 +714,7 @@ def record_watch_event(chain, token, wallet, kind, *, labels=None,
     the token, and because an event that was judged and then suppressed (a
     cooldown, a muted room) is still a thing that happened and worth counting.
     """
+    chain = filed(chain, token, "record_watch_event")
     return engine.returning_id(
         "INSERT INTO watch_events(chain,token,wallet,kind,labels,buy_usd,"
         "tx_hash,ts,payload) VALUES(?,?,?,?,?,?,?,?,?) "
@@ -733,6 +825,7 @@ def record_alert(chain, token, alert_type, *, symbol=None, watch_event_id=None,
     performance number computed against a fabricated trigger is worse than no
     performance number, because it looks like a measurement.
     """
+    chain = filed(chain, token, "record_alert")
     wallets = wallets or []
     counts = {"dormant": 0, "freshie": 0, "whale": 0, "smart_money": 0}
     for w in wallets:
@@ -1000,6 +1093,7 @@ def cap_of(market: dict | None) -> tuple:
 def snapshot_token(chain, token, *, price_usd=None, mcap_usd=None,
                    liquidity_usd=None, volume24h=None, source=None,
                    measure=None) -> None:
+    chain = filed(chain, token, "snapshot_token")
     engine.execute(
         "INSERT INTO token_performance_snapshots(chain,token,ts,price_usd,"
         "mcap_usd,liquidity_usd,volume24h,source,measure) "

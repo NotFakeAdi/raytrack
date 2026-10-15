@@ -46,12 +46,27 @@
 // repeated down a column. The filters are ONE row: Verdict (the counts are
 // the page's summary: good / not good / not judged yet, each a filter),
 // then Found as and Type as labelled selects.
+//
+// THE REDESIGN (the owner's override, 2026-10-15, redesign_brief.md: "the
+// same dense, dark, table-heavy internal dashboard ... make visible
+// structural changes"): the page is RECOMPOSED, not restyled. The verdict
+// counts left the filter strip and became the page's KPI row -- four
+// tiles, a big figure each, every tile a filter (pressed again: every
+// verdict) -- above ONE workspace card: its title says which verdict it
+// lists, its first row is the labelled fields (Chain, Found as, Type,
+// Sort; 172.jpg), and the wallets are calm row cards (175.jpg) led by an
+// identity mark drawn from the address. Where the card is too narrow for
+// six columns, Found as and Recent activity fold INTO the wallet cell
+// rather than pushing Track / Open off screen; on a phone each row is a
+// stacked card. Every filter, count rule, export and column is the one it
+// was.
 
-import { useEffect, useId } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
-import { Segmented, type SegOption } from "./Segmented";
+import type { SegOption } from "./Segmented";
+import { SummaryRow } from "./SummaryTile";
 import { RosterWarnings, type RosterWarning } from "./RosterAction";
 import { TrackButton } from "./TrackWalletModal";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
@@ -59,7 +74,7 @@ import { VerdictChip } from "./WalletQuality";
 import type { WindowRecord } from "./WalletSetTable";
 import { download } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, DataState, Panel, TokenLink, WalletLink, ago, num, price, stamp, usd } from "../lib/ui";
+import { Badge, Body, DataState, TokenLink, WalletLink, ago, num, price, stamp, usd } from "../lib/ui";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import { verdictWords, words } from "../lib/words";
 
@@ -214,6 +229,35 @@ const ORDER_WORDS: Record<string, string> = {
   position: "largest holding first", trades: "most trades first",
   realised: "highest realised P&L first",
 };
+/** The Sort field: the same server keys as a person picks one (the column
+ *  headers still sort too; both write `dorder`). */
+const ORDER_OPTIONS: SegOption[] = [
+  ["recent", "Newest found"], ["worth", "Largest wallet worth"],
+  ["position", "Largest holding"], ["trades", "Most trades"],
+  ["realised", "Highest realised P&L"],
+];
+/** The KPI row: one tile per verdict, each a filter. `basis` is what the
+ *  count means in one line; the colour is the verdict's status (a dot),
+ *  never the figure -- a count of not-good wallets is not a loss. */
+const TILES: { k: string; label: string; dot: "ok" | "bad" | "muted" | "off";
+               basis: string; title: string; card: string }[] = [
+  { k: "good", label: "Good", dot: "ok", card: "Wallets judged good",
+    basis: "On the Good wallets roster",
+    title: "Good is the Good wallets tab's rule: a consistent or proven trader, not marked poor, do-not-follow or not a trader." },
+  { k: "not_good", label: "Not good", dot: "bad", card: "Wallets judged not good",
+    basis: "Judged, and not on the roster",
+    title: "Judged on its record and not on the Good wallets roster. Hover a verdict in the list for why." },
+  { k: "not_judged", label: "Not judged yet", dot: "muted", card: "Wallets not judged yet",
+    basis: "Waiting on history: never a bad record",
+    title: "Its history is not read yet, or it has no trades recorded. Waiting is never a bad record; each row says why." },
+  { k: "removed", label: "Removed by you", dot: "off", card: "Wallets removed by you",
+    basis: "Your call, never a verdict",
+    title: "Wallets you took off Good wallets: your call, not a verdict RayTrack reached. Add back is on each wallet's ••• menu." },
+];
+/** Found as and Recent activity fold into the wallet cell below this card
+ *  width (px), so the verdict, the figures and Track / Open stay on
+ *  screen without a sideways scroll (1024 left Track / Open cut off). */
+const COMPACT_W = 1040;
 const upper = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const VERDICT_WORD: Record<string, [string, "ok" | "bad" | "muted"]> = {
   GOOD: ["good", "ok"], NOT_GOOD: ["not good", "bad"], NOT_JUDGED: ["not judged yet", "muted"],
@@ -296,32 +340,69 @@ function FoundAs({ r }: { r: Row }) {
   const watch = parts.includes("watch");
   const tSym = r.trader?.symbol ? `$${r.trader.symbol}` : "its token";
   const hSym = r.found_on?.symbol ? `$${r.found_on.symbol}` : "a scanned token";
+  // Ways found are CATEGORY tags (`.chip`, outlined); tracked is a role
+  // with a status, so it keeps its badge (the system: badge = status, tag =
+  // category).
   return (
     <span className="dw-roles">
       {holder && (
-        <Badge tone="muted" title={`Kept as a top holder of ${hSym} by a holder scan`}>
+        <span className="chip" title={`Kept as a top holder of ${hSym} by a holder scan`}>
           holder{r.holder_rank != null ? ` #${r.holder_rank}` : ""}
-        </Badge>
+        </span>
       )}
       {trader && (
-        <Badge tone="muted"
-               title={`Top trader #${r.trader?.rank ?? "?"} of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`
-                      + (r.trader?.strong ? " — a strong play" : "")
-                      + ((r.trader?.tokens ?? 0) > 1 ? ` · trader on ${r.trader?.tokens} walked tokens` : "")}>
+        <span className="chip"
+              title={`Top trader #${r.trader?.rank ?? "?"} of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`
+                     + (r.trader?.strong ? " — a strong play" : "")
+                     + ((r.trader?.tokens ?? 0) > 1 ? ` · trader on ${r.trader?.tokens} walked tokens` : "")}>
           top trader{r.trader?.rank != null ? ` #${r.trader.rank}` : ""}
-        </Badge>
+        </span>
       )}
       {watch && (
-        <Badge tone="muted"
-               title={`Named by ${r.watch?.alerts ?? "a"} /watch alert${r.watch?.alerts === 1 ? "" : "s"} on ${watchTokens(r.watch)}`}>
+        <span className="chip"
+              title={`Named by ${r.watch?.alerts ?? "a"} /watch alert${r.watch?.alerts === 1 ? "" : "s"} on ${watchTokens(r.watch)}`}>
           /watch{r.watch?.alerts ? ` ×${r.watch.alerts}` : ""}
-        </Badge>
+        </span>
       )}
       {/* A role, not a way found: somebody tracks it now. */}
       {r.tracked && <Badge tone="info" title="Somebody tracks this wallet now; it is on the Tracked tab">tracked</Badge>}
     </span>
   );
 }
+
+/** The wallet's identity mark (175.jpg's tiles): a 5 x 5 pattern mirrored
+ *  down its middle, drawn from the ADDRESS (FNV-1a), in its chain's
+ *  colour on a tint of it. The same wallet always draws the same mark and
+ *  two wallets almost never share one, so a row is recognised at a glance
+ *  -- decoration only: it says nothing about the wallet's record. */
+function WalletMark({ chain, address }: { chain: string; address: string }) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < address.length; i++) {
+    h = Math.imul(h ^ address.charCodeAt(i), 0x01000193) >>> 0;
+  }
+  const cells: [number, number][] = [];
+  for (let i = 0; i < 15; i++) {
+    if (!((h >>> i) & 1)) continue;
+    const x = Math.floor(i / 5);
+    const y = i % 5;
+    cells.push([x, y]);
+    if (x < 2) cells.push([4 - x, y]);
+  }
+  return (
+    <span className="dw-mark" aria-hidden="true"
+          style={{ color: `var(--chain-${chain}, var(--muted))` }}>
+      <svg viewBox="0 0 5 5" width="20" height="20" shapeRendering="crispEdges">
+        {cells.map(([x, y]) => (
+          <rect key={`${x}.${y}`} x={x} y={y} width="1" height="1" fill="currentColor" />
+        ))}
+      </svg>
+    </span>
+  );
+}
+
+/** Whether Recent activity has a time to say (the folded wallet cell
+ *  leaves the line out rather than draw a blank after "Solana ·"). */
+const hasActivity = (r: Row) => !!(r.last_trade_ts || r.last_seen || r.found_at);
 
 /** Recent activity: the newest trade RayTrack holds; else the newest time
  *  it observed the wallet (a sighting -- a scan, an alert -- never said as
@@ -404,8 +485,10 @@ function Performance({ r, recordsError }: { r: Row; recordsError?: string }) {
   if (r.realised_usd == null && !wr) {
     return <Blank why={`No realised figure is recorded for its ${num(r.trades)} trades yet; ${noWinRate(r, recordsError)}.`} />;
   }
+  // A PAIR (175.jpg's stacked periods): the realised figure, its win rate
+  // quieter beneath it.
   return (
-    <span className="dw-perf">
+    <span className="pair dw-perf">
       {r.realised_usd != null && (
         <b className={r.realised_usd >= 0 ? "ok" : "bad"}
            title={"Realised P&L over the trades RayTrack holds for this wallet: proceeds minus the cost of what was sold."
@@ -418,33 +501,65 @@ function Performance({ r, recordsError }: { r: Row; recordsError?: string }) {
   );
 }
 
-/** A labelled select for a filter whose options are many: the same option
- *  shape as `Segmented` (an option can be disabled with its reason), one
- *  row with the Verdict strip instead of three wrapping strips. */
+/** A LABELLED FIELD (172.jpg's Period / Granularity / P&L / Status): the
+ *  word above a 40px select. The same option shape as `Segmented` (an
+ *  option can be disabled with its reason). */
 function FilterSelect({ label, value, onChange, options, title }: {
   label: string; value: string; onChange: (v: string) => void;
   options: SegOption[]; title?: string;
 }) {
-  const id = useId();
   return (
-    <span className="filter-group" title={title}>
-      <label htmlFor={id}>{label}</label>
-      <select id={id} value={value} onChange={(e) => onChange(e.target.value)}>
+    <label className="lfield" title={title}>
+      <span>{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
         {options.map(([v, text, why]) => (
           <option key={v} value={v} disabled={!!why} title={why}>
             {text}{why ? " (not offered)" : ""}
           </option>
         ))}
       </select>
-    </span>
+    </label>
   );
 }
 
-export default function DiscoveredWallets({ chain, onChains }: {
+/** ONE KPI tile that is also a filter: the verdict's count, big, with its
+ *  share of the list and what it means. A <button>, pressed while its
+ *  filter is on. Unknown counts draw a dash -- never a zero. */
+function VerdictTile({ label, dot, n, total, basis, title, on, disabled, onPick }: {
+  label: string; dot: string; n: number | null | undefined; total: number | null;
+  basis: string; title: string; on: boolean; disabled?: string; onPick: () => void;
+}) {
+  const share = n == null || !total ? null
+    : n > 0 && n * 100 < total ? "under 1%" : `${Math.round((n * 100) / total)}%`;
+  return (
+    <button type="button" className={`sum-tile dw-kpi${on ? " on" : ""}`}
+            aria-pressed={on} disabled={!!disabled}
+            title={disabled ?? (on ? `${title} Press again to list every verdict.` : title)}
+            onClick={onPick}>
+      <span className="sum-head">
+        <i className={`dot ${dot}`} aria-hidden="true" />
+        <span className="sum-label">{label}</span>
+      </span>
+      <span className="sum-value-row">
+        <span className="sum-value">{n == null ? "—" : num(n)}</span>
+        {share && <span className="dw-share">{share} of {num(total)}</span>}
+      </span>
+      <span className="sum-basis">{basis}</span>
+    </button>
+  );
+}
+
+export default function DiscoveredWallets({ chain, onChains, chainField, onCount }: {
   chain: string;
   /** Hands the list's own chains up to the page's chain strip (`only=`):
    *  a tab over zero rows was offered (the wallet-pages QA, L1). */
   onChains?: (chains: string[]) => void;
+  /** The page's chain strip, drawn as the first labelled field of the
+   *  workspace card (the page owns its URL key and its `only=`). */
+  chainField?: React.ReactNode;
+  /** Hands up how many wallets the list holds under every filter but the
+   *  verdict (the page header's "N found"); null when unknown. */
+  onCount?: (n: number | null) => void;
 }) {
   const [, peek] = usePeek();
   // `clears: ["doff"]` because this list's pager is not spelled `offset`
@@ -492,31 +607,77 @@ export default function DiscoveredWallets({ chain, onChains }: {
   // NULL is different: the server judges, but these counts are unknown
   // (who is tracked could not be read) -- the options stay, uncounted.
   const noVerdicts = !!live.data && vc === undefined;
+  // Every wallet the OTHER filters keep: the verdict counts' sum (each
+  // count is over those rows), else -- an older server, or counts unknown
+  // -- the list's own total, but only when no verdict narrows it.
+  const vcSum = vc ? Object.values(vc).reduce((a, b) => a + (b ?? 0), 0) : null;
+  const found = !live.data ? null : vcSum ?? (verdict === "all" ? live.data.total : null);
+  useEffect(() => { onCount?.(found); }, [found, onCount]);
+
+  // The card's own width decides whether six columns fit (measured, never
+  // the viewport: the sidebar moves it). Not a clock: it fires when the
+  // width changes, and only then. While the Columns panel is docked
+  // (`data-cols-open` narrows the page) the layout HOLDS: the columns being
+  // chosen must not refold under the chooser; the table scrolls instead.
+  const tableBox = useRef<HTMLDivElement | null>(null);
+  const [compact, setCompact] = useState(false);
+  useLayoutEffect(() => {
+    const el = tableBox.current;
+    if (!el) return;
+    const fit = () => {
+      if (document.documentElement.hasAttribute("data-cols-open")) return;
+      setCompact(el.clientWidth > 0 && el.clientWidth < COMPACT_W);
+    };
+    fit();
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   // The owner's six, in order; the rest `secondary` (in Columns), listed
   // BEFORE the actions so a ticked column lands beside the figures.
   const columns: Column<Row>[] = [
     { key: "wallet", label: "Wallet", sticky: true,
       cell: (r) => (
-        <span className="stack">
-          <span className="dw-wallet">
-            {/* The chain as a dot in its token colour, named on hover. */}
-            <i className="dw-dot" role="img" aria-label={r.chain} title={r.chain}
-               style={{ background: `var(--chain-${r.chain}, var(--muted))` }} />
-            <WalletLink chain={r.chain} address={r.wallet}
-                        from={r.run_id != null ? `discovery:${r.run_id}`
-                          : partsOf(r).includes("trader") ? "Top Traders from Plays" : "All wallets: from watches"} />
+        <span className="dw-id">
+          <WalletMark chain={r.chain} address={r.wallet} />
+          <span className="dw-id-text">
+            <span className="dw-wallet">
+              <WalletLink chain={r.chain} address={r.wallet}
+                          from={r.run_id != null ? `discovery:${r.run_id}`
+                            : partsOf(r).includes("trader") ? "Top Traders from Plays" : "All wallets: from watches"} />
+            </span>
+            {/* The chain in words under the name (a chain chip's dot and
+                case, BNB stays upper case); in a narrow card the activity
+                joins it. */}
+            <span className="dw-sub">
+              <span className={`chip chain-${r.chain} dw-chain`}>{r.chain}</span>
+              {compact && hasActivity(r) && <><span aria-hidden="true">·</span><Activity r={r} /></>}
+            </span>
+            {/* A NARROW CARD (a phone, 1024 with the sidebar open): the
+                verdict and how it was found ride under the name -- the
+                verdict's chip first, the Found as tags beside it, a good
+                member's warning under them (drawn on every surface that
+                calls it good) -- so the decision, the figures and Track /
+                Open are on screen without a sideways scroll. The wallet-
+                pages QA's M8 (the decision columns off a 375px screen),
+                now for every width six columns cannot hold. */}
+            {compact && (
+              <span className="dw-in">
+                <span className="dw-in-tags"><Verdict r={r} brief /><FoundAs r={r} /></span>
+                {r.verdict_state === "GOOD" && <RosterWarnings warnings={r.verdict_warnings} />}
+              </span>
+            )}
           </span>
-          {/* On a phone the Verdict column is left out and its chip rides
-              under the name (`.dw-phone`), beside Performance. */}
-          <span className="dw-phone"><Verdict r={r} brief /></span>
         </span>
       ) },
     // `wide` (Found as, Verdict, Recent activity): left out on a phone,
     // where the verdict rides in the wallet cell, so the wallet, its
     // verdict and its Performance -- what a person decides on -- are on a
     // 375px screen (the wallet-pages QA, M8: Wallet, Found as and a cut
-    // "not good" were; the figures sat four columns away).
+    // "not good" were; the figures sat four columns away). Since the
+    // redesign a card too narrow for six columns folds all three into the
+    // wallet cell (`compact`, `FOLDED`), so `wide` is the backstop.
     { key: "found_as", label: "Found as", wide: true,
       hint: "How the wallet was found — a top HOLDER a scan kept, one of the top TRADERS of a token a /scan or Discovery run walked, a /WATCH alert on a watched token, or several — and TRACKED when somebody tracks it now. Why it was found, never whether it is good.",
       cell: (r) => <FoundAs r={r} /> },
@@ -611,103 +772,134 @@ export default function DiscoveredWallets({ chain, onChains }: {
   ];
 
   const both = counts?.["holder+trader"] ?? 0;
+  // A narrow card folds Found as, the Verdict and Recent activity into the
+  // wallet cell (above), so they leave the default columns there -- the
+  // figures and Track / Open stay on screen. They stay in Columns
+  // (`secondary`), so a person can still give one its own column.
+  const FOLDED = ["found_as", "verdict", "activity"];
+  const shown = compact
+    ? columns.map((c) => (FOLDED.includes(c.key) ? { ...c, secondary: true } : c)) : columns;
+  const lit = TILES.find((t) => t.k === verdict);
   return (
-    <Panel
-      title={`${num(live.data?.total)} wallets found`}
-      actions={<>
-        {/* THE DEFAULT VIEW'S OWN EXPORT. The page opens here, and its
-            only menu exported the OTHER view -- a file about different
-            wallets from the screen it was pressed on. Same chain, order
-            and found-as filter as this list, every row rather than this
-            page. */}
-        <ExportMenu label="Export" run={(fmt) => {
-          const p = new URLSearchParams({ fmt, order, found_as: foundAs });
-          if (chain) p.set("chain", chain);
-          if (verdict !== "all") p.set("verdict", verdict);
-          if (group !== "all") p.set("group", group);
-          return download(`/discovery/wallets/export?${p}`);
-        }} />
-        <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />
-      </>}
-    >
-      {/* ONE row of labelled controls (the 2026-10-14 UX brief, 166.jpg).
-          Verdict leads with its counts -- the page's summary, each a
-          filter; Found as and Type are selects. */}
-      <div className="dw-filters">
-        {/* `dw-verdicts`: the page's summary is read WHOLE on a phone (the
-            review, 2026-10-14: at 375 "Not judged yet · 2" sat cut behind
-            the scroll fade) -- styles.css lays it two by two there. */}
-        <div className="dw-verdicts">
-        <Segmented label="Verdict" value={verdict} onChange={setVerdict}
-                   title="Good is the Good wallets tab's rule. Not judged yet: its history is not read, or it has no trades recorded; never a bad record. Removed by you: wallets you took off Good wallets — your call, not a verdict."
-                   options={VERDICTS.filter(([k]) => k !== "removed" || verdict === k
-                                               || (vc?.REMOVED ?? 0) > 0).map(([k, l]) => {
-                     // All: every wallet the other filters keep (the three
-                     // counts are over those rows). No counts -- an older
-                     // server, or unknown -- draws the bare labels.
-                     const n = !vc ? null : k === "all"
-                       ? Object.values(vc).reduce((a, b) => a + (b ?? 0), 0)
-                       : vc[VERDICT_STATE[k]];
-                     return [k, n != null ? `${l} · ${num(n)}` : l,
-                             k !== "all" && noVerdicts ? "This server does not judge this list yet." : undefined];
-                   })} />
-        </div>
-        <FilterSelect label="Found as" value={foundAs} onChange={setFoundAs}
-                   title="How each wallet was found — a scan's notable holder, one of a scanned token's top traders, a /watch alert — each including the wallets also found another way; and tracked, the listed wallets somebody tracks now."
-                   options={[
-                     ["all", "Any way"],
-                     ["holder", fc ? `holders · ${num(fc.holder)}` : counts ? `holders · ${num(counts.holder + both)}` : "holders"],
-                     ["trader", fc ? `top traders · ${num(fc.trader)}` : counts ? `top traders · ${num(counts.trader + both)}` : "top traders"],
-                     ["watch", fc ? `from watches · ${num(fc.watch)}` : "from watches",
-                      live.data && !fc ? "This server does not list /watch wallets yet." : undefined],
-                     // A role, not a way found: the listed wallets somebody
-                     // tracks now. Every tracked wallet is on the Tracked tab.
-                     ["tracked", tc != null ? `tracked · ${num(tc)}` : "tracked",
-                      live.data && tc === undefined ? "This server does not filter by tracked yet." : undefined],
-                   ]} />
-        <FilterSelect label="Type" value={group} onChange={setGroup}
-                   title="The size or behaviour a holder was kept for at scan time. Traders have no size type."
-                   options={GROUPS.map(([k, l]) => [k, l,
-                     k !== "all" && noVerdicts ? "This server does not filter by type yet." : undefined])} />
+    <>
+      {/* THE KPI ROW (the redesign brief, 172.jpg): the verdict counts ARE
+          the page's summary, each a filter. Removed by you is a tile only
+          while it lists something (or is the URL's filter): the owner's
+          own act, apart from every verdict RayTrack reached (the
+          wallet-pages QA, H2). On a phone the tiles sit two by two
+          (`.dw-verdicts`), read whole, never cut. */}
+      <div className="dw-verdicts">
+        <SummaryRow min={150} label="Verdicts: each count is a filter">
+          {TILES.filter(({ k }) => k !== "removed" || verdict === k || (vc?.REMOVED ?? 0) > 0)
+            .map(({ k, ...t }) => {
+              // No counts -- an older server, or unknown -- draws a dash,
+              // never a zero.
+              const n = !vc ? null : vc[VERDICT_STATE[k]];
+              return (
+                <VerdictTile key={k} label={t.label} dot={t.dot} n={n} total={vcSum}
+                             basis={t.basis} title={t.title} on={verdict === k}
+                             disabled={noVerdicts ? "This server does not judge this list yet." : undefined}
+                             onPick={() => setVerdict(verdict === k ? "all" : k)} />
+              );
+            })}
+        </SummaryRow>
       </div>
-      {live.data?.error && <p className="action failed" role="alert">{live.data.error}</p>}
-      <Body live={live}
-            empty={live.data?.error ? live.data.error
-              : verdict !== "all" || group !== "all"
-              ? "No wallet matches these filters."
-              : foundAs === "tracked"
-              ? "None of the wallets found here is tracked yet. Every tracked wallet is on the Tracked tab."
-              : foundAs === "trader"
-              ? "No trader yet. Every /scan or Discovery run on a Solana token walks its top traders; they land here when the walk finishes."
-              : foundAs === "watch"
-              ? "No /watch alert has named a wallet yet. When a watched token's buyer trips a judge, the wallet lands here with the token."
-              : "No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here."}>
-        {(d) => (
-          <DataTable
-            rows={d.rows} columns={columns} dense box
-            // v2: the six-column default (2026-10-14) -- a choice saved
-            // under the old eleven-column table cannot hide a new column.
-            tableId="discovered-wallets-v2"
-            rowKey={(r) => `${r.chain}:${r.wallet}`}
-            onRow={(r) => peek("wallet", r.chain, r.wallet)}
-            serverSort={{ by: order, dir: "desc",
-                          // "recent" included, so there IS a way back to
-                          // the default. Clicking a sorted column used to
-                          // cycle between the four value sorts only, and
-                          // "newest first" was reachable solely by editing
-                          // the URL or reloading the page.
-                          keys: ["recent", "worth", "position", "trades", "realised"],
-                          set: setOrder }}
-            // The ORDER the list is in (the review, 2026-10-14: it always
-            // said "newest found first", also under a Performance sort).
-            // "Over the whole list" is the server-sort cue's, beside it.
-            // Words that hold on a phone too (the QA's M9: "hover" means
-            // nothing on touch); a blank cell still carries its reason as
-            // its tooltip and its label for a screen reader.
-            note={`${upper(ORDER_WORDS[order] ?? ORDER_WORDS.recent)}. A blank cell means nothing is recorded there — never a zero.`}
-          />
-        )}
-      </Body>
-    </Panel>
+
+      {/* THE WORKSPACE CARD: which verdict it lists, its export and pager;
+          the labelled fields; the wallets as row cards. */}
+      <section className="card dw-card">
+        <div className="card-head">
+          <h2 className="card-title">{lit?.card ?? "Every wallet found"}</h2>
+          <span className="card-actions">
+            {lit && (
+              <button className="ghost tiny" onClick={() => setVerdict("all")}
+                      title="Clear the verdict filter: list every verdict again">
+                Show every verdict
+              </button>
+            )}
+            {/* THE DEFAULT VIEW'S OWN EXPORT. The page opens here, and its
+                only menu exported the OTHER view -- a file about different
+                wallets from the screen it was pressed on. Same chain, order
+                and found-as filter as this list, every row rather than this
+                page. */}
+            <ExportMenu label="Export" run={(fmt) => {
+              const p = new URLSearchParams({ fmt, order, found_as: foundAs });
+              if (chain) p.set("chain", chain);
+              if (verdict !== "all") p.set("verdict", verdict);
+              if (group !== "all") p.set("group", group);
+              return download(`/discovery/wallets/export?${p}`);
+            }} />
+            <Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />
+          </span>
+        </div>
+        {/* ONE row of labelled fields (172.jpg): Chain, Found as, Type and
+            Sort, each its word above its control. The chain strip is the
+            page's; it draws nothing for a single chain, and its field goes
+            with it (`.dw-chainfield`). */}
+        <div className="lfields dw-filters">
+          {chainField && <div className="lfield dw-chainfield"><span>Chain</span>{chainField}</div>}
+          <FilterSelect label="Found as" value={foundAs} onChange={setFoundAs}
+                     title="How each wallet was found — a scan's notable holder, one of a scanned token's top traders, a /watch alert — each including the wallets also found another way; and tracked, the listed wallets somebody tracks now."
+                     options={[
+                       ["all", "Any way"],
+                       ["holder", fc ? `holders · ${num(fc.holder)}` : counts ? `holders · ${num(counts.holder + both)}` : "holders"],
+                       ["trader", fc ? `top traders · ${num(fc.trader)}` : counts ? `top traders · ${num(counts.trader + both)}` : "top traders"],
+                       ["watch", fc ? `from watches · ${num(fc.watch)}` : "from watches",
+                        live.data && !fc ? "This server does not list /watch wallets yet." : undefined],
+                       // A role, not a way found: the listed wallets somebody
+                       // tracks now. Every tracked wallet is on the Tracked tab.
+                       ["tracked", tc != null ? `tracked · ${num(tc)}` : "tracked",
+                        live.data && tc === undefined ? "This server does not filter by tracked yet." : undefined],
+                     ]} />
+          <FilterSelect label="Type" value={group} onChange={setGroup}
+                     title="The size or behaviour a holder was kept for at scan time. Traders have no size type."
+                     options={GROUPS.map(([k, l]) => [k, l,
+                       k !== "all" && noVerdicts ? "This server does not filter by type yet." : undefined])} />
+          <FilterSelect label="Sort" value={order} onChange={setOrder}
+                     title="The order of the whole list, from the database. The column headers sort the same way."
+                     options={ORDER_OPTIONS} />
+        </div>
+        {live.data?.error && <p className="action failed" role="alert">{live.data.error}</p>}
+        <div className="dw-table" ref={tableBox}>
+          <Body live={live}
+                empty={live.data?.error ? live.data.error
+                  : verdict !== "all" || group !== "all"
+                  ? "No wallet matches these filters."
+                  : foundAs === "tracked"
+                  ? "None of the wallets found here is tracked yet. Every tracked wallet is on the Tracked tab."
+                  : foundAs === "trader"
+                  ? "No trader yet. Every /scan or Discovery run on a Solana token walks its top traders; they land here when the walk finishes."
+                  : foundAs === "watch"
+                  ? "No /watch alert has named a wallet yet. When a watched token's buyer trips a judge, the wallet lands here with the token."
+                  : "No top wallets yet. Run a Discovery scan on a contract; the wallets it keeps land here."}>
+            {(d) => (
+              <DataTable
+                rows={d.rows} columns={shown} dense box variant="cards"
+                // v2: the six-column default (2026-10-14) -- a choice saved
+                // under the old eleven-column table cannot hide a new column.
+                tableId="discovered-wallets-v2"
+                rowKey={(r) => `${r.chain}:${r.wallet}`}
+                onRow={(r) => peek("wallet", r.chain, r.wallet)}
+                serverSort={{ by: order, dir: "desc",
+                              // "recent" included, so there IS a way back to
+                              // the default. Clicking a sorted column used to
+                              // cycle between the four value sorts only, and
+                              // "newest first" was reachable solely by editing
+                              // the URL or reloading the page.
+                              keys: ["recent", "worth", "position", "trades", "realised"],
+                              set: setOrder }}
+                // The ORDER the list is in (the review, 2026-10-14: it always
+                // said "newest found first", also under a Performance sort).
+                // "Over the whole list" is the server-sort cue's, beside it.
+                // Words that hold on a phone too (the QA's M9: "hover" means
+                // nothing on touch); a blank cell still carries its reason as
+                // its tooltip and its label for a screen reader.
+                note={`${upper(ORDER_WORDS[order] ?? ORDER_WORDS.recent)}. A blank cell means nothing is recorded there — never a zero.`}
+              />
+            )}
+          </Body>
+        </div>
+      </section>
+    </>
   );
 }

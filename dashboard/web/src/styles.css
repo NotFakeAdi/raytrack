@@ -3935,37 +3935,106 @@ button.gw-th.on .sort-mark { color: inherit; }
 .gw-feed-foot { margin: var(--sp-3) 0 0; }
 .gw-removed-sub { font-size: var(--fs-sm); color: var(--dim); }
 /* All wallets (the 2026-10-14 UX brief): six columns, one row of filters.
-   The filters sit in the panel as a plain row -- a bordered band inside a
-   bordered panel read as a second box of chips. A cell the record cannot
-   fill is BLANK with its why on hover, so it still has a target. */
-.dw-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 20px;
-  margin: 0 0 var(--sp-3); }
-.dw-filters select { max-width: 200px; }
+   A cell the record cannot fill is BLANK with its why on hover, so it
+   still has a target.
+   THE REDESIGN (the owner's override, 2026-10-15, redesign_brief.md): a
+   KPI row of verdict tiles, each a filter; ONE workspace card whose first
+   row is the labelled fields (172.jpg); the wallets as row cards (175.jpg)
+   led by an identity mark. */
+.dw-filters { align-items: flex-end; margin: 0 0 var(--sp-5); }
+.dw-filters .lfield > select { min-width: 170px; max-width: 240px; }
+/* The chain strip draws nothing for a single chain: its field goes too. */
+.dw-chainfield:not(:has(> :nth-child(2))) { display: none; }
+.dw-chainfield > .tabs { max-width: 100%; }
+/* THE VERDICT TILE: a KPI card that is a filter. A <button>, so the
+   button rule (element specificity) beats the :where() card group: the
+   surface is set here. Pressed = its filter is on: an accent edge, the
+   label lit. */
 .dw-verdicts { min-width: 0; max-width: 100%; }
-/* The Verdict strip IS the page's summary, so on a phone it is read whole
-   (the review, 2026-10-14: at 375 its last option sat cut behind the
-   scroll fade): the label above, the four options two by two. A fixed
-   grid, never a ragged wrap, so the lit option keeps its place. */
+.dw-kpi { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start;
+  height: auto; padding: var(--sp-5) var(--sp-6) 22px; gap: var(--sp-2); text-align: left;
+  white-space: normal; background: var(--panel); border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg); box-shadow: var(--shadow); color: var(--text);
+  font-weight: var(--fw-regular); font-size: var(--fs-base); }
+.dw-kpi:hover:not(:disabled) { background: var(--panel); border-color: var(--line-strong); }
+.dw-kpi.on, .dw-kpi.on:hover { border-color: var(--accent-line); background: var(--panel);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--accent-line); }
+.dw-kpi.on .sum-label { color: var(--text); font-weight: var(--fw-semibold); }
+.dw-kpi:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dw-kpi .sum-head > .dot { box-shadow: none; }
+.dw-share { font-size: var(--fs-sm); color: var(--muted); font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums; letter-spacing: 0; }
+/* On a phone the tiles sit two by two (SummaryRow's own balance) and step
+   down, so the four verdicts are read whole above the list. */
+@container page (max-width: 820px) {
+  .dw-verdicts .dw-kpi { padding: 18px 18px 20px; }
+}
 @container page (max-width: 560px) {
-  .dw-verdicts { width: 100%; }
-  .dw-verdicts > .filter-group { flex-wrap: wrap; width: 100%; }
-  .dw-verdicts > .filter-group > .tabs { display: grid; width: 100%;
-    grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; }
-  .dw-verdicts > .filter-group > .tabs > button { height: auto; min-height: 28px;
-    white-space: normal; }
+  .dw-verdicts .dw-kpi { padding: 14px; gap: 6px; }
+  .dw-verdicts .dw-kpi .sum-value { font-size: var(--fs-num); }
+  .dw-verdicts .dw-kpi .sum-basis { font-size: var(--fs-xs); }
+  .dw-verdicts .dw-kpi .dw-share { flex-basis: 100%; }
 }
+/* THE IDENTITY CELL: the mark, the name (or short address), the chain in
+   words under it -- in a narrow card, also the activity and the Found as
+   tags. */
+.dw-id { display: flex; align-items: center; gap: 12px; min-width: 0; }
+/* Folded (three or four lines), the mark heads the card instead. */
+.dw-id:has(.dw-in) { align-items: flex-start; }
+.dw-id-text { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; min-width: 0; }
+.dw-mark { flex: none; display: grid; place-items: center; width: var(--icon-btn);
+  height: var(--icon-btn); border-radius: var(--r-md);
+  background: color-mix(in srgb, currentColor 16%, var(--panel)); }
+.dw-mark > svg { display: block; }
+.dw-sub { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px 6px;
+  font-size: var(--fs-sm); color: var(--muted); line-height: 1.3; }
+.chip.dw-chain { min-height: 0; padding: 0; border: 0; background: none; color: inherit;
+  font-size: inherit; line-height: inherit; font-weight: var(--fw-regular); }
 .dw-wallet { display: inline-flex; align-items: center; gap: 7px; min-width: 0; }
-/* All wallets on a phone: the Verdict column is `wide` (left out) and its
-   chip rides under the wallet's name instead (the wallet-pages QA, M8). */
-.dw-phone { display: none; }
-@container page (max-width: 640px) {
-  .dw-phone { display: inline-flex; padding-left: var(--sp-3); }
-}
+/* A nickname and its short address may take two lines (a cell is nowrap):
+   the longest name no longer sets the column, so six columns fit. */
+.dw-wallet a.entity.named { white-space: normal; }
+/* A narrow card (a phone, 1024 with the sidebar open): the verdict chip and
+   the Found as tags ride under the wallet's name, a good member's warning
+   under them (the wallet-pages QA, M8, for every width six columns cannot
+   hold). */
+.dw-in { display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  margin-top: 2px; min-width: 0; }
+.dw-in-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.dw-in-tags > .dw-roles { max-width: none; }
+/* A muted badge is --panel-2, the row card's own surface, so "not judged
+   yet" read as loose text: on a row card it sits in a well. */
+.dw-card .badge.muted { background: var(--raise); box-shadow: inset 0 0 0 1px var(--line); }
 .dw-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; }
-.dw-roles { display: inline-flex; flex-wrap: wrap; gap: 4px; max-width: 24ch; }
-.dw-perf { display: inline-flex; flex-direction: column; align-items: flex-end;
-  line-height: 1.25; white-space: nowrap; }
-.dw-perf > b { font-variant-numeric: tabular-nums; }
+.dw-roles { display: inline-flex; flex-wrap: wrap; gap: 6px; max-width: 26ch; }
+.dw-perf { white-space: nowrap; }
+.dw-perf > b { font-size: var(--fs-base); font-weight: var(--fw-semibold); }
+/* A PHONE: each row is a STACKED CARD (the redesign brief: "Phone: stacked
+   cards"). The table's own rows lay out as blocks -- identity across the
+   top (its verdict, tags and activity ride in it), the figures and Track /
+   Open beneath -- so nothing waits behind a sideways scroll. The head is
+   left out; the Sort field orders the list. */
+@container page (max-width: 640px) {
+  .dw-table .table-wrap table.row-cards { display: block; border-spacing: 0; margin-top: 0; }
+  .dw-table .table-wrap table.row-cards thead { display: none; }
+  .dw-table .table-wrap table.row-cards tbody { display: flex; flex-direction: column; gap: var(--sp-2); }
+  .dw-table .table-wrap table.row-cards tbody tr { display: flex; flex-wrap: wrap; align-items: center;
+    gap: 10px 12px; padding: 14px; border-radius: var(--r-pop); background: var(--panel-2); }
+  .dw-table .table-wrap table.row-cards tbody tr:hover { background: var(--btn-hover); }
+  .dw-table .table-wrap table.row-cards td,
+  .dw-table .table-wrap table.row-cards td.sticky-col,
+  .dw-table .table-wrap table.row-cards tbody tr:hover > td,
+  .dw-table .table-wrap table.row-cards tbody tr:hover > .sticky-col {
+    display: block; position: static; padding: 0; background: none; border-radius: 0;
+    box-shadow: none; min-width: 0; max-width: none; overflow: visible; }
+  .dw-table .table-wrap table.row-cards td.col-wide { display: none; }
+  .dw-table .table-wrap table.row-cards td:first-child { flex: 1 1 100%; }
+  .dw-table .table-wrap table.row-cards td:last-child { margin-left: auto; }
+  .dw-table .table-wrap table.row-cards td.right .pair { align-items: flex-start; }
+  .dw-filters .lfield { flex: 1 1 130px; }
+  .dw-filters .lfield > select { min-width: 0; max-width: none; width: 100%; }
+  .dw-filters .dw-chainfield { flex-basis: 100%; }
+}
 .dw-blank { display: inline-block; min-width: 4ch; min-height: 1em; cursor: help; }
 button.danger-text { color: var(--bad); }
 button.danger-text:hover { color: var(--bad); background: var(--bad-soft); }

@@ -47,7 +47,7 @@ import {
   Badge, Body, Chain, Freshly, Panel, StaleNote, Tabs,
   WalletLink, Worth, ago, num, usd,
 } from "../lib/ui";
-import { PageHeader } from "../components/PageHeader";
+import { HeadCount, PageHeader } from "../components/PageHeader";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import Pager from "../components/Pager";
@@ -125,6 +125,9 @@ export default function Wallets() {
   // The chains Found by scans holds rows on, from its own read (undefined
   // until it answers: the strip hides nothing).
   const [listChains, setListChains] = useState<string[] | undefined>(undefined);
+  // How many wallets Found by scans holds under its filters (bar the
+  // verdict), from its own read: the header's count. Null until known.
+  const [found, setFound] = useState<number | null>(null);
   const [bulk, setBulk] = useState<string | null>(null);
   const [bulkMsg, setBulkMsg] = useState<string | null>(null);
   // Part 38. Two of the bulk moves need a second click: WATCHER starts
@@ -416,13 +419,22 @@ export default function Wallets() {
           four-line paragraph beside the title), and Run check now as the
           page's one primary action. The live pill is All observed's read;
           Found by scans draws its own list's state in its panel. */}
+      {/* THE REDESIGN (the owner's override, 2026-10-15): the band of
+          view and chain tabs that sat between the header and the list is
+          gone. The view switch is a pill pair in the header's actions,
+          beside the one primary action; the count of what the view holds
+          sits by the title (`HeadCount`, never a 0 it could not read); the
+          chain strip is the first labelled field of the workspace card. */}
       <PageHeader
         title="All wallets"
         note={ABOUT}
         meta={view === "all"
-          ? <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
-                     cause={live.cause} />
-          : undefined}
+          ? <><HeadCount n={live.data ? total : null} label="match" />
+              <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} /></>
+          : <HeadCount n={found} label="found" />}
+        actions={<Tabs value={view} onChange={(v) => setView(v)}
+                       options={[["discovered", "Found by scans"], ["all", "All observed"]]} />}
         // The same Run check now as Good wallets (the 2026-10-10 report).
         // No status read here -- the page keeps its clocks; a press inside
         // the cooldown is told by the server when the next is allowed.
@@ -430,27 +442,23 @@ export default function Wallets() {
       />
       {view === "all" && <StaleNote reads={[{ what: "the wallet database", ...live }]} />}
 
-      <div className="filters wrap">
-        <Tabs value={view} onChange={(v) => setView(v)}
-              options={[["discovered", "Found by scans"], ["all", "All observed"]]} />
-        {/* THE CHAIN CONTROL BELONGS TO BOTH VIEWS. `DiscoveredWallets`
-            takes a `chain` and forwards it to its own query, and the
-            only ChainTabs on this page sat inside the `all` branch -- so
-            on the view the page OPENS with, the filter existed, was sent
-            to the server, and could only ever be set by hand-editing the
-            URL. A control the page depends on and does not offer. */}
-        {/* WHICH CHAINS: "discover". Found by scans lists what a holder
-            scan, a Solana top-30 walk or a /watch alert found, and none of
-            those reads BNB or Robinhood (no free holder list or wallet
-            history; watches there never sweep wallets) -- so those tabs
-            are hidden, named in the note with the server's why. */}
-        {view === "discovered" && (
-          <ChainTabs feature="discover" value={String(f.chain)} only={listChains}
-                     onChange={(v) => set("chain", v)} />
-        )}
-      </div>
+      {/* THE CHAIN CONTROL BELONGS TO BOTH VIEWS. `DiscoveredWallets`
+          takes a `chain` and forwards it to its own query, and the only
+          ChainTabs on this page sat inside the `all` branch -- so on the
+          view the page OPENS with, the filter existed, was sent to the
+          server, and could only ever be set by hand-editing the URL. A
+          control the page depends on and does not offer. */}
+      {/* WHICH CHAINS: "discover". Found by scans lists what a holder
+          scan, a Solana top-30 walk or a /watch alert found, and none of
+          those reads BNB or Robinhood (no free holder list or wallet
+          history; watches there never sweep wallets) -- so those tabs are
+          hidden, named in the note with the server's why. */}
       {view === "discovered"
-        ? <DiscoveredWallets chain={String(f.chain || "")} onChains={setListChains} /> : (
+        ? <DiscoveredWallets chain={String(f.chain || "")} onChains={setListChains}
+                             onCount={setFound}
+                             chainField={
+                               <ChainTabs feature="discover" value={String(f.chain)} only={listChains}
+                                          onChange={(v) => set("chain", v)} />} /> : (
       <>
 
       <div className="filters">
@@ -680,7 +688,8 @@ export default function Wallets() {
       )}
 
       <Panel
-        title={`${num(total)} wallets match`}
+        // The count is the header's ("N match"); the panel names the set.
+        title="Every observed wallet"
         note={live.data?.bot_note}
         actions={<Pager offset={offset} limit={PAGE}
                         total={live.data ? total : null} onOffset={setOffset} />}
@@ -702,6 +711,9 @@ export default function Wallets() {
               rows={d.rows}
               columns={columns}
               dense
+              // Row cards like Found by scans (the redesign, 2026-10-15):
+              // the two views of one page read as one system.
+              variant="cards"
               rowKey={key}
               selectable
               selected={picked}

@@ -70366,11 +70366,18 @@ def test_ux_all_wallets_is_six_columns_one_filter_row_and_blank_cells_say_why():
           [k for k in ("r.tracked", "r.win_records", "r.sells", "r.found_at",
                        "r.last_trade_ts", "r.last_seen", "r.realised_usd")
            if k not in dw], [])
-    check("ONE row of labelled filters: Verdict, Found as, Type",
-          ('<div className="dw-filters">' in dw,
-           dw.index('<Segmented label="Verdict"')
+    # Changed deliberately (the redesign override, 2026-10-15,
+    # redesign_brief.md): the Verdict strip left the filter row and became
+    # the page's KPI row -- one tile per verdict, each a filter, ABOVE the
+    # workspace card -- and the filters are labelled fields (172.jpg):
+    # Chain, Found as, Type, Sort
+    # (`test_redesign_all_wallets_is_verdict_tiles_over_one_workspace_card`).
+    check("ONE row of labelled fields under the verdict tiles: Found as, Type, Sort",
+          ('<div className="lfields dw-filters">' in dw,
+           dw.index("<VerdictTile key={k}")
            < dw.index('<FilterSelect label="Found as"')
-           < dw.index('<FilterSelect label="Type"')), (True, True))
+           < dw.index('<FilterSelect label="Type"')
+           < dw.index('<FilterSelect label="Sort"')), (True, True))
     check("Track on a row nobody tracks; tracked is said in Found as",
           ("{!r.tracked && <TrackButton" in dw, ">tracked</Badge>" in dw),
           (True, True))
@@ -70694,7 +70701,9 @@ def test_qa_the_wallet_lists_lead_with_the_decision_in_plain_words():
           "verdict rides in the wallet cell there; Good is a phone card",
           ('{ key: "found_as", label: "Found as", wide: true' in dw,
            '{ key: "verdict", label: "Verdict", wide: true' in dw,
-           '<span className="dw-phone"><Verdict r={r} brief /></span>' in dw,
+           # The redesign override (2026-10-15): All wallets folds the
+           # verdict chip and the Found as tags into the wallet cell.
+           '<span className="dw-in-tags"><Verdict r={r} brief /><FoundAs r={r} /></span>' in dw,
            '{ key: "chain", label: "Chain"' in table, "gw-dot" in table,
            'grid-template-areas: "ident chev" "figs figs" "why why" "acts acts"' in css,
            '"col-wide"' in dt, ".table-wrap .col-wide { display: none; }" in css,
@@ -70975,12 +70984,109 @@ def test_review_all_wallets_says_its_sort_and_reads_whole_on_a_phone():
     # EVERY phone block, not the first: the wallet profile's card (.446)
     # added its own `@container page (max-width: 560px)` block above this one.
     phones = re.findall(r"@container page \(max-width: 560px\) \{(.*?)\n\}", css, re.S)
+    # Changed deliberately (the redesign override, 2026-10-15): the summary
+    # is four verdict TILES in a SummaryRow, which balances its own columns
+    # (the most that fit at `min`, then as few rows as that allows) -- two
+    # by two at 375 (343px of row, 10px gaps), four across at 1440 -- and a
+    # phone block steps the tiles down. Never one tile a row, never cut.
+    m = re.search(r"<SummaryRow min=\{(\d+)\}", dw.split('<div className="dw-verdicts">', 1)[1])
+
+    def cols(width, gap, n=4, low=int(m.group(1)) if m else 10 ** 6):
+        most = max(1, (width + gap) // (low + gap))
+        rows = -(-n // min(n, most))
+        return -(-n // rows)
     check("on a phone the Verdict summary is two by two, never cut",
-          (any(".dw-verdicts > .filter-group > .tabs" in b
-               and "grid-template-columns: repeat(2, minmax(0, 1fr))" in b for b in phones),
-           '<div className="dw-verdicts">' in dw), (True, True))
+          (bool(m), cols(343, 10), cols(1120, 20),
+           any(".dw-verdicts .dw-kpi" in b for b in phones),
+           '<div className="dw-verdicts">' in dw), (True, 2, 4, True, True))
     check("the actions hold the right edge, so Open lines up on a tracked row",
           '{ key: "actions", label: "", align: "right",' in dw, True)
+
+
+def test_redesign_all_wallets_is_verdict_tiles_over_one_workspace_card():
+    """The owner's override (2026-10-15, redesign_brief.md): "The result
+    still looks like the same dense, dark, table-heavy internal dashboard
+    ... make visible structural changes to the actual pages." All wallets
+    was a band of view and chain tabs, then a panel whose Verdict strip,
+    two selects and an eleven-row table all shared one header. It is
+    RECOMPOSED: the header carries the count, the view pair and the one
+    primary action; the verdict counts are a KPI row of tiles, each a
+    filter; ONE workspace card holds the labelled fields (172.jpg) and the
+    wallets as row cards (175.jpg) led by an identity mark. The rules it
+    keeps: a count it could not read is a dash, never 0; Removed by you is
+    a tile only while it lists something; the header count is the verdicts'
+    sum (each over the rows the OTHER filters keep), the list's own total
+    only when no verdict narrows it; a card too narrow for six columns
+    folds Found as, Verdict and Recent activity into the wallet cell, so
+    Track / Open never wait behind a sideways scroll (1024 cut them off);
+    a phone stacks each row as a card."""
+    import io
+    import re
+    src = lambda p: io.open(f"dashboard/web/src/{p}", encoding="utf-8").read()
+    dw, page, css = src("components/DiscoveredWallets.tsx"), src("pages/Wallets.tsx"), _css_code()
+    tile = dw.split("function VerdictTile(", 1)[1].split("\n}\n", 1)[0]
+    check("a verdict tile is a pressed/unpressed BUTTON on the KPI card, a dash "
+          "for an unknown count",
+          ('<button type="button" className={`sum-tile dw-kpi${on ? " on" : ""}`}' in tile,
+           "aria-pressed={on}" in tile, '{n == null ? "\u2014" : num(n)}' in tile,
+           "?? 0" in tile), (True, True, True, False))
+    row = dw.split('<div className="dw-verdicts">', 1)[1].split("</SummaryRow>", 1)[0]
+    check("THE CALL: each tile filters by its verdict and, pressed again, lists "
+          "every verdict; Removed by you only while it lists something",
+          ('onPick={() => setVerdict(verdict === k ? "all" : k)}' in row,
+           'k !== "removed" || verdict === k || (vc?.REMOVED ?? 0) > 0' in row,
+           "const n = !vc ? null : vc[VERDICT_STATE[k]];" in row,
+           "total={vcSum}" in row), (True, True, True, True))
+    check("the tiles name the four verdicts the server counts",
+          re.findall(r'\{ k: "(\w+)", label: "([^"]+)"', dw.split("const TILES", 1)[1].split("];", 1)[0]),
+          [("good", "Good"), ("not_good", "Not good"), ("not_judged", "Not judged yet"),
+           ("removed", "Removed by you")])
+    check("the header count: the verdicts' sum, else the total only unfiltered",
+          ("const found = !live.data ? null : vcSum ?? (verdict === \"all\" ? live.data.total : null);" in dw,
+           "useEffect(() => { onCount?.(found); }, [found, onCount]);" in dw,
+           '<HeadCount n={found} label="found" />' in page, "onCount={setFound}" in page),
+          (True, True, True, True))
+    head = page.split("<PageHeader", 1)[1].split("\n      />", 1)[0]
+    check("the view pair sits in the header's actions; no band of tabs above the list",
+          ('actions={<Tabs value={view}' in head, 'className="filters wrap"' in page,
+           "primary={<CheckNowButton" in head), (True, False, True))
+    card = dw.split('<section className="card dw-card">', 1)[1].split("</section>", 1)[0]
+    check("ONE workspace card: its title names the verdict it lists, the export "
+          "and pager in its head, the chain strip as its first labelled field",
+          ('<h2 className="card-title">{lit?.card ?? "Every wallet found"}</h2>' in card,
+           "<ExportMenu" in card, "<Pager" in card,
+           '{chainField && <div className="lfield dw-chainfield"><span>Chain</span>{chainField}</div>}' in card,
+           "chainField={" in page, "<Panel" in dw), (True, True, True, True, True, False))
+    orders = re.findall(r'\["(\w+)", "', dw.split("const ORDER_OPTIONS", 1)[1].split("];", 1)[0])
+    words = re.findall(r'(\w+): "[^"]+ first"', dw.split("const ORDER_WORDS", 1)[1].split("};", 1)[0])
+    check("the Sort field offers exactly the server's sorts and writes the sort key",
+          (sorted(orders) == sorted(words), '<FilterSelect label="Sort" value={order} onChange={setOrder}' in card),
+          (True, True))
+    check("the wallets are row cards (both views), led by the identity mark",
+          ('variant="cards"' in card, 'variant="cards"' in page,
+           "<WalletMark chain={r.chain} address={r.wallet} />" in dw), (True, True, True))
+    check("a narrow card folds Found as, Verdict and Activity into the wallet "
+          "cell (still choosable in Columns) -- measured from the card, never "
+          "the viewport, and held still while the Columns panel is docked",
+          ('const FOLDED = ["found_as", "verdict", "activity"];' in dw,
+           "? columns.map((c) => (FOLDED.includes(c.key) ? { ...c, secondary: true } : c)) : columns;" in dw,
+           "rows={d.rows} columns={shown}" in dw, "new ResizeObserver(fit)" in dw,
+           'if (document.documentElement.hasAttribute("data-cols-open")) return;' in dw,
+           "{r.verdict_state === \"GOOD\" && <RosterWarnings warnings={r.verdict_warnings} />}" in dw),
+          (True, True, True, True, True, True))
+    phones = re.findall(r"@container page \(max-width: 640px\) \{(.*?)\n\}", css, re.S)
+    check("a phone stacks each row as a card, its identity across the top",
+          any(".dw-table .table-wrap table.row-cards tbody tr { display: flex;" in b
+              and "td:first-child { flex: 1 1 100%; }" in b
+              and "max-width: none" in b for b in phones), True)
+    check("every class the redesign draws is defined",
+          [c for c in (".dw-kpi {", ".dw-kpi.on,", ".dw-share {", ".dw-mark {", ".dw-id {",
+                       ".dw-id-text {", ".dw-sub {", ".chip.dw-chain {", ".dw-in {",
+                       ".dw-in-tags {", ".dw-chainfield:not(", ".dw-card .badge.muted {")
+           if c not in css], [])
+    block = css.split(".dw-filters { align-items: flex-end;", 1)[1].split(".dw-blank {", 1)[0]
+    check("and it writes no literal colour (tokens only)",
+          re.findall(r"#[0-9a-fA-F]{3,8}\b|rgba?\(", block), [])
 
 
 def test_a_run_counts_the_good_wallets_its_scan_found():

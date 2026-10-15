@@ -607,6 +607,25 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   into `details.more-filters`: open at first when one is set, opened by
   code only on 0 -> N, never closed by code (`open={count > 0}` snapped
   shut mid-edit; the `test_review_all_wallets_*` tests).
+  THE REDESIGN (owner's override, 2026-10-15;
+  `test_redesign_all_wallets_is_verdict_tiles_over_one_workspace_card`)
+  SUPERSEDES the filter row above: the header carries `HeadCount` (the
+  verdict counts' sum, handed up by `onCount`; the list's total only with
+  no verdict set), the Found by scans / All observed pair in `actions` and
+  Run check now; the Verdict strip is a KPI row of `VerdictTile` buttons
+  (`aria-pressed`, pressed again = every verdict, a dash for an unknown
+  count, Removed by you only while it lists something) in a `SummaryRow
+  min={150}` (two by two at 375, four across at 1024+); then ONE `.card`:
+  title = the verdict it lists, Export + Pager in its head, `.lfields`
+  (the page's ChainTabs as `chainField`, Found as, Type, Sort = `dorder`),
+  the table `variant="cards"` led by `WalletMark` (a pattern from the
+  address, decoration only). A card under `COMPACT_W` folds Found as,
+  Verdict and Activity into the wallet cell (`FOLDED`, still `secondary`
+  in Columns) so Track / Open never sit behind a sideways scroll; the
+  measure HOLDS while the Columns panel is docked (`data-cols-open`), so
+  the columns being chosen never refold. A phone stacks each row as a card
+  (CSS only, `.dw-table`); the sticky column's phone `max-width: 46vw`
+  must be undone there or the identity takes half the card.
 - **A run page reads `run.kind` first (the 2026-10-10 "empty" report).** A
   `top_traders_walk` is headed as the walk OF its scan (`asked_by_run`, a
   link back), its tiles are `walk_counts` (traders seen / with a P&L /

@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.458",
+        "headline": "All wallets redesigned: verdict tiles over one calm workspace",
+        "changed": [
+            "All wallets opens with four tiles: Good, Not good, Not judged yet and Removed by you, each with its share of the list. Each tile is also the filter for it.",
+            "Filters are labelled fields in one row (chain, how it was found, type, sort), and every wallet is a row card: avatar and name, how it was found, its verdict, recent activity, performance, and Track / Open.",
+            "On a phone every wallet is a stacked card.",
+        ],
+    },
+    {
         "version": "2026.09.25.457",
         "headline": "Good wallets redesigned: figures first, every wallet a decision card",
         "changed": [

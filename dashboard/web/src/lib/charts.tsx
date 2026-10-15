@@ -302,12 +302,22 @@ export function StackedBars({
   height = 120,
   label,
   note,
+  legend,
+  peak,
 }: {
   buckets: { x: number; values: Record<string, number> }[];
   keys: string[];
   height?: number;
   label?: (x: number) => string;
   note?: string;
+  /** Each key in words: drawn as a key under the bars, its colour and its
+   *  total over the window, and named in every column's hover. Without one
+   *  a stack is colour bands nobody can read (the 2026-10-15 visual QA, D6:
+   *  Alerts per day had no legend, no scale and no values). */
+  legend?: Record<string, string>;
+  /** The scale: the tallest column in words ("41 alerts on the busiest
+   *  day"), over the bars. */
+  peak?: (max: number) => string;
 }) {
   const totals = buckets.map((b) =>
     keys.reduce((a, k) => a + (b.values[k] ?? 0), 0),
@@ -320,14 +330,19 @@ export function StackedBars({
     buckets.map((b, i) => `${b.x}:${size(i).toFixed(2)}`).join(","));
   if (!buckets.length) return <Empty note={note ?? "Nothing in this window."} />;
   const gap = buckets.length > 40 ? 0.5 : 2;
+  const sums = keys.map((k) => buckets.reduce((a, b) => a + (b.values[k] ?? 0), 0));
+  const parts = (b: { values: Record<string, number> }) => legend
+    ? keys.filter((k) => b.values[k]).map((k) => `${legend[k] ?? k} ${b.values[k]}`).join(" · ")
+    : "";
 
   return (
     <div className="chart">
+      {peak && <div className="chart-legend bars-scale"><span>{peak(max)}</span></div>}
       <div className="bars" style={{ height }} ref={bars}>
         {buckets.map((b, i) => (
           <div className="bar-col" key={b.x} style={{ marginInline: gap / 2 }}
                data-mark={b.x} data-size={size(i)} data-axis="y"
-               title={`${label ? label(b.x) : b.x}: ${totals[i]}`}>
+               title={`${label ? label(b.x) : b.x}: ${totals[i]}${parts(b) ? ` — ${parts(b)}` : ""}`}>
             {keys.map((k) => {
               const v = b.values[k] ?? 0;
               if (!v) return null;
@@ -343,6 +358,16 @@ export function StackedBars({
         <div className="chart-legend">
           <span className="muted">{label(buckets[0].x)}</span>
           <span className="muted">{label(buckets[buckets.length - 1].x)}</span>
+        </div>
+      )}
+      {legend && (
+        <div className="chart-key bars-key">
+          {keys.map((k, i) => (
+            <span key={k}>
+              <i className={`key seg-${slug(k)}`} />
+              {legend[k] ?? k} <b>{sums[i]}</b>
+            </span>
+          ))}
         </div>
       )}
     </div>

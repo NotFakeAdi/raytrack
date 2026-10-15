@@ -59,3 +59,43 @@ const EVIDENCE_WORDS: Record<string, string> = {
 
 export const evidenceWords = (state: string | null | undefined): string =>
   (state && EVIDENCE_WORDS[state]) || words(state);
+// THE JUDGES' VOCABULARY, IN A READER'S WORDS (the 2026-10-15 visual QA,
+// D4). An alert's type (`data.record.alert_type`) and a wallet's labels
+// (the judges' `labels`) are backend identifiers: Wallet Alerts' Signal
+// performance listed "dormant_fresh" and "smart_money", the alert page's
+// Labels column "dormant_10d", the Command Centre's type columns the same,
+// and a KOL alert was a grey "kol" chip beside "Whale bought". ONE table,
+// read by `Signal` (every type and label chip) and the event feeds'
+// "what happened" word, so two pages cannot name one type two ways.
+const SIGNAL_WORDS: Record<string, string> = {
+  whale: "Whale", dormant: "Dormant", fresh: "Fresh",
+  dormant_whale: "Dormant whale", dormant_fresh: "Dormant fresh",
+  smart_money: "Smart money", kol: "KOL", bot: "Bot", arb: "Arbitrage",
+  mm: "Market maker", other: "Other",
+  dormant_10d: "Asleep 10+ days", dormant_7d: "Asleep 7+ days",
+  exchange: "Exchange", rich: "Rich", new_holder: "New holder",
+};
+
+/** A type or label as a word ("smart_money" -> "Smart money"). One the
+ *  table does not know still renders, sentence-cased without underscores:
+ *  a row never vanishes for want of a translation. */
+export function signalWord(v: string | null | undefined): string {
+  if (!v) return "—";
+  const k = String(v).toLowerCase();
+  if (SIGNAL_WORDS[k]) return SIGNAL_WORDS[k];
+  const s = k.replace(/_/g, " ");
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+/** WHAT HAPPENED, for an alert of this type: "Whale bought". */
+const ALERT_EVENT: Record<string, string> = {
+  whale: "Whale bought", dormant: "Dormant wallet woke", fresh: "Fresh wallet bought",
+  dormant_whale: "Dormant whale woke", dormant_fresh: "Dormant fresh wallet",
+  smart_money: "Smart money bought", kol: "KOL bought", bot: "Bot bought",
+  arb: "Arbitrage wallet bought", mm: "Market maker bought", other: "Wallet bought",
+};
+
+export function alertEventWord(type: string | null | undefined): string {
+  const k = String(type ?? "").toLowerCase();
+  return ALERT_EVENT[k] ?? `${signalWord(type)} alert`;
+}

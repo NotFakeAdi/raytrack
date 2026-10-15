@@ -13,7 +13,8 @@
 // would be the one that was wrong.
 
 import { Link, useParams } from "react-router-dom";
-import { DeliveryCell, WhatTag, WhoCell, type Category, type Delivery, type Tone } from "../components/EventFeed";
+import { DeliveryCell, WhatTag, WhoCell, alertWhat, type Delivery } from "../components/EventFeed";
+import { signalWord } from "../lib/words";
 import { HBars, Meter } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
@@ -109,17 +110,7 @@ interface Outcome {
   } | null;
 }
 
-/** WHAT happened, by the judge's type (the same words as Wallet Alerts). */
-const TYPE_WORD: Record<string, [string, Category | Tone]> = {
-  whale: ["Whale bought", "whale"],
-  dormant: ["Dormant wallet woke", "dormant"],
-  fresh: ["Fresh wallet bought", "fresh"],
-  dormant_whale: ["Dormant whale woke", "dormant"],
-  dormant_fresh: ["Dormant fresh wallet", "dormant"],
-  smart_money: ["Smart money bought", "smart"],
-};
-
-/** The judge's labels, in words a reader uses. */
+/** The judge's labels, in words a reader uses, for the facts sentence. */
 const LABEL_WORDS: Record<string, string> = {
   dormant_10d: "asleep 10+ days", dormant_7d: "asleep 7+ days",
   fresh: "newly created", smart_money: "smart money",
@@ -145,7 +136,7 @@ function factsSentence(lead: Alert["wallets"][number] | undefined,
  *  out. Its outcome is the LONGEST horizon that has a reading, named. */
 function AlertSummary({ a }: { a: Alert }) {
   const i = a.intel;
-  const [word, tone] = TYPE_WORD[a.alert_type] ?? [a.alert_type.replace(/_/g, " "), "muted"];
+  const [word, tone] = alertWhat(a.alert_type);
   const ws = [...(a.wallets ?? [])].sort((x, y) => (y.buy_usd ?? -1) - (x.buy_usd ?? -1));
   const lead = ws[0];
   const buy = i?.buy_usd ?? lead?.buy_usd ?? null;
@@ -223,7 +214,7 @@ function AlertSummary({ a }: { a: Alert }) {
         <p>
           {reason
             ? <>{reason.text}{reason.basis ? <span className="muted"> ({reason.basis})</span> : null}</>
-            : facts ?? <span className="muted">{a.intel_note}.</span>}
+            : facts ?? <span className="muted">{sentence(a.intel_note)}</span>}
         </p>
       </div>
       <div className="ad-meta">
@@ -241,6 +232,45 @@ function AlertSummary({ a }: { a: Alert }) {
       </div>
     </section>
   );
+}
+
+/** A server note as a sentence: capitalised, one full stop. */
+function sentence(s: string | null | undefined): string {
+  const t = (s ?? "").trim().replace(/\.+$/, "");
+  return t ? `${t.charAt(0).toUpperCase()}${t.slice(1)}.` : "";
+}
+
+/** "1 horizon" / "2 horizons". */
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+/** A postmortem finding's kind (`signal_review.postmortem`), in words. */
+const FINDING_WORDS: Record<string, string> = {
+  "insufficient data": "Too few readings to explain it",
+  "provider error": "Price reads failed",
+  "liquidity collapse": "Liquidity collapsed",
+  "no follow-through": "No follow-through",
+  "wallet exit": "The buyer sold",
+};
+
+/** The postmortem's first line: the verdict the record supports, with the
+ *  figures it rests on (D14) -- never a verdict over "insufficient data". */
+function postmortemLine(pm: NonNullable<Alert["postmortem"]>): string {
+  const o = pm.outcome;
+  const n = o?.horizons_measured ?? 0;
+  if (!n) return "Not judged yet: no horizon has been measured.";
+  const bits = [
+    o?.pct_24h != null ? `${pct(o.pct_24h)} at 24h` : null,
+    o?.peak_roi_pct != null ? `peak ${pct(o.peak_roi_pct)}` : null,
+  ].filter(Boolean).join(", ");
+  const on = `${plural(n, "measured horizon")}`;
+  if (pm.poor_outcome) return `A poor outcome${bits ? `: ${bits}` : ""} (${on}).`;
+  // "Not poor" needs the reading that could have made it poor: the 24h
+  // move (`signal_review.POOR_24H`). With only an early horizon in, a peak
+  // above the bar does not clear an alert that may still fall -- "not a
+  // poor outcome" over one measured horizon was the D14 verdict again.
+  if (o?.pct_24h == null)
+    return `Not judged yet: the 24h reading is not in${bits ? ` (so far ${bits}, ${on})` : ` (${on})`}.`;
+  return `Not a poor outcome: ${bits} (${on}).`;
 }
 
 function ratio(v: number | null | undefined): string {
@@ -297,19 +327,10 @@ export default function AlertDetail() {
           <>
             <AlertSummary a={a} />
 
-            {/* THE REASON COMES FROM THE SERVER, because it depends on
-                the alert's KIND. This asserted one reason for every
-                absent snapshot -- "fired before the scoring layer
-                shipped, or could not be written" -- and `alert_intel`
-                has one writer, the watch path. A deployment or engine
-                alert has never had a snapshot and never will, so the
-                sentence sent an operator looking for a fault that does
-                not exist. */}
-            {!i && (
-              <div className="gap-note">
-                {a.intel_note}.
-              </div>
-            )}
+            {/* No snapshot: the server's reason is a DIAGNOSTIC, so it is
+                in the collapsed technical details below, not a raw
+                lower-case sentence across the page between the summary
+                and the wallets (the 2026-10-15 visual QA, D13). */}
 
             {/* Only with a snapshot: without one these were two empty
                 panels under the note above that already says why. */}
@@ -416,60 +437,79 @@ export default function AlertDetail() {
               </Panel>
             )}
 
+            {/* THREE COLUMNS: who (its labels under the name), what it
+                bought, what it is worth (how that was read under it). Five
+                put Bought, Worth and Basis behind a sideways scroll at 375
+                -- the only wallet's money a swipe away, two hints saying so
+                (the 2026-10-15 visual QA, D25). */}
             <Panel title="Wallets on this alert">
               <Table
-                head={["Wallet", "Labels", "Bought", "Worth", "Basis"]}
+                head={["Wallet", "Bought", "Worth"]}
+                align={[undefined, "right", "right"]}
                 rows={(a.wallets ?? []).map((w) => [
-                  <WalletLink chain={a.chain} address={w.wallet}
-                              from={`alert:${a.id}`} />,
-                  (w.labels ?? []).map((l) => (
-                    <Badge key={l} tone="info">{l}</Badge>
-                  )),
+                  <span className="ad-wal">
+                    <WalletLink chain={a.chain} address={w.wallet}
+                                from={`alert:${a.id}`} />
+                    {/* Words, not the judges' identifiers ("dormant_10d"; D4). */}
+                    {(w.labels ?? []).length ? (
+                      <span className="ad-wal-tags">
+                        {(w.labels ?? []).map((l) => (
+                          <Badge key={l} tone="info" title={l}>{signalWord(l)}</Badge>
+                        ))}
+                      </span>
+                    ) : null}
+                  </span>,
                   usd(w.buy_usd),
-                  usd(w.worth_usd),
-                  w.worth_kind ?? "—",
+                  <span className="ad-worth">
+                    {usd(w.worth_usd)}
+                    {w.worth_kind && (
+                      <span className="ad-basis" title="How the worth was read">{w.worth_kind}</span>
+                    )}
+                  </span>,
                 ])}
               />
             </Panel>
 
-            {/* Market and wallet outcome, deliberately apart. */}
-            <div className="grid two">
-              {/* A HORIZON NOTHING SAMPLES IS NOT AN UNREAD ONE. Only two
-                  of the six are scheduled -- a budget cut made when every
-                  alert cost six passive market reads -- and the other four
-                  printed a bare dash, which means "we have no row" and
-                  reads as "we looked and found nothing". Four rows of it,
-                  on every alert, for ever. The server says which are
-                  scheduled, because the set is a budget decision that can
-                  change and a copy here would drift. */}
+            {/* Market and wallet outcome, deliberately apart -- and side by
+                side, at the top of their content (`.grid.two.top`): the
+                postmortem sat between them and the wallet outcome wrapped
+                alone into the left half, under a postmortem stretched to
+                the market table's height (the 2026-10-15 visual QA, D12 /
+                D14). The postmortem reads both, so it follows them. */}
+            <div className="grid two top">
+              {/* ONLY THE HORIZONS THAT ARE SAMPLED (D5). Two of the six
+                  are scheduled -- a budget cut made when every alert cost
+                  six passive market reads -- and four rows of "NOT
+                  MEASURED / not scheduled" on every alert were controls'
+                  worth of nothing. A horizon with a stored row (an older
+                  alert, a tracking read) is listed whatever the schedule;
+                  the note names the schedule, which the server sends
+                  because it is a budget decision a copy here would miss. */}
               <Panel title="Market outcome"
                      note={scheduled
-                       ? `Extremes at the sampled horizons. Only ${scheduled.join(" and ")} are scheduled; the rest are listed so the gap is visible, not hidden.`
-                       : "Extremes of the six sampled horizons, not continuous highs."}>
+                       ? `Extremes at the sampled horizons, not continuous highs. Only ${scheduled.join(" and ")} are sampled.`
+                       : "Extremes of the sampled horizons, not continuous highs."}>
                 <Table
                   dense
                   head={["Horizon", "Move", "Measured"]}
-                  rows={HORIZONS.map((h) => {
+                  rows={HORIZONS
+                    .filter((h) => !scheduled || scheduled.includes(h)
+                      || (a.performance ?? []).some((p) => p.horizon === h))
+                    .map((h) => {
                     const row = (a.performance ?? []).find((p) => p.horizon === h);
                     const ok = row?.status === "ok" && row.pct_change != null;
-                    const off = !!scheduled && !scheduled.includes(h);
                     return [
                       h,
                       ok ? (
                         <span className={row!.pct_change! >= 0 ? "ok" : "bad"}>
                           {pct(row!.pct_change)}
                         </span>
-                      ) : off && !row ? (
-                        <DataState state="not_measured"
-                                   note="this horizon is not scheduled, so nothing has ever sampled it" />
                       ) : (
                         <span className="muted">
                           {row ? (row.status === "pending" ? "pending" : "unreadable") : "—"}
                         </span>
                       ),
-                      row?.measured_at ? clock(row.measured_at)
-                        : off ? <span className="muted small">not scheduled</span>
-                        : "—",
+                      row?.measured_at ? clock(row.measured_at) : "—",
                     ];
                   })}
                 />
@@ -479,42 +519,42 @@ export default function AlertDetail() {
                 </div>
               </Panel>
 
-              {a.postmortem?.available && (
-                <Panel title={a.postmortem.poor_outcome ? "Postmortem" : "Postmortem — outcome was not poor"}
-                       note={a.postmortem.note}>
-                  {a.postmortem.findings?.length ? (
-                    <ul className="plain">
-                      {a.postmortem.findings.map((f) => (
-                        <li key={f.kind}><b>{f.kind}</b> — {f.evidence}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="muted">
-                      {a.postmortem.poor_outcome
-                        ? "No finding the stored record supports — nothing is guessed."
-                        : "Nothing to explain: the outcome was not poor."}
-                    </p>
-                  )}
-                </Panel>
-              )}
-
               <Panel title="Wallet outcome"
                      note="What the buyer did, which is not what the chart did.">
                 <Body live={out} what="the wallet outcome" empty="No follow-up recorded yet."
                       checked="what the buyer did after the alert">
-                  {(o) =>
-                    o.outcome ? (
+                  {(o) => {
+                    const w = o.outcome?.wallet;
+                    // FOUR DASHES SAID NOTHING (D12): not measured yet, no
+                    // entry record, or unreadable were all "—". A follow-up
+                    // checkpoint is taken after each measured horizon; with
+                    // none taken, or none that measured anything, the panel
+                    // says so instead of drawing the empty fields.
+                    const measured = !!w && (w.final_state != null || w.added_usd != null
+                      || w.sold_usd != null || w.realised_usd != null);
+                    if (!o.outcome || !w || !w.checkpoints)
+                      return (
+                        <EmptyBlock title="Not measured yet."
+                                    checked="the follow-up checkpoints on the buyer's wallet after this alert"
+                                    why="A checkpoint looks at what the buyer did once a horizon is measured; none has been recorded for this alert yet. Not a finding about the buyer."
+                                    at={out.updatedAt} />
+                      );
+                    if (!measured)
+                      return (
+                        <EmptyBlock title="The buyer's moves could not be read."
+                                    checked={`${plural(w.checkpoints, "follow-up checkpoint")} on the buyer's wallet`}
+                                    why={w.basis ? sentence(w.basis) : "The checkpoints ran but recorded no state, size or sale. Unknown, not zero."}
+                                    at={out.updatedAt} />
+                      );
+                    return (
                       <>
-                        <Field label="Final state"
-                               value={o.outcome.wallet.final_state ?? "—"} />
-                        <Field label="Added" value={usd(o.outcome.wallet.added_usd)} />
-                        <Field label="Sold" value={usd(o.outcome.wallet.sold_usd)} />
-                        <Field label="Realised"
-                               value={usd(o.outcome.wallet.realised_usd)} />
-                        {o.outcome.wallet.basis &&
-                          o.outcome.wallet.final_state === "unknown" && (
-                            <p className="empty">{o.outcome.wallet.basis}</p>
-                          )}
+                        <Field label="Final state" value={w.final_state ?? "—"} />
+                        <Field label="Added" value={usd(w.added_usd)} />
+                        <Field label="Sold" value={usd(w.sold_usd)} />
+                        <Field label="Realised" value={usd(w.realised_usd)} />
+                        {w.basis && w.final_state === "unknown" && (
+                          <p className="muted small">{sentence(w.basis)}</p>
+                        )}
                         <ul className="timeline" style={{ marginTop: 10 }}>
                           {o.outcome.timeline.map((t) => (
                             <li key={t.horizon} className={t.state}>
@@ -529,15 +569,30 @@ export default function AlertDetail() {
                           ))}
                         </ul>
                       </>
-                    ) : (
-                      <EmptyBlock title="No follow-up recorded yet."
-                                  checked="what the buyer did after the alert"
-                                  at={out.updatedAt} />
-                    )
-                  }
+                    );
+                  }}
                 </Body>
               </Panel>
             </div>
+
+            {/* THE POSTMORTEM'S CONCLUSION IS THE EVIDENCE'S (D14). Its
+                header said "outcome was not poor" over one line reading
+                "insufficient data -- 1 horizon(s) measured": a verdict the
+                panel did not show. The title is the panel's name; the
+                first line is what the record supports, with its figures;
+                each finding follows in words. */}
+            {a.postmortem?.available && (
+              <Panel title="Postmortem" note={a.postmortem.note}>
+                <p className="pm-verdict">{postmortemLine(a.postmortem)}</p>
+                {a.postmortem.findings?.length ? (
+                  <ul className="plain">
+                    {a.postmortem.findings.map((f) => (
+                      <li key={f.kind}><b>{FINDING_WORDS[f.kind] ?? sentence(f.kind).replace(/\.$/, "")}</b>: {f.evidence}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </Panel>
+            )}
 
             <Panel title="Other alerts on this token">
               <Table
@@ -558,6 +613,15 @@ export default function AlertDetail() {
                 needed). The scores stay apart, never one number. */}
             <details className="run-more">
               <summary>Scores and the market at the alert</summary>
+            {/* THE REASON COMES FROM THE SERVER, because it depends on
+                the alert's KIND. This asserted one reason for every
+                absent snapshot -- "fired before the scoring layer
+                shipped, or could not be written" -- and `alert_intel`
+                has one writer, the watch path. A deployment or engine
+                alert has never had a snapshot and never will, so the
+                sentence sent an operator looking for a fault that does
+                not exist. Here, beside the scores it explains (D13). */}
+            {!i && <p className="muted small">{sentence(a.intel_note)}</p>}
             {/* The three scores, never collapsed into one. The shared
                 tiles (the 2026-10-14 UX brief): the figure, then ONE basis
                 line, balanced without a hole. */}

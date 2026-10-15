@@ -19,6 +19,12 @@ MIN_SHARED = 3            # repetitions before a pattern is reported
 TOKENS_CAP = 50           # the wallet's most recent tokens examined
 
 
+def _n(n: int, one: str) -> str:
+    """'1 horizon', '2 horizons'. The alert page printed "1 horizon(s)
+    measured" as a finding (the 2026-10-15 visual QA, D14)."""
+    return f"{n} {one}{'' if n == 1 else 's'}"
+
+
 def postmortem(alert_id: int) -> dict:
     a = engine.one(
         "SELECT id, chain, token, triggered_at, trigger_mcap, trigger_liquidity, "
@@ -37,11 +43,11 @@ def postmortem(alert_id: int) -> dict:
     findings: list[dict] = []
     if len(measured) < 2:
         findings.append({"kind": "insufficient data",
-                         "evidence": f"{len(measured)} horizon(s) measured"})
+                         "evidence": f"{_n(len(measured), 'horizon')} measured"})
     unreadable = [p for p in perf if p.get("status") == "unreadable"]
     if unreadable:
         findings.append({"kind": "provider error",
-                         "evidence": f"{len(unreadable)} horizon(s) could not be "
+                         "evidence": f"{_n(len(unreadable), 'horizon')} could not be "
                                      "priced by any index"})
     liq0 = a.get("trigger_liquidity")
     liq_last = next((p["liquidity_usd"] for p in reversed(measured)
@@ -66,7 +72,7 @@ def postmortem(alert_id: int) -> dict:
             first = min(r["ts"] for r in sold)
             findings.append({"kind": "wallet exit",
                              "evidence": f"{len(sold)} of {len(wallets)} alerted "
-                                         f"wallet(s) sold, the first "
+                                         f"wallet{'' if len(wallets) == 1 else 's'} sold, the first "
                                          f"{(first - a['triggered_at']) / 3600:.1f}h "
                                          "after the alert"})
     return {

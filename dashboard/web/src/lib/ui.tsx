@@ -21,6 +21,7 @@ import {
   EmptyBlock, LoadingBlock, ReadFailedBlock, StaleBlock, describeFailure,
 } from "../components/StateBlock";
 import { toast } from "./toast";
+import { signalWord } from "./words";
 
 export function num(v: number | null | undefined, digits = 0): string {
   if (v === null || v === undefined || Number.isNaN(v)) return "—";
@@ -650,10 +651,12 @@ export function Signal({ kind }: { kind: string | null | undefined }) {
           ? "smart"
           : "plain";
   const icon = tone === "whale" ? "◆" : tone === "fresh" ? "▲" : tone === "dormant" ? "◐" : "•";
+  // The word, never the identifier (the 2026-10-15 visual QA, D4): the
+  // type stays on hover for whoever is matching it against a log.
   return (
-    <span className={`signal ${tone}`}>
-      <i>{icon}</i>
-      {kind ?? "—"}
+    <span className={`signal ${tone}`} title={kind ?? undefined}>
+      <i aria-hidden="true">{icon}</i>
+      {signalWord(kind)}
     </span>
   );
 }

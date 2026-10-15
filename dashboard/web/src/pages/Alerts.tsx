@@ -20,7 +20,7 @@ import {
 } from "../lib/ui";
 import { PageHeader } from "../components/PageHeader";
 import { EmptyBlock } from "../components/StateBlock";
-import ChainTabs from "../components/ChainTabs";
+import ChainTabs, { useChainSupport } from "../components/ChainTabs";
 import { usePeek } from "../components/QuickView";
 import Pager from "../components/Pager";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
@@ -28,8 +28,8 @@ import ClearFilters from "../components/ClearFilters";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { Segmented } from "../components/Segmented";
 import {
-  DeliveryCell, EventList, FeedTiles, GoodWord, WhatTag, WhoCell,
-  type Category, type Delivery, type Slot, type Tile, type Tone,
+  DeliveryCell, EventList, FeedTiles, GoodWord, WhatTag, WhoCell, alertWhat,
+  type Category, type Delivery, type Slot, type Tile,
 } from "../components/EventFeed";
 
 const HORIZONS = ["5m", "15m", "30m", "1h", "6h", "24h"] as const;
@@ -90,16 +90,28 @@ const RANGES: [string, number | null][] = [
   ["1h", 1], ["6h", 6], ["24h", 24], ["7d", 168], ["30d", 720], ["all", null],
 ];
 
-/** WHAT happened, by the judge's type: a word in its category's hue. The
- *  combinations are their own types (`data.record.alert_type`). */
-const TYPE_WORD: Record<string, [string, Category | Tone]> = {
-  whale: ["Whale bought", "whale"],
-  dormant: ["Dormant wallet woke", "dormant"],
-  fresh: ["Fresh wallet bought", "fresh"],
-  dormant_whale: ["Dormant whale woke", "dormant"],
-  dormant_fresh: ["Dormant fresh wallet", "dormant"],
-  smart_money: ["Smart money bought", "smart"],
-};
+/** Alerts per day: the window, and its series -- ONE colour, ONE meaning
+ *  (the 2026-10-15 visual QA, D6). The combinations share the dormant hue,
+ *  so they are the dormant series; a type with no hue of its own (a KOL, a
+ *  bot) is Other.
+ *  THE WINDOW FOLLOWS THE TIME FILTER, in days, and the title says it (D27):
+ *  a fixed 21 days read "over the last 21 days" under a Time filter saying
+ *  30D. Under a day there is no "per day" to draw, so a week; All is the
+ *  last 90 days, said so. */
+const seriesDays = (hours: number | null | undefined): number =>
+  hours == null ? 90 : Math.max(7, Math.round(hours / 24));
+const DAY = 86400;
+const SERIES: [string, string][] = [
+  // The words say the grouping: the tiles above count "Fresh" WITH the
+  // dormant + fresh combination, and this series without it.
+  ["dormant", "Dormant (any)"], ["fresh", "Fresh, not dormant"],
+  ["whale", "Whale, not dormant"], ["smart_money", "Smart money"],
+  ["other", "Other (KOL, bot …)"],
+];
+const seriesOf = (kind: string): string =>
+  kind.includes("dormant") ? "dormant"
+    : kind === "fresh" || kind === "whale" || kind === "smart_money" ? kind : "other";
+
 /** The type tiles, in the strip's order: the filter value, its label and
  *  its hue. The combinations show only when the store holds one. */
 const TYPE_TILES: [string, string, Category, boolean][] = [
@@ -196,14 +208,41 @@ export default function Alerts() {
   const signals = useLive<{ signals: Sig[]; note: string }>(
     `/signals?horizon=${horizon}${chain ? `&chain=${chain}` : ""}`,
     { interval: 120, isEmpty: (d) => !(d as { signals?: unknown[] }).signals?.length });
+  const days = seriesDays(hours);
   const series = useLive<{ series: { day: number; kind: string; n: number }[] }>(
-    `/alerts/series?days=21${chain ? `&chain=${chain}` : ""}`,
+    `/alerts/series?days=${days}${chain ? `&chain=${chain}` : ""}`,
     { interval: 300, isEmpty: (d) => !(d as { series?: unknown[] }).series?.length });
+  // The chain in words ("BNB Chain"), never its key ("on bnb"; D27): the
+  // registry's name, from the read the chain strip already makes.
+  const chainRow = useChainSupport().shown.find((c) => c.key === chain);
+  const onChain = chain ? ` on ${chainRow?.name ?? chain.toUpperCase()}` : "";
 
   const t = alerts.data?.tiles;
   const filtered = !!(chain || kind || outcome || tokenQ.trim());
   const scheduled = alerts.data?.scheduled_horizons;
   const unscheduled = !!scheduled && !scheduled.includes(horizon);
+  // THE HORIZONS ON OFFER ARE THE ONES SAMPLED (the 2026-10-15 visual QA,
+  // D5). Four of the six chips were permanently disabled ("only 1h and 24h
+  // are scheduled") -- controls that can never fire -- while Signal
+  // performance offered all six enabled, so the page's two pickers
+  // disagreed. Both now offer the server's set; a horizon the URL carries
+  // (an old link) stays, lit, so its empty columns are explained by the
+  // note under them. Before the first answer only the one in force.
+  const offered: H[] = HORIZONS.filter((h) =>
+    h === horizon || (!!scheduled && scheduled.includes(h)));
+  // THE PAGER COUNTS ROWS THAT WERE READ (D1). Before the list answered,
+  // and after its read failed, `total ?? null` handed the pager "could not
+  // count", which it draws as "1–80 of more" with Next enabled: rows that
+  // were never read, and a page 2 of nothing, over the skeleton or the
+  // failure block. No answer, no pager.
+  const list = alerts.data && (alerts.data as { ok?: boolean }).ok !== false ? alerts.data : null;
+  const pager = list ? (
+    <Pager offset={offset} limit={PAGE} total={list.total ?? null} onOffset={setOffset} />
+  ) : null;
+  // ...and it is at the END of a long list too (D10): eighty rows run
+  // thousands of pixels, and page 2 was back at the top.
+  const morePages = !!list && (offset > 0 || (list.total != null
+    ? list.total > PAGE : list.alerts.length >= PAGE));
   const typeTiles: Tile[] = [
     { key: "", label: "All alerts", n: t?.types_total, tone: "accent" },
     ...TYPE_TILES
@@ -235,7 +274,12 @@ export default function Alerts() {
       <StaleNote reads={[{ what: "the wallet alerts", ...alerts }]} />
 
       <FeedTiles groups={[
-        { label: "What happened", value: kind, onPick: setKind, tiles: typeTiles },
+        // The types OVERLAP, and the strip says so (the 2026-10-15 visual
+        // QA, D18): tiles summing to 57 beside "All alerts 41" read as a
+        // miscount. A category tile counts every alert whose wallets carry
+        // it (`query_service._kind_sql`); a type with no tile is in All.
+        { label: "What happened", value: kind, onPick: setKind, tiles: typeTiles,
+          note: "An alert can be several types at once (a dormant whale counts under Dormant, Whale and Dormant + Whale), so the tiles overlap and add up to more than All alerts. A type with no tile of its own (a KOL, a bot) is always in All alerts." },
         { label: `Outcome at ${horizon}`, value: outcome, onPick: setOutcome, tiles: outcomeTiles,
           note: "Each alert's token move at the horizon picked on the table. Unmeasured is not a loss: nothing has been sampled there yet." },
       ]} />
@@ -245,11 +289,17 @@ export default function Alerts() {
           <ChainTabs />
           <Segmented label="Time" value={range} onChange={setRange}
                      options={RANGES.map(([k]) => [k, k.toUpperCase()] as [string, string])} />
-          <ClearFilters keys={FILTER_KEYS} labels={{ q: "token" }} />
+          {/* A chip only for the token (from a quick view: nothing else on
+              screen says it); the strip, tiles and Time show their own
+              (D16). */}
+          <ClearFilters keys={FILTER_KEYS} shown={["chain", "type", "outcome", "range"]}
+                        labels={{ q: "token" }} />
           <span className="spacer" />
           <Link className="tracked-link" to={TRACKED_HREF}
                 title="Tracked wallets' cards: buys, adds, sells, take profit, exits, transfers, multiples">
-            Buy · Sell · DCA → Tracked
+            {/* Says whose cards and where (D27): "Buy · Sell · DCA →
+                Tracked" read as a code. */}
+            Tracked wallets' buys &amp; sells →
           </Link>
           <ColumnChooser choice={alertCols} />
           <SavedViews page="alerts" />
@@ -261,23 +311,13 @@ export default function Alerts() {
       <Panel title="Recent alerts"
              note="A wallet alert is stored only once Telegram accepted it, so every row names the room it reached; a card Telegram refused leaves no row. Click a row for a quick view."
              actions={<>
-               {/* The unscheduled horizons are DISABLED, with the reason
-                   on them, rather than offered and empty. The set comes
-                   from the server because it is a budget decision that can
-                   change, and a copy here would drift from it. */}
+               {/* Only the horizons that are sampled (`offered`). The set
+                   comes from the server because it is a budget decision
+                   that can change, and a copy here would drift from it. */}
                <Segmented label="Outcome at" value={horizon}
                           onChange={(v) => setHorizon(v as H)}
-                          options={HORIZONS.map((h) => [
-                            h, h,
-                            (alerts.data?.scheduled_horizons
-                             && !alerts.data.scheduled_horizons.includes(h))
-                              ? "nothing is measured at this horizon — only "
-                                + alerts.data.scheduled_horizons.join(" and ")
-                                + " are scheduled"
-                              : undefined,
-                          ] as [string, string, string | undefined])} />
-               <Pager offset={offset} limit={PAGE}
-                      total={alerts.data?.total ?? null} onOffset={setOffset} />
+                          options={offered.map((h) => [h, h] as [string, string])} />
+               {pager}
              </>}>
         <Body live={alerts} what="the wallet alerts">
           {(d) => d.alerts.length ? (
@@ -292,7 +332,9 @@ export default function Alerts() {
               hide={hidden}
               rows={d.alerts.map((a) => {
                 const v = a.performance?.[horizon];
-                const [word, tone] = TYPE_WORD[a.alert_type] ?? [a.alert_type.replace(/_/g, " "), "muted"];
+                // The type's word and hue from the ONE table (D4): a KOL
+                // alert was a grey "kol" chip, the only unworded type.
+                const [word, tone] = alertWhat(a.alert_type);
                 return {
                   key: a.id,
                   onOpen: () => peek("alert", a.chain, String(a.id)),
@@ -337,59 +379,74 @@ export default function Alerts() {
               at={alerts.updatedAt} />
           )}
         </Body>
+        {morePages && <div className="table-foot ev-foot">{pager}</div>}
       </Panel>
-      <div className="grid two">
-        <Panel title="Alerts per day">
-        <Body live={series} what="the alerts per day" empty="No alerts in this window."
-              checked={`every stored wallet alert over the last 21 days${chain ? ` on ${chain}` : ""}`}>
-          {(s) => {
-            const byDay = new Map<number, Record<string, number>>();
-            for (const r of s.series ?? []) {
-              const v = byDay.get(r.day) ?? {};
-              v[r.kind] = r.n;
-              byDay.set(r.day, v);
-            }
-            const keys = [...new Set((s.series ?? []).map((r) => r.kind))];
-            return (
-              <StackedBars
-                buckets={[...byDay.entries()].sort((a, b) => a[0] - b[0])
-                  .map(([x, values]) => ({ x, values }))}
-                keys={keys}
-                label={(x) => new Date(x * 1000).toLocaleDateString()}
-              />
-            );
-          }}
-        </Body>
-      </Panel>
-
-        <Panel title="Signal performance" note={signals.data?.note}>
-        <Tabs value={horizon} onChange={setHorizon} options={HORIZONS} />
+      {/* FULL WIDTH, EACH (the 2026-10-15 visual QA, D7 / D6). Side by side
+          the ten-column Signal performance was clipped mid-glyph at 1440
+          with two "more columns" hints, and the chart beside it was
+          stretched to its height with 250px of nothing under it. */}
+      <Panel title="Signal performance" note={signals.data?.note}>
+        <Tabs value={horizon} onChange={setHorizon} options={offered} />
         <Body live={signals} what="the signal performance"
               empty="No alert has been measured at this horizon."
-              checked={`every alert's reading at ${horizon}${chain ? ` on ${chain}` : ""}`}
+              checked={`every alert's reading at ${horizon}${onChain}`}
               why={unscheduled && scheduled
                 ? `Nothing is sampled at ${horizon}: only ${scheduled.join(" and ")} are scheduled.`
                 : "An alert is measured once its horizon has passed."}>
           {(s) => (
+            // Seven columns: the three multiples are one reading ("how
+            // often it went 2x / 5x / 10x"), best and worst one range.
             <Table
               head={["Signal", "Sample", "Median", "Average", "Positive",
-                     "2x", "5x", "10x", "Best", "Worst"]}
+                     "Reached 2x · 5x · 10x", "Best · worst"]}
               rows={(s.signals ?? []).map((r) => [
                 <Signal kind={r.signal} />,
                 <Sample n={r.samples} meaningful={r.meaningful} />,
                 pct(r.median_roi), pct(r.avg_roi),
                 `${r.positive_rate.toFixed(0)}%`,
-                `${r.x2_rate.toFixed(0)}%`,
-                `${r.x5_rate.toFixed(0)}%`,
-                `${r.x10_rate.toFixed(0)}%`,
-                pct(r.best), pct(r.worst),
+                `${r.x2_rate.toFixed(0)}% · ${r.x5_rate.toFixed(0)}% · ${r.x10_rate.toFixed(0)}%`,
+                `${pct(r.best)} · ${pct(r.worst)}`,
               ])}
             />
           )}
         </Body>
       </Panel>
 
-      </div>
+      <Panel title={`Alerts per day · last ${days} days`}>
+        <Body live={series} what="the alerts per day" empty="No alerts in this window."
+              checked={`every stored wallet alert over the last ${days} days${onChain}`}>
+          {(s) => {
+            // Every day of the window is a column: a day with no alert is
+            // a count of none (the store was read), so one day of data is
+            // one bar at the end -- it was a full-width block of colour
+            // labelled "10/14/2026 … 10/14/2026".
+            const today = Math.floor(Date.now() / 1000 / DAY) * DAY;
+            const rows = s.series ?? [];
+            const first = Math.min(today - (days - 1) * DAY, ...rows.map((r) => r.day));
+            const byDay = new Map<number, Record<string, number>>();
+            for (let d = first; d <= today; d += DAY) byDay.set(d, {});
+            for (const r of rows) {
+              const v = byDay.get(r.day) ?? {};
+              const g = seriesOf(r.kind);
+              v[g] = (v[g] ?? 0) + r.n;
+              byDay.set(r.day, v);
+            }
+            const keys = SERIES.map(([k]) => k)
+              .filter((k) => rows.some((r) => seriesOf(r.kind) === k));
+            return (
+              <StackedBars
+                buckets={[...byDay.entries()].sort((a, b) => a[0] - b[0])
+                  .map(([x, values]) => ({ x, values }))}
+                keys={keys}
+                legend={Object.fromEntries(SERIES)}
+                peak={(n) => `Busiest day: ${n} alert${n === 1 ? "" : "s"}`}
+                label={(x) => new Date(x * 1000).toLocaleDateString(undefined,
+                  { timeZone: "UTC", month: "short", day: "numeric" })}
+              />
+            );
+          }}
+        </Body>
+      </Panel>
     </>
   );
 }

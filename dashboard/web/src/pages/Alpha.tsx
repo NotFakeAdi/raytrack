@@ -219,9 +219,12 @@ export default function Alpha() {
       <StaleNote reads={[{ what: "the alpha feed", ...live }]} />
 
       <FeedTiles groups={[
-        { label: "What happened", value: kind, onPick: setKind, tiles: kindTiles },
+        // The kinds OVERLAP, and the strip says so (the 2026-10-15 visual
+        // QA, D18): 48 events beside kinds summing to 72 read as a miscount.
+        { label: "What happened", value: kind, onPick: setKind, tiles: kindTiles,
+          note: "One event can clear several bars (a whale buy is often a large buy and a strong signal too), so it counts under each kind it cleared and the kinds add up to more than All events. The list shows it once, carrying its other reasons." },
         { label: "Delivery", value: delivery, onPick: setDelivery, tiles: deliveryTiles,
-          note: "An alert card names the room it reached; every other event lives on the dashboard and was never a card." },
+          note: "An alert card names the room it reached; every other event lives on the dashboard and was never a card. Hover a Feed only badge for where that event came from." },
       ]} />
 
       <div className="filters">
@@ -230,8 +233,11 @@ export default function Alpha() {
                    onChange={(v) => setSpan(Number(v))}
                    options={SPANS.map(([l, sec]) => [String(sec), l.toUpperCase()] as [string, string])} />
         <ChainTabs />
-        {/* Outside the fold, so a floor set inside it still shows as a chip. */}
-        <ClearFilters keys={FILTER_KEYS}
+        {/* Every filter here is shown by its own control -- the tiles, the
+            strip, Time, and the floors' fold, which opens itself whenever
+            one is set -- so no chip repeats it (D16): Clear all, once two
+            are set. */}
+        <ClearFilters keys={FILTER_KEYS} shown={FILTER_KEYS}
                       labels={{ min_signal: "signal ≥", min_worth: "worth ≥",
                                 delivery: "delivery" }} />
        </div>

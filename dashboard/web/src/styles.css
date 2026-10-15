@@ -584,6 +584,12 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .grid.three { grid-template-columns: repeat(3, 1fr); }
 .grid.side { grid-template-columns: 1.6fr 1fr; }
 .grid.four { grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); }
+/* Panels as tall as their own content: a short panel beside a long one is
+   not stretched into a box of nothing (the alert page's outcomes, the
+   2026-10-15 visual QA, D12 / D14). No row gap: each panel already keeps
+   its own margin under it, so stacked on a phone they were 34px apart
+   against 16px everywhere else on the page (D24). */
+.grid.top { align-items: start; row-gap: 0; }
 @container page (min-width: 1080px) { .grid.four { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 /* A CONTAINER QUERY, LIKE `.grid.four` ABOVE, AND FOR THE SAME REASON.
    These three reflowed on a viewport query while the four-up grid beside
@@ -1018,10 +1024,22 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
   justify-content: flex-end; min-width: 2px; }
 .bar { width: 100%; background: var(--chart-1); }
 .bar:first-child { border-radius: 3px 3px 0 0; }
-.bar.seg-dormant, .bar.seg-dormant-whale, .bar.seg-dormant-fresh { background: var(--dormant); }
-.bar.seg-fresh, .bar.seg-freshie, .bar.seg-fresh-whale { background: var(--fresh); }
-.bar.seg-whale { background: var(--whale); }
-.bar.seg-smart-money { background: var(--smart); }
+/* A stack's key (`StackedBars legend=`): the same colour as its segment,
+   so each band says what it is (the 2026-10-15 visual QA, D6: Alerts per
+   day was colour bands nobody could read). Base before the segment hues. */
+.bars-key .key { background: var(--chart-1); }
+.bar.seg-dormant, .bar.seg-dormant-whale, .bar.seg-dormant-fresh,
+.key.seg-dormant { background: var(--dormant); }
+.bar.seg-fresh, .bar.seg-freshie, .bar.seg-fresh-whale, .key.seg-fresh { background: var(--fresh); }
+.bar.seg-whale, .key.seg-whale { background: var(--whale); }
+.bar.seg-smart-money, .key.seg-smart-money { background: var(--smart); }
+.bar.seg-other, .key.seg-other { background: var(--faint); }
+.bars-scale { justify-content: flex-start; margin: 0 0 4px; }
+.chart-key.bars-key { display: flex; flex-wrap: wrap; gap: 4px var(--sp-3); margin-top: 8px;
+  font-size: var(--fs-sm); color: var(--dim); }
+.chart-key.bars-key .key { width: 9px; height: 9px; border-radius: 2px; margin: 0 5px 0 0; }
+.chart-key.bars-key b { color: var(--text); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; }
 
 .hbars { display: flex; flex-direction: column; gap: 6px; }
 .hbar-row { display: grid; grid-template-columns: 130px 1fr 100px; gap: 10px;
@@ -1125,6 +1143,10 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
   font-size: var(--fs-xs); font-weight: var(--fw-semibold); text-transform: uppercase;
   letter-spacing: var(--ls-overline); color: var(--muted); line-height: var(--lh-tight); }
 .ev-tile-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+/* Wrapped evenly (`TileRow`, D20): `--per` equal columns, a short last
+   line's tiles growing to fill it -- never one tile alone across the row. */
+.ev-tile-row.even > .ev-tile {
+  flex: 1 1 calc((100% - (var(--per) - 1) * var(--sp-2)) / var(--per)); }
 .ev-tile { position: relative; display: flex; flex-direction: column; align-items: flex-start;
   justify-content: center; gap: 2px; height: auto; min-width: 108px; padding: 9px 14px 9px 16px;
   flex: 1 1 auto;
@@ -1156,10 +1178,16 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .ev-tx { margin-left: var(--sp-1h); font-weight: var(--fw-regular); }
 .ev-who { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 .ev-on { color: var(--muted); font-size: var(--fs-sm); }
+.ev-who-t { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; min-width: 0; }
 .ev-why { display: block; min-width: 0; }
 .ev-why-line { display: block; color: var(--dim); }
 .ev-why-line b { color: var(--text); font-weight: var(--fw-semibold); }
 .ev-thread { display: block; color: var(--muted); font-size: var(--fs-sm); }
+/* The Good roster's word in a WHY line: one unit that never splits across
+   lines; a lapsed member is said quietly, its meaning on hover (D11). */
+.ev-good { white-space: nowrap; }
+.ev-good.lapsed { color: var(--muted); text-decoration: underline dotted; text-underline-offset: 3px;
+  cursor: help; }
 .ev-deliv-top { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
 .ev-room { color: var(--dim); font-size: var(--fs-sm); }
 .ev-deliv-why { display: block; color: var(--dim); font-size: var(--fs-sm); margin-top: 2px; }
@@ -1229,6 +1257,10 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .ev-c-aux { grid-area: aux; flex: 0 0 var(--ev-aux); min-width: 0; text-align: right;
   font-size: var(--fs-sm); }
 .ev-br { display: none; }
+/* The pager again at the END of a long feed (the 2026-10-15 visual QA,
+   D10): fifty cards run ~4,800px and page 2 was only at the top. */
+.table-foot.ev-foot { justify-content: flex-end; border-top: 1px solid var(--line-soft);
+  margin-top: 0; }
 /* Two lines: when, what happened, who and the token; then why it matters,
    delivery and the aux figure. The break is a zero-height full-width item,
    so the row gap is halved (it falls on both sides of it). */
@@ -1241,7 +1273,11 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
   .ev-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px var(--sp-3);
     grid-template-areas: "what when" "who who" "why why" "deliv aux"; }
   .ev-list > li > .ev-br, .ev-list > .ev-list-head { display: none; }
-  .ev-c-aux { text-align: right; }
+  /* The time is pinned to the card's right edge like the figure under it:
+     the column is as wide as the wider of the two, and Wallet Alerts'
+     outcome ("not measured at 24h") left "13m ago" floating at a
+     different x on every card (the 2026-10-15 visual QA, D23). */
+  .ev-c-aux, .ev-c-when { text-align: right; }
 }
 
 /* --------------------------------------------------------- watch cards */
@@ -1363,6 +1399,15 @@ div.addr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ad-meta { display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-8); align-items: flex-start;
   padding-top: var(--sp-3); border-top: 1px solid var(--line-soft); }
 .ad-meta-item { display: flex; flex-direction: column; gap: var(--sp-1h); min-width: 0; }
+/* The postmortem's conclusion, then its findings (D14). */
+.pm-verdict { margin: 0 0 var(--sp-2); color: var(--text); font-weight: var(--fw-medium); }
+/* Wallets on this alert, three columns (D25): the labels under the name,
+   the worth's basis under the worth. */
+.ad-wal { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1h);
+  min-width: 0; }
+.ad-wal-tags { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1h); }
+.ad-worth { display: inline-flex; flex-direction: column; align-items: flex-end; }
+.ad-basis { color: var(--muted); font-size: var(--fs-xs); }
 @container page (max-width: 640px) {
   .detail-head.ad-head { grid-template-columns: minmax(0, 1fr); }
 }

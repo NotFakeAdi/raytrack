@@ -27,6 +27,7 @@ import { hourWord } from "../lib/providerhour";
 import { PinnedAndRecent } from "../components/Workspace";
 import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
 import { EmptyBlock, PartialBlock } from "../components/StateBlock";
+import { signalWord } from "../lib/words";
 import {
   Badge,
   Body,
@@ -217,6 +218,26 @@ export default function Overview() {
     isEmpty: (x) => !((x as { alerts?: unknown[] })?.alerts?.length),
   });
   const d = live.data;
+  // ONE FAILED READ IS SAID ONCE (the 2026-10-15 visual QA, D3). With
+  // /command unanswered the page block above the tiles says why; each panel
+  // that rides the same read printed the same "Could not reach the server"
+  // block again, with its own Retry and an error pill -- seven copies of
+  // one failure. Those panels now point at it in one quiet line. Live
+  // alerts is its own read: it keeps its block unless it failed too, in
+  // which case it is the same outage, said above.
+  const down = d === null && !!live.error;
+  const alertsDown = down && alerts.data === null && !!alerts.error;
+  const retryAll = () => {
+    live.reload();
+    alerts.reload();
+  };
+  const notLoaded = (
+    <p className="muted small">Not loaded: the Command Centre's read failed (see above).</p>
+  );
+  // While /command loads a tile has no number YET -- "UNKNOWN" is a verdict
+  // about the data, not a loading state (D2). The same "…" System health
+  // already used; a store that answered without a counter stays UNKNOWN.
+  const pending = "…";
 
   const visible = layout.order.filter((id) => !hidden(id));
 
@@ -237,9 +258,9 @@ export default function Overview() {
 
   const widgets: Record<WidgetId, () => React.ReactNode> = {
     alerts: () => (
-      <Panel title={TITLES.alerts} live={alerts}
+      <Panel title={TITLES.alerts} live={alertsDown ? undefined : alerts}
              actions={controls("alerts", <Link to="/admin/alerts">all alerts →</Link>)}>
-        <Body live={alerts} what="the latest alerts"
+        {alertsDown ? notLoaded : <Body live={alerts} what="the latest alerts"
               empty="No alert fired in this window. That is a quiet market or a quiet watchlist, not a failure.">
           {(a) => (
             <Table
@@ -259,15 +280,15 @@ export default function Overview() {
               ])}
             />
           )}
-        </Body>
+        </Body>}
       </Panel>
     ),
 
     wallets: () => (
-      <Panel title={TITLES.wallets} live={live}
+      <Panel title={TITLES.wallets} live={down ? undefined : live}
              note={editing ? undefined : "Suggestions. Nothing here promotes itself — you approve."}
              actions={controls("wallets", <Link to="/admin/candidates">queue →</Link>)}>
-        <Body live={live} what="the suggested wallets" empty="Nothing is being suggested yet.">
+        {down ? notLoaded : <Body live={live} what="the suggested wallets" empty="Nothing is being suggested yet.">
           {(o) =>
             o.candidates?.length ? (
               <Table
@@ -299,14 +320,14 @@ export default function Overview() {
                           why="Discovery value needs three sightings and three graded outcomes, so the queue fills over days rather than minutes." />
             )
           }
-        </Body>
+        </Body>}
       </Panel>
     ),
 
     warnings: () => (
-      <Panel title={TITLES.warnings} live={live}
+      <Panel title={TITLES.warnings} live={down ? undefined : live}
              actions={controls("warnings", <Link to="/admin/health">health →</Link>)}>
-        <Body live={live} what="the system warnings" empty="">
+        {down ? notLoaded : <Body live={live} what="the system warnings" empty="">
           {(o) =>
             o.warnings?.length ? (
               <Table
@@ -322,18 +343,21 @@ export default function Overview() {
                 ])}
               />
             ) : (
-              <p className="empty ok">Nothing is degraded or blocked.</p>
+              // The shared block, like every empty panel beside it (the
+              // 2026-10-15 visual QA, D26: two styles of "nothing here").
+              <EmptyBlock title="Nothing is degraded or blocked."
+                          checked="every pipeline the Health page reads" at={live.updatedAt} />
             )
           }
-        </Body>
+        </Body>}
       </Panel>
     ),
 
     providers: () => (
-      <Panel title={TITLES.providers} live={live}
+      <Panel title={TITLES.providers} live={down ? undefined : live}
              note={editing ? undefined : "Last hour, from calls already made — nothing here probes a provider."}
              actions={controls("providers", <Link to="/admin/api">usage →</Link>)}>
-        <Body live={live} what="the provider usage">
+        {down ? notLoaded : <Body live={live} what="the provider usage">
           {(o) => !o.providers ? (
             // A section of the one /command answer came back unread: part of
             // the read failed, which is not a count of zero.
@@ -342,7 +366,7 @@ export default function Overview() {
                           onRetry={live.reload} />
           ) : !Object.keys(o.providers).length ? (
             <EmptyBlock title="No provider was called in the last hour."
-                        checked="provider calls, last hour" at={live.updatedAt} />
+                        checked="every provider call made in the last hour" at={live.updatedAt} />
           ) : (
             <Table
               dense
@@ -360,14 +384,14 @@ export default function Overview() {
                 })}
             />
           )}
-        </Body>
+        </Body>}
       </Panel>
     ),
 
     activity: () => (
-      <Panel title={TITLES.activity} live={live}
+      <Panel title={TITLES.activity} live={down ? undefined : live}
              actions={controls("activity", <Link to="/admin/activity">all →</Link>)}>
-        <Body live={live} what="the event feed">
+        {down ? notLoaded : <Body live={live} what="the event feed">
           {(o) => o.activity == null ? (
             <PartialBlock title="The event feed could not be read" failed={["the event feed"]}
                           note="Not a quiet day: the rest of this page was read."
@@ -385,7 +409,9 @@ export default function Overview() {
                       onClick={to ? () => nav(to) : undefined}>
                     <span className="f-when">{ago(e.ts)} ago</span>
                     <Badge tone={e.kind === "provider_error" ? "bad" : e.ok === false ? "warn" : "muted"}>
-                      {e.label}
+                      {/* An alert's or a sighting's label is the judges'
+                          type ("dormant_whale"): its word (D4). */}
+                      {e.kind === "alert" || e.kind === "signal" ? signalWord(e.label) : e.label}
                     </Badge>
                     {e.chain && <Chain chain={e.chain} />}
                     <span className="f-why">{e.title}</span>
@@ -395,7 +421,7 @@ export default function Overview() {
               })}
             </ul>
           )}
-        </Body>
+        </Body>}
       </Panel>
     ),
 
@@ -409,10 +435,10 @@ export default function Overview() {
     ),
 
     alpha: () => (
-      <Panel title={TITLES.alpha} live={live}
+      <Panel title={TITLES.alpha} live={down ? undefined : live}
              note={editing ? undefined : "Only what cleared the bar. Everything else is on Activity."}
              actions={controls("alpha", <Link to="/admin/alpha">feed →</Link>)}>
-        <Body live={live} what="the alpha feed" empty="Nothing has cleared the bar this week.">
+        {down ? notLoaded : <Body live={live} what="the alpha feed" empty="Nothing has cleared the bar this week.">
           {(o) =>
             o.alpha?.length ? (
               <ul className="feed compact">
@@ -439,7 +465,7 @@ export default function Overview() {
                           why="Everything quieter is on Activity." at={live.updatedAt} />
             )
           }
-        </Body>
+        </Body>}
       </Panel>
     ),
   };
@@ -490,15 +516,15 @@ export default function Overview() {
           previous window, the age of the read, and a link to the page that
           explains it. All from the one /command response. */}
       {live.data === null && live.error ? (
-        <Body live={live} what="the Command Centre">{() => null}</Body>
+        <Body live={{ ...live, reload: retryAll }} what="the Command Centre">{() => null}</Body>
       ) : (
         <section className="hero" aria-label="Key metrics">
           <Kpi icon="eye" label="Active watches" to="/admin/live" live={live}
-               value={<Metric value={d?.watches?.active} missing="unknown" />}
+               value={d ? <Metric value={d.watches?.active} missing="unknown" /> : pending}
                hint={Object.entries(d?.watches?.by_chain ?? {})
                  .map(([k, v]) => `${k} ${v}`).join(" · ") || (d ? "none running" : "")} />
           <Kpi icon="bell" label={`Alerts · ${d?.hours ?? 24}h`} to="/admin/alerts?range=24h" live={live}
-               value={<Metric value={d?.alerts_window} />}
+               value={d ? <Metric value={d.alerts_window} /> : pending}
                trend={t?.alerts} trendLabel="previous window"
                series={t?.alerts?.series}
                hint={d ? `${num(d.alerts_total)} all time` : undefined} />
@@ -507,18 +533,18 @@ export default function Overview() {
               length meant the number could never say more than 5 -- a
               page-size constant printed as a metric. */}
           <Kpi icon="sparkles" label="Interesting wallets" to="/admin/candidates" live={live}
-               value={<Metric value={d?.counts?.suggested} />}
+               value={d ? <Metric value={d.counts?.suggested} /> : pending}
                hint={d ? `suggested · ${num(t?.wallets_seen?.current ?? d.counts?.discovered_24h)} wallets seen${
                  t?.wallets_seen?.previous != null ? ` (${num(t.wallets_seen.previous)} before)` : ""}` : undefined} />
           {/* …?scope=tracking, because the number is about tracking and
               the page opens on Active. The scope lives in the URL now. */}
           <Kpi icon="target" label="Tracking" to="/admin/watches?scope=tracking" live={live}
-               value={<Metric value={d?.tracking?.active} />}
+               value={d ? <Metric value={d.tracking?.active} /> : pending}
                hint={d ? `${num(d.tracking?.due_now)} due now · ${num(d.tracking?.checks)} checks` : undefined} />
           <Kpi icon="heart" label="System health" to="/admin/health" live={live}
                tone={!d ? undefined : d.overall === "HEALTHY" ? "ok"
                      : d.overall === "BLOCKED" ? "bad" : "warn"}
-               value={d ? <span className="stat-word">{d.overall.toLowerCase()}</span> : "…"}
+               value={d ? <span className="stat-word">{d.overall.toLowerCase()}</span> : pending}
                hint={d ? (d.warnings?.length
                  ? `${d.warnings.length} subsystem${d.warnings.length === 1 ? "" : "s"} need attention`
                  : `up ${uptime(d.uptime_seconds)}`) : undefined} />

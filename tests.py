@@ -40276,6 +40276,24 @@ def test_token_consensus_and_early_cohorts_state_their_coverage():
           ('"consensus"' in src, '"early_cohorts"' in src), (True, True))
 
 
+def test_visual_qa_a_postmortem_counts_in_words():
+    """D14 of the 2026-10-15 visual QA: the alert page printed "1 horizon(s)
+    measured" as a finding. Counted in words, from the real writers."""
+    from data import repo
+    from services import signal_review as sr
+    _fresh_store()
+    a = repo.record_alert("solana", "TokPlural" + "1" * 30, "whale",
+                          trigger_price=1.0, trigger_mcap=1_000_000.0,
+                          wallets=[{"wallet": "WPl" + "w" * 40, "labels": ["whale"]}])
+    repo.record_performance(a, "24h", price_usd=2.6, trigger_price=1.0)
+    ev = {f["kind"]: f["evidence"] for f in sr.postmortem(a)["findings"]}
+    check("one measured horizon is '1 horizon measured'",
+          ev.get("insufficient data"), "1 horizon measured")
+    src = open("services/signal_review.py", encoding="utf-8").read()
+    check("no '(s)' plural left in a finding", "(s)" in src.split("def postmortem", 1)[1]
+          .split("def leader_follower", 1)[0], False)
+
+
 def test_postmortems_and_follower_patterns_claim_only_the_evidence():
     """Part 38: a poor outcome lists only the findings the stored record
     supports (liquidity collapse, the alerted wallet selling, no
@@ -46882,10 +46900,13 @@ def test_owner_the_event_feeds_fit_every_width_and_every_row_shows_its_why_and_d
           (hover is not None, 'className={`ev-item' in kit,
            len(re.findall(r"\.ev-only \{ opacity: 0", css))), (True, True, 1))
     ta = io.open("dashboard/web/src/pages/TrackedAlerts.tsx", encoding="utf-8").read()
-    who = ta.split("who: (", 1)[1].split("why:", 1)[0]
-    check("Tracked Alerts puts the button inside an EventList row, after the wallet",
-          ("<EventList" in ta, 'className="ghost tiny ev-only"' in who, "more={" in who),
-          (True, True, True))
+    who = ta.split("who: ", 1)[1].split("why:", 1)[0]
+    # The 2026-10-15 visual QA (D8): inside the wallet cell the hidden
+    # button still took its width, so it is the row's trailing action now.
+    aux = ta.split("aux: wallet !== r.wallet ? (", 1)[1].split(") : null,", 1)[0]
+    check("Tracked Alerts puts the button inside an EventList row, at its end",
+          ("<EventList" in ta, 'className="ghost tiny ev-only"' in aux, "more={" in who),
+          (True, True, False))
 
     # (3) Wallet Alerts: the event list, one pill, its own empties.
     al = io.open("dashboard/web/src/pages/Alerts.tsx", encoding="utf-8").read()
@@ -47719,6 +47740,284 @@ def test_a_wallets_history_summary_counts_every_entry_not_the_fifty_it_lists():
               (tf.history("solana", W)["ok"], rows[0]["entries"]), (False, None))
     finally:
         engine.query = real_query
+
+
+def test_visual_qa_feeds_a_pager_counts_only_rows_that_were_read():
+    """The 2026-10-15 visual QA, D1 (high) and D10. While Wallet Alerts or
+    Tracked Alerts loaded, and after the read failed, the pager read
+    "1-80 of more" / "1-50 of more" with Next enabled over the skeleton or
+    the "Could not load" block: rows never read, a page 2 of nothing --
+    `total={live.data?.total ?? null}` handed it "could not count". And a
+    fifty-card page ran ~4,800px with the pager only at the top."""
+    web = "dashboard/web/src/pages"
+    al = _tsx_code(f"{web}/Alerts.tsx")
+    ta = _tsx_code(f"{web}/TrackedAlerts.tsx")
+    check("neither page hands the pager a list it has not read",
+          ("total={alerts.data?.total ?? null}" in al, "total={live.data?.total ?? null}" in ta),
+          (False, False))
+    check("the pager exists only over an answered list",
+          ("const pager = list ? (" in al, "const pager = feed ? (" in ta,
+           "alerts.data && (alerts.data as { ok?: boolean }).ok !== false" in al,
+           "const feed = live.data && live.data.ok !== false" in ta),
+          (True, True, True, True))
+    foot = '{morePages && <div className="table-foot ev-foot">{pager}</div>}'
+    check("and again at the foot of the list when there is more than one page",
+          (foot in al, foot in ta, ".table-foot.ev-foot {" in _css_code()), (True, True, True))
+
+
+def test_visual_qa_feeds_types_and_labels_are_words_never_identifiers():
+    """D4: a KOL alert was a grey "kol" chip beside "Whale bought"; Signal
+    performance listed "dormant_fresh" and "smart_money"; the alert page's
+    Labels column "dormant_10d"; the Command Centre's type columns the same.
+    ONE vocabulary (`lib/words.ts`) for every type the writer can produce."""
+    import io
+    import re
+    from data import record
+    words = io.open("dashboard/web/src/lib/words.ts", encoding="utf-8").read()
+    table = words.split("const SIGNAL_WORDS", 1)[1].split("};", 1)[0]
+    events = words.split("const ALERT_EVENT", 1)[1].split("};", 1)[0]
+    known = set(re.findall(r"(\w+):", table))
+    said = set(re.findall(r"(\w+):", events))
+    types = {record.alert_type([n]) for n in record._PRECEDENCE}
+    types |= {record.alert_type(["dormant_7d", "whale"]),
+              record.alert_type(["dormant_10d", "fresh"]), record.alert_type([])}
+    check("every type data.record can write has a word and a what-happened",
+          (sorted(types - known), sorted(types - said)), ([], []))
+    check("and every label the judges' precedence names has a word",
+          sorted(set(record._PRECEDENCE) - known), [])
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    sig = ui.split("export function Signal(", 1)[1].split("\n}", 1)[0]
+    check("Signal draws the word, the identifier only on hover",
+          ("{signalWord(kind)}" in sig, '{kind ?? "—"}' in sig, "title={kind ?? undefined}" in sig),
+          (True, False, True))
+    web = "dashboard/web/src/pages"
+    al, ad = _tsx_code(f"{web}/Alerts.tsx"), _tsx_code(f"{web}/AlertDetail.tsx")
+    ef = _tsx_code("dashboard/web/src/components/EventFeed.tsx")
+    check("both alert pages read the ONE what-happened table",
+          ("TYPE_WORD" in al, "TYPE_WORD" in ad, "alertWhat(a.alert_type)" in al,
+           "alertWhat(a.alert_type)" in ad, "return [alertEventWord(k), hue];" in ef),
+          (False, False, True, True, True))
+    check("a type with no hue of its own is the quiet category, not a badge",
+          ('plain: "•"' in ef, '"plain"' in ef.split("export type Category", 1)[1].split(";", 1)[0]),
+          (True, True))
+    check("the alert's labels are words",
+          ("{signalWord(l)}</Badge>" in ad, "<Badge key={l} tone=\"info\">{l}</Badge>" in ad),
+          (True, False))
+    ov = _tsx_code(f"{web}/Overview.tsx")
+    check("the Command Centre's activity names an alert's type in words",
+          'e.kind === "alert" || e.kind === "signal" ? signalWord(e.label) : e.label' in ov, True)
+
+
+def test_visual_qa_feeds_the_horizons_on_offer_are_the_sampled_ones():
+    """D5: four of Recent alerts' six "Outcome at" chips were permanently
+    disabled ("only 1h and 24h are scheduled") -- controls that can never
+    fire -- while Signal performance offered all six enabled, so the page's
+    two pickers disagreed; the alert page spent four of six Market outcome
+    rows on "NOT MEASURED / not scheduled"."""
+    web = "dashboard/web/src/pages"
+    al, ad = _tsx_code(f"{web}/Alerts.tsx"), _tsx_code(f"{web}/AlertDetail.tsx")
+    check("one list of horizons: the server's sampled set, plus the one in force",
+          ("const offered: H[] = HORIZONS.filter((h) =>" in al,
+           "h === horizon || (!!scheduled && scheduled.includes(h)));" in al), (True, True))
+    check("both pickers offer it, and nothing is drawn disabled",
+          ("options={offered.map((h) => [h, h] as [string, string])}" in al,
+           "<Tabs value={horizon} onChange={setHorizon} options={offered} />" in al,
+           "options={HORIZONS}" in al, "nothing is measured at this horizon — only" in al),
+          (True, True, False, False))
+    market = ad.split('<Panel title="Market outcome"', 1)[1].split("</Panel>", 1)[0]
+    check("the alert page lists a horizon that is sampled or has a row",
+          (".filter((h) => !scheduled || scheduled.includes(h)" in market,
+           "not scheduled" in market, 'state="not_measured"' in market), (True, False, False))
+
+
+def test_visual_qa_feeds_alerts_per_day_and_signal_performance_read_at_every_width():
+    """D6: Alerts per day had no legend, no scale and no values; one day of
+    data was a full-width block of colour labelled "10/14/2026 ...
+    10/14/2026", stretched to the Signal performance panel's height. D7:
+    that ten-column table sat in a half-width panel, clipped mid-glyph at
+    1440 behind two "more columns" hints."""
+    al = _tsx_code("dashboard/web/src/pages/Alerts.tsx")
+    charts = _tsx_code("dashboard/web/src/lib/charts.tsx")
+    css = _css_code()
+    bottom = al.split('<Panel title="Signal performance"', 1)[0].rsplit("</Panel>", 1)[1]
+    check("Signal performance and the chart are full width, not a half-width pair",
+          ('className="grid two"' in bottom, al.index('<Panel title="Signal performance"')
+           < al.index('<Panel title={`Alerts per day · last ${days} days`}>')), (False, True))
+    sig = al.split('<Panel title="Signal performance"', 1)[1].split("</Panel>", 1)[0]
+    check("seven columns: the multiples one reading, best and worst one range",
+          ('"Reached 2x · 5x · 10x", "Best · worst"]' in sig, '"2x", "5x", "10x"' in sig),
+          (True, False))
+    per = al.split('<Panel title={`Alerts per day · last ${days} days`}>', 1)[1].split("</Panel>", 1)[0]
+    check("every day of the window is a column, the series one colour per meaning",
+          ("for (let d = first; d <= today; d += DAY) byDay.set(d, {});" in per,
+           "const g = seriesOf(r.kind);" in per, "legend={Object.fromEntries(SERIES)}" in per,
+           "peak={(n) =>" in per), (True, True, True, True))
+    check("StackedBars draws the key and the scale it is given",
+          ('<div className="chart-key bars-key">' in charts,
+           '{peak && <div className="chart-legend bars-scale"><span>{peak(max)}</span></div>}' in charts,
+           "<i className={`key seg-${slug(k)}`} />" in charts), (True, True, True))
+    check("each key is its segment's colour, Other included",
+          (".bar.seg-other, .key.seg-other {" in css, ".key.seg-dormant {" in css,
+           ".chart-key.bars-key .key {" in css), (True, True, True))
+    check("D27: the chart's window follows the Time filter and its title says it",
+          ("const days = seriesDays(hours);" in al, "/alerts/series?days=${days}" in al,
+           "SERIES_DAYS" in al, "days=21" in al), (True, True, False, False))
+    check("D27: a chain in its registry name, never its key",
+          ("useChainSupport().shown.find((c) => c.key === chain)" in al,
+           "${chain ? ` on ${chain}` : \"\"}" in al, "${onChain}`}" in al), (True, False, True))
+    check("D27: the way to Tracked says whose cards it lists",
+          ("Buy · Sell · DCA → Tracked" in al,
+           "Tracked wallets' buys &amp; sells →" in al), (False, True))
+
+
+def test_visual_qa_feeds_overlapping_tiles_say_so_and_a_feed_reason_is_said_once():
+    """D18: Alpha's kind tiles summed to 72 beside "All events 48", Wallet
+    Alerts' type tiles to 57 beside "All alerts 41", and nothing said they
+    overlap. D19: every scan-sighting row on Alpha repeated "Feed only" plus
+    "seen in a holder scan; a sighting is not an alert card", eighteen
+    times, doubling each row."""
+    alpha = _tsx_code("dashboard/web/src/pages/Alpha.tsx")
+    al = _tsx_code("dashboard/web/src/pages/Alerts.tsx")
+    ev = _tsx_code("dashboard/web/src/components/EventFeed.tsx")
+    a_what = alpha.split('{ label: "What happened"', 1)[1].split("},", 1)[0]
+    w_what = al.split('{ label: "What happened"', 1)[1].split("},", 1)[0]
+    check("D18: both strips say their tiles overlap, in the group's (i)",
+          ("note:" in a_what and "add up to more than All events" in a_what,
+           "note:" in w_what and "add up to more than All alerts" in w_what), (True, True))
+    cell = ev.split("export function DeliveryCell(", 1)[1].split("\n}\n", 1)[0]
+    check("D19: a feed-only reason is the badge's hover, never a line on every row",
+          ('const quiet = d.state === "feed";' in cell,
+           "title={quiet ? d.reason ?? undefined : undefined}" in cell,
+           "{d.reason && !quiet && (" in cell), (True, True, True))
+
+
+def test_visual_qa_feeds_a_type_glyph_is_decoration_never_read_aloud():
+    """D24: the alert page's h1 was read as "◐Dormant whale woke WHL" -- the
+    category glyph in front of the words. The glyph is decoration in every
+    type chip (WhatTag, Signal): the word says it."""
+    ev = _tsx_code("dashboard/web/src/components/EventFeed.tsx")
+    ui = _tsx_code("dashboard/web/src/lib/ui.tsx")
+    check("the type glyphs are aria-hidden in WhatTag and Signal",
+          ('<i aria-hidden="true">{CATEGORY_ICON[tone]}</i>' in ev, "<i>{CATEGORY_ICON[tone]}</i>" in ev,
+           '<i aria-hidden="true">{icon}</i>' in ui, "<i>{icon}</i>" in ui),
+          (True, False, True, False))
+
+
+def test_visual_qa_feeds_phone_cards_tables_and_empties_line_up():
+    """D23: on Wallet Alerts' phone cards "13m ago" floated at a different x
+    on every card (its column is as wide as the outcome under it). D25: the
+    alert page's one-row wallet table hid Bought, Worth and Basis behind a
+    sideways scroll at 375. D26: the Command Centre's empty panels used two
+    styles, and Provider health's said "CHECKED provider calls, last hour"."""
+    css = _css_code()
+    ad = _tsx_code("dashboard/web/src/pages/AlertDetail.tsx")
+    ov = _tsx_code("dashboard/web/src/pages/Overview.tsx")
+    phone = css.split("@container evlist (max-width: 599px) {", 1)[1].split("\n}\n", 1)[0]
+    check("D23: the phone card's time is pinned right like its figure",
+          ".ev-c-aux, .ev-c-when { text-align: right; }" in phone, True)
+    wal = ad.split('<Panel title="Wallets on this alert">', 1)[1].split("</Panel>", 1)[0]
+    check("D25: three columns, the labels under the name, the basis under the worth",
+          ('head={["Wallet", "Bought", "Worth"]}' in wal, '"Labels"' in wal, '"Basis"' in wal,
+           'className="ad-wal-tags"' in wal, 'className="ad-basis"' in wal),
+          (True, False, False, True, True))
+    check("D26: the all-clear is the shared block; the check line is a sentence",
+          ('<p className="empty ok">Nothing is degraded or blocked.</p>' in ov,
+           '<EmptyBlock title="Nothing is degraded or blocked."' in ov,
+           'checked="provider calls, last hour"' in ov,
+           'checked="every provider call made in the last hour"' in ov),
+          (False, True, False, True))
+
+
+def test_visual_qa_feeds_tracked_rows_and_tiles_say_what_they_mean():
+    """D8, D9, D11, D15, D16, D17 of the 2026-10-15 visual QA, Tracked Alerts
+    and the feeds beside it."""
+    import re
+    web = "dashboard/web/src/pages"
+    ta = _tsx_code(f"{web}/TrackedAlerts.tsx")
+    ef = _tsx_code("dashboard/web/src/components/EventFeed.tsx")
+    css = _css_code()
+    # D8: the hidden "only" button took its width inside the wallet cell.
+    who = ta.split("who: ", 1)[1].split("why:", 1)[0]
+    aux = ta.split("aux: wallet !== r.wallet ? (", 1)[1].split(") : null,", 1)[0]
+    check("D8: 'only' is the row's trailing action, never inside the wallet cell",
+          ("ev-only" in who, "more={" in who, 'className="ghost tiny ev-only"' in aux),
+          (False, False, True))
+    check("D8: 'on TOKEN · CHAIN' is one unit that wraps whole",
+          ('<span className="ev-who-t">' in ef, ".ev-who-t {" in css), (True, True))
+    # D9: "Settling 1" over a card whose row said the outcome was lost.
+    check("D9: PENDING is 'Not settled', the word its rows use",
+          ('["PENDING", "Not settled", "warn",' in ta, '"Settling"' in ta), (True, False))
+    # D11: "good wallet · under the rule" in amber on dozens of rows.
+    good = ef.split("export function GoodWord(", 1)[1].split("\n}\n", 1)[0]
+    check("D11: a lapsed Good wallet is said in words, quietly, with its rule on hover",
+          ("lapsed Good wallet" in good, "good wallet · under the rule" in good,
+           'className="warn"' in good, "no longer meets the Good-wallet rule" in good,
+           bool(re.search(r"\.ev-good\.lapsed \{[^}]*color: var\(--muted\)", css)),
+           ".ev-good { white-space: nowrap; }" in css),
+          (True, False, False, True, True, True))
+    # D15: the history caveat under a filter that was the real cause, and
+    # chain tabs that could never match a card.
+    empty = ta.split("<EmptyBlock", 1)[1].split("/>", 1)[0]
+    check("D15: a filtered empty list blames the filters, the caveat only an empty store",
+          ("why={filtered" in empty,
+           '"The cards were read; none meets every filter above. Clear one to widen the list."' in empty),
+          (True, True))
+    check("D15: the chain strip offers only chains where a tracked card can fire",
+          '<ChainTabs feature={evmWallet ? undefined : "track_alerts"} />' in ta, True)
+    # D16: every filter twice, the lit control and a removable chip.
+    cf = _tsx_code("dashboard/web/src/components/ClearFilters.tsx")
+    check("D16: ClearFilters draws no chip for a filter its own control shows",
+          ("const chips = active.filter(([k]) => !shown.includes(k));" in cf,
+           "{chips.map(([k, v]) => {" in cf, "{active.map(([k, v]) => {" in cf), (True, True, False))
+    al, alpha = _tsx_code(f"{web}/Alerts.tsx"), _tsx_code(f"{web}/Alpha.tsx")
+    check("D16: the three feeds say which of their filters show themselves",
+          ('shown={["chain", "type", "outcome", "range"]}' in al,
+           "shown={FILTER_KEYS}" in alpha, "shown={FILTER_KEYS}" in ta), (True, True, True))
+    # D17: "TOTAL P&L $9.8K" over "2 open position(s) unpriced".
+    hist = ta.split("function WalletHistory(", 1)[1].split("\n}\n", 1)[0]
+    check("D17: no total over an unpriced position; open value is a floor that says so",
+          ('value={unpriced ? "—" : usd(last?.total_pnl_usd ?? null)}' in hist,
+           "unpriced, so no total" in hist, "at least ${usd(last.value_usd)}" in hist,
+           "open position(s) unpriced" in hist), (True, True, True, False))
+    check("D17: entries are named for what they count, never the ledger's 'open'",
+          ('label="Entries while tracked"' in hist, "not exited" in hist,
+           '`${num(s.open)} open ·' in hist), (True, True, False))
+    check("D17: a partial day is a gap in the total line, never the partial sum",
+          "(day?.unvalued_positions ?? 0) > 0 ? { x: p.x, y: null } : p" in hist, True)
+
+
+def test_visual_qa_the_alert_page_explains_its_empties_and_its_verdict():
+    """D12-D14 of the 2026-10-15 visual QA, /admin/alerts/4. The Wallet
+    outcome was four dashes with no reason, alone in the left half; a raw
+    lower-case diagnostic ("no intelligence snapshot was stored ...") sat
+    across the page above the wallets; the Postmortem's header said "outcome
+    was not poor" over "insufficient data -- 1 horizon(s) measured"."""
+    ad = _tsx_code("dashboard/web/src/pages/AlertDetail.tsx")
+    fold = ad.split('<details className="run-more">', 1)[1]
+    check("D13: the snapshot note is in the collapsed details, not the main flow",
+          ('className="gap-note"' in ad, "{a.intel_note}." in ad,
+           "{!i && <p className=\"muted small\">{sentence(a.intel_note)}</p>}" in fold),
+          (False, False, True))
+    outcomes = ad.split('<div className="grid two top">', 1)[1].split("\n            </div>\n", 1)[0]
+    check("D12/D14: market and wallet outcome side by side, at their own heights",
+          ('<Panel title="Market outcome"' in outcomes, '<Panel title="Wallet outcome"' in outcomes,
+           "Postmortem" in outcomes, ".grid.top { align-items: start; row-gap: 0; }" in _css_code()),
+          (True, True, False, True))
+    wallet = outcomes.split('<Panel title="Wallet outcome"', 1)[1]
+    check("D12: a wallet outcome with nothing measured says which empty it is",
+          ('<EmptyBlock title="Not measured yet."' in wallet,
+           '<EmptyBlock title="The buyer\'s moves could not be read."' in wallet,
+           "if (!o.outcome || !w || !w.checkpoints)" in wallet), (True, True, True))
+    check("D14: the postmortem's title is its name; its verdict is the evidence's line",
+          ('<Panel title="Postmortem" note={a.postmortem.note}>' in ad,
+           "outcome was not poor" in ad,
+           '<p className="pm-verdict">{postmortemLine(a.postmortem)}</p>' in ad),
+          (True, False, True))
+    line = ad.split("function postmortemLine(", 1)[1].split("\n}\n", 1)[0]
+    check("D14: 'not poor' only once the 24h reading that could make it poor is in",
+          ("if (o?.pct_24h == null)" in line, "Not judged yet: the 24h reading is not in" in line,
+           line.index("if (o?.pct_24h == null)") < line.index("`Not a poor outcome")),
+          (True, True, True))
 
 
 @_restores_ops_env
@@ -49231,6 +49530,40 @@ def test_a_one_time_backfill_runs_on_both_backends_and_only_once():
     check("and a second migrate repeats none of them",
           migrate.migrate().get("backfills"), 0)
 
+
+def test_visual_qa_the_command_centre_says_one_failure_once_and_never_unknown_while_loading():
+    """The 2026-10-15 visual QA of the feeds, D2 and D3. While /command
+    loaded, Active watches, Alerts 24h, Interesting wallets and Tracking each
+    showed an UNKNOWN badge -- a verdict about the data, not a loading state.
+    And one failed /command read printed "Could not reach the server" SEVEN
+    times: the page's block, then once inside every panel riding the same
+    read, each with its own Retry and an error pill in its header. The panel
+    LAYOUT is the owner's (dashboard.md): only the state blocks change."""
+    import io
+    import re
+    ov = _tsx_code("dashboard/web/src/pages/Overview.tsx")
+    check("the page knows when its one read failed with nothing to show",
+          ("const down = d === null && !!live.error;" in ov,
+           "const alertsDown = down && alerts.data === null && !!alerts.error;" in ov),
+          (True, True))
+    panels = re.findall(r"<Panel title=\{TITLES\.(\w+)\}([^>]*?)>", ov, flags=re.S)
+    rides = {k: a for k, a in panels if k in ("wallets", "warnings", "providers",
+                                             "activity", "alpha")}
+    check("every panel that rides /command drops its pill when the page is down",
+          sorted(k for k, a in rides.items() if "live={down ? undefined : live}" in a),
+          ["activity", "alpha", "providers", "wallets", "warnings"])
+    check("and says one quiet line instead of a second copy of the failure",
+          (ov.count("{down ? notLoaded : <Body live={live}"),
+           "{alertsDown ? notLoaded : <Body live={alerts}" in ov,
+           "Not loaded: the Command Centre's read failed (see above)." in ov),
+          (5, True, True))
+    check("the page's one Retry re-reads both reads",
+          '<Body live={{ ...live, reload: retryAll }} what="the Command Centre">' in ov, True)
+    check("no tile turns 'not loaded yet' into UNKNOWN",
+          (len(re.findall(r"value=\{<Metric value=\{d\?\.", ov)), ov.count(" : pending}")),
+          (0, 5))
+
+
 def test_the_command_centre_shows_real_numbers_and_asks_for_what_it_shows():
     """Four findings from the audit of the home page, all of the same
     shape: a number or a sentence that was not about the thing beside it.
@@ -49283,10 +49616,12 @@ def test_the_command_centre_shows_real_numbers_and_asks_for_what_it_shows():
 
     # 1. THE TILE READS A COUNT.
     page = open("dashboard/web/src/pages/Overview.tsx", encoding="utf-8").read()
+    # (Drawn "…" until /command answers -- UNKNOWN is a verdict, not a
+    # loading state: the 2026-10-15 visual QA, D2.)
     check("the tile reads the suggested count",
-          "value={<Metric value={d?.counts?.suggested} />}" in page, True)
+          "value={d ? <Metric value={d.counts?.suggested} /> : pending}" in page, True)
     check("and not the length of a capped list",
-          "value={<Metric value={d?.candidates?.length} />}" in page, False)
+          "candidates?.length} />" in page or "candidates.length} />" in page, False)
     check("which the server supplies", "suggested" in
           inspect.getsource(__import__("services.wallet_intel",
                                        fromlist=["x"]).counts), True)

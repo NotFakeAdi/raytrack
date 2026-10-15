@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.454",
+        "headline": "Alert pages: clearer pages, outcomes and charts",
+        "fixed": [
+            "Wallet Alerts and Tracked Alerts page through only what was actually read, with the pager at the foot of long lists too; a failed read is said once with one Retry.",
+            "Alert types read as words everywhere (including the Command Centre). Only the time checkpoints that are really measured are offered, the signal chart has a legend and a scale, and the outcome of an alert says which kind of empty it is when nothing is measured yet.",
+            "A postmortem only judges an alert once its 24-hour reading is in. Totals are never added up over unpriced positions; open value says \"at least\".",
+        ],
+    },
+    {
         "version": "2026.09.25.453",
         "headline": "Wallet pages: no more contradictions between figures",
         "fixed": [

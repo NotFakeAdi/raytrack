@@ -125,6 +125,16 @@ function WalletHistory({ chain, wallet }: { chain: string; wallet: string }) {
         {(h) => {
           const last = h.series.length ? h.series[h.series.length - 1] : null;
           const s = h.summary;
+          // A SUM OVER THE PRICED POSITIONS IS NOT A TOTAL (the 2026-10-15
+          // visual QA, D17): "TOTAL P&L $9.8K" over "2 open position(s)
+          // unpriced". An unpriced bag's P&L can be a loss, so the partial
+          // sum is not even a floor -- no total, the partial one hover away,
+          // as on Tracked Wallets. Open value IS a floor (a bag is worth at
+          // least nothing): "at least", saying how many it covers.
+          const unpriced = last?.unvalued_positions ?? 0;
+          const valued = last?.valued_positions ?? null;
+          const openN = valued != null ? valued + unpriced : last?.open_positions ?? null;
+          const ofOpen = `${num(unpriced)}${openN != null ? ` of ${num(openN)}` : ""} open position${(openN ?? unpriced) === 1 ? "" : "s"}`;
           return (
             <>
               <div className="ta-who">
@@ -151,15 +161,31 @@ function WalletHistory({ chain, wallet }: { chain: string; wallet: string }) {
               <SummaryRow label="This wallet at a glance" min={140}>
                 <SummaryTile label="Realised P&L" value={usd(last?.realised_usd ?? null)}
                       basis={last ? `on ${new Date(last.day * 1000).toLocaleDateString()}` : "no daily snapshot yet"} />
-                <SummaryTile label="Total P&L" value={usd(last?.total_pnl_usd ?? null)}
-                      basis={last?.unvalued_positions
-                        ? `${num(last.unvalued_positions)} open position(s) unpriced`
+                <SummaryTile label="Total P&L" value={unpriced ? "—" : usd(last?.total_pnl_usd ?? null)}
+                      basis={unpriced
+                        ? <span title={last?.total_pnl_usd != null
+                            ? `A partial sum would read ${usd(last.total_pnl_usd)}: it covers only the priced open positions, so it is not shown as a total.`
+                            : undefined}>
+                            {ofOpen} unpriced, so no total
+                          </span>
                         : undefined} />
-                <SummaryTile label="Open value" value={usd(last?.value_usd ?? null)} />
+                <SummaryTile label="Open value"
+                      value={last?.value_usd == null ? "—"
+                        : unpriced ? `at least ${usd(last.value_usd)}` : usd(last.value_usd)}
+                      basis={unpriced && valued != null
+                        ? (valued
+                          ? `on ${num(valued)} of ${num(valued + unpriced)} open positions priced`
+                          : `none of the ${num(unpriced)} open position${unpriced === 1 ? "" : "s"} priced`)
+                        : undefined} />
                 <SummaryTile label="Win rate (closed)"
                       value={last?.win_rate_pct == null ? "—" : `${num(last.win_rate_pct, 1)}%`} />
-                <SummaryTile label="Entries" value={num(s.total)}
-                      basis={s.total ? `${num(s.open)} open · ${num(s.hit_2x)} reached 2x` : "none recorded yet"} />
+                {/* ENTRIES ARE THE POSITIONS OPENED WHILE TRACKED (the
+                    entry outcomes), not the ledger's open positions: "1
+                    open" beside "2 open positions" read as a contradiction
+                    (D17). Named for what it counts; "not exited", never the
+                    ledger's word "open". */}
+                <SummaryTile label="Entries while tracked" value={num(s.total)}
+                      basis={s.total ? `${num(s.open)} not exited · ${num(s.hit_2x)} reached 2x` : "none recorded yet"} />
                 <SummaryTile label="Best peak" value={times(s.best_peak)}
                       basis={s.unmeasured ? `${num(s.unmeasured)} entr${s.unmeasured === 1 ? "y" : "ies"} never priced after the buy` : undefined} />
               </SummaryRow>
@@ -173,8 +199,15 @@ function WalletHistory({ chain, wallet }: { chain: string; wallet: string }) {
                 series={[
                   { key: "realised", label: "Realised P&L", tone: "accent",
                     points: daily(h.series, "realised_usd") },
-                  { key: "total", label: "Total P&L", tone: "ok",
-                    points: daily(h.series, "total_pnl_usd") },
+                  // A day with an unpriced position has no total (D17): a
+                  // gap, like a day with no row -- never the partial sum.
+                  { key: "total", tone: "ok",
+                    label: h.series.some((r) => (r.unvalued_positions ?? 0) > 0)
+                      ? "Total P&L (fully priced days)" : "Total P&L",
+                    points: daily(h.series, "total_pnl_usd").map((p) => {
+                      const day = h.series.find((r) => r.day === p.x);
+                      return (day?.unvalued_positions ?? 0) > 0 ? { x: p.x, y: null } : p;
+                    }) },
                 ]} />
 
               <h4 className="ta-sub">Entries</h4>
@@ -242,12 +275,18 @@ type Feed = Omit<TrackedAlertFeed, "rows"> & {
   problems_error?: boolean;
 };
 
-/** The delivery tiles: the `state` filter's values, in the reader's words. */
+/** The delivery tiles: the `state` filter's values, in the reader's words.
+ *  PENDING is "Not settled", the word its rows use once a claim is old
+ *  (`tracked_feed.delivery`): "Settling" promised a send in progress over a
+ *  card claimed hours ago whose row said the outcome was lost (the
+ *  2026-10-15 visual QA, D9). A claim seconds old is not settled either --
+ *  its row says "Sending". */
 const DELIVERY: [string, string, Tone, string][] = [
   ["SENT", "Delivered", "ok", "Reached the room"],
   ["SUPPRESSED", "Not sent", "muted", "A rule held it back (a bar, a cooldown, a pause)"],
   ["FAILED", "Failed", "bad", "Telegram refused it or did not answer"],
-  ["PENDING", "Settling", "warn", "Claimed, and Telegram's answer is not recorded yet"],
+  ["PENDING", "Not settled", "warn",
+   "Claimed, and no answer from Telegram is recorded: being sent right now, or, after ten minutes, the outcome was lost (the process stopped before it was written)"],
 ];
 
 /** WHY IT MATTERS, in one line: the size (or value), the market, the
@@ -332,7 +371,7 @@ export default function TrackedAlerts() {
   const [chain] = useUrlState<string>("chain", "");
   const [range, setRange] = useUrlState<string>("range", "", RANGES.map(([k]) => k));
   const [wallet, walletTyped, setWalletTyped, setWallet] = useTyped("wallet");
-  const [token, tokenTyped, setTokenTyped] = useTyped("token");
+  const [token, tokenTyped, setTokenTyped, setToken] = useTyped("token");
   const [offset, setOffset] = useUrlNumber("offset", 0);
 
   const q = new URLSearchParams({ limit: String(PAGE) });
@@ -369,6 +408,22 @@ export default function TrackedAlerts() {
   // Half a pasted address is a filter still being typed, not a wallet.
   const whole = /^0x[0-9a-fA-F]{40}$/.test(wallet) || /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet);
   const filtered = !!(kind || state || chain || wallet || token || range);
+  // THE PAGER COUNTS CARDS THAT WERE READ (the 2026-10-15 visual QA, D1):
+  // before the feed answered, and after it failed or refused, it read
+  // "1–50 of more" with Next enabled over the skeleton or the failure. And
+  // it is at the foot of the list too (D10): fifty cards are ~4,800px.
+  const pager = feed ? (
+    <Pager offset={offset} limit={PAGE} total={feed.total ?? null} onOffset={setOffset} />
+  ) : null;
+  const morePages = !!feed && (offset > 0 || (feed.total != null
+    ? feed.total > PAGE : feed.rows.length >= PAGE));
+  // A CHAIN TAB IS A CHAIN WHOSE CARDS CAN EXIST (D15): tracked-wallet
+  // cards fire only where a tracked wallet is streamed (`track_alerts`,
+  // Solana); EVM wallets are saved, not streamed, so ETHEREUM / BASE / BNB
+  // / ROBINHOOD tabs could never match a card. With one chain there is no
+  // strip at all (ChainTabs). An EVM wallet in the filter is the exception:
+  // its history below is per chain, so every chain is offered to pick one.
+  const evmWallet = wallet.toLowerCase().startsWith("0x");
 
   return (
     <>
@@ -386,26 +441,41 @@ export default function TrackedAlerts() {
       <FeedTiles groups={[
         { label: "What happened", value: kind, onPick: setKind, tiles: kindTiles },
         { label: "Delivery", value: state, onPick: setState, tiles: stateTiles,
-          note: "Delivered reached the room. Not sent: a rule held it back. Failed: Telegram refused it or did not answer — the reason and what to do are on the row." },
+          note: "Delivered reached the room. Not sent: a rule held it back. Failed: Telegram refused it or did not answer — the reason and what to do are on the row. Not settled: claimed, and Telegram's answer was never recorded." },
       ]} />
 
       {/* One row of labelled controls (the review: "the existing filters
           ... as one tidy row"); it wraps, never scrolls, on a narrow page. */}
       <div className="filters">
         <div className="filter-row">
-          <ChainTabs />
+          <ChainTabs feature={evmWallet ? undefined : "track_alerts"} />
           <Segmented label="Time" value={range} onChange={setRange} options={RANGES} />
           <label className="ta-filter">
             <span>Wallet</span>
             <input value={walletTyped} placeholder="any wallet" aria-label="Filter by wallet address"
                    onChange={(e) => setWalletTyped(e.target.value)} />
+            {/* The box's own clear, now that no chip repeats its value. */}
+            {walletTyped && (
+              <button type="button" className="ghost tiny" aria-label="Clear the wallet filter"
+                      title="Clear the wallet filter"
+                      onClick={() => { setWalletTyped(""); setWallet(""); }}>×</button>
+            )}
           </label>
           <label className="ta-filter">
             <span>Token</span>
             <input value={tokenTyped} placeholder="any token (CA)" aria-label="Filter by token contract address"
                    onChange={(e) => setTokenTyped(e.target.value)} />
+            {tokenTyped && (
+              <button type="button" className="ghost tiny" aria-label="Clear the token filter"
+                      title="Clear the token filter"
+                      onClick={() => { setTokenTyped(""); setToken(""); }}>×</button>
+            )}
           </label>
-          <ClearFilters keys={FILTER_KEYS} labels={{ state: "delivery", kind: "category" }} />
+          {/* Every filter here shows its value in its own control (a lit
+              tile, tab or segment, a filled box), so no chip repeats it
+              (D16): only Clear all, once two are set. */}
+          <ClearFilters keys={FILTER_KEYS} shown={FILTER_KEYS}
+                        labels={{ state: "delivery", kind: "category" }} />
         </div>
       </div>
 
@@ -419,7 +489,7 @@ export default function TrackedAlerts() {
           each one a filter (Track A, 2026-10-14). */}
       <Panel
         title="Cards"
-        actions={<Pager offset={offset} limit={PAGE} total={live.data?.total ?? null} onOffset={setOffset} />}
+        actions={pager}
       >
         <Body live={live} rows={8} what="the tracked cards">
           {(raw) => {
@@ -440,35 +510,44 @@ export default function TrackedAlerts() {
                   ),
                   what: <WhatTag label={r.kind_label} tone={KIND_TONE[r.kind] ?? TONE[r.group] ?? "muted"}
                                  title={r.categories.length ? `fired: ${r.categories.join(", ")}` : undefined} />,
-                  // "only" sits right after the wallet's name, in the cell's
-                  // own flow: after the whole cell it wrapped onto a line of
-                  // its own once the list's cells could narrow.
-                  who: (
-                    <WhoCell chain={r.chain} wallet={r.wallet} token={r.token} symbol={r.symbol} from="tracked"
-                             more={wallet !== r.wallet ? (
-                               <button className="ghost tiny ev-only" title="Only this wallet's cards"
-                                       onClick={() => setWallet(r.wallet)}>only</button>
-                             ) : null} />
-                  ),
+                  who: <WhoCell chain={r.chain} wallet={r.wallet} token={r.token} symbol={r.symbol} from="tracked" />,
                   why: <WhyCell r={r} />,
                   delivery: r.delivery
                     ? <DeliveryCell d={r.delivery} room={r.room_label} />
                     : <span className="ta-status">{r.status} · {r.room_label}</span>,
+                  // "only" is the row's trailing action (the 2026-10-15
+                  // visual QA, D8). Inside the wallet cell its hidden
+                  // button still took its width: a gap of nothing between
+                  // the name and "on TOKEN", the "on" at a different x on
+                  // every row, the chain pill pushed under nicknamed
+                  // wallets, and at 768 "on TRK0 · SOLANA" floated under
+                  // the Delivery header. Alpha, with no button, was tight.
+                  aux: wallet !== r.wallet ? (
+                    <button className="ghost tiny ev-only" title="Only this wallet's cards"
+                            onClick={() => setWallet(r.wallet)}>only</button>
+                  ) : null,
                 };
               })}
             />
           ) : (
             // The shared empty block (the 2026-10-14 UX brief): what was
             // looked at, and why nothing is there.
+            // The why names the CAUSE (the 2026-10-15 visual QA, D15): with
+            // filters set, cards ARE stored and the filters are why none
+            // show -- the history caveat sent the reader looking for a
+            // storage gap that was not there. It stays for an empty store.
             <EmptyBlock
               title={filtered ? "No card matches these filters." : "No tracked-wallet card recorded yet."}
               checked={filtered ? "every stored tracked card, with the filters above"
                 : "every stored tracked card, in every room"}
-              why="Cards are recorded from this release on; earlier tracked cards were never stored, so they cannot be listed. Each new card a tracked wallet raises appears here in its category, in every room it reached, or with the reason it was not sent."
+              why={filtered
+                ? "The cards were read; none meets every filter above. Clear one to widen the list."
+                : "Cards are recorded from this release on; earlier tracked cards were never stored, so they cannot be listed. Each new card a tracked wallet raises appears here in its category, in every room it reached, or with the reason it was not sent."}
               at={live.updatedAt} />
           );
           }}
         </Body>
+        {morePages && <div className="table-foot ev-foot">{pager}</div>}
       </Panel>
     </>
   );

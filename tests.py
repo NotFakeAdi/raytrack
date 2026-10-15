@@ -37829,10 +37829,18 @@ def test_owner_wallet_alerts_tiles_count_what_they_filter_and_each_alert_names_i
         restore_env()
 
     page = io.open("dashboard/web/src/pages/Alerts.tsx", encoding="utf-8").read()
-    check("the page leads with the strip, every tile a filter on the server's counts",
-          ("<FeedTiles groups={[" in page, "t?.types_total" in page,
+    # Changed 2026-10-15 (the redesign override, redesign_brief.md: "severity
+    # / kind tiles first ... filters as labelled dropdown fields"): the strip
+    # of two tile groups is the OUTCOME status row (`StatusTiles`) above the
+    # list and the TYPE distribution card beside it (`Breakdown`) -- each
+    # still a filter on the server's counts.
+    check("the page leads with the outcome tiles; the types are a card beside the list; "
+          "every tile a filter on the server's counts",
+          ("<StatusTiles {...outcomeGroup} />" in page,
+           '<Breakdown title="By type" {...typeGroup}' in page, "t?.types_total" in page,
            "t?.outcomes.positive" in page, "onPick: setKind" in page,
-           "onPick: setOutcome" in page), (True, True, True, True, True))
+           "onPick: setOutcome" in page, page.index("<StatusTiles") < page.index("<EventList")),
+          (True,) * 7)
     check("the horizon is always sent, so the outcome tiles count the column on screen",
           ('q.set("horizon", horizon);' in page,
            'if (outcome) { q.set("outcome", outcome); q.set("horizon", horizon); }' in page),
@@ -37841,8 +37849,11 @@ def test_owner_wallet_alerts_tiles_count_what_they_filter_and_each_alert_names_i
           ("<WhatTag" in page, "<WhoCell" in page, "<WhyCell a={a} />" in page,
            "<DeliveryCell d={a.delivery} />" in page), (True, True, True, True))
     detail = io.open("dashboard/web/src/pages/AlertDetail.tsx", encoding="utf-8").read()
+    # Changed 2026-10-15 (the redesign override, "a clear outcome card"):
+    # the summary card's outcome tile draws a chip per SAMPLED horizon, so
+    # it is handed the page's list of them.
     check("the alert's page opens on one summary card: measured figures, why, who, delivery",
-          ("<AlertSummary a={a} />" in detail, "{buy != null && (" in detail,
+          ("<AlertSummary a={a} shown={shown} />" in detail, "{buy != null && (" in detail,
            "Why it matters" in detail, "<DeliveryCell d={a.delivery} />" in detail,
            '<details className="run-more">' in detail), (True, True, True, True, True))
 
@@ -48147,10 +48158,15 @@ def test_owner_every_tracked_card_says_where_it_went_and_what_to_do_when_it_fail
 
     page = io.open("dashboard/web/src/pages/TrackedAlerts.tsx", encoding="utf-8").read()
     kit = io.open("dashboard/web/src/components/EventFeed.tsx", encoding="utf-8").read()
-    check("the page leads with the strip, each tile a filter on the server's counts",
-          ("<FeedTiles groups={[" in page, "feed?.kind_counts" in page,
-           "feed?.state_counts" in page, "onPick: setKind" in page,
-           "onPick: setState" in page), (True, True, True, True, True))
+    # Changed 2026-10-15 (the redesign override, redesign_brief.md): the
+    # strip is the DELIVERY status row (`StatusTiles`, colour carrying the
+    # state) and the CATEGORY distribution card beside the list.
+    check("the page leads with the delivery tiles; the categories are a card beside the "
+          "list; each a filter on the server's counts",
+          ("<StatusTiles {...stateGroup} />" in page,
+           '<Breakdown title="By category" {...kindGroup}' in page,
+           "feed?.kind_counts" in page, "feed?.state_counts" in page,
+           "onPick: setKind" in page, "onPick: setState" in page), (True,) * 6)
     check("then the problems box, which shows the failed cards on demand",
           ("<Problems d={feed}" in page, 'setState("FAILED")' in page,
            "Show failed cards" in page), (True, True, True))
@@ -48158,8 +48174,10 @@ def test_owner_every_tracked_card_says_where_it_went_and_what_to_do_when_it_fail
           ("<EventList" in page, "<WhatTag" in page, "<WhoCell" in page,
            "<WhyCell r={r} />" in page, "<DeliveryCell d={r.delivery}" in page),
           (True, True, True, True, True))
+    # Changed 2026-10-15 (the feeds review, D2): a card clamps the action to
+    # one line, so the whole of it is the span's hover.
     check("the action is drawn and the stored text sits behind a hover",
-          ("{d.action && <span className=\"ev-deliv-act\">" in kit,
+          ("{d.action && <span className=\"ev-deliv-act\" title={d.action}>" in kit,
            "{d.detail && (" in kit and "<Tip className=\"ev-raw\"" in kit),
           (True, True))
 
@@ -48192,36 +48210,54 @@ def test_owner_the_event_feeds_fit_every_width_and_every_row_shows_its_why_and_d
           ("container: evlist / inline-size" in block,
            re.search(r"@container page[^{]*\{[^}]*\.ev-list", css) is None),
           (True, True))
-    cells = dict(re.findall(r"\.ev-c-(\w+) \{[^}]*?flex: ([^;]+);", block))
-    check("every column is a flex cell", sorted(cells),
-          ["aux", "deliv", "what", "when", "who", "why"])
-    min0 = {s: bool(re.search(r"\.ev-c-" + s + r" \{[^}]*min-width: 0", block)) for s in cells}
-    check("no column has a content minimum", [s for s, ok in min0.items() if not ok], [])
-    grow = {s: f.split() for s, f in cells.items()}
-    flexible = sorted(s for s, (_g, _sh, basis) in grow.items() if basis == "0")
-    check("who, why and delivery share what is left FROM ZERO",
-          flexible, ["deliv", "who", "why"])
-    aux = max(float(v) for v in re.findall(r"--ev-aux: ([\d.]+)px", block))
-    fixed = {s: (aux if "--ev-aux" in b else float(b.rstrip("px")))
-             for s, (_g, shrink, b) in grow.items() if s not in flexible and shrink == "0"}
-    check("the fixed columns are when, what and the trailing figure",
-          sorted(fixed), ["aux", "what", "when"])
-    gap = token(re.search(r"\.ev-list > li \{[^}]*gap: [\w.]+ var\(--([\w-]+)\)", block).group(1))
-    pad = token("panel-pad")
+    # Changed 2026-10-15 (the redesign override, redesign_brief.md: "the
+    # event feed as calm rows or cards"), and again the same day (the feeds
+    # review, D2: a fixed 216px delivery and 64px trailing track left the
+    # content ~300px at 1440, every event 110-154px, two on a screen): each
+    # event is a TWO-LINE card on the LIST's columns (`subgrid`) -- the
+    # content column shares what is left from zero (`minmax(0, 1fr)`), the
+    # delivery column is as wide as the page's widest delivery up to a cap
+    # (`fit-content`), the figure's its widest figure -- with a narrower
+    # list's caps and ONE phone card. The arithmetic is the same guarantee:
+    # at the narrowest width the row applies, the CAPPED tracks, gaps and
+    # room leave the content column real width.
+    cells = re.findall(r"\.(ev-c-\w+|ev-l[12]) \{([^}]*)\}", block)
+    check("every slot can narrow",
+          sorted(c for c, body in cells if "min-width: 0" in body),
+          ["ev-c-aux", "ev-c-deliv", "ev-c-what", "ev-c-when", "ev-c-who", "ev-c-why", "ev-l1", "ev-l2"])
+    lst = re.search(r"\.ev-list \{([^}]*)\}", block).group(1)
+    cols = re.search(r"grid-template-columns: ([^;]+);", lst).group(1)
+    check("the content column shares from zero; delivery is capped at its widest, the figure its own",
+          cols, "[main] minmax(0, 1fr) [deliv] fit-content(var(--ev-deliv)) [aux] auto [end]")
+    row = re.search(r"\.ev-list > li \{([^}]*)\}", block).group(1)
+    check("each card takes the list's columns, so delivery and the figure share one x down the list",
+          ("grid-template-columns: subgrid" in row, "grid-column: 1 / -1" in row), (True, True))
+    caps = [float(v) for v in re.findall(r"--ev-deliv: ([\d.]+)px", block)]
+    gaps = [token(g) for g in re.findall(r"column-gap: var\(--([\w-]+)\)", block)]
+    li_pad = float(re.search(r"padding: \d+px (\d+)px", row).group(1))
     queries = sorted(int(n) for n in re.findall(r"@container evlist \(max-width: (\d+)px\)", block))
-    check("three layouts: one line, two lines, a card", len(queries), 2)
-    one_line = sum(fixed.values()) + 5 * gap + 2 * pad
-    two_line_first = fixed["when"] + fixed["what"] + 2 * gap + 2 * pad
-    check("one line fits wherever it applies: the fixed widths, gaps and padding",
-          (one_line <= queries[1] + 1, two_line_first <= queries[0] + 1),
-          (True, True))
+    check("three layouts: the card row, a narrower list's cap, and the phone card",
+          queries, [599, 700])
+    # The widest cap and gap, and a 128px figure (Wallet Alerts' "Not
+    # measured" over its peak), at 600px -- the narrowest the row applies.
+    fixed = max(caps) + 128 + 2 * max(gaps) + 2 * li_pad
+    check("at 600px the capped tracks, gaps and room leave the content column 160px or more",
+          600 - fixed >= 160, True)
     card = block.split(f"@container evlist (max-width: {queries[0]}px)", 1)[1].split("\n}", 1)[0]
-    check("the card stacks what, who, why and delivery in a column that can narrow",
-          ("display: grid" in card, "minmax(0, 1fr)" in card,
-           '"what when" "who who" "why why" "deliv aux"' in card), (True, True, True))
-    check("EventList renders the classes the stylesheet sizes, and the break it wraps at",
-          ('className={`ev-c-${slot}`}' in kit, 'className="ev-br"' in kit,
-           'className={`ev-list aux-${aux}`}' in kit), (True, True, True))
+    check("the phone card stacks what (the time top right), who, why, then delivery and the figure",
+          ("grid-template-columns: minmax(0, 1fr) auto;" in card,
+           ".ev-l1, .ev-l2 { display: contents; }" in card,
+           ".ev-c-who { grid-column: 1 / -1; grid-row: 2; }" in card,
+           ".ev-c-why { grid-column: 1 / -1; grid-row: 3; }" in card,
+           ".ev-c-deliv { grid-column: 1; grid-row: 4;" in card), (True,) * 5)
+    check("EventList renders the classes the stylesheet sizes, and closes a hidden track",
+          ('className={`ev-c-${slot}`}' in kit, 'className={`ev-list aux-${aux}${closed}`}' in kit,
+           '<div className="ev-feed">' in kit,
+           ".ev-list.no-deliv { grid-template-columns: [main] minmax(0, 1fr) [aux] auto [end]; }" in block,
+           bool(re.search(r"\.ev-list:is\(\.no-aux, \.aux-overlay\) \{\s*grid-template-columns: "
+                          r"\[main\] minmax\(0, 1fr\) \[deliv\] fit-content\(var\(--ev-deliv\)\) \[end\]; \}",
+                          block))),
+          (True,) * 5)
 
     # (2) The only-button: revealed on the row EventList renders.
     check("no rule reaches for a table row that no longer exists",
@@ -48258,13 +48294,17 @@ def test_owner_the_event_feeds_fit_every_width_and_every_row_shows_its_why_and_d
 
     # Alpha: the delivery filter is the server's, the actions sit on the feed.
     ap = io.open("dashboard/web/src/pages/Alpha.tsx", encoding="utf-8").read()
-    head = ap.split('<div className="filters">', 1)[1].split("</details>", 1)[0]
+    # Changed 2026-10-15 (the redesign override): the floors and the order
+    # are labelled fields in the band, no fold; the feed's two actions are
+    # the page header's.
+    band = ap.split('<div className="filters feed-filters">', 1)[1].split('<div className="page-grid', 1)[0]
+    head = ap.split("<PageHeader", 1)[1].split("\n      />", 1)[0]
     check("Alpha sends the Delivery filter to the read and filters no rows itself",
           ('p.set("delivery", delivery)' in ap, ".filter((e) => !delivery" in ap,
            "live.data?.events_all" in ap), (True, False, True))
-    check("the filters are one row: Pause and Mark all reviewed are the feed's actions",
-          ("Mark all reviewed" in head, "Mark all reviewed" in ap.split('<Panel title="Feed"', 1)[1]),
-          (False, True))
+    check("the filters are one band of fields: Pause and Mark all reviewed are the page's actions",
+          ("Mark all reviewed" in band, "Mark all reviewed" in head, "setPaused(!paused)" in head),
+          (False, True, True))
     # Changed deliberately (the 2026-10-14 UX brief, adopt-wallets): the
     # refusal is the shared ReadFailedBlock (the server's reason, said as the
     # server's, and a Retry) and the class folds under the shared
@@ -48273,9 +48313,236 @@ def test_owner_the_event_feeds_fit_every_width_and_every_row_shows_its_why_and_d
           ('<ReadFailedBlock what="the alpha feed"' in ap,
            "<TechDetails text={live.data?.detail} />" in ap,
            'className="load-error"' in ap), (True, True, False))
-    check("the strip grows, each group by its tiles, so a wrapped row leaves no hole",
-          ("flexGrow: g.tiles.length" in kit,
-           bool(re.search(r"\.ev-tile \{[^}]*flex: 1 1 auto", css))), (True, True))
+    # Changed 2026-10-15 (the redesign override): one status row whose
+    # columns balance from its own width, the short last row growing.
+    check("the status row balances its columns, so a wrapped row leaves no hole",
+          ("setCols(Math.ceil(n / rows));" in kit,
+           bool(re.search(r"\.sv-row > \.sv-tile \{[^}]*flex: 1 1 calc", css))), (True, True))
+
+
+def test_redesign_feeds_lead_with_status_tiles_labelled_fields_and_event_cards():
+    """The redesign override (owner, 2026-10-15, redesign_brief.md): "The
+    result still looks like the same dense, dark, table-heavy internal
+    dashboard ... make visible structural changes". Alpha, Wallet Alerts and
+    Tracked Alerts now read like the SIEM reference (171.jpg): the STATUS of
+    the feed as big tiles whose colour carries it, filters as LABELLED
+    fields (172.jpg), the events as cards in a main column and the category
+    distribution in a side column -- with every count still the server's,
+    unknown still "—", and every filter, delivery reading and action kept."""
+    import re
+    from services import wallet_intel
+    kit = _tsx_code("dashboard/web/src/components/EventFeed.tsx")
+    css = _css_code()
+    tiles = kit.split("export function StatusTiles(", 1)[1].split("\n}\n", 1)[0]
+    check("a tile's share is of its group's total; All draws none; unknown is a dash, never 0",
+          ("const share = t.key ? shareOf(t.n, total) : null;" in tiles,
+           '{t.n == null ? "—" : num(t.n)}' in tiles,
+           "if (n == null || total == null || total <= 0) return null;" in kit),
+          (True, True, True))
+    check("a tile is a filter: pressing the lit one clears it, a disabled one says why",
+          ('onClick={() => onPick(on && t.key ? "" : t.key)}' in tiles,
+           "disabled={!!t.disabled} title={t.disabled ?? t.hint}" in tiles,
+           "{t.disabled ?? t.basis ??" in tiles), (True, True, True))
+    check("the press target covers the tile, so its (i) is still its own focus stop",
+          (".sv-hit::after { content: \"\"; position: absolute; inset: 0;" in css,
+           ".sv-tile .note-tip { position: relative; z-index: 1; }" in css), (True, True))
+    check("status colour is a token per tone; a category's mark is never a fill",
+          (".sv-tile.tone-ok { --sv-c: var(--ok); --sv-soft: var(--ok-soft); }" in css,
+           ".sv-tile.tone-bad { --sv-c: var(--bad); --sv-soft: var(--bad-soft); }" in css,
+           ".sv-icon.cat { background: var(--panel-2); }" in css), (True, True, True))
+    bd = kit.split("export function Breakdown(", 1)[1].split("\n}\n", 1)[0]
+    check("the breakdown card is a filter too, and Show all clears it",
+          ('onClick={() => onPick(on ? "" : t.key)}' in bd,
+           'onClick={() => onPick("")}>Show all</button>' in bd), (True, True))
+    check("the old strip is gone, not left beside the new one",
+          ("export function FeedTiles(" in kit, ".ev-tile {" in css, ".ev-tile-row" in css),
+          (False, False, False))
+
+    web = "dashboard/web/src/pages"
+    for page, card in (("Alpha", '<Breakdown title="Delivery"'),
+                       ("Alerts", '<Breakdown title="By type"'),
+                       ("TrackedAlerts", '<Breakdown title="By category"')):
+        src = _tsx_code(f"{web}/{page}.tsx")
+        band = src.split('<div className="filters feed-filters">', 1)[1].split('<div className="page-grid', 1)[0]
+        # Changed 2026-10-15 (the feeds review, D1): the side column is
+        # `.feed-side`, so it can pair its cards when stacked.
+        side = src.split('<aside className="feed-side">', 1)[1].split("</aside>", 1)[0]
+        check(f"{page}: status tiles, then the labelled fields, then the list beside its side column",
+              (src.index("<StatusTiles") < src.index('className="filters feed-filters"')
+               < src.index('<div className="page-grid with-side') < src.index("<EventList"),
+               card in side, "FeedTiles" in src),
+              (True, True, False))
+        check(f"{page}: every filter is a labelled field, never a segmented strip in the band",
+              ('<div className="lfields">' in band, '<label className="lfield">' in band,
+               "<Segmented" in band, "<label className=\"lfield\"><span>Chain" in band),
+              (True, True, False, False))
+    # A <label> forwards a click on its word to its first button: "Chain"
+    # wrapped round the strip would press All. And a strip that draws
+    # nothing (one chain) leaves no orphan word.
+    check("the chain strip's field is a div, and an empty field is not drawn",
+          ('<div className="lfield"><span>Chain</span>' in _tsx_code(f"{web}/Alerts.tsx"),
+           ".lfield:not(:has(> :nth-child(2))) { display: none; }" in css), (True, True))
+
+    ta = _tsx_code(f"{web}/TrackedAlerts.tsx")
+    check("Tracked Alerts: All cards in the delivery row is every state under the category, summed",
+          ("const allStates = sc ? Object.values(sc).reduce((a, b) => a + (b ?? 0), 0) : null;" in ta,
+           '{ key: "", label: "All cards", n: allStates,' in ta,
+           "total: allStates," in ta), (True, True, True))
+    # Changed 2026-10-15 (the feeds review, D2: above the list at 1440 the
+    # problems card pushed the first card to y=1170): the problems still
+    # come first -- at the top of the side column beside the list, above
+    # the list when stacked.
+    check("Tracked Alerts: the delivery problems lead: beside the cards, above them when stacked",
+          (ta.index("<Problems d={feed}") < ta.index('title="Cards"'),
+           '.ta-grid { grid-template-areas: "problems" "main" "side"; }' in css,
+           '.ta-grid { grid-template-areas: "main problems" "main side"; grid-template-rows: auto 1fr; }' in css),
+          (True, True, True))
+
+    # Alpha's bar is the SERVER's (assert the call): the card reads the
+    # thresholds the route sends, and a floor only ever raises one -- the
+    # read takes the larger, so the card does too.
+    ap = _tsx_code(f"{web}/Alpha.tsx")
+    api = io_read("dashboard/api.py")
+    intel = io_read("services/wallet_intel.py")
+    check("Alpha: the bar card reads the route's thresholds, a floor raising them as the read does",
+          ('"thresholds": {"min_signal": wallet_intel.ALPHA_MIN_SIGNAL,' in api,
+           "sig_floor = max(ALPHA_MIN_SIGNAL, float(min_signal)) if min_signal else None" in intel,
+           "max(ALPHA_MIN_WORTH_USD, float(min_worth or 0))" in intel,
+           "Math.max(th.min_signal, Number(minSignal) || 0)" in ap,
+           "Math.max(th.min_worth_usd, Number(minWorth) || 0)" in ap,
+           "usd(th.min_buy_usd)" in ap),
+          (True,) * 6)
+    check("Alpha: the thresholds are what the card prints them as",
+          (wallet_intel.ALPHA_MIN_SIGNAL, wallet_intel.ALPHA_MIN_BUY_USD,
+           wallet_intel.ALPHA_MIN_WORTH_USD), (70.0, 25_000.0, 100_000.0))
+    check("Alpha: Pause and Mark all reviewed stay, as the page header's actions",
+          ("setPaused(!paused)" in ap.split("<PageHeader", 1)[1].split("\n      />", 1)[0],
+           "reviewed.markAll" in ap.split("<PageHeader", 1)[1].split("\n      />", 1)[0]),
+          (True, True))
+    # The event cards: inset tiles, 8px apart, each its own surface.
+    block = css   # `_css_code` has no comments to split on
+    check("each event is a --panel-2 card at the popover radius, 8px apart",
+          (bool(re.search(r"\.ev-list \{[^}]*gap: var\(--sp-2\)", block)),
+           bool(re.search(r"\.ev-list > li \{[^}]*border-radius: var\(--r-pop\)", block)),
+           bool(re.search(r"\.ev-list > li \{[^}]*background: var\(--panel-2\)", block))),
+          (True, True, True))
+
+
+def test_feeds_review_tiles_fit_one_row_cards_are_two_lines_and_every_press_lands():
+    """The feeds review (2026-10-15, after the redesign): D1 at 1024 the
+    status tiles wrapped 3 + 2 and 2 x 2 (345px of tiles), the filter band
+    wrapped, no feed item was on the first screen, and the side cards came
+    after the whole feed one per row (Signal performance at y=7126); D2
+    every event card was 110-154px -- a fixed 216px delivery and 64px
+    trailing track left the content ~300px at 1440, two events on a screen,
+    the 48-event page 6430px, Tracked's first card at y=1170; D3 five phone
+    tiles took 426px; D4 the alert page drew "Max drawdown 0.0%" from ONE
+    reading as a peer of the peak, and the market card repeated the outcome
+    card's figures; D5 one Alpha list drew "what happened" three ways, a
+    kind in green; D6 "Show failed cards" changed nothing on screen."""
+    import math
+    import re
+    kit = _tsx_code("dashboard/web/src/components/EventFeed.tsx")
+    css = _css_code()
+    root = io_read("dashboard/web/src/styles.css").split(":root {", 1)[1].split("}", 1)[0]
+    web = "dashboard/web/src/pages"
+
+    # D1: the row measures itself into three sizes; COMPACT fits five tiles
+    # across a 680px row (a 1024 laptop beside the sidebar).
+    mins = dict((k, int(v)) for k, v in re.findall(
+        r"(\w+): (\d+)", kit.split("const TILE_MIN: Record<TileSize, number> = {", 1)[1].split("}", 1)[0]))
+    gap = float(re.search(r"--sp-3:\s*([\d.]+)px", root).group(1))
+    check("D1: three tile sizes from the row's own width; compact fits five across 680px",
+          ('const sizeOf = (w: number): TileSize => (w < 600 ? "phone" : w < 1100 ? "compact" : "wide");' in kit,
+           'className={`sv-row ${size}`}' in kit, "}, [n, size]);" in kit,
+           math.floor((680 + gap) / (mins["compact"] + gap)) >= 5,
+           ".sv-row.compact, .sv-row.phone { --sv-gap: var(--sp-3); }" in css,
+           ".sv-row.compact .sv-icon { display: none; }" in css),
+          (True,) * 6)
+    check("D1: the old phone rule on the PAGE's width is gone (one owner for a tile's size)",
+          bool(re.search(r"@container page \(max-width: 600px\) \{\s*\.sv-row", css)), False)
+    pair = css.split("@container page (min-width: 640px) and (max-width: 1039px) {\n  .feed-side", 1)
+    check("D1: stacked under the list, the side's cards pair up; a card left alone takes the row",
+          (len(pair) == 2,
+           ".feed-side > :last-child:nth-child(odd) { grid-column: 1 / -1; }" in css),
+          (True, True))
+    for page in ("Alpha", "Alerts", "TrackedAlerts"):
+        src = _tsx_code(f"{web}/{page}.tsx")
+        check(f"D1: {page}'s side column is the pairing one", '<aside className="feed-side">' in src, True)
+    check("D1: Tracked's text filters start at 160px, so the band is one line at 1024",
+          ".lfield.ta-filter { flex: 1 1 160px; max-width: 320px; }" in css, True)
+
+    # D3: a phone tile is ONE line -- the count beside the label, no bar.
+    check("D3: a phone tile puts its count beside its label and drops the mark and the bar",
+          ('grid-template-areas: "head n" "basis n";' in css,
+           ".sv-row.phone .sv-icon, .sv-row.phone .sv-bar { display: none; }" in css),
+          (True, True))
+
+    # D2: two lines; the delivery reason clamped, whole on hover; Tracked's
+    # hover action holds no track; the feeds' side column is 300px.
+    lst = kit.split("export function EventList(", 1)[1].split("\n}\n", 1)[0]
+    check("D2: line 1 is what + who, line 2 is when + why",
+          ('<span className="ev-l1">{cell("what", r.what)}{cell("who", r.who)}</span>' in lst,
+           '{(when || why) && <span className="ev-l2">{when}{why}</span>}' in lst),
+          (True, True))
+    ta = _tsx_code(f"{web}/TrackedAlerts.tsx")
+    check("D2: an overlay action draws no header and holds no track",
+          ('aux?: "link" | "figure" | "overlay";' in lst, 'aux === "overlay" ? null' in lst,
+           'aux="overlay"' in ta,
+           ".ev-list.aux-overlay > li > .ev-c-aux { grid-column: main; grid-row: 1; justify-self: end;" in css),
+          (True,) * 4)
+    cell = kit.split("export function DeliveryCell(", 1)[1].split("\n}\n", 1)[0]
+    check("D2: a card's reason is two lines at most and one of action, each whole on hover",
+          ("-webkit-line-clamp: 2;" in css.split(".ev-list .ev-deliv-why {", 1)[1].split("}", 1)[0],
+           ".ev-list .ev-deliv-act { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }" in css,
+           'title={`${d.reason}${d.transient ? " — later cards still go out" : ""}`}' in cell,
+           "title={d.action}" in cell),
+          (True,) * 4)
+    check("D2: the feeds' side column is 300px beside the list",
+          ".page-grid.with-side:has(> .feed-side) { grid-template-columns: minmax(0, 1fr) 300px; }" in css,
+          True)
+    al = _tsx_code(f"{web}/Alerts.tsx")
+    check("D2: the outcome figure says its horizon only where no column header does",
+          ('<span className="ev-out-h">at {horizon} · </span>' in al, ".ev-out-h { display: none; }" in css,
+           "  .ev-out-h { display: inline; }\n}" in css),
+          (True, True, True))
+
+    # D5: one coloured word on every feed; green never marks a kind.
+    what = kit.split("export function WhatTag(", 1)[1].split("\n}\n", 1)[0]
+    alpha = _tsx_code(f"{web}/Alpha.tsx")
+    tones = alpha.split("const KIND_TONE: Record<string, Tone | Category> = {", 1)[1].split("};", 1)[0]
+    check("D5: what happened is a coloured word, never a pill; Alpha marks no kind green",
+          ("<Badge" in what, 'className={`ev-what tone-${tone}`}' in what,
+           '"ok"' in tones, 'LARGE_POSITION: "warn"' in tones),
+          (False, True, False, True))
+
+    # D6: the press takes the reader to the cards, under the sticky bar.
+    motion = _tsx_code("dashboard/web/src/lib/motion.ts")
+    check("D6: Show failed cards filters AND scrolls to the cards, below the measured bar",
+          ('setState("FAILED");\n    jumpBelowBar(cardsRef.current);' in ta,
+           "onShow={state === \"FAILED\" ? null : showFailed}" in ta,
+           '<div ref={cardsRef} className="ta-cards">' in ta,
+           ".ta-cards { scroll-margin-top: calc(var(--stuck-top, 0px) + var(--sp-3)); }" in css,
+           'document.querySelector(".topbar")?.getBoundingClientRect().bottom' in motion),
+          (True,) * 5)
+
+    # D4: a range needs two readings; the market card no longer repeats it.
+    ad = _tsx_code(f"{web}/AlertDetail.tsx")
+    hero = ad.split("function AlertSummary(", 1)[1].split("\nfunction MoveChart(", 1)[0]
+    basis = ad.split("function verdictBasis(", 1)[1].split("\n}\n", 1)[0]
+    check("D4: peak and drawdown only over two sampled readings, the drawdown labelled sampled",
+          ('const sampled = (a.performance ?? []).filter((p) => p.status === "ok" && p.pct_change != null).length;' in hero,
+           "{sampled >= 2 && (a.peak_roi_pct != null || a.max_drawdown_pct != null) ? (" in hero,
+           "<span>Max drawdown sampled</span>" in hero, "<span>Max drawdown</span>" in hero),
+          (True, True, True, False))
+    check("D4: the verdict's basis says no figure (the card's figure and chips do)",
+          ("pct(" in basis, "measured horizon" in basis), (False, True))
+
+
+def io_read(path):
+    """A source file, whole (Python and TSX alike)."""
+    import io
+    return io.open(path, encoding="utf-8").read()
 
 
 def test_airdrops_and_mints_are_offered_only_while_every_transaction_streams_and_say_why():
@@ -49152,8 +49419,10 @@ def test_visual_qa_feeds_the_horizons_on_offer_are_the_sampled_ones():
     check("one list of horizons: the server's sampled set, plus the one in force",
           ("const offered: H[] = HORIZONS.filter((h) =>" in al,
            "h === horizon || (!!scheduled && scheduled.includes(h)));" in al), (True, True))
+    # Changed 2026-10-15 (the redesign override: "filters as labelled
+    # dropdown fields"): the table's picker is the Outcome at field.
     check("both pickers offer it, and nothing is drawn disabled",
-          ("options={offered.map((h) => [h, h] as [string, string])}" in al,
+          ("{offered.map((h) => <option key={h} value={h}>{h} after the alert</option>)}" in al,
            "<Tabs value={horizon} onChange={setHorizon} options={offered} />" in al,
            "options={HORIZONS}" in al, "nothing is measured at this horizon — only" in al),
           (True, True, False, False))
@@ -49172,14 +49441,24 @@ def test_visual_qa_feeds_alerts_per_day_and_signal_performance_read_at_every_wid
     al = _tsx_code("dashboard/web/src/pages/Alerts.tsx")
     charts = _tsx_code("dashboard/web/src/lib/charts.tsx")
     css = _css_code()
-    bottom = al.split('<Panel title="Signal performance"', 1)[0].rsplit("</Panel>", 1)[1]
-    check("Signal performance and the chart are full width, not a half-width pair",
-          ('className="grid two"' in bottom, al.index('<Panel title="Signal performance"')
-           < al.index('<Panel title={`Alerts per day · last ${days} days`}>')), (False, True))
+    # Changed 2026-10-15 (the redesign override, the SIEM reference's charts
+    # beside the list): the chart and Signal performance are the side
+    # column's own cards, each at the column's width -- never a squeezed
+    # pair -- and Signal performance reads DOWN a tile per signal.
+    side = al.split('<aside className="feed-side">', 1)[1].split("</aside>", 1)[0]
+    check("the chart and Signal performance are the side column's cards, never a half-width pair",
+          ('<Panel title={`Alerts per day · last ${days} days`}>' in side,
+           '<Panel title="Signal performance"' in side, 'className="grid two"' in side,
+           side.index("Alerts per day") < side.index('"Signal performance"')),
+          (True, True, False, True))
     sig = al.split('<Panel title="Signal performance"', 1)[1].split("</Panel>", 1)[0]
-    check("seven columns: the multiples one reading, best and worst one range",
-          ('"Reached 2x · 5x · 10x", "Best · worst"]' in sig, '"2x", "5x", "10x"' in sig),
-          (True, False))
+    tiles = al.split("function SignalTiles(", 1)[1].split("\n}\n", 1)[0]
+    check("every reading per signal: the multiples one reading, best and worst one range",
+          ("<SignalTiles rows={s.signals ?? []} />" in sig, "Reached 2x · 5x · 10x" in tiles,
+           "Best · worst" in tiles, "<Sample n={r.samples} meaningful={r.meaningful} />" in tiles,
+           all(f"r.{k}" in tiles for k in ("median_roi", "avg_roi", "positive_rate", "x2_rate",
+                                           "x5_rate", "x10_rate", "best", "worst"))),
+          (True,) * 5)
     per = al.split('<Panel title={`Alerts per day · last ${days} days`}>', 1)[1].split("</Panel>", 1)[0]
     check("every day of the window is a column, the series one colour per meaning",
           ("for (let d = first; d <= today; d += DAY) byDay.set(d, {});" in per,
@@ -49246,13 +49525,24 @@ def test_visual_qa_feeds_phone_cards_tables_and_empties_line_up():
     ad = _tsx_code("dashboard/web/src/pages/AlertDetail.tsx")
     ov = _tsx_code("dashboard/web/src/pages/Overview.tsx")
     phone = css.split("@container evlist (max-width: 599px) {", 1)[1].split("\n}\n", 1)[0]
-    check("D23: the phone card's time is pinned right like its figure",
-          ".ev-c-aux, .ev-c-when { text-align: right; }" in phone, True)
+    ev = _tsx_code("dashboard/web/src/components/EventFeed.tsx")
+    # Changed 2026-10-15 (the feeds review, D2): the time leads line 2 of a
+    # card beside the list; on the phone it is its own cell again, pinned
+    # top right in the figure's column, so it sits at one x on every card.
+    check("D23: the phone card's time is pinned right in the figure's column",
+          ('<span className="ev-l2">{when}{why}</span>' in ev,
+           ".ev-c-when { grid-column: 2; grid-row: 1; align-self: start; text-align: right; }" in phone,
+           "grid-column: 2; grid-row: 4;" in phone), (True, True, True))
     wal = ad.split('<Panel title="Wallets on this alert">', 1)[1].split("</Panel>", 1)[0]
-    check("D25: three columns, the labels under the name, the basis under the worth",
-          ('head={["Wallet", "Bought", "Worth"]}' in wal, '"Labels"' in wal, '"Basis"' in wal,
-           'className="ad-wal-tags"' in wal, 'className="ad-basis"' in wal),
-          (True, False, False, True, True))
+    # Changed 2026-10-15 (the redesign override): the wallets sit in the
+    # side column, where three table columns scrolled sideways again ("1
+    # more column"); a tile each keeps every figure in view.
+    check("D25: a tile per wallet, the labels under the name, bought and worth beside it, "
+          "the basis under the worth, nothing a sideways scroll away",
+          ('<ul className="ad-wallets">' in wal, "<Table" in wal, '"Labels"' in wal,
+           'className="ad-wal-tags"' in wal, 'className="ad-basis"' in wal,
+           "<em>Bought</em>" in wal, "<em>Worth</em>" in wal),
+          (True, False, False, True, True, True, True))
     check("D26: the all-clear is the shared block; the check line is a sentence",
           ('<p className="empty ok">Nothing is degraded or blocked.</p>' in ov,
            '<EmptyBlock title="Nothing is degraded or blocked."' in ov,
@@ -49331,26 +49621,130 @@ def test_visual_qa_the_alert_page_explains_its_empties_and_its_verdict():
           ('className="gap-note"' in ad, "{a.intel_note}." in ad,
            "{!i && <p className=\"muted small\">{sentence(a.intel_note)}</p>}" in fold),
           (False, False, True))
-    outcomes = ad.split('<div className="grid two top">', 1)[1].split("\n            </div>\n", 1)[0]
-    check("D12/D14: market and wallet outcome side by side, at their own heights",
-          ('<Panel title="Market outcome"' in outcomes, '<Panel title="Wallet outcome"' in outcomes,
-           "Postmortem" in outcomes, ".grid.top { align-items: start; row-gap: 0; }" in _css_code()),
-          (True, True, False, True))
-    wallet = outcomes.split('<Panel title="Wallet outcome"', 1)[1]
+    # Changed 2026-10-15 (the redesign override: "the alert page with a
+    # clear outcome card and a chart"): the market outcome is THE outcome
+    # card -- the postmortem's verdict, the chart, each horizon -- and the
+    # wallet outcome follows it in the main column, each at its own height.
+    main = ad.split('<div className="page-grid with-side">', 1)[1].split("<aside>", 1)[0]
+    market = main.split('<Panel title="Market outcome"', 1)[1].split('<Panel title="Wallet outcome"', 1)[0]
+    # Changed 2026-10-15 (the feeds review, D4): the market card's first
+    # line repeated the outcome card's figures right under it; the verdict
+    # and its basis are the outcome card's alone.
+    check("D12/D14: market then wallet outcome lead the main column; the market card leads with its chart",
+          ('<Panel title="Market outcome"' in main, '<Panel title="Wallet outcome"' in main,
+           main.index('"Market outcome"') < main.index('"Wallet outcome"'),
+           "postmortemLine" in market, "verdictBasis" in market,
+           "<MoveChart points=" in market),
+          (True, True, True, False, False, True))
+    wallet = main.split('<Panel title="Wallet outcome"', 1)[1]
     check("D12: a wallet outcome with nothing measured says which empty it is",
           ('<EmptyBlock title="Not measured yet."' in wallet,
            '<EmptyBlock title="The buyer\'s moves could not be read."' in wallet,
            "if (!o.outcome || !w || !w.checkpoints)" in wallet), (True, True, True))
-    check("D14: the postmortem's title is its name; its verdict is the evidence's line",
-          ('<Panel title="Postmortem" note={a.postmortem.note}>' in ad,
+    # Changed 2026-10-15 (the redesign override): the postmortem is the
+    # outcome card's verdict line, its note an (i) beside it, its findings
+    # under the chart -- no separate panel to say the same thing again.
+    hero = ad.split("function AlertSummary(", 1)[1].split("\nfunction MoveChart(", 1)[0]
+    check("D14: the verdict's basis sits by the outcome card's figure, the postmortem's note one hover away",
+          ("{a.postmortem?.available && a.postmortem.note && <NoteTip text={a.postmortem.note} />}" in hero,
            "outcome was not poor" in ad,
-           '<p className="pm-verdict">{postmortemLine(a.postmortem)}</p>' in ad),
-          (True, False, True))
-    line = ad.split("function postmortemLine(", 1)[1].split("\n}\n", 1)[0]
+           "verdictBasis(a.postmortem!)" in hero,
+           "a.postmortem.findings.map((f) =>" in ad),
+          (True, False, True, True))
+    line = ad.split("function verdictBasis(", 1)[1].split("\n}\n", 1)[0]
+    # Changed 2026-10-15 (the redesign override): the outcome card's chip
+    # and this line are ONE decision (`verdictOf`), so the 24h rule is
+    # asserted where it is decided, and the line is asserted to read it.
+    verdict = ad.split("function verdictOf(", 1)[1].split("\n}\n", 1)[0]
     check("D14: 'not poor' only once the 24h reading that could make it poor is in",
-          ("if (o?.pct_24h == null)" in line, "Not judged yet: the 24h reading is not in" in line,
-           line.index("if (o?.pct_24h == null)") < line.index("`Not a poor outcome")),
-          (True, True, True))
+          ("if (o?.pct_24h == null)" in verdict, "not judged until the 24h reading is in" in line,
+           verdict.index("if (o?.pct_24h == null)") < verdict.index('return "fine";'),
+           "const v = verdictOf(pm);" in line, 'if (v === "early")' in line),
+          (True, True, True, True, True))
+
+
+@_restores_admin_env
+def test_redesign_the_alert_page_is_a_hero_an_outcome_card_with_its_chart_and_a_side_column():
+    """The redesign override (owner, 2026-10-15): "the alert page with a
+    clear outcome card and a chart". The page opens on ONE hero card (the
+    owner's reference 164.png) whose result tile is the token's move at the
+    LONGEST measured horizon; a KPI row of measured figures only; then the
+    market outcome card -- verdict, chart, each horizon -- and the buyer's
+    outcome in the main column, the wallets and the token's other alerts in
+    the side column. The fields it reads are the ones the service returns
+    (a name nobody returns renders as missing data)."""
+    import re
+    from data import record as rec
+    from data import repo
+    from services import query_service as q
+    HOME, ADMIN = -100881001, 8810
+    restore_env = _tracking_env(HOME, ADMIN)
+    _admin_client("alert-hero.db")
+    try:
+        aid = rec.watch_alert({"chain": "solana", "mint": "Th" + "1" * 42, "owner": "W" + "h" * 43,
+                               "labels": ["whale"], "sig": "sHero1", "buyUsd": 38000.0,
+                               "priceUsd": 0.001, "mcap": 5.2e6, "liquidityUsd": 60000.0,
+                               "usdKnown": True, "usdTotal": 2.4e6},
+                              chat_id=HOME, message_id=901)
+        repo.record_performance(aid, "24h", price_usd=0.0026, trigger_price=0.001)
+        a = q.alert_context(aid)["alert"]
+        perf = {p["horizon"]: p for p in a["performance"]}
+        check("the hero's result reads a horizon's status and move, as stored",
+              (perf["24h"]["status"], round(perf["24h"]["pct_change"]), "measured_at" in perf["24h"]),
+              ("ok", 160, True))
+        check("the KPI row and the side column read fields the service returns",
+              (a["trigger_mcap"], a["trigger_liquidity"], "max_drawdown_pct" in a,
+               "peak_roi_pct" in a,
+               {"buy_usd", "labels", "wallet", "worth_kind", "worth_usd"} <= set(a["wallets"][0]),
+               isinstance(a["neighbours"], list)),
+              (5.2e6, 60000.0, True, True, True, True))
+    finally:
+        restore_env()
+
+    ad = _tsx_code("dashboard/web/src/pages/AlertDetail.tsx")
+    css = _css_code()
+    hero = ad.split("function AlertSummary(", 1)[1].split("\nfunction MoveChart(", 1)[0]
+    check("one hero card: the identity, why, who, delivery, two equal actions and the result",
+          ('<section className="card ad-hero">' in hero, "Why it matters" in hero,
+           "<DeliveryCell d={a.delivery} />" in hero, '<div className="ad-actions">' in hero,
+           "const measured = measuredOf(a);" in hero, "Not measured yet" in hero),
+          (True,) * 6)
+    longest = ad.split("function measuredOf(", 1)[1].split("\n}\n", 1)[0]
+    check("the result is the LONGEST horizon with a reading, never a zero for none",
+          ('p.status === "ok" && p.pct_change != null' in longest, ".pop();" in longest), (True, True))
+    # The outcome card (2026-10-15, the redesign's "clear outcome card"): the
+    # postmortem's verdict as a chip from the SAME decision as the market
+    # card's line, a chip per sampled horizon from the chart's own reader
+    # (a missing reading is its word, never 0%), and peak / drawdown said
+    # once -- here, each only when sampled.
+    check("the outcome card: one verdict decision, the chart's reader for its chips, extremes said once",
+          ("const verdict = a.postmortem?.available ? verdictOf(a.postmortem) : null;" in hero,
+           "const r = readingOf(a, h);" in hero,
+           "{r.v != null ? pct(r.v) : r.word}" in hero,
+           "{a.peak_roi_pct != null && <div><span>Peak sampled</span>" in hero,
+           "<MoveChart points={shown.map((h) => readingOf(a, h))} />" in ad,
+           "Peak sampled ROI" in ad),
+          (True, True, True, True, True, False))
+    kpis = hero.split("<SummaryRow", 1)[1].split("</SummaryRow>", 1)[0]
+    check("the KPI row draws only measured figures: every tile behind its own guard",
+          (kpis.count("<SummaryTile"), len(re.findall(r"\{[\w?.]+ != null && \(\s*<SummaryTile", kpis))),
+          (4, 4))
+    chart = ad.split("function MoveChart(", 1)[1].split("\n}\n", 1)[0]
+    check("the chart: nothing measured draws none; a horizon with no reading is a word, never a bar",
+          ("if (!vals.length) return null;" in chart,
+           '<span className="mv-none" style={{ top: `${zero}%` }}>{p.word}</span>' in chart,
+           "p.v != null ? (" in chart, "at the alert" in chart, 'role="img"' in chart),
+          (True,) * 5)
+    check("its bars are results, so green and red",
+          (".mv-bar.up { background: var(--ok);" in css, ".mv-bar.down { background: var(--bad);" in css),
+          (True, True))
+    grid = ad.split('<div className="page-grid with-side">', 1)[1]
+    main, side = grid.split("<aside>", 1)[0], grid.split("<aside>", 1)[1].split("</aside>", 1)[0]
+    check("main: the market outcome card, then the buyer's; side: the wallets and the token's other alerts",
+          ('<Panel title="Market outcome"' in main, '<Panel title="Wallet outcome"' in main,
+           '<Panel title="Wallets on this alert">' in side, '<Panel title="Other alerts on this token">' in side,
+           "This is the only alert on this token." in side),
+          (True,) * 5)
 
 
 @_restores_ops_env
@@ -51306,9 +51700,12 @@ def test_owner_alpha_counts_each_kind_with_its_bar_and_says_where_each_event_wen
         restore_env()
 
     page = io.open("dashboard/web/src/pages/Alpha.tsx", encoding="utf-8").read()
-    check("the page leads with the strip and lists each event in the anatomy",
-          ("<FeedTiles groups={[" in page, "counts?.[k]" in page, "disabled: excluded[k]" in page,
-           "<EventList" in page, "<DeliveryCell d={e.delivery} />" in page), (True,) * 5)
+    # Changed 2026-10-15 (the redesign override, redesign_brief.md): the
+    # kinds are the status row, delivery a distribution card beside the list.
+    check("the page leads with the kind tiles and lists each event in the anatomy",
+          ("<StatusTiles {...kindGroup} />" in page, '<Breakdown title="Delivery" {...deliveryGroup}' in page,
+           "counts?.[k]" in page, "disabled: excluded[k]" in page,
+           "<EventList" in page, "<DeliveryCell d={e.delivery} />" in page), (True,) * 6)
     check("the quiet window is its own sentence, and isEmpty no longer hides it",
           ("Nothing has cleared the bar in this window." in page,
            "isEmpty:" in page.split("/intel/alpha?")[1][:200]), (True, False))

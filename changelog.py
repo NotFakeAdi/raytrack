@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.463",
+        "headline": "Alpha and the alert pages redesigned: status first, then a calm feed",
+        "changed": [
+            "Wallet Alerts, Tracked Alerts and Alpha open with large status tiles (for example all alerts, positive, negative and unmeasured, each with its share), then filters as labelled fields, then the feed.",
+            "Each event reads as one calm row: what happened in colour, the wallet and token, the size, where it was delivered, and the outcome. A side panel breaks the alerts down by type.",
+            "An alert's own page leads with a clear outcome card and a chart.",
+        ],
+    },
+    {
         "version": "2026.09.25.462",
         "headline": "Discovery redesigned as a scanning workspace",
         "changed": [

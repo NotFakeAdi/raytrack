@@ -39,6 +39,19 @@ export function scrollBehavior(): ScrollBehavior {
   return reducedMotion() ? "auto" : "smooth";
 }
 
+/** Scroll `el` into view BELOW the sticky top bar, whose bottom edge is
+ *  MEASURED now into `--stuck-top` (the element's `scroll-margin-top` reads
+ *  it): one row on a desktop, two on a phone -- a copied 72px left a jump's
+ *  title under the phone's taller bar (the Track D re-review, N6). The same
+ *  rule as Discovery's `jumpTo`; Tracked Alerts' "Show failed cards" uses
+ *  this one. */
+export function jumpBelowBar(el: HTMLElement | null, block: ScrollLogicalPosition = "start") {
+  if (!el) return;
+  const bar = Math.max(0, document.querySelector(".topbar")?.getBoundingClientRect().bottom ?? 0);
+  el.style.setProperty("--stuck-top", `${Math.round(bar)}px`);
+  el.scrollIntoView({ behavior: scrollBehavior(), block });
+}
+
 /** A motion token (`--dur-*`) in milliseconds, for motion written in script
  *  (Web Animations). Read from `:root` at the moment it is used, so editing
  *  the token in styles.css moves the script's motion too -- a second copy of

@@ -1054,6 +1054,9 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .lfield > :is(select, input:not([type="checkbox"], [type="radio"])) { height: var(--field-h);
   min-width: 150px; }
 .lfield > .tabs { align-self: flex-start; }
+/* A field whose control drew nothing (ChainTabs draws no strip for one
+   chain) is no field: never an orphan label (the feeds, 2026-10-15). */
+.lfield:not(:has(> :nth-child(2))) { display: none; }
 
 /* Segmented controls. Every `.tabs` row -- chain tabs, time ranges, page
    filters -- is one track with one lit segment, so "which one is on" is
@@ -1297,48 +1300,180 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .feed-row.unread { box-shadow: inset 2px 0 0 var(--accent); padding-left: 10px; }
 
 /* The event feeds' anatomy (`components/EventFeed.tsx`; Track A of the
-   2026-10-14 UX brief): a summary strip of counts that ARE filters (the
-   SIEM reference's severity tiles), then every event as WHAT · WHO and
-   TOKEN · WHY IT MATTERS · DELIVERY. A tile is a <button>, so it sets its
-   own surface (the button rule outranks the card group, as `.quick-act`).
-   Its meaning's colour is a 3px edge, never a fill. */
-.ev-tiles { display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-6); margin: 0 0 var(--gap); }
-.ev-tile-group { display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; max-width: 100%;
-  flex: 1 1 auto; }
-/* min-height: a head with its info tip is as tall as one without (the two
-   groups' tiles lined up 5px apart). */
-.ev-tile-head { display: inline-flex; align-items: center; gap: var(--sp-1h); min-height: 18px;
-  font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
-  letter-spacing: normal; color: var(--muted); line-height: var(--lh-tight); }
-.ev-tile-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
-/* Wrapped evenly (`TileRow`, D20): `--per` equal columns, a short last
-   line's tiles growing to fill it -- never one tile alone across the row. */
-.ev-tile-row.even > .ev-tile {
-  flex: 1 1 calc((100% - (var(--per) - 1) * var(--sp-2)) / var(--per)); }
-.ev-tile { position: relative; display: flex; flex-direction: column; align-items: flex-start;
-  justify-content: center; gap: 2px; height: auto; min-width: 108px; padding: 9px 14px 9px 16px;
-  flex: 1 1 auto;
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md);
-  box-shadow: var(--shadow); color: var(--text); text-align: left; }
-.ev-tile::before { content: ""; position: absolute; left: 0; top: 9px; bottom: 9px; width: 3px;
-  border-radius: 0 var(--r-xs) var(--r-xs) 0; background: var(--ev-edge, var(--line-strong)); }
-.ev-tile:hover { background: var(--panel); border-color: var(--line-strong); color: var(--text); }
-.ev-tile.on, .ev-tile.on:hover { background: var(--accent-soft); border-color: var(--accent-line); }
-.ev-tile.tone-ok { --ev-edge: var(--ok); }
-.ev-tile.tone-bad { --ev-edge: var(--bad); }
-.ev-tile.tone-warn { --ev-edge: var(--warn); }
-.ev-tile.tone-info { --ev-edge: var(--info); }
-.ev-tile.tone-accent { --ev-edge: var(--accent); }
-.ev-tile.tone-muted { --ev-edge: var(--faint); }
-.ev-tile.tone-whale { --ev-edge: var(--whale); }
-.ev-tile.tone-dormant { --ev-edge: var(--dormant); }
-.ev-tile.tone-fresh { --ev-edge: var(--fresh); }
-.ev-tile.tone-smart { --ev-edge: var(--smart); }
-.ev-tile-label { font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
-  letter-spacing: normal; color: var(--muted); line-height: var(--lh-tight);
+   2026-10-14 UX brief, RESTRUCTURED by the 2026-10-15 redesign, 171.jpg):
+   the STATUS ROW first -- big tiles whose colour carries the status: a mark
+   in a soft square of its tone, the sentence-case label, a 32px count, its
+   share on a quiet line and as a bar. Each tile is a filter. The press
+   target is the label's button stretched over the tile (`.sv-hit::after`,
+   as `.sum-link` covers a SummaryTile), so a tile's (i) keeps its own focus
+   stop. `StatusTiles` balances the columns (`--cols`) from its own width:
+   no hole at the end of a row. */
+.sv-row { --sv-gap: var(--gap); display: flex; flex-wrap: wrap; gap: var(--sv-gap);
+  margin: 0 0 var(--gap); }
+.sv-row > .sv-tile { flex: 1 1 calc((100% - (var(--cols, 4) - 1) * var(--sv-gap)) / var(--cols, 4));
+  min-width: 0; }
+.sv-tile { position: relative; display: flex; flex-direction: column; gap: var(--sp-2);
+  padding: var(--sp-5) var(--panel-pad); background: var(--panel); border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg); box-shadow: var(--shadow); contain: layout;
+  transition: border-color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.sv-tile:not(.off):hover { border-color: var(--line-strong); transform: translateY(-1px); }
+.sv-tile.on, .sv-tile.on:hover { border-color: var(--accent-line);
+  box-shadow: var(--shadow), inset 0 0 0 1px var(--accent-line); }
+.sv-tile.off { opacity: 0.6; }
+.sv-tile:has(.float-card) { z-index: var(--z-popover); }
+.sv-head { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; min-height: 36px; }
+.sv-icon { flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: var(--r-md); font-size: 15px; line-height: 1;
+  background: var(--sv-soft, var(--panel-2)); color: var(--sv-c, var(--muted)); }
+.sv-icon.cat { background: var(--panel-2); }
+.sv-hit { flex: 0 1 auto; min-width: 0; height: auto; padding: 0; border: 0; border-radius: 0;
+  background: none; box-shadow: none; color: var(--muted); font-size: var(--fs-base);
+  font-weight: var(--fw-medium); line-height: var(--lh-tight); text-align: left;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sv-hit::after { content: ""; position: absolute; inset: 0; border-radius: var(--r-lg); }
+.sv-hit:hover:not(:disabled), .sv-tile.on .sv-hit { background: none; border-color: transparent;
+  color: var(--text); }
+.sv-hit:disabled { opacity: 1; cursor: not-allowed; }
+.sv-hit:focus-visible { outline: none; }
+.sv-tile:has(.sv-hit:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sv-tile .note-tip { position: relative; z-index: 1; }
+.sv-n { margin-top: var(--sp-1); font-size: var(--fs-num-lg); font-weight: var(--fw-bold);
+  line-height: 1.1; color: var(--text); font-variant-numeric: tabular-nums;
+  letter-spacing: var(--ls-title); }
+.sv-basis { font-size: var(--fs-sm); color: var(--muted); line-height: 1.4; min-height: 1.4em; }
+.sv-bar { display: block; height: 4px; margin-top: auto; border-radius: var(--r-pill);
+  background: var(--well); overflow: hidden; }
+.sv-bar > i { display: block; height: 100%; border-radius: inherit; transform-origin: 0 50%;
+  background: var(--sv-c, var(--accent)); transition: transform var(--dur-base) var(--ease-out); }
+.sv-tile.tone-accent { --sv-c: var(--accent); --sv-soft: var(--accent-soft); }
+.sv-tile.tone-ok { --sv-c: var(--ok); --sv-soft: var(--ok-soft); }
+.sv-tile.tone-bad { --sv-c: var(--bad); --sv-soft: var(--bad-soft); }
+.sv-tile.tone-warn { --sv-c: var(--warn); --sv-soft: var(--warn-soft); }
+.sv-tile.tone-info { --sv-c: var(--info); --sv-soft: var(--info-soft); }
+.sv-tile.tone-muted { --sv-c: var(--muted); }
+.sv-tile.tone-muted .sv-bar > i { background: var(--faint); }
+.sv-tile.tone-whale { --sv-c: var(--whale); }
+.sv-tile.tone-dormant { --sv-c: var(--dormant); }
+.sv-tile.tone-fresh { --sv-c: var(--fresh); }
+.sv-tile.tone-smart { --sv-c: var(--smart); }
+.sv-tile.tone-plain { --sv-c: var(--dim); }
+/* The feeds' selects are as wide as their words (each says one short
+   choice), so a band of five fields and the chain strip is one line at
+   1440 -- 150px each wrapped Sort alone onto a second line. */
+.feed-filters .lfield > select { min-width: 128px; }
+/* The feeds' filter band on a phone: the chain strip on its own line, the
+   selects two to a line, never four stacked full-width fields. */
+@container page (max-width: 600px) {
+  .feed-filters .lfields > .lfield { flex: 1 1 140px; }
+  .feed-filters .lfields > div.lfield { flex-basis: 100%; }
+  .feed-filters .lfield > select { min-width: 0; width: 100%; }
+}
+/* COMPACT (`StatusTiles` measures the row: 600-1099px): five tiles stay ONE
+   row -- no mark square, a 24px count, the share bar carrying the colour.
+   At 1024 the full tiles wrapped 3 + 2 and 2 x 2, 345px of tiles before
+   the filters, and no feed item on the first screen (the feeds review, D1). */
+.sv-row.compact, .sv-row.phone { --sv-gap: var(--sp-3); }
+.sv-row.compact > .sv-tile { padding: var(--sp-4); gap: var(--sp-1h); }
+.sv-row.compact .sv-icon { display: none; }
+.sv-row.compact .sv-head { min-height: 22px; }
+.sv-row.compact .sv-hit { font-size: var(--fs-md); }
+.sv-row.compact .sv-n { margin-top: 0; font-size: var(--fs-num); }
+/* PHONE (under 600px): two across, the count BESIDE the label, no bar, the
+   tone a left edge -- ~60px a tile; five full tiles were 426px, 2.2 phone
+   screens before the first card (D3). */
+.sv-row.phone > .sv-tile { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: "head n" "basis n"; align-items: center; gap: 2px var(--sp-3);
+  padding: 10px 14px; box-shadow: var(--shadow), inset 3px 0 0 var(--sv-c, var(--muted)); }
+.sv-row.phone > .sv-tile.on { box-shadow: var(--shadow), inset 3px 0 0 var(--sv-c, var(--muted)),
+  inset 0 0 0 1px var(--accent-line); }
+.sv-row.phone .sv-icon, .sv-row.phone .sv-bar { display: none; }
+.sv-row.phone .sv-head { grid-area: head; min-height: 0; gap: var(--sp-1h); }
+.sv-row.phone .sv-hit { font-size: var(--fs-md); }
+.sv-row.phone .sv-n { grid-area: n; margin: 0; font-size: var(--fs-xl); }
+.sv-row.phone .sv-basis { grid-area: basis; font-size: var(--fs-xs); min-height: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* THE BREAKDOWN CARD (`Breakdown`): the categories beside the feed, each a
+   row with its mark, word, count and a bar of its share -- a chart that is
+   also the filter. A category keeps its glyph in its hue; a status its dot. */
+.bd-list { list-style: none; margin: 0 calc(-1 * var(--sp-3)); padding: 0; display: flex;
+  flex-direction: column; gap: 2px; }
+.bd-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "label n" "bar bar";
+  align-items: center; gap: 7px var(--sp-3); width: 100%; height: auto; padding: 10px var(--sp-3);
+  background: none; border: 1px solid transparent; border-radius: var(--r-md); box-shadow: none;
+  color: var(--text); font-weight: var(--fw-medium); text-align: left; }
+.bd-row:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--text); }
+.bd-row.on, .bd-row.on:hover { background: var(--selected); border-color: var(--accent-line); }
+.bd-label { grid-area: label; display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0;
+  font-size: var(--fs-md); }
+.bd-mark { flex: none; width: 14px; text-align: center; font-style: normal; font-size: 11px;
+  color: var(--bd-c, var(--muted)); }
+.bd-mark:empty::before { content: ""; display: inline-block; width: 8px; height: 8px;
+  border-radius: 50%; background: var(--bd-c, var(--muted)); }
+.bd-n { grid-area: n; font-size: var(--fs-base); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; }
+.bd-bar { grid-area: bar; display: block; height: 6px; border-radius: var(--r-pill);
+  background: var(--well); overflow: hidden; }
+.bd-bar > i { display: block; height: 100%; border-radius: inherit; transform-origin: 0 50%;
+  background: var(--bd-c, var(--accent)); transition: transform var(--dur-base) var(--ease-out); }
+.bd-row.tone-accent { --bd-c: var(--accent); }
+.bd-row.tone-ok { --bd-c: var(--ok); }
+.bd-row.tone-bad { --bd-c: var(--bad); }
+.bd-row.tone-warn { --bd-c: var(--warn); }
+.bd-row.tone-info { --bd-c: var(--info); }
+.bd-row.tone-muted { --bd-c: var(--muted); }
+.bd-row.tone-whale { --bd-c: var(--whale); }
+.bd-row.tone-dormant { --bd-c: var(--dormant); }
+.bd-row.tone-fresh { --bd-c: var(--fresh); }
+.bd-row.tone-smart { --bd-c: var(--smart); }
+.bd-row.tone-plain { --bd-c: var(--dim); }
+.bd-foot { margin: var(--sp-3) 0 0; font-size: var(--fs-sm); color: var(--muted); line-height: 1.45; }
+/* The feeds' side column STACKED under the list (a content column under
+   1040px) and still roomy: its cards pair up two by two, as the wallet
+   profile's do -- one per row put By type, Alerts per day and Signal
+   performance 6,300-7,100px down Wallet Alerts at 1024 (the feeds review,
+   D1). A card left alone on its row takes the row, its rows in columns. */
+/* Beside the list (1040px and up) the feeds' side column is 300px, not the
+   shared 360: its cards are short lists and a chart, and the 60px is the
+   difference between a wallet and its token on one line or two (D2). */
+@container page (min-width: 1040px) {
+  .page-grid.with-side:has(> .feed-side) { grid-template-columns: minmax(0, 1fr) 300px; }
+}
+@container page (min-width: 640px) and (max-width: 1039px) {
+  .feed-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--gap); align-items: start; }
+  .feed-side > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .feed-side > :last-child:nth-child(odd) :is(.bd-list, .sig-list) { display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); column-gap: var(--sp-5); }
+}
+/* Wallet Alerts' Signal performance in the side column: one tile per
+   signal, the seven readings read down instead of across. */
+.sig-list { list-style: none; margin: var(--sp-4) 0 0; padding: 0; display: flex;
+  flex-direction: column; gap: var(--sp-2); }
+.sig-tile { display: flex; flex-direction: column; gap: var(--sp-2); padding: 14px 16px;
+  border-radius: var(--r-pop); background: var(--panel-2); }
+.sig-top { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2);
+  flex-wrap: wrap; }
+.sig-top .signal { font-size: var(--fs-md); font-weight: var(--fw-semibold); }
+.sig-n { font-size: var(--fs-sm); color: var(--muted); }
+.sig-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.sig-figs > span { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.sig-figs em { font-style: normal; font-size: var(--fs-xs); color: var(--muted); }
+.sig-figs b { font-size: var(--fs-lg); font-weight: var(--fw-semibold); color: var(--text);
+  font-variant-numeric: tabular-nums; }
+.sig-figs b.ok { color: var(--ok); }
+.sig-figs b.bad { color: var(--bad); }
+.sig-line { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 2px var(--sp-2);
+  font-size: var(--fs-sm); color: var(--muted); }
+.sig-line b { color: var(--text); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; }
+/* Alpha's bar, each kind and the threshold it clears, a tile each. */
+.bar-rules { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+  gap: var(--sp-2); }
+.bar-rules > li { display: flex; justify-content: space-between; align-items: baseline;
+  gap: var(--sp-3); padding: 12px 14px; border-radius: var(--r-pop); background: var(--panel-2);
+  font-size: var(--fs-md); }
+.bar-rules span { color: var(--dim); }
+.bar-rules b { color: var(--text); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums;
   white-space: nowrap; }
-.ev-tile-n { font-size: var(--fs-xl); font-weight: var(--fw-semibold); line-height: 1.15;
-  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); }
 /* The cells. `td.wrap > *` makes a wrapped cell's child an inline block
    capped at a readable measure, so the lines inside say `block` here. */
 .ev-when { color: var(--dim); font-size: var(--fs-sm); font-weight: var(--fw-medium);
@@ -1364,9 +1499,14 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .ev-deliv-act::before { content: "→ "; color: var(--bad); }
 /* Wallet Alerts' trailing figure: the outcome at the horizon on screen,
    its peak under it. */
-.ev-out b { font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
-.ev-out-at { color: var(--muted); font-size: var(--fs-xs); }
-.ev-out-peak { display: block; color: var(--dim); font-size: var(--fs-xs); }
+.ev-out { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+.ev-out-v { font-size: var(--fs-lg); font-weight: var(--fw-bold); line-height: 1.2;
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); }
+.ev-out-v.muted { font-size: var(--fs-md); font-weight: var(--fw-medium); }
+.ev-out-at { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
+/* The horizon is the column's header ("Outcome 24h") beside the list, so a
+   card says only its peak there; the phone card has no header and says it. */
+.ev-out-h { display: none; }
 .ev-raw { font-size: var(--fs-xs); color: var(--muted); text-decoration: underline dotted;
   cursor: help; }
 .ev-raw-pop { display: flex; flex-direction: column; gap: var(--sp-1); }
@@ -1381,71 +1521,157 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
   .ev-only { opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
   .ev-item:hover .ev-only, .ev-item:focus-within .ev-only { opacity: 1; }
 }
-/* Delivery problems above the list: one line per room and reason, with the
-   action that exists. Red edge only: it is the one thing asking for work. */
-.ev-problems { background: var(--panel); border: 1px solid var(--bad-line);
-  border-left: 3px solid var(--bad); border-radius: var(--r-md); padding: var(--sp-3) var(--sp-4);
-  margin-bottom: var(--gap); display: flex; flex-direction: column; gap: var(--sp-2); }
+/* Delivery problems above the list: a card that asks for work -- a bad
+   mark, the count as its title, then one tile per room and reason with the
+   action that exists. */
+.ev-problems { background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-lg);
+  box-shadow: var(--shadow); padding: var(--sp-5) var(--panel-pad); margin-bottom: var(--gap);
+  display: flex; flex-direction: column; gap: var(--sp-4); --sv-c: var(--bad); --sv-soft: var(--bad-soft); }
 .ev-problems-head { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; }
-.ev-problems-title { color: var(--text); font-size: var(--fs-md); }
+.ev-problems-title { color: var(--text); font-size: var(--fs-lg); font-weight: var(--fw-semibold); }
 .ev-problems-head > button { margin-left: auto; }
 .ev-problems-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
   gap: var(--sp-2); font-size: var(--fs-md); }
 .ev-problems-list > li { display: grid; grid-template-columns: minmax(96px, max-content) minmax(0, 1fr);
-  gap: 2px var(--sp-3); }
+  gap: 2px var(--sp-3); padding: 12px 16px; background: var(--panel-2); border-radius: var(--r-pop); }
 .ev-problems-list > li > :nth-child(n+3) { grid-column: 2; }
 .ev-problems-room { font-weight: var(--fw-semibold); color: var(--text); }
-/* The event list (`EventList`): Alpha, Wallet Alerts, Tracked Alerts. Sized
-   by its OWN width (`container: evlist`): one line per event when there is
-   room, two lines in the middle, one card per event on a phone. The fixed
-   cells (when, what, the trailing aux) are small and every other cell
-   shares what is left FROM ZERO (`flex: n 1 0; min-width: 0`), so no width
-   can push the page sideways: minimums summing to ~900px under a 760px
-   PAGE query overflowed every page between 761 and 966px (the Track A
-   review). `test_owner_the_event_feeds_fit_every_width_...` adds the
-   fixed widths up against the narrowest width each layout applies at. */
-.ev-list { container: evlist / inline-size; list-style: none; padding: 0;
-  margin: 0 calc(-1 * var(--panel-pad)); --ev-aux: 56px; }
-.ev-list.aux-figure { --ev-aux: 112px; }
-.ev-list > li { display: flex; align-items: center; gap: 4px var(--sp-3);
-  padding: 10px var(--panel-pad); border-bottom: 1px solid var(--line-soft); font-size: var(--fs-md); }
-.ev-list > li:last-child { border-bottom: 0; }
-.ev-list > .ev-list-head { font-size: var(--fs-sm); font-weight: var(--fw-medium);
-  text-transform: none; letter-spacing: normal; color: var(--muted);
-  padding-top: 0; border-bottom-color: var(--line); }
+/* On a phone the room sits over its reason: beside it, a 96px column left
+   the reason four words a line. */
+@container page (max-width: 600px) {
+  .ev-problems { padding: var(--sp-4); }
+  .ev-problems-list > li { grid-template-columns: minmax(0, 1fr); padding: 12px 14px; }
+  .ev-problems-list > li > :nth-child(n+3) { grid-column: 1; }
+}
+/* "Show failed cards" lands on the Cards card, under the sticky bar whose
+   edge `jumpBelowBar` measured (D6: the press changed nothing on screen). */
+.ta-cards { scroll-margin-top: calc(var(--stuck-top, 0px) + var(--sp-3)); }
+.ta-cards > .panel:last-child { margin-bottom: 0; }
+/* Tracked Alerts' grid: the delivery problems lead -- above the list when
+   stacked, at the top of the side column beside it (D2: above the list at
+   1440 the first card was at y=1170). Row 2 takes whatever the list adds,
+   so the side's next card sits right under the problems. */
+.ta-grid { grid-template-areas: "problems" "main" "side"; }
+.ta-grid:not(:has(> .ev-problems)) { grid-template-areas: "main" "side"; }
+.ta-grid > .ev-problems { grid-area: problems; margin-bottom: 0; }
+.ta-grid > .ta-main { grid-area: main; }
+.ta-grid > .feed-side { grid-area: side; }
+@container page (min-width: 1040px) {
+  .ta-grid { grid-template-areas: "main problems" "main side"; grid-template-rows: auto 1fr; }
+  .ta-grid:not(:has(> .ev-problems)) { grid-template-areas: "main side"; grid-template-rows: auto; }
+  .ta-grid > .ev-problems { padding: var(--sp-5); }
+  .ta-grid > .ev-problems .ev-problems-title { flex: 1 1 calc(100% - 36px - var(--sp-3)); min-width: 0; }
+  .ta-grid > .ev-problems .ev-problems-head > button { margin-left: calc(36px + var(--sp-3)); }
+  .ta-grid > .ev-problems .ev-problems-list > li { grid-template-columns: minmax(0, 1fr); padding: 12px 14px; }
+  .ta-grid > .ev-problems .ev-problems-list > li > :nth-child(n+3) { grid-column: 1; }
+}
+/* The event list (`EventList`): Alpha, Wallet Alerts, Tracked Alerts. ONE
+   TWO-LINE CARD PER EVENT (the 2026-10-15 redesign; 171.jpg's work list,
+   175.jpg's rows as cards): a --panel-2 tile at r12, 8px apart, inset inside
+   its card's room. Line 1: what happened (the coloured word), who and the
+   token; line 2: when, then why it matters. Delivery and the trailing figure
+   stand at its right, the same x on every card, because the columns are the
+   LIST's (`subgrid`): the delivery column is as wide as the widest delivery
+   on the page up to `--ev-deliv`, the figure's as its widest figure. A fixed
+   216px delivery and 64px trailing track left the content ~300px at 1440:
+   every line wrapped and each event was 110-154px, two on a screen (the
+   feeds review, D2). Sized by its OWN width (`container: evlist` on
+   `.ev-feed`). The content column shares what is left FROM ZERO (`minmax(0,
+   1fr)`), so no width can push the page sideways: minimums summing to
+   ~900px under a 760px PAGE query overflowed every page between 761 and
+   966px (the Track A review). `test_owner_the_event_feeds_fit_every_width_...`
+   adds the capped tracks up against the narrowest width the card applies at.
+   A switched-off column closes its track (`no-deliv`, `no-aux`); an overlay
+   action (`aux-overlay`, Tracked's hover "only") has none. */
+.ev-feed { container: evlist / inline-size; }
+.ev-list { list-style: none; padding: 0; margin: 0; display: grid;
+  row-gap: var(--sp-2); column-gap: var(--sp-4); --ev-deliv: 212px;
+  grid-template-columns: [main] minmax(0, 1fr) [deliv] fit-content(var(--ev-deliv)) [aux] auto [end]; }
+.ev-list.no-deliv { grid-template-columns: [main] minmax(0, 1fr) [aux] auto [end]; }
+.ev-list:is(.no-aux, .aux-overlay) {
+  grid-template-columns: [main] minmax(0, 1fr) [deliv] fit-content(var(--ev-deliv)) [end]; }
+.ev-list.no-deliv:is(.no-aux, .aux-overlay) { grid-template-columns: [main] minmax(0, 1fr) [end]; }
+.ev-list > li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid;
+  grid-template-rows: auto auto; row-gap: 3px; align-items: center; position: relative;
+  padding: 12px 16px; border-radius: var(--r-pop);
+  background: var(--panel-2); font-size: var(--fs-md); line-height: 1.45; }
+.ev-list > .ev-list-head { grid-template-rows: auto; background: none;
+  padding-block: 0 2px; font-size: var(--fs-sm); font-weight: var(--fw-medium);
+  text-transform: none; letter-spacing: normal; color: var(--muted); }
 .ev-list > .ev-item.clickable { cursor: pointer; }
-.ev-list > .ev-item:hover { background: var(--hover); }
-.ev-list > .ev-item.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.ev-list > .ev-item.unread { box-shadow: inset 2px 0 0 var(--accent); }
-.ev-c-when { grid-area: when; flex: 0 0 76px; min-width: 0; }
-.ev-c-what { grid-area: what; flex: 0 0 136px; min-width: 0; }
-.ev-c-who { grid-area: who; flex: 1.35 1 0; min-width: 0; }
-.ev-c-why { grid-area: why; flex: 1.5 1 0; min-width: 0; }
-.ev-c-deliv { grid-area: deliv; flex: 1 1 0; min-width: 0; }
-.ev-c-aux { grid-area: aux; flex: 0 0 var(--ev-aux); min-width: 0; text-align: right;
+.ev-list > .ev-item:hover { background: var(--btn-hover); }
+.ev-list > .ev-item.clickable:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ev-list > .ev-item.unread { box-shadow: inset 3px 0 0 var(--accent); }
+/* Line 1: the coloured word, then who and the token. Line 2: when, a dot,
+   why it matters (a wrapped why hangs after the time, never under it). */
+.ev-l1 { grid-column: main; grid-row: 1; display: flex; flex-wrap: wrap; align-items: center;
+  gap: 2px var(--sp-3); min-width: 0; }
+.ev-l2 { grid-column: main; grid-row: 2; display: flex; align-items: baseline;
+  gap: var(--sp-2); min-width: 0; }
+.ev-c-what { flex: none; min-width: 0; }
+.ev-c-who { flex: 0 1 auto; min-width: 0; font-weight: var(--fw-medium); }
+/* The chain in a card is its dot and its name, no outline: one more ring
+   per line on a calm list, and ~20px that wrapped "on TOKEN" at 1024. */
+.ev-c-who .chip[class*="chain-"] { border: 0; padding: 0; min-height: 0; }
+.ev-c-when { flex: none; min-width: 0; }
+.ev-c-when:not(:last-child)::after { content: "·"; margin-left: var(--sp-2); color: var(--faint); }
+.ev-c-why { flex: 1 1 auto; min-width: 0; }
+.ev-c-deliv { grid-column: deliv; grid-row: 1 / span 2; min-width: 0; }
+.ev-c-aux { grid-column: aux; grid-row: 1 / span 2; min-width: 0; text-align: right;
   font-size: var(--fs-sm); }
-.ev-br { display: none; }
+.ev-list > .ev-list-head > * { grid-row: 1; }
+/* An action over the END OF LINE 1 (where the wallet and its token leave
+   room): no track held for a hover button, and nothing of delivery's under
+   it -- over the card's corner it covered "details". */
+.ev-list.aux-overlay > li > .ev-c-aux { grid-column: main; grid-row: 1; justify-self: end;
+  position: relative; z-index: 1; }
+/* WHAT happened, a coloured word on every feed (D5): a category keeps its
+   glyph and hue (`.signal`); a status word its tone, after a dot of it. */
+.ev-what { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--ev-c, var(--dim)); }
+.ev-what:not(.signal)::before { content: ""; flex: none; width: 7px; height: 7px;
+  border-radius: 50%; background: currentColor; }
+.ev-what.tone-ok { --ev-c: var(--ok); }
+.ev-what.tone-bad { --ev-c: var(--bad); }
+.ev-what.tone-warn { --ev-c: var(--warn); }
+.ev-what.tone-info { --ev-c: var(--info); }
+.ev-what.tone-accent { --ev-c: var(--accent); }
+.ev-what.tone-muted { --ev-c: var(--dim); }
+/* A card's delivery: two lines of reason and one of action at most, each
+   whole on hover (the problems card above says them in full). */
+.ev-list .ev-deliv-why { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; }
+.ev-list .ev-deliv-act { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* The pager again at the END of a long feed (the 2026-10-15 visual QA,
    D10): fifty cards run ~4,800px and page 2 was only at the top. */
-.table-foot.ev-foot { justify-content: flex-end; border-top: 1px solid var(--line-soft);
-  margin-top: 0; }
-/* Two lines: when, what happened, who and the token; then why it matters,
-   delivery and the aux figure. The break is a zero-height full-width item,
-   so the row gap is halved (it falls on both sides of it). */
-@container evlist (max-width: 959px) {
-  .ev-list > li { flex-wrap: wrap; row-gap: 3px; }
-  .ev-list > li > .ev-br { display: block; flex: 0 0 100%; height: 0; }
+.table-foot.ev-foot { justify-content: flex-end; border-top: 0; margin-top: var(--sp-4); }
+/* A narrower list (a laptop's main column, ~640px at 1024): a narrower
+   delivery cap, so line 1 keeps the wallet and its token together. 212px
+   beside the list at 1440 keeps "Failed for Godfather details" on one line. */
+@container evlist (max-width: 700px) {
+  .ev-list { --ev-deliv: 190px; }
 }
-/* One card per event, what and when first. */
+/* Under 600px: one card per event -- what happened with the time pinned
+   top right (one x on every card: the 2026-10-15 visual QA, D23), then who
+   and why it matters each at the card's full width, then delivery and the
+   figure (or the action) side by side at its foot. The two lines' wrappers
+   step aside (`display: contents`) so each cell takes its own row: beside
+   the figure's column the wallet wrapped in two. */
 @container evlist (max-width: 599px) {
-  .ev-list > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px var(--sp-3);
-    grid-template-areas: "what when" "who who" "why why" "deliv aux"; }
-  .ev-list > li > .ev-br, .ev-list > .ev-list-head { display: none; }
-  /* The time is pinned to the card's right edge like the figure under it:
-     the column is as wide as the wider of the two, and Wallet Alerts'
-     outcome ("not measured at 24h") left "13m ago" floating at a
-     different x on every card (the 2026-10-15 visual QA, D23). */
-  .ev-c-aux, .ev-c-when { text-align: right; }
+  .ev-list { display: flex; flex-direction: column; gap: var(--sp-2); }
+  .ev-list > li { grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: none;
+    gap: 4px var(--sp-3); padding: 14px 16px; }
+  .ev-list > .ev-list-head { display: none; }
+  .ev-l1, .ev-l2 { display: contents; }
+  .ev-c-what { grid-column: 1; grid-row: 1; }
+  .ev-c-when { grid-column: 2; grid-row: 1; align-self: start; text-align: right; }
+  .ev-l2 > .ev-c-when::after { content: none; }
+  .ev-c-who { grid-column: 1 / -1; grid-row: 2; }
+  .ev-c-why { grid-column: 1 / -1; grid-row: 3; }
+  .ev-c-deliv { grid-column: 1; grid-row: 4; margin-top: var(--sp-1h); }
+  .ev-c-aux, .ev-list.aux-overlay > li > .ev-c-aux { position: static; grid-column: 2; grid-row: 4;
+    align-self: end; margin-top: var(--sp-1h); }
+  .ev-out-h { display: inline; }
 }
 
 /* --------------------------------------------------------- watch cards */
@@ -1582,45 +1808,130 @@ div.addr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
   .td-hero h1 .sub { display: block; margin: 4px 0 0; }
 }
 .back { font-size: var(--fs-sm); color: var(--muted); }
-/* An alert's summary card (`pages/AlertDetail.tsx`, Track A 2026-10-14): the
-   entity header grown into the conclusion -- what, the measured figures,
-   why it matters, who and where it went -- in one calm card. Measured
-   figures only; the grid leaves an unknown one out rather than a hole. */
-.detail-head.ad-head { display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start; gap: var(--sp-4) var(--sp-5); }
-.ad-id { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1h); }
-.ad-head h1 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
-.ad-head h1 .signal, .ad-head h1 .badge { font-size: var(--fs-lg); }
+/* An alert's page (`pages/AlertDetail.tsx`), RESTRUCTURED 2026-10-15 on the
+   owner's reference 164.png: ONE hero card -- the overline, the token as the
+   title with what happened as an outlined word, the address, why it matters,
+   who and where it went, two equal actions -- and the RESULT so far as a
+   tile at its right (the token's move at the longest measured horizon, a
+   status edge in its colour). The KPI row follows, then main + side. */
+.ad-hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 300px);
+  gap: var(--sp-5) var(--sp-8); align-items: stretch; }
+.ad-id { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.ad-hero h1 { margin: 0; font-size: var(--fs-h1); line-height: var(--lh-tight);
+  letter-spacing: var(--ls-title); display: flex; align-items: center; flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3); }
+.ad-hero h1 .signal, .ad-hero h1 .badge { font-size: var(--fs-md); font-weight: var(--fw-semibold);
+  letter-spacing: normal; }
+.ad-hero h1 .signal { padding: 4px 12px; border: 1px solid currentColor; border-radius: var(--r-pill); }
+.ad-hero .addr { margin-top: calc(-1 * var(--sp-1)); }
 .ad-sym { overflow-wrap: anywhere; }
 .ad-over { display: block; font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
   letter-spacing: normal; color: var(--muted);
   line-height: var(--lh-tight); }
-.ad-figs, .ad-why, .ad-meta { grid-column: 1 / -1; }
-.ad-figs { display: grid; gap: var(--sp-3) var(--sp-5);
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
-  padding-top: var(--sp-4); border-top: 1px solid var(--line-soft); }
-.ad-figs:empty { display: none; }
-.ad-fig { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.ad-fig-v { font-size: var(--fs-xl); font-weight: var(--fw-semibold); color: var(--text);
-  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); line-height: 1.15; }
-.ad-fig-v.ok { color: var(--ok); }
-.ad-fig-v.bad { color: var(--bad); }
-.ad-why p { margin: var(--sp-1) 0 0; color: var(--dim); font-size: var(--fs-base); max-width: 88ch; }
+.ad-why p { margin: var(--sp-1h) 0 0; color: var(--text); font-size: var(--fs-base);
+  line-height: var(--lh-base); max-width: 72ch; }
 .ad-meta { display: flex; flex-wrap: wrap; gap: var(--sp-3) var(--sp-8); align-items: flex-start;
-  padding-top: var(--sp-3); border-top: 1px solid var(--line-soft); }
+  padding-top: var(--sp-4); border-top: 1px solid var(--line-soft); }
 .ad-meta-item { display: flex; flex-direction: column; gap: var(--sp-1h); min-width: 0; }
-/* The postmortem's conclusion, then its findings (D14). */
-.pm-verdict { margin: 0 0 var(--sp-2); color: var(--text); font-weight: var(--fw-medium); }
-/* Wallets on this alert, three columns (D25): the labels under the name,
-   the worth's basis under the worth. */
-.ad-wal { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1h);
-  min-width: 0; }
-.ad-wal-tags { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1h); }
-.ad-worth { display: inline-flex; flex-direction: column; align-items: flex-end; }
-.ad-basis { color: var(--muted); font-size: var(--fs-xs); }
-@container page (max-width: 640px) {
-  .detail-head.ad-head { grid-template-columns: minmax(0, 1fr); }
+.ad-actions { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-top: var(--sp-1); }
+.ad-actions > .button-link { flex: 1 1 0; max-width: 240px; justify-content: center;
+  height: var(--control-h-lg); }
+.ad-result { display: flex; flex-direction: column; justify-content: flex-start; gap: var(--sp-2);
+  min-width: 0; padding: var(--sp-5) var(--sp-6); border-radius: var(--r-pop); background: var(--panel-2); }
+.ad-result-head { display: flex; align-items: center; gap: var(--sp-2);
+  flex-wrap: wrap; margin-bottom: var(--sp-1); }
+/* The verdict chip at the right, the postmortem's (i) after it. */
+.ad-result-head > .badge { margin-left: auto; }
+/* Every sampled horizon as a chip: the horizon, then its move in the
+   result colour, or the word for why it has none. */
+.ad-hz { list-style: none; margin: var(--sp-2) 0 0; padding: 0; display: flex; flex-wrap: wrap;
+  gap: var(--sp-2); }
+.ad-hz > li { display: inline-flex; align-items: baseline; gap: var(--sp-1h); padding: 4px 10px;
+  border-radius: var(--r-pill); background: var(--panel); font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums; }
+.ad-hz > li > span { color: var(--muted); font-weight: var(--fw-medium); }
+.ad-hz > li > b { font-weight: var(--fw-semibold); color: var(--text); }
+.ad-hz > li.up > b { color: var(--ok); }
+.ad-hz > li.down > b { color: var(--bad); }
+.ad-hz > li.none > b { color: var(--muted); font-weight: var(--fw-medium); }
+/* The two figures on one line however their labels wrap ("Max drawdown
+   sampled" takes two lines in the hero's side). */
+.ad-result-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); align-items: end;
+  margin-top: auto; padding-top: var(--sp-3); border-top: 1px solid var(--line-soft); }
+.ad-result-pair > div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ad-result-pair span { font-size: var(--fs-label); color: var(--muted); }
+.ad-result-pair b { font-size: var(--fs-lg); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; color: var(--text); }
+.ad-result-v { font-size: var(--fs-num-lg); font-weight: var(--fw-bold); line-height: 1.1;
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-title); color: var(--text); }
+.ad-result-v.ok { color: var(--ok); }
+.ad-result-v.bad { color: var(--bad); }
+.ad-result-v.muted { font-size: var(--fs-num); color: var(--muted); }
+.ad-result-sub { font-size: var(--fs-sm); color: var(--muted); line-height: 1.4; }
+@container page (max-width: 880px) {
+  .ad-hero { grid-template-columns: minmax(0, 1fr); }
 }
+/* The outcome card's verdict: the postmortem's line (D14), else the
+   longest measured move, before the chart that shows it. */
+.pm-verdict { margin: 0 0 var(--sp-2); color: var(--text); font-size: var(--fs-base);
+  font-weight: var(--fw-medium); }
+/* THE CHART (`MoveChart`): one column per horizon shown, a bar from the
+   alert's price (the dashed zero line) up or down, its value at its end; a
+   horizon with no reading is a word on the line, never a bar of nought.
+   Results only, so green and red. */
+.mv-chart { margin: var(--sp-2) 0 var(--sp-4); }
+.mv-plot { position: relative; display: flex; gap: var(--sp-4); height: 180px;
+  margin: var(--sp-6) 0; padding-left: 88px; }
+.mv-zero { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed var(--line-strong); }
+.mv-zero > em { position: absolute; left: 0; top: 0; transform: translateY(-50%); padding-right: var(--sp-2);
+  font-style: normal; font-size: var(--fs-xs); color: var(--muted); background: var(--panel); }
+.mv-col { position: relative; flex: 1 1 0; min-width: 0; height: 100%; }
+.mv-bar { position: absolute; left: 50%; width: min(64px, 70%); transform: translateX(-50%); }
+.mv-bar.up { background: var(--ok); border-radius: var(--r-sm) var(--r-sm) 2px 2px; }
+.mv-bar.down { background: var(--bad); border-radius: 2px 2px var(--r-sm) var(--r-sm); }
+.mv-val { position: absolute; left: 50%; transform: translateX(-50%); white-space: nowrap;
+  font-size: var(--fs-md); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.mv-bar.up .mv-val { bottom: calc(100% + 4px); color: var(--ok); }
+.mv-bar.down .mv-val { top: calc(100% + 4px); color: var(--bad); }
+.mv-none { position: absolute; left: 50%; transform: translate(-50%, -50%); white-space: nowrap;
+  padding: 2px 10px; border: 1px dashed var(--line-strong); border-radius: var(--r-pill);
+  background: var(--panel); color: var(--muted); font-size: var(--fs-sm); }
+.mv-axis { display: flex; gap: var(--sp-4); padding-left: 88px; }
+.mv-axis > span { flex: 1 1 0; min-width: 0; text-align: center; font-size: var(--fs-sm);
+  font-weight: var(--fw-medium); color: var(--dim); }
+/* Small figures inside a card: tiles, never cards inside the card. */
+.ad-minis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: var(--sp-3); margin-top: var(--sp-4); }
+.ad-minis.four { margin: 0 0 var(--sp-3); }
+.ad-minis > div { display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 12px 16px; border-radius: var(--r-pop); background: var(--panel-2); }
+.ad-minis span { font-size: var(--fs-label); color: var(--muted); }
+.ad-minis b { font-size: var(--fs-lg); font-weight: var(--fw-semibold); color: var(--text);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.ad-findings { margin-top: var(--sp-4); }
+/* Wallets on this alert, a tile each in the side column (D25): the labels
+   under the name; what it bought and is worth on the right, the worth's
+   basis under it. */
+.ad-wallets { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+  gap: var(--sp-2); }
+.ad-wallets > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end;
+  gap: var(--sp-2) var(--sp-3); padding: 12px 14px; border-radius: var(--r-pop); background: var(--panel-2); }
+.ad-wal { grid-column: 1 / -1; min-width: 0; font-weight: var(--fw-medium); }
+.ad-wal-tags { display: flex; flex-wrap: wrap; gap: var(--sp-1h); min-width: 0; align-self: center; }
+.ad-worth { display: inline-flex; flex-direction: column; align-items: flex-end; flex: none;
+  font-variant-numeric: tabular-nums; font-size: var(--fs-md); text-align: right; }
+.ad-worth em { font-style: normal; color: var(--muted); font-size: var(--fs-xs); }
+.ad-bought { font-weight: var(--fw-semibold); }
+.ad-basis { color: var(--muted); font-size: var(--fs-xs); }
+/* The token's other alerts, a tile each in the side column. */
+.ad-near { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column;
+  gap: var(--sp-2); }
+.ad-near > li { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
+  border-radius: var(--r-pop); background: var(--panel-2); }
+.ad-near > li > a { display: flex; align-items: center; justify-content: space-between;
+  gap: var(--sp-2); min-width: 0; }
+.ad-near-when { font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; }
+.ad-near-fig { font-size: var(--fs-sm); color: var(--dim); font-variant-numeric: tabular-nums; }
 
 .sample { color: var(--dim); font-size: var(--fs-sm); }
 .sample.thin { color: var(--warn); font-size: 11.5px; }
@@ -3994,14 +4305,18 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
   margin-bottom: 10px; }
 .ta-sub { margin: 14px 0 6px; }
 .ta-rungs { display: inline-flex; flex-wrap: wrap; gap: 3px; }
-/* The wallet and token boxes share what the chain and time controls leave,
-   so the four sit on one row at 1440 (fixed 240px boxes orphaned the token
-   box on a second line) and wrap together on a narrow page. */
-.ta-filter { display: inline-flex; align-items: center; gap: 6px; flex: 1 1 150px;
-  min-width: 0; max-width: 320px; }
-.ta-filter > input { flex: 1 1 auto; width: auto; min-width: 96px; }
+/* The wallet and token boxes are labelled fields (the 2026-10-15 redesign)
+   that share what the other fields leave, each with its own clear inside
+   the box. */
+/* 160px at the start, so Period, Category, Wallet and Token are one band
+   at 1024 (200px wrapped Token alone onto a second line: the feeds review,
+   D1); they grow to 320px where there is room. */
+.lfield.ta-filter { flex: 1 1 160px; max-width: 320px; }
+.ta-box { position: relative; display: flex; align-items: center; min-width: 0; }
+.ta-box > input { flex: 1 1 auto; width: 100%; min-width: 0; height: var(--field-h);
+  padding-right: 36px; }
+.ta-box > button { position: absolute; right: 6px; }
 .ta-status { display: inline-flex; align-items: center; gap: 4px; max-width: 280px; }
-.tracked-link { font-size: var(--fs-sm); white-space: nowrap; }
 
 /* `Lines` (lib/charts): several series on one scale, coloured by tone. */
 .lines-key { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: var(--fs-xs);

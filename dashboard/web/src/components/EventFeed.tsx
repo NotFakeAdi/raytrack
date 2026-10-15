@@ -9,14 +9,20 @@
 // the OPERATOR ACTION. Raw sender text (Telegram's JSON, an exception's
 // name) is never the primary words: it sits behind a hover.
 //
-// The summary strip (`FeedTiles`, the SIEM reference's severity tiles) is a
-// FILTER, not a decoration: every tile's number is what pressing it lists,
-// counted by the server under the other filters in force.
+// THE REDESIGN (owner, 2026-10-15: "the same dense, dark, table-heavy
+// internal dashboard ... make visible structural changes"), modelled on the
+// SIEM reference (171.jpg): the STATUS of the feed first, as a row of big
+// tiles whose colour carries it (`StatusTiles`: outcome, delivery or kind,
+// each a filter whose number is what pressing it lists); the categories as
+// a distribution card beside the feed (`Breakdown`, also a filter); and the
+// events themselves as calm cards, one per event (`EventList`), never a
+// grid of lines. A tile is a filter, not a decoration: every count is the
+// server's, under the other filters in force.
 //
 // Page-local by design: these are the feeds' pieces, not a second
 // PageHeader / StateBlock / SummaryTile -- the shared ones are wave 1's.
 
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Badge, Chain, NoteTip, Tip, TokenLink, WalletLink, num } from "../lib/ui";
 import { alertEventWord } from "../lib/words";
 
@@ -51,12 +57,15 @@ export function toneOf(t: string | null | undefined): Tone {
   return t === "ok" || t === "warn" || t === "bad" || t === "info" ? t : "muted";
 }
 
-/** WHAT happened: a word, coloured by its meaning -- a status badge for
- *  money and delivery (green up, red down, amber attention), a category
- *  word in its hue for what the wallet is (whale, dormant, fresh). */
+/** WHAT happened: a COLOURED WORD on every feed -- a category word in its
+ *  hue with its glyph for what the wallet is (whale, dormant, fresh), a
+ *  status word in its tone after a dot of it (green up, red down, amber
+ *  attention, the accent for the feed's own kinds). One Alpha list drew it
+ *  three ways -- filled pills, a glyph word and plain grey -- and Tracked
+ *  drew pills where Wallet Alerts drew words (the feeds review, D5). */
 export function WhatTag({ label, tone, title }: {
   label: ReactNode;
-  tone: Tone | Category;
+  tone: Tone | Category | "accent";
   title?: string;
 }) {
   if (isCategory(tone))
@@ -68,7 +77,7 @@ export function WhatTag({ label, tone, title }: {
         {label}
       </span>
     );
-  return <Badge tone={tone} title={title}>{label}</Badge>;
+  return <span className={`ev-what tone-${tone}`} title={title}>{label}</span>;
 }
 
 /** WHO and WHICH TOKEN, in one cell: the wallet's name (or short
@@ -159,12 +168,18 @@ export function DeliveryCell({ d, room }: { d: Delivery | null | undefined; room
           </Tip>
         )}
       </span>
+      {/* At most two lines of reason and one of action on a card (the
+          stylesheet clamps them), the whole of each on hover: a reason in
+          full was four or five lines, every failed card 150px tall (the
+          feeds review, D2). The delivery problems card above the list says
+          every room's reason and action in full. */}
       {d.reason && !quiet && (
-        <span className="ev-deliv-why">
+        <span className="ev-deliv-why"
+              title={`${d.reason}${d.transient ? " — later cards still go out" : ""}`}>
           {d.reason}{d.transient ? " — later cards still go out" : ""}
         </span>
       )}
-      {d.action && <span className="ev-deliv-act">{d.action}</span>}
+      {d.action && <span className="ev-deliv-act" title={d.action}>{d.action}</span>}
     </span>
   );
 }
@@ -190,81 +205,91 @@ export interface EventRow {
   unread?: boolean;
 }
 
-/** The events as a list sized by its OWN width (`container: evlist`, so a
- *  collapsed sidebar or a narrow panel is measured, not the viewport): one
- *  line per event with the columns lined up like a table when there is
- *  room, two lines (what happened, then why and where it went) in the
- *  middle, one card per event on a phone. A five-column table at 375px hid
- *  the delivery column off-screen (seen 2026-10-14), and delivery is the
- *  half of an event an operator acts on. The columns are flex cells that
- *  share what is left FROM ZERO, so no width overflows sideways -- fixed
- *  minimums summing to ~900px pushed every page between 761 and 966px
- *  wide off the screen (the Track A review). `hide` drops a column the
- *  reader switched off (Wallet Alerts' Columns): never drawn, header too. */
+/** The events, ONE TWO-LINE CARD EACH (the redesign, 2026-10-15; 171.jpg's
+ *  work list, 175.jpg's rows as cards). Line 1: what happened (the coloured
+ *  word), then who and which token. Line 2: when, then why it matters.
+ *  Delivery and the trailing figure stand at the right, the same x on every
+ *  card. The columns are the LIST's (`subgrid`): the delivery column is as
+ *  wide as the widest delivery on the page, capped, and the figure's as its
+ *  widest figure -- a fixed 216px delivery and 64px trailing track left
+ *  "what / who / why" ~300px at 1440, wrapping every line into 110-154px
+ *  cards, 2 on a screen (the feeds review, D2). Sized by the list's OWN
+ *  width (`container: evlist`): under 600px the card stacks line 1, line 2,
+ *  then delivery and the figure. The content column shares what is left
+ *  FROM ZERO, so no width can push the page sideways (the Track A review).
+ *  `hide` drops a column the reader switched off (Wallet Alerts' Columns):
+ *  never drawn, its track closed. `aux="overlay"` is a trailing ACTION
+ *  only (Tracked's hover "only"): no track of its own, it sits over the
+ *  card's corner -- a 64px track held for a hover button stayed empty. */
 export function EventList({ rows, label, auxHead = "", aux = "link", hide = [] }: {
   rows: EventRow[];
   label: string;
   auxHead?: string;
-  /** The trailing column's width: a short link, or a figure with a line
-   *  under it. Left out when no row has one. */
-  aux?: "link" | "figure";
+  /** The trailing slot: a short link, a figure with a line under it, or an
+   *  action over the card's corner. Left out when no row has one. */
+  aux?: "link" | "figure" | "overlay";
   hide?: Slot[];
 }) {
   const off = new Set<Slot>(hide);
   if (!rows.some((r) => r.aux != null)) off.add("aux");
   const cell = (slot: Slot, node: ReactNode) =>
-    off.has(slot) ? null : <span className={`ev-c-${slot}`}>{node}</span>;
-  // The line break the two-line layout wraps at (after WHO); hidden on one
-  // line and in the card.
-  const br = <span className="ev-br" aria-hidden="true" />;
+    off.has(slot) || node == null ? null : <span className={`ev-c-${slot}`}>{node}</span>;
+  // A switched-off column closes its track (`no-deliv`, `no-aux`), so the
+  // cards' right edge keeps its rhythm instead of an empty gutter.
+  const closed = (["deliv", "aux"] as Slot[]).filter((s) => off.has(s)).map((s) => ` no-${s}`).join("");
   return (
-    <ul className={`ev-list aux-${aux}`} aria-label={label}>
-      <li className="ev-list-head" aria-hidden="true">
-        {cell("when", "When")}
-        {cell("what", "What happened")}
-        {cell("who", "Wallet · token")}
-        {br}
-        {cell("why", "Why it matters")}
-        {cell("deliv", "Delivery")}
-        {cell("aux", auxHead)}
-      </li>
-      {rows.map((r) => (
-        <li
-          key={r.key}
-          className={`ev-item${r.onOpen ? " clickable" : ""}${r.unread ? " unread" : ""}`}
-          tabIndex={r.onOpen ? 0 : undefined}
-          onClick={r.onOpen ? (ev) => {
-            if ((ev.target as HTMLElement).closest("a,button,input,label,summary")) return;
-            r.onOpen!();
-          } : undefined}
-          onKeyDown={r.onOpen ? (ev) => {
-            if (ev.target !== ev.currentTarget) return;
-            if (ev.key !== "Enter" && ev.key !== " ") return;
-            ev.preventDefault();
-            r.onOpen!();
-          } : undefined}
-        >
-          {cell("when", r.when)}
-          {cell("what", r.what)}
-          {cell("who", r.who)}
-          {br}
-          {cell("why", r.why)}
-          {cell("deliv", r.delivery)}
-          {cell("aux", r.aux)}
+    <div className="ev-feed">
+      <ul className={`ev-list aux-${aux}${closed}`} aria-label={label}>
+        <li className="ev-list-head" aria-hidden="true">
+          <span className="ev-l1">What happened</span>
+          {off.has("deliv") ? null : <span className="ev-c-deliv">Delivery</span>}
+          {off.has("aux") || aux === "overlay" ? null : <span className="ev-c-aux">{auxHead}</span>}
         </li>
-      ))}
-    </ul>
+        {rows.map((r) => {
+          const when = cell("when", r.when);
+          const why = cell("why", r.why);
+          return (
+            <li
+              key={r.key}
+              className={`ev-item${r.onOpen ? " clickable" : ""}${r.unread ? " unread" : ""}`}
+              tabIndex={r.onOpen ? 0 : undefined}
+              onClick={r.onOpen ? (ev) => {
+                if ((ev.target as HTMLElement).closest("a,button,input,label,summary")) return;
+                r.onOpen!();
+              } : undefined}
+              onKeyDown={r.onOpen ? (ev) => {
+                if (ev.target !== ev.currentTarget) return;
+                if (ev.key !== "Enter" && ev.key !== " ") return;
+                ev.preventDefault();
+                r.onOpen!();
+              } : undefined}
+            >
+              <span className="ev-l1">{cell("what", r.what)}{cell("who", r.who)}</span>
+              {(when || why) && <span className="ev-l2">{when}{why}</span>}
+              {cell("deliv", r.delivery)}
+              {cell("aux", r.aux)}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
   );
 }
 
-/** One summary tile: a count that is also a filter. */
+/** One tile: a count that is also a filter. */
 export interface Tile {
   key: string;
   label: string;
   /** null / undefined: not counted (never drawn as 0). */
   n: number | null | undefined;
   tone?: Tone | Category | "accent";
+  /** ONE quiet line under the figure; default: its share of the total. */
+  basis?: ReactNode;
   hint?: string;
+  /** What the tile means, one hover or focus away (an (i) on the tile). */
+  term?: string;
+  /** The tile's mark: a glyph from `GLYPHS`; default from its tone. */
+  icon?: Glyph;
   /** Why this filter cannot list anything now: drawn disabled, saying so. */
   disabled?: string;
 }
@@ -276,98 +301,184 @@ export interface TileGroup {
   onPick: (v: string) => void;
   tiles: Tile[];
   note?: string;
+  /** What the shares are of (the "all" count); unknown draws no share. */
+  total?: number | null;
 }
 
-/** The summary strip: counts by kind and by delivery for the window, each
- *  a filter. Pressing the lit tile clears it. The strip GROWS to fill its
- *  rows -- each group by its number of tiles, so a tile is about as wide
- *  in either group -- because a wrapped strip that does not grow leaves
- *  holes (2 / 2 / 1 tiles and 100px of nothing at 375, the review). */
-export function FeedTiles({ groups }: { groups: TileGroup[] }) {
+/** The tiles' marks: stroke paths on a 24px box, drawn like lib/icons. */
+const GLYPHS = {
+  all: ["m12 3 9 5-9 5-9-5z", "m3 13 9 5 9-5"],
+  up: ["M7 17 17 7", "M8.5 7H17v8.5"],
+  down: ["M7 7l10 10", "M17 8.5V17H8.5"],
+  check: ["M5 12.5l4.5 4.5L19 7.5"],
+  cross: ["M7 7l10 10", "M17 7 7 17"],
+  held: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M10 9v6", "M14 9v6"],
+  clock: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M12 7v5l3 2"],
+  dash: ["M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z", "M8.5 12h7"],
+  bolt: ["M13 3 5 13h6l-1 8 8-10h-6z"],
+  send: ["M21 3 10 14", "M21 3l-7 18-4-7-7-4z"],
+  feed: ["M8 6h13", "M8 12h13", "M8 18h13", "M3.5 6h.01", "M3.5 12h.01", "M3.5 18h.01"],
+  link: ["M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1", "M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1"],
+  star: ["M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"],
+} as const;
+export type Glyph = keyof typeof GLYPHS;
+
+const TONE_GLYPH: Record<string, Glyph> = {
+  accent: "all", ok: "check", bad: "cross", warn: "clock", info: "bolt", muted: "dash",
+};
+
+/** A tile's mark: its glyph in a soft square of its tone; a category keeps
+ *  its own glyph in its hue (text, never a fill). */
+function TileMark({ tile }: { tile: Tile }) {
+  const tone = tile.tone ?? "muted";
+  if (isCategory(tone) && !tile.icon)
+    return <span className="sv-icon cat" aria-hidden="true">{CATEGORY_ICON[tone]}</span>;
+  const d = GLYPHS[tile.icon ?? TONE_GLYPH[tone] ?? "dash"];
   return (
-    <div className="ev-tiles">
-      {groups.map((g) => (
-        <div className="ev-tile-group" role="group" aria-label={g.label} key={g.label}
-             style={{ flexGrow: g.tiles.length }}>
-          <span className="ev-tile-head">
-            {g.label}
-            {g.note && <NoteTip text={g.note} />}
-          </span>
-          <TileRow n={g.tiles.length} labels={g.tiles.map((t) => t.label).join("|")}>
-            {g.tiles.map((t) => {
-              const on = g.value === t.key;
-              return (
-                <button
-                  type="button"
-                  key={t.key || "all"}
-                  className={`ev-tile tone-${t.tone ?? "plain"}${on ? " on" : ""}`}
-                  aria-pressed={on}
-                  disabled={!!t.disabled}
-                  title={t.disabled ?? t.hint}
-                  onClick={() => g.onPick(on && t.key ? "" : t.key)}
-                >
-                  <span className="ev-tile-label">{t.label}</span>
-                  <span className="ev-tile-n">{t.n == null ? "—" : num(t.n)}</span>
-                </button>
-              );
-            })}
-          </TileRow>
-        </div>
-      ))}
+    <span className="sv-icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
+           strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round">
+        {d.map((p) => <path key={p} d={p} />)}
+      </svg>
+    </span>
+  );
+}
+
+/** "34% of 41": a count's share of the group's total, when both are known. */
+function shareOf(n: number | null | undefined, total: number | null | undefined): number | null {
+  if (n == null || total == null || total <= 0) return null;
+  return Math.min(1, Math.max(0, n / total));
+}
+
+/** The status row's three sizes, from the ROW's own width (a collapsed
+ *  sidebar is measured, not guessed). WIDE: the full tile -- mark, label,
+ *  32px count, share, bar -- 200px or more each (156px clipped "All alerts"
+ *  to "All a"). COMPACT (600-1099px, a laptop beside a sidebar): no mark
+ *  square, a 24px count, 116px or more each, so five tiles stay ONE row --
+ *  at 1024 they wrapped 3 + 2 and 2 x 2 into 345px of tiles, and no feed
+ *  item was on the first screen (the 2026-10-15 feeds review, D1). PHONE
+ *  (under 600px): two across, the count BESIDE the label and no bar, ~60px
+ *  a tile -- five stacked tiles took 426px, 2.2 screens before the first
+ *  card (D3). */
+type TileSize = "wide" | "compact" | "phone";
+const TILE_MIN: Record<TileSize, number> = { wide: 200, compact: 116, phone: 150 };
+const sizeOf = (w: number): TileSize => (w < 600 ? "phone" : w < 1100 ? "compact" : "wide");
+
+/** THE STATUS ROW (the SIEM reference's severity tiles, 171.jpg): three to
+ *  six big tiles -- a mark in the status colour, the label, a 32px count,
+ *  its share of the total on a quiet line and as a bar. Each tile is a
+ *  filter (pressing the lit one clears it); the press target is the label's
+ *  button stretched over the tile, so a tile's (i) can still be focused.
+ *  The columns BALANCE from the count (4: one row of four, never 3 + 1; 6:
+ *  three and three on a laptop), the same rule as `SummaryRow`. */
+export function StatusTiles({ label, value, onPick, tiles, note, total }: TileGroup) {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const n = tiles.length;
+  const [cols, setCols] = useState(Math.max(1, n));
+  const [size, setSize] = useState<TileSize>("wide");
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || n === 0) return;
+    const fit = () => {
+      const gap = parseFloat(getComputedStyle(el).columnGap) || 0;
+      const s = sizeOf(el.clientWidth);
+      const most = Math.max(1, Math.floor((el.clientWidth + gap) / (TILE_MIN[s] + gap)));
+      const rows = Math.ceil(n / Math.min(n, most));
+      setSize(s);
+      setCols(Math.ceil(n / rows));
+    };
+    fit();
+    // Not a clock: it fires when the row's width changes, and only then.
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+    // `size` re-runs the fit once the new size's class (and its gap) is on.
+  }, [n, size]);
+  return (
+    <div className={`sv-row ${size}`} role="group" aria-label={label} ref={ref}
+         style={{ "--cols": cols } as CSSProperties}>
+      {tiles.map((t, i) => {
+        const on = value === t.key;
+        const share = t.key ? shareOf(t.n, total) : null;
+        // The group's note rides the first tile's (i): the strip has no
+        // heading of its own (the brief: no label above a label).
+        const term = t.term ?? (i === 0 ? note : undefined);
+        return (
+          <div key={t.key || "all"}
+               className={`sv-tile tone-${t.tone ?? "muted"}${on ? " on" : ""}${t.disabled ? " off" : ""}`}>
+            <div className="sv-head">
+              <TileMark tile={t} />
+              <button type="button" className="sv-hit" aria-pressed={on}
+                      disabled={!!t.disabled} title={t.disabled ?? t.hint}
+                      onClick={() => onPick(on && t.key ? "" : t.key)}>
+                {t.label}
+              </button>
+              {term && <NoteTip text={term} />}
+            </div>
+            <span className="sv-n">{t.n == null ? "—" : num(t.n)}</span>
+            <span className="sv-basis">
+              {t.disabled ?? t.basis ?? (share != null
+                ? `${Math.round(share * 100)}% of ${num(total)}` : t.hint)}
+            </span>
+            {share != null && !t.disabled && (
+              <span className="sv-bar" aria-hidden="true">
+                <i style={{ transform: `scaleX(${share})` }} />
+              </span>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 }
 
-/** A group's tiles, WRAPPED EVENLY (the 2026-10-15 visual QA, D20). Left
- *  to flex, ten tiles wrapped 9 + 1 at 1440 -- CONFLUENCE alone on a
- *  full-width second row -- and seven wrapped 5 + 2 at 768, the last two
- *  stretched. While the tiles fit on one line nothing changes (each at its
- *  own width); once they wrap, the row takes the FEWEST lines whose equal
- *  columns hold the widest tile, spread evenly (10: 5 + 5; 7: 4 + 3), and a
- *  short last line's tiles grow to fill it, as `SummaryRow` does. Measured
- *  from the row and the labels' own widths (a label never wraps), on a
- *  width change only -- never a clock. */
-function TileRow({ n, labels, children }: { n: number; labels: string; children: ReactNode }) {
-  const ref = useRef<HTMLDivElement | null>(null);
-  const [per, setPer] = useState(0);
-  useLayoutEffect(() => {
-    const el = ref.current;
-    if (!el || n < 2) return;
-    const fit = () => {
-      const tiles = [...el.children] as HTMLElement[];
-      if (!tiles.length) return;
-      const gap = parseFloat(getComputedStyle(el).columnGap) || 0;
-      // A tile's natural width: its widest line plus its own padding and
-      // border (the label and the figure are flex-start: never stretched).
-      const natural = tiles.map((t) => {
-        const cs = getComputedStyle(t);
-        const pad = parseFloat(cs.paddingLeft) + parseFloat(cs.paddingRight)
-          + parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth);
-        const inner = Math.max(0, ...[...t.children].map((c) => (c as HTMLElement).offsetWidth));
-        return Math.max(parseFloat(cs.minWidth) || 0, inner + pad);
-      });
-      const w = el.clientWidth;
-      if (natural.reduce((a, b) => a + b, 0) + gap * (natural.length - 1) <= w) {
-        setPer(0);
-        return;
-      }
-      const widest = Math.max(...natural);
-      let cols = 1;
-      for (let rows = 2; rows <= natural.length; rows++) {
-        const c = Math.ceil(natural.length / rows);
-        if (c * widest + (c - 1) * gap <= w) { cols = c; break; }
-      }
-      setPer(cols);
-    };
-    fit();
-    const ro = new ResizeObserver(fit);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [n, labels]);
+/** THE BREAKDOWN CARD (the SIEM reference's severity distribution, beside
+ *  the list): one row per category -- its mark, its word, its count and a
+ *  bar of its share of the total. A row is a filter like a tile; "Show all"
+ *  in the card's head clears it. Rows the server counted none for are the
+ *  caller's to leave out. */
+export function Breakdown({ title, label, value, onPick, tiles, note, total, foot }: TileGroup & {
+  title: string;
+  /** A line under the rows: what the counts are over. */
+  foot?: ReactNode;
+}) {
   return (
-    <div className={`ev-tile-row${per ? " even" : ""}`} ref={ref}
-         style={per ? ({ "--per": per } as React.CSSProperties) : undefined}>
-      {children}
-    </div>
+    <section className="card" aria-label={label}>
+      <div className="card-head">
+        <h2 className="card-title">{title}</h2>
+        {note && <NoteTip text={note} />}
+        {value && (
+          <span className="card-actions">
+            <button type="button" className="ghost tiny" onClick={() => onPick("")}>Show all</button>
+          </span>
+        )}
+      </div>
+      <ul className="bd-list">
+        {tiles.map((t) => {
+          const on = value === t.key;
+          const share = shareOf(t.n, total);
+          const tone = t.tone ?? "muted";
+          return (
+            <li key={t.key || "all"}>
+              <button type="button" className={`bd-row tone-${tone}${on ? " on" : ""}`}
+                      aria-pressed={on} disabled={!!t.disabled} title={t.disabled ?? t.hint}
+                      onClick={() => onPick(on ? "" : t.key)}>
+                <span className="bd-label">
+                  <i className="bd-mark" aria-hidden="true">
+                    {isCategory(tone) ? CATEGORY_ICON[tone] : null}
+                  </i>
+                  {t.label}
+                </span>
+                <span className="bd-n">{t.disabled ? "—" : t.n == null ? "—" : num(t.n)}</span>
+                <span className="bd-bar" aria-hidden="true">
+                  {share != null && !t.disabled && <i style={{ transform: `scaleX(${share})` }} />}
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {foot && <p className="bd-foot">{foot}</p>}
+    </section>
   );
 }

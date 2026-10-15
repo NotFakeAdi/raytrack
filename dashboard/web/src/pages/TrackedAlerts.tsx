@@ -13,18 +13,18 @@
 // Stored reads only. A blank is a figure nobody measured: an unpriced card's
 // size is "unpriced", never $0, and a multiple nobody sampled is a dash.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import ChainTabs from "../components/ChainTabs";
 import ClearFilters from "../components/ClearFilters";
 import Pager from "../components/Pager";
-import { Segmented } from "../components/Segmented";
 import {
-  DeliveryCell, EventList, FeedTiles, GoodWord, WhatTag, WhoCell,
-  type Delivery, type Tile, type Tone,
+  Breakdown, DeliveryCell, EventList, GoodWord, StatusTiles, WhatTag, WhoCell,
+  type Delivery, type Glyph, type Tile, type TileGroup, type Tone,
 } from "../components/EventFeed";
 import { Lines, type Point } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
+import { jumpBelowBar } from "../lib/motion";
 import type {
   PerfDay, TrackedAlert, TrackedAlertFeed, TrackedChip, TrackedHistory,
 } from "../lib/tracked";
@@ -288,6 +288,15 @@ const DELIVERY: [string, string, Tone, string][] = [
   ["PENDING", "Not settled", "warn",
    "Claimed, and no answer from Telegram is recorded: being sent right now, or, after ten minutes, the outcome was lost (the process stopped before it was written)"],
 ];
+/** Each delivery tile's mark: reached, held back, refused, unanswered. */
+const DELIVERY_ICON: Record<string, Glyph> = {
+  SENT: "check", SUPPRESSED: "held", FAILED: "cross", PENDING: "clock",
+};
+/** The Period field's words for each range (172.jpg's labelled fields). */
+const RANGE_WORDS: Record<string, string> = {
+  "": "All time", "1": "Last 24 hours", "7": "Last 7 days", "30": "Last 30 days",
+  "90": "Last 90 days",
+};
 
 /** WHY IT MATTERS, in one line: the size (or value), the market, the
  *  multiple, the wallet's Good-roster word, and the card it continues. */
@@ -331,7 +340,10 @@ function Problems({ d, onShow }: { d: Feed; onShow: (() => void) | null }) {
   if (d.problems_error)
     return (
       <div className="ev-problems" role="status">
-        <b className="ev-problems-title">Some cards failed to deliver, and their reasons could not be read.</b>
+        <div className="ev-problems-head">
+          <span className="sv-icon" aria-hidden="true">!</span>
+          <b className="ev-problems-title">Some cards failed to deliver, and their reasons could not be read.</b>
+        </div>
         {onShow && <button className="tiny" onClick={onShow}>Show failed cards</button>}
       </div>
     );
@@ -341,6 +353,7 @@ function Problems({ d, onShow }: { d: Feed; onShow: (() => void) | null }) {
   return (
     <div className="ev-problems" role="status">
       <div className="ev-problems-head">
+        <span className="sv-icon" aria-hidden="true">!</span>
         <b className="ev-problems-title">
           {d.problems?.capped ? "At least " : ""}{num(total)} card{total === 1 ? "" : "s"} could not be delivered
         </b>
@@ -373,6 +386,15 @@ export default function TrackedAlerts() {
   const [wallet, walletTyped, setWalletTyped, setWallet] = useTyped("wallet");
   const [token, tokenTyped, setTokenTyped, setToken] = useTyped("token");
   const [offset, setOffset] = useUrlNumber("offset", 0);
+  // "Show failed cards" lists them AND takes the reader there: the press lit
+  // the Failed tile and changed the URL, but the cards start under the
+  // problems card, below the fold at 1440 -- nothing on screen changed and
+  // the press read as a no-op (the feeds review, D6).
+  const cardsRef = useRef<HTMLDivElement | null>(null);
+  const showFailed = () => {
+    setState("FAILED");
+    jumpBelowBar(cardsRef.current);
+  };
 
   const q = new URLSearchParams({ limit: String(PAGE) });
   if (kind) q.set("kind", kind);
@@ -399,9 +421,22 @@ export default function TrackedAlerts() {
       tone: k === "" ? "accent" : CHIP_TONE[k] ?? "muted",
     }));
   const sc = feed?.state_counts;
-  const stateTiles: Tile[] = DELIVERY
-    .filter(([s]) => s !== "PENDING" || (sc?.PENDING ?? 0) > 0 || state === s)
-    .map(([s, label, tone, hint]) => ({ key: s, label, n: sc ? (sc[s] ?? 0) : null, tone, hint }));
+  // "All cards" in the delivery row is every card under the CATEGORY in
+  // force, whatever happened to it: the states it splits into, summed.
+  const allStates = sc ? Object.values(sc).reduce((a, b) => a + (b ?? 0), 0) : null;
+  const stateTiles: Tile[] = [
+    { key: "", label: "All cards", n: allStates, tone: "accent", icon: "all",
+      basis: RANGE_WORDS[range] ?? undefined },
+    ...DELIVERY
+      .filter(([s]) => s !== "PENDING" || (sc?.PENDING ?? 0) > 0 || state === s)
+      .map(([s, label, tone, hint]) => ({ key: s, label, n: sc ? (sc[s] ?? 0) : null, tone, hint,
+                                          icon: DELIVERY_ICON[s] })),
+  ];
+  const kindGroup: TileGroup = { label: "What happened", value: kind, onPick: setKind,
+    tiles: kindTiles.filter((x) => x.key !== ""), total: feed ? (counts.get("") ?? 0) : null };
+  const stateGroup: TileGroup = { label: "Delivery", value: state, onPick: setState, tiles: stateTiles,
+    total: allStates,
+    note: "Delivered reached the room. Not sent: a rule held it back. Failed: Telegram refused it or did not answer — the reason and what to do are on the row. Not settled: claimed, and Telegram's answer was never recorded." };
   // The wallet's own chain decides its history: a Solana address has one,
   // an EVM address is the same on four chains and needs the tab picked.
   const historyChain = chain || (wallet && !wallet.toLowerCase().startsWith("0x") ? "solana" : "");
@@ -438,55 +473,77 @@ export default function TrackedAlerts() {
       />
       <StaleNote reads={[{ what: "the tracked cards", ...live }]} />
 
-      <FeedTiles groups={[
-        { label: "What happened", value: kind, onPick: setKind, tiles: kindTiles },
-        { label: "Delivery", value: state, onPick: setState, tiles: stateTiles,
-          note: "Delivered reached the room. Not sent: a rule held it back. Failed: Telegram refused it or did not answer — the reason and what to do are on the row. Not settled: claimed, and Telegram's answer was never recorded." },
-      ]} />
+      <StatusTiles {...stateGroup} />
 
-      {/* One row of labelled controls (the review: "the existing filters
-          ... as one tidy row"); it wraps, never scrolls, on a narrow page. */}
-      <div className="filters">
-        <div className="filter-row">
-          <ChainTabs feature={evmWallet ? undefined : "track_alerts"} />
-          <Segmented label="Time" value={range} onChange={setRange} options={RANGES} />
-          <label className="ta-filter">
-            <span>Wallet</span>
-            <input value={walletTyped} placeholder="any wallet" aria-label="Filter by wallet address"
-                   onChange={(e) => setWalletTyped(e.target.value)} />
-            {/* The box's own clear, now that no chip repeats its value. */}
-            {walletTyped && (
-              <button type="button" className="ghost tiny" aria-label="Clear the wallet filter"
-                      title="Clear the wallet filter"
-                      onClick={() => { setWalletTyped(""); setWallet(""); }}>×</button>
-            )}
+      {/* Labelled fields (172.jpg): the word above its control, one band
+          that wraps, never scrolls, on a narrow page. */}
+      <div className="filters feed-filters">
+        <div className="lfields">
+          <div className="lfield"><span>Chain</span>
+            <ChainTabs feature={evmWallet ? undefined : "track_alerts"} />
+          </div>
+          <label className="lfield">
+            <span>Period</span>
+            <select value={range} onChange={(e) => setRange(e.target.value)}>
+              {RANGES.map(([k]) => <option key={k} value={k}>{RANGE_WORDS[k]}</option>)}
+            </select>
           </label>
-          <label className="ta-filter">
+          <label className="lfield">
+            <span>Category</span>
+            <select value={kind} onChange={(e) => setKind(e.target.value)}>
+              {CHIPS.filter(([k]) => k !== "notsent" || kind === "notsent")
+                .map(([k, label]) => <option key={k} value={k}>{k ? label : "All categories"}</option>)}
+            </select>
+          </label>
+          <label className="lfield ta-filter">
+            <span>Wallet</span>
+            <span className="ta-box">
+              <input value={walletTyped} placeholder="Any wallet" aria-label="Filter by wallet address"
+                     onChange={(e) => setWalletTyped(e.target.value)} />
+              {/* The box's own clear, now that no chip repeats its value. */}
+              {walletTyped && (
+                <button type="button" className="ghost tiny" aria-label="Clear the wallet filter"
+                        title="Clear the wallet filter"
+                        onClick={() => { setWalletTyped(""); setWallet(""); }}>×</button>
+              )}
+            </span>
+          </label>
+          <label className="lfield ta-filter">
             <span>Token</span>
-            <input value={tokenTyped} placeholder="any token (CA)" aria-label="Filter by token contract address"
-                   onChange={(e) => setTokenTyped(e.target.value)} />
-            {tokenTyped && (
-              <button type="button" className="ghost tiny" aria-label="Clear the token filter"
-                      title="Clear the token filter"
-                      onClick={() => { setTokenTyped(""); setToken(""); }}>×</button>
-            )}
+            <span className="ta-box">
+              <input value={tokenTyped} placeholder="Any token (CA)" aria-label="Filter by token contract address"
+                     onChange={(e) => setTokenTyped(e.target.value)} />
+              {tokenTyped && (
+                <button type="button" className="ghost tiny" aria-label="Clear the token filter"
+                        title="Clear the token filter"
+                        onClick={() => { setTokenTyped(""); setToken(""); }}>×</button>
+              )}
+            </span>
           </label>
           {/* Every filter here shows its value in its own control (a lit
-              tile, tab or segment, a filled box), so no chip repeats it
-              (D16): only Clear all, once two are set. */}
+              tile, a field, a filled box), so no chip repeats it (D16):
+              only Clear all, once two are set. */}
           <ClearFilters keys={FILTER_KEYS} shown={FILTER_KEYS}
                         labels={{ state: "delivery", kind: "category" }} />
         </div>
       </div>
 
-      {feed && <Problems d={feed} onShow={state === "FAILED" ? null : () => setState("FAILED")} />}
-
       {whole && (historyChain
         ? <WalletHistory chain={historyChain} wallet={wallet} />
         : <p className="muted">Pick a chain above to see this EVM wallet's performance over time.</p>)}
 
+      <div className="page-grid with-side ta-grid">
+        {/* The work first: what failed and what to do -- at the top of the
+            side column beside the list, above the list when stacked. Above
+            the list at 1440 it pushed the first card to y=1170, no card on
+            the first screen (the feeds review, D2); its rooms and actions
+            read the same in the side's width. */}
+        {feed && <Problems d={feed} onShow={state === "FAILED" ? null : showFailed} />}
+
+        <div className="ta-main">
       {/* No counts note on the panel: the Delivery tiles above say them,
           each one a filter (Track A, 2026-10-14). */}
+      <div ref={cardsRef} className="ta-cards">
       <Panel
         title="Cards"
         actions={pager}
@@ -497,6 +554,7 @@ export default function TrackedAlerts() {
             return d.rows.length ? (
             <EventList
               label="Tracked cards"
+              aux="overlay"
               rows={d.rows.map((r) => {
                 const tx = r.tx_hash ? explorer(r.chain, "tx", r.tx_hash) : null;
                 return {
@@ -549,6 +607,16 @@ export default function TrackedAlerts() {
         </Body>
         {morePages && <div className="table-foot ev-foot">{pager}</div>}
       </Panel>
+      </div>
+        </div>
+
+        {/* THE SIDE COLUMN: the categories, each a filter, counted inside
+            the delivery filter in force -- what each press would list. */}
+        <aside className="feed-side">
+          <Breakdown title="By category" {...kindGroup}
+                     foot={feed ? `Over ${num(counts.get("") ?? 0)} card${(counts.get("") ?? 0) === 1 ? "" : "s"} under the filters above; a card per room it went to.` : undefined} />
+        </aside>
+      </div>
     </>
   );
 }

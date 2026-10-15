@@ -23,7 +23,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { ApiError, api } from "../lib/api";
 import { TrackButton } from "../components/TrackWalletModal";
 import { RosterWarnings, type RosterWarning } from "../components/RosterAction";
-import { useUrlNumber, useUrlState } from "../lib/urlstate";
+import { holdScroll, useUrlNumber, useUrlState } from "../lib/urlstate";
 import { REFRESH, causeOf, useLive, useRefresh, type FailureCause, type Freshness } from "../lib/refresh";
 import { scrollBehavior } from "../lib/motion";
 import { useSearchParams } from "react-router-dom";
@@ -1206,9 +1206,42 @@ export default function Discovery() {
   const [chain, setChain] = useState(params.get("chain") || "solana");
   const [ca, setCa] = useState(params.get("token") ?? "");
   const input = useRef<HTMLInputElement>(null);
+  // THE PAGE'S READS IN FLIGHT -- the run's wallets, its track record and
+  // the scanned-contracts ledger -- so a held press waits for the read it
+  // set off (the review, SJ-2; `heldWrite`, below).
+  const reads = useRef(0);
+  const readsBusy = () => reads.current > 0;
+  // FOCUSED WHEN A LINK ASKS, NOT ON EVERY URL WRITE (owner, 2026-10-15:
+  // "whenever I click on any category it auto scrolls me to the top
+  // position where I have to put ca to scan"). Keyed on the whole `params`
+  // object, this ran again on EVERY write to the query string -- a category
+  // tile, Notable / Excluded / Not notable, a sort -- and with the Command
+  // Centre's `?focus=1` or a token page's `?token=` still in the URL,
+  // `focus()` scrolled the window up to this box each time (reproduced at
+  // 1536px: 6 of 7 presses in the fold landed at scrollY 0). Keyed on the
+  // two values that ask for it, it runs when a link asks.
+  //
+  // AND THE ASK IS USED UP ONCE ANSWERED (the review, SJ-1): left in the
+  // URL, every later mount of this page -- the browser's Back, the app's
+  // Back, a refresh -- read the old ask again and focused the box, so
+  // "Run holder scan" -> Open -> the fold -> Whales -> a wallet -> Back
+  // landed at scrollY 0 on the box (?focus=1&run=7&every=1&cat=whale),
+  // the owner's complaint again from one whale to the next. One write,
+  // with replace, drops both: the box keeps the prefilled contract (`ca`
+  // is read once, above), and the in-app Back's remembered place follows
+  // the URL (a query change replaces the top entry, `advance`).
+  const focusAsk = params.get("focus");
+  const tokenAsk = params.get("token");
   useEffect(() => {
-    if (params.get("focus") || params.get("token")) input.current?.focus();
-  }, [params]);
+    if (!focusAsk && !tokenAsk) return;
+    input.current?.focus();
+    setParams((old) => {
+      const n = new URLSearchParams(old);
+      n.delete("focus");
+      n.delete("token");
+      return n;
+    }, { replace: true });
+  }, [focusAsk, tokenAsk]);
   const [busy, setBusy] = useState(false);
   const [localScan, setLocalScan] = useState<LocalScan | null>(null);
   // WHAT WENT WRONG, in a sentence; the raw text only behind "Technical
@@ -1275,6 +1308,7 @@ export default function Discovery() {
                                                  cause: FailureCause }>(
     { at: null, error: null, cause: null });
   const loadRecent = useCallback(() => {
+    reads.current += 1;
     api.get<{ rows: ContractRow[]; total: number; failed_only?: number | null;
               never_read?: NeverRead | null; blocked_now?: BlockedNow | null;
               refused_now?: RefusedCounts | null }>(
@@ -1290,7 +1324,8 @@ export default function Discovery() {
         setRecentRead({ at: Date.now(), error: null, cause: null });
       })
       .catch((e) => setRecentRead((r) => ({
-        ...r, error: e instanceof ApiError ? e.message : String(e), cause: causeOf(e) })));
+        ...r, error: e instanceof ApiError ? e.message : String(e), cause: causeOf(e) })))
+      .finally(() => { reads.current -= 1; });
   }, [recentOffset]);
   const recentState = readState(recentRead);
   // "Refresh now" reaches this page too (.190): its reads are its own, not
@@ -1311,6 +1346,15 @@ export default function Discovery() {
   const [order, setOrder] = useUrlState<string>("sort", "rank");
   const [orders, setOrders] = useState<string[] | null>(null);
   const [cat] = useUrlState<Cat>("cat", "all", CAT_KEYS);
+  // "SHOW EVERY WALLET FROM THIS SCAN" IS OPEN WHEN THE URL SAYS SO
+  // (`every`; owner report B, 2026-10-15, the guard). Held by the element
+  // alone, anything that remounted the result -- a run set to null and
+  // back, a Back from a wallet opened from a category -- drew the fold
+  // CLOSED: the page collapsed under the person, the scroll clamped near
+  // the top, and the category they had picked was behind a shut fold.
+  // Closed by default, as the run's ONE collapsed disclosure always was.
+  const [every, setEvery] = useUrlState<"" | "1">("every", "", ["1"]);
+  const everyOpen = every === "1";
   const [catCounts, setCatCounts] = useState<Record<string, number> | null>(null);
   const [notableCount, setNotableCount] = useState<number | null>(null);
   // The track-record window (7/30/120/360 days) and the records behind it.
@@ -1372,8 +1416,16 @@ export default function Discovery() {
   // re-read kept the old rows on screen, which is right, but silently.
   const [walletsRead, setWalletsRead] = useState<{ at: number | null; error: string | null }>(
     { at: null, error: null });
+  // The newest wallets read asked for. Excluded then Notable pressed
+  // inside one slow read sends two, and whichever answered LAST was drawn
+  // -- the excluded rows under the Notable tab when the first was slower
+  // (found behind SJ-2, whose hold waits on these reads; reproduced with
+  // Excluded's answer 2.5s late: Notable lit over 0 rows instead of 14).
+  const loadSeq = useRef(0);
   const load = useCallback(
     async (runId: number, q: string) => {
+      const mine = ++loadSeq.current;
+      reads.current += 1;
       try {
         const d = await api.get<{ rows: DWallet[]; total: number; legacy?: boolean;
                                   hidden?: number; rule?: string;
@@ -1382,6 +1434,7 @@ export default function Discovery() {
                                   orders?: string[] }>(
           `/discovery/runs/${runId}/wallets?${q}`,
         );
+        if (mine !== loadSeq.current) return;
         setRows(d.rows);
         setTotal(d.total);
         // CLEARED WHEN ABSENT, not kept. These two only come back on the
@@ -1396,9 +1449,12 @@ export default function Discovery() {
         setLegacy(d.legacy ? { hidden: d.hidden ?? 0, rule: d.rule ?? "" } : null);
         setWalletsRead({ at: Date.now(), error: null });
       } catch (e) {
+        if (mine !== loadSeq.current) return;
         const msg = e instanceof ApiError ? e.message : String(e);
         setError({ what: "This run's wallets could not be read", raw: msg, cause: causeOf(e) });
         setWalletsRead((r) => ({ ...r, error: msg }));
+      } finally {
+        reads.current -= 1;
       }
     },
     [],
@@ -1478,8 +1534,16 @@ export default function Discovery() {
   }, [runId, walkRun, query, load, tick]);
   useEffect(() => {
     if (!runId || walkRun) return;
+    // An answer for a window (or run) already left is dropped, as the
+    // wallets read's is: 7D then 30D inside one slow read could draw 7D's
+    // figures under 30D.
+    let gone = false;
+    reads.current += 1;
     api.get<Records>(`/discovery/runs/${runId}/records?days=${recDays}`)
-      .then(setRecords).catch(() => setRecords(null));
+      .then((r) => { if (!gone) setRecords(r); })
+      .catch(() => { if (!gone) setRecords(null); })
+      .finally(() => { reads.current -= 1; });
+    return () => { gone = true; };
   }, [runId, walkRun, recDays, tick]);
 
   const selected = vocab?.chains.find((c) => c.key === chain);
@@ -1856,6 +1920,39 @@ export default function Discovery() {
     if (d) d.open = true;
     jumpTo(moreRef.current);
   }
+  // A FILTER INSIDE THE FOLD NEVER MOVES THE PAGE (owner report B, the
+  // guard behind the focus fix above): every write there -- a category
+  // tile, Notable / Excluded / Not notable, a sort, the track-record window
+  // -- and Previously scanned's pager holds the pressed control where it is
+  // on screen through the write, whatever it sets off and the read it
+  // starts (`holdScroll`, `readsBusy`: SJ-2).
+  //
+  // THE PRESSED CONTROL IS THE CLICK'S, never `document.activeElement`
+  // (the review, SJ-3): Safari and Firefox on macOS do not focus a clicked
+  // button, so the focused element was whatever had focus before -- after
+  // the Command Centre's ?focus=1, the contract box at the top -- and the
+  // hold kept the box still while the pressed tab moved 714px. Segmented's
+  // onChange carries no event, so one capture listener notes each click's
+  // control before its handler runs (a key's press is a click too); with
+  // none noted, the fold is held. Named `heldWrite`: the module's
+  // `held(r)` is a Top traders cell (SJ-4).
+  const pressedRef = useRef<Element | null>(null);
+  useEffect(() => {
+    const note = (e: Event) => {
+      pressedRef.current = e.target instanceof Element
+        ? e.target.closest("button, a, summary, [role]") : null;
+    };
+    document.addEventListener("click", note, true);
+    return () => document.removeEventListener("click", note, true);
+  }, []);
+  function heldWrite<V>(write: (v: V) => void): (v: V) => void {
+    return (v: V) => {
+      const pressed = pressedRef.current;
+      pressedRef.current = null;
+      holdScroll(pressed?.isConnected ? pressed : moreRef.current, readsBusy);
+      write(v);
+    };
+  }
   // The chain the form would scan, refused NOW (`blocked_now`): said in the
   // form, beside the button it greys -- a key nobody set is the keyless
   // notice's, so only another refusal (a used-up allowance) is said here.
@@ -2219,7 +2316,13 @@ export default function Discovery() {
           </div>
 
           <div ref={moreRef} className="results-anchor run-more-anchor">
-          <details className="run-more">
+          {/* Open from the URL, and every open or close -- the summary,
+              "See every holder and trader" -- written back to it. */}
+          <details className="run-more" open={everyOpen}
+                   onToggle={(e) => {
+                     const o = e.currentTarget.open;
+                     if (o !== everyOpen) setEvery(o ? "1" : "");
+                   }}>
             <summary>Show every wallet from this scan</summary>
 
           {/* §21. A low-sample wallet must never sit in the same number as a
@@ -2314,18 +2417,21 @@ export default function Discovery() {
             const count = (k: Cat) => (k === "all"
               ? (notableCount ?? run.notable ?? rows.length)
               : catCounts?.[k] ?? rows.filter((r) => catsOf(r).includes(k)).length);
+            // `replace`, as every filter in urlstate.ts is written: the tile
+            // PUSHED, so Back walked through each category picked before it
+            // left the page (found driving owner report B's flows).
             const pick = (k: Cat) => setParams((old) => {
               const n = new URLSearchParams(old);
               n.delete("scope");                 // one write: scope back to the notable list
               if (k === "all") n.delete("cat"); else n.set("cat", k);
               return n;
-            });
+            }, { replace: true });
             const tiles = CAT_TILE;
             return (
               <div className="cat-tiles">
                 {tiles.map(([k, icon, label]) => (
                   <button key={k} className={`cat-tile${cat === k && scope === "qualified" ? " active" : ""}`}
-                          onClick={() => pick(k)}>
+                          onClick={(e) => { holdScroll(e.currentTarget, readsBusy); pick(k); }}>
                     <span className={`cat-icon tone-${icon}`} aria-hidden="true" />
                     <span className="cat-name">{label}</span>
                     <b className="cat-count">{num(count(k))}</b>
@@ -2409,7 +2515,7 @@ export default function Discovery() {
           {scope === "qualified" && records && (
             <div style={{ marginBottom: 10 }}>
               <div className="row" style={{ gap: 8, marginBottom: 6, alignItems: "center" }}>
-                <Segmented label="Track record" value={recDays} onChange={setRecDays} options={WINDOWS} />
+                <Segmented label="Track record" value={recDays} onChange={heldWrite(setRecDays)} options={WINDOWS} />
                 <span className="muted small">
                   from the trades RayTrack recorded for these {num(records.summary.wallets)} wallets ·{" "}
                   {num(records.summary.read)} with their history read
@@ -2462,14 +2568,14 @@ export default function Discovery() {
             actions={
               <>
                 <Segmented value={scope}
-                           onChange={(v) => setScope(v as "qualified" | "excluded" | "not_notable")}
+                           onChange={heldWrite((v) => setScope(v as "qualified" | "excluded" | "not_notable"))}
                            options={[["qualified", "Notable"], ["excluded", "Excluded"],
                                      ["not_notable", "Not notable"]]} />
                 {/* The seven sorts the server implements. It pinned "rank"
                     with no control at all, so six of them were reachable
                     only by editing the URL. */}
                 {(orders ?? []).length > 1 && (
-                  <Segmented label="Sort" value={order} onChange={setOrder}
+                  <Segmented label="Sort" value={order} onChange={heldWrite(setOrder)}
                              options={(orders ?? []).map((k) =>
                                [k, ORDER_LABEL[k] ?? k] as [string, string])} />
                 )}
@@ -2628,7 +2734,7 @@ export default function Discovery() {
             {jobIsLive(job) ? "Add all to the job" : "Rescan all"} · {num(allListed + allFailed)}
           </button>
           <Pager offset={recentOffset} limit={HISTORY_PAGE}
-                 total={recentTotal} onOffset={setRecentOffset} />
+                 total={recentTotal} onOffset={heldWrite(setRecentOffset)} />
         </>}
       >
         {/* NEEDS ATTENTION, FOLDED (the redesign): what failed or stopped

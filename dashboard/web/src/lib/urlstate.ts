@@ -73,6 +73,79 @@ export function useUrlState<T extends string>(
   return [value, set];
 }
 
+/** The shortest a press's place is held: the write, its render and the
+ *  effects after it (the focus that caused owner report B ran one frame
+ *  after the write), and the read those effects start. */
+export const HOLD_MS = 800;
+/** The longest a hold waits for the read a press started (`busy`). The
+ *  hold lets go as soon as that read has landed and drawn (`SETTLE_MS`);
+ *  this only bounds a read that never answers. A fixed 800ms let go
+ *  BEFORE a slow read landed (the review, SJ-2: with 1.5s of latency,
+ *  Excluded -> Notable drew Top candidates back above the pressed Notable
+ *  and threw it 639px down, off the screen; production's /health alone
+ *  answers in 0.5-0.86s, and the wallets read is heavier). Bounded, because
+ *  not every browser is known to send an event for a drag on the page's
+ *  own scrollbar (Chrome sends a pointerdown, measured), and only a read
+ *  still in flight is held past the floor. */
+export const HOLD_CAP_MS = 8000;
+// The frames a landed read's render takes before the hold lets go.
+const SETTLE_MS = 250;
+// Any of these is the person moving the page: the hold lets go at once.
+const USER_MOVES = ["wheel", "touchstart", "keydown", "pointerdown"] as const;
+let releaseHold: (() => void) | null = null;
+
+/**
+ * Keep `anchor` where it is ON SCREEN through a URL write and whatever
+ * follows it, for `ms`: a filter, a tab or a sort changes what a list
+ * shows, never where the page is.
+ *
+ * The owner, 2026-10-15, on Discovery: "whenever I click on any category it
+ * auto scrolls me to the top position where I have to put ca to scan. I
+ * have to scroll down every time". The cause was one effect keyed on the
+ * whole query string (it focused the contract box on every write); this is
+ * the guard behind that fix, so the NEXT effect, remount or collapse a URL
+ * write sets off cannot throw the person to the top either. Each frame,
+ * if the anchor drifted, the window scrolls by the drift -- so content
+ * above it changing height keeps the pressed control under the pointer --
+ * and the person's own wheel, touch, key or click ends it. A detached
+ * anchor ends it too: the control is gone, there is nothing to hold.
+ *
+ * `busy`: whether a read the press set off is still in flight. The hold
+ * lasts `HOLD_MS` at least, then until `busy()` has been false for
+ * `SETTLE_MS` -- the rows that land re-draw what sits above the pressed
+ * control -- and never past `HOLD_CAP_MS`.
+ */
+export function holdScroll(anchor: Element | null | undefined, busy?: () => boolean): void {
+  releaseHold?.();
+  if (!anchor || typeof window === "undefined") return;
+  const top0 = anchor.getBoundingClientRect().top;
+  const t0 = performance.now();
+  let quietSince = t0;
+  let raf = 0;
+  const stop = () => {
+    cancelAnimationFrame(raf);
+    window.clearTimeout(cap);
+    for (const ev of USER_MOVES) window.removeEventListener(ev, stop, true);
+    if (releaseHold === stop) releaseHold = null;
+  };
+  const step = () => {
+    if (!anchor.isConnected) return stop();
+    const drift = anchor.getBoundingClientRect().top - top0;
+    // "instant": a smooth scroll-behavior would glide, and the next frame
+    // would add the same drift again on top of a glide still under way.
+    if (Math.abs(drift) > 1) window.scrollBy({ top: drift, behavior: "instant" as ScrollBehavior });
+    const now = performance.now();
+    if (busy?.()) quietSince = now;
+    if (now - t0 >= HOLD_MS && now - quietSince >= SETTLE_MS) return stop();
+    raf = requestAnimationFrame(step);
+  };
+  for (const ev of USER_MOVES) window.addEventListener(ev, stop, { capture: true, passive: true });
+  // A hidden tab draws no frames: the clock still lets go.
+  const cap = window.setTimeout(stop, HOLD_CAP_MS);
+  raf = requestAnimationFrame(step);
+  releaseHold = stop;
+}
+
 /** Numeric variant, for page numbers and limits. */
 export function useUrlNumber(
   key: string,

@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.466",
+        "headline": "Discovery no longer jumps to the top when you pick a category",
+        "fixed": [
+            "Picking a holder category (Whales, Rich, Dormants, Freshies), a scope or a sort on a scan's results keeps the page where it is and keeps the list open, instead of jumping back up to the scan box.",
+        ],
+    },
+    {
         "version": "2026.09.25.465",
         "headline": "Tracked wallets redesigned as a portfolio",
         "changed": [

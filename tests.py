@@ -15779,6 +15779,211 @@ def test_review2_trackd_a_jump_lands_below_the_measured_top_bar():
           (1, False, True, True))
 
 
+def _effects_of(src):
+    """Every `useEffect(() => { body }, [deps])` -- or `() => expr` -- in a
+    .tsx source, as (body, deps). Loose by design: an effect body with a
+    nested `}, [` would be cut short, and none on these pages has one."""
+    import re
+    return [(m.group(1) if m.group(1) is not None else m.group(2), m.group(3).strip())
+            for m in re.finditer(
+                r"useEffect\(\s*\(\)\s*=>\s*(?:\{(.*?)\}|([^{\s][^;]*?)),\s*\[([^\]]*)\]\s*\)",
+                src, flags=re.S)]
+
+
+def test_owner_discovery_a_category_press_never_scrolls_to_the_scan_box():
+    """Owner report, 2026-10-15: "whenever I click on any category it auto
+    scrolls me to the top position where I have to put ca to scan. I have
+    to scroll down every time to get to the required notable holders
+    category." A plain ?run= visit did not reproduce it; the owner's way IN
+    did. The Command Centre's "Run holder scan" opens /admin/discovery
+    ?focus=1, a token page's "Run a holder scan" opens ?chain=&token=, and
+    the effect that focuses the contract box for them was keyed on the
+    WHOLE `params` object -- so every later write to the query string (a
+    category tile, Notable / Excluded / Not notable, a sort) focused the box
+    again and the browser scrolled the window up to it. Real clicks at
+    1536px on QA: 6 of 7 presses in the fold landed at scrollY 0 with the
+    box focused; 0 of 7 after. The guard behind it: the fold is the URL's
+    (`every`), so a remount or a Back never shuts it, and every write in the
+    fold holds the pressed control where it is on screen (`holdScroll`)."""
+    import glob
+    import re
+    page = _tsx_code("dashboard/web/src/pages/Discovery.tsx")
+    url = _tsx_code("dashboard/web/src/lib/urlstate.ts")
+    # THE CAUSE. The focus effect is found (a matcher that finds nothing
+    # passes for ever) and is keyed on the two values that ask for it.
+    focusing = [(b, d) for b, d in _effects_of(page) if "input.current?.focus()" in b]
+    check("the contract box is focused by ONE effect, keyed on what asks for it",
+          ([d for _, d in focusing],
+           'const focusAsk = params.get("focus");' in page,
+           'const tokenAsk = params.get("token");' in page),
+          (["focusAsk, tokenAsk"], True, True))
+    # And nowhere in the app: an effect keyed on a whole search-params
+    # object re-runs on every URL write, so it must not move the page.
+    movers = re.compile(r"\.focus\(|scrollIntoView|scrollTo\(|scrollBy\(|jumpTo\(|jumpBelowBar\(")
+    found, every, bad = 0, 0, []
+    for path in sorted(glob.glob("dashboard/web/src/**/*.tsx", recursive=True)):
+        code = _tsx_code(path)
+        every += code.count("useEffect(")
+        for body, deps in _effects_of(code):
+            found += 1
+            if (re.search(r"(?<![\w.])(params|searchParams|search)(?![\w.(])", deps)
+                    and movers.search(body)):
+                bad.append(path)
+    check("no effect keyed on the whole query string focuses or scrolls "
+          "(and the matcher reads nearly all of the app's effects)",
+          (bad, every > 50 and found >= 0.85 * every), ([], True))
+    # THE GUARD, part 1: the fold is the URL's, closed by default, and every
+    # open or close is written back.
+    fold = page[page.index('<details className="run-more"'):]
+    fold = fold[:fold.index("</details>")]
+    check("the fold opens from the URL and writes every open and close back",
+          ('const [every, setEvery] = useUrlState<"" | "1">("every", "", ["1"]);' in page,
+           'const everyOpen = every === "1";' in page,
+           fold.startswith('<details className="run-more" open={everyOpen}'),
+           'if (o !== everyOpen) setEvery(o ? "1" : "");' in fold), (True,) * 4)
+    # Part 2: every write inside the fold holds the pressed control. Each
+    # Segmented there and each category tile is counted, so a new control
+    # added without the hold fails here.
+    # (Changed by the review, SJ-3/SJ-4: the wrapper is `heldWrite`, it
+    # anchors the CLICK's control, and every hold waits on the page's reads;
+    # `test_review_discovery_scroll_jump_...` below holds those.)
+    segs = re.findall(r"<Segmented[^>]*?onChange=\{([^}]*)", fold)
+    check("every Segmented in the fold writes through `heldWrite`",
+          (len(segs) >= 3, [s for s in segs if not s.startswith("heldWrite(")]), (True, []))
+    check("the category tile holds itself, and writes with replace like every filter",
+          ("onClick={(e) => { holdScroll(e.currentTarget, readsBusy); pick(k); }}" in fold,
+           "}, { replace: true });" in page[page.index("const pick = (k: Cat) =>"):][:400],
+           "onOffset={heldWrite(setRecentOffset)}" in page), (True, True, True))
+    # Part 3: the hold itself -- measured from the anchor, corrected each
+    # frame by the drift, let go on the person's own input, a detached
+    # anchor or the clock, and only ever one at a time.
+    fn = url[url.index("export function holdScroll("):]
+    fn = fn[:fn.index("\n}\n")]
+    check("holdScroll measures the anchor and scrolls back only the drift",
+          ("const top0 = anchor.getBoundingClientRect().top;" in fn,
+           "const drift = anchor.getBoundingClientRect().top - top0;" in fn,
+           "window.scrollBy({ top: drift, behavior: \"instant\" as ScrollBehavior });" in fn,
+           "raf = requestAnimationFrame(step);" in fn), (True,) * 4)
+    check("and lets go: the person's wheel / touch / key / press, a gone anchor, the clock",
+          ('const USER_MOVES = ["wheel", "touchstart", "keydown", "pointerdown"] as const;' in url,
+           "window.addEventListener(ev, stop, { capture: true, passive: true });" in fn,
+           "if (!anchor.isConnected) return stop();" in fn,
+           "const cap = window.setTimeout(stop, HOLD_CAP_MS);" in fn,
+           "releaseHold?.();" in fn,
+           bool(re.search(r"export const HOLD_MS = ([0-9]+);", url))
+           and int(re.search(r"export const HOLD_MS = ([0-9]+);", url).group(1)) <= 1000),
+          (True,) * 6)
+
+
+def test_review_discovery_scroll_jump_the_ask_is_used_up_and_the_hold_waits_for_its_read():
+    """The review of owner report B's fix (2026-10-15), with real CDP input
+    at 1536x864 and 375x812 on QA:
+
+    SJ-1: the focus ask stayed in the URL, so every later mount read it
+    again -- Command Centre "Run holder scan" (?focus=1) -> Open -> the
+    fold -> Whales -> a wallet -> Back landed at scrollY 0 with the contract
+    box focused (?focus=1&run=7&every=1&cat=whale); a token page's
+    ?chain=&token= the same. After: Back lands at 750 / 641, nothing focused.
+    SJ-2: the hold let go after a fixed 800ms, and a scope press refetches
+    the rows that draw Top candidates ABOVE the pressed control: with 1.5s
+    of latency, Excluded -> Notable threw Notable 639px down. After: 0 of 8
+    presses moved it. Found behind it: two wallets reads in flight drew
+    whichever answered LAST -- Excluded's answer 2.5s late, Notable lit
+    over 0 rows instead of 14; the newest read's answer wins now.
+    SJ-3: the hold anchored `document.activeElement`; Safari does not focus
+    a clicked button, so after ?focus=1 it held the contract box while the
+    pressed tab moved 714px (emulated: mousedown default prevented). After:
+    0 of 4.
+    SJ-4: an inner `held<V>` hid the module's `held(r: TTRow)`."""
+    import re
+    page = _tsx_code("dashboard/web/src/pages/Discovery.tsx")
+    url = _tsx_code("dashboard/web/src/lib/urlstate.ts")
+    # SJ-1. The effect that answers the ask also USES IT UP, in one
+    # replace write that drops both keys -- found by its focus call (a
+    # matcher that finds nothing would pass for ever).
+    focusing = [(b, d) for b, d in _effects_of(page) if "input.current?.focus()" in b]
+    body = focusing[0][0] if len(focusing) == 1 else ""
+    check("the ask is answered once and used up: focus, then ONE replace write dropping both",
+          (len(focusing), focusing[0][1] if focusing else None,
+           "if (!focusAsk && !tokenAsk) return;" in body,
+           body.index("input.current?.focus()") < body.index("setParams(") if "setParams(" in body else False,
+           'n.delete("focus");' in body, 'n.delete("token");' in body,
+           "}, { replace: true });" in body),
+          (1, "focusAsk, tokenAsk", True, True, True, True, True))
+    # The prefill survives the write: `ca` is read from the URL once, at
+    # mount, not from the URL on every render.
+    check("the box keeps the prefilled contract after the ask is used up",
+          'const [ca, setCa] = useState(params.get("token") ?? "");' in page, True)
+    # SJ-2. The hold waits for the read the press set off: holdScroll takes
+    # `busy`, lasts the floor, then until busy has been quiet for SETTLE_MS,
+    # never past the cap. (Every slice here is "" when its marker is gone,
+    # so old code FAILS each check rather than raising.)
+    def cut(s, a, b):
+        if a not in s:
+            return ""
+        s = s[s.index(a):]
+        return s[:s.index(b)] if b in s else ""
+
+    def before(s, a, b):
+        return a in s and b in s and s.index(a) < s.index(b)
+    fn = cut(url, "export function holdScroll(", "\n}\n")
+    cap = re.search(r"export const HOLD_CAP_MS = ([0-9]+);", url)
+    check("holdScroll waits for `busy`: the floor, then quiet for SETTLE_MS, never past the cap",
+          ("export function holdScroll(anchor: Element | null | undefined, busy?: () => boolean): void {" in url,
+           "if (busy?.()) quietSince = now;" in fn,
+           "if (now - t0 >= HOLD_MS && now - quietSince >= SETTLE_MS) return stop();" in fn,
+           before(fn, "window.scrollBy(", "return stop();\n    raf"),
+           bool(cap) and 3000 <= int(cap.group(1)) <= 15000,
+           bool(re.search(r"const SETTLE_MS = ([0-9]+);", url))),
+          (True,) * 6)
+    # Every read a held press can set off is counted: the run's wallets,
+    # its track record and the contracts ledger -- each counted up before
+    # the request and down when it settles, however it settles.
+    check("the page counts its reads in flight, and `readsBusy` reads that count",
+          ("const reads = useRef(0);" in page,
+           "const readsBusy = () => reads.current > 0;" in page), (True, True))
+    lr = cut(page, "const loadRecent = useCallback(", "}, [recentOffset]);")
+    ld = cut(page, "const load = useCallback(", "    [],\n  );")
+    deps = "}, [runId, walkRun, recDays, tick]);"
+    rc = page[page.rindex("useEffect(() => {", 0, page.index(deps)):page.index(deps)] if deps in page else ""
+    for name, block, down in (("the contracts ledger", lr, ".finally(() => { reads.current -= 1; });"),
+                              ("the run's wallets", ld, "} finally {\n        reads.current -= 1;"),
+                              ("the track record", rc, ".finally(() => { reads.current -= 1; });")):
+        check(f"{name}: counted up before the request, down when it settles",
+              (bool(block), before(block, "reads.current += 1;", "api.get"), down in block),
+              (True, True, True))
+    # A slow, superseded answer is dropped, so the hold's "landed" is the
+    # answer drawn: the wallets read by sequence, the records by cleanup.
+    check("an answer for a scope or window already left is never drawn",
+          ("const mine = ++loadSeq.current;" in ld,
+           ld.count("if (mine !== loadSeq.current) return;") == 2,
+           before(ld, "if (mine !== loadSeq.current) return;", "setRows(d.rows);"),
+           ".then((r) => { if (!gone) setRecords(r); })" in rc,
+           "return () => { gone = true; };" in cut(page, ".then((r) => { if (!gone) setRecords(r); })",
+                                                 "}, [runId, walkRun, recDays, tick]);")),
+          (True,) * 5)
+    # Every hold on the page passes the reads: the wrapper and the tile.
+    holds = re.findall(r"holdScroll\(([^;]*)\);", page)
+    check("every hold on the page waits on the reads",
+          (len(holds) >= 2, [h for h in holds if not h.rstrip(")").endswith("readsBusy")]), (True, []))
+    # SJ-3 / SJ-4. The wrapper is `heldWrite`, anchors the control the
+    # click noted (one capture listener, before the handler), else the
+    # fold -- and never the focused element.
+    hw = cut(page, "function heldWrite<V>(", "\n  }\n")
+    noted = [(b, d) for b, d in _effects_of(page) if 'document.addEventListener("click", note, true);' in b]
+    check("the pressed control is the click's, noted in the capture phase, and let go",
+          (len(noted), noted[0][1] if noted else None,
+           'document.removeEventListener("click", note, true)' in (noted[0][0] if noted else ""),
+           "const pressed = pressedRef.current;" in hw,
+           "pressedRef.current = null;" in hw,
+           "holdScroll(pressed?.isConnected ? pressed : moreRef.current, readsBusy);" in hw,
+           before(hw, "holdScroll(", "write(v);"),
+           "document.activeElement" in cut(page, "const pressedRef = useRef", "const selectedBlocked =")),
+          (1, "", True, True, True, True, True, False))
+    check("no inner `held` hides the Top traders cell's `held(r)`",
+          ("function held<V>(" in page, "function held(r: TTRow): string {" in page), (False, True))
+
+
 def test_review3_trackd_a_row_refused_now_says_the_refusal_where_its_action_was():
     before = os.environ.get("ADMIN_API_TOKEN")
     try:
@@ -16065,7 +16270,8 @@ def test_redesign_discovery_is_a_scanning_workspace_not_the_old_layout_restyled(
            "onReview={openAttention}" in page,
            "onOpen={openAttention}" in page,
            "if (foldRef.current) foldRef.current.open = true;" in page), (True,) * 4)
-    res = page[page.index('<section className="result"'):page.index('<details className="run-more">')]
+    # (The fold's tag carries `open={everyOpen}` since owner report B.)
+    res = page[page.index('<section className="result"'):page.index('<details className="run-more"')]
     check("the result: the token card and what the scan found BESIDE the good "
           "wallets (side first), every wallet one click away",
           ("<TokenCard" in res, "<FoundCard" in res, "<PlayGoodWallets" in res,
@@ -21373,11 +21579,16 @@ def _discovery_lead():
           'modes.find((m) => m.default)?.key || "both"' in src, True)
     body = src.split("{run && (", 1)[1]
     lead = body.index("<PlayGoodWallets")
-    more = body.index('<details className="run-more">')
+    # Changed 2026-10-15 (owner report B, the category scroll jump): the
+    # fold's open state is the URL's `every`, so the tag carries `open=` --
+    # still closed until a person opens it (the key's fallback is "").
+    more = body.index('<details className="run-more"')
     check("a run LEADS with its good wallets, then ONE collapsed disclosure",
           (lead < more, "<summary>Show every wallet from this scan</summary>" in body,
-           '<details className="run-more" open' in body),
-          (True, True, False))
+           '<details className="run-more" open>' in body,
+           '<details className="run-more" open={everyOpen}' in body,
+           'useUrlState<"" | "1">("every", "", ["1"])' in src),
+          (True, True, False, True, True))
     check("everything else for a run is behind it, not deleted",
           all(body.index(x) > more for x in (
               # the qa-discovery audit (M8): the counts are one funnel line

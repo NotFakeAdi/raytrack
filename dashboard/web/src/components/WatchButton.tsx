@@ -15,7 +15,7 @@ const DURATIONS: [string, number][] = [
   ["1 hour", 3600], ["6 hours", 21600], ["24 hours", 86400], ["3 days", 259200],
 ];
 
-interface Room { id: string; title: string | null }
+interface Room { id: string; title: string | null; role?: string | null }
 
 export default function WatchButton({ mint, onDone }: { mint: string; onDone?: () => void }) {
   const [open, setOpen] = useState(false);
@@ -56,7 +56,9 @@ export default function WatchButton({ mint, onDone }: { mint: string; onDone?: (
               disabled={!list.length}>
         {!list.length && <option value="">{rooms.state === "loading" ? "loading rooms…" : "no rooms known"}</option>}
         {list.map((r) => (
-          <option key={r.id} value={r.id}>{r.title ?? `room ${r.id}`}</option>
+          <option key={r.id} value={r.id}>
+            {(r.title ?? `Group ${r.id}`) + (r.role && r.title && r.title !== r.role ? ` · ${r.role}` : "")}
+          </option>
         ))}
       </select>
       <select value={secs} onChange={(e) => setSecs(Number(e.target.value))} aria-label="Duration">

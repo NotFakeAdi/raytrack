@@ -37512,6 +37512,45 @@ def test_rooms_lists_groups_for_the_watch_button_and_never_dms():
     check("the route authenticates", "_auth(authorization)" in __import__("inspect").getsource(dapi.rooms), True)
 
 
+@_restores_admin_env
+def test_owner_the_watch_room_list_has_every_group_named_and_no_dm():
+    """Owner, 2026-10-15, on the token page's room dropdown: "doesnt show
+    all groups properly". It read the access file plus CHAT_IDS only: the
+    Godfather home group (configured, no stored title) read "room
+    -1004402212651", the TRACKING_GROUP_IDS group was missing, and a
+    positive id in CHAT_IDS (a person's DM) was offered as a room. Every
+    configured group is listed with a name (its Telegram title, read across
+    a supergroup upgrade, else its role), configured rooms first, DMs never."""
+    import access
+    import config as C
+    client, auth = _admin_client("rooms2.db")
+    real = (access.chats, C.CHAT_IDS, C.GODFATHER_CHAT_ID, C.TRACKING_GROUP_IDS)
+    access.chats = lambda: [
+        {"id": "-4402212651", "type": "group", "title": "Godfather Test", "lastSeen": 50},
+        {"id": "-100777", "type": "supergroup", "title": "Group A", "lastSeen": 90},
+        {"id": "555", "type": "private", "who": "someone"}]
+    C.CHAT_IDS = [-1004402212651, 7138768024]
+    C.GODFATHER_CHAT_ID = -1004402212651
+    C.TRACKING_GROUP_IDS = [-5362269758]
+    try:
+        rows = client.get("/admin/api/rooms", headers=auth).json()["rooms"]
+    finally:
+        access.chats, C.CHAT_IDS, C.GODFATHER_CHAT_ID, C.TRACKING_GROUP_IDS = real
+    by = {r["id"]: r for r in rows}
+    check("the Godfather group is named across its supergroup upgrade",
+          (by["-1004402212651"]["title"], by["-1004402212651"]["role"]),
+          ("Godfather Test", "Godfather group (home)"))
+    check("the old pre-upgrade id is not offered a second time", "-4402212651" in by, False)
+    check("the tracking group is offered, named by its role",
+          (by.get("-5362269758") or {}).get("title"), "Tracking group")
+    check("no DM is offered, configured or not", ("7138768024" in by, "555" in by), (False, False))
+    check("configured rooms come first, then the bot's other groups",
+          [r["id"] for r in rows], ["-1004402212651", "-5362269758", "-100777"])
+    import io
+    wb = io.open("dashboard/web/src/components/WatchButton.tsx", encoding="utf-8").read()
+    check("the dropdown never prints 'room <id>'", "`room ${r.id}`" in wb, False)
+
+
 def test_the_watchlist_reads_the_bots_own_recent_market_read_before_a_provider():
     """Part 35. After the durable snapshot, the watch sweep's in-process
     reading (`market._cache`) answers a row before DexScreener is asked.

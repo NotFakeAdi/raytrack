@@ -1343,20 +1343,63 @@ def rooms(authorization: str | None = Header(default=None)):
     """
     _auth(authorization)
     import access
-    from config import CHAT_IDS
-    out: dict = {}
+    import config as _cfg
+    # EVERY GROUP, NAMED, NEVER A DM (owner, 2026-10-15: "doesnt show all
+    # groups properly"). The list read the access file plus CHAT_IDS only:
+    # the Godfather home group (in CHAT_IDS, no stored title) showed as
+    # "room -1004402212651", the TRACKING_GROUP_IDS group was missing, and
+    # a positive id in CHAT_IDS -- a person's DM -- was offered as a room.
+    # Now: the access file's groups, then every configured room (home,
+    # Godfather, tracking groups) with its role as the name when Telegram's
+    # title was never stored; DMs left out by `config.is_group`.
+    titles: dict = {}
+    seen_at: dict = {}
     try:
-        for r in access.chats():
-            if r.get("type") == "private":
-                continue
-            out[str(r.get("id"))] = {"id": str(r.get("id")),
-                                     "title": r.get("title") or None,
-                                     "last_seen": r.get("lastSeen")}
+        chats = list(access.chats())
     except Exception:                                        # noqa: BLE001
-        pass
-    for c in CHAT_IDS or []:
-        out.setdefault(str(c), {"id": str(c), "title": None, "last_seen": None})
-    rows = sorted(out.values(), key=lambda r: -(r.get("last_seen") or 0))
+        chats = []
+    for r in chats:
+        cid = str(r.get("id"))
+        if r.get("type") == "private" or not _cfg.is_group(cid):
+            continue
+        titles[cid] = r.get("title") or r.get("name") or None
+        seen_at[cid] = r.get("lastSeen")
+
+    def _title(cid: str):
+        # A group upgraded to a supergroup keeps its old id in the access
+        # file (-4402212651) while the configured id is the new one
+        # (-1004402212651): read the name across the upgrade.
+        if titles.get(cid):
+            return titles[cid]
+        if cid.startswith("-100") and titles.get("-" + cid[4:]):
+            return titles["-" + cid[4:]]
+        return None
+
+    roles: dict = {}
+    for c in list(getattr(_cfg, "CHAT_IDS", None) or [])[:1]:
+        roles.setdefault(str(c), "Home alert room")
+    gf = getattr(_cfg, "GODFATHER_CHAT_ID", None)
+    if gf:
+        roles[str(gf)] = ("Godfather group (home)" if roles.get(str(gf))
+                          else "Godfather group")
+    for c in list(getattr(_cfg, "CHAT_IDS", None) or [])[1:]:
+        roles.setdefault(str(c), "Alert room")
+    for c in getattr(_cfg, "TRACKING_GROUP_IDS", None) or []:
+        roles.setdefault(str(c), "Tracking group")
+    out: dict = {}
+    for cid, role in roles.items():
+        if not _cfg.is_group(cid):
+            continue
+        out[cid] = {"id": cid, "title": _title(cid) or role, "role": role,
+                    "configured": True, "last_seen": seen_at.get(cid)}
+    for cid in titles:
+        old_of = "-100" + cid[1:] if cid.startswith("-") and not cid.startswith("-100") else None
+        if cid in out or (old_of and old_of in out):
+            continue                       # the upgraded group, already listed
+        out[cid] = {"id": cid, "title": _title(cid), "role": None,
+                    "configured": False, "last_seen": seen_at.get(cid)}
+    rows = sorted(out.values(), key=lambda r: (not r["configured"],
+                                               -(r.get("last_seen") or 0)))
     return {"rooms": rows, "count": len(rows)}
 
 

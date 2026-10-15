@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.461",
+        "headline": "The room list shows every group, by name",
+        "fixed": [
+            "The room picker (for starting a watch from a token's page) now lists every group: the home / Godfather group by its name instead of a number, the extra tracking group that was missing, and the other groups the bot is in. Configured rooms come first. Direct messages are no longer offered as rooms.",
+        ],
+    },
+    {
         "version": "2026.09.25.460",
         "headline": "The wallet page redesigned: one hero card, then performance beside the reasons",
         "changed": [

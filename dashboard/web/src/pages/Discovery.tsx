@@ -48,6 +48,7 @@ import {
   FullHistoryAction, PartialRead, isPartial, type FullHistory, type WalkScope,
 } from "../components/FullHistory";
 import { toast } from "../lib/toast";
+import type { WindowRecord } from "../components/WalletSetTable";
 import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
   ago, num, price, stamp, usd,
@@ -455,6 +456,9 @@ interface TTBlock {
 }
 
 interface DWallet {
+  /** 30D / 60D / 90D position win rate (the Good list's ledger records);
+   *  null when the read failed -- never "no trades". */
+  windows?: Record<string, WindowRecord | null> | null;
   category?: string | null;
   groups?: string[];
   wallet: string;
@@ -2642,7 +2646,7 @@ export default function Discovery() {
                              run={run} onPeek={(w) => peek("wallet", w.chain, w.wallet)} />
             ) : scope === "qualified" ? (
               <Table
-                head={["Wallet", "Category", "Why it surfaced", "Is it good", "Position", "Worth",
+                head={["Wallet", "Win rate 30D", "Category", "Why it surfaced", "Is it good", "Position", "Worth",
                        "PnL here", "Entry MC", `Record · ${recDays}D`, "RPNL", "UPNL", "History", ""]}
                 onRow={(i) => peek("wallet", rows[i].chain, rows[i].wallet)}
                 empty={legacy
@@ -2656,6 +2660,7 @@ export default function Discovery() {
                   return [
                     <WalletLink key="w" chain={w.chain} address={w.wallet}
                                 from={run ? `discovery:${run.id}` : "discovery"} />,
+                    <WinRates key="wr" w={w} />,
                     cats.length
                       ? <Badge key="c" tone="info">{comboOf(w)}{w.token_metrics?.scan?.entry_how === "airdrop" ? " · airdropped" : ""}</Badge>
                       : because.some((b) => b.startsWith("top wallet"))
@@ -3307,6 +3312,44 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
   );
 }
 
+/** A wallet's win rate over 30D (large) with 60D / 90D beneath -- the Good
+ *  list's position records. Owner, 2026-10-15: "add a column of winrate,
+ *  30d, 60d, 90d ... for me to quickly check if it's a wallet worth
+ *  watching". A window the ledger cannot answer is a dash with its why on
+ *  hover; a failed read says so once, never 0%. */
+function WinRates({ w }: { w: DWallet }) {
+  const r = w.windows;
+  if (r === undefined) return <span className="muted small">—</span>;
+  if (r === null) {
+    return <span className="muted small" title="The win-rate read for this page did not answer.">not read</span>;
+  }
+  const pct = (h: string) => {
+    const x = r[h];
+    return x && x.state === "measured" && x.win_rate != null ? x.win_rate : null;
+  };
+  const why = (h: string) => {
+    const x = r[h];
+    if (!x) return `${h.toUpperCase()}: not read`;
+    return x.state === "measured" && x.win_rate != null
+      ? `${h.toUpperCase()}: ${x.win_rate.toFixed(0)}% of ${x.graded ?? "?"} closed positions won`
+      : `${h.toUpperCase()}: ${x.why || "not measured"}`;
+  };
+  const main = pct("30d");
+  const tip = ["30d", "60d", "90d"].map(why).join("\n");
+  const small = (h: string) => {
+    const v = pct(h);
+    return `${h.toUpperCase()} ${v != null ? `${v.toFixed(0)}%` : "—"}`;
+  };
+  return (
+    <span className="stack" title={tip}>
+      {main != null
+        ? <b className={main >= 50 ? "ok" : ""}>{main.toFixed(0)}%</b>
+        : <span className="muted">—</span>}
+      <span className="muted small">{small("60d")} · {small("90d")}</span>
+    </span>
+  );
+}
+
 /** One category's own evidence (hardening brief, Part 15). Only facts the
  *  scan read; a missing one says so. */
 function CategoryTable({ cat, rows, run, onPeek, records }: {
@@ -3345,9 +3388,12 @@ function CategoryTable({ cat, rows, run, onPeek, records }: {
   const also = (w: DWallet) => <span key="z" className="small">{alsoOf(w, cat)}</span>;
   const cols = (head: string[], cells: (w: DWallet) => ReactNode[]) => (
     <Table
-      head={withAlso ? [head[0], "Also", ...head.slice(1)] : head}
+      head={[head[0], "Win rate 30D", ...(withAlso ? ["Also"] : []), ...head.slice(1)]}
       onRow={(i) => onPeek(rows[i])} empty={empty}
-      rows={rows.map((w) => { const c = cells(w); return withAlso ? [c[0], also(w), ...c.slice(1)] : c; })}
+      rows={rows.map((w) => {
+        const c = cells(w);
+        return [c[0], <WinRates key="wr" w={w} />, ...(withAlso ? [also(w)] : []), ...c.slice(1)];
+      })}
     />
   );
   if (cat === "whale" || cat === "rich") {

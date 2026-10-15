@@ -338,6 +338,35 @@ def _attach_records(rows: list, win: str) -> str | None:
     return record_error
 
 
+def attach_windows(rows: list, key: str = "wallet") -> str | None:
+    """Each row's `windows` = {"30d", "60d", "90d"} position win-rate records
+    from `window_records` (the Good list's rule and cache), one batch per
+    chain. For lists that are NOT the roster -- a scan's notable wallets, the
+    Telegram notable list -- so their own `record` / `lifetime` keys are left
+    alone. A failed batch leaves `windows` None and returns why: never read
+    as "no trades" (owner, 2026-10-15: "add a column of winrate, 30d, 60d,
+    90d ... to quickly check if it's a wallet worth watching")."""
+    error = None
+    by_chain: dict = {}
+    for x in rows:
+        if x.get(key):
+            by_chain.setdefault(x.get("chain") or "", []).append(x[key])
+    recs: dict = {}
+    for ch, addrs in by_chain.items():
+        got = window_records(ch, addrs) if ch else None
+        if got is None:
+            error = "the win-rate figures could not be read"
+            continue
+        recs.update({(ch, a): e for a, e in got.items()})
+    for x in rows:
+        if not x.get(key):
+            continue
+        ch = x.get("chain") or ""
+        e = recs.get((ch, norm_address(ch, x[key]))) if ch else None
+        x["windows"] = {h: e.get(h) for h in WIN_HORIZONS} if e else None
+    return error
+
+
 def _registry_total(chain: str | None) -> int:
     if chain:
         return int(engine.scalar("SELECT COUNT(*) FROM wallets WHERE chain=?",

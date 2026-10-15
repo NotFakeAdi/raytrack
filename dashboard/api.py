@@ -3927,12 +3927,22 @@ def discovery_run_wallets(
     _auth(authorization)
     if not wallet_discovery.run(run_id):
         raise HTTPException(404, "no such discovery run")
-    return wallet_discovery.results(
+    out = wallet_discovery.results(
         run_id, scope=scope, order=order, limit=limit, offset=offset,
         filters={"min_alpha": min_alpha, "min_discovery": min_discovery,
                  "min_trust": min_trust, "min_early": min_early,
                  "min_quality": min_quality, "min_sample": min_sample,
                  "max_bot": max_bot, "label": label})
+    # Every row's 30D / 60D / 90D win rate (owner, 2026-10-15: "add a
+    # column of winrate ... to quickly check if it's a wallet worth
+    # watching"): the Good list's ledger records, cached; a failed read is
+    # `windows_error`, never a table of "no trades".
+    try:
+        from services import wallet_overview as _wo
+        out["windows_error"] = _wo.attach_windows(out.get("rows") or [])
+    except Exception as e:                                   # noqa: BLE001
+        out["windows_error"] = f"the win-rate figures could not be read ({type(e).__name__})"
+    return out
 
 
 @router.get("/discovery/wallets/{chain}/{address}/runs")

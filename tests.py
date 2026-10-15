@@ -38246,6 +38246,82 @@ def test_owner_the_watch_room_list_has_every_group_named_and_no_dm():
     check("the dropdown never prints 'room <id>'", "`room ${r.id}`" in wb, False)
 
 
+def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_telegram():
+    """Owner, 2026-10-15, on a scan's notable-wallet tables: "when I open
+    notable wallets in dashboard, also in telegram, make sure to add a
+    column of winrate, 30d, 60d, 90d etc. for me to quickly check if it's a
+    wallet worth watching". The run's wallet rows carry `windows` (the Good
+    list's ledger records, one batch per chain), the dashboard's category
+    and All tables draw a Win rate column, and the Telegram notable list
+    prints a win-rate line through the `window_records` hook. Unknown is
+    never 0%."""
+    import asyncio
+    import io
+    from audit import command as C
+    from audit import render as R
+    from services import wallet_overview as WO
+    keep = WO.window_records
+    calls = []
+
+    def fake(chain, wallets):
+        calls.append((chain, list(wallets)))
+        meas = {"state": "measured", "win_rate": 62.5, "graded": 8, "why": ""}
+        thin = {"state": "insufficient", "win_rate": None, "why": "too few closed"}
+        return {w: {"30d": meas, "60d": thin, "90d": meas} for w in wallets}
+    try:
+        WO.window_records = fake
+        rows = [{"wallet": "WinA" + "a" * 40, "chain": "solana"},
+                {"wallet": "WinB" + "b" * 40, "chain": "solana"}]
+        err = WO.attach_windows(rows)
+        check("rows carry every window, one batch per chain",
+              (err, len(calls), rows[0]["windows"]["30d"]["win_rate"],
+               rows[0]["windows"]["60d"]["state"]),
+              (None, 1, 62.5, "insufficient"))
+        WO.window_records = lambda chain, wallets: None
+        rows2 = [{"wallet": "WinC" + "c" * 40, "chain": "solana"}]
+        err2 = WO.attach_windows(rows2)
+        check("a failed read is said, never 'no trades'",
+              (bool(err2), rows2[0]["windows"]), (True, None))
+    finally:
+        WO.window_records = keep
+    api = io.open("dashboard/api.py", encoding="utf-8").read()
+    route = api.split('def discovery_run_wallets(', 1)[1].split("@router", 1)[0]
+    check("the run wallets route CALLS attach_windows",
+          'out["windows_error"] = _wo.attach_windows(' in route, True)
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the category tables and the All table draw the column",
+          (page.count('"Win rate 30D"'), page.count("<WinRates key=\"wr\" w={w} />")), (2, 2))
+    # Telegram: the hook is wired, the list prints the line, a holder with
+    # nothing read prints nothing, a holder with no measured window says so.
+    import commands  # noqa: F401  (wires the hooks)
+    check("commands wires the hook", C.window_records is WO.window_records, True)
+    seen = []
+    keep_hook = C.window_records
+    try:
+        C.window_records = lambda chain, ws: (seen.append(chain) or
+                                              {w: {"30d": {"state": "measured", "win_rate": 71},
+                                                   "60d": None, "90d": {"state": "measured", "win_rate": 55}}
+                                               for w in ws})
+        res = {"token": {"mint": "Tok" + "t" * 40, "symbol": "T"},
+               "holders": [{"owner": "Hold" + "h" * 40, "notable": True, "labels": ["whale"]},
+                           {"owner": "Skip" + "s" * 40, "notable": False, "labels": []}]}
+        asyncio.run(C._attach_win_rates(res))
+        page_txt = "\n".join(R.full_list(res))
+        check("the Telegram notable list prints 30d / 60d / 90d",
+              ("win rate 30d <b>71%</b> · 60d — · 90d <b>55%</b>" in page_txt,
+               "windows" in res["holders"][1], seen), (True, False, ["solana"]))
+    finally:
+        C.window_records = keep_hook
+    check("nothing read prints no win-rate line", R._window_line(None), None)
+    check("no measured window says so, never 0%",
+          R._window_line({"30d": {"state": "insufficient"}, "60d": None, "90d": None}),
+          "<i>win rate: no closed position measured yet</i>")
+    src = io.open("audit/command.py", encoding="utf-8").read()
+    check("the list button attaches the win rates before rendering",
+          "await _attach_win_rates(result)\n        for i, page in enumerate(full_list(result)):" in src,
+          True)
+
+
 def test_the_watchlist_reads_the_bots_own_recent_market_read_before_a_provider():
     """Part 35. After the durable snapshot, the watch sweep's in-process
     reading (`market._cache`) answers a row before DexScreener is asked.

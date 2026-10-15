@@ -61,6 +61,12 @@ try:
     audit_cmd.categorise = _wallet_intel.categorise
 except Exception:                                            # noqa: BLE001
     pass
+# The notable list's 30D / 60D / 90D win rates: the Good list's records.
+try:
+    from services import wallet_overview as _wallet_overview
+    audit_cmd.window_records = _wallet_overview.window_records
+except Exception:                                            # noqa: BLE001
+    pass
 # v36: /walletcheck is an explicit investigation -- a bounded history read runs
 # before the record is attached, so the card and the dashboard read one ledger.
 try:

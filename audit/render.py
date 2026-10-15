@@ -2011,9 +2011,31 @@ def _condensed(h: dict) -> str:
               else f"{round(g['winRate'])}% wr over {g['tokens']} tokens")
         net = "" if g.get("netUsd") is None else f" · net {signed(g['netUsd'])}"
         L.append(f"<i>30d: {wr}{net}</i>")
+    if (wl := _window_line(h.get("windows"))):
+        L.append(wl)
     if h.get("rating"):
         L += verdict(h["rating"])
     return "\n".join(x for x in L if x)
+
+
+def _window_line(windows: dict | None) -> str | None:
+    """RayTrack's own position win rate over 30D / 60D / 90D (the Good
+    list's records) for the notable list. None when it was not read --
+    nothing is said rather than a zero; a window the ledger cannot answer
+    is a dash."""
+    if not windows:
+        return None
+
+    def pct(k):
+        r = windows.get(k) or {}
+        return (r.get("win_rate") if r.get("state") == "measured"
+                and r.get("win_rate") is not None else None)
+    vals = {k: pct(k) for k in ("30d", "60d", "90d")}
+    if all(v is None for v in vals.values()):
+        return "<i>win rate: no closed position measured yet</i>"
+    return "win rate " + " · ".join(
+        f"{k} <b>{round(v)}%</b>" if v is not None else f"{k} —"
+        for k, v in vals.items())
 
 
 def full_list(data: dict) -> list[str]:

@@ -1387,6 +1387,7 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         if not result:
             await _safe_edit(client, tg, chat_id, mid, "That scan has expired. Run it again.")
             return True
+        await _attach_win_rates(result)
         for i, page in enumerate(full_list(result)):
             await tg(client, "sendMessage", chat_id=chat_id, text=page,
                      parse_mode="HTML", link_preview_options={"is_disabled": True})
@@ -1440,6 +1441,38 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
 # `services.wallet_intel.stored_record` at import; left None (tests, a store
 # that will not open) the card simply has no RayTrack section.
 stored_record = None
+
+# The notable list's 30D / 60D / 90D win rates (owner, 2026-10-15: "when I
+# open notable wallets in dashboard, also in telegram, make sure to add a
+# column of winrate"). `commands.py` sets this to
+# `services.wallet_overview.window_records` -- the Good list's ledger
+# records, cached; None (tests, no store): the list prints no win-rate line.
+window_records = None
+
+
+async def _attach_win_rates(result: dict) -> None:
+    """Each notable holder's `windows` {"30d","60d","90d"} record, one batch,
+    off the event loop and bounded. A failed or slow read attaches nothing:
+    the list then says nothing about win rate rather than "no trades"."""
+    if window_records is None:
+        return
+    shown = [h for h in (result.get("holders") or [])
+             if h.get("notable") and h.get("owner")]
+    if not shown:
+        return
+    try:
+        got = await asyncio.wait_for(asyncio.to_thread(
+            window_records, _chain_of(result), [h["owner"] for h in shown]),
+            timeout=20)
+    except Exception as e:                                   # noqa: BLE001
+        print("[scan win rates]", type(e).__name__, str(e)[:80])
+        return
+    if got is None:
+        return
+    for h in shown:
+        e = got.get(h["owner"]) or got.get(str(h["owner"]).lower())
+        h["windows"] = ({k: e.get(k) for k in ("30d", "60d", "90d")}
+                        if e else None)
 
 # The owner's category for the wallet itself -- whale / rich / dormant /
 # freshie (.200, "add the tag of category ... Like we have on dashboard and

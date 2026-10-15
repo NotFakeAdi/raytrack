@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.469",
+        "headline": "Notable wallets show their 30D / 60D / 90D win rate",
+        "added": [
+            "On a scan's notable wallets (Whales, Rich, Dormants, Freshies and All top wallets) the dashboard now has a <b>Win rate</b> column: 30D in large type with 60D and 90D beneath, so you can see at a glance whether a wallet is worth watching. The full reason for each window is on hover.",
+            "The Telegram list of notable wallets (the button under /scan) adds the same line to each wallet: win rate 30d · 60d · 90d.",
+        ],
+        "known": [
+            "A win rate needs closed positions RayTrack has read. A wallet whose history is not read yet shows a dash (or \"no closed position measured yet\"), never 0%.",
+        ],
+    },
+    {
         "version": "2026.09.25.468",
         "headline": "Top traders say how much of the token they read, and can read it all",
         "added": [

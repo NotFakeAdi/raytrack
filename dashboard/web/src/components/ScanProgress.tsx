@@ -446,6 +446,7 @@ export function JobProgress({ job, skew, busy, onCancel }: {
         {/* The shared bar: processed / total, its sheen only while the job
             is moving (never paused), none under reduced motion. */}
         <ProgressBar value={job.processed} max={job.total} running={live && st !== "paused"}
+                     size="lg" showValue
                      tone={barTone} label={`${job.kind === "SELECTED" ? "Rescan selected" : "Rescan all"} job #${job.id}`}
                      valueText={`${num(job.processed)} of ${num(job.total)} contracts processed`} />
         <div className="job-axis small">

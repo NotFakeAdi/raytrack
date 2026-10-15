@@ -15,7 +15,7 @@ export default function ThemeToggle() {
   const { theme, setPref } = useTheme();
   const label = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
   return (
-    <button type="button" className="theme-toggle icon-only"
+    <button type="button" className="theme-toggle round"
             onClick={() => setPref(theme === "dark" ? "light" : "dark")}
             aria-label={label} title={label}>
       <Icon name={theme === "dark" ? "sun" : "moon"} size={16} />

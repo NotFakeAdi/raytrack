@@ -163,7 +163,7 @@ export default function EventCentre() {
   return (
     <div className="events" ref={box}>
       <button
-        className={`bell ${worst}`}
+        className={`bell round ${worst}`}
         onClick={() => setOpen((o) => !o)}
         title={unread.length ? `${unread.length} unread system event(s)` : "No unread system events"}
         aria-label="System events"

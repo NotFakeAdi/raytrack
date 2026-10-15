@@ -36,6 +36,11 @@ function useClock() {
   return new Date();
 }
 
+// The server's words are SHOUTED ("HEALTHY"); the cluster says them in
+// sentence case (the redesign override, 2026-10-15: caps are for the tiny
+// status pills only). The word itself is unchanged.
+const said = (s: string) => s.charAt(0) + s.slice(1).toLowerCase();
+
 const OVERALL_TONE: Record<string, "ok" | "warn" | "bad"> = {
   HEALTHY: "ok",
   DEGRADED: "warn",
@@ -86,10 +91,10 @@ export default function StatusBar() {
       >
         <Dot tone={tone} />
         {unreachable
-          ? "UNREACHABLE"
+          ? "Unreachable"
           : h.state === "stale"
-            ? "STALE"
-            : (d?.overall ?? "…")}
+            ? "Stale"
+            : (d?.overall ? said(d.overall) : "…")}
         {troubled.length > 0 && !unreachable && (
           <em className="muted"> · {troubled.length}</em>
         )}
@@ -124,8 +129,8 @@ export default function StatusBar() {
           title={paused ? "Resume auto-refresh" : "Pause auto-refresh"}
           aria-pressed={paused}
         >
-          {paused ? <><Icon name="play" size={13} /> PAUSED</>
-                  : <><span className="dot ok pulse" /> LIVE</>}
+          {paused ? <><Icon name="play" size={13} /> Paused</>
+                  : <><span className="dot ok pulse" /> Live</>}
         </button>
         <select
           className="hide-mid"

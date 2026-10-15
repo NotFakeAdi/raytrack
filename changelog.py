@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.456",
+        "headline": "A new look for the whole dashboard: bigger type, calmer surfaces, a cleaner shell",
+        "changed": [
+            "Every page has larger headings and figures, labels in plain sentence case instead of tiny capitals, more space, and large rounded cards separated by surface colour instead of lines.",
+            "A cleaner sidebar and top bar: a wide search, one calm status cluster (every signal kept), and round buttons for refresh, alerts, theme and the admin menu.",
+            "Light mode is its own design: white cards on a soft grey-blue background with gentle shadows. Dark mode is near-black with layered surfaces.",
+        ],
+    },
+    {
         "version": "2026.09.25.455",
         "headline": "Discovery and the system pages: the last visual fixes",
         "fixed": [

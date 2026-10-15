@@ -25,56 +25,60 @@
 :root {
   color-scheme: dark;
 
-  /* SURFACES: solid, darkest at the back. Near-black navy canvas, layered
-     charcoal/navy surfaces, no glow (the 2026-10-14 brief, section 11). */
-  --bg: #05080f;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
-  --bg-1: #090d17;          /* shell chrome: sidebar, top bar */
-  --panel: #0c121e;         /* surface 1: panels, cards, table head, sticky cells */
-  --panel-2: #121a29;       /* surface 2: tiles inside a panel, secondary buttons, drawer head */
-  --raise: #182235;         /* surface 3: popovers, menus, tooltips, palette, toasts */
-  --field: var(--bg);       /* input / select / textarea / search fill */
+  /* SURFACES (the redesign override, 2026-10-15, redesign_brief.md "Concrete
+     direction"): SURFACES, NOT BORDERS. A near-black canvas, the shell one
+     step up, cards clearly lighter at a 16px radius, raised layers above
+     them. Solid, darkest at the back: a pinned table cell paints --panel. */
+  --bg: #0a0c11;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
+  --bg-1: #0e1117;          /* shell chrome: sidebar */
+  --panel: #141821;         /* surface 1: cards, panels, table head, sticky cells */
+  --panel-2: #1a1f2a;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
+  --raise: #20263a;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
+  --field: var(--bg);       /* input / select / textarea / search fill: darker than the card */
   --well: var(--bg);        /* inset: segmented track, meter and hbar tracks, code, pre */
-  --btn-hover: var(--raise);                /* the button family's hover fill */
-  --topbar-bg: rgba(9, 13, 23, 0.96);       /* the sticky top bar: --bg-1 at 0.96 */
-  --canvas-grid: none;                      /* dark has no canvas decoration */
-  --hover: rgba(122, 150, 220, 0.07);
-  --selected: rgba(91, 140, 255, 0.10);   /* hovered/selected clickable row */
-  --scrim: rgba(3, 6, 12, 0.62);          /* every overlay veil */
+  --btn-hover: #252c3d;                     /* the button family's hover fill */
+  --topbar-bg: rgba(10, 12, 17, 0.92);      /* the sticky top bar: the canvas at 0.92 */
+  --canvas-grid: none;                      /* no canvas decoration */
+  --hover: rgba(148, 163, 200, 0.06);
+  --selected: rgba(59, 130, 246, 0.11);   /* hovered/selected clickable row */
+  --scrim: rgba(3, 5, 9, 0.66);           /* every overlay veil */
 
-  --line-soft: #161f33;     /* row dividers, panel-header rule */
-  --line: #1f2a40;          /* panel and control borders */
-  --line-strong: #2c3a56;   /* hover borders, popover and modal edges */
+  /* EDGES: barely there. Surface contrast draws the card; a line is a hint. */
+  --line-soft: rgba(255, 255, 255, 0.045);  /* card edges, row dividers */
+  --line: rgba(255, 255, 255, 0.08);        /* control borders */
+  --line-strong: rgba(255, 255, 255, 0.15); /* hover borders, popover and modal edges */
 
-  /* TEXT: contrast measured on --panel */
-  --text: #e6ebf5;          /* 15.7:1  primary */
-  --dim: #aab4c8;           /*  9.0:1  secondary */
-  --muted: #8591aa;         /*  5.9:1  labels, meta (5.0:1 on --raise: menus, toasts, palette) */
-  --faint: #566179;         /*  3.0:1  disabled + decoration ONLY, never words someone must read */
+  /* TEXT: contrast measured on --panel (and every surface it is drawn on) */
+  --text: #e8ecf3;          /* primary */
+  --dim: #b3bccc;           /* secondary */
+  --muted: #8f98ab;         /* labels, meta: AA on every surface, --raise included */
+  --faint: #596275;         /* disabled + decoration ONLY, never words someone must read */
 
-  /* THE ONE ACCENT: selection, focus, links, primary action. Nothing else. */
-  --accent: #6b9bff;          /* links, indicators, sorted header, focus outline (6.7:1) */
-  --accent-strong: #3366e6;   /* fills under white text (5.0:1) */
-  --accent-strong-hover: #2a5bd8;   /* hover goes DEEPER: white on the old #4174ee was 4.2:1 */
-  --accent-soft: rgba(91, 140, 255, 0.14);   /* lit segment, active nav, chip on */
-  --accent-line: rgba(91, 140, 255, 0.45);   /* lit borders */
-  --ring: 0 0 0 3px rgba(91, 140, 255, 0.28);
-  --selection: rgba(91, 140, 255, 0.35);
+  /* THE ONE ACCENT: blue, with cyan as its second voice (identity, progress). */
+  --accent: #6aa2ff;          /* links, indicators, sorted header, focus outline */
+  --accent-strong: #2f6fed;   /* fills under white text */
+  --accent-strong-hover: #2560db;   /* hover goes DEEPER, never lighter */
+  --accent-soft: rgba(59, 130, 246, 0.15);   /* active nav, chip on */
+  --accent-line: rgba(96, 156, 255, 0.45);   /* lit borders */
+  --cyan: #38d0e8;            /* the accent's second voice: the progress fill's far end, the wordmark */
+  --ring: 0 0 0 3px rgba(59, 130, 246, 0.32);
+  --selection: rgba(59, 130, 246, 0.38);
   /* TEXT ON A SOLID FILL: never #fff and never var(--bg) (the canvas is not "text on amber") */
   --on-accent: #ffffff;       /* on --accent-strong */
-  --on-status: #05080f;       /* on a solid --bad (the bell count): 6.7:1; white was 3.0:1 */
-  --on-warn: #05080f;         /* on a solid --warn: 11:1 */
+  --on-status: #0a0c11;       /* on a solid --bad (the bell count) */
+  --on-warn: #0a0c11;         /* on a solid --warn */
 
   /* SEMANTIC: healthy/degraded/failed AND money up/down. No decoration uses these. */
-  --ok: #3ccf8e;   --ok-soft: rgba(60, 207, 142, 0.13);   --ok-line: rgba(60, 207, 142, 0.38);
-  --warn: #f2b84b; --warn-soft: rgba(242, 184, 75, 0.12); --warn-line: rgba(242, 184, 75, 0.40);
-  --bad: #f47476;  --bad-soft: rgba(244, 116, 118, 0.13); --bad-line: rgba(244, 116, 118, 0.40);
-  --info: #4fb3f0; --info-soft: rgba(79, 179, 240, 0.13); --info-line: rgba(79, 179, 240, 0.38);
+  --ok: #3ccf8e;   --ok-soft: rgba(60, 207, 142, 0.13);   --ok-line: rgba(60, 207, 142, 0.36);
+  --warn: #f2b84b; --warn-soft: rgba(242, 184, 75, 0.12); --warn-line: rgba(242, 184, 75, 0.38);
+  --bad: #f47476;  --bad-soft: rgba(244, 116, 118, 0.12); --bad-line: rgba(244, 116, 118, 0.38);
+  --info: #4fb8f0; --info-soft: rgba(79, 184, 240, 0.13); --info-line: rgba(79, 184, 240, 0.36);
   --up: var(--ok);
   --down: var(--bad);
 
   /* CATEGORIES: what a wallet IS. Hues kept off the green/amber/red axis, so FRESH never reads
      as profit and RICH never as a warning. Text + outline only, never a fill. */
-  --whale: #9b9cff;         /* periwinkle, NOT a twin of --accent #6b9bff (it was #7c9cff) */
+  --whale: #a3a4ff;         /* periwinkle, NOT a twin of --accent */
   --dormant: #b794f6;
   --fresh: #5eead4;
   --smart: #d4b483;         /* rich / smart money */
@@ -85,52 +89,60 @@
   --chart-1: var(--accent); --chart-2: var(--dormant); --chart-3: var(--fresh);
   --chart-4: var(--smart);  --chart-grid: var(--line);
 
-  /* IDENTITY: the RayTrack wordmark only (.brand-text em). The mark itself is
-     a self-contained dark tile (lib/icons.tsx RayMark) and reads as the app
-     icon in both themes. */
-  --identity: #2fe0c8;
-  --beam: linear-gradient(135deg, #3d7bff 0%, #2fe0c8 100%);
+  /* IDENTITY: the RayTrack mark (lib/icons.tsx RayMark, a self-contained
+     dark tile) and the wordmark's accent. */
+  --identity: #38d0e8;
+  --beam: linear-gradient(135deg, #3b82f6 0%, #38d0e8 100%);
+  /* PROGRESS: the thick bar's fill (ProgressBar size="lg"), accent to cyan. */
+  --progress-fill: linear-gradient(90deg, #2f6fed 0%, #0f7fa6 100%);   /* white text AA at both ends */
 
-  /* TYPE. Standard weights only (400/500/600/700): Inter is never loaded, and
-     on Windows the stack falls back to Segoe UI, where 550/650/750 round
+  /* TYPE (the redesign brief: big, confident type, labels in sentence case).
+     Standard weights only (400/500/600/700): Inter is never loaded, and on
+     Windows the stack falls back to Segoe UI, where 550/650/750 round
      unpredictably. */
   --font: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --fs-tag: 10.5px;     /* tags/pills only */
-  --fs-xs: 11px;        /* OVERLINE: labels, table heads, badges */
-  --fs-sm: 12px;        /* meta, notes, chips, tiny buttons, tooltips */
-  --fs-md: 13px;        /* table cells, controls, menu items */
-  --fs-base: 13.5px;    /* body prose */
-  --fs-lg: 15px;        /* card/modal titles, tile figures */
-  --fs-xl: 18px;        /* evidence figures, holding value */
-  --fs-h1: 24px;        /* page and detail titles (21px under 900px) */
-  --fs-num: 22px;       /* stat value */
-  --fs-num-lg: 28px;    /* big stat, P&L card */
+  --fs-tag: 11px;       /* tags/pills only (the one place caps survive: tiny status pills) */
+  --fs-xs: 12px;        /* fine print: a chip, a kbd, a foot */
+  --fs-sm: 12.5px;      /* small: meta, notes, chips, table headers, tooltips */
+  --fs-label: 13px;     /* LABEL: the muted sentence-case word above a figure or a field */
+  --fs-md: 13.5px;      /* table cells, controls, menu items */
+  --fs-base: 14px;      /* body prose */
+  --fs-lg: 16px;        /* card / section / modal titles */
+  --fs-xl: 20px;        /* evidence figures, holding value */
+  --fs-h1: 30px;        /* page and detail titles (24px on a phone) */
+  --fs-num: 24px;       /* a figure in a tile */
+  --fs-num-lg: 32px;    /* THE KPI value */
   /* The Command Centre instrument stays the LITERAL '.kpi-value { font-size: 32px' (a test pins the string). */
   --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600; --fw-bold: 700;
-  --lh-tight: 1.2; --lh-base: 1.5;
-  --ls-overline: 0.06em; --ls-tag: 0.04em; --ls-tight: -0.01em;
+  --lh-tight: 1.2; --lh-base: 1.55;
+  --ls-overline: 0.06em; --ls-tag: 0.04em; --ls-tight: -0.01em; --ls-title: -0.02em;
 
-  /* SPACE: a 4px scale */
+  /* SPACE: a 4px scale; room around everything (page 32 / card 24 / gap 20). */
   --sp-0: 2px; --sp-1: 4px; --sp-1h: 6px; --sp-2: 8px; --sp-3: 12px;
   --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
-  --page-pad-x: 24px;   /* main side padding */
-  --panel-pad: 16px;    /* panel padding; also the table bleed */
-  --gap: 16px;          /* between panels, grid gap */
-  --control-h: 32px; --control-h-sm: 26px; --control-h-xs: 24px; --control-h-lg: 38px;
+  --page-pad-x: 32px;   /* main side padding */
+  --panel-pad: 24px;    /* card padding; also the table bleed */
+  --gap: 20px;          /* between cards, grid gap */
+  --content-max: 1440px;   /* the content column, centred */
+  --sidebar-w: 256px;   /* the expanded sidebar */
+  --control-h: 36px; --control-h-sm: 30px; --control-h-xs: 26px; --control-h-lg: 42px;
+  --field-h: 40px;      /* a labelled filter field (172.jpg) */
+  --icon-btn: 40px;     /* the top bar's round icon buttons */
 
   /* RADII */
-  --r-xs: 4px;     /* tags */
-  --r-sm: 6px;     /* badges, tiny buttons */
-  --r-md: 8px;     /* buttons, inputs, tiles, menu items */
-  --r-lg: 10px;    /* panels, cards, menus, filter band */
-  --r-xl: 14px;    /* modal, palette, detail header */
+  --r-xs: 6px;     /* tags */
+  --r-sm: 8px;     /* badges, tiny buttons */
+  --r-md: 10px;    /* CONTROLS: buttons, inputs, tiles, menu items */
+  --r-pop: 12px;   /* menus, tooltips, toasts, state blocks */
+  --r-lg: 16px;    /* CARDS: panels, cards, the filter band */
+  --r-xl: 20px;    /* modal, palette, detail header */
   --r-pill: 999px;
 
   /* ELEVATION: three levels and an edge */
-  --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 8px 24px -16px rgba(0, 0, 0, 0.85);   /* cards */
-  --shadow-pop: 0 12px 32px -8px rgba(0, 0, 0, 0.7);        /* menus, tooltips, toasts */
-  --shadow-overlay: 0 24px 64px -12px rgba(0, 0, 0, 0.75);  /* drawer, modal, palette */
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.025) inset, 0 16px 36px -22px rgba(0, 0, 0, 0.9);   /* cards */
+  --shadow-pop: 0 16px 40px -10px rgba(0, 0, 0, 0.72);      /* menus, tooltips, toasts */
+  --shadow-overlay: 0 28px 72px -12px rgba(0, 0, 0, 0.78);  /* drawer, modal, palette */
   --edge-shadow: rgba(0, 0, 0, 0.45);                       /* table scroll edges, pinned-column edge */
 
   /* MOTION */
@@ -147,14 +159,14 @@
   --z-topbar: 30; --z-nav: 40; --z-menu: 50; --z-popover: 60;
   --z-drawer: 70; --z-modal: 80; --z-toast: 90;
 
-  /* TABLES: only density writes these */
-  --cell-x: 12px; --cell-y: 9px; --cell-fs: var(--fs-md);
+  /* TABLES: only density writes these. Comfortable rows are ~52px. */
+  --cell-x: 16px; --cell-y: 15px; --cell-fs: var(--fs-md);
   --box-max-h: min(72vh, 880px);
-  --pick-w: 34px;
-  --scroll-thumb: rgba(130, 150, 190, 0.45);
+  --pick-w: 38px;
+  --scroll-thumb: rgba(140, 158, 196, 0.42);
   --chart-area-alpha: 0.28;   /* the KPI sparkline's area fill (.kpi-spark stop) */
   /* ProgressBar's highlight, swept inside the fill only while work runs */
-  --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.16), transparent);
+  --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
 
   /* RETIRED names, aliased until the last reference is migrated */
   --fg: var(--text);
@@ -168,11 +180,14 @@
 
 /* LIGHT: the same components, re-coloured by tokens alone (the 2026-10-14
    brief, section 11: "first-class Light and Dark modes on ONE component
-   architecture"). Every colour, gradient and shadow token above is declared
-   again here; the `var()` aliases (--up, --chart-*, --fg, --brand, --chip)
-   are NOT, because `data-theme` sits on <html> -- the element that declares
-   them -- so they re-resolve against these values. On a descendant they
-   would stay dark. Type, space, radii, motion and layers are shared.
+   architecture"). DESIGNED, not inverted (the redesign override,
+   2026-10-15): a soft grey-blue canvas, white cards that stand off it by a
+   soft shadow and a hairline, filled fields, one blue. Every colour,
+   gradient and shadow token above is declared again here; the `var()`
+   aliases (--up, --chart-*, --fg, --brand, --chip) are NOT, because
+   `data-theme` sits on <html> -- the element that declares them -- so they
+   re-resolve against these values. On a descendant they would stay dark.
+   Type, space, radii, motion and layers are shared.
    Never a `:root[data-theme] .component` override: tokens only.
    (Written `:root[data-theme="light"] {` and never as a bare root block:
    the tests read the FIRST bare one as the token set.)
@@ -181,89 +196,88 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* SURFACES: a light, subtly gridded canvas; white panels; tiles one step down */
+  /* SURFACES: a soft grey-blue canvas, white cards, filled fields */
   --bg: #f3f5f9;
   --bg-1: #ffffff;
   --panel: #ffffff;
-  --panel-2: #f2f5f9;
+  --panel-2: #f6f8fb;
   --raise: #ffffff;         /* popovers and toasts stand off by --line-strong + --shadow-pop */
-  --field: #ffffff;         /* an input is white, not the grey canvas */
-  --well: #eceff4;
-  --btn-hover: #e9edf3;     /* --raise is white here, so a hover on it would go LIGHTER */
-  --topbar-bg: rgba(255, 255, 255, 0.96);
-  /* Scrolls with the page (never `fixed`), so nothing repaints on scroll. */
-  --canvas-grid: linear-gradient(rgba(15, 23, 42, 0.035) 1px, transparent 1px),
-                 linear-gradient(90deg, rgba(15, 23, 42, 0.035) 1px, transparent 1px);
-  --hover: rgba(15, 23, 42, 0.045);
-  --selected: rgba(36, 86, 211, 0.08);
-  --scrim: rgba(15, 23, 42, 0.32);
+  --field: #f6f8fb;         /* a filled field on a white card, never the canvas */
+  --well: #edf0f5;
+  --btn-hover: #edf0f5;     /* --raise is white here, so a hover on it would go LIGHTER */
+  --topbar-bg: rgba(243, 245, 249, 0.92);
+  --canvas-grid: none;
+  --hover: rgba(15, 23, 42, 0.04);
+  --selected: rgba(37, 99, 235, 0.07);
+  --scrim: rgba(15, 23, 42, 0.34);
 
-  --line-soft: #e8ecf2;
-  --line: #dde3ec;          /* subtle: the text carries the meaning */
-  --line-strong: #c5cedb;
+  --line-soft: #ebeef3;
+  --line: #e1e5ec;          /* subtle: the text carries the meaning */
+  --line-strong: #c9d1dc;
 
   /* TEXT */
-  --text: #0f172a;          /* 17.9:1 (16.4:1 on --bg) */
-  --dim: #3b4760;           /*  9.3:1 */
-  --muted: #56637c;         /*  6.0:1 (5.4:1 on --panel-2) */
-  --faint: #7d889e;         /*  3.6:1 (3.3 on --panel-2 and --bg, 3.1 on --well): disabled + decoration
-                               ONLY, as in dark. #8b96ab was 2.7:1 on a tile, under the 3:1 a graphic needs */
+  --text: #0f172a;
+  --dim: #334155;
+  --muted: #5b6475;
+  --faint: #7d879b;         /* disabled + decoration ONLY, 3:1 on every light surface */
 
-  /* THE ONE ACCENT: a restrained blue */
-  --accent: #2456d3;                 /* 6.3:1 */
-  --accent-strong: #1f4fc7;          /* white on it 7.0:1 */
-  --accent-strong-hover: #1a43ab;    /* white on it 8.6:1 */
-  --accent-soft: rgba(36, 86, 211, 0.10);
-  --accent-line: rgba(36, 86, 211, 0.40);
-  --ring: 0 0 0 3px rgba(36, 86, 211, 0.22);
-  --selection: rgba(36, 86, 211, 0.18);
+  /* THE ONE ACCENT: a restrained blue, cyan its second voice */
+  --accent: #2563eb;
+  --accent-strong: #2563eb;
+  --accent-strong-hover: #1d4ed8;
+  --accent-soft: rgba(37, 99, 235, 0.08);
+  --accent-line: rgba(37, 99, 235, 0.38);
+  --cyan: #0891b2;
+  --ring: 0 0 0 3px rgba(37, 99, 235, 0.2);
+  --selection: rgba(37, 99, 235, 0.18);
   --on-accent: #ffffff;
   --on-status: #ffffff;
-  --on-warn: #ffffff;                /* on --warn #8f5400: 6.1:1 */
+  --on-warn: #ffffff;                /* on --warn #8f5400 */
 
   /* SEMANTIC: status and trading state only, darkened so each stays AA on
      its own soft fill, even over a --panel-2 tile. */
-  --ok: #0a7350;   --ok-soft: rgba(10, 115, 80, 0.10);   --ok-line: rgba(10, 115, 80, 0.35);
-  --warn: #8f5400; --warn-soft: rgba(143, 84, 0, 0.12);  --warn-line: rgba(143, 84, 0, 0.38);
-  --bad: #b92c33;  --bad-soft: rgba(185, 44, 51, 0.10);  --bad-line: rgba(185, 44, 51, 0.38);
-  --info: #09679f; --info-soft: rgba(9, 103, 159, 0.10); --info-line: rgba(9, 103, 159, 0.35);
+  --ok: #0a7350;   --ok-soft: rgba(10, 115, 80, 0.09);   --ok-line: rgba(10, 115, 80, 0.32);
+  --warn: #8f5400; --warn-soft: rgba(143, 84, 0, 0.10);  --warn-line: rgba(143, 84, 0, 0.34);
+  --bad: #b92c33;  --bad-soft: rgba(185, 44, 51, 0.08);  --bad-line: rgba(185, 44, 51, 0.32);
+  --info: #0b6a9f; --info-soft: rgba(11, 106, 159, 0.08); --info-line: rgba(11, 106, 159, 0.32);
 
   /* CATEGORIES: text + outline, off the green/amber/red axis AND off the accent */
-  --whale: #4338ca;         /* indigo 7.9:1 */
-  --dormant: #7a3fd6;       /* violet 6.0:1 */
-  --fresh: #096a5f;         /* teal 6.5:1 (5.1 on accent-soft over a tile), never read as --ok */
-  --smart: #7a5b24;         /* tan 6.3:1 (5.0 on accent-soft over a tile), never read as --warn */
+  --whale: #4338ca;         /* indigo */
+  --dormant: #7a3fd6;       /* violet */
+  --fresh: #096a5f;         /* teal, never read as --ok */
+  --smart: #7a5b24;         /* tan, never read as --warn */
   /* CHAINS: the 6px dot only (graphics, 3:1) */
   --chain-solana: #8a3ffc; --chain-ethereum: #62708c; --chain-base: #2a62f0;
   --chain-bnb: #9c7400;    --chain-robinhood: #0f9a63;
 
-  /* IDENTITY: the wordmark's beam must stay legible on white (#2fe0c8 is 1.6:1) */
-  --identity: #0a7a6e;
-  --beam: linear-gradient(135deg, #2456d3 0%, #0a7a6e 100%);
+  /* IDENTITY: the wordmark's accent stays legible on white */
+  --identity: #0a7a8e;
+  --beam: linear-gradient(135deg, #2563eb 0%, #0891b2 100%);
+  --progress-fill: linear-gradient(90deg, #2563eb 0%, #0e7490 100%);
 
-  /* ELEVATION: subtle and slate-tinted, never black */
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px -1px rgba(15, 23, 42, 0.04);
-  --shadow-pop: 0 2px 6px rgba(15, 23, 42, 0.06), 0 12px 28px -8px rgba(15, 23, 42, 0.18);
-  --shadow-overlay: 0 24px 64px -12px rgba(15, 23, 42, 0.28);
+  /* ELEVATION: soft and slate-tinted, never black */
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px -8px rgba(15, 23, 42, 0.09);
+  --shadow-pop: 0 2px 6px rgba(15, 23, 42, 0.05), 0 16px 36px -10px rgba(15, 23, 42, 0.2);
+  --shadow-overlay: 0 28px 72px -12px rgba(15, 23, 42, 0.3);
   --edge-shadow: rgba(15, 23, 42, 0.10);
 
   /* TABLES / CHARTS */
   --scroll-thumb: rgba(71, 85, 105, 0.35);
   --chart-area-alpha: 0.16;   /* 0.28 of blue on white is heavy */
-  --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.42), transparent);
+  --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
 }
 
 /* DENSITY: variables only. The shell class comes from App.tsx (admin menu):
    Comfortable (normal), Compact, Dense. Every table and panel reads these,
    so no rule has to know which density is on. */
-.density-compact { --cell-y: 6px; --panel-pad: 14px; --gap: 12px; }
-.density-dense   { --cell-y: 4px; --cell-fs: var(--fs-sm); --panel-pad: 12px; --gap: 10px; }
+.density-compact { --cell-y: 10px; --panel-pad: 18px; --gap: 14px; }
+.density-dense   { --cell-y: 6px; --cell-fs: var(--fs-sm); --panel-pad: 14px; --gap: 12px; }
 
 /* NARROW: after :root, and never the last @media block (the reduced-motion
-   guard stays last). */
+   guard stays last). A phone keeps the rhythm at half the room. */
 @media (max-width: 900px) {
-  :root { --page-pad-x: 12px; --panel-pad: 12px; }
-  .density-compact { --panel-pad: 12px; }
+  :root { --page-pad-x: 16px; --panel-pad: 16px; --gap: 14px; --cell-x: 12px; --cell-y: 12px; }
+  .density-compact { --panel-pad: 14px; }
 }
 
 /* ------------------------------------------------------------------- base */
@@ -302,29 +316,35 @@ code { font-family: var(--font-mono); font-size: 0.9em; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
 h1 { font-size: var(--fs-h1); margin: 0; font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-tight); line-height: var(--lh-tight); }
+  letter-spacing: var(--ls-title); line-height: var(--lh-tight); }
 h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-regular);
   margin-left: 10px; letter-spacing: 0; }
 .icon { flex: none; display: inline-block; vertical-align: middle; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ------------------------------------------------------------- type roles
-   Three label roles instead of twenty-eight recipes (10 to 12.5px, 0.06em
-   to 1.4px of tracking). Written as :where() so they add NO specificity:
-   each selector's own rule keeps only its layout, and anything more
-   specific -- a tone, `.muted`, a scoped override -- still wins. */
+   Three label roles instead of twenty-eight recipes. Written as :where() so
+   they add NO specificity: each selector's own rule keeps only its layout,
+   and anything more specific -- a tone, `.muted`, a scoped override --
+   still wins.
+
+   SENTENCE CASE, NOT MICRO-CAPS (the redesign override, 2026-10-15,
+   redesign_brief.md: "labels in sentence case, muted, ~13-14px ('Realized
+   Profit'), NOT tiny uppercase micro-labels ('6 GOOD WALLETS')"). A title
+   is 16px and reads as a title; a label is a quiet word above its figure.
+   Caps survive only on the tiny status pills. */
 
 /* SECTION: a panel or section title. */
 :where(.panel h2, .section-head h2, h2.section, .peek-title) {
-  font-size: var(--fs-sm); font-weight: var(--fw-semibold); text-transform: uppercase;
-  letter-spacing: var(--ls-overline); color: var(--text); line-height: var(--lh-tight); }
+  font-size: var(--fs-lg); font-weight: var(--fw-semibold); text-transform: none;
+  letter-spacing: -0.005em; color: var(--text); line-height: var(--lh-tight); }
 
 /* SUBSECTION: a heading inside a panel, card or drawer. */
 :where(.sub-head, .ta-sub, .peek-body h4, .tw-pane > h4, .split h4, .track-col h4,
        .cand-why h4, .found-latest h4, .ws-panels h3, .tw-group > legend) {
-  font-size: var(--fs-xs); font-weight: var(--fw-semibold); text-transform: uppercase;
-  letter-spacing: var(--ls-overline); color: var(--muted); line-height: var(--lh-tight);
-  margin: 16px 0 8px; }
+  font-size: var(--fs-md); font-weight: var(--fw-semibold); text-transform: none;
+  letter-spacing: normal; color: var(--dim); line-height: var(--lh-tight);
+  margin: 20px 0 10px; }
 
 /* OVERLINE: the label above a figure, a field or a control. */
 :where(.stat-label, .kpi-label, .pnl-label, .fin-label, .q-fig-label, .q-axis-label,
@@ -333,8 +353,8 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
        .filter-group > label, .filters label, .row-actions label, .nav-title,
        .palette-group, .hit-group, .col-menu-head, .stale-word, .wcard-moves em,
        .sb-key, .sb-list dt, .sum-label) {
-  font-size: var(--fs-xs); font-weight: var(--fw-semibold); text-transform: uppercase;
-  letter-spacing: var(--ls-overline); color: var(--muted); line-height: var(--lh-tight); }
+  font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted); line-height: var(--lh-tight); }
 
 /* The page header. `.sub` is a subtitle UNDER the title, never a sentence
    squeezed beside it, and it stops at a readable measure: some pages had
@@ -343,11 +363,11 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
    fit beside the title and its button (All wallets' purpose sat to the
    right of Run check now): the right margin takes the rest of the row. */
 .page-head { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap;
-  margin: 2px 0 var(--sp-5); }
+  margin: 4px 0 var(--sp-6); }
 .page-head > h1 { order: 0; }
-.page-head > .sub { order: 5; flex-basis: 100%; max-width: 88ch; color: var(--dim);
+.page-head > .sub { order: 5; flex-basis: 100%; max-width: 88ch; color: var(--muted);
   margin-right: max(0px, 100% - 88ch); margin-bottom: 0;
-  font-size: var(--fs-md); line-height: var(--lh-base); margin-top: -4px; }
+  font-size: var(--fs-base); line-height: var(--lh-base); margin-top: -2px; }
 /* The purpose line's tip opens under the LINE, from its left edge: from
    the icon at the end of a wrapped line it ran 100px past a phone's edge. */
 .page-head > .sub { position: relative; }
@@ -364,21 +384,23 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
    purpose, primary first. A grid, so the legacy `order` rules above leave
    its two children in source order. */
 .page-head.ph { display: grid; grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start; gap: var(--sp-2) var(--sp-5); }
-.ph-main { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); }
-.ph-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-3);
+  align-items: start; gap: var(--sp-3) var(--sp-6); }
+.ph-main { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1h); }
+.ph-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-3);
   min-width: 0; min-height: var(--control-h); }
 .ph-title > h1 { min-width: 0; overflow-wrap: anywhere; }
-.ph-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-2); }
-.ph-count { color: var(--muted); font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
+.ph-meta { display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-2);
+  align-self: center; }
+/* "Wallets 2,214,673 found" (175.jpg): the count beside the title, quiet. */
+.ph-count { color: var(--muted); font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
 .ph-count > b { color: var(--dim); font-weight: var(--fw-semibold); }
 /* The tip opens under the LINE, from its left edge (as `.page-head > .sub`). */
-.ph-purpose { position: relative; margin: 0; max-width: 88ch; color: var(--dim);
-  font-size: var(--fs-md); line-height: var(--lh-base); }
+.ph-purpose { position: relative; margin: 0; max-width: 88ch; color: var(--muted);
+  font-size: var(--fs-base); line-height: var(--lh-base); }
 .ph-purpose > .note-tip { position: static; vertical-align: text-bottom; margin-left: var(--sp-1); }
 .ph-purpose > .note-tip > .note-pop { left: 0; top: calc(100% + 6px); }
 .ph-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap;
-  gap: var(--sp-2); min-height: var(--control-h); }
+  gap: var(--sp-2) var(--sp-3); min-height: var(--control-h); padding-top: 2px; }
 @container page (max-width: 640px) {
   .page-head.ph { grid-template-columns: minmax(0, 1fr); }
   .ph-actions { justify-content: flex-start; min-height: 0; }
@@ -388,77 +410,87 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
 
 /* ------------------------------------------------------------------ shell */
 
-.shell { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
-.shell.nav-collapsed { grid-template-columns: 72px minmax(0, 1fr); }
+/* THE APP SHELL (the redesign override, 2026-10-15): a calm sidebar --
+   the mark, quiet sentence-case group labels, 40px items with a clear
+   active pill -- and a top bar on the canvas itself: a wide search pill,
+   ONE status cluster, round icon buttons. The content column is centred at
+   `--content-max`, and the top bar's contents line up with it. */
+.shell { display: grid; grid-template-columns: var(--sidebar-w) minmax(0, 1fr); min-height: 100vh; }
+.shell.nav-collapsed { grid-template-columns: 76px minmax(0, 1fr); }
 .frame { display: flex; flex-direction: column; min-width: 0; }
 
 .sidenav {
   background: var(--bg-1);
-  border-right: 1px solid var(--line);
+  border-right: 1px solid var(--line-soft);
   display: flex; flex-direction: column;
   position: sticky; top: 0; height: 100vh; z-index: var(--z-nav);
 }
-.brand-row { display: flex; align-items: center; gap: 8px; padding: 16px 14px 14px;
-  border-bottom: 1px solid var(--line-soft); }
-.brand { display: flex; align-items: center; gap: 11px; color: var(--text);
-  border-radius: var(--r-lg); padding: 2px; min-width: 0; }
+.brand-row { display: flex; align-items: center; gap: 8px; padding: 22px 20px 20px; }
+.brand { display: flex; align-items: center; gap: 12px; color: var(--text);
+  border-radius: var(--r-md); padding: 2px; min-width: 0; }
 .brand:hover { text-decoration: none; }
 /* No hover glow on the mark: the brief says no glow, and on a white
    sidebar a teal drop-shadow reads as a smudge. */
-.brand-text { display: flex; flex-direction: column; font-weight: var(--fw-bold); font-size: 17px;
-  letter-spacing: var(--ls-tight); line-height: 1.1; white-space: nowrap; }
-.brand-text em { font-style: normal; font-size: 9.5px; letter-spacing: 0.18em;
-  text-transform: uppercase; font-weight: var(--fw-semibold); margin-top: 3px;
-  background: var(--beam); -webkit-background-clip: text; background-clip: text;
-  color: transparent; }
+.brand-text { display: flex; flex-direction: column; font-weight: var(--fw-bold); font-size: 19px;
+  letter-spacing: var(--ls-title); line-height: 1.1; white-space: nowrap; }
+/* The descriptor is a quiet sentence-case line, not tracked-out gradient
+   caps: the mark carries the identity. */
+.brand-text em { font-style: normal; font-size: var(--fs-xs); letter-spacing: normal;
+  font-weight: var(--fw-medium); margin-top: 3px; color: var(--muted); }
 .ray-mark { flex: none; }
-.nav-scroll { flex: 1; overflow-y: auto; padding: 10px 10px 12px; }
-.nav-group { margin-bottom: 14px; }
-/* --muted, not --faint: a group title is a word people read (2.0:1 was). */
-.nav-title { padding: 6px 10px; white-space: nowrap; }
-.sidenav .nav-group a { display: flex; align-items: center; gap: 10px; height: 32px;
-  padding: 0 10px; color: var(--dim); border-radius: var(--r-md); font-size: var(--fs-md);
-  font-weight: var(--fw-medium); position: relative; white-space: nowrap; margin: 1px 0; }
+.nav-scroll { flex: 1; overflow-y: auto; padding: 4px 14px 16px; }
+.nav-group { margin-bottom: 20px; }
+/* --muted, not --faint: a group title is a word people read (2.0:1 was).
+   A calm sentence-case word, smaller than the items it heads. */
+.nav-title { padding: 4px 12px 8px; white-space: nowrap; font-size: var(--fs-xs); }
+.sidenav .nav-group a { display: flex; align-items: center; gap: 12px; height: 40px;
+  padding: 0 12px; color: var(--dim); border-radius: var(--r-md); font-size: var(--fs-base);
+  font-weight: var(--fw-medium); position: relative; white-space: nowrap; margin: 2px 0; }
 .sidenav .nav-group a .icon { color: var(--muted); }
 .sidenav .nav-group a:hover { color: var(--text); background: var(--hover); text-decoration: none; }
 .sidenav .nav-group a:hover .icon { color: var(--dim); }
-.sidenav .nav-group a.active { color: var(--text); background: var(--accent-soft); }
-.sidenav .nav-group a.active::before { content: ""; position: absolute; left: -10px; top: 7px;
-  bottom: 7px; width: 2px; border-radius: 0 2px 2px 0; background: var(--accent); }
+/* THE ACTIVE PILL: a filled pill and the accent icon, no rail. */
+.sidenav .nav-group a.active { color: var(--text); background: var(--accent-soft);
+  font-weight: var(--fw-semibold); }
 .sidenav .nav-group a.active .icon { color: var(--accent); }
-.nav-foot { padding: 10px; border-top: 1px solid var(--line-soft); display: flex;
+.nav-foot { padding: 12px 14px 16px; border-top: 1px solid var(--line-soft); display: flex;
   flex-direction: column; gap: 8px; }
 .icon-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; }
-.collapse-btn { width: 100%; justify-content: flex-start; padding: 0 10px;
-  background: none; border-color: transparent; color: var(--muted); }
+.collapse-btn { width: 100%; justify-content: flex-start; padding: 0 12px; height: 40px;
+  background: none; border-color: transparent; color: var(--muted); font-weight: var(--fw-medium); }
 .collapse-btn:hover { background: var(--hover); border-color: transparent; }
 
 /* the collapsed rail: icons only, the title on hover */
 .nav-collapsed .brand-text, .nav-collapsed .nav-label, .nav-collapsed .nav-title { display: none; }
 .nav-collapsed .nav-group { margin-bottom: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
 .nav-collapsed .nav-group:first-child { border-top: 0; }
-.nav-collapsed .sidenav .nav-group a { justify-content: center; padding: 0; height: 36px; }
-.nav-collapsed .brand-row { justify-content: center; padding: 16px 0 14px; }
+.nav-collapsed .sidenav .nav-group a { justify-content: center; padding: 0; height: 40px; }
+.nav-collapsed .nav-scroll { padding-inline: 12px; }
+.nav-collapsed .brand-row { justify-content: center; padding: 22px 0 20px; }
 .nav-collapsed .collapse-btn { justify-content: center; }
 
 /* Solid, no backdrop blur: the blur repainted under every scroll of a long
    table for an effect a 0.96 alpha already gives. */
-.topbar { display: flex; align-items: center; gap: 12px; padding: 8px var(--page-pad-x);
-  min-height: 56px;
+/* On the canvas, not a strip of chrome: the bar's contents line up with
+   the centred content column below (`--content-max`). */
+.topbar { display: flex; align-items: center; gap: 12px;
+  padding: 14px max(var(--page-pad-x), calc((100% - var(--content-max)) / 2));
+  min-height: 70px;
   background: var(--topbar-bg);
-  border-bottom: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
   position: sticky; top: 0; z-index: var(--z-topbar); }
 .topbar-brand { display: none; }
-main { padding: var(--sp-5) var(--page-pad-x) 64px; min-width: 0; width: 100%; max-width: 1880px;
+main { padding: var(--sp-6) var(--page-pad-x) 72px; min-width: 0; width: 100%;
+  max-width: calc(var(--content-max) + 2 * var(--page-pad-x));
   margin-inline: auto;
   container: page / inline-size; }
 
 /* -------------------------------------------------------- page nav (Part 5/6) */
 
-.page-nav { display: flex; flex-direction: column; align-items: flex-start; gap: 10px;
-  margin: 0 0 14px; }
+.page-nav { display: flex; flex-direction: column; align-items: flex-start; gap: 12px;
+  margin: 0 0 16px; }
 .trail { display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
-  color: var(--muted); min-width: 0; font-size: 12.5px; }
+  color: var(--muted); min-width: 0; font-size: var(--fs-sm); }
 .trail a { color: var(--dim); }
 .trail a:hover { color: var(--text); }
 .trail .sep { color: var(--faint); }
@@ -473,23 +505,26 @@ main { padding: var(--sp-5) var(--page-pad-x) 64px; min-width: 0; width: 100%; m
 
 /* ----------------------------------------------------------------- search */
 
-.search { position: relative; flex: 1 1 420px; max-width: 560px; }
-.search input { width: 100%; height: 36px; background: var(--field); border: 1px solid var(--line);
-  border-radius: var(--r-md); color: var(--text); padding: 0 74px 0 36px;
+/* THE WIDE SEARCH PILL. On the canvas, so it is a CARD-coloured pill
+   (the field colour IS the canvas and would vanish). */
+.search { position: relative; flex: 1 1 420px; max-width: 640px; min-width: 0; }
+.search input { width: 100%; height: var(--control-h-lg); background: var(--panel);
+  border: 1px solid var(--line-soft); border-radius: var(--r-pill); color: var(--text);
+  padding: 0 78px 0 44px; box-shadow: var(--shadow);
   font: var(--fw-regular) var(--fs-base)/1 var(--font); }
 /* The magnifier is a MASK painted in --muted, so it follows the theme; a
    data-URI stroke colour was the dark --dim baked into the icon. */
-.search::before { content: ""; position: absolute; left: 12px; top: 50%; width: 15px; height: 15px;
+.search::before { content: ""; position: absolute; left: 17px; top: 50%; width: 16px; height: 16px;
   transform: translateY(-50%); opacity: 0.8; pointer-events: none; background: var(--muted);
   -webkit-mask: no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m21 21-5-5'/%3E%3C/svg%3E");
   mask: no-repeat center/contain url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m21 21-5-5'/%3E%3C/svg%3E"); }
 .search input:focus { outline: none; border-color: var(--accent); box-shadow: var(--ring); }
-.search-kbd { position: absolute; right: 8px; top: 50%; transform: translateY(-50%);
+.search-kbd { position: absolute; right: 14px; top: 50%; transform: translateY(-50%);
   display: inline-flex; gap: 3px; padding: 0; height: auto; background: none; border: 0; cursor: pointer; }
 .search-kbd:hover { background: none; }
-.search-busy { position: absolute; right: 70px; top: 9px; color: var(--muted); }
-.search-drop { position: absolute; top: 42px; left: 0; right: 0; z-index: var(--z-menu);
-  overflow: hidden; max-height: 380px; overflow-y: auto; padding: 4px; }
+.search-busy { position: absolute; right: 78px; top: 12px; color: var(--muted); }
+.search-drop { position: absolute; top: calc(var(--control-h-lg) + 8px); left: 0; right: 0;
+  z-index: var(--z-menu); overflow: hidden; max-height: 380px; overflow-y: auto; padding: 6px; }
 .search-drop .hit { display: grid; width: 100%; text-align: left; border: 0;
   background: none; padding: 7px 10px; cursor: pointer; gap: 10px; height: auto;
   grid-template-columns: 74px 1fr auto auto; align-items: center;
@@ -509,18 +544,27 @@ main { padding: var(--sp-5) var(--page-pad-x) 64px; min-width: 0; width: 100%; m
 
 /* -------------------------------------------------------------- statusbar */
 
-.statusbar { display: flex; align-items: center; gap: 10px; margin-left: auto;
-  flex-wrap: nowrap; font-size: 12.5px; }
+/* ONE STATUS CLUSTER: every signal the bar always showed -- health,
+   watching, the store, the clock and refresh age, live / paused, speed,
+   refresh -- as segments of a single quiet pill instead of seven boxes. */
+/* `flex: none`: the cluster never shrinks under its segments (at 1024 the
+   Live button slid under the bell); the search pill gives up the room. */
+.statusbar { display: flex; align-items: center; gap: 2px; margin-left: auto;
+  flex-wrap: nowrap; font-size: var(--fs-sm); flex: none;
+  height: var(--icon-btn); padding: 4px; border-radius: var(--r-pill);
+  background: var(--panel); border: 1px solid var(--line-soft); box-shadow: var(--shadow); }
 .status-item { display: inline-flex; align-items: center; gap: 6px;
   color: var(--dim); white-space: nowrap; }
-a.status-item:hover { color: var(--text); text-decoration: none; }
+a.status-item:hover { color: var(--text); text-decoration: none; background: var(--hover); }
 .status-item b { color: var(--text); font-weight: var(--fw-semibold); }
-.status-pill { height: 30px; padding: 0 10px; border: 1px solid var(--line);
-  border-radius: var(--r-pill); background: var(--panel); font-size: 12.5px; }
-.status-sep { width: 1px; height: 20px; background: var(--line); }
-.clock { display: inline-flex; flex-direction: column; line-height: 1.15; align-items: flex-end; }
-.clock b { font-family: var(--font-mono); font-size: var(--fs-md); font-weight: var(--fw-semibold); color: var(--text); }
-.clock span { font-size: var(--fs-tag); color: var(--muted); letter-spacing: 0.04em; }
+.status-pill { height: 30px; padding: 0 10px; border: 0;
+  border-radius: var(--r-pill); background: transparent; font-size: var(--fs-sm); }
+.status-pill em { font-style: normal; }
+.status-sep { width: 1px; height: 18px; background: var(--line); margin: 0 4px; flex: none; }
+.clock { display: inline-flex; flex-direction: column; line-height: 1.15; align-items: flex-end;
+  padding: 0 8px; }
+.clock b { font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--text); }
+.clock span { font-size: var(--fs-tag); color: var(--muted); }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block;
   background: var(--muted); flex: none; }
 .dot.ok { background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft); }
@@ -529,12 +573,20 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .dot.off { background: var(--faint); }
 .dot.pulse { animation: dotpulse 2s ease-in-out infinite; }
 @keyframes dotpulse { 0%, 100% { opacity: 1 } 50% { opacity: 0.45 } }
-.refresh-controls { display: flex; gap: 6px; align-items: center; }
-.refresh-controls select { height: var(--control-h); padding: 0 6px; color: var(--dim); }
+.refresh-controls { display: flex; gap: 2px; align-items: center; }
+.refresh-controls select { height: 30px; padding: 0 28px 0 10px; color: var(--dim);
+  border-color: transparent; border-radius: var(--r-pill); background-color: transparent;
+  font-size: var(--fs-sm); }
+.refresh-controls select:hover { background-color: var(--hover); border-color: transparent; }
+.refresh-controls button { height: 30px; border-radius: var(--r-pill); padding: 0 12px;
+  font-size: var(--fs-sm); }
+.refresh-controls .icon-btn { width: 30px; padding: 0; justify-content: center;
+  background: transparent; border-color: transparent; color: var(--muted); }
+.refresh-controls .icon-btn:hover { color: var(--text); background: var(--hover); }
 /* Paused and live are STATUS, so the soft tone recipe. */
-.refresh-controls .warn-btn { color: var(--warn); border-color: var(--warn-line);
+.refresh-controls .warn-btn { color: var(--warn); border-color: transparent;
   background: var(--warn-soft); }
-.refresh-controls .live-btn { color: var(--ok); border-color: var(--ok-line);
+.refresh-controls .live-btn { color: var(--ok); border-color: transparent;
   background: var(--ok-soft); }
 
 /* ----------------------------------------------------------------- panels */
@@ -542,21 +594,38 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 /* Solid, so a sticky table cell inside paints exactly its colour. It also
    declares how far a table inside it may bleed to its edges (`--bleed`,
    read by the table frame). */
+/* THE CARD (the redesign override, 2026-10-15: "SURFACES, NOT BORDERS"):
+   a clearly lighter surface at a 16px radius, a hairline edge at most, a
+   soft shadow, 24px of room. Its title row is a 16px sentence-case title
+   with its actions on the right -- no rule under it; space separates. */
 .panel { background: var(--panel);
-  border: 1px solid var(--line); border-radius: var(--r-lg);
+  border: 1px solid var(--line-soft); border-radius: var(--r-lg);
   padding: 0 var(--panel-pad) var(--panel-pad); margin-bottom: var(--gap); box-shadow: var(--shadow);
   position: relative; --bleed: var(--panel-pad); }
-.panel > header { display: flex; align-items: center; gap: 8px 10px;
-  margin: 0 calc(-1 * var(--panel-pad)) 14px; padding: 10px var(--panel-pad); flex-wrap: wrap;
-  border-bottom: 1px solid var(--line-soft); min-height: 44px; }
+.panel > header { display: flex; align-items: center; gap: 8px 12px;
+  margin: 0 calc(-1 * var(--panel-pad)) var(--sp-4); padding: var(--sp-5) var(--panel-pad) 0;
+  flex-wrap: wrap; min-height: 56px; }
 .panel h2 { margin: 0; display: inline-flex; align-items: center; gap: 8px; }
+/* A CARD BUILT BY HAND (`.card`): the panel's surface with its full room on
+   every side -- a panel's top room comes from its title row, so a header-
+   less panel touched its own top edge. `.card-head` is its title row: the
+   16px title left, `.card-actions` right. */
+.card { background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-lg);
+  padding: var(--panel-pad); margin-bottom: var(--gap); box-shadow: var(--shadow);
+  position: relative; min-width: 0; --bleed: var(--panel-pad); }
+.card-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+  margin-bottom: var(--sp-4); min-width: 0; }
+.card-title { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semibold);
+  color: var(--text); line-height: var(--lh-tight); }
+.card-actions { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap;
+  gap: var(--sp-2); min-width: 0; }
 .panel .note { font-size: var(--fs-sm); color: var(--muted); flex: 1 1 240px; }
 /* `min-width: 0` so a tab strip in a panel header can scroll inside the
    panel; without it the header's actions refused to shrink and pushed the
    wallet page 290px wider than a phone. */
 .panel-actions { margin-left: auto; display: flex; gap: 8px; align-items: center;
   flex-wrap: wrap; min-width: 0; max-width: 100%; }
-.panel-actions > a { font-size: 12.5px; font-weight: var(--fw-semibold); }
+.panel-actions > a { font-size: var(--fs-sm); font-weight: var(--fw-semibold); }
 
 /* A long methodology note becomes an info tip rather than a paragraph in the
    header (Part 2: data first, explanation one hover away). */
@@ -575,6 +644,16 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .note-tip:hover .note-pop, .note-tip:focus .note-pop { display: block; }
 
 .grid { display: grid; gap: var(--gap); }
+/* MAIN + SIDE (the redesign brief: "main + side column compositions where
+   a page has a primary workspace and supporting info"): the workspace card
+   and a supporting column beside it, stacked when the content column is
+   narrow. Sized by the CONTENT (a container query), never the viewport. */
+.page-grid { display: grid; gap: var(--gap); grid-template-columns: minmax(0, 1fr); align-items: start; }
+.page-grid > * { min-width: 0; }
+.page-grid > * > .panel:last-child, .page-grid > .panel { margin-bottom: 0; }
+@container page (min-width: 1040px) {
+  .page-grid.with-side { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }
+}
 /* A grid item's default `min-width: auto` is as wide as its content, so a
    panel holding a wide table pushed the whole page sideways at phone width
    instead of letting `.table-wrap` scroll inside it. Let every grid child
@@ -602,8 +681,8 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 
 /* THE FRESHNESS STRIP: loading / live / stale / error / empty. A status
    pill: the soft tone recipe, a dot glyph allowed. */
-.fresh { font-size: 11.5px; letter-spacing: 0.01em; white-space: nowrap;
-  display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px;
+.fresh { font-size: var(--fs-xs); letter-spacing: 0; white-space: nowrap; font-weight: var(--fw-medium);
+  display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px;
   border-radius: var(--r-pill); border: 1px solid var(--line); background: transparent;
   color: var(--muted); }
 .fresh.live { color: var(--ok); border-color: var(--ok-line); background: var(--ok-soft); }
@@ -615,7 +694,7 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    `empty`, and the bare `.empty` paragraph rule below (13px, 12px of
    vertical padding) made "no rows yet" a 46px-tall oval beside every
    other state's 22px pill. */
-.fresh.empty, .fresh.loading { color: var(--muted); padding: 2px 9px; font-size: 11.5px; }
+.fresh.empty, .fresh.loading { color: var(--muted); padding: 2px 10px; font-size: var(--fs-xs); }
 
 /* ------------------------------------------------------------------ stats */
 
@@ -625,24 +704,27 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    their Stat cards stacked one per row and ALERT DELIVERY was 499px tall to
    show four numbers. A class name nobody defined fails exactly like a field
    name nobody returns. */
-.stats, .kpis { display: grid; gap: 12px;
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); margin-bottom: var(--gap); }
-.panel .stats, .panel .kpis { margin-bottom: 4px; gap: 10px;
-  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); }
-.stat { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
+.stats, .kpis { display: grid; gap: var(--sp-4);
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); margin-bottom: var(--gap); }
+.panel .stats, .panel .kpis { margin-bottom: 4px; gap: var(--sp-3);
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+.stat { display: flex; flex-direction: column; gap: 8px; padding: var(--sp-5) 22px;
   min-width: 0; position: relative; overflow: hidden; color: var(--text); }
-.panel .stat { padding: 10px 12px; }
+.panel .stat { padding: 14px 16px; gap: 6px; }
 .stat.linked { cursor: pointer; }
 .stat.linked:hover { border-color: var(--line-strong); text-decoration: none;
   transform: translateY(-1px); }
-.stat.linked::after { content: "→"; position: absolute; right: 12px; top: 10px;
+.stat.linked::after { content: "→"; position: absolute; right: 18px; top: 18px;
   color: var(--faint); font-size: var(--fs-md); transition: color var(--dur-fast) var(--ease-out); }
 .stat.linked:hover::after { color: var(--accent); }
 /* NUMBERS NEVER ELLIPSIZE. An ellipsis on a money figure silently drops
    digits ("$1,234,5…"); a figure too wide for its tile wraps instead. */
-.stat-value { font-size: var(--fs-num); font-weight: var(--fw-semibold); color: var(--text);
-  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); line-height: 1.15;
+/* The KPI figure: big, bold, tabular (the redesign brief: 30-40px). In
+   a tile inside a card it steps down to the tile size. */
+.stat-value { font-size: var(--fs-num-lg); font-weight: var(--fw-bold); color: var(--text);
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-title); line-height: 1.1;
   overflow-wrap: anywhere; }
+.panel .stat-value { font-size: var(--fs-num); }
 .stat-value.big { font-size: var(--fs-num-lg); }
 .stat-value.ok { color: var(--ok); }
 .stat-value.warn { color: var(--warn); }
@@ -658,13 +740,13 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    that sits inside a panel (`.panel .stat`) is drawn as a tile. */
 :where(.stat, .kpi, .wcard, .cand, .candidate, .lifecycle-step, .tw-card, .quick-act,
        .sum-tile) {
-  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg);
+  background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-lg);
   box-shadow: var(--shadow); }
 :where(.panel .stat, .stats.tight > .field, .evidence-figures .stat, .wcard-cell,
        .cand-scores > span, .pnl-card, .holding, .fin-big, .q-fig, .q-axes > .q-axis,
        .svc, .rule, .cat-tile, .kpi-strip .kpi, .dormancy-line, .replay li, .panel .sum-tile) {
-  background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: var(--r-md);
-  box-shadow: none; padding: 10px 12px; }
+  background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: var(--r-pop);
+  box-shadow: none; padding: 14px 16px; }
 
 /* SUMMARY TILES (components/SummaryTile.tsx, the 2026-10-14 UX brief and
    the owner's references 166/170): the conclusion first -- one figure, its
@@ -673,22 +755,28 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    own width (four tiles are 4 or 2+2, never 3+1) and a short last row
    GROWS, so a row never ends in a hole. The Command Centre's `.kpi` is
    untouched. */
-.sum-row { display: flex; flex-wrap: wrap; gap: var(--sp-3); margin-bottom: var(--gap); }
-.sum-row > * { flex: 1 1 calc((100% - (var(--cols, 4) - 1) * var(--sp-3)) / var(--cols, 4));
+/* THE KPI CARD (172.jpg's "Realized Profit $10,770.84 ▲ 13.46%"): a muted
+   sentence-case label with its (i), ONE big bold figure, then the change
+   or the basis on a quiet line. 24px of room; a row of 3-4 of them. */
+.sum-row { display: flex; flex-wrap: wrap; gap: var(--gap); margin-bottom: var(--gap); }
+.sum-row > * { flex: 1 1 calc((100% - (var(--cols, 4) - 1) * var(--gap)) / var(--cols, 4));
   min-width: 0; }
-.sum-tile { position: relative; display: flex; flex-direction: column; gap: var(--sp-1);
-  padding: var(--sp-4); transition: border-color var(--dur-fast) var(--ease-out);
+.sum-tile { position: relative; display: flex; flex-direction: column; gap: var(--sp-2);
+  padding: var(--sp-5) var(--sp-6) 22px; transition: border-color var(--dur-fast) var(--ease-out);
   contain: layout; }
-.panel .sum-tile { padding: var(--sp-3); }
+.panel .sum-tile { padding: var(--sp-4); gap: var(--sp-1h); }
 /* As tall as the term's (i), with or without one: a tile with a tip set
    its figure 4px lower than its neighbours'. */
-.sum-head { display: flex; align-items: center; gap: var(--sp-1h); min-width: 0; min-height: 18px; }
-.sum-tile.linked > .sum-head { padding-right: var(--sp-4); }
-.sum-value-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-2); }
+.sum-head { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; min-height: 20px; }
+.sum-label { font-size: var(--fs-base); }
+.panel .sum-label { font-size: var(--fs-label); }
+.sum-tile.linked > .sum-head { padding-right: var(--sp-5); }
+.sum-value-row { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-1h) var(--sp-3); }
 /* NUMBERS NEVER ELLIPSIZE (as `.stat-value`): a figure too wide wraps. */
-.sum-value { font-size: var(--fs-num-lg); font-weight: var(--fw-semibold); color: var(--text);
-  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); line-height: 1.15;
+.sum-value { font-size: var(--fs-num-lg); font-weight: var(--fw-bold); color: var(--text);
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-title); line-height: 1.1;
   overflow-wrap: anywhere; }
+.panel .sum-value { font-size: var(--fs-num); }
 .sum-value.ok { color: var(--ok); }
 .sum-value.warn { color: var(--warn); }
 .sum-value.bad { color: var(--bad); }
@@ -700,17 +788,18 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    cannot hold it -- `anywhere` cut it mid-line into "OPS_QA_BROWSER_ENA" /
    "BLED", which read as two words (the brief's review, L9). The tile's
    width comes from `.sum-row > *` (min-width: 0), never from the word. */
-.sum-basis { font-size: var(--fs-sm); color: var(--muted); line-height: 1.35;
+.sum-basis { font-size: var(--fs-sm); color: var(--muted); line-height: 1.4;
   overflow-wrap: break-word; }
 /* A linked tile is ONE target: the label's link stretches over the tile, and
    the term's tip sits above the stretch so it can still be hovered. */
-.sum-link { color: inherit; }
+.sum-link { color: var(--muted); }
+.sum-tile.linked:hover .sum-link { color: var(--text); }
 .sum-link:hover { text-decoration: none; }
 .sum-link::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .sum-link:focus-visible { outline: none; }
 .sum-tile:has(.sum-link:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sum-tile.linked:hover { border-color: var(--line-strong); transform: translateY(-1px); }
-.sum-tile.linked::after { content: "→"; position: absolute; right: 14px; top: 12px;
+.sum-tile.linked::after { content: "→"; position: absolute; right: 20px; top: 18px;
   color: var(--faint); font-size: var(--fs-md); transition: color var(--dur-fast) var(--ease-out); }
 .sum-tile.linked:hover::after { color: var(--accent); }
 .sum-term { position: relative; z-index: 1; line-height: 0; }
@@ -725,7 +814,7 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
 .sum-tile:has(.float-card) { z-index: var(--z-popover); }
 
 .field { display: flex; justify-content: space-between; gap: 12px;
-  padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: var(--fs-md); }
+  padding: 10px 0; border-bottom: 1px solid var(--line-soft); font-size: var(--fs-md); }
 .field:last-child { border-bottom: 0; }
 .field-label { color: var(--muted); }
 .field-value { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
@@ -740,18 +829,21 @@ a.status-item:hover { color: var(--text); text-decoration: none; }
    lines its first column up with the panel header's text; and header and
    body now line up with each other -- the header's first cell used to sit
    8px right of its column on every table that was not clickable. */
+/* GENEROUS ROWS, QUIET HEADS (the redesign override, 2026-10-15): ~52px
+   rows from the density variables, a muted sentence-case 12.5px header,
+   no grid -- a hairline between rows at most -- and a hover tint. */
 table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: var(--cell-fs); }
-th { text-align: left; color: var(--muted); font-weight: var(--fw-semibold); font-size: var(--fs-xs);
-  text-transform: uppercase; letter-spacing: var(--ls-overline); padding: var(--cell-y) var(--cell-x);
-  border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: bottom;
+th { text-align: left; color: var(--muted); font-weight: var(--fw-medium); font-size: var(--fs-sm);
+  text-transform: none; letter-spacing: normal; padding: 12px var(--cell-x);
+  border-bottom: 1px solid var(--line-soft); white-space: nowrap; vertical-align: bottom;
   background: var(--panel); line-height: var(--lh-tight); }
 td { padding: var(--cell-y) var(--cell-x); border-bottom: 1px solid var(--line-soft);
   white-space: nowrap; font-variant-numeric: tabular-nums; vertical-align: middle; }
 th:first-child, td:first-child { padding-left: max(var(--cell-x), var(--tb, 0px)); }
 th:last-child, td:last-child { padding-right: max(var(--cell-x), var(--tb, 0px)); }
 tbody tr:last-child td { border-bottom: 0; }
-table.dense { --cell-y: 6px; }
-.density-dense table.dense { --cell-y: 4px; }
+table.dense { --cell-y: 9px; }
+.density-dense table.dense { --cell-y: 5px; }
 /* No row ever animates; the hover background eases like every control. */
 tbody tr { transition: background-color var(--dur-fast) var(--ease-out); }
 tbody tr:hover { background: var(--hover); }
@@ -774,10 +866,10 @@ td.wrap { white-space: normal; min-width: 22ch; }
    keeps its one line, and only prose longer than a readable line wraps. */
 td.wrap > *, td > .small { white-space: normal; display: inline-block; width: max-content;
   max-width: 38ch; vertical-align: middle; }
-.empty { color: var(--muted); font-size: var(--fs-md); padding: 12px 0; }
+.empty { color: var(--muted); font-size: var(--fs-md); padding: 16px 0; }
 .error { color: var(--bad); font-size: var(--fs-md); }
 /* A bare error sentence gets the panel error look (see `.load-error`). */
-p.error { margin: 0; padding: 12px 14px; border-radius: var(--r-md);
+p.error { margin: 0; padding: 14px 16px; border-radius: var(--r-pop);
   border: 1px solid var(--bad-line); background: var(--bad-soft); font-weight: var(--fw-semibold); }
 
 a.entity { color: var(--text); border-bottom: 1px dotted var(--faint); font-weight: var(--fw-semibold); }
@@ -797,16 +889,21 @@ a.entity:hover { color: var(--accent); border-bottom-color: var(--accent);
 
 /* TAG. `.chip` is also the chain and status pill `lib/ui.tsx` draws on a
    <span>: a label, never `cursor: pointer`. */
-.chip { font-size: var(--fs-tag); min-height: 18px; padding: 0 7px; border-radius: var(--r-pill);
-  border: 1px solid var(--line); color: var(--dim); letter-spacing: var(--ls-tag);
-  text-transform: uppercase; font-weight: var(--fw-semibold); white-space: nowrap; line-height: 16px;
-  display: inline-flex; align-items: center; gap: 5px; background: transparent; }
+/* A TAG is a quiet pill in the words it was given (sentence case now: the
+   redesign brief keeps caps for the tiny status pills only). */
+.chip { font-size: var(--fs-xs); min-height: 22px; padding: 0 9px; border-radius: var(--r-pill);
+  border: 1px solid var(--line); color: var(--dim); letter-spacing: normal;
+  text-transform: none; font-weight: var(--fw-medium); white-space: nowrap; line-height: 20px;
+  display: inline-flex; align-items: center; gap: 6px; background: transparent; }
 .qchip, .ff-chip, .src-tag, .ws-kind, .hit-kind, .ws-count {
-  font-size: var(--fs-tag); min-height: 18px; padding: 0 7px; border-radius: var(--r-pill);
+  font-size: var(--fs-tag); min-height: 20px; padding: 0 8px; border-radius: var(--r-pill);
   border: 1px solid var(--line); color: var(--dim); font-weight: var(--fw-semibold);
   white-space: nowrap; line-height: 16px; display: inline-flex; align-items: center; gap: 4px;
   background: transparent; }
-.qchip, .ws-kind, .hit-kind { text-transform: uppercase; letter-spacing: var(--ls-tag); }
+.ws-kind, .hit-kind { text-transform: uppercase; letter-spacing: var(--ls-tag); }
+/* A wallet's labels and provenance read as words ("tracked as QA Smart
+   Money"), a tag's size, not shouted. */
+.qchip { font-size: var(--fs-xs); font-weight: var(--fw-medium); min-height: 22px; padding: 0 9px; }
 /* Chain chips: the word stays --dim and only the dot carries the chain's
    colour. A whole amber BNB chip read as a warning and a green Robinhood
    one as profit. */
@@ -817,12 +914,15 @@ a.entity:hover { color: var(--accent); border-bottom-color: var(--accent);
 .chip.chain-ethereum { --chain-dot: var(--chain-ethereum); }
 .chip.chain-bnb { --chain-dot: var(--chain-bnb); }
 .chip.chain-robinhood { --chain-dot: var(--chain-robinhood); }
+/* A chain is a NAME: "Solana", "Base" -- and BNB, which is an acronym. */
+.chip[class*="chain-"] { text-transform: capitalize; }
+.chip.chain-bnb { text-transform: uppercase; }
 /* A category tag in its category's hue: text only, the outline stays the
    tag's (Alpha's "whale event" kind). */
 .chip.cat-whale { color: var(--whale); }
 
 /* BADGE: status. */
-.badge { font-size: var(--fs-xs); min-height: 20px; padding: 0 7px; border-radius: var(--r-sm);
+.badge { font-size: var(--fs-xs); min-height: 22px; padding: 0 8px; border-radius: var(--r-sm);
   font-weight: var(--fw-semibold); white-space: nowrap; line-height: 1.2;
   background: var(--panel-2); color: var(--dim); display: inline-flex; align-items: center; gap: 4px; }
 .badge.ok { background: var(--ok-soft); color: var(--ok); }
@@ -849,9 +949,9 @@ a.entity:hover { color: var(--accent); border-bottom-color: var(--accent);
    base is the secondary button; .primary, .ghost and .danger are its
    variants and .tiny / .lg its sizes. */
 button, .button-link, .btn, .back-btn, .col-chooser > .chip, .ws-menu > .chip {
-  display: inline-flex; align-items: center; gap: 6px; height: var(--control-h); padding: 0 12px;
+  display: inline-flex; align-items: center; gap: 8px; height: var(--control-h); padding: 0 14px;
   border-radius: var(--r-md); background: var(--panel-2); border: 1px solid var(--line);
-  color: var(--text); font-family: var(--font); font-size: 12.5px; font-weight: var(--fw-semibold);
+  color: var(--text); font-family: var(--font); font-size: var(--fs-md); font-weight: var(--fw-semibold);
   text-transform: none; letter-spacing: normal; white-space: nowrap; cursor: pointer;
   text-decoration: none;
   transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out),
@@ -884,17 +984,24 @@ button.danger, .bulk-bar .warn-btn { background: var(--bad-soft); border-color: 
   color: var(--bad); }
 button.danger:hover, .bulk-bar .warn-btn:hover { background: var(--bad-soft); border-color: var(--bad);
   color: var(--bad); }
-button.tiny, .button-link.tiny { height: var(--control-h-xs); padding: 0 8px; font-size: 11.5px;
-  border-radius: var(--r-sm); gap: 4px; }
-button.lg, .button-link.lg { height: var(--control-h-lg); padding: 0 16px; font-size: var(--fs-md); }
+button.tiny, .button-link.tiny { height: var(--control-h-xs); padding: 0 10px; font-size: var(--fs-sm);
+  border-radius: var(--r-sm); gap: 5px; }
+button.lg, .button-link.lg { height: var(--control-h-lg); padding: 0 18px; font-size: var(--fs-base); }
 /* A square button holding one icon. */
 .icon-only { justify-content: center; padding: 0; width: var(--control-h); }
 button.tiny.icon-only { width: var(--control-h-xs); padding: 0; }
+/* THE ROUND ICON BUTTON (the top bar's bell, theme and menu; 172.jpg): a
+   40px circle on the card surface. */
+button.round, .button-link.round { width: var(--icon-btn); height: var(--icon-btn); padding: 0;
+  border-radius: 50%; justify-content: center; background: var(--panel);
+  border-color: var(--line-soft); box-shadow: var(--shadow); }
+button.round:hover, .button-link.round:hover { background: var(--btn-hover); border-color: var(--line); }
 /* ON states for a button that toggles (compare, a status already set,
    Columns overridden). They matched no rule, so "on" looked like "off". */
 button.tiny.active, .col-chooser > .chip.on { border-color: var(--accent-line);
   background: var(--accent-soft); color: var(--text); }
-.avatar { width: 34px; height: 34px; padding: 0; border-radius: 50%; justify-content: center;
+.avatar { width: var(--icon-btn); height: var(--icon-btn); padding: 0; border-radius: 50%;
+  justify-content: center; font-size: var(--fs-base);
   background: var(--accent-strong); border: 0; color: var(--on-accent); font-weight: var(--fw-bold); }
 .avatar:hover { background: var(--accent-strong-hover); color: var(--on-accent); }
 
@@ -906,9 +1013,17 @@ button.tiny.active, .col-chooser > .chip.on { border-color: var(--accent-line);
    hits checkboxes too (dashboard.md). */
 :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea) {
   background: var(--field); color: var(--text); border: 1px solid var(--line); border-radius: var(--r-md);
-  height: var(--control-h); padding: 0 10px; font: var(--fw-medium) var(--fs-sm)/1.2 var(--font);
+  height: var(--control-h); padding: 0 12px; font: var(--fw-medium) var(--fs-md)/1.2 var(--font);
   min-width: 0;
   transition: border-color var(--dur-fast) var(--ease-out), box-shadow var(--dur-fast) var(--ease-out); }
+/* A DROPDOWN FIELD (172.jpg): one drawn chevron in the muted token -- two
+   gradient triangles, so it follows the theme with no colour in a URI --
+   instead of each platform's own arrow. */
+:where(select:not([multiple])) { appearance: none; -webkit-appearance: none; padding-right: 32px;
+  background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+                    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-position: calc(100% - 17px) 50%, calc(100% - 12px) 50%;
+  background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; cursor: pointer; }
 :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea):hover {
   border-color: var(--line-strong); }
 /* A ring, not just a border one shade lighter -- which is all a keyboard
@@ -919,6 +1034,17 @@ button.tiny.active, .col-chooser > .chip.on { border-color: var(--accent-line);
 :where(input, textarea)::placeholder { color: var(--muted); opacity: 1; }
 :where(input, select, textarea):disabled { opacity: 0.5; cursor: not-allowed; }
 input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
+/* THE LABELLED FIELD (172.jpg's Period / Granularity / P&L / Status): the
+   word above its control, a 40px field. `.lfields` is a row of them that
+   wraps. Width belongs to the control, never to a checkbox. */
+.lfields { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--sp-3) var(--sp-4);
+  min-width: 0; }
+.lfield { display: inline-flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; }
+.lfield > .lfield-label, .lfield > span:first-child { font-size: var(--fs-label);
+  font-weight: var(--fw-medium); color: var(--dim); line-height: var(--lh-tight); }
+.lfield > :is(select, input:not([type="checkbox"], [type="radio"])) { height: var(--field-h);
+  min-width: 150px; }
+.lfield > .tabs { align-self: flex-start; }
 
 /* Segmented controls. Every `.tabs` row -- chain tabs, time ranges, page
    filters -- is one track with one lit segment, so "which one is on" is
@@ -929,16 +1055,22 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
    on whichever line it fell; a strip wider than its box now scrolls
    sideways inside itself (the page never does), and `useScrollFade` masks
    the edge that has more (`[data-fade]`, further down). */
-.tabs { display: inline-flex; gap: 2px; flex-wrap: nowrap; padding: 3px;
+/* PILL TABS (the redesign override): a rounded track and ONE raised pill
+   for the selected option -- a clear selected state read at a glance. The
+   pill radius is finite (half the button's height), because the glide's
+   caps are as wide as the marker's corner. */
+.tabs { display: inline-flex; gap: 2px; flex-wrap: nowrap; padding: 4px;
   max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none;
   overscroll-behavior-x: contain; position: relative; isolation: isolate;
-  background: var(--well); border: 1px solid var(--line); border-radius: var(--r-lg); }
+  background: var(--well); border: 1px solid var(--line-soft);
+  border-radius: calc(var(--control-h-sm) / 2 + 5px); }
 .tabs::-webkit-scrollbar { display: none; }
-.tabs button { flex: none; background: none; border: 1px solid transparent; height: 28px;
-  padding: 0 10px; border-radius: var(--r-md); color: var(--muted); font-weight: var(--fw-semibold);
-  font-size: var(--fs-sm); }
+.tabs button { flex: none; background: none; border: 1px solid transparent; height: var(--control-h-sm);
+  padding: 0 14px; border-radius: calc(var(--control-h-sm) / 2); color: var(--muted);
+  font-weight: var(--fw-semibold); font-size: var(--fs-sm); }
 .tabs button:hover { color: var(--text); background: var(--hover); border-color: transparent; }
-.tabs button.active { color: var(--text); background: var(--accent-soft); border-color: var(--accent-line); }
+.tabs button.active { color: var(--text); background: var(--raise); border-color: var(--line);
+  box-shadow: var(--shadow); }
 .tabs button:disabled { opacity: 0.4; }
 /* THE GLIDE (`useSwap`, lib/motion.ts; the 2026-10-14 UX brief's motion
    pass): when the value changes, a ghost of the lit segment -- the same
@@ -949,8 +1081,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
    `isolation` on `.tabs` keeps the ghost (z -1) above the track and under
    the labels; `position` makes the strip the ghost's frame. */
 .tabs > .glide { position: absolute; z-index: -1; pointer-events: none; }
-.tabs > .glide > i { background: var(--accent-soft); border: 1px solid var(--accent-line);
-  border-radius: var(--r-md); }
+.tabs > .glide > i { background: var(--raise); border: 1px solid var(--line);
+  border-radius: calc(var(--control-h-sm) / 2); }
 /* THREE SLICES (motion.ts `glide`; the review, 2026-10-15, L6): the caps
    keep the radius and the side edges and only translate; the middle keeps
    the top and bottom edges, which its horizontal scale leaves 1px tall.
@@ -962,7 +1094,8 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .glide > i:last-child { border-left-width: 0; border-top-left-radius: 0;
   border-bottom-left-radius: 0; }
 .tabs[data-gliding] > * { transition: none; }
-.tabs[data-gliding="on"] > button.active { background-color: transparent; border-color: transparent; }
+.tabs[data-gliding="on"] > button.active { background-color: transparent; border-color: transparent;
+  box-shadow: none; }
 /* The armed confirmation arrives with the menus' short rise, so "Sure?"
    is seen appearing where the button was rather than found there. */
 .confirm { display: inline-flex; gap: 6px; align-items: center; font-size: var(--fs-sm);
@@ -981,19 +1114,19 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
    page -- Part 11's "first-class filters". Order on every wallet-family
    page: chain tabs, the primary segmented filter, secondary selects and
    numbers, a spacer, then Saved views / Export / Columns. */
-.filters { display: flex; gap: 10px 12px; align-items: center; flex-wrap: wrap;
-  margin-bottom: var(--gap); padding: 10px 12px; border-radius: var(--r-lg);
-  background: var(--panel); border: 1px solid var(--line); }
+.filters { display: flex; gap: 12px 16px; align-items: center; flex-wrap: wrap;
+  margin-bottom: var(--gap); padding: 16px 20px; border-radius: var(--r-lg);
+  background: var(--panel); border: 1px solid var(--line-soft); box-shadow: var(--shadow); }
 .filters > .spacer { flex: 1; }
 /* `max-width`/`min-width` so the segmented strip inside can be narrower
    than its options and scroll, instead of pushing the filter band -- and
    at 375 the page -- wider than the screen. Its label is styled by the
    component's own selector (`.filter-group > label`, the overline role),
    so a Segmented looks the same in a filter band and in a panel header. */
-.filter-group { display: inline-flex; align-items: center; gap: 8px;
+.filter-group { display: inline-flex; align-items: center; gap: 10px;
   max-width: 100%; min-width: 0; }
-.filter-row { display: flex; gap: 10px 14px; align-items: center; flex-wrap: wrap; width: 100%; }
-.filter-row + .filter-row { padding-top: 10px; border-top: 1px solid var(--line-soft); }
+.filter-row { display: flex; gap: 12px 16px; align-items: center; flex-wrap: wrap; width: 100%; }
+.filter-row + .filter-row { padding-top: 12px; border-top: 1px solid var(--line-soft); }
 /* All observed's advanced filters, folded (the 2026-10-14 UX brief): one
    quiet line until opened, then the same rows as before. */
 details.more-filters { width: 100%; padding-top: 10px; border-top: 1px solid var(--line-soft); }
@@ -1076,10 +1209,24 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
    the page every frame); an unknown fraction draws no fill rather than a
    guess. A soft sheen sweeps INSIDE the fill only while the work runs, and
    not at all under reduced motion -- the fill alone still says how far. */
-.pbar { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
-.pbar-track { position: relative; flex: 1 1 auto; min-width: 0; height: 8px;
+.pbar { display: flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+.pbar-track { position: relative; flex: 1 1 auto; min-width: 0; height: 10px;
   border-radius: var(--r-pill); background: var(--well); overflow: hidden; }
-.pbar-sm .pbar-track { height: 4px; }
+.pbar-sm .pbar-track { height: 6px; }
+/* THE THICK BAR (174.jpg's timeline): a 24px rounded track, the accent-to-
+   cyan fill, and the percent INSIDE the fill when it is wide enough to hold
+   it, else just past its end (`ProgressBar size="lg"`). The label is laid
+   over the track, never inside the scaled fill, so it is never squashed. */
+.pbar-lg .pbar-track { height: 24px; }
+.pbar-lg[data-tone="accent"] .pbar-fill { background: var(--progress-fill); }
+.pbar-in { position: absolute; top: 0; bottom: 0; left: 0; display: flex; align-items: center;
+  justify-content: center; width: calc(var(--pbar, 0) * 100%); padding: 0 8px;
+  font-size: var(--fs-sm); font-weight: var(--fw-bold); color: var(--on-accent);
+  font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.pbar-in.out { width: auto; left: calc(var(--pbar, 0) * 100%); justify-content: flex-start;
+  color: var(--dim); }
+.pbar[data-tone="warn"] .pbar-in:not(.out) { color: var(--on-warn); }
+.pbar[data-tone="bad"] .pbar-in:not(.out) { color: var(--on-status); }
 .pbar-fill { position: absolute; inset: 0; overflow: hidden; border-radius: inherit;
   background: var(--accent); transform-origin: left center; transform: scaleX(var(--pbar, 0));
   transition: transform var(--dur-base) var(--ease-out); }
@@ -1095,6 +1242,18 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 }
 .pbar-value { flex: none; min-width: 4ch; text-align: right; font-size: var(--fs-sm);
   color: var(--dim); font-variant-numeric: tabular-nums; }
+/* THE PROGRESS CARD (174.jpg): under the thick bar, Start / Current / ETA
+   -- the label muted, the value in the text colour, the middle one centred
+   and the last one right -- then status chips with their counts. */
+.pc-scale { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-3);
+  margin-top: var(--sp-3); }
+.pc-scale > * { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pc-scale > :nth-child(2) { align-items: center; text-align: center; }
+.pc-scale > :nth-child(3) { align-items: flex-end; text-align: right; }
+.pc-scale span { color: var(--muted); font-size: var(--fs-sm); }
+.pc-scale b { color: var(--text); font-weight: var(--fw-semibold); font-size: var(--fs-base);
+  font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.pc-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-4); }
 
 /* ------------------------------------------------------------------- feed */
 
@@ -1140,8 +1299,8 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 /* min-height: a head with its info tip is as tall as one without (the two
    groups' tiles lined up 5px apart). */
 .ev-tile-head { display: inline-flex; align-items: center; gap: var(--sp-1h); min-height: 18px;
-  font-size: var(--fs-xs); font-weight: var(--fw-semibold); text-transform: uppercase;
-  letter-spacing: var(--ls-overline); color: var(--muted); line-height: var(--lh-tight); }
+  font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted); line-height: var(--lh-tight); }
 .ev-tile-row { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 /* Wrapped evenly (`TileRow`, D20): `--per` equal columns, a short last
    line's tiles growing to fill it -- never one tile alone across the row. */
@@ -1166,8 +1325,8 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .ev-tile.tone-dormant { --ev-edge: var(--dormant); }
 .ev-tile.tone-fresh { --ev-edge: var(--fresh); }
 .ev-tile.tone-smart { --ev-edge: var(--smart); }
-.ev-tile-label { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--muted);
-  text-transform: uppercase; letter-spacing: var(--ls-overline); line-height: var(--lh-tight);
+.ev-tile-label { font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted); line-height: var(--lh-tight);
   white-space: nowrap; }
 .ev-tile-n { font-size: var(--fs-xl); font-weight: var(--fw-semibold); line-height: 1.15;
   font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); }
@@ -1242,8 +1401,8 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .ev-list > li { display: flex; align-items: center; gap: 4px var(--sp-3);
   padding: 10px var(--panel-pad); border-bottom: 1px solid var(--line-soft); font-size: var(--fs-md); }
 .ev-list > li:last-child { border-bottom: 0; }
-.ev-list > .ev-list-head { font-size: var(--fs-xs); font-weight: var(--fw-semibold);
-  text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted);
+.ev-list > .ev-list-head { font-size: var(--fs-sm); font-weight: var(--fw-medium);
+  text-transform: none; letter-spacing: normal; color: var(--muted);
   padding-top: 0; border-bottom-color: var(--line); }
 .ev-list > .ev-item.clickable { cursor: pointer; }
 .ev-list > .ev-item:hover { background: var(--hover); }
@@ -1354,14 +1513,13 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .t-kind { color: var(--dim); text-transform: capitalize; min-width: 112px; font-size: 11.5px; }
 
 /* The entity header on a detail page: identity on the left, actions on the
-   right, one solid accent edge so it reads as the subject of the page (the
-   radial glow and the beam edge went: neither was information). */
-.detail-head { display: flex; gap: 14px 18px; align-items: center;
-  flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line-strong);
-  border-radius: var(--r-xl); padding: 18px 20px 18px 22px; margin-bottom: var(--gap);
+   right. A CARD like every other (the redesign override, 2026-10-15:
+   surfaces, not borders): the strong edge and the accent rail went -- the
+   30px title already says this is the subject of the page. */
+.detail-head { display: flex; gap: 14px 20px; align-items: center;
+  flex-wrap: wrap; background: var(--panel); border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg); padding: var(--panel-pad); margin-bottom: var(--gap);
   position: relative; overflow: hidden; box-shadow: var(--shadow); }
-.detail-head::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0;
-  width: 3px; background: var(--accent); }
 .detail-head h1 { font-size: var(--fs-h1); margin: 0; }
 /* An address line, wherever it is: the quick view's addresses used `.addr`
    too, and it was only styled inside `.detail-head`. */
@@ -1387,8 +1545,8 @@ div.addr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .ad-head h1 { display: flex; align-items: baseline; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); }
 .ad-head h1 .signal, .ad-head h1 .badge { font-size: var(--fs-lg); }
 .ad-sym { overflow-wrap: anywhere; }
-.ad-over { display: block; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
-  text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted);
+.ad-over { display: block; font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted);
   line-height: var(--lh-tight); }
 .ad-figs, .ad-why, .ad-meta { grid-column: 1 / -1; }
 .ad-figs { display: grid; gap: var(--sp-3) var(--sp-5);
@@ -1461,14 +1619,14 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 .job-card { gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); }
 .job-title { font-size: var(--fs-lg); }
 .job-timeline { display: flex; flex-direction: column; gap: var(--sp-1h); }
-.job-timeline > .pbar .pbar-track { height: 10px; }
+.job-timeline > .pbar:not(.pbar-lg) .pbar-track { height: 10px; }
 .job-axis { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   gap: var(--sp-2); color: var(--muted); }
 .job-axis > span { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .job-axis-mid { align-items: center; text-align: center; }
 .job-axis-end { align-items: flex-end; text-align: right; }
-.job-axis-label { font-size: var(--fs-xs); letter-spacing: var(--ls-overline);
-  text-transform: uppercase; color: var(--muted); }
+.job-axis-label { font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted); }
 .job-axis b { color: var(--text); font-size: var(--fs-md); }
 .job-axis-mid b { color: var(--accent); font-size: var(--fs-lg); }
 /* An ETA on hold (the contract being read has overrun): said in amber. */
@@ -1487,8 +1645,8 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 .job-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0;
   padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md);
   background: var(--panel); border: 1px solid var(--line-soft); }
-.job-stat-label { font-size: var(--fs-xs); letter-spacing: var(--ls-overline);
-  text-transform: uppercase; color: var(--muted); }
+.job-stat-label { font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted); }
 .job-stat-value { font-size: var(--fs-num); font-weight: var(--fw-semibold); color: var(--text);
   line-height: var(--lh-tight); font-variant-numeric: tabular-nums; }
 .job-stat-value.ok { color: var(--ok); }
@@ -1614,8 +1772,8 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 .attention-now { display: flex; flex-direction: column; gap: var(--sp-1); margin-bottom: var(--sp-2); }
 /* Which result the workspace is showing: the newest saved one on a plain
    visit, or the one asked for. */
-.result-overline { margin: var(--sp-2) 0 2px; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
-  text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted); }
+.result-overline { margin: var(--sp-2) 0 2px; font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted); }
 
 /* ------------------------------------------------------------------- gate */
 
@@ -1685,17 +1843,17 @@ td.pick input { cursor: pointer; }
 /* A section inside ONE table (DataTable `section`): Good wallets divided by
    how each wallet was found. The label stays at the left edge when the box
    scrolls sideways. */
-tr.table-section > td { background: var(--panel-2); border-top: 1px solid var(--line-strong);
-  padding-top: 8px; padding-bottom: 6px; }
-.table-section-label { position: sticky; left: 8px; font-weight: 600; font-size: 12px;
-  letter-spacing: .02em; color: var(--text); }
+tr.table-section > td { background: var(--panel-2); border-top: 1px solid var(--line);
+  padding-top: 10px; padding-bottom: 10px; }
+.table-section-label { position: sticky; left: 8px; font-weight: var(--fw-semibold);
+  font-size: var(--fs-sm); color: var(--text); }
 
 /* Discovery's "Show every wallet from this scan": everything a run page
    shows beyond its good wallets, collapsed by default (the 2026-10-14
    report: "the dashboard is full of noise"). */
 details.run-more { margin: 10px 0 16px; }
-details.run-more > summary { cursor: pointer; padding: 8px 12px; border: 1px solid var(--line);
-  border-radius: var(--radius); color: var(--muted); font-size: 13px; width: fit-content; }
+details.run-more > summary { cursor: pointer; padding: 10px 16px; border: 1px solid var(--line);
+  border-radius: var(--r-md); color: var(--muted); font-size: var(--fs-md); width: fit-content; }
 details.run-more > summary:hover { color: var(--text); background: var(--hover); }
 details.run-more[open] > summary { margin-bottom: 10px; color: var(--text); }
 /* The raw diagnostics on Health and Providers (the 2026-10-14 UX brief:
@@ -1705,7 +1863,7 @@ details.run-more[open] > summary { margin-bottom: 10px; color: var(--text); }
 details.run-more.diag > summary { width: auto; line-height: var(--lh-base); }
 .diag-sum { color: var(--muted); }
 
-.table-foot { display: flex; align-items: center; gap: 8px 12px; padding-top: 10px;
+.table-foot { display: flex; align-items: center; gap: 8px 12px; padding-top: 14px;
   font-size: var(--fs-sm); color: var(--muted); flex-wrap: wrap; }
 .table-foot:empty { display: none; }
 /* A basis, not `flex: 1` (basis 0): with two notes and a cue, `flex: 1`
@@ -1715,7 +1873,8 @@ details.run-more.diag > summary { width: auto; line-height: var(--lh-base); }
 .table-foot .note { flex: 1 1 18rem; }
 .pager { display: inline-flex; align-items: center; gap: 4px;
   font-variant-numeric: tabular-nums; }
-.pager button { height: 28px; min-width: 28px; padding: 0 8px; justify-content: center; }
+.pager button { height: var(--control-h-sm); min-width: var(--control-h-sm); padding: 0 8px;
+  justify-content: center; }
 .pager button:disabled { opacity: 0.3; cursor: default; }
 .pager-text { font-size: var(--fs-sm); color: var(--dim); padding: 0 6px;
   font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1889,7 +2048,7 @@ table.compare tr.group td { padding-top: 14px; }
 .discover-input { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .discover-input input { flex: 1 1 220px; height: var(--control-h-lg); padding: 0 12px;
   font-size: var(--fs-base); font-family: var(--font-mono); }
-.discover-input select { height: var(--control-h-lg); padding: 0 8px; font-size: var(--fs-md); }
+.discover-input select { height: var(--control-h-lg); padding: 0 32px 0 12px; font-size: var(--fs-md); }
 .discover-input button { height: var(--control-h-lg); }
 /* The scan mode under the input: one row, wrapping on a phone. */
 .discover-mode { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
@@ -1950,7 +2109,7 @@ table.compare tr.group td { padding-top: 14px; }
 .rule { border-left-width: 3px; padding: 11px 13px; }
 .rule.on { border-left-color: var(--accent); }
 .rule.off { border-left-color: var(--line); opacity: 0.62; }
-.rule h4 { margin: 0 0 6px; font-size: 11.5px; letter-spacing: var(--ls-overline); text-transform: uppercase; }
+.rule h4 { margin: 0 0 6px; font-size: var(--fs-md); font-weight: var(--fw-semibold); }
 .rule p { margin: 0 0 4px; font-size: 12.5px; line-height: 1.5; color: var(--dim); }
 .rule p.small { font-size: 11.5px; }
 .reasons { margin: 0; padding-left: 18px; font-size: 12.5px; color: var(--dim); line-height: 1.7; }
@@ -1985,17 +2144,17 @@ table.compare tr.group td { padding-top: 14px; }
 .drawer-close, .hamburger, .drawer-veil { display: none; }
 .density { display: flex; align-items: center; justify-content: space-between;
   gap: 8px; font-size: var(--fs-sm); color: var(--muted); }
-.density select { height: 28px; padding: 0 6px; color: var(--dim); }
+.density select { height: var(--control-h-sm); padding: 0 28px 0 10px; color: var(--dim); }
 
 /* the admin menu */
 .admin-menu { position: relative; }
-.admin-drop { position: absolute; right: 0; top: 44px; width: 250px; z-index: var(--z-menu);
-  padding: 4px; display: flex; flex-direction: column; gap: 2px; }
-.admin-who { display: flex; flex-direction: column; padding: 6px 8px 10px;
+.admin-drop { position: absolute; right: 0; top: calc(var(--icon-btn) + 8px); width: 260px;
+  z-index: var(--z-menu); padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.admin-who { display: flex; flex-direction: column; padding: 8px 10px 12px;
   border-bottom: 1px solid var(--line-soft); margin-bottom: 4px; }
 .admin-drop .density { padding: 6px 8px; }
-.admin-drop a, .admin-drop .signout { display: flex; align-items: center; gap: 9px;
-  min-height: 32px; padding: 0 10px; border-radius: var(--r-md); color: var(--dim);
+.admin-drop a, .admin-drop .signout { display: flex; align-items: center; gap: 10px;
+  min-height: 36px; padding: 0 10px; border-radius: var(--r-sm); color: var(--dim);
   font-size: var(--fs-md); font-weight: var(--fw-medium); width: 100%;
   background: none; border: 0; height: auto; justify-content: flex-start; }
 .admin-drop a:hover, .admin-drop .signout:hover { background: var(--hover); color: var(--text);
@@ -2015,43 +2174,46 @@ table.compare tr.group td { padding-top: 14px; }
     box-shadow: var(--shadow-overlay); }
   .nav-collapsed .brand-text, .nav-collapsed .nav-label, .nav-collapsed .nav-title { display: revert; }
   .nav-collapsed .nav-group { border-top: 0; padding-top: 0; }
-  .nav-collapsed .sidenav .nav-group a { justify-content: flex-start; padding: 0 10px; height: 32px; }
-  .nav-collapsed .brand-row { justify-content: flex-start; padding: 16px 14px 14px; }
+  .nav-collapsed .sidenav .nav-group a { justify-content: flex-start; padding: 0 12px; height: 40px; }
+  .nav-collapsed .brand-row { justify-content: flex-start; padding: 22px 20px 20px; }
   .nav-foot { display: none; }
   .drawer-open .sidenav { transform: none; }
   .drawer-veil { position: fixed; inset: 0; background: var(--scrim); z-index: calc(var(--z-popover) - 5); }
   .drawer-open .drawer-veil { display: block; }
-  .hamburger { display: inline-flex; padding: 0 9px; }
+  .hamburger { display: inline-flex; padding: 0; width: var(--icon-btn); height: var(--icon-btn);
+    border-radius: 50%; justify-content: center; }
   .topbar-brand { display: inline-flex; }
   .drawer-close { display: inline-flex; margin-left: auto; padding: 0 8px; }
-  .topbar { padding: 8px var(--page-pad-x); gap: 8px; flex-wrap: wrap; min-height: 54px; }
+  .topbar { padding: 10px var(--page-pad-x); gap: 8px; flex-wrap: wrap; min-height: 60px; }
   .topbar .search { flex: 1 1 100%; order: 10; max-width: none; }
   .hide-narrow { display: none !important; }
-  main { padding: 14px var(--page-pad-x) 60px; }
-  h1 { font-size: 21px; }
-  .detail-head { padding: 14px 14px 14px 16px; }
-  .detail-head h1 { font-size: 21px; }
-  .stat-value.big { font-size: 25px; }
-  .filters { padding: 9px 10px; }
+  main { padding: 16px var(--page-pad-x) 60px; }
+  h1 { font-size: 24px; }
+  .detail-head { padding: 16px; }
+  .detail-head h1 { font-size: 24px; }
+  .stat-value, .stat-value.big { font-size: 26px; }
+  .filters { padding: 12px 14px; }
 }
 /* A phone: one row of status (health, live, bell, admin) and the search
    under it. The refresh button and the mark go -- the drawer carries the
    mark, and pulling a page to refresh is what a phone does anyway. */
 @media (max-width: 520px) {
   .topbar-brand, .refresh-controls .icon-btn { display: none; }
-  .statusbar { gap: 6px; }
+  .statusbar { gap: 0; height: 36px; padding: 3px; }
   .status-pill { padding: 0 8px; }
   .health-pill em { display: none; }
   .refresh-controls button { padding: 0 9px; }
-  .avatar { width: 32px; height: 32px; }
-  .page-head { margin-bottom: 14px; }
+  .avatar, button.round { width: 36px; height: 36px; }
+  .page-head { margin-bottom: 16px; }
   /* Two numbers a row on a phone: one per row turned four KPIs into a
      screen and a half of scrolling before any data. */
-  .stats, .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .stat { padding: 10px 12px; }
-  .stat-value.big { font-size: var(--fs-num); }
+  .stats, .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat { padding: 14px; }
+  .stat-value, .stat-value.big { font-size: var(--fs-num); }
   .stat-hint { font-size: var(--fs-xs); }
-  .sum-tile { padding: 10px 12px; }
+  .sum-row { gap: 10px; }
+  .sum-tile { padding: 14px; }
+  .sum-label { font-size: var(--fs-label); }
   .sum-value { font-size: var(--fs-num); }
 }
 
@@ -2088,14 +2250,14 @@ details.tech pre { white-space: pre-wrap; word-break: break-word; font-size: 11.
   border: 1px solid var(--line-strong); border-radius: var(--r-xl);
   box-shadow: var(--shadow-overlay); overflow: hidden;
   animation: palette-in var(--dur-base) var(--ease-out); }
-.palette-input { display: flex; align-items: center; gap: 10px; padding: 14px 16px;
-  border-bottom: 1px solid var(--line); }
+.palette-input { display: flex; align-items: center; gap: 12px; padding: 16px 20px;
+  border-bottom: 1px solid var(--line-soft); }
 .palette-input input { flex: 1; background: none; border: 0; color: var(--text); height: auto;
   padding: 0; font-size: 16px; outline: none; box-shadow: none; min-width: 0; font-family: inherit; }
-.palette-list { max-height: min(460px, 60vh); overflow-y: auto; padding: 6px; }
+.palette-list { max-height: min(460px, 60vh); overflow-y: auto; padding: 8px; }
 .palette-group { padding: 10px 10px 4px; }
 .palette-item { display: flex; width: 100%; gap: 10px; align-items: baseline; height: auto;
-  border: 0; border-radius: var(--r-md); background: none; padding: 8px 10px; text-align: left;
+  border: 0; border-radius: var(--r-sm); background: none; padding: 10px 12px; text-align: left;
   color: var(--dim); font-weight: var(--fw-medium); }
 .palette-item:hover { background: var(--hover); color: var(--text); }
 .palette-item.on { background: var(--accent-soft); color: var(--text);
@@ -2109,18 +2271,18 @@ details.tech pre { white-space: pre-wrap; word-break: break-word; font-size: 11.
 
 /* event centre. The bell is an icon button. */
 .events { position: relative; }
-.bell { position: relative; width: 34px; height: 34px; padding: 0; justify-content: center; }
+/* The bell and the light/dark switch (ThemeToggle.tsx) are the top bar's
+   ROUND icon buttons (`button.round`, above): one size, one surface. */
+.bell { position: relative; color: var(--dim); }
 .bell.warn { color: var(--warn); border-color: var(--warn-line); }
 .bell.bad { color: var(--bad); border-color: var(--bad-line); }
-/* The light/dark switch (ThemeToggle.tsx): the bell's size and surface, so
-   the top bar's icon buttons read as one row. */
-.theme-toggle { width: 34px; height: 34px; padding: 0; justify-content: center; color: var(--muted); }
+.theme-toggle { color: var(--muted); }
 .theme-toggle:hover { color: var(--text); }
-.bell-count { position: absolute; top: -6px; right: -6px; min-width: 17px; height: 17px;
+.bell-count { position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px;
   border-radius: 9px; background: var(--bad); color: var(--on-status); font-size: var(--fs-tag);
   font-weight: var(--fw-bold); display: grid; place-items: center; padding: 0 4px; }
 .bell.warn .bell-count { background: var(--warn); color: var(--on-warn); }
-.events-drop { position: absolute; right: 0; top: 44px; width: min(400px, 92vw);
+.events-drop { position: absolute; right: 0; top: calc(var(--icon-btn) + 8px); width: min(400px, 92vw);
   z-index: var(--z-menu); overflow: hidden; }
 .events-head { display: flex; align-items: center; gap: 6px; padding: 10px 12px;
   border-bottom: 1px solid var(--line); }
@@ -2140,8 +2302,8 @@ details.tech pre { white-space: pre-wrap; word-break: break-word; font-size: 11.
 /* folded detail sections: simple first, detail one click away */
 details.pipeline-detail { margin-top: 16px; }
 details.pipeline-detail > summary { cursor: pointer; color: var(--dim);
-  font-size: var(--fs-md); padding: 10px 14px; background: var(--panel);
-  border: 1px solid var(--line); border-radius: var(--r-lg); list-style: none;
+  font-size: var(--fs-md); padding: 14px 20px; background: var(--panel);
+  border: 1px solid var(--line-soft); border-radius: var(--r-lg); list-style: none;
   font-weight: var(--fw-semibold); }
 details.pipeline-detail > summary::-webkit-details-marker { display: none; }
 details.pipeline-detail > summary::before { content: "▸ "; color: var(--accent); }
@@ -2171,8 +2333,8 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .lifecycle-arrow { color: var(--muted); font-size: var(--fs-lg); }
 .lifecycle-aside { margin-left: 8px; }
 /* where a wallet stands, on its own page. --muted: these are words. */
-.stage-line { display: inline-flex; gap: 2px; font-size: var(--fs-xs); text-transform: uppercase;
-  letter-spacing: var(--ls-overline); color: var(--muted); flex-wrap: wrap; }
+.stage-line { display: inline-flex; gap: 2px; font-size: var(--fs-sm); text-transform: none;
+  letter-spacing: normal; color: var(--muted); flex-wrap: wrap; }
 .stage.on { color: var(--ok); font-weight: var(--fw-bold); }
 .stage-sep { margin: 0 4px; color: var(--faint); }
 
@@ -2185,11 +2347,11 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
   display: flex; flex-direction: column; box-shadow: var(--shadow-overlay);
   animation: peek-in var(--dur-base) var(--ease-out); }
 @keyframes peek-in { from { transform: translateX(24px); opacity: 0; } }
-.peek-head { display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 0 10px 0 16px;
-  border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.peek-head { display: flex; align-items: center; gap: 8px; min-height: 60px; padding: 0 14px 0 24px;
+  border-bottom: 1px solid var(--line-soft); background: var(--panel); }
 .peek-head .icon-btn, .tw-head .icon-btn { width: var(--control-h); padding: 0; }
 .peek-title { flex: 1; }
-.peek-body { padding: 16px 16px 24px; overflow-y: auto; --bleed: 16px; }
+.peek-body { padding: 20px 24px 28px; overflow-y: auto; --bleed: 24px; }
 .peek-body h4 { margin: 16px 0 8px; }
 .peek-actions { margin-top: 16px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .peek-name { margin: 0 0 4px; font-size: var(--fs-xl); font-weight: var(--fw-bold); }
@@ -2210,7 +2372,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
    a tick shows at once. It dropped down over the table's right end and
    scrolled with it, so a ticked column stayed hidden under it (owner,
    2026-10-14). On a phone there is no room to make: a bottom sheet. */
-.col-menu.col-drawer { position: fixed; top: 64px; right: 12px; bottom: 12px; left: auto;
+.col-menu.col-drawer { position: fixed; top: 80px; right: 12px; bottom: 12px; left: auto;
   width: 264px; max-height: none; max-width: calc(100vw - 24px);
   animation: peek-in var(--dur-base) var(--ease-out); }
 /* A drawer, so it arrives and leaves like the quick view -- from the edge
@@ -2233,8 +2395,8 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
   background: none; border: 1px solid var(--line); border-radius: var(--r-sm); color: var(--dim);
   cursor: pointer; text-transform: none; letter-spacing: 0; }
 .col-menu-head button:disabled { opacity: 0.4; cursor: default; }
-.col-row { display: flex; align-items: center; gap: 8px; min-height: 32px;
-  padding: 0 10px; border-radius: var(--r-md); cursor: pointer; font-size: var(--fs-md); color: var(--dim); }
+.col-row { display: flex; align-items: center; gap: 10px; min-height: 36px;
+  padding: 0 10px; border-radius: var(--r-sm); cursor: pointer; font-size: var(--fs-md); color: var(--dim); }
 .col-row:hover { background: var(--hover); color: var(--text); }
 .col-row.locked { opacity: 0.55; cursor: default; }
 .col-row i { margin-left: auto; font-style: normal; font-size: var(--fs-tag); color: var(--muted); }
@@ -2324,7 +2486,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
   .skel-row { animation: none; background: var(--line); }
   .dot.pulse { animation: none; }
 }
-.load-error { padding: 12px 14px; font-size: var(--fs-md); border-radius: var(--r-md);
+.load-error { padding: 14px 16px; font-size: var(--fs-md); border-radius: var(--r-pop);
   border: 1px solid var(--bad-line); background: var(--bad-soft);
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 .load-error p { margin: 0; color: var(--bad); font-weight: var(--fw-semibold); }
@@ -2344,13 +2506,14 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
    as an alarm over it; only the icon and the edge carry the tone. (After
    `.empty`, which the empty block also is, so this one wins.) */
 .state-block { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start;
-  gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); border-radius: var(--r-md);
+  gap: var(--sp-3) var(--sp-4); padding: var(--sp-4) var(--sp-5); border-radius: var(--r-pop);
   background: var(--panel-2); border: 1px solid var(--line-soft);
   color: var(--dim); font-size: var(--fs-md); line-height: var(--lh-base); }
-.sb-icon { display: inline-grid; place-items: center; width: 28px; height: 28px;
+.sb-icon { display: inline-grid; place-items: center; width: 34px; height: 34px;
   border-radius: var(--r-pill); color: var(--muted); background: var(--well); }
-.sb-body { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1); padding-top: 3px; }
-.sb-title { margin: 0; color: var(--text); font-weight: var(--fw-semibold); line-height: var(--lh-tight); }
+.sb-body { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-1h); padding-top: 5px; }
+.sb-title { margin: 0; color: var(--text); font-weight: var(--fw-semibold); line-height: var(--lh-tight);
+  font-size: var(--fs-base); }
 .sb-title > .stale-word { margin-right: var(--sp-1h); }
 .sb-line { margin: 0; overflow-wrap: anywhere; }
 .sb-line b { color: var(--text); font-weight: var(--fw-semibold); }
@@ -2384,7 +2547,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
    before any card or counter. OK is the one tone the blocks never needed
    until a page could conclude that nothing is wrong. A stack of provider
    blocks under it keeps the page's rhythm. */
-.state-block.verdict { margin-bottom: var(--gap); padding: var(--sp-4); }
+.state-block.verdict { margin-bottom: var(--gap); padding: var(--sp-5) var(--sp-6); }
 .state-block.verdict > .sb-body > .sb-title { font-size: var(--fs-lg); }
 .state-block.sb-ok { border-color: var(--ok-line); }
 .sb-ok > .sb-icon { color: var(--ok); background: var(--ok-soft); }
@@ -2396,7 +2559,7 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .route-view > .state-block { margin-bottom: var(--gap); }
 
 /* ---- chain tabs, filter chips ------------------------------------------- */
-.chain-tabs button { letter-spacing: var(--ls-tag); }
+.chain-tabs button { letter-spacing: normal; }
 /* A chain whose feature is built but has nothing configured to serve it:
    shown (a missing key is not a removed chain), dimmed, dashed, its title
    naming the env var. A lit chain the page does not offer reads as a gap. */
@@ -2448,7 +2611,7 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .chart-key .key { display: inline-block; width: 10px; height: 3px; vertical-align: middle; margin: 0 3px 0 8px; }
 
 /* ---- command centre ------------------------------------------------------ */
-.widget-grid { display: grid; gap: 16px; align-items: start;
+.widget-grid { display: grid; gap: 20px; align-items: start;
   /* dense: a full-width widget must not leave the half-row before it empty */
   grid-auto-flow: row dense;
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 440px), 1fr)); }
@@ -2461,7 +2624,7 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
    All of it is behind the attribute, which only the packer sets: if the
    script never runs, this is exactly the grid it was. */
 .widget-grid[data-masonry="on"] { grid-auto-rows: 4px; row-gap: 0;
-  column-gap: 16px; grid-auto-flow: row; }
+  column-gap: 20px; grid-auto-flow: row; }
 /* The card is its own height now, not the row's; `height: 100%` against a
    track-sized item would stretch it straight back out. */
 .widget-grid[data-masonry="on"] > .widget > .panel,
@@ -2475,15 +2638,15 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .sub-head { margin: 14px 0 8px; }
 
 /* The hero: five instruments, each a value, a direction, an age and a way in. */
-.hero { display: grid; gap: 14px; margin-bottom: var(--gap);
+.hero { display: grid; gap: var(--gap); margin-bottom: var(--gap);
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); }
 /* One row on a desktop, never four and an orphan. Sized by the CONTENT
    width (a container query), because the sidebar collapses. */
 @container page (min-width: 1080px) { .hero { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 @container page (min-width: 560px) and (max-width: 1079px) { .hero { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 /* A linked CARD: it lifts a pixel on hover, the only cards that move. */
-.kpi { position: relative; display: flex; flex-direction: column; gap: 6px;
-  padding: 15px 16px 12px; color: var(--text); overflow: hidden; min-width: 0; }
+.kpi { position: relative; display: flex; flex-direction: column; gap: 8px;
+  padding: 20px 22px 16px; color: var(--text); overflow: hidden; min-width: 0; }
 .kpi:hover { border-color: var(--line-strong); transform: translateY(-1px); text-decoration: none; }
 /* A tone line only when the instrument HAS a tone: the beam line every
    instrument wore was decoration in the colour of the identity. */
@@ -2493,12 +2656,12 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .kpi.tone-warn::before { background: var(--warn); }
 .kpi.tone-bad::before { background: var(--bad); }
 .kpi-top { display: flex; align-items: center; gap: 8px; }
-.kpi-icon { width: 28px; height: 28px; border-radius: var(--r-md); display: grid; place-items: center;
+.kpi-icon { width: 32px; height: 32px; border-radius: var(--r-md); display: grid; place-items: center;
   background: var(--accent-soft); color: var(--accent); flex: none; }
 .kpi-label { min-width: 0; }
 .kpi-go { margin-left: auto; color: var(--faint); font-size: 14px; }
 .kpi:hover .kpi-go { color: var(--accent); }
-.kpi-value { font-size: 32px; font-weight: var(--fw-semibold); letter-spacing: -0.02em; line-height: 1.05;
+.kpi-value { font-size: 32px; font-weight: var(--fw-bold); letter-spacing: -0.02em; line-height: 1.05;
   font-variant-numeric: tabular-nums; }
 .kpi-value.ok { color: var(--ok); }
 .kpi-value.warn { color: var(--warn); }
@@ -2506,16 +2669,16 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .kpi-value .stat-word { font-size: 24px; text-transform: capitalize; }
 .kpi-row { display: flex; align-items: center; gap: 8px; min-height: 20px; flex-wrap: wrap; }
 /* A STATUS pill: the soft tone recipe. */
-.trend { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; font-weight: var(--fw-bold);
-  padding: 1px 7px; border-radius: var(--r-pill); background: var(--panel-2); color: var(--dim);
+.trend { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); font-weight: var(--fw-semibold);
+  padding: 2px 8px; border-radius: var(--r-pill); background: var(--panel-2); color: var(--dim);
   border: 1px solid transparent; font-variant-numeric: tabular-nums; }
-.trend.up { color: var(--ok); background: var(--ok-soft); border-color: var(--ok-line); }
-.trend.down { color: var(--bad); background: var(--bad-soft); border-color: var(--bad-line); }
+.trend.up { color: var(--ok); background: var(--ok-soft); }
+.trend.down { color: var(--bad); background: var(--bad-soft); }
 .trend.flat { color: var(--dim); }
 .kpi-hint { font-size: var(--fs-sm); color: var(--muted); min-width: 0; line-height: 1.35; }
 .kpi-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  font-size: var(--fs-xs); color: var(--muted); border-top: 1px solid var(--line-soft); padding-top: 7px;
-  margin-top: 2px; }
+  font-size: var(--fs-xs); color: var(--muted); border-top: 1px solid var(--line-soft); padding-top: 10px;
+  margin-top: auto; }
 .kpi-spark { height: 34px; width: 100%; display: block; }
 .kpi-spark path.line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
 /* The area's fill is the instance's own gradient (Kpi.tsx, `useId`): one
@@ -2529,15 +2692,15 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 /* quick actions: linked CARDS (a Link or a button). The surface is set
    here because the button rule would outrank the zero-specificity card
    group. */
-.quick { display: grid; gap: 10px; margin-bottom: 18px;
+.quick { display: grid; gap: var(--sp-3); margin-bottom: var(--gap);
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); }
-.quick-act { display: flex; align-items: center; gap: 10px; padding: 10px 12px; height: auto;
-  border-radius: var(--r-lg); border: 1px solid var(--line); background: var(--panel);
+.quick-act { display: flex; align-items: center; gap: 12px; padding: 14px 16px; height: auto;
+  border-radius: var(--r-lg); border: 1px solid var(--line-soft); background: var(--panel);
   color: var(--text); font-weight: var(--fw-semibold); font-size: var(--fs-md); text-align: left;
   justify-content: flex-start; box-shadow: var(--shadow); }
 .quick-act:hover { border-color: var(--line-strong); text-decoration: none; background: var(--panel);
   color: var(--text); transform: translateY(-1px); }
-.quick-act .qa-icon { width: 30px; height: 30px; border-radius: var(--r-md); display: grid; place-items: center;
+.quick-act .qa-icon { width: 34px; height: 34px; border-radius: var(--r-md); display: grid; place-items: center;
   background: var(--accent-soft); color: var(--accent); flex: none; }
 .quick-act small { display: block; color: var(--muted); font-weight: var(--fw-medium); font-size: var(--fs-xs); }
 /* Eight in a row only where each still has room for its sub-line; otherwise
@@ -2552,8 +2715,8 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 /* The two-column body of an intelligence page: the list, and what it means.
    The page container (the old 1500px viewport minus the sidebar). */
 .layout-main { display: grid; gap: var(--gap); grid-template-columns: minmax(0, 1fr); }
-@container page (min-width: 1270px) {
-  .layout-main.with-aside { grid-template-columns: minmax(0, 1fr) 380px; }
+@container page (min-width: 1100px) {
+  .layout-main.with-aside { grid-template-columns: minmax(0, 1fr) 360px; }
 }
 
 /* Phone overrides for the Command Centre, after the base rules they replace
@@ -2637,8 +2800,8 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
   grid-template-columns: 150px 90px repeat(6, minmax(0, 1fr)) minmax(0, 1fr); }
 .replay li.buy { border-left-color: var(--up); }
 .replay li.sell { border-left-color: var(--warn); }
-.replay-phase { font-weight: var(--fw-bold); font-size: var(--fs-xs); text-transform: uppercase;
-  letter-spacing: var(--ls-overline); color: var(--dim); }
+.replay-phase { font-weight: var(--fw-semibold); font-size: var(--fs-sm); text-transform: none;
+  letter-spacing: normal; color: var(--dim); }
 .replay-when, .replay-left, .replay-inv { color: var(--muted); }
 
 /* dormancy ------------------------------------------------------------- */
@@ -2750,9 +2913,8 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .wd-name { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-3); min-width: 0; }
 .wd-name > h1 { min-width: 0; overflow-wrap: anywhere; }
 .wd-name > button.nick-edit.labelled { margin-left: 0; }
-.wd-over { display: block; margin-bottom: var(--sp-1); font-size: var(--fs-xs);
-  font-weight: var(--fw-semibold); color: var(--muted); text-transform: uppercase;
-  letter-spacing: var(--ls-overline); }
+.wd-over { display: block; margin-bottom: var(--sp-1); font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted); }
 .wd-sub { margin: var(--sp-1h) 0 0; display: flex; flex-wrap: wrap; align-items: center;
   gap: var(--sp-1) var(--sp-2); font-size: var(--fs-md); font-weight: var(--fw-medium);
   color: var(--dim); }
@@ -2811,8 +2973,8 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
    bar's bottom edge is MEASURED at the press (`--stuck-top`, set by the
    page -- one row on a desktop, two on a phone), never a copied height. */
 .wd-ck { scroll-margin-top: calc(var(--stuck-top, 0px) + var(--sp-4)); }
-.wd-found-k { font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--muted);
-  text-transform: uppercase; letter-spacing: var(--ls-tag); }
+.wd-found-k { font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted); }
 .wd-found-link { font-size: var(--fs-sm); }
 .wd-line { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
   margin: 0 0 var(--gap); }
@@ -2908,16 +3070,17 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
    `overflow-x: auto` on the strip itself buys. `scrollbar-width: none`
    hides the bar and not the scrolling: a touch device still drags it, and
    the edge fade is what says there is more. */
-.ws-tabs { display: flex; gap: 2px; align-items: stretch; margin: 0 0 var(--sp-5);
-  padding: 0; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none;
+.ws-tabs { display: flex; gap: 4px; align-items: stretch; margin: 0 0 var(--sp-6);
+  padding: 0; border-bottom: 1px solid var(--line-soft); overflow-x: auto; scrollbar-width: none;
   max-width: 100%; position: relative; isolation: isolate; }
 .ws-tabs::-webkit-scrollbar { display: none; }
 .ws-tabs + .ws-tabs { margin-top: -12px; }
-.ws-tabs a { display: inline-flex; align-items: center; height: 36px;
-  padding: 0 12px; color: var(--muted); font-weight: var(--fw-semibold); font-size: var(--fs-md);
+.ws-tabs a { display: inline-flex; align-items: center; height: 44px;
+  padding: 0 14px; color: var(--muted); font-weight: var(--fw-medium); font-size: var(--fs-base);
   white-space: nowrap; text-decoration: none; border-radius: var(--r-sm) var(--r-sm) 0 0; }
 .ws-tabs a:hover { color: var(--text); text-decoration: none; }
-.ws-tabs a.active { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
+.ws-tabs a.active { color: var(--text); font-weight: var(--fw-semibold);
+  box-shadow: inset 0 -2px 0 var(--accent); }
 /* The underline glides to the tab just opened, as `.tabs`' lit segment
    does (the ghost carries the same inset rule; the route view brings the
    page in; the strip is its frame, as `.tabs` is). */
@@ -3020,7 +3183,7 @@ textarea:focus { outline: none; border-color: var(--accent); box-shadow: var(--r
    member's own rule places it. */
 .search-drop, .admin-drop, .events-drop, .col-menu, .ws-more-menu, .nick-pop, .row-menu-pop,
 .note-pop, .hover-card, .float-card {
-  background: var(--raise); border: 1px solid var(--line-strong); border-radius: var(--r-lg);
+  background: var(--raise); border: 1px solid var(--line-strong); border-radius: var(--r-pop);
   box-shadow: var(--shadow-pop); }
 /* They appear with one short rise. Not `.float-card`: it may be placed
    with an inline transform, which the animation would override. */
@@ -3238,23 +3401,23 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
   display: flex; align-items: flex-start; justify-content: center;
   padding: max(6vh, 24px) 12px 24px; overflow-y: auto;
   animation: veil-in var(--dur-base) var(--ease-out); }
-.tw-modal { width: min(540px, 100%); background: var(--panel);
-  border: 1px solid var(--line-strong); border-radius: var(--r-xl);
-  box-shadow: var(--shadow-overlay); padding: 16px 18px 18px; outline: none;
+.tw-modal { width: min(560px, 100%); background: var(--panel);
+  border: 1px solid var(--line); border-radius: var(--r-xl);
+  box-shadow: var(--shadow-overlay); padding: 22px 24px 24px; outline: none;
   animation: tw-in var(--dur-base) var(--ease-out); }
 @keyframes tw-in { from { opacity: 0; transform: translateY(8px) scale(0.985); } }
 @keyframes tw-out { to { opacity: 0; transform: translateY(6px) scale(0.985); } }
 .tw-scrim[data-closing] { animation: veil-out var(--dur-fast) var(--ease-in) forwards; pointer-events: none; }
 .tw-modal[data-closing] { animation: tw-out var(--dur-fast) var(--ease-in) forwards;
   pointer-events: none; }
-.tw-head { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.tw-head { display: flex; align-items: center; gap: 10px; margin-bottom: 16px; }
 .tw-head h2 { margin: 0; font-size: var(--fs-lg); font-weight: var(--fw-semibold); flex: 1; }
-.tw-form { display: grid; gap: 10px; }
-.tw-field { display: grid; gap: 4px; font-size: var(--fs-sm); color: var(--dim); }
+.tw-form { display: grid; gap: 14px; }
+.tw-field { display: grid; gap: 6px; font-size: var(--fs-label); font-weight: var(--fw-medium); color: var(--dim); }
 .tw-field > input, .tw-field > select { width: 100%; }
 .tw-now { margin: -4px 0 0; }
-.tw-group { border: 1px solid var(--line); border-radius: var(--r-md);
-  padding: 8px 10px 10px; margin: 0; min-width: 0; }
+.tw-group { border: 1px solid var(--line); border-radius: var(--r-pop);
+  padding: 10px 14px 14px; margin: 0; min-width: 0; }
 .tw-group > legend { padding: 0 4px; margin: 0; }
 .tw-record { list-style: none; margin: 0; padding: 0; display: grid;
   grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 4px 12px; font-size: var(--fs-md); }
@@ -3279,7 +3442,7 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .tw-add > input { width: min(340px, 60vw); }
 /* The modal's fields are on the form baseline; this keeps them the modal's
    height. The page's track box keeps the baseline, level with its button. */
-.tw-modal input:not([type="checkbox"]), .tw-modal select { height: 30px; }
+.tw-modal input:not([type="checkbox"]), .tw-modal select { height: var(--control-h); }
 /* The build time, right; in the one-wallet view "One wallet" shares the row. */
 .tw-built { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
   margin: 0 0 var(--sp-3); }
@@ -3307,8 +3470,8 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .tw-spark-slot { display: inline-flex; align-items: center; min-height: 26px; }
 .tw-head-links { display: inline-flex; gap: 6px; }
 .tw-fig { display: inline-grid; gap: 2px; min-width: 0; }
-.tw-fig > em, .tw-k { font-style: normal; font-size: var(--fs-xs); font-weight: var(--fw-semibold);
-  text-transform: uppercase; letter-spacing: var(--ls-overline); color: var(--muted);
+.tw-fig > em, .tw-k { font-style: normal; font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
+  letter-spacing: normal; color: var(--muted);
   line-height: var(--lh-tight); }
 .tw-fig > b { font-size: var(--fs-lg); font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -3398,14 +3561,14 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
    behind "More". The menu is a SIBLING of the strip because the strip
    scrolls (`overflow-x: auto`) and would clip anything opened inside it.
    The underline rule runs under both. */
-.ws-bar { display: flex; align-items: stretch; gap: 4px; margin: 0 0 var(--sp-5); min-width: 0;
-  border-bottom: 1px solid var(--line); }
+.ws-bar { display: flex; align-items: stretch; gap: 4px; margin: 0 0 var(--sp-6); min-width: 0;
+  border-bottom: 1px solid var(--line-soft); }
 .ws-bar > .ws-tabs { margin: 0; min-width: 0; flex: 0 1 auto; border-bottom: 0; }
 .ws-tabs + .ws-bar { margin-top: -12px; }
 .ws-more { position: relative; flex: none; }
 .ws-more > summary { list-style: none; display: inline-flex; align-items: center;
-  gap: 7px; height: 36px; padding: 0 12px; color: var(--muted);
-  font-weight: var(--fw-semibold); font-size: var(--fs-md); white-space: nowrap; cursor: pointer;
+  gap: 7px; height: 44px; padding: 0 14px; color: var(--muted);
+  font-weight: var(--fw-medium); font-size: var(--fs-base); white-space: nowrap; cursor: pointer;
   border-radius: var(--r-sm) var(--r-sm) 0 0; }
 .ws-more > summary::-webkit-details-marker { display: none; }
 /* A drawn chevron, not the text glyph "▾". */
@@ -3418,8 +3581,8 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .ws-more.active > summary { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent); }
 .ws-more-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: var(--z-menu);
   min-width: 200px; display: flex; flex-direction: column; gap: 1px; padding: 4px; }
-.ws-more-menu > a { display: flex; align-items: center; min-height: 32px; padding: 0 10px;
-  border-radius: var(--r-md); color: var(--dim); font-size: var(--fs-md); font-weight: var(--fw-medium);
+.ws-more-menu > a { display: flex; align-items: center; min-height: 36px; padding: 0 10px;
+  border-radius: var(--r-sm); color: var(--dim); font-size: var(--fs-md); font-weight: var(--fw-medium);
   white-space: nowrap; text-decoration: none; }
 .ws-more-menu > a:hover, .ws-more-menu > a:focus-visible { color: var(--text);
   background: var(--hover); text-decoration: none; }
@@ -3435,10 +3598,10 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
    else gets 0. This replaces `margin: 0 -16px` on every wrap, which
    overshot a 14px card and needed an undo rule inside a box. */
 .table-frame { --tb: 0px; min-width: 0; }
-:is(.panel, .peek-body, .tw-card-body, .wcard) > .table-frame { --tb: var(--bleed, 0px); }
+:is(.panel, .card, .peek-body, .tw-card-body, .wcard) > .table-frame { --tb: var(--bleed, 0px); }
 /* The tools row: jumps and "N more columns" on the left whenever columns
    are off screen, the page's own tools (Columns) on the right. */
-.table-tools { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin: 0 0 8px; }
+.table-tools { display: flex; align-items: center; gap: 6px 10px; flex-wrap: wrap; margin: 0 0 12px; }
 .table-nav { display: inline-flex; gap: 2px; align-items: center; }
 .table-nav > button:disabled { opacity: 0.35; cursor: default; }
 .table-more { font-size: var(--fs-sm); color: var(--muted); margin-left: 6px; white-space: nowrap; }
@@ -3469,6 +3632,35 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
   border: 2px solid transparent; background-clip: padding-box; }
 .table-wrap::-webkit-scrollbar-track { background: var(--well); }
 .table-wrap[data-fade] { -webkit-mask-image: none; mask-image: none; }
+
+/* ROWS AS CARDS (`DataTable variant="cards"` / `ui.Table variant="cards"`;
+   175.jpg, the redesign brief's model for decision lists): each row is a
+   rounded tile with room above and below it, the header a quiet line over
+   them, no dividers. The row stays a table row -- columns, sort, sections,
+   the pinned identity and the Columns control are unchanged -- so it scrolls
+   sideways exactly as before. A row's hover lightens its own tile. */
+table.row-cards { border-spacing: 0 var(--sp-2); margin-top: calc(-1 * var(--sp-2)); }
+table.row-cards th { background: var(--panel); border-bottom: 0; padding-block: 8px 2px; }
+table.row-cards td { background: var(--panel-2); border-bottom: 0; }
+table.row-cards td:first-child { border-radius: var(--r-pop) 0 0 var(--r-pop); }
+table.row-cards td:last-child { border-radius: 0 var(--r-pop) var(--r-pop) 0; }
+table.row-cards tbody tr:hover, table.row-cards tbody tr:focus-within { background: none; }
+table.row-cards tbody tr:hover > td, table.row-cards tbody tr:focus-within > td { background: var(--btn-hover); }
+.table-wrap table.row-cards td.sticky-col, .table-wrap table.row-cards td.sticky-pick { background: var(--panel-2); }
+table.row-cards tbody tr.clickable:hover > td:first-child { box-shadow: none; }
+/* The tiles sit INSIDE the card's room: a bleed to its edges (`--tb`) laid
+   them against the card's own border. */
+:is(.panel, .card, .peek-body, .tw-card-body, .wcard) > .table-frame:has(table.row-cards) { --tb: 0px; }
+.table-wrap table.row-cards tbody tr:hover > .sticky-col,
+.table-wrap table.row-cards tbody tr:hover > .sticky-pick { background: var(--btn-hover); }
+table.row-cards tr.table-section > td { background: transparent; border-top: 0; border-radius: 0;
+  padding: 14px var(--cell-x) 2px; }
+/* PAIRED VALUES (175.jpg's 14d over 30d): the figure, and its companion
+   quieter beneath it -- one cell, two periods, read top to bottom. */
+.pair { display: inline-flex; flex-direction: column; gap: 2px; line-height: 1.3;
+  font-variant-numeric: tabular-nums; min-width: 0; }
+.pair > :nth-child(n+2) { color: var(--muted); font-size: var(--fs-sm); }
+td.right .pair, .right > .pair { align-items: flex-end; }
 .table-wrap:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 
 /* Section 56: wide tables. The identity column stays in view while the
@@ -3637,15 +3829,15 @@ button.danger-text:hover { color: var(--bad); background: var(--bad-soft); }
 .toasts { position: fixed; right: 16px; bottom: 16px; z-index: var(--z-toast); display: flex;
   flex-direction: column; align-items: flex-end; gap: 8px; pointer-events: none;
   max-width: min(380px, calc(100vw - 32px)); }
-.toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 10px;
-  padding: 10px 10px 10px 12px; border-radius: var(--r-lg); background: var(--raise);
+.toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 12px;
+  padding: 12px 12px 12px 14px; border-radius: var(--r-pop); background: var(--raise);
   border: 1px solid var(--line-strong); border-left: 3px solid var(--muted);
   box-shadow: var(--shadow-pop); font-size: var(--fs-md); color: var(--text);
   animation: toast-in var(--dur-base) var(--ease-out); }
 .toast.ok { border-left-color: var(--ok); }
 .toast.err { border-left-color: var(--bad); }
 .toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.4; }
-.toast .toast-mark { flex: none; width: 18px; height: 18px; border-radius: 50%;
+.toast .toast-mark { flex: none; width: 22px; height: 22px; border-radius: 50%;
   display: grid; place-items: center; font-size: var(--fs-xs); font-weight: var(--fw-bold); }
 .toast.ok .toast-mark { color: var(--ok); background: var(--ok-soft); }
 .toast.err .toast-mark { color: var(--bad); background: var(--bad-soft); }

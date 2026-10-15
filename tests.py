@@ -14960,8 +14960,11 @@ def test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it():
           "defined fails silently)", missing, [])
     # 2026-10-15, the Discovery adoption: the job bar is the shared one; its
     # reduced-motion stop is `.pbar`'s (the shared-components test).
+    # 2026-10-15 (redesign_brief.md, the thick Mission Control bar): the job
+    # card draws `ProgressBar size="lg"`, which the old 10px job rule would
+    # have flattened, so that rule now leaves the thick bar alone.
     check("the job bar's motion stops under reduced motion too: the shared bar",
-          ("job-bar" in css, ".job-timeline > .pbar .pbar-track" in css),
+          ("job-bar" in css, ".job-timeline > .pbar:not(.pbar-lg) .pbar-track" in css),
           (False, True))
 
 
@@ -54172,8 +54175,10 @@ def test_ux_motion_strips_glide_overlays_leave_and_charts_move_on_a_data_change(
            '<nav className="ws-tabs" ref={ref}' in ws), (True, True))
     check("and its hooks run before the early return",
           ws.index("const swap = useSwap") < ws.index("if (tabs.length < 2) return null;"), True)
+    # 2026-10-15 (redesign_brief.md, pill tabs): the lit pill is RAISED and
+    # carries the card shadow, so the marker that waits also drops it.
     for sel, hide in ((".tabs", '.tabs[data-gliding="on"] > button.active { background-color: '
-                                'transparent; border-color: transparent; }'),
+                                'transparent; border-color: transparent;\n  box-shadow: none; }'),
                       (".ws-tabs", '.ws-tabs[data-gliding="on"] > a.active { box-shadow: none; }')):
         own = re.search(r"^" + re.escape(sel) + r" \{([^}]*)\}", css, re.M)
         check(f"{sel}: the ghost is styled from the lit marker's tokens and the marker waits",
@@ -54464,9 +54469,14 @@ def test_ux_motion_review_tips_reads_strips_and_every_overlay_leave():
            "move(tail, `translate(${dx + w1 - w0}px, ${dy}px)`)" in gl,
            "const sx = (w1 - 2 * cap) / (w0 - 2 * cap);" in gl,
            "${sy}" in gl), (True, True, True, True, False))
+    # 2026-10-15 (redesign_brief.md, pill tabs): the lit marker is the raised
+    # pill now (--raise, --line, half the button's height), and the ghost
+    # still draws exactly the marker's tokens.
     check("L6: the slices draw the marker's tokens; caps keep the sides, the middle neither",
-          (".tabs > .glide > i { background: var(--accent-soft); border: 1px solid "
-           "var(--accent-line);\n  border-radius: var(--r-md); }" in css,
+          (".tabs > .glide > i { background: var(--raise); border: 1px solid var(--line);\n"
+           "  border-radius: calc(var(--control-h-sm) / 2); }" in css
+           and ".tabs button.active { color: var(--text); background: var(--raise); "
+           "border-color: var(--line);" in css,
            ".glide > i:nth-child(2) { border-left-width: 0; border-right-width: 0; "
            "border-radius: 0; }" in css,
            ".ws-tabs > .glide > i { box-shadow: inset 0 -2px 0 var(--accent); }" in css),
@@ -55865,6 +55875,131 @@ def test_ux_light_theme_meets_aa_on_every_surface_it_draws():
            bool(mark) and "opacity" in mark.group(1),
            "th.sorted .sort-mark { color: inherit; }" in css), (True, False, True))
 
+
+
+def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
+    """The owner's visual redesign override (2026-10-15, redesign_brief.md):
+    "The result still looks like the same dense, dark, table-heavy internal
+    dashboard ... Stop making only incremental styling changes." The
+    foundation every page inherits, as rules a later edit cannot quietly
+    undo:
+
+      * BIG, CONFIDENT TYPE: a 30px page title, 16px sentence-case section
+        titles, 32px KPI figures, 14px body -- and labels in sentence case,
+        never tiny uppercase micro-labels ("6 GOOD WALLETS"). Caps survive
+        on the tiny status pills only;
+      * SURFACES, NOT BORDERS: a 16px card radius, 10px controls, 32 / 24 /
+        20 of room, a centred ~1440px content column;
+      * tables with ~52px rows, muted sentence-case heads and a hover tint;
+        rows-as-cards (175.jpg) as a variant of the SAME table;
+      * ONE status cluster in the top bar keeping every signal, round icon
+        buttons, a wide search pill;
+      * the thick Mission Control bar (174.jpg) with its percent laid over
+        the track, never inside the scaled fill;
+      * labelled dropdown fields (172.jpg) with a chevron drawn from a token.
+    """
+    import re
+    css = _css_code()
+    root = re.search(r"^:root \{(.*?)^\}", css, re.M | re.S).group(1)
+    tok = {k: " ".join(v.split()) for k, v in re.findall(r"(--[\w-]+):\s*([^;]+);", root)}
+    check("the type scale is the brief's",
+          (tok.get("--fs-h1"), tok.get("--fs-lg"), tok.get("--fs-num-lg"), tok.get("--fs-base"),
+           tok.get("--fs-sm")), ("30px", "16px", "32px", "14px", "12.5px"))
+    check("radii and room are the brief's",
+          (tok.get("--r-lg"), tok.get("--r-md"), tok.get("--page-pad-x"), tok.get("--panel-pad"),
+           tok.get("--gap"), tok.get("--content-max")),
+          ("16px", "10px", "32px", "24px", "20px", "1440px"))
+    check("comfortable rows are ~52px: 15px above and below a 13.5px line",
+          (tok.get("--cell-y"), tok.get("--fs-md")), ("15px", "13.5px"))
+
+    def rule(sel):
+        m = re.search(r"(?:^|\n)" + re.escape(sel) + r" \{([^}]*)\}", css)
+        return m.group(1) if m else ""
+
+    section = rule(":where(.panel h2, .section-head h2, h2.section, .peek-title)")
+    check("a panel title is 16px sentence case",
+          ("var(--fs-lg)" in section, "text-transform: none" in section), (True, True))
+    overline = css[css.index(".sb-key, .sb-list dt, .sum-label) {"):]
+    overline = overline[:overline.index("}")]
+    check("a label is a quiet sentence-case word",
+          ("text-transform: none" in overline, "var(--fs-label)" in overline), (True, True))
+    th = rule("th")
+    check("a table head is muted, sentence case, 12.5px",
+          ("text-transform: none" in th, "var(--fs-sm)" in th, "color: var(--muted)" in th),
+          (True, True, True))
+    # Caps are for the tiny status pills: every rule that still shouts is
+    # named here, so a new micro-label is a decision, not an accident.
+    shouting = sorted({" ".join(m.group(1).split()) for m in
+                       re.finditer(r"([^{}]*)\{[^}]*text-transform: uppercase", css)})
+    check("only the tiny pills are uppercase",
+          shouting, sorted([".band", ".chip.chain-bnb", ".ws-kind, .hit-kind"]))
+
+    check("the card: a 16px radius, a hairline at most, a soft shadow",
+          ("border: 1px solid var(--line-soft); border-radius: var(--r-lg);" in rule(".panel"),
+           "box-shadow: var(--shadow)" in rule(".panel")), (True, True))
+    check("the content column is centred at --content-max, the top bar lined up with it",
+          ("max-width: calc(var(--content-max) + 2 * var(--page-pad-x));" in rule("main"),
+           "max(var(--page-pad-x), calc((100% - var(--content-max)) / 2))" in rule(".topbar")),
+          (True, True))
+    check("40px sidebar items with a filled active pill and no rail",
+          ("height: 40px;" in rule(".sidenav .nav-group a"),
+           ".sidenav .nav-group a.active::before" in css), (True, False))
+    bar = rule(".statusbar")
+    check("ONE status cluster that never shrinks under its segments",
+          ("border-radius: var(--r-pill);" in bar, "flex: none;" in bar), (True, True))
+    check("round 40px icon buttons and a wide search pill",
+          ("var(--icon-btn)" in rule("button.round, .button-link.round"),
+           "border-radius: var(--r-pill);" in rule(".search input")), (True, True))
+
+    web = "dashboard/web/src"
+    sb = _tsx_code(f"{web}/components/StatusBar.tsx")
+    check("the cluster keeps every signal it always showed",
+          all(s in sb for s in ('to="/admin/health"', 'to="/admin/live"', 'to="/admin/database"',
+                                "status-item clock", "setPaused(!paused)", "setSpeed(", "refreshNow")),
+          True)
+    check("and says the server's word in sentence case, unchanged otherwise",
+          ("said(d.overall)" in sb, '"UNREACHABLE"' in sb, " LIVE</>" in sb), (True, False, False))
+    check("the bell and the theme switch are the round buttons",
+          ("bell round" in _tsx_code(f"{web}/components/EventCentre.tsx"),
+           'className="theme-toggle round"' in _tsx_code(f"{web}/components/ThemeToggle.tsx")),
+          (True, True))
+    ct = _tsx_code(f"{web}/components/ChainTabs.tsx")
+    check("a chain tab says the chain's name, BNB as an acronym",
+          ('key === "bnb" ? "BNB"' in ct, '{c ? chainWord(c) : "All"}' in ct,
+           "c.toUpperCase()" in ct), (True, True, False))
+
+    pb = _tsx_code(f"{web}/components/ProgressBar.tsx")
+    check("the thick bar: size lg, the percent inside when the fill can hold it",
+          ('size?: "sm" | "md" | "lg";' in pb, "f >= INSIDE_FROM" in pb,
+           '"pbar-in" : "pbar-in out"' in pb), (True, True, True))
+    fill_at = pb.index('<span className="pbar-fill"')
+    check("the label is laid over the track, after the fill, never inside it",
+          pb.index("pbar-in", fill_at) > fill_at
+          and "/>" in pb[fill_at:pb.index("pbar-in", fill_at)], True)
+    check("the thick bar's track and its AA fill are styled",
+          (".pbar-lg .pbar-track { height: 24px; }" in css,
+           "background: var(--progress-fill)" in css, "--progress-fill" in tok), (True, True, True))
+    check("and Discovery's job card draws it",
+          'size="lg" showValue' in _tsx_code(f"{web}/components/ScanProgress.tsx"), True)
+
+    dt = _tsx_code(f"{web}/components/DataTable.tsx")
+    ui = _tsx_code(f"{web}/lib/ui.tsx")
+    table = ui[ui.index("export function Table("):ui.index("export function Loading(")]
+    check("rows as cards is a variant of the SAME table, in both tables",
+          ('variant === "cards" ? "row-cards" : ""' in dt, 'variant === "cards" ? "row-cards" : ""' in table,
+           "table.row-cards td:first-child" in css), (True, True, True))
+    check("the labelled field and the drawn chevron exist (a class nobody defined fails silently)",
+          (bool(re.search(r"^\.lfield \{", css, re.M)), bool(re.search(r"^\.lfields \{", css, re.M)),
+           "linear-gradient(45deg, transparent 50%, var(--muted) 50%)" in css), (True, True, True))
+    check("main + side, paired values and the progress card's scale are defined",
+          (bool(re.search(r"^\.page-grid \{", css, re.M)), bool(re.search(r"^\.pair \{", css, re.M)),
+           bool(re.search(r"^\.pc-scale \{", css, re.M))), (True, True, True))
+    check("a hand-built card has its room on every side and bleeds a table like a panel",
+          (bool(re.search(r"^\.card \{[^}]*padding: var\(--panel-pad\);", css, re.M)),
+           ":is(.panel, .card, .peek-body" in css), (True, True))
+    check("the masonry gap follows the grid's",
+          ("const GAP = 20;" in _tsx_code(f"{web}/lib/masonry.ts"),
+           ".widget-grid { display: grid; gap: 20px;" in css), (True, True))
 
 def test_the_retired_engines_tables_go_and_the_wallet_cursors_stay():
     """The autonomous engine, the pattern layer and the learning layer were

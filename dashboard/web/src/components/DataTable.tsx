@@ -109,6 +109,7 @@ export function DataTable<T>({
   tableId,
   box,
   section,
+  variant,
 }: {
   rows: T[];
   columns: Column<T>[];
@@ -148,6 +149,12 @@ export function DataTable<T>({
    * interleaves them.
    */
   section?: (row: T) => { key: string; label: React.ReactNode } | null;
+  /**
+   * "cards": each row is a rounded card with room between them (175.jpg,
+   * the redesign brief's model for decision lists like Good wallets). The
+   * columns, sort, sections and pinned identity are unchanged.
+   */
+  variant?: "cards";
 }) {
   const [sort, setSort] = useState<{ key: string; dir: "asc" | "desc" } | null>(
     initialSort ?? null,
@@ -248,7 +255,8 @@ export function DataTable<T>({
     <TableFrame boxed={boxed} deps={[rows, columns.length]} foot={foot}
                 tools={tableId ? <ColumnChooser choice={choice} /> : undefined}>
         <table className={[dense ? "dense" : "", "sortable",
-                           selectable && stickyKey ? "has-pick" : ""].join(" ")}>
+                           selectable && stickyKey ? "has-pick" : "",
+                           variant === "cards" ? "row-cards" : ""].join(" ")}>
           <thead>
             <tr>
               {selectable && <th className={stickyKey ? "pick sticky-pick" : "pick"} />}

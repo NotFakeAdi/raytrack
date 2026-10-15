@@ -190,7 +190,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
             <RayMark />
             <span className="brand-text">
               RayTrack
-              <em>intelligence terminal</em>
+              <em>Intelligence terminal</em>
             </span>
           </Link>
           <button className="drawer-close icon-btn" onClick={() => setDrawer(false)}
@@ -208,7 +208,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
                   <Link key={p.path} to={linkOf(p)} className={on ? "active" : ""}
                         aria-current={on ? "page" : undefined}
                         title={narrow ? p.title : undefined}>
-                    <Icon name={p.icon} size={17} />
+                    <Icon name={p.icon} size={18} />
                     <span className="nav-label">{p.title}</span>
                   </Link>
                 );
@@ -230,7 +230,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
 
       <div className="frame">
         <header className="topbar">
-          <button className="hamburger icon-btn" onClick={() => setDrawer(true)}
+          <button className="hamburger icon-btn round" onClick={() => setDrawer(true)}
                   aria-label="Open menu">
             <Icon name="menu" />
           </button>

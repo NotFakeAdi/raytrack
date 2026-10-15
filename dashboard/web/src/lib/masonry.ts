@@ -29,7 +29,7 @@ import { place, type Card } from "./place";
 const ROW = 4;
 /** Must match `gap` on `.widget-grid`; the span has to carry it because
  *  `row-gap` is zeroed when masonry is on. */
-const GAP = 16;
+const GAP = 20;
 
 /** How many columns the grid resolved to, from the computed track list. */
 function columnsOf(grid: HTMLElement): number {

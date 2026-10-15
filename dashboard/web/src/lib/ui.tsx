@@ -672,6 +672,7 @@ export function Table({
   align,
   wrap,
   label,
+  variant,
 }: {
   head: React.ReactNode[];
   rows: React.ReactNode[][];
@@ -696,6 +697,8 @@ export function Table({
   wrap?: (boolean | undefined)[];
   /** What a screen reader hears when the scroll box takes focus. */
   label?: string;
+  /** "cards": each row a rounded card (DataTable's `variant`, 175.jpg). */
+  variant?: "cards";
 }) {
   if (!rows.length) return <p className="empty">{empty}</p>;
   const pinFirst = stickyFirst ?? head.length >= 6;
@@ -710,7 +713,8 @@ export function Table({
     // (shadow edges, a visible scrollbar, keyboard focus once it
     // overflows), jumps above it and the "N more columns" cue below.
     <TableFrame boxed={boxed} deps={[rows, head.length]} label={label}>
-      <table className={dense ? "dense" : undefined}>
+      <table className={[dense ? "dense" : "", variant === "cards" ? "row-cards" : ""]
+                          .join(" ").trim() || undefined}>
         <thead>
           <tr>
             {head.map((h, i) => (

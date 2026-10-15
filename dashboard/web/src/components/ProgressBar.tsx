@@ -23,10 +23,15 @@ export interface ProgressBarProps {
   valueText?: string;
   /** Status only: done is "ok", paused "warn", failed "bad". */
   tone?: "accent" | "ok" | "warn" | "bad";
-  /** Draw the percentage beside the bar. */
+  /** Draw the percentage: beside the bar, or -- `size="lg"` -- inside it. */
   showValue?: boolean;
-  size?: "sm" | "md";
+  /** "lg" is the thick Mission Control bar (174.jpg): the percent rides
+   *  INSIDE the fill when the fill can hold it, else just past its end. */
+  size?: "sm" | "md" | "lg";
 }
+
+/** Below this fraction the fill is too short to hold its own percent. */
+const INSIDE_FROM = 0.12;
 
 export function ProgressBar({ value, max = 100, running = false, label, valueText,
                               tone = "accent", showValue = false, size = "md" }: ProgressBarProps) {
@@ -36,16 +41,22 @@ export function ProgressBar({ value, max = 100, running = false, label, valueTex
   const percent = f >= 1 ? 100 : Math.floor(f * 100);
   const words = valueText ?? (v === null ? "not known yet" : `${percent}%`);
   return (
-    <div className={size === "sm" ? "pbar pbar-sm" : "pbar"} data-tone={tone}
-         data-running={running || undefined}>
+    <div className={size === "md" ? "pbar" : `pbar pbar-${size}`} data-tone={tone}
+         data-running={running || undefined}
+         style={{ "--pbar": f } as React.CSSProperties}>
       <div className="pbar-track" role="progressbar" aria-label={label}
            aria-valuemin={v === null ? undefined : 0}
            aria-valuemax={v === null ? undefined : max}
            aria-valuenow={v ?? undefined}
            aria-valuetext={running ? `${words}, running` : words}>
         <span className="pbar-fill" style={{ "--pbar": f } as React.CSSProperties} />
+        {showValue && size === "lg" && v !== null && (
+          <span className={f >= INSIDE_FROM ? "pbar-in" : "pbar-in out"} aria-hidden="true">
+            {percent}%
+          </span>
+        )}
       </div>
-      {showValue && (
+      {showValue && size !== "lg" && (
         <span className="pbar-value" aria-hidden="true">{v === null ? "—" : `${percent}%`}</span>
       )}
     </div>

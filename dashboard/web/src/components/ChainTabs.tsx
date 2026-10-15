@@ -79,6 +79,13 @@ export interface ChainSupport {
   cell: (r: ChainRow | undefined) => FeatureCell | undefined;
 }
 
+/** A chain's name on a tab: "Solana", "Base" -- and BNB, an acronym. The
+ *  key is unchanged; only the shouted "SOLANA" went (the redesign override,
+ *  2026-10-15: caps are for the tiny status pills). */
+export function chainWord(key: string): string {
+  return key === "bnb" ? "BNB" : key.charAt(0).toUpperCase() + key.slice(1);
+}
+
 export function useChainSupport(feature?: FeatureKey): ChainSupport {
   const v = useLive<Registry>("/chains", { interval: REFRESH.fixed });
   const rows = v.data?.chains?.length ? v.data.chains : null;
@@ -209,7 +216,7 @@ export default function ChainTabs({
                 : undefined}
               onClick={() => set(c)}
             >
-              {c ? c.toUpperCase() : "ALL"}
+              {c ? chainWord(c) : "All"}
             </button>
           );
         })}
@@ -218,7 +225,7 @@ export default function ChainTabs({
                   className="active not-offered"
                   title={`${strayWhy} -- click to show every chain`}
                   onClick={() => set("")}>
-            {stray.toUpperCase()} · not offered
+            {chainWord(stray)} · not offered
           </button>
         )}
       </div>

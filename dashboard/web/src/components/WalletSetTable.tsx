@@ -83,6 +83,10 @@ export interface WindowRecord {
   tokens: number | null;
   realised_usd: number | null;
   days_covered: number | null;
+  /** A refused window's READ SPAN (win rate over `days` read), never the
+   *  window's own figure -- shown only labelled with its days. */
+  partial?: { win_rate: number | null; graded: number; winning: number | null;
+              days: number | null } | null;
 }
 
 /** Consistency over the whole recorded history (`_life_record`), withheld

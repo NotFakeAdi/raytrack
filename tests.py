@@ -38290,7 +38290,7 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
           'out["windows_error"] = _wo.attach_windows(' in route, True)
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     check("the category tables and the All table draw the column",
-          (page.count('"Win rate 30D"'), page.count("<WinRates key=\"wr\" w={w} />")), (2, 2))
+          (page.count('"Win rate 30D"'), page.count("<WinRates key=\"wr\" w={w} gm=")), (2, 2))
     # Telegram: the hook is wired, the list prints the line, a holder with
     # nothing read prints nothing, a holder with no measured window says so.
     import commands  # noqa: F401  (wires the hooks)
@@ -38320,6 +38320,37 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
     check("the list button attaches the win rates before rendering",
           "await _attach_win_rates(result)\n        for i, page in enumerate(full_list(result)):" in src,
           True)
+
+
+def test_owner_the_win_rate_column_is_not_empty_when_part_of_the_history_is_read():
+    """Owner, 2026-10-15, on a scan's Top wallets: "from empty spaces I meant
+    was winrate, was empty. across multiple ca's" -- the Record column said
+    65W / 62L while the Win rate column was a dash, because a full 30D /
+    60D / 90D refuses to answer from a shorter read. A refused window now
+    carries `partial` (what the read span showed, with its days) apart from
+    `win_rate` (still None), the page labels it "62% · 41d", and with no
+    ledger figure at all it falls back to GMGN's 30 days, labelled."""
+    import io
+    from services import wallet_overview as WO
+    from audit import render as R
+    rec = WO._win_record({"state": "insufficient", "why": "only 41 days read. The figures shown cover those 41 days.",
+                          "graded_positions": 12, "winning_positions": 7,
+                          "position_win_rate": 58.3, "days_covered": 41}, "60d")
+    check("a refused window keeps win_rate None and says the read span apart",
+          (rec["state"], rec["win_rate"], rec["partial"]["win_rate"], rec["partial"]["days"]),
+          ("insufficient", None, 58.3, 41))
+    thin = WO._win_record({"state": "insufficient", "why": "short", "graded_positions": 1,
+                           "position_win_rate": 100.0, "days_covered": 3}, "30d")
+    check("too few graded positions in the span is no partial", thin["partial"], None)
+    line = R._window_line({"30d": {"state": "measured", "win_rate": 61},
+                           "60d": rec, "90d": None})
+    check("Telegram labels the read span", line,
+          "win rate 30d <b>61%</b> · 60d <b>58%</b> (41d read) · 90d —")
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    cell = page.split("function WinRates(", 1)[1].split("\n}\n", 1)[0]
+    check("the page shows the read span labelled, then GMGN 30D, never 0%",
+          ("days: p.days" in cell and "x.partial" in cell,"GMGN 30D" in cell, "?? 0" in cell,
+           page.count("gm={records?.rows[w.wallet]?.gmgn_30d}")), (True, True, False, 2))
 
 
 def test_the_watchlist_reads_the_bots_own_recent_market_read_before_a_provider():

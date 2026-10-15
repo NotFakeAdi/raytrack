@@ -2027,15 +2027,20 @@ def _window_line(windows: dict | None) -> str | None:
         return None
 
     def pct(k):
+        # The full window when measured, else what the read span showed,
+        # labelled with its days -- never the full window's name alone.
         r = windows.get(k) or {}
-        return (r.get("win_rate") if r.get("state") == "measured"
-                and r.get("win_rate") is not None else None)
+        if r.get("state") == "measured" and r.get("win_rate") is not None:
+            return f"<b>{round(r['win_rate'])}%</b>"
+        p = r.get("partial") or {}
+        if p.get("win_rate") is not None and p.get("days"):
+            return f"<b>{round(p['win_rate'])}%</b> ({p['days']}d read)"
+        return None
     vals = {k: pct(k) for k in ("30d", "60d", "90d")}
     if all(v is None for v in vals.values()):
         return "<i>win rate: no closed position measured yet</i>"
     return "win rate " + " · ".join(
-        f"{k} <b>{round(v)}%</b>" if v is not None else f"{k} —"
-        for k, v in vals.items())
+        f"{k} {v}" if v is not None else f"{k} —" for k, v in vals.items())
 
 
 def full_list(data: dict) -> list[str]:

@@ -16,6 +16,19 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.470",
+        "headline": "The win-rate column fills in: what RayTrack has read, else GMGN's 30 days, always labelled",
+        "fixed": [
+            "A scan's Win rate column was a dash for most wallets, even when the Record column beside it showed 65W / 62L. Most scan wallets have only part of their history read, and a full 30D / 60D / 90D window will not answer from a shorter read. The column now shows what that read showed, with its length: 62% · 41d means 62% of closed positions won over the 41 days RayTrack has read.",
+            "A wallet with no closed position read yet now shows GMGN's own 30-day win rate, labelled GMGN 30D, instead of a dash.",
+            "Telegram's notable-wallet list prints the same figures, for example 60d 58% (41d read).",
+        ],
+        "known": [
+            "A wallet whose history is still being read, and that GMGN has no figure for, still shows a dash. It is never shown as 0%.",
+            "The full-window figure, the Good list and the roster rule are unchanged. The shorter-read figure is display only.",
+        ],
+    },
+    {
         "version": "2026.09.25.469",
         "headline": "Notable wallets show their 30D / 60D / 90D win rate",
         "added": [

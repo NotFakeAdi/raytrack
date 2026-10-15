@@ -2660,7 +2660,7 @@ export default function Discovery() {
                   return [
                     <WalletLink key="w" chain={w.chain} address={w.wallet}
                                 from={run ? `discovery:${run.id}` : "discovery"} />,
-                    <WinRates key="wr" w={w} />,
+                    <WinRates key="wr" w={w} gm={records?.rows[w.wallet]?.gmgn_30d} />,
                     cats.length
                       ? <Badge key="c" tone="info">{comboOf(w)}{w.token_metrics?.scan?.entry_how === "airdrop" ? " · airdropped" : ""}</Badge>
                       : because.some((b) => b.startsWith("top wallet"))
@@ -3317,35 +3317,52 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
  *  30d, 60d, 90d ... for me to quickly check if it's a wallet worth
  *  watching". A window the ledger cannot answer is a dash with its why on
  *  hover; a failed read says so once, never 0%. */
-function WinRates({ w }: { w: DWallet }) {
+function WinRates({ w, gm }: { w: DWallet; gm?: { win_rate: number | null; tokens?: number | null } | null }) {
   const r = w.windows;
-  if (r === undefined) return <span className="muted small">—</span>;
-  if (r === null) {
-    return <span className="muted small" title="The win-rate read for this page did not answer.">not read</span>;
-  }
-  const pct = (h: string) => {
-    const x = r[h];
-    return x && x.state === "measured" && x.win_rate != null ? x.win_rate : null;
+  // EMPTY ACROSS CAs (owner, 2026-10-15): most scan wallets have only part
+  // of their history read, and a full window refuses to answer from less.
+  // Each slot is the full window when measured, else what the READ SPAN
+  // showed labelled with its days ("62% · 41d"), else -- when RayTrack has
+  // nothing at all -- GMGN's own 30 days, labelled GMGN. Never 0%.
+  type Slot = { v: number; days?: number | null } | null;
+  const slot = (h: string): Slot => {
+    const x = r?.[h];
+    if (!x) return null;
+    if (x.state === "measured" && x.win_rate != null) return { v: x.win_rate };
+    const p = x.partial;
+    return p && p.win_rate != null ? { v: p.win_rate, days: p.days } : null;
   };
   const why = (h: string) => {
-    const x = r[h];
+    const x = r?.[h];
     if (!x) return `${h.toUpperCase()}: not read`;
-    return x.state === "measured" && x.win_rate != null
-      ? `${h.toUpperCase()}: ${x.win_rate.toFixed(0)}% of ${x.graded ?? "?"} closed positions won`
+    if (x.state === "measured" && x.win_rate != null) {
+      return `${h.toUpperCase()}: ${x.win_rate.toFixed(0)}% of ${x.graded ?? "?"} closed positions won`;
+    }
+    const s = slot(h);
+    return s
+      ? `${h.toUpperCase()}: only ${s.days ?? "?"} days of history read -- ${s.v.toFixed(0)}% won over those`
       : `${h.toUpperCase()}: ${x.why || "not measured"}`;
   };
-  const main = pct("30d");
   const tip = ["30d", "60d", "90d"].map(why).join("\n");
-  const small = (h: string) => {
-    const v = pct(h);
-    return `${h.toUpperCase()} ${v != null ? `${v.toFixed(0)}%` : "—"}`;
-  };
+  const word = (s: Slot) => (s ? `${s.v.toFixed(0)}%${s.days ? ` · ${s.days}d` : ""}` : "—");
+  const main = slot("30d"), s60 = slot("60d"), s90 = slot("90d");
+  if (!main && !s60 && !s90) {
+    if (gm && gm.win_rate != null) {
+      return (
+        <span className="stack" title={`RayTrack has no closed position read for this wallet yet.\nGMGN's own 30-day win rate, every token${gm.tokens != null ? ` (${gm.tokens} tokens)` : ""}.`}>
+          <b className={gm.win_rate >= 50 ? "ok" : ""}>{gm.win_rate.toFixed(0)}%</b>
+          <span className="muted small">GMGN 30D</span>
+        </span>
+      );
+    }
+    return <span className="muted" title={r === null ? "The win-rate read for this page did not answer." : tip}>—</span>;
+  }
   return (
     <span className="stack" title={tip}>
-      {main != null
-        ? <b className={main >= 50 ? "ok" : ""}>{main.toFixed(0)}%</b>
+      {main
+        ? <b className={main.v >= 50 ? "ok" : ""}>{word(main)}</b>
         : <span className="muted">—</span>}
-      <span className="muted small">{small("60d")} · {small("90d")}</span>
+      <span className="muted small">60D {word(s60)} · 90D {word(s90)}</span>
     </span>
   );
 }
@@ -3392,7 +3409,7 @@ function CategoryTable({ cat, rows, run, onPeek, records }: {
       onRow={(i) => onPeek(rows[i])} empty={empty}
       rows={rows.map((w) => {
         const c = cells(w);
-        return [c[0], <WinRates key="wr" w={w} />, ...(withAlso ? [also(w)] : []), ...c.slice(1)];
+        return [c[0], <WinRates key="wr" w={w} gm={records?.rows[w.wallet]?.gmgn_30d} />, ...(withAlso ? [also(w)] : []), ...c.slice(1)];
       })}
     />
   );

@@ -150,7 +150,18 @@ def _win_record(h: dict | None, horizon: str) -> dict:
         # sentence would be a claim about figures nobody sees.
         why = (h.get("why") or f"{hu} unavailable").split(
             " The figures shown cover", 1)[0]
-        return {**base, "state": "insufficient", "why": why}
+        # WHAT THE READ SPAN SHOWED, kept APART from `win_rate` (which stays
+        # None: 60D is never answered with 41D). A list that labels it with
+        # its own days -- "62% over 41d read" -- can show it (owner,
+        # 2026-10-15: the notable wallets' win-rate column was empty
+        # "across multiple ca's" while their record had 65W / 62L).
+        g = h.get("graded_positions") or 0
+        part = ({"win_rate": h.get("position_win_rate"), "graded": g,
+                 "winning": h.get("winning_positions"),
+                 "days": h.get("days_covered")}
+                if g >= WIN_RATE_MIN_GRADED and h.get("position_win_rate") is not None
+                and h.get("days_covered") else None)
+        return {**base, "state": "insufficient", "why": why, "partial": part}
     if h.get("state") == "not_measured":
         return {**base, "why": h.get("why") or f"no recorded trade in {hu}"}
     counts = {"closed": h.get("closed_positions"),

@@ -1534,6 +1534,44 @@ div.addr { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .run-by { white-space: nowrap; }
 .detail-actions { margin-left: auto; display: flex; gap: 8px; align-items: center;
   flex-wrap: wrap; }
+/* A sentence in a badge wraps rather than widening the page: the token
+   page's "tracking off — nothing recurring is being checked" ran 6px past a
+   375px phone (the rd-tokens QA, 2026-10-15). */
+.detail-actions > .badge { white-space: normal; max-width: 100%; }
+/* A TOKEN'S HERO CARD (TokenDetail, the redesign override 2026-10-15): the
+   mark, the 30px symbol and name over ONE line of facts, and the actions
+   in three weights -- quiet links, the reads, the watch decision last. */
+.td-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
+  gap: var(--sp-4) var(--sp-5); }
+.td-hero-id { display: flex; align-items: center; gap: var(--sp-4); min-width: 0; }
+.td-mark.tok-mark { width: 56px; height: 56px; font-size: var(--fs-num); }
+.td-hero-names { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.td-hero h1 { font-size: var(--fs-h1); margin: 0; letter-spacing: var(--ls-title);
+  line-height: 1.15; overflow-wrap: anywhere; }
+.td-hero h1 .sub { font-size: var(--fs-lg); color: var(--dim); margin-left: 10px;
+  letter-spacing: normal; }
+.td-hero-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px;
+  font-size: var(--fs-sm); color: var(--dim); }
+.td-fact { white-space: nowrap; }
+.td-ca { display: inline-flex; align-items: center; gap: 4px; }
+.td-ca > code { font-size: var(--fs-xs); color: var(--muted); }
+.td-hero-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }
+.td-links, .td-main-actions { display: flex; align-items: center; flex-wrap: wrap;
+  justify-content: flex-end; gap: 8px; }
+.td-hero-note { grid-column: 1 / -1; margin: 0; padding-top: var(--sp-3);
+  border-top: 1px solid var(--line-soft); font-size: var(--fs-sm); color: var(--dim); }
+@container page (max-width: 880px) {
+  .td-hero { grid-template-columns: minmax(0, 1fr); }
+  .td-hero-actions { align-items: flex-start; }
+  .td-links, .td-main-actions { justify-content: flex-start; }
+  .td-main-actions { order: -1; }
+}
+@container page (max-width: 520px) {
+  .td-hero-id { align-items: flex-start; }
+  .td-mark.tok-mark { width: 44px; height: 44px; font-size: var(--fs-lg); }
+  .td-hero h1 { font-size: var(--fs-num); }
+  .td-hero h1 .sub { display: block; margin: 4px 0 0; }
+}
 .back { font-size: var(--fs-sm); color: var(--muted); }
 /* An alert's summary card (`pages/AlertDetail.tsx`, Track A 2026-10-14): the
    entity header grown into the conclusion -- what, the measured figures,
@@ -2079,6 +2117,72 @@ table.compare tr.group td { padding-top: 14px; }
 /* A figure nothing has read: one quiet dash with its why on hover (Tokens,
    qa-discovery M9), never a pill per cell. */
 .unread { cursor: help; }
+/* TOKENS, restructured (the redesign override, 2026-10-15): ONE workspace
+   card -- labelled fields over a rows-as-cards list -- and below
+   `CARDS_BELOW` (Tokens.tsx) a grid of token cards. */
+.tok-work { padding-bottom: var(--sp-4); }
+.tok-fields { margin-bottom: var(--sp-4); }
+.tok-search { flex: 1 1 360px; }
+.tok-search > input { width: 100%; min-width: 0; }
+/* A field whose control drew nothing (ChainTabs with one chain) leaves no
+   orphaned label. */
+.tok-fields > .lfield:not(:has(> :nth-child(2))) { display: none; }
+.tok-id { display: flex; align-items: center; gap: 12px; min-width: 0; }
+/* The token's mark: its initial in a ring of its chain's hue (a category
+   hue is an outline, never a fill). */
+.tok-mark { width: 36px; height: 36px; border-radius: var(--r-pill); flex: none;
+  display: inline-grid; place-items: center; background: var(--panel);
+  box-shadow: inset 0 0 0 2px var(--tok-hue, var(--line-strong));
+  color: var(--text); font-size: var(--fs-base); font-weight: var(--fw-bold); }
+.tok-mark.chain-solana { --tok-hue: var(--chain-solana); }
+.tok-mark.chain-ethereum { --tok-hue: var(--chain-ethereum); }
+.tok-mark.chain-base { --tok-hue: var(--chain-base); }
+.tok-mark.chain-bnb { --tok-hue: var(--chain-bnb); }
+.tok-mark.chain-robinhood { --tok-hue: var(--chain-robinhood); }
+.tok-names { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tok-line1 { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.tok-line1 > .entity { font-size: var(--fs-base); font-weight: var(--fw-semibold);
+  white-space: nowrap; flex: none; }
+.tok-name { color: var(--dim); font-size: var(--fs-md); min-width: 0; max-width: 18ch;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tok-name.muted { color: var(--muted); }
+.tok-line2 { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tok-ca { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.tok-status { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 7px; }
+.tok-watch { white-space: nowrap; }
+.tok-fresh { display: inline-flex; align-items: center; gap: 8px; font-size: var(--fs-sm);
+  color: var(--dim); white-space: nowrap; cursor: help; }
+.tok-chg { white-space: nowrap; }
+.pair > .tok-chg.up, .tok-card-figs .tok-chg.up { color: var(--up); }
+.pair > .tok-chg.down, .tok-card-figs .tok-chg.down { color: var(--down); }
+.tok-chg-span { color: var(--muted); }
+.tok-recent { color: var(--accent); font-weight: var(--fw-medium); }
+/* The narrow list: a card per token, tiles inside the workspace card. */
+.tok-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); }
+.tok-card { display: grid; gap: 14px; align-content: start; min-width: 0; padding: 16px;
+  border-radius: var(--r-pop); background: var(--panel-2); cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out); }
+.tok-card:hover { background: var(--btn-hover); }
+.tok-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tok-card-top { display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 10px; min-width: 0; }
+.tok-card-figs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px;
+  margin: 0; }
+.tok-card-figs dt { font-size: var(--fs-sm); color: var(--muted); margin: 0 0 4px; }
+.tok-card-figs dd { margin: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  font-size: var(--fs-lg); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.tok-card-figs dd .tok-chg { font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--muted); }
+.tok-card-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 6px 12px; padding-top: 12px; border-top: 1px solid var(--line-soft);
+  font-size: var(--fs-sm); color: var(--dim); }
+.tok-card-alert { margin-left: auto; text-align: right; }
+@container page (max-width: 640px) {
+  /* Two fields a row on a phone; search, chain and monitoring the width. */
+  .tok-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tok-fields > :is(.tok-search, .tok-wide, .tok-sort) { grid-column: 1 / -1; }
+  .tok-fields .lfield > select { min-width: 0; width: 100%; }
+}
 /* A count whose names are one hover away (Providers' verdict, M10). */
 .has-tip { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
 /* A holder scan's counts as one funnel sentence over the details (M8). */

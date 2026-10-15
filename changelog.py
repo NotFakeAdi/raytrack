@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.459",
+        "headline": "Tokens redesigned: the token list is the workspace",
+        "changed": [
+            "Tokens opens with three figures only (watching now, alerting in 24h, stale readings), then the list itself.",
+            "Every token row says plainly whether RayTrack is watching it, whether its reading is current or stale (and since when), its price with the 24h change, market cap, liquidity, and its last alert with how many in 24h. A figure that was never read is a quiet dash, never an invented number.",
+            "Filters are labelled fields (search, sort, chain, monitoring, activity, alerts). On a phone every token is a card.",
+        ],
+    },
+    {
         "version": "2026.09.25.458",
         "headline": "All wallets redesigned: verdict tiles over one calm workspace",
         "changed": [

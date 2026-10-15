@@ -16130,12 +16130,20 @@ def test_qa_discovery_m9_tokens_say_no_reading_once_per_row():
     reading that exists but lacks one field still says that field is not
     measured, and unknown is never 0."""
     tk = _tsx_code("dashboard/web/src/pages/Tokens.tsx")
+    # 2026-10-15, the redesign override (redesign_brief.md, the Tokens
+    # track: "CURRENT VALUES vs UNAVAILABLE (a quiet dash with its reason
+    # on hover, never an invented number)"): a reading that lacks ONE field
+    # is a dash too now, its reason naming that field -- the row's status
+    # line already says "Partial · no liquidity". Every figure the list and
+    # the phone cards draw (price, cap, liquidity, volume) says which
+    # absence it is.
     check("no reading at all: a dash with its why, never a pill per cell",
           ('const noReading = (t: T) => !t.market_state || t.market_state.state === "UNAVAILABLE";' in tk,
-           tk.count("none={noReading(t)}"),
-           'if (v == null && none) return <Unread why=' in tk,
-           'if (v == null) return <DataState state="not_measured" />;' in tk),
-          (True, 3, True, True))
+           tk.count("none={noReading(t)}") >= 4,
+           'if (v == null && none) return <Unread why={`No market reading for this token yet: ${what} not measured, not zero.`} />;' in tk,
+           'if (v == null) return <Unread why={`The newest reading carried no ${what}: not measured, not zero.`} />;' in tk,
+           '<DataState state="not_measured" />' in tk),
+          (True, True, True, True, False))
     check("holders never read: the same quiet dash, saying not zero",
           ('<Unread why="Holders were never read for this token: not measured, not zero." />' in tk,
            '<DataState state="not_measured" note="Holders were never read' in tk), (True, False))
@@ -37095,6 +37103,170 @@ def test_the_tokens_list_says_when_fdv_stands_in_for_market_cap():
               (3_000_000.0, "mcap"))
     finally:
         q._cached_market = real
+
+
+def test_redesign_tokens_rows_say_price_24h_change_and_alerts_in_the_last_day():
+    """The redesign override (2026-10-15, redesign_brief.md, the Tokens
+    track): each row makes RECENT alerts obvious apart from historical ones
+    -- its last alert AND how many fired in the last day -- and shows price
+    and the 24h change from the SAME reading as its cap and liquidity. A
+    stored snapshot has no 24h-change column, so a row read from one has
+    None (the page's dash with its why), never 0%; an older cached reading
+    never lends its change to a newer snapshot."""
+    import time as _t
+    from audit import market as M
+    from data import repo
+    from services import query_service as q
+    _fresh_store()
+    tok = "So1Rdt" + "r" * 38
+    now = int(_t.time())
+    real_now, real_cached = repo._now, q._cached_market
+    try:
+        for age in (5 * 86400, 3 * 3600, 600):
+            repo._now = lambda a=age: now - a
+            repo.record_alert("solana", tok, "whale", symbol="RDT")
+        repo._now = real_now
+        repo.snapshot_token("solana", tok, price_usd=0.5, mcap_usd=500_000.0,
+                            liquidity_usd=40_000.0, source="geckoterminal")
+        q._cached_market = lambda *k: None
+        row = next(r for r in q.token_performance(limit=10)["tokens"] if r["token"] == tok)
+        check("the 24h count is over the same grouping as the total",
+              (row["alerts"], row["alerts_24h"]), (3, 2))
+        check("price from the stored reading; no change it never carried",
+              (row["price_usd"], row["change24h"]), (0.5, None))
+        live = {"mcap_usd": 600_000.0, "liquidity_usd": 41_000.0, "price_usd": 0.6,
+                "volume24h": 1.0, "change24h": 12.5}
+        q._cached_market = lambda *k: {"ts": now + 5, **live}
+        row = next(r for r in q.token_performance(limit=10)["tokens"] if r["token"] == tok)
+        check("the bot's own newer reading brings its price and its 24h change",
+              (row["price_usd"], row["change24h"], row["mcap_usd"]), (0.6, 12.5, 600_000.0))
+        q._cached_market = lambda *k: {"ts": now - 3600, **live}
+        row = next(r for r in q.token_performance(limit=10)["tokens"] if r["token"] == tok)
+        check("an older cached reading never lends its change to a newer snapshot",
+              (row["price_usd"], row["change24h"]), (0.5, None))
+    finally:
+        repo._now, q._cached_market = real_now, real_cached
+    M._cache["RdtProbe"] = (now, {"priceUsd": 1.0, "change24h": -3.0})
+    try:
+        check("the cached reading carries the index's 24h change through",
+              (q._cached_market("RdtProbe") or {}).get("change24h"), -3.0)
+    finally:
+        M._cache.pop("RdtProbe", None)
+
+
+def test_redesign_a_token_the_engine_watches_is_watched_on_its_own_page():
+    """The rd-tokens redesign QA (2026-10-15): a token a tracked wallet's
+    buy had the engine watching was "watching" on the Tokens list (which
+    reads BOTH watch records) and "not being watched" in its own page's
+    header (the /watch registry only). The page now carries the engine's
+    open watch, with the same open states the list counts."""
+    from data import repo, universe
+    from services import query_service as q
+    _fresh_store()
+    tok = "So1Ewt" + "e" * 38
+    repo.record_alert("solana", tok, "whale", symbol="EWT")
+    check("no watch anywhere: nothing claimed", q.token_detail("solana", tok).get("engine_watch"),
+          None)
+    wid = universe.open_watch("solana", tok, reason=universe.TRACKED_WALLET_BUY, symbol="EWT")
+    got = q.token_detail("solana", tok).get("engine_watch") or {}
+    check("the engine's open watch is on the token's page, with its reason and end",
+          (got.get("reason"), bool(got.get("expires_at"))), ("TRACKED_WALLET_BUY", True))
+    universe.archive_watch(wid, "expired", "test")
+    check("an archived engine watch is not a watch",
+          q.token_detail("solana", tok).get("engine_watch"), None)
+    td = _tsx_code("dashboard/web/src/pages/TokenDetail.tsx")
+    check("and the header says it, the registry's watch first",
+          (td.index("{d.watch ? (") < td.index(") : d.engine_watch ? ("),
+           "<Countdown until={d.engine_watch.expires_at} />" in td), (True, True))
+    check("and the market tiles agree: never 'never watched' under a Watching pill",
+          ("watched={!!d.market?.at_watch || !!d.watch || !!d.engine_watch}" in td,
+           'watched ? "no cap was stored when the watch started" : "never watched"' in td),
+          (True, True))
+
+
+def test_redesign_tokens_is_one_workspace_of_token_rows_not_a_database_dump():
+    """The owner's visual redesign override (2026-10-15, redesign_brief.md),
+    the Tokens track: "the token LIST is the main workspace; summary cards
+    reduced to one compact KPI row ... each row makes obvious LIVE vs STALE,
+    ACTIVE vs INACTIVE monitoring, CURRENT VALUES vs UNAVAILABLE, RECENT
+    ALERTS vs historical ... Phone: rows become cards." The page it
+    replaced was four counter tiles, a two-row filter band and an
+    eleven-column grid of uppercase heads and NO DATA pills -- the
+    "database dump" the owner rejected. These are the structural rules, so
+    a later edit cannot quietly put the old composition back."""
+    import re
+    web = "dashboard/web/src"
+    tk = _tsx_code(f"{web}/pages/Tokens.tsx")
+    css = _css_code()
+    # 1. ONE compact KPI row of three, measured only.
+    check("one KPI row: watching now, alerting in 24h, stale readings",
+          re.findall(r'<SummaryTile label="([^"]+)"', tk),
+          ["Watching now", "Alerting in 24h", "Stale readings"])
+    check("stale readings are counted from the rows shown, and say over what",
+          ('const stale = rows ? rows.filter((t) => t.market_state?.state === "STALE").length : null;' in tk,
+           "of ${num(rows.length)} ${where}" in tk, "<Metric value={stale} />" in tk),
+          (True, True, True))
+    # 2. ONE workspace card: labelled fields (172.jpg), then rows as cards.
+    work = tk[tk.index('<section className="card tok-work"'):]
+    fields = work[work.index('<div className="lfields tok-fields">'):work.index("<ClearFilters")]
+    check("labelled fields: search and sort, chain and monitoring as pills, two dropdowns",
+          re.findall(r"<span>([A-Z][a-z ]+)</span>", fields),
+          ["Search", "Sort by", "Chain", "Monitoring", "Activity", "Alerts"])
+    check("chain and monitoring are pill tabs inside their fields",
+          ("<ChainTabs />" in fields, '<UrlSegmented urlKey="watch"' in fields), (True, True))
+    check("rows as cards (175.jpg), scrolling with the page", ('variant="cards"' in work,
+                                                               "box={false}" in work), (True, True))
+    check("no Panel, no filter band beside it: the old composition is gone",
+          ("<Panel" in tk, '<div className="filters">' in tk, '<div className="filter-row">' in tk),
+          (False, False, False))
+    # 3. Six decision columns; everything else one click away.
+    keys = re.findall(r'\{ key: "(\w+)"', tk)
+    check("six decision columns and the row's action, in order",
+          keys[:7], ["token", "status", "price", "mcap", "liquidity", "last", "actions"])
+    check("the rest are optional, under a new column id",
+          ('const OPTIONAL = new Set(["volume", "holders", "alerts", "wallets", "signal", "peak", "first"]);' in tk,
+           'useColumnChoice("tokens-v3"' in tk), (True, True))
+    # 4. Each row says LIVE vs STALE, watching vs not, unavailable, recent.
+    check("live vs stale: a dot and the reading's age in words",
+          ('["ok", `Updated ${age} ago`]' in tk, '["warn", `Stale · ${age}`]' in tk,
+           "<i className={`dot ${tone}`} />{word}" in tk), (True, True, True))
+    check("monitoring is ONE pill, watching or not",
+          ('title="A live watch is running on this token">Watching</span>' in tk,
+           'title="No live watch on this token">Not watching</span>' in tk), (True, True))
+    check("the 24h move is green/red only when a reading carried one, never 0%",
+          ('className={`tok-chg ${c > 0 ? "up" : c < 0 ? "down" : ""}' in tk,
+           "if (c == null)" in tk, "24h —" in tk), (True, True, True))
+    check("recent apart from historical: the last alert over its 24h count",
+          ('<span className="tok-recent">{num(recent)} in 24h</span>' in tk, '"none in 24h"' in tk),
+          (True, True))
+    # 5. Phone (and a tablet beside the sidebar): rows become cards, decided
+    #    by the card's own width, never by the Columns panel opening.
+    check("narrow: a card per token, measured on the card",
+          ("const CARDS_BELOW = 960;" in tk, "? <TokenCards rows={d.tokens}" in tk,
+           'document.documentElement.hasAttribute("data-cols-open")' in tk), (True, True, True))
+    # 6. Every class the page and its header use has a rule, and none of
+    #    those rules writes a colour (one token set, both themes).
+    for cls in ("tok-work", "tok-fields", "tok-search", "tok-id", "tok-mark", "tok-status",
+                "tok-fresh", "tok-chg", "tok-recent", "tok-cards", "tok-card", "tok-card-figs",
+                "tok-card-foot", "tok-card-alert", "td-hero", "td-hero-id", "td-hero-meta", "td-hero-actions",
+                "td-hero-note"):
+        check(f".{cls} is defined", bool(re.search(r"\." + re.escape(cls) + r"(?![\w-])[^{]*\{", css)),
+              True)
+    mine = [b for sel, b in re.findall(r"([^{}]+)\{([^}]*)\}", css)
+            if re.search(r"\.(tok|td-hero)-|\.td-mark", sel)]
+    check("their rules use tokens, never a literal colour",
+          [b for b in mine if re.search(r"#[0-9a-fA-F]{3,8}\b|rgba?\(|hsla?\(", b)], [])
+    # 7. The token page: a hero card, its notices and its empty market as
+    #    the shared state blocks.
+    td = _tsx_code(f"{web}/pages/TokenDetail.tsx")
+    check("the token page's header is a hero card; its notices are state blocks",
+          ('<section className="card td-hero">' in td, 'className="detail-head"' in td,
+           '<NoticeBlock kind="collapse" tone="bad" icon="alert" title="Its liquidity is gone.">' in td,
+           '<NoticeBlock kind="unsupported"' in td, 'className="gap-note' in td),
+          (True, False, True, True, False))
+    check("nothing measured at any moment is ONE empty state, not six NOT MEASURED tiles",
+          ('title="No market figure recorded for this token yet"' in td,
+           ".some((r) => r && (r.mcap != null || r.liquidity != null))" in td), (True, True))
 
 
 def test_no_fail_open_admin_check_survives_in_commands():
@@ -76590,8 +76762,10 @@ def test_ux_every_page_shares_one_header_one_set_of_state_blocks_tiles_and_bars(
     # "1-100 of more" and offered Next above the failure block.
     # 2026-10-15, the adopt-system review (L4): and none for a list that
     # fits on one page (`paged`), where it only repeated the count.
+    # 2026-10-15, the redesign override (redesign_brief.md): the pager sits
+    # in the workspace card's head (`card-actions`), the Panel is gone.
     check("Tokens draws no pager before the first answer or after a failed one",
-          ("actions={live.data && paged\n          ? <Pager " in tokens,
+          ("{live.data && paged\n              ? <Pager " in tokens,
            "total={live.data.total ?? null}" in tokens), (True, True))
     health = _tsx_code(f"{web}/pages/Health.tsx")
     check("Health's purpose is the registry's sentence, not a fragment",
@@ -77042,10 +77216,18 @@ def test_ux_adopt_system_review_a_floor_a_failed_read_or_a_switched_off_layer_is
 
     # L4: one count, one pill.
     tk = code["Tokens"]
-    check("L4: Tokens' header count only when a filter narrows the list; no lone pager",
-          ('<HeadCount n={narrowed ? total : null} label="found" />' in tk,
-           "actions={live.data && paged" in tk,
-           "const paged = offset > 0 || total == null || total > PAGE;" in tk), (True, True, True))
+    # 2026-10-15, the redesign override (redesign_brief.md, the Tokens
+    # track): the Total tokens tile is gone (one compact KPI row: watching
+    # now, alerting in 24h, stale readings), so the header's count is the
+    # list's ONLY count and is always drawn -- "found" when a filter
+    # narrows it. Still said once, still no lone pager.
+    check("L4: Tokens says its count once, in the header; no lone pager",
+          ("<HeadCount n={total}" in tk,
+           'label={narrowed ? "found" : chain ? `alerted on ${chainWord(chain)}` : "alerted"} />' in tk,
+           '<SummaryTile label="Total tokens"' in tk,
+           "{live.data && paged" in tk,
+           "const paged = offset > 0 || total == null || total > PAGE;" in tk),
+          (True, True, False, True, True))
     check("L4: Activity's feed draws no second pill for the header's read",
           ("query={query} pill={false} />" in code["Activity"],
            "{pill && (" in _tsx_code(f"{web}/components/ActivityFeed.tsx")), (True, True))

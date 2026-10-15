@@ -18,7 +18,8 @@ import { useUrlState } from "../lib/urlstate";
 import { useCrumbName } from "../components/Breadcrumbs";
 import { Segmented } from "../components/Segmented";
 import WatchButton from "../components/WatchButton";
-import { InsufficientBlock, ReadFailedBlock } from "../components/StateBlock";
+import { EmptyBlock, InsufficientBlock, NoticeBlock, ReadFailedBlock } from "../components/StateBlock";
+import { chainWord } from "../components/ChainTabs";
 import {
   Action,
   Badge,
@@ -87,7 +88,10 @@ function MarketRow({ market, watched, alerted }: {
   // [label, reading, did the moment happen, why absent]
   const caps: [string, Reading | null | undefined, boolean, string][] = [
     ["Current MC", m?.latest, true, "no market reading has been stored"],
-    ["MC at watch", m?.at_watch, watched, "never watched"],
+    // A watch with no cap stored at its start is not "never watched": the
+    // engine's watches carry no registry seat, and the header says they run.
+    ["MC at watch", m?.at_watch, watched,
+     watched ? "no cap was stored when the watch started" : "never watched"],
     ["MC at first alert", m?.at_first_alert, alerted, "no alert yet"],
     ["MC at last alert", m?.at_last_alert, alerted, "no alert yet"],
     ["Peak sampled MC", m?.peak_sampled, alerted, "nothing sampled after an alert"],
@@ -160,6 +164,10 @@ interface Detail {
            alerts: number; mcap_at_watch: number | null;
            missing_signals: string[]; chats: number[] | null } | null;
   watch_reason: string | null;
+  /** The wallet engine's OPEN watch of this token (`token_watches`), which
+   *  `watch` -- the /watch registry's alone -- cannot see. */
+  engine_watch?: { reason: string | null; started_at: number | null;
+                   expires_at: number | null } | null;
   alerts: { id: number; alert_type: string; triggered_at: number;
             trigger_mcap: number | null; wallets_involved: number;
             dormant_count: number; freshie_count: number; whale_count: number;
@@ -230,6 +238,15 @@ interface Detail {
               provider_calls: number }[];
   note: string;
 }
+
+/** Why the engine opened a watch, in words (`data/universe.WATCH_REASONS`;
+ *  the retired radar's reason is still READ). */
+const WATCH_WHY: Record<string, string> = {
+  TRACKED_WALLET_BUY: "a tracked wallet bought it",
+  MANUAL_WATCH: "watched by hand",
+  SCAN: "opened by a scan",
+  RADAR_DISCOVERY: "opened by the retired radar",
+};
 
 const TABS: [string, string][] = [
   ["overview", "Overview"], ["holders", "Holders"], ["trades", "Trades"],
@@ -393,73 +410,125 @@ export default function TokenDetail() {
         ].filter((w, i, all) => all.indexOf(w) === i).slice(0, 5);
         return (
           <>
-            <div className="detail-head">
-              <div style={{ minWidth: 0 }}>
-                <h1>{sym ? `$${sym}` : short(d.token, 8, 6)}
-                  {d.identity.name && <span className="sub">{d.identity.name}</span>}
-                </h1>
-                <div className="addr">
-                  <Chain chain={d.chain} />
-                  {age && <Badge tone="muted" title={age.why}>age {age.v}</Badge>}
-                  {d.watch ? <Badge tone="ok">watching</Badge>
-                    : <Badge tone="muted">{d.watch_reason ?? "not watched"}</Badge>}
-                  {d.watch && <Countdown until={d.watch.until} />}
-                  <code title="Contract address">{d.token}</code>
-                  <Copy value={d.token} label="copy CA" />
+            {/* THE TOKEN, AS ONE HERO CARD (the redesign override,
+                2026-10-15): its mark, the 30px symbol and name, then ONE
+                line of facts -- chain, monitoring as a pill (the registry's
+                watch, else the engine's: the Tokens list reads both, and
+                this page said "not being watched" over a token the list
+                called watching), age, the contract -- and the actions in
+                three weights: the watch decision filled, the reads
+                secondary, the links quiet. The full address is the copy's,
+                never a line of the header. */}
+            <section className="card td-hero">
+              <div className="td-hero-id">
+                <span className={`tok-mark td-mark chain-${d.chain}`} aria-hidden="true">
+                  {(sym || d.token).slice(0, 1).toUpperCase()}
+                </span>
+                <div className="td-hero-names">
+                  <h1>{sym ? `$${sym}` : short(d.token, 8, 6)}
+                    {d.identity.name && <span className="sub">{d.identity.name}</span>}
+                  </h1>
+                  <div className="td-hero-meta">
+                    <Chain chain={d.chain} />
+                    {d.watch ? (
+                      <>
+                        <Badge tone="ok" title={`A live /watch in ${d.watch.rooms ?? "its"} room(s)`}>Watching</Badge>
+                        <span className="td-fact">ends in <Countdown until={d.watch.until} /></span>
+                      </>
+                    ) : d.engine_watch ? (
+                      <>
+                        <Badge tone="ok" title={`The wallet engine is watching it: ${WATCH_WHY[d.engine_watch.reason ?? ""] ?? "opened by the engine"}.`}>Watching</Badge>
+                        <span className="td-fact">
+                          {WATCH_WHY[d.engine_watch.reason ?? ""] ?? "opened by the engine"}
+                        </span>
+                        {d.engine_watch.expires_at
+                          ? <span className="td-fact">ends in <Countdown until={d.engine_watch.expires_at} /></span>
+                          : null}
+                      </>
+                    ) : (
+                      <span className="chip" title={d.watch_reason ?? "No live watch on this token"}>
+                        {d.watch_reason === "the watch has expired" ? "Watch expired" : "Not watching"}
+                      </span>
+                    )}
+                    {age && <span className="td-fact" title={age.why}>age {age.v}</span>}
+                    <span className="td-ca">
+                      <code title={d.token}>{short(d.token, 6, 6)}</code>
+                      <Copy value={d.token} label="Copy CA" />
+                    </span>
+                  </div>
                 </div>
               </div>
-              <div className="detail-actions">
-                {d.watch ? (
-                  <Action
-                    label="Stop watch"
-                    danger
-                    path="/watches/stop"
-                    body={{ mint: d.token, scope: "all", confirm: true }}
-                    confirm={`This ends the watch in ${d.watch.rooms ?? "all"} room(s), including rooms you are not in.`}
-                    onDone={live.reload}
-                  />
-                ) : (
-                  <WatchButton mint={d.token} onDone={live.reload} />
-                )}
-                <button disabled={readNow.reading || readNow.cooling > 0}
-                        title={readNow.cooling > 0
-                          ? `Just read. A press can take a fresh one every ${FORCE_FLOOR_S}s — the indexes rate-limit this bot by IP, and parking one costs the alert path too.`
-                          : "Read this token's price, market cap and liquidity now — one call, stored. It does not start a watch."}
-                        onClick={() => readNow.read(true)}>
-                  {readNow.reading ? "reading…"
-                    : readNow.cooling > 0 ? `↻ ${readNow.cooling}s`
-                    : "↻ Read now"}
-                </button>
-                <button onClick={() => {
-                  setTab("overview");
-                  window.setTimeout(() => document.getElementById("tracking")
-                    ?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }), 50);
-                }}>Track</button>
-                <Link className="button-link" to={`/admin/alerts?q=${encodeURIComponent(d.token)}&range=all`}>
-                  Alerts · {num(d.alert_count)}
-                </Link>
-                {compareSet.length >= 2 ? (
-                  <Link className="button-link"
-                        title="Compare the biggest stored holders, or the wallets its alerts named"
-                        to={`/admin/compare?w=${compareSet.map((w) => `${d.chain}:${w}`).join(",")}`}>
-                    Compare wallets
+              <div className="td-hero-actions">
+                <span className="td-links">
+                  <Link className="button-link ghost" to={`/admin/alerts?q=${encodeURIComponent(d.token)}&range=all`}>
+                    Alerts · {num(d.alert_count)}
                   </Link>
-                ) : (
-                  <button disabled title="Fewer than two wallets are stored for this token">Compare wallets</button>
-                )}
-                {explorer(d.chain, "token", d.token) && (
-                  <a className="button-link" href={explorer(d.chain, "token", d.token)!}
-                     target="_blank" rel="noreferrer">Explorer ↗</a>
-                )}
-                <PinButton entity={{
-                  kind: "token",
-                  href: `/admin/tokens/${d.chain}/${d.token}`,
-                  label: sym ?? short(d.token, 6, 4),
-                  sub: d.identity.name ?? undefined,
-                  chain: d.chain,
-                }} />
+                  {compareSet.length >= 2 ? (
+                    <Link className="button-link ghost"
+                          title="Compare the biggest stored holders, or the wallets its alerts named"
+                          to={`/admin/compare?w=${compareSet.map((w) => `${d.chain}:${w}`).join(",")}`}>
+                      Compare wallets
+                    </Link>
+                  ) : (
+                    <button className="ghost" disabled title="Fewer than two wallets are stored for this token">Compare wallets</button>
+                  )}
+                  {explorer(d.chain, "token", d.token) && (
+                    <a className="button-link ghost" href={explorer(d.chain, "token", d.token)!}
+                       target="_blank" rel="noreferrer">Explorer ↗</a>
+                  )}
+                  <PinButton entity={{
+                    kind: "token",
+                    href: `/admin/tokens/${d.chain}/${d.token}`,
+                    label: sym ?? short(d.token, 6, 4),
+                    sub: d.identity.name ?? undefined,
+                    chain: d.chain,
+                  }} />
+                </span>
+                <span className="td-main-actions">
+                  <button disabled={readNow.reading || readNow.cooling > 0}
+                          title={readNow.cooling > 0
+                            ? `Just read. A press can take a fresh one every ${FORCE_FLOOR_S}s — the indexes rate-limit this bot by IP, and parking one costs the alert path too.`
+                            : "Read this token's price, market cap and liquidity now — one call, stored. It does not start a watch."}
+                          onClick={() => readNow.read(true)}>
+                    {readNow.reading ? "reading…"
+                      : readNow.cooling > 0 ? `↻ ${readNow.cooling}s`
+                      : "↻ Read now"}
+                  </button>
+                  <button onClick={() => {
+                    setTab("overview");
+                    window.setTimeout(() => document.getElementById("tracking")
+                      ?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }), 50);
+                  }}>Track</button>
+                  {d.watch ? (
+                    <Action
+                      label="Stop watch"
+                      danger
+                      path="/watches/stop"
+                      body={{ mint: d.token, scope: "all", confirm: true }}
+                      confirm={`This ends the watch in ${d.watch.rooms ?? "all"} room(s), including rooms you are not in.`}
+                      onDone={live.reload}
+                    />
+                  ) : (
+                    <span title={d.engine_watch
+                      ? "The engine is already watching it; Watch also opens a room watch that alerts a chat."
+                      : undefined}>
+                      <WatchButton mint={d.token} onDone={live.reload} />
+                    </span>
+                  )}
+                </span>
               </div>
-            </div>
+              {/* WHAT THE READ DID, beside the button that asked. A button
+                  whose only feedback is a tile that stays empty reads as a
+                  broken button, when the truthful answer is usually that no
+                  index carries this token yet. */}
+              {(readNow.reading || readNow.note) && (
+                <p className="td-hero-note" role="status">
+                  {readNow.reading
+                    ? "Reading this token's market now…"
+                    : readNow.note}
+                </p>
+              )}
+            </section>
 
             {/*
               §11: the market caps, never merged into one tile. They are
@@ -487,11 +556,12 @@ export default function TokenDetail() {
                 empties because somebody pulled it, because a migration
                 moved it, or because the token died. The measurement is
                 what there is. */}
+            {/* The shared state block (one shape for every state a read
+                can be in), the measurement in its own words. */}
             {d.market?.liquidity_collapse && (
-              <div className="gap-note warn" style={{ marginBottom: 14 }}>
-                <b>Its liquidity is gone.</b> The pool held{" "}
-                <b>{usd(d.market.liquidity_collapse.from)}</b> when the
-                launch feed first saw it
+              <NoticeBlock kind="collapse" tone="bad" icon="alert" title="Its liquidity is gone.">
+                The pool held <b>{usd(d.market.liquidity_collapse.from)}</b> when
+                the launch feed first saw it
                 {d.market.liquidity_collapse.from_at
                   ? <> ({ago(d.market.liquidity_collapse.from_at)} ago)</>
                   : null}
@@ -500,28 +570,37 @@ export default function TokenDetail() {
                 Nothing can be traded out of what is left. Why it emptied
                 is not something RayTrack read, so this says what was
                 measured and not who did it.
-              </div>
+              </NoticeBlock>
             )}
-            <MarketRow market={d.market} watched={!!d.market?.at_watch || !!d.watch}
-                       alerted={d.alert_count > 0} />
-            {/* WHAT THE READ DID, beside the tiles it filled. A button
-                whose only feedback is a tile that stays empty reads as a
-                broken button, when the truthful answer is usually that
-                no index carries this token yet. */}
-            {(readNow.reading || readNow.note) && (
-              <p className="col-note" style={{ margin: "-6px 0 14px" }}>
-                {readNow.reading
-                  ? "Reading this token's market now…"
-                  : readNow.note}
-              </p>
-            )}
+            {/* NOTHING MEASURED AT ANY MOMENT is ONE state, not six tiles
+                each saying NOT MEASURED (the redesign override: "remove
+                ... excessive labels"). The finding the tiles carried --
+                we were there and read nothing -- is the block's sentence:
+                what was checked, and that unknown is not zero. One figure
+                anywhere and the tiles come back, every moment in its own. */}
+            {[d.market?.latest, d.market?.at_watch, d.market?.at_first_alert,
+              d.market?.at_last_alert, d.market?.peak_sampled]
+              .some((r) => r && (r.mcap != null || r.liquidity != null))
+              ? <MarketRow market={d.market}
+                           // The header's fact, both watch records: "never
+                           // watched" under a Watching pill was the page
+                           // contradicting itself (the rd-tokens QA).
+                           watched={!!d.market?.at_watch || !!d.watch || !!d.engine_watch}
+                           alerted={d.alert_count > 0} />
+              : (
+                <EmptyBlock
+                  title="No market figure recorded for this token yet"
+                  checked={`its stored readings, the bot's own newest reading${d.alert_count > 0
+                    ? ` and the cap at ${d.alert_count === 1 ? "its alert" : `each of its ${num(d.alert_count)} alerts`}`
+                    : ""}`}
+                  why="Unknown, not zero: no index has priced it for RayTrack yet. Read now asks once and stores what it gets." />
+              )}
 
             {d.missing_signals?.length > 0 && (
-              <div className="gap-note">
-                On {d.chain} this bot cannot look for:{" "}
-                {d.missing_signals.join(", ")}. Their absence below is a
-                question nobody asked, not an answer.
-              </div>
+              <NoticeBlock kind="unsupported" tone="muted" icon="eye"
+                           title={`On ${chainWord(d.chain)} this bot cannot look for: ${d.missing_signals.join(", ")}`}>
+                Their absence below is a question nobody asked, not an answer.
+              </NoticeBlock>
             )}
 
             <div className="filters" style={{ padding: "6px 8px" }}>

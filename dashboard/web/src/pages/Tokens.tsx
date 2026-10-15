@@ -1,26 +1,37 @@
-// Tokens: every contract the bot has alerted on, as market intelligence.
+// Tokens: every contract the bot has alerted on, as ONE working list.
 //
-// Part 16. The page was an alert tally with a market column bolted on. It is
-// now read top-down: four numbers for the chain in view, then the filters an
-// operator actually narrows by (chain, watch state, activity),
-// then the table -- whose headers order the WHOLE filtered set in the
-// database, not the hundred rows on screen.
+// The owner's visual redesign override (2026-10-15, redesign_brief.md):
+// "still looks like the same dense, dark, table-heavy internal dashboard".
+// Part 16's page was four counter tiles, a two-row filter band and an
+// eleven-column grid of uppercase heads and NO DATA / NOT MEASURED pills.
+// It is now read top-down as:
+//
+//   1. the header and its count (said once -- the old Total tokens tile);
+//   2. ONE compact KPI row: watching now, alerting in 24h, stale readings;
+//   3. the workspace card: labelled filter fields (172.jpg), then the list
+//      as rows-as-cards (175.jpg) -- six decision columns, each row saying
+//      LIVE vs STALE (a dot and "Updated 2m ago" / "Stale · 3h"), WATCHING
+//      vs NOT, current values vs unavailable (one quiet dash with its
+//      reason), and its last alert beside how many fired in the last day.
+//      Narrower than the table needs (a phone, a tablet beside the sidebar)
+//      every row is a card instead.
 //
 // Everything is a stored read. Opening this page calls no provider: market
 // figures are the newest reading the bot already holds, and each one carries
 // its age.
 
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useLive } from "../lib/refresh";
-import ChainTabs from "../components/ChainTabs";
+import ChainTabs, { chainWord } from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { SavedViews } from "../components/Workspace";
 import { DataTable, type Column } from "../components/DataTable";
 import UrlSegmented from "../components/Segmented";
 import {
-  Badge, Body, Chain, DataState, Freshly, Metric, Panel, TokenLink,
-  ago, num, pct, usd,
+  Badge, Body, Chain, Freshly, Metric, NoteTip, TokenLink,
+  ago, num, pct, price, short, usd,
 } from "../lib/ui";
 import { HeadCount, PageHeader } from "../components/PageHeader";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
@@ -32,6 +43,9 @@ interface T {
   chain: string; token: string; symbol: string | null; name: string | null;
   alerts: number; first_alert: number; last_alert: number; dormant: number;
   freshie: number; whale: number; peak_roi: number | null;
+  /** Alerts on this token in the last 24h, over the same grouping as
+   *  `alerts`; absent from an older server. */
+  alerts_24h?: number | null;
   drawdown: number | null; best_mcap: number | null; watching: boolean;
   /** Holders as stored on the token row; null when never read. */
   holder_count: number | null;
@@ -42,6 +56,11 @@ interface T {
   name_source?: string | null;
   /** From the newest stored market reading; null when none was ever taken. */
   mcap_usd: number | null; liquidity_usd: number | null;
+  /** The same reading's price; null when it carried none. */
+  price_usd?: number | null;
+  /** The index's own 24h move -- only a reading the bot took itself carries
+   *  one (a stored snapshot keeps none). Null is unknown, never 0%. */
+  change24h?: number | null;
   /** "fdv" when no market cap was reported and FDV stands in for it. */
   mcap_measure?: "mcap" | "fdv" | null;
   volume24h: number | null; market_ts: number | null;
@@ -75,8 +94,25 @@ function toServer(order: string): { by: string; dir: "asc" | "desc" } {
   return { by: "last", dir: "desc" };
 }
 
-const OPTIONAL = new Set(["wallets", "signal", "peak", "first"]);
+/** Every order the endpoint has (`TOKEN_ORDERS`), in the reader's words: the
+ *  Sort field offers them all, so a header click is never an order the
+ *  field cannot name. */
+const ORDER_WORDS: [string, string][] = [
+  ["latest", "Latest alert"], ["oldest_activity", "Oldest alert"],
+  ["alerts", "Most alerts"], ["fewest_alerts", "Fewest alerts"],
+  ["first", "Newest first alert"], ["holders", "Most holders"],
+  ["holders_asc", "Fewest holders"], ["peak", "Best peak ROI"],
+  ["drawdown", "Deepest drawdown"], ["symbol", "Symbol A–Z"],
+  ["symbol_desc", "Symbol Z–A"], ["chain", "Chain"],
+];
+
+const OPTIONAL = new Set(["volume", "holders", "alerts", "wallets", "signal", "peak", "first"]);
 const PAGE = 100;
+/** Narrower than this the list is a grid of cards: the table's six columns
+ *  need about this much to show without scrolling sideways. Measured on the
+ *  workspace card, never the viewport (`main` narrows when the sidebar
+ *  opens). */
+const CARDS_BELOW = 960;
 
 /** A stored reading, or an honest "not measured" -- never a zero. */
 export interface MarketState {
@@ -88,6 +124,15 @@ const FIELD_NAME: Record<string, string> = {
   price_usd: "price", mcap_usd: "market cap", liquidity_usd: "liquidity",
 };
 
+/** Age, source and what is missing: the hover of every freshness word. */
+function stateTitle(m: MarketState, age: string) {
+  return [m.why || (m.state === "CURRENT" ? "current reading" : ""),
+    m.source ? `source: ${m.source}` : "",
+    age ? `age: ${age}` : "",
+    m.missing.length ? `missing: ${m.missing.map((k) => FIELD_NAME[k] ?? k).join(", ")}` : ""]
+    .filter(Boolean).join(" · ");
+}
+
 /** One compact badge for a market reading: its state, with age, source and
  *  what is missing on hover. The same contract as the watch cards. */
 export function MarketBadge({ m }: { m?: MarketState | null }) {
@@ -97,32 +142,194 @@ export function MarketBadge({ m }: { m?: MarketState | null }) {
   const tone = m.state === "CURRENT" ? "ok" : m.state === "UNAVAILABLE" ? "muted" : "warn";
   const label = m.state === "CURRENT" ? "LIVE" : m.state === "UNAVAILABLE" ? "NO DATA"
     : m.state === "STALE" ? `STALE · ${age}` : "PARTIAL";
-  const title = [m.why || (m.state === "CURRENT" ? "current reading" : ""),
-    m.source ? `source: ${m.source}` : "",
-    age ? `age: ${age}` : "",
-    m.missing.length ? `missing: ${m.missing.map((k) => FIELD_NAME[k] ?? k).join(", ")}` : ""]
-    .filter(Boolean).join(" · ");
-  return <Badge tone={tone} title={title}>{label}</Badge>;
+  return <Badge tone={tone} title={stateTitle(m, age)}>{label}</Badge>;
 }
 
-/** A figure the row has no reading for at all is a quiet dash: the Data
- *  column already says NO DATA once for the row, and four uppercase "NOT
- *  MEASURED" pills beside it were a wall of grey as the page's main content
- *  (the qa-discovery audit, M9). A reading that exists but lacks THIS field
- *  still says so -- that is news about the reading. Unknown, never 0. */
+/** A figure nothing measured is ONE quiet dash with its why on hover (the
+ *  qa-discovery audit, M9; the redesign override: "a quiet dash with its
+ *  reason on hover, never an invented number"). Unknown, never 0. */
 export function Unread({ why }: { why: string }) {
   return <span className="muted unread" title={why} aria-label={why}>—</span>;
 }
 
-function Reading({ v, ts, fresh, none }: { v: number | null; ts: number | null; fresh?: string;
-                                           none?: boolean }) {
-  if (v == null && none) return <Unread why="No market reading for this token yet: not measured, not zero." />;
-  if (v == null) return <DataState state="not_measured" />;
+// No reading at all: the state the freshness line names "No reading yet".
+const noReading = (t: T) => !t.market_state || t.market_state.state === "UNAVAILABLE";
+
+/** A market figure from the row's newest reading: the value, dimmed when the
+ *  reading is stale and its age on hover -- or ONE quiet dash saying which
+ *  absence it is (no reading at all, or a reading without this field). */
+function Reading({ v, t, what, fmt = usd, none }: {
+  v: number | null | undefined; t: T; what: string;
+  fmt?: (n: number) => string; none?: boolean;
+}) {
+  if (v == null && none) return <Unread why={`No market reading for this token yet: ${what} not measured, not zero.`} />;
+  if (v == null) return <Unread why={`The newest reading carried no ${what}: not measured, not zero.`} />;
+  const stale = t.market_freshness === "STALE";
   return (
-    <span title={ts ? `read ${ago(ts)} ago${fresh === "STALE" ? " — stale" : ""}` : undefined}
-          className={fresh === "STALE" ? "stale-value" : undefined}>
-      {usd(v)}
+    <span title={t.market_ts ? `read ${ago(t.market_ts)} ago${stale ? " — stale" : ""}` : undefined}
+          className={stale ? "stale-value" : undefined}>
+      {fmt(v)}
     </span>
+  );
+}
+
+/** The 24h move, green up / red down, from the reading the price came from.
+ *  None when nothing was read (the price beside it already says so); a dash
+ *  with its why when the reading carried no change. */
+function Change({ t }: { t: T }) {
+  if (noReading(t)) return null;
+  const c = t.change24h;
+  if (c == null)
+    return (
+      <span className="tok-chg" title="The newest reading carries no 24h change (stored readings keep none): not measured, not zero.">
+        24h —
+      </span>
+    );
+  const stale = t.market_freshness === "STALE";
+  return (
+    <span className={`tok-chg ${c > 0 ? "up" : c < 0 ? "down" : ""}${stale ? " stale-value" : ""}`}
+          title={`the index's 24h move, at the reading ${t.market_ts ? `${ago(t.market_ts)} ago` : ""}`}>
+      {c > 0 ? "▲ " : c < 0 ? "▼ " : ""}{Math.abs(c).toFixed(1)}% <span className="tok-chg-span">24h</span>
+    </span>
+  );
+}
+
+/** Monitoring, active or not: ONE pill. */
+function Monitoring({ t }: { t: T }) {
+  return t.watching
+    ? <span className="badge ok tok-watch" title="A live watch is running on this token">Watching</span>
+    : <span className="chip tok-watch" title="No live watch on this token">Not watching</span>;
+}
+
+/** LIVE vs STALE at a glance: a dot and the reading's age in words. */
+function Freshness({ t }: { t: T }) {
+  const m = t.market_state;
+  const age = t.market_ts ? ago(t.market_ts) : "";
+  if (!m || (m.state === "UNAVAILABLE" && m.age_s == null))
+    return (
+      <span className="tok-fresh" title={m?.why || "No market reading has been stored for this token: nothing is unknown here but the reading."}>
+        <i className="dot off" />No reading yet
+      </span>
+    );
+  const [tone, word] =
+    m.state === "CURRENT" ? ["ok", `Updated ${age} ago`]
+      : m.state === "STALE" ? ["warn", `Stale · ${age}`]
+        : m.state === "PARTIAL"
+          ? ["warn", `Partial · no ${m.missing.map((k) => FIELD_NAME[k] ?? k).join(", ")}`]
+          : ["off", `Empty reading · ${age}`];
+  return (
+    <span className="tok-fresh" title={stateTitle(m, age)}>
+      <i className={`dot ${tone}`} />{word}
+    </span>
+  );
+}
+
+/** The token: its mark, symbol and name, chain and short contract. */
+function TokenId({ t }: { t: T }) {
+  const initial = (t.symbol || t.token).replace(/^\$/, "").slice(0, 1).toUpperCase();
+  return (
+    <span className="tok-id">
+      <span className={`tok-mark chain-${t.chain}`} aria-hidden="true">{initial}</span>
+      <span className="tok-names">
+        <span className="tok-line1">
+          <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} />
+          {t.name
+            ? <span className="tok-name" title={t.name_source ? `${t.name} · from ${t.name_source}` : t.name}>{t.name}</span>
+            : <span className="tok-name muted" title="No stored or cached reading has named this token.">no name recorded</span>}
+        </span>
+        <span className="tok-line2">
+          <Chain chain={t.chain} />
+          <span className="mono tok-ca" title={t.token}>{short(t.token, 4, 4)}</span>
+        </span>
+      </span>
+    </span>
+  );
+}
+
+/** Recent apart from historical: the last alert, then how many fired in the
+ *  last day beside the total. */
+function LastAlert({ t }: { t: T }) {
+  const recent = t.alerts_24h;
+  return (
+    <span className="pair" title={`dormant ${t.dormant} · fresh ${t.freshie} · whale ${t.whale}`}>
+      <b>{t.last_alert ? `${ago(t.last_alert)} ago` : "—"}</b>
+      <span>
+        {recent == null ? null
+          : recent > 0 ? <span className="tok-recent">{num(recent)} in 24h</span>
+            : "none in 24h"}
+        {recent == null ? "" : " · "}{num(t.alerts)} total
+      </span>
+    </span>
+  );
+}
+
+/** Below CARDS_BELOW px the list is cards. The docked Columns panel widens
+ *  `main`'s padding while it is open; that change is not a narrower page
+ *  (it flipped the table it was choosing columns for into cards). */
+function useNarrow(px: number) {
+  const [el, setEl] = useState<HTMLElement | null>(null);
+  const [narrow, setNarrow] = useState(false);
+  useLayoutEffect(() => {
+    if (!el) return;
+    const fit = () => {
+      if (document.documentElement.hasAttribute("data-cols-open")) return;
+      setNarrow(el.clientWidth < px);
+    };
+    fit();
+    // Not a clock: it fires when the card's width changes, and only then.
+    const ro = new ResizeObserver(fit);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [el, px]);
+  return [setEl, narrow] as const;
+}
+
+/** The phone / narrow list: every row a card (the redesign brief: "Phone:
+ *  rows become cards"). Same row, same quick view, same links. */
+function TokenCards({ rows, onOpen }: { rows: T[]; onOpen: (t: T) => void }) {
+  return (
+    <ul className="tok-cards" aria-label="Alerted tokens">
+      {rows.map((t) => (
+        <li key={`${t.chain}:${t.token}`} className="tok-card" tabIndex={0}
+            onClick={(e) => {
+              // A link inside the card is the link's (the DataTable rule).
+              if ((e.target as HTMLElement).closest("a,button,input,select,label,summary")) return;
+              onOpen(t);
+            }}
+            onKeyDown={(e) => {
+              if (e.target !== e.currentTarget || (e.key !== "Enter" && e.key !== " ")) return;
+              e.preventDefault();
+              onOpen(t);
+            }}>
+          <div className="tok-card-top">
+            <TokenId t={t} />
+            <Monitoring t={t} />
+          </div>
+          <dl className="tok-card-figs">
+            <div>
+              <dt>Price</dt>
+              <dd><Reading v={t.price_usd} t={t} what="price" fmt={price} none={noReading(t)} />
+                <Change t={t} /></dd>
+            </div>
+            <div>
+              <dt>{t.mcap_measure === "fdv" ? "FDV" : "Market cap"}</dt>
+              <dd><Reading v={t.mcap_usd} t={t} what="market cap" none={noReading(t)} /></dd>
+            </div>
+            <div>
+              <dt>Liquidity</dt>
+              <dd><Reading v={t.liquidity_usd} t={t} what="liquidity" none={noReading(t)} /></dd>
+            </div>
+          </dl>
+          <div className="tok-card-foot">
+            <Freshness t={t} />
+            <span className="tok-card-alert">
+              Last alert {t.last_alert ? `${ago(t.last_alert)} ago` : "—"}
+              {t.alerts_24h ? <> · <span className="tok-recent">{num(t.alerts_24h)} in 24h</span></> : null}
+            </span>
+          </div>
+        </li>
+      ))}
+    </ul>
   );
 }
 
@@ -131,7 +338,7 @@ export default function Tokens() {
   // In the URL: a refresh, a copied link and Back reopen the same list.
   const [chain] = useUrlState<string>("chain", "");
   const [watch] = useUrlState<string>("watch", "");
-  const [activity] = useUrlState<string>("activity", "");
+  const [activity, setActivity] = useUrlState<string>("activity", "");
   const [offset, setOffset] = useUrlNumber("offset", 0);
   const [order, setOrder] = useUrlState<string>("sort", "latest");
   const [minAlerts, setMinAlerts] = useUrlState<string>("min_alerts", "1");
@@ -145,6 +352,7 @@ export default function Tokens() {
     const t = window.setTimeout(() => setQ(typed), 350);
     return () => window.clearTimeout(t);
   }, [typed, q, setQ]);
+  const [cardRef, narrow] = useNarrow(CARDS_BELOW);
 
   const p = new URLSearchParams({ limit: String(PAGE), order_by: order,
                                   min_alerts: minAlerts });
@@ -159,26 +367,32 @@ export default function Tokens() {
     isEmpty: (d) => !(d as { tokens: T[] }).tokens?.length,
   });
   const sm = live.data?.summary;
+  const rows = live.data?.tokens ?? null;
 
-  // No reading at all: the state the Data column names NO DATA (or none).
-  const noReading = (t: T) => !t.market_state || t.market_state.state === "UNAVAILABLE";
+  // SIX DECISION COLUMNS (the redesign override): the token, its status
+  // (watching, and how fresh its reading is), price over its 24h move,
+  // market cap, liquidity, the last alert over its 24h count. Volume,
+  // holders and the alert-quality columns are one click away in Columns.
   const columns: Column<T>[] = [
-    { key: "token", label: "Token", orderKey: "token",
-      cell: (t) => <TokenLink chain={t.chain} token={t.token} symbol={t.symbol} /> },
-    { key: "name", label: "Name",
-      cell: (t) => t.name
-        ? <span className="dim" title={t.name_source ? `from ${t.name_source}` : undefined}>{t.name}</span>
-        : <span className="muted small" title="No stored or cached reading has named this token.">not recorded</span> },
-    { key: "data", label: "Data",
-      hint: "The market reading's state: LIVE (current and complete), PARTIAL, STALE (last-known values, with age) or NO DATA. Watch status is a separate column.",
-      cell: (t) => <MarketBadge m={t.market_state} /> },
-    { key: "chain", label: "Chain", orderKey: "chain", cell: (t) => <Chain chain={t.chain} /> },
-    { key: "mcap", label: "Current MC", align: "right",
+    { key: "token", label: "Token", orderKey: "token", sticky: true,
+      cell: (t) => <TokenId t={t} /> },
+    { key: "status", label: "Status",
+      hint: "Monitoring (a live watch or not), then the market reading: Updated (current and complete), Partial, Stale (last-known values, with age) or No reading.",
+      cell: (t) => <span className="tok-status"><Monitoring t={t} /><Freshness t={t} /></span> },
+    { key: "price", label: "Price · 24h", align: "right", sort: (t) => t.change24h ?? null,
+      hint: "The newest reading's price, with the index's 24h move under it when that reading carried one. Sorts this page by the 24h move.",
+      cell: (t) => (
+        <span className="pair">
+          <b><Reading v={t.price_usd} t={t} what="price" fmt={price} none={noReading(t)} /></b>
+          <Change t={t} />
+        </span>
+      ) },
+    { key: "mcap", label: "Market cap", align: "right",
       hint: "The newest stored reading; hover for its age. Not sortable in the database: it lives in the snapshot store, not on the alert rows.",
       sort: (t) => t.mcap_usd,
       cell: (t) => (
         <span>
-          <Reading v={t.mcap_usd} ts={t.market_ts} fresh={t.market_freshness} none={noReading(t)} />
+          <Reading v={t.mcap_usd} t={t} what="market cap" none={noReading(t)} />
           {t.mcap_measure === "fdv" && (
             <span className="muted small"
                   title="No market cap was reported for this reading; this is fully diluted value."> FDV</span>
@@ -186,9 +400,18 @@ export default function Tokens() {
         </span>
       ) },
     { key: "liquidity", label: "Liquidity", align: "right", sort: (t) => t.liquidity_usd,
-      cell: (t) => <Reading v={t.liquidity_usd} ts={t.market_ts} fresh={t.market_freshness} none={noReading(t)} /> },
+      cell: (t) => <Reading v={t.liquidity_usd} t={t} what="liquidity" none={noReading(t)} /> },
+    { key: "last", label: "Last alert", orderKey: "last", align: "right",
+      hint: "When the newest alert fired, then how many fired in the last 24h beside the token's total.",
+      cell: (t) => <LastAlert t={t} /> },
+    { key: "actions", label: "", align: "right",
+      cell: (t) => (
+        <Link className="button-link tiny" to={`/admin/tokens/${t.chain}/${t.token}`}
+              title={`Open ${t.symbol ?? "this token"}'s page`}>Open</Link>
+      ) },
+    // Optional: off until asked for.
     { key: "volume", label: "Volume 24h", align: "right", sort: (t) => t.volume24h,
-      cell: (t) => <Reading v={t.volume24h} ts={t.market_ts} fresh={t.market_freshness} none={noReading(t)} /> },
+      cell: (t) => <Reading v={t.volume24h} t={t} what="24h volume" none={noReading(t)} /> },
     { key: "holders", label: "Holders", align: "right", orderKey: "holders",
       cell: (t) => t.holder_count != null ? num(t.holder_count)
         : <Unread why="Holders were never read for this token: not measured, not zero." /> },
@@ -196,11 +419,6 @@ export default function Tokens() {
       cell: (t) => (
         <b title={`dormant ${t.dormant} · fresh ${t.freshie} · whale ${t.whale}`}>{num(t.alerts)}</b>
       ) },
-    { key: "watch", label: "Watch",
-      cell: (t) => t.watching ? <Badge tone="ok">watching</Badge> : <span className="muted">—</span> },
-    { key: "last", label: "Last activity", orderKey: "last",
-      cell: (t) => t.last_activity ? `${ago(t.last_activity)} ago` : "—" },
-    // Optional: off until asked for.
     { key: "wallets", label: "Wallets", align: "right", sort: (t) => t.wallet_count,
       hint: "Distinct wallets the bot has observed on this token",
       cell: (t) => <Metric value={t.wallet_count} missing="not_measured" /> },
@@ -213,22 +431,28 @@ export default function Tokens() {
       cell: (t) => t.peak_roi != null ? <span className={t.peak_roi >= 0 ? "ok" : "bad"}>{pct(t.peak_roi)}</span>
         : <span className="muted">pending</span> },
   ];
-  const choice = useColumnChoice("tokens-v2", columns,
+  const choice = useColumnChoice("tokens-v3", columns,
                                  (c) => !OPTIONAL.has(c.key),
-                                 (c) => c.key === "token");
+                                 (c) => c.key === "token" || c.key === "actions");
   const server = toServer(order);
 
   // The tiles wait for the FIRST answer with a skeleton; after a failed
   // first read each says UNKNOWN (the block below says why), never 0.
   const waiting = live.data === null && !live.error;
-  // A COUNT IS SAID ONCE (the brief's review, L4: "1 found", a Total tokens
-  // tile of 1 and "1 row" on the panel). Unfiltered, the Total tokens tile
-  // IS the list's count (both are counted on the chain shown), so the
-  // header's "found" is drawn only when a filter narrows the list below
-  // it; and the pager is drawn only when there is a page to turn to.
+  // A COUNT IS SAID ONCE (the brief's review, L4). The count beside the
+  // title IS the list's count -- there is no Total tokens tile any more --
+  // so it is always drawn, and says "found" only when a filter narrows the
+  // list (the chain is the list it was counted on).
   const narrowed = !!(watch || activity || q.trim() || minAlerts !== "1");
   const total = live.data?.total ?? null;
   const paged = offset > 0 || total == null || total > PAGE;
+  // STALE READINGS ARE COUNTED OVER THE ROWS ON SCREEN, and say so: a count
+  // over every alerted token would read every token's newest snapshot on
+  // each 45s poll. Measured only -- before the first answer, or after a
+  // failed one, there is no count.
+  const stale = rows ? rows.filter((t) => t.market_state?.state === "STALE").length : null;
+  const unread = rows ? rows.filter((t) => noReading(t)).length : null;
+  const where = rows && total != null && rows.length >= total ? "listed" : "on this page";
 
   return (
     <>
@@ -237,9 +461,10 @@ export default function Tokens() {
       <PageHeader
         title="Tokens"
         note="Market figures are the newest reading the bot already holds for each token, dimmed when stale and each with its age. Opening this page asks no provider for anything."
-        // ONE live pill, here: the table's panel drew a second copy of it.
+        // ONE live pill, here: the list's card draws none.
         meta={<>
-          <HeadCount n={narrowed ? total : null} label="found" />
+          <HeadCount n={total}
+                     label={narrowed ? "found" : chain ? `alerted on ${chainWord(chain)}` : "alerted"} />
           <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
                    cause={live.cause} />
         </>}
@@ -251,92 +476,125 @@ export default function Tokens() {
           an every-chain list with a bigger count than the tile -- the one
           thing a drill-down must never do.
 
-          And "Watching" goes to the Watchboard, not to this list: this
+          And "Watching now" goes to the Watchboard, not to this list: this
           page is built FROM `alerts`, so a token being watched that has
-          never alerted cannot appear in it at all. The tile counted live
-          watches and linked somewhere structurally unable to show them. */}
-      <SummaryRow label="Tokens at a glance">
-        <SummaryTile label="Total tokens" loading={waiting} value={<Metric value={sm?.total} />}
-                     basis={chain ? `alerted on ${chain}` : "alerted on every chain"} />
-        <SummaryTile label="Active · 24h" loading={waiting}
-                     href={`/admin/tokens?activity=active${chain ? `&chain=${chain}` : ""}`}
-                     value={<Metric value={sm?.active_24h} />} basis="alerted in the last day" />
-        <SummaryTile label="Watching" loading={waiting}
+          never alerted cannot appear in it at all. */}
+      <SummaryRow label="Tokens at a glance" min={150}>
+        <SummaryTile label="Watching now" loading={waiting}
                      href={`/admin/live${chain ? `?chain=${chain}` : ""}`}
                      value={<Metric value={sm?.watching} />}
-                     basis="live watches now · opens the Watchboard"
+                     basis="live watches · opens the Watchboard"
                      term="Live watches the bot is running now, whether or not the token ever alerted -- so this can count tokens the list below cannot show." />
-        <SummaryTile label="Alerts · 24h" loading={waiting}
-                     href={`/admin/alerts?range=24h${chain ? `&chain=${chain}` : ""}`}
-                     value={<Metric value={sm?.alerts_24h} />} basis="fired on these tokens" />
+        <SummaryTile label="Alerting in 24h" loading={waiting}
+                     href={`/admin/tokens?activity=active${chain ? `&chain=${chain}` : ""}`}
+                     value={<Metric value={sm?.active_24h} />}
+                     basis={sm?.alerts_24h != null
+                       ? `tokens · ${num(sm.alerts_24h)} alert${sm.alerts_24h === 1 ? "" : "s"} fired`
+                       : "tokens alerted in the last day"} />
+        <SummaryTile label="Stale readings" loading={waiting}
+                     value={<Metric value={stale} />}
+                     tone={stale ? "warn" : undefined}
+                     basis={rows ? `of ${num(rows.length)} ${where} · ${num(unread)} never read` : undefined}
+                     term="Tokens whose newest market reading is older than the live window, so their figures are last-known values. Counted over the rows the list shows, not every alerted token." />
       </SummaryRow>
 
-      <div className="filters">
-        <div className="filter-row">
-          {/* §22: every supported chain, read from the backend registry. */}
-          <ChainTabs />
-          <input placeholder="Symbol or contract…" value={typed} aria-label="Search tokens"
-                 onChange={(e) => setTyped(e.target.value)} style={{ minWidth: 220 }} />
-          <span className="spacer" />
-          <ColumnChooser choice={choice} />
-        </div>
-        <div className="filter-row">
-          <UrlSegmented urlKey="watch" label="State"
-                        options={[["", "All"], ["watching", "Watching"], ["unwatched", "Unwatched"]]} />
-          <UrlSegmented urlKey="activity" label="Activity"
-                        title="New: first alerted in the last 24h. Active: alerted in the last 24h. Alerted: every token here."
-                        options={[["", "Alerted"], ["new", "New"], ["active", "Active"]]} />
-          <span className="filter-group">
-            <label>Min alerts</label>
-            <select value={minAlerts} onChange={(e) => setMinAlerts(e.target.value)}>
-              <option value="1">1+</option>
-              <option value="2">2+</option>
-              <option value="5">5+</option>
-            </select>
+      <section className="card tok-work" ref={cardRef}>
+        <div className="card-head">
+          <h2 className="card-title">Alerted tokens</h2>
+          <NoteTip text="Headers with ⇅ order every matching token in the database; market cap, liquidity and the 24h move order this page only. Hover a figure for its age. A row opens a quick view." />
+          <span className="card-actions">
+            {/* No pager before the first answer or after a failed one: with
+                no list it said "1–100 of more" and offered Next over the
+                failure block (seen forcing a 503, the 2026-10-14 UX brief's
+                QA); none either for a list that fits on one page. */}
+            {live.data && paged
+              ? <Pager offset={offset} limit={PAGE}
+                       total={live.data.total ?? null} onOffset={setOffset} />
+              : null}
+            {!narrow && <ColumnChooser choice={choice} />}
           </span>
-          <ClearFilters keys={FILTER_KEYS}
-                        labels={{ min_alerts: "min alerts", q: "search", watch: "state" }} />
         </div>
-      </div>
 
-      <Panel
-        title="Alerted contracts"
-        // No pager before the first answer or after a failed one: with no
-        // list it said "1–100 of more" and offered Next over the failure
-        // block (seen forcing a 503, the 2026-10-14 UX brief's QA).
-        actions={live.data && paged
-          ? <Pager offset={offset} limit={PAGE}
-                   total={live.data.total ?? null} onOffset={setOffset} />
-          : undefined}
-        // Where the figures come from is the page header's note (said once).
-        note="Headers with ⇅ order every matching token in the database; MC, liquidity and volume order this page only. Hover a market figure for its age. A row opens a quick view."
-      >
+        {/* LABELLED FIELDS (172.jpg): the word above its control. Chain and
+            monitoring are pill tabs, the rest dropdowns. */}
+        <div className="lfields tok-fields">
+          <label className="lfield tok-search">
+            <span>Search</span>
+            <input placeholder="Symbol or contract address" value={typed} aria-label="Search tokens"
+                   onChange={(e) => setTyped(e.target.value)} />
+          </label>
+          {/* Beside the search: find, then order (and one filter row less
+              wherever the fields wrap). */}
+          <label className="lfield tok-sort">
+            <span>Sort by</span>
+            <select value={order} onChange={(e) => setOrder(e.target.value)}>
+              {ORDER_WORDS.map(([k, w]) => <option key={k} value={k}>{w}</option>)}
+            </select>
+          </label>
+          {/* §22: every supported chain, read from the backend registry. */}
+          <div className="lfield tok-wide">
+            <span>Chain</span>
+            <ChainTabs />
+          </div>
+          <div className="lfield tok-wide">
+            <span>Monitoring</span>
+            <UrlSegmented urlKey="watch"
+                          options={[["", "All"], ["watching", "Watching"], ["unwatched", "Not watching"]]} />
+          </div>
+          <label className="lfield" title="All alerted: every token here. Alerted in 24h: its newest alert fired in the last day. New in 24h: its FIRST alert did.">
+            <span>Activity</span>
+            <select value={activity} onChange={(e) => setActivity(e.target.value)}>
+              <option value="">All alerted</option>
+              <option value="active">Alerted in 24h</option>
+              <option value="new">New in 24h</option>
+            </select>
+          </label>
+          <label className="lfield">
+            <span>Alerts</span>
+            <select value={minAlerts} onChange={(e) => setMinAlerts(e.target.value)}>
+              <option value="1">Any</option>
+              <option value="2">2 or more</option>
+              <option value="5">5 or more</option>
+            </select>
+          </label>
+        </div>
+        <ClearFilters keys={FILTER_KEYS}
+                      labels={{ min_alerts: "min alerts", q: "search", watch: "monitoring" }} />
+
         <Body live={live} what="the token list" empty="No token matches these filters."
               checked={chain || watch || activity || q || minAlerts !== "1"
                 ? "every alerted token, with the filters above"
                 : "every token the bot has alerted on"}>
-          {(d) => (
-            <DataTable
-              rows={d.tokens}
-              columns={choice.visible}
-              rowKey={(t) => `${t.chain}:${t.token}`}
-              onRow={(t) => peek("token", t.chain, t.token)}
-              serverSort={{
-                by: server.by,
-                dir: server.dir,
-                // A column is database-sorted only in the directions the
-                // endpoint has a key for; the other click is a no-op rather
-                // than a lie.
-                keys: Object.keys(ORDER_OF),
-                set: (by, dir) => {
-                  const key = ORDER_OF[by]?.[dir] ?? ORDER_OF[by]?.desc ?? ORDER_OF[by]?.asc;
-                  if (key) setOrder(key);
-                },
-              }}
-            />
-          )}
+          {(d) => narrow
+            ? <TokenCards rows={d.tokens} onOpen={(t) => peek("token", t.chain, t.token)} />
+            : (
+              <DataTable
+                variant="cards"
+                // The list IS the page's workspace: it scrolls with the
+                // page, not inside a box that showed seven of a hundred
+                // rows. Six columns fit the card at this width; added
+                // ones keep the jumps and the scroll row above the table.
+                box={false}
+                rows={d.tokens}
+                columns={choice.visible}
+                rowKey={(t) => `${t.chain}:${t.token}`}
+                onRow={(t) => peek("token", t.chain, t.token)}
+                serverSort={{
+                  by: server.by,
+                  dir: server.dir,
+                  // A column is database-sorted only in the directions the
+                  // endpoint has a key for; the other click is a no-op rather
+                  // than a lie.
+                  keys: Object.keys(ORDER_OF),
+                  set: (by, dir) => {
+                    const key = ORDER_OF[by]?.[dir] ?? ORDER_OF[by]?.desc ?? ORDER_OF[by]?.asc;
+                    if (key) setOrder(key);
+                  },
+                }}
+              />
+            )}
         </Body>
-      </Panel>
+      </section>
     </>
   );
 }

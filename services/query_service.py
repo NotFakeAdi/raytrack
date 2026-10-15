@@ -721,6 +721,11 @@ def token_performance(limit: int = 50, chain: str | None = None,
     order = TOKEN_ORDERS.get(order_by, TOKEN_ORDERS["latest"])
     rows = engine.query(
         f"SELECT a.chain, a.token, MAX(a.symbol) AS symbol, COUNT(*) AS alerts, "
+        # RECENT APART FROM HISTORICAL (the redesign override, 2026-10-15:
+        # each row says its last alert AND how many in the last day). Over
+        # the same grouping, so the row's 24h count can never disagree
+        # with its total.
+        f"SUM(CASE WHEN a.triggered_at>=? THEN 1 ELSE 0 END) AS alerts_24h, "
         f"MIN(a.triggered_at) AS first_alert, MAX(a.triggered_at) AS last_alert, "
         f"SUM(a.dormant_count) AS dormant, SUM(a.freshie_count) AS freshie, "
         f"SUM(a.whale_count) AS whale, MAX(a.peak_roi_pct) AS peak_roi, "
@@ -736,7 +741,7 @@ def token_performance(limit: int = 50, chain: str | None = None,
         f"FROM alerts a LEFT JOIN tokens t ON t.chain=a.chain AND t.address=a.token "
         f"{clause} GROUP BY a.chain, a.token "
         f"HAVING {having_sql} ORDER BY {order}, a.chain, a.token LIMIT ? OFFSET ?",
-        (*args, *having_args, limit, max(0, int(offset))))
+        (now_i - 86400, *args, *having_args, limit, max(0, int(offset))))
     # The same grouping, counted, so the pager can say "of N" about the set.
     total = engine.scalar(
         f"SELECT COUNT(*) AS n FROM (SELECT a.chain, a.token FROM alerts a "
@@ -779,7 +784,13 @@ def token_performance(limit: int = 50, chain: str | None = None,
         # watchboard -- one rule for "latest", so the three never disagree.
         cached = _cached_market(r["token"])
         measure = "mcap"
+        # The 24h change rides ONLY a reading that carried one: the bot's own
+        # cached index answer. A stored snapshot has no such column, so a
+        # row read from one has no change -- None, which the page draws as a
+        # dash with its why, never 0% (the redesign override's 24h column).
+        change = None
         if cached and (cached.get("ts") or 0) >= (s.get("ts") or 0):
+            change = cached.get("change24h")
             # FDV stands in only when no market cap was reported, and SAYS it
             # does: for a token with a locked or unminted supply the two can
             # differ by an order of magnitude, and the column is headed MC.
@@ -809,6 +820,10 @@ def token_performance(limit: int = 50, chain: str | None = None,
         r["mcap_measure"] = measure if s.get("mcap_usd") is not None else None
         r["liquidity_usd"] = s.get("liquidity_usd")
         r["volume24h"] = s.get("volume24h")
+        # From the SAME reading as the cap and liquidity beside it, and its
+        # age (`market_ts`) is theirs.
+        r["price_usd"] = s.get("price_usd")
+        r["change24h"] = change
         r["market_ts"] = s.get("ts")
         # ONE state for every market surface (services/market_state): a
         # young reading with no price, cap or liquidity is not LIVE.
@@ -1341,6 +1356,29 @@ def scan_detail(chat_id, chain: str, token: str) -> dict:
 MARKET_LIVE_SECONDS = 600
 
 
+def _engine_watch(chain: str, addr: str) -> dict | None:
+    """The wallet-first engine's OPEN watch of this token, or None.
+
+    `watch` on the token page is the /watch registry's alone
+    (`watch_service.one`), so a token the engine was watching -- a tracked
+    wallet bought it -- read "not being watched" on its own page while the
+    Tokens list, which reads BOTH records (`watch_service.everything`),
+    said watching (seen in the rd-tokens redesign QA, 2026-10-15). Open
+    means the same states `everything` lists (`OPEN_WATCH_STATES`), so the
+    two pages cannot disagree. A read that fails is None: the header then
+    says what the registry said, never a watch it cannot show.
+    """
+    try:
+        from data import universe as _uni
+        w = _uni.get_watch(chain, addr)
+        if not w or w.get("status") not in _uni.OPEN_WATCH_STATES:
+            return None
+        return {"reason": w.get("reason"), "started_at": w.get("started_at"),
+                "expires_at": w.get("expires_at")}
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 def _cached_market(*keys: str) -> dict | None:
     """The reading the bot's own sweeps last took, from the in-process cache.
 
@@ -1362,6 +1400,9 @@ def _cached_market(*keys: str) -> dict | None:
                     "liquidity_usd": row.get("liquidityUsd"),
                     "price_usd": row.get("priceUsd"),
                     "volume24h": row.get("volume24h"),
+                    # The index's own 24h move, when it reported one. Only
+                    # this reading has it (no snapshot column does).
+                    "change24h": row.get("change24h"),
                     # Identity and provenance ride along: the same response
                     # named the token and said which index answered.
                     "name": row.get("name"), "symbol": row.get("symbol"),
@@ -1775,6 +1816,7 @@ def token_detail(chain: str, token: str, *, alert_limit: int = 60,
         "early_cohorts": _token_intel.early_cohorts(chain, addr),
         "watch": live.get("watch") if live.get("ok") else None,
         "watch_reason": None if live.get("ok") else live.get("reason"),
+        "engine_watch": _engine_watch(chain, addr),
         "alerts": alerts_rows,
         "alert_count": engine.scalar(
             "SELECT COUNT(*) AS n FROM alerts WHERE chain=? AND token=?",

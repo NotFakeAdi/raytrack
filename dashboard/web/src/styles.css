@@ -67,10 +67,13 @@
   --on-accent: #ffffff;       /* on --accent-strong */
   --on-status: #0a0c11;       /* on a solid --bad (the bell count) */
   --on-warn: #0a0c11;         /* on a solid --warn */
+  --on-warn-fill: var(--on-warn); /* on a --warn-fill bar */
 
   /* SEMANTIC: healthy/degraded/failed AND money up/down. No decoration uses these. */
   --ok: #3ccf8e;   --ok-soft: rgba(60, 207, 142, 0.13);   --ok-line: rgba(60, 207, 142, 0.36);
   --warn: #f2b84b; --warn-soft: rgba(242, 184, 75, 0.12); --warn-line: rgba(242, 184, 75, 0.38);
+  /* A warn BAR's fill: the text tone here; light keeps its own (below). */
+  --warn-fill: var(--warn);
   --bad: #f47476;  --bad-soft: rgba(244, 116, 118, 0.12); --bad-line: rgba(244, 116, 118, 0.38);
   --info: #4fb8f0; --info-soft: rgba(79, 184, 240, 0.13); --info-line: rgba(79, 184, 240, 0.36);
   --up: var(--ok);
@@ -233,11 +236,17 @@
   --on-accent: #ffffff;
   --on-status: #ffffff;
   --on-warn: #ffffff;                /* on --warn #8f5400 */
+  --on-warn-fill: #1a1000;           /* on --warn-fill #b87510 */
 
   /* SEMANTIC: status and trading state only, darkened so each stays AA on
      its own soft fill, even over a --panel-2 tile. */
   --ok: #0a7350;   --ok-soft: rgba(10, 115, 80, 0.09);   --ok-line: rgba(10, 115, 80, 0.32);
   --warn: #8f5400; --warn-soft: rgba(143, 84, 0, 0.10);  --warn-line: rgba(143, 84, 0, 0.34);
+  /* A WARN BAR'S FILL (the rd-discovery review, D7): #8f5400 is dark for
+     text contrast, and as a 24px bar the width of a card it read muddy
+     brown where dark mode shows amber. A clean amber that still holds 3:1
+     on the --well track, with dark text on it. */
+  --warn-fill: #b87510;
   --bad: #b92c33;  --bad-soft: rgba(185, 44, 51, 0.08);  --bad-line: rgba(185, 44, 51, 0.32);
   --info: #0b6a9f; --info-soft: rgba(11, 106, 159, 0.08); --info-line: rgba(11, 106, 159, 0.32);
 
@@ -1225,13 +1234,13 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
   font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
 .pbar-in.out { width: auto; left: calc(var(--pbar, 0) * 100%); justify-content: flex-start;
   color: var(--dim); }
-.pbar[data-tone="warn"] .pbar-in:not(.out) { color: var(--on-warn); }
+.pbar[data-tone="warn"] .pbar-in:not(.out) { color: var(--on-warn-fill); }
 .pbar[data-tone="bad"] .pbar-in:not(.out) { color: var(--on-status); }
 .pbar-fill { position: absolute; inset: 0; overflow: hidden; border-radius: inherit;
   background: var(--accent); transform-origin: left center; transform: scaleX(var(--pbar, 0));
   transition: transform var(--dur-base) var(--ease-out); }
 .pbar[data-tone="ok"] .pbar-fill { background: var(--ok); }
-.pbar[data-tone="warn"] .pbar-fill { background: var(--warn); }
+.pbar[data-tone="warn"] .pbar-fill { background: var(--warn-fill); }
 .pbar[data-tone="bad"] .pbar-fill { background: var(--bad); }
 .pbar[data-running] .pbar-fill::after { content: ""; position: absolute; top: 0; bottom: 0;
   left: 0; width: 45%; background: var(--sheen); transform: translateX(-100%);
@@ -1634,7 +1643,7 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
    adoption, 2026-10-15): its sheen only while work is live, none under
    reduced motion; the blocker is a state block. */
 .scan-progress { background: var(--panel-2); border: 1px solid var(--line-soft);
-  border-radius: var(--r-md); padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--r-pop); padding: var(--sp-3) var(--sp-4);
   margin-bottom: var(--sp-2); display: flex; flex-direction: column; gap: var(--sp-1h);
   font-size: var(--fs-md); color: var(--dim); }
 .scan-progress.live { border-color: var(--accent-line); }
@@ -1648,15 +1657,20 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 .progress-stack { display: flex; flex-direction: column; gap: var(--sp-2); }
 .progress-stack > .scan-progress { margin-bottom: 0; }
 
-/* THE RESCAN JOB AS A MISSION CONTROL CARD (Track D, 2026-10-14; 168.jpg):
-   a timeline bar with start / progress / ETA under it, a row of status
-   chips, four figures each with what it is counted against. Surfaces and
-   status hues from the tokens only; the bar is the shared `.pbar`, a little
-   taller here, its sheen inside the fill (a sweep over the empty track read
-   as a second stretch of progress, the light-theme QA pass). */
-.job-card { gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); }
-.job-title { font-size: var(--fs-lg); }
-.job-timeline { display: flex; flex-direction: column; gap: var(--sp-1h); }
+/* THE RESCAN JOB AS A MISSION CONTROL CARD (Track D, 2026-10-14; 168.jpg,
+   then 174.jpg in the 2026-10-15 redesign): the panel's OWN content -- no
+   box inside the card -- a head line, the thick bar with start / progress /
+   ETA under it, the outcome chips; its four figures are a KPI row of cards
+   UNDER the panel (`.job-stats`, SummaryTile). Surfaces and status hues
+   from the tokens only; the bar is the shared `.pbar` (its sheen inside the
+   fill: a sweep over the empty track read as a second stretch of progress,
+   the light-theme QA pass). */
+.job-card { display: flex; flex-direction: column; gap: var(--sp-4); min-width: 0;
+  font-size: var(--fs-md); color: var(--dim); }
+.job-card b { color: var(--text); }
+.job-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2); }
+.job-title { font-size: var(--fs-base); }
+.job-timeline { display: flex; flex-direction: column; gap: var(--sp-3); }
 .job-timeline > .pbar:not(.pbar-lg) .pbar-track { height: 10px; }
 .job-axis { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   gap: var(--sp-2); color: var(--muted); }
@@ -1665,38 +1679,43 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 .job-axis-end { align-items: flex-end; text-align: right; }
 .job-axis-label { font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
   letter-spacing: normal; color: var(--muted); }
-.job-axis b { color: var(--text); font-size: var(--fs-md); }
+.job-axis b { color: var(--text); font-size: var(--fs-base); font-variant-numeric: tabular-nums; }
 .job-axis-mid b { color: var(--accent); font-size: var(--fs-lg); }
 /* An ETA on hold (the contract being read has overrun): said in amber. */
 .job-axis b.warn { color: var(--warn); }
 .job-eta-why { font-size: var(--fs-xs); }
-.job-chips { display: flex; flex-wrap: wrap; gap: var(--sp-1h); }
-.job-chip { display: inline-flex; align-items: center; height: 22px; padding: 0 var(--sp-2);
-  border-radius: var(--r-pill); border: 1px solid var(--line); color: var(--dim);
-  background: var(--panel); font-weight: var(--fw-medium); white-space: nowrap; }
+/* The outcome chips (174.jpg's "● Done ● In progress"): a status dot in the
+   chip's own colour, then the count. */
+.job-chips { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.job-chip { display: inline-flex; align-items: center; gap: var(--sp-1h); height: 26px;
+  padding: 0 var(--sp-3); border-radius: var(--r-pill); border: 1px solid var(--line); color: var(--dim);
+  background: var(--panel-2); font-weight: var(--fw-medium); white-space: nowrap; }
+.job-chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor;
+  flex: none; }
 .job-chip.ok { color: var(--ok); border-color: var(--ok-line); background: var(--ok-soft); }
 .job-chip.warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-soft); }
 .job-chip.bad { color: var(--bad); border-color: var(--bad-line); background: var(--bad-soft); }
 .job-chip.info { color: var(--info); border-color: var(--info-line); background: var(--info-soft); }
 .job-chip.zero { color: var(--muted); }
-.job-stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--sp-2); }
-.job-stat { display: flex; flex-direction: column; gap: 2px; min-width: 0;
-  padding: var(--sp-2) var(--sp-3); border-radius: var(--r-md);
-  background: var(--panel); border: 1px solid var(--line-soft); }
-.job-stat-label { font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
-  letter-spacing: normal; color: var(--muted); }
-.job-stat-value { font-size: var(--fs-num); font-weight: var(--fw-semibold); color: var(--text);
-  line-height: var(--lh-tight); font-variant-numeric: tabular-nums; }
-.job-stat-value.ok { color: var(--ok); }
-.job-stat-value.warn { color: var(--warn); }
-.job-stat-value.bad { color: var(--bad); }
-.job-stat-of { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-regular); }
-.job-stat-sub { font-size: var(--fs-sm); color: var(--muted); }
+/* The job's KPI row under its card: SummaryTiles, balanced by SummaryRow. */
+.job-stats { min-width: 0; }
+.job-stat-of { font-size: var(--fs-lg); color: var(--muted); font-weight: var(--fw-regular);
+  letter-spacing: 0; }
 .job-now { color: var(--dim); }
 .job-skipped { margin: 0; }
-@container page (max-width: 760px) {
-  .job-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .job-stat-value { font-size: var(--fs-xl); }
+/* Mission control: the job's card, then its KPI row -- two by two on a
+   phone, its tiles a step tighter there. */
+.mission > .panel { margin-bottom: var(--gap); }
+/* In the job's card a scan being read is a LINE of the card, never a box in
+   it ("no cards inside cards"): a hairline between the job and each scan. */
+.mission .progress-stack { gap: 0; }
+.mission .progress-stack > .scan-progress { background: none; border: 0; border-radius: 0;
+  padding: 0; margin: 0; }
+.mission .progress-stack > :not(:first-child) { margin-top: var(--sp-5); padding-top: var(--sp-5);
+  border-top: 1px solid var(--line-soft); }
+@container page (max-width: 560px) {
+  .job-stats .sum-tile { padding: var(--sp-4); }
+  .job-stats .sum-value { font-size: var(--fs-num); }
 }
 
 /* AN OUTCOME IN ONE SENTENCE (Track D, 2026-10-14: what happened, what was
@@ -1744,23 +1763,129 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 /* Previously scanned: what Rescan all takes and what cannot be rescanned
    now, ONE line over the list (qa-discovery H3 / L8). */
 .rescan-scope { margin: 0 0 var(--sp-2); font-size: var(--fs-sm); color: var(--dim); line-height: var(--lh-base); }
-/* A previously scanned contract's pinned cell: the tick, the contract and
-   its chain, then Open / Rescan under it (M12). */
+/* PREVIOUSLY SCANNED AS A COMPACT TABLE (the redesign brief, 2026-10-15:
+   "a clear compact table (symbol + short CA + chain, when, holders /
+   traders / good counts, status pill, Rescan)"): the tick and the token
+   (symbol over its short address and chain), when, three right-aligned
+   counts, the status pill, Open / Rescan at the row's end -- a step
+   tighter than a reading table, no grid lines, the hover tint. */
+.ps-list table { --cell-x: 12px; --cell-y: 11px; }
+.ps-list td { vertical-align: middle; }
+.ps-list th:first-child, .ps-list td:first-child { padding-left: var(--sp-1); }
 .ps-id-head { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.ps-id { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
-.ps-name { display: inline-flex; align-items: center; gap: var(--sp-2); }
-.ps-acts { display: inline-flex; gap: var(--sp-1h); padding-left: calc(var(--sp-2) + 14px); }
-/* The pinned column is capped on a phone: a named contract drops its short
-   address there (it is the cell's title), never the chain. */
+.ps-id { display: inline-flex; align-items: center; gap: var(--sp-3); min-width: 0; }
+.ps-who { display: inline-flex; flex-direction: column; gap: 2px; min-width: 0; line-height: 1.3; }
+.ps-sym { display: inline-flex; align-items: center; gap: var(--sp-2); }
+.ps-sym > b { color: var(--text); }
+.ps-sym > .badge { min-height: 18px; padding: 0 6px; }
+/* The short address at the small size, mono included (D6: 11.28px, the
+   smallest text on the page). */
+.ps-sub { display: inline-flex; align-items: center; gap: var(--sp-1h); font-size: var(--fs-sm);
+  color: var(--muted); white-space: nowrap; }
+.ps-sub > .mono { font-size: var(--fs-sm); }
+.ps-when > b { color: var(--text); font-weight: var(--fw-semibold); }
+.ps-n { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 1px; line-height: 1.3; }
+.ps-n > b { font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--text);
+  font-variant-numeric: tabular-nums; }
+.ps-n > b.ok { color: var(--ok); }
+.ps-n > b.muted { color: var(--muted); font-weight: var(--fw-regular); }
+.ps-of, .ps-why { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.ps-unknown { cursor: help; }
+/* The column's word beside a count, only where the row restacks below. */
+.ps-k { display: none; }
+.ps-acts { display: inline-flex; gap: var(--sp-1h); justify-content: flex-end; }
+/* A contract's status cell: its pill, and a newer try that did not finish. */
+.ps-status { display: inline-flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1); }
+.ps-pills { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); }
+/* A newer try's pill and its age wrap apart: one line, "last try:
+   unreadable answer 1m ago" pushed Rescan past the panel's edge. */
+.ps-list .contract-attempt { white-space: normal; }
+/* And where the page is just wide enough for the table (a 1280 window),
+   who asked and a newer try's words wrap inside their cells: the table
+   fits by wrapping, never by pushing Rescan past the panel. */
+.ps-list .ps-when > span, .ps-list .contract-attempt .badge { white-space: normal; }
+.ps-list .contract-attempt .badge { padding-block: 3px; }
+/* TOO NARROW FOR SEVEN COLUMNS (a 1024 window with the sidebar open, a
+   phone): the SAME rows restack -- no sideways scroll hiding Open and
+   Rescan (M12), no second copy of a row.
+   THE ROWS SHARE ONE SET OF COLUMN TRACKS (the rd-discovery review, D1):
+   the body is the grid and every row a SUBGRID of it, so a count starts at
+   the same x on every row and the list reads down a column. Each row its
+   own grid with `auto` columns put $ALFA's Holders at x=585 and $MALF's at
+   433 at 1024 -- a ragged list, not a table. The token owns the first line
+   with its pill laid over the line's end (both span every track, so
+   neither sizes a column); when, the three counts and Open / Rescan are
+   the second. "When" takes what the counts and the actions leave (`fr`,
+   never `auto`: an auto track grows WITH the counts and squeezed Traders
+   onto two lines), never under 9rem, so who asked wraps only when it is
+   long. Its spanning neighbours cannot inflate it here: the fixed Good and
+   actions tracks they also span already hold the token's width. */
+@container page (max-width: 940px) {
+  .ps-list :is(table, thead, thead tr) { display: block; }
+  .ps-list thead th { display: block; padding: 0 var(--sp-1) var(--sp-2); border-bottom: 1px solid var(--line-soft); }
+  .ps-list thead th:not(:first-child) { display: none; }
+  .ps-list tbody { display: grid; column-gap: var(--sp-4);
+    grid-template-columns: minmax(9rem, 1fr) minmax(0, max-content) minmax(0, max-content) max-content max-content; }
+  .ps-list tbody tr { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
+    align-items: center; row-gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-1); border-bottom: 1px solid var(--line-soft); }
+  .ps-list tbody tr:last-child { border-bottom: 0; }
+  /* Each count starts with its word here, so they start at the track's
+     left edge: right-aligned, "Traders 4" sat 64px right of "Traders --
+     not asked" in the same column. */
+  .ps-list td { display: block; padding: 0; border: 0; min-width: 0; }
+  .ps-list td.right { text-align: start; }
+  .ps-list td.sticky-col { position: static; max-width: none; background: none; box-shadow: none; }
+  .ps-list td:nth-child(1) { grid-area: 1 / 1 / 2 / -1; justify-self: start; }
+  .ps-list td:nth-child(6) { grid-area: 1 / 1 / 2 / -1; justify-self: end; }
+  .ps-list td:nth-child(2) { grid-area: 2 / 1; }
+  .ps-list td:nth-child(3) { grid-area: 2 / 2; }
+  .ps-list td:nth-child(4) { grid-area: 2 / 3; }
+  .ps-list td:nth-child(5) { grid-area: 2 / 4; }
+  .ps-list td:nth-child(7) { grid-area: 2 / 5; justify-self: end; }
+  .ps-k { display: inline; font-size: var(--fs-sm); color: var(--muted); }
+  /* A count's why drops under it when its track is short, never past it. */
+  .ps-n { flex-direction: row; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-1h); }
+  /* The pill and a newer try side by side at the line's end. */
+  .ps-status { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: flex-end;
+    gap: var(--sp-1) var(--sp-2); }
+}
 @container page (max-width: 560px) {
-  .ps-name { gap: var(--sp-1h); }
-  .ps-name .ps-ca { display: none; }
-  /* The shared 46vw cap cut "SOLANA" by a few pixels: this cell is the
-     whole row's identity and actions, so it gets a little more. */
-  .table-wrap td.sticky-col:has(> .ps-id) { max-width: 54vw; }
+  /* Holders and Traders as wide as their widest row, Good the rest, its
+     figure at the row's end: the three counts line up row to row (D5).
+     No `fr` track here: the token, when and the actions span every
+     column, and an item spanning a flexible track hands it whatever the
+     other spanned tracks do not already hold -- a 1fr Good took 260px and
+     Holders and Traders, given the rest, drew over each other. An `auto`
+     track takes the leftover only after the counts have theirs. */
+  .ps-list tbody { column-gap: var(--sp-3);
+    grid-template-columns: minmax(0, max-content) minmax(0, max-content) auto; }
+  .ps-list td:nth-child(2) { grid-area: 2 / 1 / 3 / -1; }
+  .ps-list td:nth-child(3) { grid-area: 3 / 1; }
+  .ps-list td:nth-child(4) { grid-area: 3 / 2; }
+  .ps-list td:nth-child(5) { grid-area: 3 / 3; justify-self: end; }
+  .ps-list td:nth-child(7) { grid-area: 4 / 1 / 5 / -1; justify-self: stretch; }
+  /* A NEWER TRY THAT DID NOT FINISH TAKES ITS OWN LINE under the token
+     (D5): beside the name, in a 150px column, "last try: provider refused"
+     wrapped to three lines inside a pill that looked broken. */
+  .ps-list tr:has(.contract-attempt) td:nth-child(6) { grid-area: 2 / 1 / 3 / -1; justify-self: start; }
+  .ps-list tr:has(.contract-attempt) .ps-status { justify-content: flex-start; }
+  .ps-list tr:has(.contract-attempt) td:nth-child(2) { grid-area: 3 / 1 / 4 / -1; }
+  .ps-list tr:has(.contract-attempt) td:nth-child(3) { grid-area: 4 / 1; }
+  .ps-list tr:has(.contract-attempt) td:nth-child(4) { grid-area: 4 / 2; }
+  .ps-list tr:has(.contract-attempt) td:nth-child(5) { grid-area: 4 / 3; }
+  .ps-list tr:has(.contract-attempt) td:nth-child(7) { grid-area: 5 / 1 / 6 / -1; }
+  .ps-list .ps-acts > button { flex: 1 1 0; }
+  .ps-list .ps-acts { display: flex; }
 }
 /* The every-scan-failed read failing, said as the partial read it is. */
 .attention-partial { margin-top: var(--sp-1); }
+/* The rest of what the scan's Top traders count counts, under the walk's
+   own table (the rd-discovery review, D2): a hairline, a title, one line. */
+.tt-others { margin-top: var(--sp-5); padding-top: var(--sp-4); border-top: 1px solid var(--line-soft);
+  display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
+.tt-others-title { margin: 0; font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--text); }
+.tt-others > p { margin: 0; }
 .attention-more > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--dim);
   margin-bottom: var(--sp-2); }
 /* STATUS FIRST (the Track D review, after 165.jpg): what needs a person,
@@ -1809,9 +1934,97 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
 /* What refuses a scan NOW, once above Needs attention's tiles. */
 .attention-now { display: flex; flex-direction: column; gap: var(--sp-1); margin-bottom: var(--sp-2); }
 /* Which result the workspace is showing: the newest saved one on a plain
-   visit, or the one asked for. */
-.result-overline { margin: var(--sp-2) 0 2px; font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
-  letter-spacing: normal; color: var(--muted); }
+   visit, or the one asked for -- the section's own heading now (the
+   redesign: one section of cards, not an overline over a strip). */
+.result-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--sp-3);
+  margin: var(--sp-2) 0 var(--sp-4); }
+.result-overline { margin: 0; font-size: var(--fs-xl); font-weight: var(--fw-semibold); text-transform: none;
+  letter-spacing: var(--ls-title); color: var(--text); line-height: var(--lh-tight); }
+.result-sub { font-size: var(--fs-label); color: var(--muted); }
+.result-notices:empty { display: none; }
+.result-notices > .outcome-notice:last-child, .result-notices > p:last-child { margin-bottom: var(--gap); }
+
+/* THE RESULT, MAIN + SIDE (the redesign brief, 2026-10-15): the token card
+   and what the scan found in a side column FIRST -- what was scanned, then
+   who is good in it -- the good wallets as cards beside them. Side by side
+   from a 1040px content column (a container query), stacked below it, the
+   two side cards then sharing a row while there is room for both. */
+.result { min-width: 0; }
+.page-grid.result-grid { margin-bottom: var(--gap); }
+@container page (min-width: 1040px) {
+  .page-grid.result-grid { grid-template-columns: minmax(300px, 340px) minmax(0, 1fr); }
+}
+.result-side { display: grid; gap: var(--gap); align-items: start;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
+.result-side > .card, .result-main > .panel, .result-main > .card { margin-bottom: 0; }
+.token-card { display: flex; flex-direction: column; gap: var(--sp-3); }
+.tc-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--sp-2); }
+.tc-status { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1h); }
+.tc-name { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--sp-2); min-width: 0; }
+.tc-symbol { margin: 0; font-size: var(--fs-num); font-weight: var(--fw-bold); color: var(--text);
+  letter-spacing: var(--ls-title); line-height: var(--lh-tight); overflow-wrap: anywhere; }
+.token-card .addr { margin: 0; }
+.tc-walk { margin: 0; color: var(--dim); }
+/* The market the scan read: label over figure, two by two, ON the card --
+   a hairline above, never a box per figure ("no cards inside cards"). */
+.tc-figs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-4) var(--sp-5);
+  margin: 0; padding: var(--sp-4) 0; border-block: 1px solid var(--line-soft); }
+.tc-figs > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.tc-figs dt { font-size: var(--fs-label); color: var(--muted); }
+.tc-figs dd { margin: 0; font-size: var(--fs-xl); font-variant-numeric: tabular-nums;
+  line-height: var(--lh-tight); }
+.tc-figs dd b { font-weight: var(--fw-bold); color: var(--text); letter-spacing: var(--ls-title); }
+.tc-figs dd .muted { font-size: var(--fs-md); }
+.tc-meta { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-2);
+  color: var(--muted); }
+.tc-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.tc-actions > button { flex: 1 1 120px; }
+/* What the scan found: a LIST of four counts -- what each counts and its
+   basis on the left, the figure on the right, a hairline between -- and the
+   way to every wallet under it. */
+.found-card { display: flex; flex-direction: column; }
+.found-list { margin: 0; display: flex; flex-direction: column; }
+.fl-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
+  padding: var(--sp-3) 0; border-top: 1px solid var(--line-soft); }
+.fl-row:first-child { border-top: 0; padding-top: 0; }
+.fl-row > dt { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fl-label { font-size: var(--fs-base); font-weight: var(--fw-medium); color: var(--text); }
+.fl-basis { font-size: var(--fs-xs); color: var(--muted); line-height: 1.4; overflow-wrap: break-word; }
+.fl-value { margin: 0; flex: none; font-size: var(--fs-num); font-weight: var(--fw-bold); color: var(--text);
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-title); line-height: var(--lh-tight); }
+.fl-value.muted { color: var(--muted); font-weight: var(--fw-regular); }
+.found-more { width: 100%; margin-top: var(--sp-3); }
+.play-none { margin: 0; }
+.token-card > .refused-now { margin: 0; font-size: var(--fs-sm); color: var(--dim);
+  line-height: var(--lh-base); }
+/* Every wallet from the scan: ONE full-width quiet bar under the result,
+   the lists inside it. */
+.run-more-anchor > details.run-more { margin: 0 0 var(--gap); }
+.run-more-anchor > details.run-more > summary { width: auto; padding: var(--sp-3) var(--sp-5);
+  border-radius: var(--r-pop); border-color: var(--line-soft); background: var(--panel);
+  box-shadow: var(--shadow); color: var(--dim); font-weight: var(--fw-medium); }
+.run-more-anchor > details.run-more[open] > summary { margin-bottom: var(--gap); }
+
+/* NEEDS ATTENTION, FOLDED INTO PREVIOUSLY SCANNED'S STATUS (the redesign
+   brief: "not a separate wall"): one status bar -- the count, a pill per
+   severity, what refuses a scan now -- that opens to the list. */
+.attention-fold { margin: 0 0 var(--sp-4); }
+.attention-fold > summary { display: flex; align-items: center; gap: var(--sp-2); cursor: pointer;
+  list-style: none; padding: var(--sp-3) var(--sp-4); border-radius: var(--r-pop);
+  background: var(--panel-2); border: 1px solid var(--line-soft); }
+.attention-fold > summary::-webkit-details-marker { display: none; }
+.attention-fold > summary::after { content: "▾"; margin-left: auto; color: var(--muted);
+  transition: transform var(--dur-fast) var(--ease-out); }
+.attention-fold[open] > summary::after { transform: rotate(180deg); }
+.attention-fold > summary:hover { border-color: var(--line-strong); }
+.attention-line { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2);
+  min-width: 0; }
+.attention-line > b { color: var(--text); }
+.attention-line-now { font-size: var(--fs-sm); color: var(--dim); }
+.attention-body { display: flex; flex-direction: column; gap: var(--sp-3); padding-top: var(--sp-3); }
+.attention-body > .attention-now, .attention-body > .attention-sev { margin-bottom: 0; }
+.attention-note { margin: 0; font-size: var(--fs-sm); color: var(--muted); line-height: var(--lh-base); }
 
 /* ------------------------------------------------------------------- gate */
 
@@ -2083,14 +2296,44 @@ table.compare tr.group td { padding-top: 14px; }
 /* --- wallet discovery --------------------------------------------------- */
 /* Wraps rather than running off the side of a phone: the address field wants
    220px and the row is narrower than that once the chain select is in it. */
-.discover-input { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.discover-input input { flex: 1 1 220px; height: var(--control-h-lg); padding: 0 12px;
+/* THE SCAN HERO (the redesign brief, 2026-10-15): the page's primary
+   action, a step forward from the cards under it -- a soft accent wash in
+   its corner -- with chain, contract and Scan as ONE row of labelled fields
+   (172.jpg), the contract field taking the width. */
+.scan-hero > .panel { background: radial-gradient(130% 150% at 100% 0%, var(--accent-soft), transparent 58%),
+  var(--panel); border-color: var(--line); }
+/* A GRID, not a wrapping row (the rd-discovery review, D8): at 1024 the
+   wrapping row dropped Scan contract to a line of its own under the chain,
+   away from the field it acts on. The contract takes what chain and Scan
+   leave; under 720px the chain goes above, the button stays beside it. */
+.discover-input.lfields { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--sp-3) var(--sp-4); align-items: end; }
+.discover-input .lfield > :is(select, input) { height: var(--control-h-lg); }
+.scan-chain > select { min-width: 180px; }
+.scan-ca { min-width: 0; }
+.discover-input input { width: 100%; padding: 0 14px;
   font-size: var(--fs-base); font-family: var(--font-mono); }
-.discover-input select { height: var(--control-h-lg); padding: 0 32px 0 12px; font-size: var(--fs-md); }
-.discover-input button { height: var(--control-h-lg); }
-/* The scan mode under the input: one row, wrapping on a phone. */
-.discover-mode { display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
-  margin-top: 10px; }
+/* A placeholder is words, not an address: the body font until one is typed. */
+.discover-input input:placeholder-shown { font-family: var(--font); }
+.discover-input select { padding: 0 32px 0 12px; font-size: var(--fs-md); }
+.discover-input button.scan-go { height: var(--control-h-lg); padding: 0 var(--sp-6); flex: none;
+  font-size: var(--fs-base); }
+/* What to find, under the row: the Find pills as a labelled field (the
+   word above the track), the pool rule beside them. */
+.discover-mode { display: flex; gap: var(--sp-3) var(--sp-6); align-items: flex-end; flex-wrap: wrap;
+  margin-top: var(--sp-4); }
+.discover-mode > .filter-group { flex-direction: column; align-items: flex-start; gap: 6px; }
+.discover-mode > .filter-group > label { font-size: var(--fs-label); font-weight: var(--fw-medium);
+  color: var(--dim); text-transform: none; letter-spacing: normal; line-height: var(--lh-tight); }
+.pool-rule { flex: 1 1 280px; padding-bottom: 7px; line-height: var(--lh-base); }
+@container page (max-width: 720px) {
+  .discover-input.lfields { grid-template-columns: minmax(0, 1fr) auto; }
+  .scan-chain { grid-column: 1 / -1; }
+}
+@container page (max-width: 560px) {
+  .discover-input.lfields { grid-template-columns: minmax(0, 1fr); }
+  .scan-chain > select { width: 100%; }
+}
 /* Three long modes never fit one row on a phone, and a strip that scrolls
    hid "Top traders only" past the panel edge with nothing saying so
    (qa-discovery M5). On a narrow page they STACK, the label above -- the
@@ -2105,7 +2348,7 @@ table.compare tr.group td { padding-top: 14px; }
    cutting its reason mid-word at 375 (M5). */
 .not-offered { margin: 6px 0 0; }
 .not-offered .chain-note { white-space: normal; height: auto; min-height: 24px;
-  padding: 2px 8px; border-radius: var(--r-md); }
+  padding: 2px 8px; border-radius: var(--r-md); font-size: var(--fs-sm); letter-spacing: normal; }
 .discovery-outcome { margin: 0 0 6px; }
 /* A scan line's meta: phrases that wrap whole, set apart by space alone --
    a drawn "·" started the wrapped line on a phone (L2). */
@@ -2187,25 +2430,44 @@ table.compare tr.group td { padding-top: 14px; }
 .has-tip { text-decoration: underline dotted; text-underline-offset: 2px; cursor: help; }
 /* A holder scan's counts as one funnel sentence over the details (M8). */
 .run-funnel { margin: 0 0 var(--sp-3); font-size: var(--fs-md); line-height: var(--lh-base); }
-/* A run's good wallets (qa-discovery M6): the reason and a member's lapse
-   are the point of the section, so they wrap in full here -- the shared
-   two-line clamp cut "no longer meets the rule since Oct 15: lifetime
-   PROMISING, under..." mid-sentence. On a narrow page the tables give way
-   to one list (figure, Track, then why), never a table behind sideways
-   scrolling. */
+/* A run's good wallets (qa-discovery M6): a member's lapse is the point of
+   the section, so it wraps in full here -- the shared two-line clamp cut
+   "no longer meets the rule since Oct 15: lifetime PROMISING, under..."
+   mid-sentence. EACH GOOD WALLET IS A TILE at every width (the redesign,
+   2026-10-15): wallet and how it was found, its figure, why it qualified
+   in one line (two at most; the whole reason on hover), Track and Open --
+   the table and its phone-only list are gone. */
 .play-good .stack > .small { white-space: normal; max-width: 48ch; }
 .play-good .gw-warn { display: block; -webkit-line-clamp: unset; overflow: visible; max-width: 48ch; }
-.play-good-cards { display: none; list-style: none; margin: 0; padding: 0; }
-.play-good-cards > li { display: flex; flex-direction: column; gap: var(--sp-1);
-  padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-soft); min-width: 0; }
-.play-good-cards > li:last-child { border-bottom: 0; }
-.pg-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-3); }
-.pg-fig { display: inline-flex; align-items: baseline; gap: var(--sp-2); }
-.pg-track { margin-left: auto; }
-@container page (max-width: 640px) {
-  .play-good-table { display: none; }
-  .play-good-cards { display: flex; flex-direction: column; }
-}
+.play-div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px var(--sp-1);
+  margin: var(--sp-4) 0 var(--sp-3); font-size: var(--fs-base); font-weight: var(--fw-semibold);
+  color: var(--text); }
+.play-div-n { color: var(--dim); font-weight: var(--fw-medium); }
+.play-both { margin: calc(-1 * var(--sp-2)) 0 var(--sp-3); }
+.play-grid { list-style: none; margin: 0 0 var(--sp-2); padding: 0; display: grid; gap: var(--sp-3);
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); }
+/* A raised surface on the card (--panel-2, the tile token), no drawn box:
+   surfaces, not borders. */
+.play-tile { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0;
+  padding: var(--sp-4) var(--sp-5); background: var(--panel-2); border: 0;
+  border-radius: var(--r-lg); }
+.play-top { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--sp-1h) var(--sp-2); min-width: 0; }
+.play-src { display: inline-flex; flex-wrap: wrap; gap: var(--sp-1); }
+/* A named wallet's short address at the small size (D6: 10.6-11.9px). */
+.play-top .wl-addr { font-size: var(--fs-sm); }
+.play-fig { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.play-fig-label { font-size: var(--fs-xs); color: var(--muted); }
+.play-fig-row { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
+.play-fig-row > .stack > b, .play-fig-val { font-size: var(--fs-xl); font-weight: var(--fw-bold);
+  letter-spacing: var(--ls-title); font-variant-numeric: tabular-nums; color: var(--text); }
+.play-ret { font-size: var(--fs-base); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
+.play-tile .play-why > .small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; max-width: none; color: var(--dim); }
+.play-acts { display: flex; gap: var(--sp-2); margin-top: auto; }
+.play-acts > :is(button, .button-link) { flex: 1 1 0; justify-content: center;
+  height: var(--control-h-sm); }
 
 /* --- rule cards (§31) --------------------------------------------------- */
 /* One rule per card rather than a table: each is a sentence to read. A
@@ -3256,7 +3518,7 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
 .wd-menu-k { font-size: var(--fs-xs); color: var(--muted); min-width: 64px; }
 
 /* A figure from the scan rather than RayTrack's ledger (Discovery, .186). */
-.src-tag { color: var(--muted); vertical-align: 1px; }
+.src-tag { color: var(--muted); vertical-align: 1px; font-size: var(--fs-xs); }
 
 /* ------------------------------------------------- workspace tabs (Part 3) */
 

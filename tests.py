@@ -14902,11 +14902,16 @@ def test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it():
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
     # 2026-10-15, the Discovery adoption: the shared PageHeader leads.
     body = page[page.index("      <PageHeader\n"):]
+    # 2026-10-15 (redesign_brief.md, the Discovery restructure): Needs
+    # attention is no longer a panel of its own between the result and the
+    # history -- "needs-attention items fold into the job / history status,
+    # not a separate wall" -- so it is a fold at the top of Previously
+    # scanned, its JobFailures inside it; the job card's Review opens it.
     marks = ['<PageHeader', 'title="Scan a contract"', '<Segmented label="Find"',
              # the qa-discovery audit (L1): an ended job is the "Last job"
              'Top traders: {num(vocab.pool.default)}', '? "Scan progress" : "Last job"',
-             "<JobProgress", "ref={resultsRef}", "<PlayGoodWallets",
-             'title="Needs attention"', "<JobFailures", 'title="Previously scanned"']
+             "<JobProgress", "<JobFigures", "ref={resultsRef}", "<TokenCard", "<PlayGoodWallets",
+             'title="Previously scanned"', 'className="attention-fold"', "<JobFailures"]
     at = [body.find(m) for m in marks]
     check("the workspace reads top to bottom: purpose, configure (mode and the "
           "pool rule in a line), progress, the result (good wallets first), "
@@ -14954,8 +14959,19 @@ def test_owner_discovery_is_one_workspace_in_the_order_a_person_works_it():
     check("an error body reaches the page (the refused press's outcome)",
           ("readonly body?: Record<string, unknown>" in api,
            "throw new ApiError(detail, res.status, body)" in api), (True, True))
+    # 2026-10-15 (redesign_brief.md): the job's four figures are SummaryTiles
+    # in a KPI row under its card (`JobFigures`, "no cards inside cards"),
+    # so `.job-stat-value` went with the boxes; the restructure's own
+    # pieces -- the hero, the result's side cards, the good-wallet tiles and
+    # the attention fold -- join the list. Later the same day the found
+    # counts became a list (`found-list`, no boxes inside the card) and the
+    # history a compact table (`ps-list`).
     missing = [c for c in ("job-card", "job-timeline", "job-axis", "job-chip",
-                           "job-stats", "job-stat-value", "outcome-notice",
+                           "job-stats", "job-head", "scan-hero", "result-grid",
+                           "token-card", "found-card", "found-list", "fl-row", "play-grid",
+                           "ps-list", "ps-n", "ps-acts",
+                           "play-tile", "attention-fold", "attention-line",
+                           "ps-status", "outcome-notice",
                            "refused-now", "form-state", "attention-partial",
                            "tech-details", "attention",
                            "attention-item", "attention-retry", "progress-stack",
@@ -15353,8 +15369,11 @@ def test_review_trackd_needs_attention_claims_only_what_each_row_says():
     more than the rows: each row says whether a saved result was kept."""
     import io
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
-    panel = page[page.index('<Panel title="Needs attention"'):]
-    panel = panel[:panel.index(">")]
+    # 2026-10-15 (redesign_brief.md, the Discovery restructure): Needs
+    # attention is a fold in Previously scanned now, its note the first line
+    # inside it -- the panel and its header note are gone.
+    panel = page[page.index('<details className="attention-fold"'):]
+    panel = panel[:panel.index("</p>")]
     check("the note says what each row says, never that every result was kept",
           ("the saved result of each is kept" in panel,
            "whether a saved result was kept" in panel), (False, True))
@@ -16001,6 +16020,123 @@ def test_ux_discovery_adopts_the_shared_header_state_blocks_and_bars():
            if not re.search(r"\." + c + r"(?![\w-])", css)], [])
 
 
+def test_redesign_discovery_is_a_scanning_workspace_not_the_old_layout_restyled():
+    """The visual redesign override (redesign_brief.md, owner 2026-10-15):
+    "Stop making only incremental styling changes ... Make visible
+    structural changes to the actual pages." Discovery was the foundation's
+    look on the old composition: a form panel, a job box holding four boxes,
+    a one-line result strip over a table of good wallets with a phone-only
+    copy, a Needs attention wall, then a plain history table. Now: the scan
+    configuration is the HERO (chain, contract and Scan on one row of
+    labelled fields, Find and the pool rule under it); the job is a Mission
+    Control card with its four figures as a KPI row of cards UNDER it; the
+    result is a token card and what the scan found BESIDE the good wallets
+    as tiles, every wallet one click away; the history is a compact table
+    (token, when, holders / traders / good, a status pill, Open / Rescan),
+    and needs attention is folded into its status. The
+    behaviour stays: the one poll, saved results, outcome sentences, a
+    refusal now said as words where its greyed Rescan is."""
+    import io
+    import re
+    page = _tsx_code("dashboard/web/src/pages/Discovery.tsx")
+    tsx = _tsx_code("dashboard/web/src/components/ScanProgress.tsx")
+    css = _css_code()
+    check("the hero: chain, contract and the primary Scan as labelled fields "
+          "on one row; Find as a labelled field under it",
+          ('<div className="scan-hero">' in page,
+           '<div className="discover-input lfields">' in page,
+           '<label className="lfield scan-chain">' in page,
+           '<label className="lfield scan-ca">' in page,
+           'className="primary scan-go"' in page,
+           bool(re.search(r"\.discover-mode > \.filter-group \{[^}]*flex-direction: column", css))),
+          (True,) * 6)
+    jp = tsx[tsx.index("export function JobProgress("):tsx.index("export function JobFigures(")]
+    jf = tsx[tsx.index("export function JobFigures("):]
+    jf = jf[:jf.index("\n}\n")]
+    check("mission control: the job is the panel's own content (no box in the "
+          "card) and its four figures are a KPI row of cards under it",
+          ("scan-progress job-card" in jp, "<SummaryTile" in jp, "function JobStat(" in tsx,
+           jf.count("<SummaryTile"), "<SummaryRow" in jf,
+           "{showJob && job && <JobFigures job={job} skew={skew} />}" in page,
+           bool(re.search(r"\.job-chip::before \{[^}]*currentColor", css))),
+          (False, False, False, 4, True, True, True))
+    check("an ended job with failures offers Review, which opens the folded list",
+          ("!live && attention > 0 && onReview" in jp,
+           "onReview={openAttention}" in page,
+           "onOpen={openAttention}" in page,
+           "if (foldRef.current) foldRef.current.open = true;" in page), (True,) * 4)
+    res = page[page.index('<section className="result"'):page.index('<details className="run-more">')]
+    check("the result: the token card and what the scan found BESIDE the good "
+          "wallets (side first), every wallet one click away",
+          ("<TokenCard" in res, "<FoundCard" in res, "<PlayGoodWallets" in res,
+           res.index("<TokenCard") < res.index("<PlayGoodWallets"),
+           "onShowEvery={showEvery}" in res,
+           bool(re.search(r"\.page-grid\.result-grid \{ grid-template-columns: minmax\(300px, 340px\) "
+                          r"minmax\(0, 1fr\); \}", css))),
+          (True,) * 6)
+    tc = page[page.index("function TokenCard("):]
+    tc = tc[:tc.index("\n}\n")]
+    check("the token card: its market as the scan read it (unrecorded said, "
+          "never 0), and a Rescan refused now greyed WITH the refusal in words",
+          ('typeof v === "number"' in tc, ">not recorded</span>" in tc, "?? 0" in tc,
+           "disabled={busy || !!refused}" in tc,
+           "{refused && !refusalSaid && <RefusedNow b={refused} />}" in tc,
+           "refused={refusedRun} rescanWhy={rescanWhy}" in page,
+           # said ONCE on the screen: not again under a notice that says it
+           "refusalSaid={refusalSaid}" in page and "const refusalSaid = !!refusedRun && (" in page),
+          (True, True, False, True, True, True, True))
+    fc = page[page.index("function FoundCard("):]
+    fc = fc[:fc.index("\n}\n")]
+    # 2026-10-15, later the same day: the four counts are a LIST on the card
+    # (`found-list`), not four boxes inside it, and the check's 0 traders
+    # for a notable-only run or a walk still queued is a dash with its why.
+    check("what the scan found: a list of counts, a count it never recorded "
+          "a dash with its why, never 0; a walk still going or not asked for "
+          "says so",
+          ('v == null ? "—" : num(v)' in fc, "?? 0" in fc, '"still being walked"' in fc,
+           '"not asked for"' in fc, "chk?.good ?? null" in fc,
+           '<dl className="found-list">' in fc, 'className="ft"' in fc,
+           'chk?.mode === "notable" || (walking && !counted) ? null : counted' in fc),
+          (True, False, True, True, True, True, False, True))
+    pg = page[page.index("function PlayGoodWallets("):]
+    pg = pg[:pg.index("\nfunction ")]
+    check("the good wallets: one tile shape at every width -- how it was found, "
+          "Track and Open on each",
+          ("<Table" in pg, '<li key={`${c}:${g.wallet}`} className="play-tile">' in pg,
+           '"Top trader" : "Notable holder"' in pg, '<TrackButton chain={c} address={g.wallet} label="Track" />' in pg),
+          (False, True, True, True))
+    prev = page[page.index('title="Previously scanned"'):]
+    # 2026-10-15, later the same day (the brief: "SCAN HISTORY: a clear
+    # compact table (symbol + short CA + chain, when, holders / traders /
+    # good counts, status pill, Rescan)"): the rows-as-cards pass was 90px a
+    # contract with no trader or good count; now one compact row each, its
+    # counts the run's own wallet check (`found`,
+    # `test_redesign_discovery_history_counts_are_the_runs_wallet_check`).
+    check("the history: a compact table -- token, when, holders / traders / "
+          "good, a status pill on every row, Open / Rescan -- with needs "
+          "attention FOLDED into its status, no panel of its own",
+          ('variant="cards"' in prev, '<span key="s" className="ps-status">' in prev,
+           '"Last scanned", "Holders", "Traders", "Good", "Status", ""]' in prev,
+           "{k(\"Traders\")}<b>{num(f.traders)}</b>" in prev,
+           "unknown(\"Traders\", f.traders_why," in prev,
+           "!f || f.good == null ? unknown(\"Good\", noCount" in prev,
+           '<Panel title="Needs attention"' in page,
+           prev.index('className="attention-fold"') < prev.index("<Table"),
+           "<AttentionLine items={attention} now={nowBlocked}" in prev),
+          (False, True, True, True, True, True, False, True, True))
+    check("the token card's figures and the found counts sit ON their cards "
+          "-- no box per figure (no cards inside cards); a scan being read is "
+          "a line of the job's card",
+          (bool(re.search(r"\.tc-figs > div \{[^}]*background", css)),
+           bool(re.search(r"\.fl-row \{[^}]*border-top: 1px solid var\(--line-soft\)", css)),
+           bool(re.search(r"\.mission \.progress-stack > \.scan-progress \{ background: none; border: 0;", css))),
+          (False, True, True))
+    raw = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("still ONE poll on the page: the queue read (and the walk panel's "
+          "own, only while a walk moves)",
+          (raw.count('useLive<QueueState>("/discovery/queue"'), raw.count("useLive<")), (1, 2))
+
+
 def test_qa_discovery_h1_a_top_candidate_card_holds_its_own_actions():
     """The qa-discovery visual audit (2026-10-15), H1/H2: each Top candidates
     card drew the full WalletActions row -- open, track, candidate, watcher,
@@ -16271,36 +16407,145 @@ def test_qa_discovery_m4_the_scan_form_opens_on_a_chain_that_can_scan():
     check("M5: on a narrow page the modes stack instead of scrolling out of sight",
           bool(m5 and "flex-direction: column" in m5.group(1)), True)
     panel = page.split("function PlayGoodWallets", 1)[1].split("\nfunction ", 1)[0]
+    # 2026-10-15 (redesign_brief.md, the Discovery restructure): the good
+    # wallets are TILES at every width -- the table and its phone-only list
+    # (M6's answer) are one shape now, so there is no table to hide on a
+    # phone and no 640px rule hiding one.
     check("M6: a run's good wallets say the reason once, the warning in full, "
-          "and a phone gets a list, not a table behind sideways scrolling",
+          "and every width gets the same tiles, never a table behind sideways scrolling",
           ("const said = !!word && !!g.why && g.why.toLowerCase().startsWith(word);" in panel,
            panel.count('<div className="play-good-table">'), panel.count("{cards("),
            bool(re.search(r"\.play-good \.gw-warn \{[^}]*-webkit-line-clamp: unset", css)),
-           bool(re.search(r"@container page \(max-width: 640px\) \{\s*\.play-good-table "
-                          r"\{ display: none; \}", css))),
-          (True, 2, 2, True, True))
+           "play-good-table" in css, "<Table" in panel),
+          (True, 0, 2, True, False, False))
     sv = _tsx_code("dashboard/web/src/components/StoredVerdict.tsx")
     check("M8: two verdict axes on the same word are one chip; a good wallet's "
           "label is not said again before a reason that starts with it; the "
           "scan's counts are one funnel line, not seven tiles",
           ("{v.trader_quality && !same && (" in sv,
-           "reason.toLowerCase().startsWith(String(raw)" in page,
+           # 2026-10-15, the rd-discovery review (D3): the fold's Wallet
+           # check no longer names the good wallets, so the rule lives where
+           # they are named -- the tiles the result leads with.
+           "const said = !!word && !!g.why && g.why.toLowerCase().startsWith(word);" in page,
            '<p className="run-funnel">' in page, '<Kpi label="Discarded"' in page),
           (True, True, True, False))
     prev = page[page.index('title="Previously scanned"'):]
     prev = prev[:prev.index("const TT_MOVING")]
-    check("M12: Previously scanned pins the contract with its Open and Rescan, "
-          "so the only actions never sit behind 'N more columns'",
+    # 2026-10-15 (redesign_brief.md, the history as "a clear compact
+    # table"; SUPERSEDES the same day's rows-as-cards, which pinned Open and
+    # Rescan under the contract): the actions are the row's own last
+    # column, and where seven columns do not fit the SAME rows restack in
+    # CSS (`.ps-list`, a container query) -- the actions on the row, never
+    # behind a sideways scroll, and no row drawn twice.
+    check("M12: Previously scanned never hides its only actions behind 'N "
+          "more columns': a compact table whose rows restack when narrow",
           ("stickyFirst" in prev, '<span key="t" className="ps-id">' in prev,
-           '<span className="ps-acts">' in prev,
-           '"Last scanned", "Top wallets", "Scans", "By"]' in prev,
-           '<span key="o" className="row">' in prev),
-          (True, True, True, True, False))
+           '<span key="a" className="ps-acts">' in prev,
+           '"Last scanned", "Holders", "Traders", "Good", "Status", ""]' in prev,
+           'variant="cards"' in prev, '<div className="ps-list"><Table' in prev,
+           # 2026-10-15, the rd-discovery review (D1): the body is no
+           # longer a block -- it is the grid every row shares
+           # (`test_review_rd_discovery_history_rows_share_one_set_of_columns`).
+           bool(re.search(r"@container page \(max-width: 940px\) \{\s*\.ps-list :is\(table, "
+                          r"thead, thead tr\) \{ display: block; \}", css)),
+           "ps-mini" in prev),
+          (True, True, True, True, False, True, True, False))
     check("M5: the not-offered chip wraps rather than cutting its reason",
           ('className="muted small not-offered"' in page,
            bool(re.search(r"\.not-offered \.chain-note \{[^}]*white-space: normal", css))),
           (True, True))
 
+
+
+def test_review_rd_discovery_history_rows_share_one_set_of_columns():
+    """The rd-discovery review (2026-10-15), D1 and D5. Below 940px each
+    history row became ITS OWN grid with `auto` columns, so the counts no
+    longer lined up: at 1024 the Holders figure started at x=585 ($ALFA),
+    521, 433 and 446 -- a 152px swing -- and Good between 680 and 753, a
+    ragged list where the brief asked for "a clear compact table". On a
+    phone the status cell was capped at 150px beside the name, so "last
+    try: provider refused" wrapped to three lines inside its pill.
+
+    Now the BODY is the grid and every row a subgrid of it (one set of
+    column tracks), the token and its pill span every track (neither sizes
+    a column), and on a phone a newer try takes its own line."""
+    import io
+    import re
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    narrow = css.split("@container page (max-width: 940px) {\n  .ps-list", 1)[1]
+    narrow = narrow.split("\n}\n", 1)[0]
+    phone = css.split("@container page (max-width: 560px) {\n  /* Holders and Traders", 1)[1]
+    phone = phone.split("\n}\n", 1)[0]
+    check("D1: the body is the grid, and each row a subgrid of it",
+          (bool(re.search(r"\.ps-list tbody \{ display: grid;[^}]*grid-template-columns:", narrow)),
+           bool(re.search(r"\.ps-list tbody tr \{[^}]*grid-column: 1 / -1; "
+                          r"grid-template-columns: subgrid;", narrow))),
+          (True, True))
+    check("D1: no row has columns of its own (auto tracks per row were the drift)",
+          ("grid-template-areas" in narrow + phone,
+           bool(re.search(r"tbody tr \{[^}]*grid-template-columns: (?!subgrid)", narrow + phone))),
+          (False, False))
+    # An item spanning a flexible track hands it what the other spanned
+    # tracks do not hold: on a phone, where when and the actions span every
+    # column, a 1fr Good took 260px and Holders and Traders drew over each
+    # other (the fix's own QA). At 1024 "when" is the one fr track (an auto
+    # one grew with the counts and wrapped Traders), never a count's.
+    check("D1: the phone's shared columns have no fr track; the narrow ones "
+          "only the when column's",
+          ([re.search(r"\.ps-list tbody \{[^}]*\}", x).group(0).count("fr")
+            for x in (narrow, phone)],
+           "grid-template-columns: minmax(9rem, 1fr) minmax(0, max-content) "
+           "minmax(0, max-content) max-content max-content;" in narrow),
+          ([1, 0], True))
+    check("D1: the token and its pill span every track, so neither sizes a column",
+          (".ps-list td:nth-child(1) { grid-area: 1 / 1 / 2 / -1;" in narrow,
+           ".ps-list td:nth-child(6) { grid-area: 1 / 1 / 2 / -1; justify-self: end; }" in narrow),
+          (True, True))
+    check("D1: the counts and the actions each own a shared track on line two",
+          [f".ps-list td:nth-child({n}) {{ grid-area: 2 / {c}" in narrow
+           for n, c in ((2, 1), (3, 2), (4, 3), (5, 4), (7, 5))], [True] * 5)
+    check("D5: on a phone the counts share tracks too, and a newer try takes "
+          "its own line -- no 150px status column",
+          ("grid-template-columns: minmax(0, max-content) minmax(0, max-content) auto;" in phone,
+           ".ps-list tr:has(.contract-attempt) td:nth-child(6) { grid-area: 2 / 1 / 3 / -1;" in phone,
+           "max-width: 150px" in css.split(".ps-list table {", 1)[1].split(".attention-partial", 1)[0]),
+          (True, True, False))
+
+
+def test_review_rd_discovery_scan_stays_beside_its_contract_and_is_the_only_primary():
+    """The rd-discovery review (2026-10-15), D8 and D6. At 1024 the scan
+    hero's wrapping row dropped "Scan contract" to a line of its own under
+    the chain select, away from the contract it acts on; idle, with that
+    button greyed for an empty field, the history's blue "Rescan all · N"
+    was the strongest button on the page. And the smallest text on the
+    page -- the history's short addresses (11.28px), a named wallet's
+    address (10.6-11.9px), the "Not offered here" note (11px) -- sat under
+    the brief's 12.5px small size."""
+    import io
+    import re
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("D8: Scan stays beside the contract it acts on -- one grid row with "
+          "the chain on a wide page, the chain above them under 720px, "
+          "stacked only on a phone",
+          (bool(re.search(r"\.discover-input\.lfields \{ display: grid; "
+                          r"grid-template-columns: auto minmax\(0, 1fr\) auto;", css)),
+           bool(re.search(r"@container page \(max-width: 720px\) \{\s*\.discover-input\.lfields "
+                          r"\{ grid-template-columns: minmax\(0, 1fr\) auto; \}", css)),
+           ".scan-ca { flex: 1 1 340px; }" in css),
+          (True, True, False))
+    prev = page[page.index('title="Previously scanned"'):]
+    check("D8: the scan hero holds the page's one primary button; Rescan all "
+          "is the history's secondary",
+          ('className="primary scan-go"' in page,
+           '<button className="primary" disabled={queueBusy || allListed + allFailed === 0}' in prev,
+           "<button disabled={queueBusy || allListed + allFailed === 0}" in prev),
+          (True, False, True))
+    check("D6: the short addresses and the chain note at the small size",
+          (".ps-sub > .mono { font-size: var(--fs-sm); }" in css,
+           ".play-top .wl-addr { font-size: var(--fs-sm); }" in css,
+           bool(re.search(r"\.not-offered \.chain-note \{[^}]*font-size: var\(--fs-sm\)", css))),
+          (True, True, True))
 
 def test_owner_rescan_all_is_one_resumable_job_with_live_progress():
     """Owner, 2026-10-14 master prompt, 3.3-3.4: a visible Rescan all that
@@ -20799,6 +21044,144 @@ def test_owner_a_wallet_found_as_holder_and_trader_is_read_and_judged_once():
                          (G,))), (1, 1))
 
 
+def test_redesign_discovery_history_counts_are_the_runs_wallet_check():
+    """The visual redesign override (redesign_brief.md, 2026-10-15): Discovery's
+    scan history is a compact table with "holders / traders / good counts" per
+    contract. Those counts are the contract's run's OWN wallet check
+    (`run_check`) -- batched for the page (`_attach_found_counts`), never a
+    second reading that could disagree with the latest result's card beside
+    it. A trader count the walk has not answered is None WITH its why (still
+    being walked, not asked for), never 0; a failed verdict read attaches
+    nothing, never "none good"."""
+    from services import top_traders_queue as Q
+    from services import wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+
+    def rows():
+        return {r["token"]: r for r in wd.recent_contracts(limit=20)["rows"]}
+
+    def of_check(run_id):
+        c = wd.run_check(run_id)
+        return {"holders": c["by_role"]["holders"]["found"],
+                "traders": c["by_role"]["traders"]["found"], "good": c["good"]}
+    row = rows()["GoodTok" + "k" * 37]
+    check("the contract's counts are its run's wallet check: 6 kept holders, "
+          "2 top traders, 1 good (found both ways, counted once)",
+          (row["found"], of_check(rid)),
+          ({"holders": 6, "traders": 2, "good": 1, "traders_why": None},
+           {"holders": 6, "traders": 2, "good": 1}))
+    tok2 = "WalkTok" + "q" * 37
+    r2 = wd.start_run("solana", tok2, source="DASHBOARD")
+    wd.analyse("solana", tok2, [{"address": w["G"], "labels": [], "usd": 5_000.0,
+                                 "rank": 1, "scan": {"worth_usd": 300_000}}],
+               run_id=r2, queue_history=False, extra_stages={"scan_mode": "both"})
+    Q.enqueue(r2, "solana", tok2, origin=Q.DISCOVERY)
+    got = rows()
+    check("a walk still queued: no trader count, its why said -- never 0; the "
+          "holder and good counts still the run's own",
+          (got[tok2]["found"], of_check(r2)["good"]),
+          ({"holders": 1, "traders": None, "good": 1,
+            "traders_why": "still being walked"}, 1))
+    wd._set_scan_mode(rid, "notable")
+    row = rows()["GoodTok" + "k" * 37]
+    check("notable holders only: the token's traders are not this run's -- "
+          "'not asked for', and good is over the holders, as the check says",
+          (row["found"]["traders"], row["found"]["traders_why"],
+           row["found"]["good"], of_check(rid)["good"]),
+          (None, "not asked for", 1, 1))
+    real = wd._verdict_states
+
+    def boom(*a, **k):
+        raise RuntimeError("store gone")
+    wd._verdict_states = boom
+    try:
+        got = rows()
+    finally:
+        wd._verdict_states = real
+    check("a verdict read that failed attaches no counts (the page says it "
+          "could not count) -- never 'none good'",
+          ("found" in got["GoodTok" + "k" * 37], "found" in got[tok2]),
+          (False, False))
+
+
+
+def test_review_rd_discovery_the_top_traders_count_and_its_list_are_one_set():
+    """The rd-discovery review (2026-10-15), D2. "What this scan found" said
+    "Top traders 4, ranked on this token" and the history's Traders column
+    4; one click later the fold's Top traders panel said "No wallet has a
+    realised result on this token in what was read" (walk #6, reused). The
+    count reads the token's traders BY TOKEN (`run_check`: a re-walk moves
+    the plays to the newer walk, a Rescan's or a winner's walk adds its
+    own); the list read ONE walk's rows by id. Now the panel carries the
+    counted traders that walk lacks (`others`, each with the walk that
+    ranked it): the walk's rows plus these are exactly the set counted."""
+    import io
+    from services import top_traders as tt
+    from services import wallet_discovery as wd
+    rid, wid, w = _good_scan_fixture()
+    tok = "GoodTok" + "k" * 37
+    x = "FxX" + "x" * 41
+    # A newer walk of the same token (a /toptraders re-walk), through the
+    # walk's own writers: its play is the token's, its rows its own.
+    wid2 = tt.open_run("solana", tok, context={"asked_from": "TOPTRADERS"})
+    tt.adopt(wid2, "solana", tok, [{"wallet": x, "rank": 1, "realised_usd": 900.0,
+                                    "total_usd": 900.0}], symbol="GOOD")
+    wd.finish_run(wid2, counts={}, stages={"top_traders": {
+        "state": tt.OK, "rows": [{"wallet": x, "rank": 1}]}})
+    chk = wd.run_check(rid)
+    block = wd.top_traders_of(rid)
+    listed = [r["wallet"] for r in block["rows"]]
+    others = block["others"]
+    check("the walk's own table is still the walk's own rows",
+          (block["walk_run_id"], sorted(listed)), (wid, sorted([w["T"], w["G"]])))
+    check("the counted trader the walk lacks rides beside it, with the walk "
+          "that ranked it and its figures from the play",
+          [(o["wallet"], o["walk_run_id"], o["rank"], o["found_as"]) for o in others],
+          [(x, wid2, 1, "trader")])
+    check("the walk's rows plus the others ARE the count the found card and "
+          "the history say -- one set, not two readings",
+          (chk["by_role"]["traders"]["found"], len(set(listed) | {o["wallet"] for o in others})),
+          (3, 3))
+    check("each carries the one verdict view (`_verdict_states`), like the "
+          "walk's rows", "verdict_state" in others[0], True)
+    wd._set_scan_mode(rid, "notable")
+    check("a notable-holders-only scan counts no trader, so lists none beside it",
+          (wd.top_traders_of(rid)["others"], wd.run_check(rid)["by_role"]["traders"]["found"]),
+          ([], 0))
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    panel = page.split("function TopTradersPanel(", 1)[1].split("\nfunction ", 1)[0]
+    check("the panel draws them under the walk's table, each linked to the "
+          "walk that recorded it, and an empty table says it is the TABLE "
+          "that lists no one -- never 'no wallet has a result' over them",
+          ('const others = d.state === "done" ? d.others ?? [] : [];' in panel,
+           '<div className="tt-others">' in panel,
+           "to={`/admin/discovery?run=${r.walk_run_id}`}" in panel,
+           "table lists no wallet — the ${num(others.length)} counted on ${sym} are below." in panel),
+          (True, True, True, True))
+
+
+def test_review_rd_discovery_the_fold_does_not_repeat_the_headline():
+    """The rd-discovery review (2026-10-15), D3. The fold under "See every
+    holder and trader from this scan" opened with a Wallet check panel that
+    repeated the good-wallet headline above it word for word ("3 good
+    wallets found (2 among notable holders, 2 among top traders)") and then
+    named every good wallet again in a paragraph. The result already leads
+    with both (`PlayGoodWallets`, drawn whenever there is a check); the
+    fold's panel says only HOW the wallets were checked."""
+    import io
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    panel = page.split("function WalletCheckPanel", 1)[1].split("\nfunction ", 1)[0]
+    lead = page.split("function PlayGoodWallets", 1)[1].split("\nfunction ", 1)[0]
+    check("no outcome headline and no good wallets by name in the fold's panel",
+          ("{out.text}" in panel, "<WalletLink" in panel, "good.map(" in panel),
+          (False, False, False))
+    check("the result above says both: the outcome, then each good wallet linked",
+          ("<b className={tone}>{out.text}</b>" in lead, "<WalletLink" in lead),
+          (True, True))
+    check("the fold's panel keeps the role lines and the history reads",
+          ("good of ${num(r.found)} found" in panel, "History reads for this scan's" in panel),
+          (True, True))
+
 def test_owner_every_found_wallet_record_carries_its_provenance():
     """Owner, 2026-10-11 (E): every wallet record exposes its canonical
     address and chain, how and where it was found (each scan / Discovery run
@@ -20931,11 +21314,16 @@ def _discovery_lead():
               '<p className="run-funnel">', "<WalletCheckPanel",
               'className="cat-tiles"', "<TopTradersPanel")), True)
     panel = src.split("function PlayGoodWallets", 1)[1].split("\nfunction ", 1)[0]
+    # 2026-10-15 (redesign_brief.md, the Discovery restructure): each good
+    # wallet is a tile -- wallet, how it was found, its figure (P&L on the
+    # token and its return for a trader, the position for a holder), why it
+    # qualified, Track and Open -- where it was a table row.
     check("two divisions, each compact: wallet, figure, why, Track",
           ('"Top traders"' in panel, '"Notable holders"' in panel,
-           '["Wallet", "P&L on token", "P&L %", "Why it qualified", ""]' in panel,
-           '["Wallet", "Position", "Why it qualified", ""]' in panel,
-           "<TrackButton" in panel, "out.text" in panel),
+           "P&amp;L on token</span>" in panel and "<GoodReturn t={g.trader} />" in panel,
+           '<span className="play-fig-label">Position</span>' in panel,
+           "<TrackButton" in panel and "to={`/admin/wallets/${c}/${g.wallet}?from=" in panel,
+           "out.text" in panel),
           (True, True, True, True, True, True))
     # The qa-discovery audit (M7): the waiting count is said once, in the
     # division's head -- a third line repeating it printed the rule as copy.
@@ -40478,8 +40866,14 @@ def test_a_scans_wallet_check_says_waiting_and_not_queued_never_not_good():
           "not queued</span>" in panel, True)
     check("a count the server could not give is ?, never 0",
           'v == null ? "?"' in panel, True)
-    check("and the good ones are linked to their wallet pages",
-          ("check.good_wallets" in panel, "<WalletLink" in panel), (True, True))
+    # 2026-10-15, the rd-discovery review (D3): the good ones are named and
+    # linked on the tiles the result leads with (`PlayGoodWallets`), so the
+    # fold's panel no longer repeats them
+    # (`test_review_rd_discovery_the_fold_does_not_repeat_the_headline`).
+    check("and the good ones are linked to their wallet pages -- on the tiles above",
+          ("check.good_wallets" in panel, "<WalletLink" in panel,
+           "<WalletLink" in page.split("function PlayGoodWallets", 1)[1].split("\nfunction ", 1)[0]),
+          (True, False, True))
 
 
 def test_discovery_shows_four_groups_not_eight_combinations():
@@ -56206,7 +56600,11 @@ def test_ux_light_theme_meets_aa_on_every_surface_it_draws():
         pairs += [(f"--{cat}", b, 4.5) for b in ("--panel", "--panel-2", "--bg",
                                                  "--accent-soft/--panel-2")]
     pairs += [("--on-accent", "--accent-strong", 4.5), ("--on-accent", "--accent-strong-hover", 4.5),
-              ("--on-status", "--bad", 4.5), ("--on-warn", "--warn", 4.5)]
+              ("--on-status", "--bad", 4.5), ("--on-warn", "--warn", 4.5),
+              # 2026-10-15, the rd-discovery review (D7): a warn BAR has its
+              # own fill (light's text tone read muddy brown as a bar) and
+              # the percent inside it its own colour.
+              ("--on-warn-fill", "--warn-fill", 4.5)]
     for name, tok in (("dark", dark), ("light", light)):
         low = [f"{fg} on {bg} {ratio(surface(tok, fg), surface(tok, bg)):.2f}:1"
                for fg, bg, need in pairs
@@ -56217,6 +56615,9 @@ def test_ux_light_theme_meets_aa_on_every_surface_it_draws():
     gfx = [("--faint", b) for b in ("--panel", "--panel-2", "--bg", "--well")]
     gfx += [(f"--chain-{c}", b) for c in ("solana", "ethereum", "base", "bnb", "robinhood")
             for b in ("--panel", "--panel-2")]
+    # The warn bar's fill against the track it fills (D7): lighter than the
+    # text tone, never so light the bar's end is lost.
+    gfx += [("--warn-fill", "--well")]
     check("light: --faint and the chain dots reach 3:1",
           [f"{fg} on {bg}" for fg, bg in gfx
            if ratio(surface(light, fg), surface(light, bg)) < 3.0], [])

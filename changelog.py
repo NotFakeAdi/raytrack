@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.462",
+        "headline": "Discovery redesigned as a scanning workspace",
+        "changed": [
+            "Discovery opens with the scan itself: one card with the chain, the contract, what to find (notable holders, top traders or both) and the Scan button, all visible at once.",
+            "While a scan or a Rescan runs, a progress card shows a thick progress bar with the percentage, when it started, the ETA once it can be estimated, and complete / partial / failed / waiting counts, with any provider problem in plain words.",
+            "The latest result shows the token beside the Good wallets it produced (why each qualified, Track / Open), and scan history is a clear compact table with the contract, when, counts, status and Rescan.",
+        ],
+        "fixed": [
+            "The tracking panel on a token's page names each room instead of showing \"chat\" and a number.",
+        ],
+    },
+    {
         "version": "2026.09.25.461",
         "headline": "The room list shows every group, by name",
         "fixed": [

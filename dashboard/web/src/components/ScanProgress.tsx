@@ -11,10 +11,12 @@
 // is the shared one-second RENDER tick (`useSecondTick`) behind the elapsed
 // counters, mounted only while something is running.
 //
-// The job card follows the Mission Control reference (168.jpg): a timeline
-// bar with start / progress / ETA under it, a row of status chips, then four
-// figures each with what it is counted against. The rules it keeps, each
-// from the brief:
+// The job card follows the Mission Control reference (168.jpg, then 174.jpg
+// in the 2026-10-15 redesign brief): a timeline bar with start / progress /
+// ETA under it and a row of status chips IN the card, then its four figures
+// as a KPI row of cards UNDER it (`JobFigures`) -- the redesign's "no cards
+// inside cards": they were four bordered boxes inside a bordered box inside
+// the panel. The rules it keeps, each from the brief:
 //   * the state is the SERVER's, computed from the job's rows on every read
 //     -- a job whose rows all ended is never drawn running, and partial is
 //     never drawn as completed;
@@ -37,6 +39,7 @@ import type { IconName } from "../lib/icons";
 import { dur } from "./WalletIntel";
 import { ProgressBar } from "./ProgressBar";
 import { NoticeBlock, ProviderFailureBlock, type ProviderState } from "./StateBlock";
+import { SummaryRow, SummaryTile } from "./SummaryTile";
 import { Badge, num, stamp } from "../lib/ui";
 
 /** One outcome in `services/scan_outcome`'s vocabulary. */
@@ -367,27 +370,18 @@ export function ScanLine({ name, chain, since, skew, stage }: {
   );
 }
 
-/** One figure on the job card: a value and what it is counted against. */
-function JobStat({ label, value, sub, tone }: {
-  label: string; value: ReactNode; sub?: ReactNode; tone?: "ok" | "warn" | "bad";
-}) {
-  return (
-    <div className="job-stat">
-      <span className="job-stat-label">{label}</span>
-      <b className={`job-stat-value ${tone ?? ""}`}>{value}</b>
-      {sub ? <span className="job-stat-sub">{sub}</span> : null}
-    </div>
-  );
-}
-
 /** The Rescan-all job: live while it runs, its summary once it ends. Its
- *  failures are listed by the page under "Needs attention" (`JobFailures`),
- *  with the job's Retry. */
-export function JobProgress({ job, skew, busy, onCancel }: {
+ *  failures are listed by the page in Previously scanned's Needs attention
+ *  fold (`JobFailures`), with the job's Retry; `onReview` opens that fold
+ *  from the card once the job has ended with some (the redesign: needs
+ *  attention folds into the job and history status, never a wall of its
+ *  own). The card is the panel's own content -- no box inside the panel. */
+export function JobProgress({ job, skew, busy, onCancel, onReview }: {
   job: RescanJob;
   skew: number;
   busy?: boolean;
   onCancel: () => void;
+  onReview?: () => void;
 }) {
   const st = String(job.state);
   const live = jobIsLive(job);
@@ -425,14 +419,20 @@ export function JobProgress({ job, skew, busy, onCancel }: {
   const dotTone = live ? (st === "paused" ? "warn" : "ok pulse")
     : st === "completed" ? "ok" : st === "cancelled" ? "off" : st === "failed" ? "bad" : "warn";
   return (
-    <section className={`scan-progress job-card ${live ? "live" : "done"} ${st}`}
+    <section className={`job-card ${live ? "live" : "done"} ${st}`}
              role="status" aria-live="polite">
-      <div className="scan-head">
+      <div className="job-head">
         <span className={`dot ${dotTone}`} aria-hidden="true" />
         <b className="job-title">{job.kind === "SELECTED" ? "Rescan selected" : "Rescan all"}</b>
         <span className="muted small">job #{job.id}</span>
         <Badge tone={STATE_TONE[st] ?? "muted"}>{STATE_WORD[st] ?? st}</Badge>
         <span className="scan-actions">
+          {!live && attention > 0 && onReview && (
+            <button className="ghost tiny" onClick={onReview}
+                    title="Each one's sentence, its Rescan and the job's Retry, under Previously scanned">
+              Review {num(attention)} that need{attention === 1 ? "s" : ""} attention
+            </button>
+          )}
           {live && (
             <button className="ghost tiny" disabled={busy} onClick={onCancel}
                     title="Stop: the contracts still waiting are cancelled (kept, with the reason); the one being scanned finishes">
@@ -487,24 +487,6 @@ export function JobProgress({ job, skew, busy, onCancel }: {
         {!!job.skipped && <span className="job-chip zero job-chip-apart" title={skipped.map(([why, n]) => `${num(n ?? null)} ${why}`).join(" · ")}>{num(job.skipped)} skipped, not in the {num(job.total)}</span>}
       </div>
 
-      <div className="job-stats">
-        <JobStat label="Contracts processed"
-                 value={<>{num(job.processed)} <span className="job-stat-of">/ {num(job.total)}</span></>}
-                 sub={live ? `${num(job.remaining)} still to scan` : attention ? `${num(attention)} need attention` : "every one finished"} />
-        {/* The axis above says WHEN; this says HOW LONG, and from what. */}
-        <JobStat label={live ? "Elapsed" : "Took"}
-                 value={live ? <Elapsed since={began} skew={skew} mono={false} /> : dur(job.elapsed_s ?? null)}
-                 sub={job.resumed_at ? "since it was resumed"
-                   : live ? "since the first contract started"
-                     : "first contract to the last walk"} />
-        <JobStat label="Holders found"
-                 value={num(job.holders ?? null)}
-                 sub={job.holders_read != null ? `notable, of ${num(job.holders_read)} read` : "notable holders kept"} />
-        <JobStat label="Traders ranked"
-                 value={num(job.traders ?? null)}
-                 sub={job.walks_pending ? `${num(job.walks_pending)} walk${job.walks_pending === 1 ? "" : "s"} still to finish` : "each walk counted once"} />
-      </div>
-
       {live && job.current && (
         <div className="job-now small">
           <span className="job-axis-label">Now</span>{" "}
@@ -521,6 +503,40 @@ export function JobProgress({ job, skew, busy, onCancel }: {
         </p>
       )}
     </section>
+  );
+}
+
+/** THE JOB IN FOUR FIGURES, a KPI row of its own under the job card
+ *  (174.jpg's ETA / Duration / Data loaded / Reconciliation cards, each with
+ *  its "vs" line): processed of the total, how long, holders found, traders
+ *  ranked -- each figure with what it is counted against, a dash for one
+ *  the server could not give (never 0). Cards on the page, never boxes
+ *  inside the job's card. */
+export function JobFigures({ job, skew }: { job: RescanJob; skew: number }) {
+  const live = jobIsLive(job);
+  // The same start the axis reads: a resumed job is timed from the resume.
+  const began = job.timed_from ?? job.started_at ?? job.created_at ?? null;
+  const attention = (job.failed || 0) + (job.partial || 0);
+  return (
+    <div className="job-stats">
+      <SummaryRow min={150} label={`Rescan job #${job.id} in figures`}>
+        <SummaryTile label="Contracts processed"
+                     value={<>{num(job.processed)} <span className="job-stat-of">/ {num(job.total)}</span></>}
+                     basis={live ? `${num(job.remaining)} still to scan` : attention ? `${num(attention)} need attention` : "every one finished"} />
+        {/* The axis says WHEN; this says HOW LONG, and from what. */}
+        <SummaryTile label={live ? "Elapsed" : "Took"}
+                     value={live ? <Elapsed since={began} skew={skew} mono={false} /> : dur(job.elapsed_s ?? null)}
+                     basis={job.resumed_at ? "since it was resumed"
+                       : live ? "since the first contract started"
+                         : "first contract to the last walk"} />
+        <SummaryTile label="Holders found"
+                     value={num(job.holders ?? null)}
+                     basis={job.holders_read != null ? `notable, of ${num(job.holders_read)} read` : "notable holders kept"} />
+        <SummaryTile label="Traders ranked"
+                     value={num(job.traders ?? null)}
+                     basis={job.walks_pending ? `${num(job.walks_pending)} walk${job.walks_pending === 1 ? "" : "s"} still to finish` : "each walk counted once"} />
+      </SummaryRow>
+    </div>
   );
 }
 
@@ -643,6 +659,33 @@ export function AttentionSummary({ items, compact, onOpen, now = [] }: {
         );
       })}
     </div>
+  );
+}
+
+/** THE FOLD'S ONE LINE (the redesign, 2026-10-15: needs attention folds into
+ *  the history's status, never a wall of its own): how many need a person,
+ *  then each severity that counts something as a status pill, most urgent
+ *  first, and what refuses a scan now in plain words. `empty` is the line
+ *  when no contract is listed (only the job's Retry, or a failed read). */
+export function AttentionLine({ items, now = [], empty }: {
+  items: AttentionItem[]; now?: ScanOutcome[]; empty: string;
+}) {
+  const n: Record<string, number> = {};
+  for (const it of items) n[sevOf(it)] = (n[sevOf(it)] ?? 0) + 1;
+  return (
+    <span className="attention-line">
+      <b>{items.length
+        ? <>{num(items.length)} need{items.length === 1 ? "s" : ""} attention</>
+        : now.length ? "Blocked now" : empty}</b>
+      {SEVERITY_WORDS.filter(([k]) => n[k]).map(([k, , , tone, short]) => (
+        <Badge key={k} tone={tone}>
+          {num(n[k])} {short}{k === "critical" && now.length ? " now" : ""}
+        </Badge>
+      ))}
+      {now.length > 0 && (
+        <span className="attention-line-now">{now.map(refusedWords).join(" · ")}</span>
+      )}
+    </span>
   );
 }
 

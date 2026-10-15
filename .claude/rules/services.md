@@ -216,6 +216,14 @@ watch's own state (`watch_state`) apart from `market_state`.
     saved result" (run page `preserved_run_id`, the POST route, the job's
     failures); it is None when it failed -- said as neither kept nor missing.
     `recent_contracts(chain=, token=)` is the page's read-back of one row.
+    Each row carries `found` {holders, traders, good, traders_why}
+    (`_attach_found_counts`, 2026-10-15): what `run_check` would count for
+    its run -- kept holders, the token's traders (`_discovery_trader_rows`,
+    `_discovery_traders`' one query) unless notable-only, good = on the
+    roster over both -- in one holder read, one trader read and one
+    `_verdict_states`; traders None with its why while the walk has not
+    answered; a failed read attaches nothing. A test holds it to
+    `run_check`.
   - MALFORMED_RESPONSE (`audit.answers.MalformedResponse`, a JSON decode
     error, `httpx.DecodingError`; never a bare KeyError -- that IS ours)
     and NOT_SAVED (`analyse` checks `_persist`'s count; a final write that

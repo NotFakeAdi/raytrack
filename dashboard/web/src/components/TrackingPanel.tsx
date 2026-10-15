@@ -99,16 +99,20 @@ export function TrackingPanel({
   // controls on the same page now offer the same list.
   const allRooms = useLive<{ rooms: { id: string; title: string | null }[] }>(
     "/rooms", { interval: REFRESH.fixed });
+  // A room's NAME from `/rooms` even when this token has already seen it
+  // (owner, 2026-10-15: "doesnt show all groups properly" -- the token's
+  // own rooms read "chat -100...").
+  const titleOf = new Map((allRooms.data?.rooms ?? []).map((r) => [String(r.id), r.title]));
   const choices: { id: string; label: string; tracking: boolean }[] = (() => {
     const out = rooms.map((r) => ({
       id: String(r.id),
-      label: `chat ${r.id}`,
+      label: titleOf.get(String(r.id)) || `Group ${r.id}`,
       tracking: !!r.state.tracking,
     }));
     const have = new Set(out.map((r) => r.id));
     for (const r of allRooms.data?.rooms ?? []) {
       if (!have.has(String(r.id))) {
-        out.push({ id: String(r.id), label: r.title || `chat ${r.id}`,
+        out.push({ id: String(r.id), label: r.title || `Group ${r.id}`,
                    tracking: false });
       }
     }

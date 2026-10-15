@@ -559,6 +559,22 @@ Ctrl+K, because Compare `?w=`, `?run=` and the Operators links land there.
   tiles, holder tables, the walk's table) is inside ONE collapsed
   `<details className="run-more">` "Show every wallet from this scan" --
   kept, not deleted. Find defaults to both (the served `default`).
+- **Discovery's STRUCTURE (the visual redesign override, 2026-10-15,
+  `test_redesign_discovery_is_a_scanning_workspace_not_the_old_layout_restyled`):**
+  the scan form is the hero (chain, contract, Scan as labelled fields on
+  one row); the job is a Mission Control card (scan lines are LINES of it,
+  never boxes) with `JobFigures` as a KPI row under it; the result is a
+  side column (`TokenCard`: figures on the card, no box per figure;
+  `FoundCard`: a `found-list` of counts -- a notable-only run or a walk
+  still queued is a dash with its why, never the check's 0) beside
+  `PlayGoodWallets`' tiles. "Previously scanned" is a COMPACT TABLE
+  (`.ps-list`: token, when, holders / traders / good, status, Open /
+  Rescan) whose counts are the row's `found` -- its run's own wallet
+  check, batched (`_attach_found_counts`); an unknown count is a dash
+  with a state word, never 0. Under a 940px page the SAME rows restack in
+  CSS (grid areas on `td:nth-child`), so Open / Rescan never hide behind
+  a sideways scroll; where the table barely fits it fits by WRAPPING (who
+  asked, a newer try's pill), never by overflowing.
 - **HISTORY, superseded by the section-7 table above (owner, earlier on
   2026-10-14: "minimize everything ... everything has to be visible when
   I open the actual wallet category"):** the Good table was ONE compact set, every column visible, no chooser (no

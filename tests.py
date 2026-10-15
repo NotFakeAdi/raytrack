@@ -38322,6 +38322,46 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
           True)
 
 
+def test_owner_baobao_never_went_5x_a_fill_under_the_market_is_not_a_multiple():
+    """Owner, 2026-10-15, on a "5x SINCE BUY" reply for $BaoBao: "it never
+    went 5x". The wallet's fill was a $5.2k cap (200 USDC through a thin
+    route; it sold back at 0.9x six seconds later) while every market
+    reading said $25.3k at that minute, so the fill against the readings
+    was "5x" before the token moved. Multiples now count from the reading
+    nearest the buy when it is BASE_DISAGREE x over the fill, and rungs an
+    earlier pass stamped from the fill are taken back."""
+    import io
+    from services import tracked_outcomes as TO
+    T = 1_792_000_000
+    fill = 0.00000521
+    r = {"chain": "solana", "wallet": "W" * 44, "token": "BaoBao" + "b" * 38,
+         "entry_tx": "tx1", "entry_ts": T, "state": "CLOSED",
+         "entry_price_usd": fill, "peak_price_usd": 0.0000282,
+         "milestones": {"2x": T + 60, "3x": T + 60, "5x": T + 60},
+         "milestone_top": 5.0, "unknown": {}}
+    near = [{"ts": T + 45, "price_usd": 0.0000253}]
+    up = TO._fold(r, [{"ts": T + 3600, "price_usd": 0.0000282, "mcap_usd": 28200}], near)
+    check("the BaoBao entry claims no rung and counts from the market",
+          (up["milestones"], up["milestone_top"], round(up["multiple_now"], 2),
+           "multiple_base" in up["unknown"]), ({}, 0.0, 1.11, True))
+    ok = dict(r, entry_price_usd=1.0, milestones={}, milestone_top=None,
+              peak_price_usd=None)
+    up2 = TO._fold(ok, [{"ts": T + 3600, "price_usd": 3.2}],
+                   [{"ts": T + 30, "price_usd": 1.05}])
+    check("a fill the market agrees with still counts from the fill",
+          (sorted(up2["milestones"]), up2["milestone_top"]), (["2x", "3x"], 3.0))
+    up3 = TO._fold(ok, [{"ts": T + 3600, "price_usd": 3.2}], [])
+    check("no reading near the buy keeps the fill", up3["milestone_top"], 3.0)
+    up4 = TO._fold(ok, [{"ts": T + 300, "price_usd": 3.1}],
+                   [{"ts": T + 300, "price_usd": 3.1}])
+    check("a reading five minutes after the buy is a move, not a mismatch",
+          up4["milestone_top"], 3.0)
+    src = io.open("services/tracked_outcomes.py", encoding="utf-8").read()
+    body = src.split("def sample_pass(", 1)[1].split("\ndef ", 1)[0]
+    check("sample_pass hands the readings around the entry to the fold",
+          "_fold(r, new, near)" in body, True)
+
+
 def test_owner_run_check_now_answer_never_squeezes_the_page_title():
     """Owner, 2026-10-15, after pressing Run check now on All wallets: the
     title read "All / wal / let / s" because the answer was one unwrapped

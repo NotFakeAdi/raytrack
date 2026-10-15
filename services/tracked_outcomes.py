@@ -558,9 +558,42 @@ def _rung_of(key) -> int | None:
         return None
 
 
-def _fold(r: dict, new: list) -> dict:
+#: The market reading a multiple counts from (owner, 2026-10-15, a "5x
+#: SINCE BUY" reply on $BaoBao: "it never went 5x"). The wallet swapped
+#: 200 USDC at a $5.2k cap through a thin route while every market reading
+#: said $25.3k at that minute -- it sold back at 0.9x six seconds later --
+#: so its fill against those readings was "5x" before the token moved at
+#: all. When the reading nearest the buy is more than BASE_DISAGREE x the
+#: fill, multiples count from that reading: the token's own move, never
+#: the gap between two price sources. A fill the readings agree with is
+#: kept (the old behaviour). The window is lopsided: up to BASE_BEFORE
+#: before the buy (the token cannot have been "5x" before anybody bought),
+#: only BASE_AFTER after it (the alert's own market read lands there) --
+#: a reading five minutes after the buy may be a real move, and the rung
+#: tests seed exactly that.
+BASE_BEFORE = 600
+BASE_AFTER = 120
+BASE_DISAGREE = 1.5
+
+
+def _base(r: dict, near: list) -> tuple:
+    """(price multiples count from, how far the fill sat under the market
+    or None). `near`: the token's snapshots around the entry."""
+    fill = _num(r.get("entry_price_usd"))
+    e = int(r.get("entry_ts") or 0)
+    close = [s for s in near or []
+             if -BASE_BEFORE <= int(s["ts"]) - e <= BASE_AFTER]
+    if not fill or not close:
+        return fill, None
+    mkt = float(min(close, key=lambda s: abs(int(s["ts"]) - e))["price_usd"])
+    if mkt > fill * BASE_DISAGREE:
+        return mkt, mkt / fill
+    return fill, None
+
+
+def _fold(r: dict, new: list, near: list | None = None) -> dict:
     """One entry plus the snapshots newer than its last reading."""
-    entry = _num(r.get("entry_price_usd"))
+    entry, off = _base(r, near or [])
     last = new[-1]
     unknown = dict(r.get("unknown") or {})
     upd = {k: r.get(k) for k in ("chain", "wallet", "token", "entry_tx",
@@ -588,6 +621,19 @@ def _fold(r: dict, new: list) -> dict:
     if entry:
         upd["multiple_now"] = round(float(last["price_usd"]) / entry, 4)
         ms = dict(r.get("milestones") or {})
+        if off:
+            # Rungs an earlier pass stamped from the fill are taken back to
+            # what the market base supports; {} and 0.0, not None, because
+            # the upsert COALESCEs a None into the old value.
+            peak = max(float(best["price_usd"]), _num(r.get("peak_price_usd")) or 0.0)
+            upd["peak_multiple"] = round(peak / entry, 4)
+            ms = {k: v for k, v in ms.items() if (_rung_of(k) or 0) <= peak / entry}
+            upd["milestones"], upd["milestone_top"] = {}, 0.0
+            unknown["multiple_base"] = (
+                f"the wallet's own fill was {off:.1f}x under the market at its "
+                "buy, so multiples count from the market price at the buy")
+        else:
+            unknown.pop("multiple_base", None)
         for s in new:
             m = float(s["price_usd"]) / entry
             for rung in RUNGS:
@@ -636,12 +682,20 @@ def sample_pass(rows: list | None = None, *, now: int | None = None) -> dict:
                 "AND ts > ? AND price_usd IS NOT NULL AND price_usd > 0 "
                 "ORDER BY ts, id", (ch, tok, lo)) or []
             out["tokens"] += 1
+            # The readings around each entry, for `_base`: one range read
+            # per token, every entry in it.
+            es = [int(r.get("entry_ts") or 0) for r in group]
+            near = engine.query(
+                "SELECT ts, price_usd FROM token_performance_snapshots "
+                "WHERE chain=? AND token=? AND ts >= ? AND ts <= ? "
+                "AND price_usd IS NOT NULL AND price_usd > 0 ORDER BY ts, id",
+                (ch, tok, min(es) - BASE_BEFORE, max(es) + BASE_AFTER)) or []
             for r in group:
                 since = int(r.get("last_price_ts") or r.get("entry_ts") or 0)
                 new = [s for s in snaps if int(s["ts"]) > since]
                 if not new:
                     continue
-                if EO.upsert(_fold(r, new), now=t) is not None:
+                if EO.upsert(_fold(r, new, near), now=t) is not None:
                     out["sampled"] += 1
     except Exception as e:                                   # noqa: BLE001
         out["error"] = _fail("samples", e)

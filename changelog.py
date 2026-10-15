@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.472",
+        "headline": "A wallet that bought below the market no longer gets a fake \"5x since buy\"",
+        "fixed": [
+            "$BaoBao got a \"5x SINCE BUY\" reply when the token never went 5x. The wallet swapped at a $5.2k market cap through a thin route while the market was at $25.3k that same minute, and it sold back at 0.9x six seconds later. Its fill price was compared with market readings, so it was \"5x\" before the token moved at all.",
+            "When the market reading nearest a buy is more than 1.5x the wallet's own fill, multiples now count from that market price: the token's real move since the buy. Rungs already stamped from the fill are taken back.",
+        ],
+        "known": [
+            "Only a market reading from before the buy, or within two minutes after it, can replace the fill. A reading later than that counts as the token's real move, so a genuine fast pump still gets its 2x / 3x reply.",
+            "The $BaoBao 5x reply that was already sent cannot be withdrawn.",
+        ],
+    },
+    {
         "version": "2026.09.25.471",
         "headline": "Run check now's answer no longer squeezes the All wallets title",
         "fixed": [

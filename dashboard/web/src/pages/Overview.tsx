@@ -27,6 +27,7 @@ import { hourWord } from "../lib/providerhour";
 import { PinnedAndRecent } from "../components/Workspace";
 import { eventHref, type Event as FeedEvent } from "../components/ActivityFeed";
 import { EmptyBlock, PartialBlock } from "../components/StateBlock";
+import { PageHeader } from "../components/PageHeader";
 import { signalWord } from "../lib/words";
 import {
   Badge,
@@ -93,6 +94,10 @@ const QUICK: { label: string; sub: string; icon: IconName; to?: string; hint?: s
   { label: "Discover wallets", sub: "from a token's holders", icon: "compass", to: "/admin/discovery" },
   { label: "Run holder scan", sub: "reads holders, ranks wallets", icon: "scan", to: "/admin/discovery?focus=1" },
 ];
+
+/** "watch started" -> "Watch started": the feed's kind line is a sentence,
+ *  and a CSS uppercase would be a shouting rule the type scale forbids. */
+const sentence = (w: string | null | undefined) => (w ? w[0].toUpperCase() + w.slice(1) : w);
 
 function uptime(s: number): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
@@ -264,7 +269,7 @@ export default function Overview() {
               empty="No alert fired in this window. That is a quiet market or a quiet watchlist, not a failure.">
           {(a) => (
             <Table
-              dense
+              variant="cards"
               head={["When", "Token", "Chain", "Type", "Peak"]}
               onRow={(i) => nav(`/admin/alerts/${a.alerts[i].id}`)}
               rows={(a.alerts ?? []).map((r) => [
@@ -292,7 +297,7 @@ export default function Overview() {
           {(o) =>
             o.candidates?.length ? (
               <Table
-                dense
+                variant="cards"
                 head={["Wallet", "Chain", "Discovery", "Sightings", "Tokens",
                        "Why", "Confidence"]}
                 onRow={(i) => nav(
@@ -331,7 +336,7 @@ export default function Overview() {
           {(o) =>
             o.warnings?.length ? (
               <Table
-                dense
+                variant="cards"
                 head={["Subsystem", "State", "What is happening"]}
                 onRow={() => nav("/admin/health")}
                 rows={o.warnings.map((w) => [
@@ -369,7 +374,7 @@ export default function Overview() {
                         checked="every provider call made in the last hour" at={live.updatedAt} />
           ) : (
             <Table
-              dense
+              variant="cards"
               head={["Provider", "Calls", "Failed", "429", "State"]}
               onRow={() => nav("/admin/api")}
               rows={Object.entries(o.providers)
@@ -400,22 +405,41 @@ export default function Overview() {
             <EmptyBlock title="Nothing has happened in the last 24 hours."
                         checked="the event feed, last 24 hours" at={live.updatedAt} />
           ) : (
-            <ul className="feed compact">
+            <ul className="feed compact cc-feed">
               {o.activity.map((e, i) => {
                 const to = eventHref(e);
+                // A CALM ROW (the rd-command review, D2): the subject on
+                // top, what kind of event and where on a quiet line under
+                // it, the time at the right. Two chips a row -- twenty in
+                // the panel -- read as the dense dashboard the owner
+                // rejected, and an amber "command" chip never said it
+                // meant the command FAILED: that is a word now. Colour is
+                // the status dot alone, and only for a problem.
+                const problem = e.kind === "provider_error" ? "bad" : e.ok === false ? "warn" : null;
                 return (
                   <li key={`${e.kind}-${e.ts}-${i}`}
-                      className={`feed-row ${to ? "clickable" : ""}`}
+                      className={`feed-row cc-ev ${to ? "clickable" : ""}`}
                       onClick={to ? () => nav(to) : undefined}>
+                    <span className={`cc-dot ${problem ?? ""}`} aria-hidden="true" />
+                    <span className="cc-ev-main">
+                      <span className="cc-ev-title">{e.title}
+                        {e.count != null && e.count > 1 && (
+                          <span className="cc-ev-count" title="identical failures, grouped"> × {e.count}</span>
+                        )}
+                      </span>
+                      <span className="cc-ev-sub">
+                        {/* An alert's or a sighting's label is the judges'
+                            type ("dormant_whale"): its word (D4). */}
+                        <span>
+                          {sentence(e.kind === "alert" || e.kind === "signal" ? signalWord(e.label) : e.label)}
+                        </span>
+                        {e.chain && <Chain chain={e.chain} />}
+                        {e.ok === false && e.kind !== "provider_error" && (
+                          <span className="warn">failed</span>
+                        )}
+                      </span>
+                    </span>
                     <span className="f-when">{ago(e.ts)} ago</span>
-                    <Badge tone={e.kind === "provider_error" ? "bad" : e.ok === false ? "warn" : "muted"}>
-                      {/* An alert's or a sighting's label is the judges'
-                          type ("dormant_whale"): its word (D4). */}
-                      {e.kind === "alert" || e.kind === "signal" ? signalWord(e.label) : e.label}
-                    </Badge>
-                    {e.chain && <Chain chain={e.chain} />}
-                    <span className="f-why">{e.title}</span>
-                    {e.count != null && e.count > 1 && <b className="warn">× {e.count}</b>}
                   </li>
                 );
               })}
@@ -441,22 +465,34 @@ export default function Overview() {
         {down ? notLoaded : <Body live={live} what="the alpha feed" empty="Nothing has cleared the bar this week.">
           {(o) =>
             o.alpha?.length ? (
-              <ul className="feed compact">
+              <ul className="feed compact cc-feed">
                 {o.alpha.slice(0, 8).map((e, i) => (
+                  // The same calm row (D2): WHO bought WHAT on top, the
+                  // signal and why it cleared the bar under it, the time at
+                  // the right -- the second line starts under the first, so
+                  // a phone never wraps a name back under the time.
                   <li key={i}
-                      className={e.wallet ? "feed-row clickable" : "feed-row"}
+                      className={e.wallet ? "feed-row cc-ev clickable" : "feed-row cc-ev"}
                       onClick={e.wallet && e.chain
                         ? () => nav(`/admin/wallets/${e.chain}/${e.wallet}`)
                         : undefined}>
+                    <span className="cc-dot" aria-hidden="true" />
+                    <span className="cc-ev-main">
+                      <span className="cc-ev-title">
+                        {e.chain && e.wallet && (
+                          <WalletLink chain={e.chain} address={e.wallet} />
+                        )}
+                        {e.token && e.chain && (
+                          <><span className="cc-ev-to" aria-hidden="true">→</span>
+                            <TokenLink chain={e.chain} token={e.token} symbol={e.symbol} /></>
+                        )}
+                      </span>
+                      <span className="cc-ev-sub">
+                        {e.alert_type && <Signal kind={e.alert_type} />}
+                        <span className="f-why">{e.why}</span>
+                      </span>
+                    </span>
                     <span className="f-when">{ago(e.ts)}</span>
-                    {e.chain && e.wallet && (
-                      <WalletLink chain={e.chain} address={e.wallet} />
-                    )}
-                    {e.token && e.chain && (
-                      <TokenLink chain={e.chain} token={e.token} symbol={e.symbol} />
-                    )}
-                    {e.alert_type && <Signal kind={e.alert_type} />}
-                    <span className="f-why">{e.why}</span>
                   </li>
                 ))}
               </ul>
@@ -476,17 +512,21 @@ export default function Overview() {
 
   return (
     <>
-      <div className="page-head">
-        <h1>Command Centre</h1>
-        <span className="sub">What happened, what to look at, and whether anything is wrong — last {d?.hours ?? 24}h.</span>
-        <span className="spacer" />
-        <Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
-                 cause={live.cause} />
-        <button className={editing ? "primary" : ""}
-                onClick={() => setEditing((e) => !e)}>
-          {editing ? "Done" : "Customize"}
-        </button>
-      </div>
+      {/* The shared header (the redesign, 2026-10-15): the 30px title, the
+          one-line purpose under it, the page's ONE live pill for /command
+          beside the title and Customize top right. Same words, same place. */}
+      <PageHeader
+        title="Command Centre"
+        purpose={`What happened, what to look at, and whether anything is wrong — last ${d?.hours ?? 24}h.`}
+        meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
+                       cause={live.cause} />}
+        actions={
+          <button className={editing ? "primary" : ""}
+                  onClick={() => setEditing((e) => !e)}>
+            {editing ? "Done" : "Customize"}
+          </button>
+        }
+      />
 
       {editing && (
         <div className="customize-bar">
@@ -551,18 +591,23 @@ export default function Overview() {
         </section>
       )}
 
+      {/* The quick actions, where they always were, as ONE quiet strip of
+          pill buttons (the redesign, 2026-10-15): six cards the size of the
+          instruments above them competed with the figures for the eye. The
+          sub-line is each pill's hover, and a screen reader's name. */}
       <nav className="quick" aria-label="Quick actions">
+        <span className="quick-label">Jump to</span>
         {QUICK.map((q) => {
           const body = (
             <>
-              <span className="qa-icon"><Icon name={q.icon} size={16} /></span>
+              <span className="qa-icon"><Icon name={q.icon} size={15} /></span>
               <span>{q.label}<small>{q.sub}</small></span>
             </>
           );
           return q.to ? (
-            <Link key={q.label} className="quick-act" to={q.to}>{body}</Link>
+            <Link key={q.label} className="quick-act" to={q.to} title={q.sub}>{body}</Link>
           ) : (
-            <button key={q.label} type="button" className="quick-act"
+            <button key={q.label} type="button" className="quick-act" title={q.sub}
                     onClick={() => openPalette(q.hint)}>{body}</button>
           );
         })}

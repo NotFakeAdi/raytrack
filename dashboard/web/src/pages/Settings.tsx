@@ -9,10 +9,10 @@
 // could turn on model promotion from a browser tab. §42: this layer does
 // not own the safety controls, and it does not get a button for them.
 
+import { Link } from "react-router-dom";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Body, Freshly, Panel, Table } from "../lib/ui";
+import { Badge, Body, Freshly, Panel } from "../lib/ui";
 import { PageHeader } from "../components/PageHeader";
-import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { Segmented } from "../components/Segmented";
 import { useTheme, type ThemePref } from "../lib/theme";
 import { API, stateValue, words } from "./OpsCommon";
@@ -60,19 +60,48 @@ const MEANS: Record<string, string> = {
 
 const THEMES: [ThemePref, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
 
-/** One host-settings table: variable, value, what it does. */
-function SwitchTable({ rows }: { rows: [string, boolean | number][] }) {
+/** A §37 word as a sentence-case status: "NOT_CONFIGURED" -> "Not configured". */
+const said = (w: string) => {
+  const t = words(w);
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+/**
+ * ONE SETTING, ONE ROW (the redesign, 2026-10-15: "Settings as calm grouped
+ * cards"): what it is and what it does on the left, its state on the right.
+ * A table of variable / value / meaning read as a spreadsheet; a settings
+ * page reads down one column of decisions.
+ */
+function SetRow({ name, mono, what, children }: {
+  name: React.ReactNode;
+  mono?: boolean;
+  what?: React.ReactNode;
+  children?: React.ReactNode;
+}) {
   return (
-    <Table
-      head={["Variable", "Value", "What it does"]}
-      rows={rows.map(([k, v]) => [
-        <code>{k}</code>,
-        typeof v === "boolean"
-          ? <Badge tone={v ? "ok" : "muted"}>{v ? "on" : "off"}</Badge>
-          : <span>{String(v)}</span>,
-        <span className="muted">{MEANS[k] ?? "—"}</span>,
-      ])}
-    />
+    <li className="set-row">
+      <span className="set-text">
+        <b className={mono ? "mono" : undefined}>{name}</b>
+        {what && <span>{what}</span>}
+      </span>
+      {children && <span className="set-ctl">{children}</span>}
+    </li>
+  );
+}
+
+/** One host switch: its NAME (never a value), what it does, on or off. */
+function SwitchRows({ rows }: { rows: [string, boolean | number][] }) {
+  if (!rows.length) return <p className="empty">None set on this host.</p>;
+  return (
+    <ul className="set-list">
+      {rows.map(([k, v]) => (
+        <SetRow key={k} name={k} mono what={MEANS[k] ?? "—"}>
+          {typeof v === "boolean"
+            ? <Badge tone={v ? "ok" : "muted"}>{v ? "On" : "Off"}</Badge>
+            : <b className="set-num">{String(v)}</b>}
+        </SetRow>
+      ))}
+    </ul>
   );
 }
 
@@ -95,104 +124,110 @@ export default function Settings() {
       />
 
       {/* Grouped by purpose: this browser first (the one thing here a
-          click changes), then operations, the host's switches, and what no
-          setting can do. */}
-      <Panel title="Display" note="This browser only">
-        <div className="filter-row">
-          <Segmented label="Theme" value={pref}
-                     onChange={(v) => setPref(v as ThemePref)} options={THEMES} />
-          <span className="muted small">
-            {pref === "system" ? `Following this device: ${theme} now.` : `Always ${theme}.`}
-            {" "}Row density is in the admin menu (top right).
-          </span>
+          click changes), then operations, the host's switches, and -- at
+          the side -- what no setting can do. */}
+      <div className="page-grid with-side sys-grid">
+        <div>
+          <section className="card">
+            <div className="card-head">
+              <h2 className="card-title">Display</h2>
+              <span className="muted small">This browser only</span>
+            </div>
+            <ul className="set-list">
+              <SetRow name="Theme"
+                      what={pref === "system" ? `Following this device: ${theme} now.` : `Always ${theme}.`}>
+                <Segmented label="Theme" value={pref} onChange={(v) => setPref(v as ThemePref)} options={THEMES} />
+              </SetRow>
+              <SetRow name="Row density" what="How tall table rows are. In the admin menu, top right." />
+            </ul>
+          </section>
+
+          <Panel title="Operations" note="What the host has switched on">
+            <Body live={live} what="the host's switches">
+              {(d) => {
+                // OFF, not a dash. These blocks are absent from the payload
+                // when the layer is off, and "we did not look" reads very
+                // differently from "nothing is configured" -- so each says
+                // which, rather than an empty cell that looks like a
+                // missing number.
+                const modes: [string, string, React.ReactNode][] = [
+                  ["Operations", d.enabled ? "HEALTHY" : "OFF",
+                   d.enabled ? "OPS_ENABLED is on" : "OPS_ENABLED is off"],
+                  ["Repairing", d.supervisor?.repairing ? "HEALTHY" : "OFF",
+                   d.supervisor
+                     ? `${d.supervisor.repairable} playbooks repair, ${d.supervisor.observe_only} only observe`
+                     : "the operations layer is off"],
+                  ["Delivering", !d.routing ? "OFF"
+                    : d.routing.configured ? "HEALTHY" : "NOT_CONFIGURED",
+                   d.routing?.why ?? "OPS_ENABLED is off, so nothing is routed"],
+                  ["Dashboard QA", d.qa?.enabled ? "HEALTHY" : "OFF",
+                   d.qa
+                     ? (d.qa.browser.available ? "a browser is available here" : d.qa.browser.why)
+                     : "the operations layer is off"],
+                  ["Coverage", d.coverage?.state ?? "OFF",
+                   d.coverage
+                     ? `${d.coverage.active} active, ${d.coverage.stale} stale`
+                     : "the operations layer is off"],
+                ];
+                return (
+                  <>
+                    <ul className="set-list">
+                      {modes.map(([name, state, why]) => {
+                        const v = stateValue(state);
+                        return (
+                          <SetRow key={name} name={name} what={why}>
+                            <Badge tone={v.tone ?? "info"}>{state === "HEALTHY" ? "On" : said(state)}</Badge>
+                          </SetRow>
+                        );
+                      })}
+                    </ul>
+                    <p className="note set-foot">
+                      Alert routing, destinations and per-category delivery live on
+                      the <Link to="/admin/notifications">Notifications</Link> tab.
+                    </p>
+                  </>
+                );
+              }}
+            </Body>
+          </Panel>
+
+          {/* Split by KIND of value, read off the payload (typeof), so a new
+              switch lands in the right group without a list here. */}
+          <Panel title="On / off"
+                 note="Set on the host. This page reads them and cannot change one">
+            <Body live={live} what="the host's switches">
+              {(d) => (
+                <SwitchRows rows={Object.entries(d.switches ?? {})
+                  .filter(([, v]) => typeof v === "boolean")} />
+              )}
+            </Body>
+          </Panel>
+
+          <Panel title="Limits" note="Ceilings and intervals, set on the host">
+            <Body live={live} what="the host's limits">
+              {(d) => (
+                <SwitchRows rows={Object.entries(d.switches ?? {})
+                  .filter(([, v]) => typeof v !== "boolean")} />
+              )}
+            </Body>
+          </Panel>
         </div>
-      </Panel>
 
-      <Panel title="Modes">
-        <Body live={live} what="the host's switches">
-          {(d) => (
-            <>
-              <SummaryRow label="What the host has switched on" min={130}>
-                <SummaryTile label="Operations"
-                             {...stateValue(d.enabled ? "HEALTHY" : "OFF")}
-                             basis={d.enabled ? "OPS_ENABLED is on" : "OPS_ENABLED is off"} />
-                <SummaryTile label="Repairing"
-                             {...stateValue(d.supervisor?.repairing
-                               ? "HEALTHY" : "OFF")}
-                             basis={d.supervisor
-                               ? `${d.supervisor.repairable} playbooks repair, ` +
-                                 `${d.supervisor.observe_only} only observe`
-                               : "the operations layer is off"} />
-                {/* OFF, not a dash. These blocks are absent from the
-                    payload when the layer is off, and "we did not look"
-                    reads very differently from "nothing is configured" --
-                    so each says which, rather than rendering an empty
-                    cell that looks like a missing number. */}
-                <SummaryTile label="Delivering"
-                             {...stateValue(!d.routing ? "OFF"
-                               : d.routing.configured ? "HEALTHY"
-                               : "NOT_CONFIGURED")}
-                             basis={d.routing?.why
-                               ?? "OPS_ENABLED is off, so nothing is routed"} />
-                <SummaryTile label="Dashboard QA"
-                             {...stateValue(d.qa?.enabled
-                               ? "HEALTHY" : "OFF")}
-                             basis={d.qa
-                               ? (d.qa.browser.available
-                                   ? "a browser is available here"
-                                   : d.qa.browser.why)
-                               : "the operations layer is off"} />
-                <SummaryTile label="Coverage"
-                             {...stateValue(d.coverage?.state ?? "OFF")}
-                             basis={d.coverage
-                               ? `${d.coverage.active} active, ` +
-                                 `${d.coverage.stale} stale`
-                               : "the operations layer is off"} />
-              </SummaryRow>
-              <p className="note">
-                Alert routing, destinations and per-category delivery live on
-                the Notifications tab.
-              </p>
-            </>
-          )}
-        </Body>
-      </Panel>
-
-      {/* Split by KIND of value, read off the payload (typeof), so a new
-          switch lands in the right table without a list here. */}
-      <Panel title="On / off"
-             note="Set on the host. This page reads them and cannot change one">
-        <Body live={live} what="the host's switches">
-          {(d) => (
-            <SwitchTable rows={Object.entries(d.switches ?? {})
-              .filter(([, v]) => typeof v === "boolean")} />
-          )}
-        </Body>
-      </Panel>
-
-      <Panel title="Limits" note="Ceilings and intervals, set on the host">
-        <Body live={live} what="the host's limits">
-          {(d) => (
-            <SwitchTable rows={Object.entries(d.switches ?? {})
-              .filter(([, v]) => typeof v !== "boolean")} />
-          )}
-        </Body>
-      </Panel>
-
-      <Panel title="What never happens"
-             note="At any setting, including every switch above set to 1">
-        <Body live={live} what="what never happens">
-          {(d) => (
-            <Table
-              head={["Never", "Why it is impossible rather than discouraged"]}
-              rows={Object.entries(d.human_boundary.never).map(([k, v]) => [
-                <b>{words(k)}</b>,
-                <span className="muted">{v}</span>,
-              ])}
-            />
-          )}
-        </Body>
-      </Panel>
+        <aside>
+          <Panel title="What never happens"
+                 note="At any setting, including every switch set to 1">
+            <Body live={live} what="what never happens">
+              {(d) => (
+                <ul className="set-list">
+                  {Object.entries(d.human_boundary.never).map(([k, v]) => (
+                    <SetRow key={k} name={said(k)} what={v} />
+                  ))}
+                </ul>
+              )}
+            </Body>
+          </Panel>
+        </aside>
+      </div>
     </div>
   );
 }

@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.464",
+        "headline": "Command Centre and the system pages in the new design",
+        "changed": [
+            "The Command Centre keeps its panels where they were but each is a calmer card: large figures on the top row, a jump bar for the common actions, live alerts as clean rows, and quieter provider, activity and alpha panels.",
+            "Health and Providers lead with a verdict card, then one card per provider. Scan History is a clean table of scans, and Settings is grouped into calm cards.",
+        ],
+    },
+    {
         "version": "2026.09.25.463",
         "headline": "Alpha and the alert pages redesigned: status first, then a calm feed",
         "changed": [

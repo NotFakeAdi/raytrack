@@ -97,22 +97,36 @@ export default function Kpi({
   // The five instruments arrive as one ripple. A data attribute, so this
   // adds no class and changes nothing about the owner's layout.
   const reveal = useReveal<HTMLAnchorElement>();
+  // THE KPI CARD of the redesign (redesign_brief.md, 2026-10-15; 172.jpg):
+  // a muted sentence-case label, ONE big figure, the change and its basis
+  // on a quiet line. The age stays (Part 14's fourth thing) as one quiet
+  // word in the foot, and the foot's arrow says the card opens -- the
+  // "open" word went, and the arrow that had sat by the label went with it
+  // (it squeezed "Interesting wallets" onto two lines), which left nothing
+  // saying the card was a link until a hover (the rd-command review, D4).
   return (
     <Link to={to} ref={reveal} className={`kpi ${tone ? `tone-${tone}` : ""}`}>
+      {/* The label leads; the instrument's glyph sits at the right edge and
+          lights on hover. */}
       <div className="kpi-top">
-        <span className="kpi-icon"><Icon name={icon} size={16} /></span>
         <span className="kpi-label">{label}</span>
-        <span className="kpi-go" aria-hidden="true">→</span>
+        <span className="kpi-icon" aria-hidden="true"><Icon name={icon} size={16} /></span>
       </div>
-      <div className={`kpi-value ${tone ?? ""}`}>{value}</div>
+      {/* THE SPARK BESIDE THE FIGURE (D8): under it, it made the Alerts
+          card ~70px taller than its four neighbours, and the row stretched
+          every one of them to match -- a band of empty card in the most
+          prominent row on the page. */}
+      <div className="kpi-figure">
+        <div className={`kpi-value ${tone ?? ""}`}>{value}</div>
+        <Spark values={series} />
+      </div>
       <div className="kpi-row">
         <TrendChip trend={trend} label={trendLabel} invert={invert} />
         {hint && <span className="kpi-hint">{hint}</span>}
       </div>
-      <Spark values={series} />
       <div className="kpi-foot">
         <Age state={live.state} updatedAt={live.updatedAt} />
-        <span>open</span>
+        <span className="kpi-go" aria-hidden="true">→</span>
       </div>
     </Link>
   );

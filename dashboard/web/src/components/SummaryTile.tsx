@@ -15,6 +15,9 @@ import { Children, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Tip } from "../lib/ui";
 
+/** A row at least this wide is not a phone's (`SummaryRow wide`). */
+const WIDE_ROW = 600;
+
 export interface Delta {
   /** The change against the previous window; null/undefined draws no chip. */
   change: number | null | undefined;
@@ -87,10 +90,15 @@ export function SummaryTile({ label, value, basis, delta, term, href, tone, load
  * last row's tiles grow to fill it. Measured from the row, not the
  * viewport: `main` changes width when the sidebar collapses.
  */
-export function SummaryRow({ children, min = 160, label }: {
+export function SummaryRow({ children, min = 160, wide, label }: {
   children: React.ReactNode;
   /** The narrowest a tile may be, in px. */
   min?: number;
+  /** The narrowest a tile may be once the row is wider than a phone
+   *  (WIDE_ROW), where a tile pads more: one `min` cannot keep a phone's
+   *  two-by-two AND stop four cramped tiles at 1024 (the rd-command
+   *  review, D7). Defaults to `min`. */
+  wide?: number;
   /** What the row summarises, for a screen reader. */
   label?: string;
 }) {
@@ -102,7 +110,8 @@ export function SummaryRow({ children, min = 160, label }: {
     if (!el || n === 0) return;
     const fit = () => {
       const gap = parseFloat(getComputedStyle(el).columnGap) || 0;
-      const most = Math.max(1, Math.floor((el.clientWidth + gap) / (min + gap)));
+      const least = wide != null && el.clientWidth >= WIDE_ROW ? wide : min;
+      const most = Math.max(1, Math.floor((el.clientWidth + gap) / (least + gap)));
       const rows = Math.ceil(n / Math.min(n, most));
       setCols(Math.ceil(n / rows));
     };
@@ -111,7 +120,7 @@ export function SummaryRow({ children, min = 160, label }: {
     const ro = new ResizeObserver(fit);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [n, min]);
+  }, [n, min, wide]);
   return (
     <div className="sum-row" ref={ref} role={label ? "group" : undefined} aria-label={label}
          style={{ "--cols": cols } as React.CSSProperties}>

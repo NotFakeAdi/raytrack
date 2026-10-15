@@ -105,30 +105,39 @@ export default function Scans() {
         primary={<Link className="button-link primary" to="/admin/discovery">Scan a token</Link>}
       />
 
-      <div className="filters">
-        <label>Source</label>
-        <select value={source} onChange={(e) => setSource(e.target.value)}>
-          <option value="">all</option>
-          <option value="TELEGRAM">Telegram</option>
-          <option value="DASHBOARD">Dashboard</option>
-          <option value="TOPTRADERS">Top traders</option>
-        </select>
-        <label>Chain</label>
-        <select value={chain} onChange={(e) => setChain(e.target.value)}>
-          <option value="">all</option>
-          <ChainOptions />
-        </select>
-        <label>Result</label>
-        <select value={okOnly} onChange={(e) => setOkOnly(e.target.value)}>
-          <option value="">any</option>
-          <option value="true">succeeded</option>
-          <option value="false">failed</option>
-        </select>
-        <label>Order</label>
-        <select value={order} onChange={(e) => setOrder(e.target.value)}>
-          <option value="asc">#1 first</option>
-          <option value="desc">newest first</option>
-        </select>
+      {/* LABELLED FILTER FIELDS (the redesign, 2026-10-15; 172.jpg's
+          Period / Granularity / P&L / Status): each word above its 40px
+          field, one band. */}
+      <div className="filters scan-filters">
+        <div className="lfields">
+          <label className="lfield"><span>Source</span>
+            <select value={source} onChange={(e) => setSource(e.target.value)}>
+              <option value="">All sources</option>
+              <option value="TELEGRAM">Telegram</option>
+              <option value="DASHBOARD">Dashboard</option>
+              <option value="TOPTRADERS">Top traders</option>
+            </select>
+          </label>
+          <label className="lfield"><span>Chain</span>
+            <select value={chain} onChange={(e) => setChain(e.target.value)}>
+              <option value="">All chains</option>
+              <ChainOptions />
+            </select>
+          </label>
+          <label className="lfield"><span>Result</span>
+            <select value={okOnly} onChange={(e) => setOkOnly(e.target.value)}>
+              <option value="">Any result</option>
+              <option value="true">Succeeded</option>
+              <option value="false">Failed</option>
+            </select>
+          </label>
+          <label className="lfield"><span>Order</span>
+            <select value={order} onChange={(e) => setOrder(e.target.value)}>
+              <option value="asc">#1 first</option>
+              <option value="desc">Newest first</option>
+            </select>
+          </label>
+        </div>
         <ClearFilters keys={FILTER_KEYS} />
       </div>
 
@@ -145,19 +154,26 @@ export default function Scans() {
             <EmptyBlock title={emptyTitle} checked={checked} why={emptyWhy}
                         at={live.updatedAt} />
           ) : (
+            // `scan-table`: on a phone each row card stacks -- token and its
+            // pill, then when, then top wallets beside Open -- so the outcome
+            // AND the way in are on screen; the five columns sat behind "3
+            // more columns" at 375 and Open was off the edge (rd-command).
+            <div className="scan-table">
             <Table
-              // WHAT AND HOW IT ENDED FIRST (the qa-discovery audit, M11: 13
-              // columns put "What changed" behind a sideways scroll at 1440,
-              // and on a phone Token, Chain and Status -- the outcome -- sat
-              // behind "9 more columns" while Run, When, Source and User took
-              // the width). Nine now: the token with its address, chain and
-              // outcome lead; the run number rides with When, Source with
-              // User, holders read with Notable.
-              head={["Token", "Chain", "Status", "When", "By", "Top wallets",
-                     "Categories", "What changed", "Took"]}
-              align={[, , , , , "right", , , "right"]}
-              wrap={[, , , , , , , true]}
-              label="Scan history; scrolls to show every column"
+              // ONE CLEAN TABLE OF SCANS (the redesign, 2026-10-15): five
+              // columns in row cards, nothing behind a sideways scroll at
+              // 1024. The token says its symbol, short contract and chain;
+              // When carries who asked, how long it took and what changed
+              // since that room's last scan; Top wallets carries the
+              // categories. Status is the pill, second -- what and how it
+              // ended first, so a phone sees the outcome without scrolling
+              // (M11) -- and Open, last, is the visible way in.
+              // (Before it, the qa-discovery audit's M11 had cut 13 columns
+              // to nine, the outcome first.)
+              variant="cards"
+              head={["Token", "Status", "When", "Top wallets", ""]}
+              align={[, , , "right", "right"]}
+              label="Scan history"
               // Every run opens on its run page -- a walk too: the page reads
               // `run.kind` and heads a walk as the walk of its scan, with its
               // traders and no holder section. (The Top traders tab lists
@@ -166,38 +182,52 @@ export default function Scans() {
               rows={d.scans.map((s) => [
                 // A token with no symbol is its address ONCE (L5: the cell
                 // repeated the truncated contract beside a CA column).
-                <span key="t" className="stack">
+                // The symbol, then its chain and short contract under it: one
+                // narrow column, so Open stays in view at 1024.
+                <span key="t" className="scan-token">
                   <TokenLink chain={s.chain} token={s.token} symbol={s.symbol} />
-                  {s.symbol && <span className="mono small muted" title={s.token}>{short(s.token, 4, 4)}</span>}
+                  <span className="scan-sym">
+                    <Chain chain={s.chain} />
+                    {s.symbol && <span className="mono small muted" title={s.token}>{short(s.token, 4, 4)}</span>}
+                  </span>
                 </span>,
-                <Chain key="c" chain={s.chain} />,
                 // THE OUTCOME'S WORD, its sentence on hover (the Track D
                 // review, D7: this printed the raw exception cut at 28
                 // characters). The raw text is on the run's page, folded.
                 <Status key="st" s={s} />,
-                <span key="when" className="stack">
-                  <span>{ago(s.started_at)} ago</span>
-                  <span className="muted small">run #{s.id}</span>
-                </span>,
-                <span key="by">
-                  {s.source === "TELEGRAM" ? <>Telegram · <Who r={s} /></>
-                    : s.source === "TOPTRADERS" ? "Top traders" : "Dashboard"}
+                // WHEN, and who asked on the line under it -- the person for
+                // a Telegram scan, the place otherwise -- with how long it
+                // took. The run number is the hover and Open's name.
+                <span key="when" className="stack" title={`run #${s.id}`}>
+                  <span>{ago(s.started_at)} ago <span className="muted small">· <Took ms={s.duration_ms} /></span></span>
+                  <span className="muted small">
+                    {s.source === "TELEGRAM" ? <><Who r={s} /> via Telegram</>
+                      : s.source === "TOPTRADERS" ? "Top traders" : "Dashboard"}
+                  </span>
+                  {/* Only a Telegram scan is compared with the room's last
+                      one; a dashboard scan says nothing here rather than
+                      "not compared" on every row. */}
+                  {s.what_changed && <span className="small"><Changed r={s} /></span>}
                 </span>,
                 // ONE quiet dash for a figure the run never recorded (L5:
                 // "not read", "not recorded", "not recorded" on one row).
-                s.notable != null
-                  ? <span key="n" title={s.holders_read != null ? `of ${num(s.holders_read)} holders read` : undefined}>
-                      <b>{num(s.notable)}</b>
-                      {s.holders_read != null && <span className="muted small"> of {num(s.holders_read)}</span>}
-                    </span>
-                  : <Unrecorded key="n" why={s.holders_read != null
-                      ? `${num(s.holders_read)} holders read; top wallets not recorded`
-                      : "not recorded for this run"} />,
-                <Cats key="cat" c={s.categories} />,
-                <Changed key="ch" r={s} />,
-                <Took key="took" ms={s.duration_ms} />,
+                <span key="n" className="pair">
+                  {s.notable != null
+                    ? <span title={s.holders_read != null ? `of ${num(s.holders_read)} holders read` : undefined}>
+                        <b>{num(s.notable)}</b>
+                        {s.holders_read != null && <span className="muted small"> of {num(s.holders_read)}</span>}
+                      </span>
+                    : <Unrecorded why={s.holders_read != null
+                        ? `${num(s.holders_read)} holders read; top wallets not recorded`
+                        : "not recorded for this run"} />}
+                  {s.categories && Object.values(s.categories).some((v) => (v ?? 0) > 0)
+                    && <Cats c={s.categories} />}
+                </span>,
+                <Link key="open" className="button-link tiny" aria-label={`Open run #${s.id}`}
+                      to={`/admin/discovery?run=${s.id}`}>Open</Link>,
               ])}
             />
+            </div>
           )}
         </Body>
       </Panel>

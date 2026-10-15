@@ -16328,10 +16328,16 @@ def test_qa_discovery_m11_scan_history_leads_with_what_and_how_it_ended():
     truncated contract beside the CA column; 'done' was plain green text
     while every other status was a pill."""
     sc = _tsx_code("dashboard/web/src/pages/Scans.tsx")
-    check("M11: nine columns, the token, chain and outcome first",
-          ('head={["Token", "Chain", "Status", "When", "By", "Top wallets",\n'
-           '                     "Categories", "What changed", "Took"]}' in sc,
-           '"Holders read", "Notable"' in sc), (True, False))
+    # 2026-10-15, the redesign override (redesign_brief.md: "Scan History as
+    # a clean table of scans"): the nine columns became FIVE in row cards --
+    # the chain rides the token cell; who asked, Took and What changed ride
+    # When; the categories ride Top wallets -- and an Open per row. Still
+    # nothing behind a sideways scroll; `test_redesign_scan_history_*` holds
+    # the new shape.
+    check("M11: five columns, the token and its outcome first, nothing behind a sideways scroll",
+          ('head={["Token", "Status", "When", "Top wallets", ""]}' in sc,
+           '"Categories", "What changed", "Took"]}' in sc,
+           '"Holders read", "Notable"' in sc), (True, False, False))
     check("L5: the address once, one dash for what was never recorded, one way "
           "to say how long, every status a pill",
           ("{s.symbol && <span className=\"mono small muted\"" in sc,
@@ -16339,6 +16345,70 @@ def test_qa_discovery_m11_scan_history_leads_with_what_and_how_it_ended():
            'if (ms < 100) return <span title={`${ms} ms`}>&lt;0.1s</span>;' in sc,
            '<span className="ok">done</span>' in sc, '<Badge tone="ok">done</Badge>' in sc),
           (True, 3, False, True, False, True))
+
+
+def test_redesign_scan_history_is_one_clean_table_with_an_open_per_row():
+    """The redesign override (owner, 2026-10-15, redesign_brief.md): "Scan
+    History as a clean table of scans (symbol + short CA, when, counts,
+    status pill, open)". The filters are labelled fields (172.jpg), the
+    table is row cards, and every row has a visible Open that goes where a
+    row click goes -- the stored result, never a new scan. A dashboard scan
+    is never compared with a room's last one, so it says nothing there
+    rather than "not compared" on every row; a run with no category counted
+    draws no "none"."""
+    sc = _tsx_code("dashboard/web/src/pages/Scans.tsx")
+    css = _css_code()
+    check("one table of row cards, five columns",
+          ('variant="cards"' in sc,
+           'head={["Token", "Status", "When", "Top wallets", ""]}' in sc), (True, True))
+    check("each row's Open goes where the row goes: the stored run",
+          ('to={`/admin/discovery?run=${s.id}`}>Open</Link>' in sc,
+           'aria-label={`Open run #${s.id}`}' in sc,
+           "onRow={(i) => nav(`/admin/discovery?run=${d.scans[i].id}`)}" in sc), (True, True, True))
+    check("the filters are labelled fields in one band",
+          [f in sc for f in ('<label className="lfield"><span>Source</span>',
+                             '<label className="lfield"><span>Chain</span>',
+                             '<label className="lfield"><span>Result</span>',
+                             '<label className="lfield"><span>Order</span>')],
+          [True] * 4)
+    check("what changed only where a scan was compared; categories only when counted",
+          ('{s.what_changed && <span className="small"><Changed r={s} /></span>}' in sc,
+           "Object.values(s.categories).some((v) => (v ?? 0) > 0)" in sc), (True, True))
+    check("the symbol, its chain and the short contract are one cell, styled",
+          ('<span key="t" className="scan-token">' in sc, ".scan-token {" in css,
+           ".scan-sym {" in css), (True, True, True))
+    check("the page still pages only a list it has, and leads to a scan",
+          ("actions={live.data\n" in sc,
+           'primary={<Link className="button-link primary" to="/admin/discovery">' in sc),
+          (True, True))
+
+
+def test_redesign_scan_history_open_stays_on_screen_at_1024_and_on_a_phone():
+    """The rd-command continuation's screenshots (2026-10-15): at 1024 every
+    scan cell held one line and the table ran 8px past its card -- "1 more
+    column", Open cut at the edge -- and Order wrapped alone onto a second
+    filter row; at 375 Status' neighbours and Open sat behind "3 more
+    columns". When may now wrap so the table gives way, the fields share one
+    row between phone and desktop, and on a phone each row card stacks:
+    token and pill, when, then top wallets beside Open."""
+    sc = _tsx_code("dashboard/web/src/pages/Scans.tsx")
+    css = _css_code()
+    check("the table sits in the wrapper the phone and 1024 rules name",
+          sc.index('<div className="scan-table">') < sc.index('variant="cards"'), True)
+    check("When wraps, so the five columns fit a 1024 card",
+          ".scan-table table.row-cards > tbody > tr > td:nth-child(3) { white-space: normal;" in css, True)
+    check("between phone and desktop the four fields are one row",
+          "@container page (min-width: 641px) and (max-width: 900px) {\n"
+          "  .scan-filters > .lfields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));"
+          in css, True)
+    phone = css[css.index(".scan-table table.row-cards { display: block;"):]
+    phone = phone[:phone.index("\n}\n")]
+    check("on a phone each scan is a stacked card, Open at the right, the count named",
+          (".scan-table table.row-cards > thead { display: none; }" in phone,
+           ".scan-table table.row-cards > tbody > tr { display: grid;" in phone,
+           "td:nth-child(5) { justify-self: end; }" in phone,
+           'td:nth-child(4)::before { content: "Top wallets";' in phone,
+           "transition" in phone), (True, True, True, True, False))
 
 
 def test_qa_discovery_lows_the_job_card_and_the_run_header_read_cleanly():
@@ -51291,6 +51361,70 @@ def test_visual_qa_the_command_centre_says_one_failure_once_and_never_unknown_wh
           (0, 5))
 
 
+def test_redesign_the_command_centre_is_restyled_in_place_not_rearranged():
+    """The redesign override (owner, 2026-10-15, redesign_brief.md): "the
+    Command Centre restyled in place (its panel LAYOUT is the owner's -- do
+    not move, merge or hide panels; give them the new card, title and KPI
+    styling, larger figures, calmer lists)". dashboard.md records four
+    reverted redesigns that moved or removed content, so this holds what
+    must NOT change beside what did: the same seven sections in the same
+    default order, every one rendered, the same six quick actions, the same
+    instruments with their age; the tables became row cards, the quick
+    actions one strip, the header the shared one. A panel's live pill
+    becomes a dot only while LIVE: stale, error and loading stay the pill."""
+    import re
+    ov = _tsx_code("dashboard/web/src/pages/Overview.tsx")
+    kpi = _tsx_code("dashboard/web/src/components/Kpi.tsx")
+    css = _css_code()
+    check("the same seven sections, in the owner's default order, every one drawn",
+          ('const DEFAULT_ORDER = [\n  "alerts", "wallets", "providers",\n'
+           '  "activity", "warnings", "alpha", "workspace",\n] as const;' in ov,
+           "{widgets[id]()}" in ov, "ref={packed}" in ov), (True, True, True))
+    check("the same six quick actions, each with its sub-line kept as its name",
+          (len(re.findall(r'\{ label: "', ov)), "{QUICK.map((q) => {" in ov,
+           "title={q.sub}" in ov, "<small>{q.sub}</small>" in ov), (6, True, True, True))
+    check("the shared header, Customize kept",
+          ("<PageHeader" in ov, 'className="page-head"' in ov,
+           '{editing ? "Done" : "Customize"}' in ov), (True, False, True))
+    check("the four tables are row cards, none dense",
+          (ov.count('variant="cards"'), re.search(r"\bdense\b", ov) is None), (4, True))
+    check("the feeds are the calm feed",
+          ov.count('<ul className="feed compact cc-feed">'), 2)
+    check("each instrument keeps its value, trend, age and link -- the 'open' word went",
+          ("<Age state={live.state} updatedAt={live.updatedAt} />" in kpi,
+           "<TrendChip trend={trend}" in kpi, "<Link to={to}" in kpi,
+           "<span>open</span>" in kpi), (True, True, True, False))
+    check("only a LIVE panel pill becomes a dot; stale and error keep the pill",
+          (".widget-grid > .widget > .panel > header > .fresh.live {" in css,
+           re.search(r"\.widget-grid[^{]*\.fresh\.(stale|err|loading)", css) is None),
+          (True, True))
+    check("the quick actions are one strip of pills, the instrument figure larger",
+          (".quick { display: flex;" in css, ".quick-label {" in css,
+           "@container page (min-width: 1080px) { .hero .kpi-value { font-size: 36px; } }" in css),
+          (True, True, True))
+    # The rd-command continuation (2026-10-15): a half-width panel's note
+    # broke into two cramped lines between its title and its link, and at
+    # 375 Live alerts hid Type and Peak behind "2 more columns". The note
+    # goes under the title; on a phone the alert, provider and warning rows
+    # stack -- CSS only, the same cells in the same DOM order, so nothing
+    # moves, merges or hides (the panel layout is the owner's).
+    check("a panel note sits under its title, the link on the title row",
+          (".widget-grid > .widget > .panel > header > .note { order: 3; flex: 1 0 100%;" in css,
+           ".widget-grid > .widget > .panel > header > .panel-actions { order: 2; margin-left: auto; }" in css),
+          (True, True))
+    phone = css[css.index(
+        ".widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards { display: block;"):]
+    phone = phone[:phone.index("\n}\n")]
+    check("on a phone the three short tables stack, each bare figure named",
+          (".widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards > thead { display: none; }"
+           in phone,
+           'td:nth-child(5)::before { content: "Peak";' in phone,
+           'td:nth-child(2)::before { content: "Calls"; }' in phone,
+           "w-wallets" in phone, "transition" in phone, "display: none" in phone.replace(
+               "table.row-cards > thead { display: none; }", "")),
+          (True, True, True, False, False, False))
+
+
 def test_the_command_centre_shows_real_numbers_and_asks_for_what_it_shows():
     """Four findings from the audit of the home page, all of the same
     shape: a number or a sentence that was not about the thing beside it.
@@ -78094,6 +78228,262 @@ def test_ux_adopt_system_review_health_and_providers_never_conclude_past_their_r
     check("L1: the verdict waits for /health too",
           ('const healthIn = health.data != null || health.state === "error";' in pv,
            "{rows && healthIn && (" in pv, "{rows && (" in pv), (True, True, False))
+
+
+def test_redesign_health_and_providers_lead_with_a_verdict_card_counted_from_their_own_parts():
+    """The redesign override (owner, 2026-10-15, redesign_brief.md: "Health
+    and Providers as a verdict card then provider cards (Mission-Control-like
+    status chips)"). Both pages now open on ONE verdict card -- the system's
+    word, the verdict sentence, every part counted by status in one bar --
+    then a KPI row, then the tiles. The risk in a tally beside tiles is two
+    counts of one fact: each is counted from the SAME list its tiles draw.
+    A chain's meter is the capability map's own count (features OK of
+    features built), never a guess; Providers' card status comes from the
+    verdict's own sets (`refusal`, `hourWord`), and its tally is over the
+    CONFIGURED providers -- no key is "not set up", a list of its own."""
+    web = "dashboard/web/src"
+    h = _tsx_code(f"{web}/pages/Health.tsx")
+    pv = _tsx_code(f"{web}/pages/Providers.tsx")
+    css = _css_code()
+
+    # Health: the order a person reads it in.
+    check("Health: the verdict card, the Helius blocks, the KPI row, the tiles, then diagnostics",
+          h.index("className={`card vh vh-${verdictTone}`}") < h.index("<HeliusQuotaBlocks")
+          < h.index('<SummaryRow label="System at a glance"') < h.index("System health —")
+          < h.index('<details className="run-more diag"'), True)
+    check("Health: the tally counts the very parts the tiles draw",
+          ("statuses={[...pipelines.map((p) => p.status), ...chainParts.map((c) => c.status)]}" in h,
+           "{[...pipelines].sort(byConcern).map((p) => (" in h,
+           "{chainParts.map((c) => (" in h), (True, True, True))
+    check("Health: ONE word for the verdict card and the tiles' title",
+          ("const overallWord = live.data?.overall === \"HEALTHY\" && limited.length" in h,
+           h.count("said(overallWord)")), (True, 2))
+    check("Health: a chain's meter is the map's own count, drawn as the real fraction",
+          ("meter: n && n.built ? { ok: n.ok, of: n.built } : undefined," in h,
+           "<ProgressBar value={meter.ok} max={meter.of} size=\"sm\"" in h), (True, True))
+    check("Health: the side's provider hour is the Command Centre's one word",
+          ("const word = hourWord(u);" in h, 'href="/admin/providers"' in h), (True, True))
+    check("Health: a provider hour that could not be read is said, never a zero",
+          ("value={calls == null ? null : num(calls)}" in h,
+           '"the last hour\'s calls could not be read"' in h), (True, True))
+
+    # Providers: the same card, the provider cards from the verdict's sets.
+    check("Providers: the verdict card leads, then the blocks, the KPI row, the cards",
+          pv.index("className={`card vh vh-${verdictTone}`}") < pv.index("<HeliusQuotaBlocks")
+          < pv.index('<SummaryRow label="Providers at a glance"')
+          < pv.index('<h2 className="card-title">Configured providers</h2>')
+          < pv.index('<details className="run-more diag" open={every}'), True)
+    check("Providers: a card's status is the verdict's own reading",
+          ("const r = refusing.find((j) => j.p === p)?.r ?? null;" in pv,
+           'shaky.includes(p) ? ["Some calls failing"' in pv,
+           'answering.includes(p) ? ["Answering"' in pv,
+           '!hourKnown ? ["Not judged"' in pv), (True, True, True, True))
+    check("Providers: the tally is over the configured providers, not set up apart",
+          ("const configured = (rows ?? []).filter((p) => p.configured).length;" in pv,
+           '["Not set up", "muted"' in pv, "unset.map((p) => (" in pv), (True, False, True))
+    check("Providers: a figure only where this process counts it",
+          ("{p.calls_today != null && (" in pv,
+           "p.day_budget != null && p.remaining_today != null && p.day_budget > 0" in pv),
+          (True, True))
+    check("Providers: no State panel around the tiles, so still one pill",
+          ('<Panel title="State">' in pv, "<Panel live={live}" in pv), (False, False))
+
+    for cls in (".vh {", ".vh-tally {", ".vh-bar {", ".vh-seg.ok {", ".vh-legend {",
+                ".svc-meter {", ".hp-list {", ".kv-list {", ".pv-figs {", ".pv-unset {",
+                ".sys-grid {"):
+        check(f"{cls[:-2]} is defined", cls in css, True)
+    check("a tile's tone is its edge, never a stripe",
+          (".svc { border-left-width: 3px" in css, ".svc-warn { border-color: var(--warn-line); }" in css),
+          (False, True))
+    # The rd-command continuation (2026-10-15): a keyless index has no Today,
+    # and its "5 calls, 5 failed, 5 refused" broke at half the card.
+    check("a provider card's lone figure takes the whole row",
+          ".pv-figs > div:only-child { grid-column: 1 / -1; }" in css, True)
+
+
+def test_review_rd_command_verdicts_conclude_lists_are_calm_and_cards_say_they_open():
+    """The rd-command review (2026-10-15) of the redesigned Command Centre,
+    Health and Providers:
+      D1  Health's verdict card said the conclusion in its title, then three
+          or four lines of env-var names and whole feature lists -- the tiles
+          below word for word -- ~530px on a phone before the first figure,
+          and only 3 of the 5 parts it named, with no "more" hint.
+      D2  "Calmer lists": the two feeds were unchanged -- a type chip, a chain
+          chip and the subject per row (20 chips in one panel, an amber
+          "command" chip that never said it meant FAILED), and the alpha rows
+          wrapped back under the time column on a phone.
+      D3  `.kpi-foot span:last-child { display: none }` hid the "open" word
+          on phones; with the word gone it hid every instrument's AGE.
+      D4  The KPI comment said "the arrow by the label already says the card
+          opens" -- the same change removed that arrow: nothing said the card
+          was a link until a hover.
+      D5  Providers said geckoterminal's refusal in the verdict line AND the
+          tally; a keyless card said "not called" in its chip and its body.
+      D6  The headline tallies outran their parts: Health's "4 of 9 parts
+          healthy" counted "no explorer calls yet" as healthy (not called is
+          not judged); Providers' "1 of 5 answering" beside "blockscout: 3 of
+          4 answered" read as four silent.
+      D7  At 1024 Health's four KPI tiles were ~125px inside: two labels
+          broke onto two lines and dropped their figures below the others.
+      D8  The Alerts instrument's sparkline sat under its figure, the card
+          grew ~70px, and the row stretched the other four to match.
+    The panel LAYOUT stays the owner's: the same sections, in the same order,
+    with the same data -- only how each row reads changed."""
+    import io
+    import re
+    web = "dashboard/web/src"
+    h = _tsx_code(f"{web}/pages/Health.tsx")
+    pv = _tsx_code(f"{web}/pages/Providers.tsx")
+    ov = _tsx_code(f"{web}/pages/Overview.tsx")
+    kpi = _tsx_code(f"{web}/components/Kpi.tsx")
+    st = _tsx_code(f"{web}/components/SummaryTile.tsx")
+    css = _css_code()
+
+    # D1: the conclusion, not the report.
+    v = h[h.index("<Verdict"):h.index("</Verdict>")]
+    check("D1: no per-part line inside the verdict -- the tiles say why",
+          ("concerns.slice(0, 3)" in v, "limitedWhy(n)" in v, "{p.why}" in v,
+           "in its tile below." in v), (False, False, False, True))
+    check("D1: the tiles still carry the full why (the wording H4 pins)",
+          ("why: n?.down.length ? limitedWhy(n)" in h, "<p title={detail" in h), (True, True))
+    check("D1: this dashboard's own stale line stays (M1)",
+          "the verdicts below are the server's last good answer." in v, True)
+
+    # D6: the headline counts what needs a look; Providers counts answered.
+    tally = h[h.index("function Tally("):]
+    tally = tally[:tally.index("\n}\n")]
+    check("D6: Health's headline is the parts needing attention, never 'N healthy'",
+          ('const ATTENTION = ["BLOCKED", "DEGRADED", "LIMITED"];' in h,
+           "attention === 1 ? \"s\" : \"\"} attention" in tally,
+           "{label} healthy" in tally), (True, True, False))
+    check("D6: Providers' headline counts every provider that answered in the hour",
+          ("answering.length + shaky.length" in pv, "configured answered · 1h" in pv,
+           "configured answering</span>" in pv), (True, True, False))
+
+    # D5: said once.
+    check("D5: the verdict line no longer recounts the tally",
+          ("answering in the last hour`" in pv, "answering with some calls failing (" in pv),
+          (False, False))
+    check("D5: a provider card draws a figure only for calls; the chip says 'not called'",
+          ("{hour?.calls ? (" in pv, '<span className="muted">not called</span>' in pv,
+           "(hour?.calls || p.calls_today != null) && (" in pv), (True, False, True))
+
+    # D7: two by two above a phone, two by two on a phone.
+    check("D7: Health's KPI row takes a wider tile minimum once it is not a phone's",
+          ('<SummaryRow label="System at a glance" min={150} wide={200}>' in h,
+           "const least = wide != null && el.clientWidth >= WIDE_ROW ? wide : min;" in st,
+           "const WIDE_ROW = 600;" in st, "}, [n, min, wide]);" in st), (True,) * 4)
+
+    # D2: the calm feed -- no chip per row, the failure a word, the time apart.
+    act = ov[ov.index("activity: () => ("):ov.index("workspace: () => (")]
+    alpha = ov[ov.index("alpha: () => ("):]
+    alpha = alpha[:alpha.index("\n    ),\n")]
+    check("D2: an activity row is a dot, the subject over one quiet line, the time",
+          ("<Badge" in act, 'className={`cc-dot ${problem ?? ""}`}' in act,
+           '<span className="cc-ev-title">{e.title}' in act,
+           '<span className="warn">failed</span>' in act,
+           act.index('className="cc-ev-sub"') < act.index('<span className="f-when">')),
+          (False, True, True, True, True))
+    check("D2: an alpha row says who -> what on top, the signal and why under it",
+          ('className="cc-ev-main"' in alpha, 'className="cc-ev-to"' in alpha,
+           alpha.index("<WalletLink") < alpha.index("<TokenLink")
+           < alpha.index("<Signal") < alpha.index('<span className="f-why">')
+           < alpha.index('<span className="f-when">')), (True, True, True))
+    check("D2: the calm row is a grid whose second line starts under the first",
+          (".cc-feed .feed-row.cc-ev { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto;" in css,
+           ".cc-ev-sub > .chip[class*=\"chain-\"] { padding: 0; border: 0; background: none;" in css,
+           ".feed.compact.cc-feed { max-height: 460px; }" in css,
+           "padding-left: 74px" in css), (True, True, True, False))
+    check("D2: nothing moved -- the same seven sections in the owner's order, two calm feeds",
+          ('const DEFAULT_ORDER = [\n  "alerts", "wallets", "providers",\n'
+           '  "activity", "warnings", "alpha", "workspace",\n] as const;' in ov,
+           ov.count('<ul className="feed compact cc-feed">')), (True, 2))
+
+    # D3: the age survives a phone.
+    check("D3: no phone rule hides the instrument foot's last span",
+          re.search(r"\.kpi-foot span:last-child\s*\{\s*display:\s*none", css) is None, True)
+
+    # D4 + D8: a visible way in; the spark beside the figure.
+    # The comment is the claim D4 caught, so it is read raw (_tsx_code
+    # strips comments).
+    kraw = io.open(f"{web}/components/Kpi.tsx", encoding="utf-8").read()
+    check("D4: the foot says the card opens, and the comment no longer cites a removed arrow",
+          ('<span className="kpi-go" aria-hidden="true">→</span>' in kpi,
+           "already says the card opens" in kraw,
+           ".kpi-go { margin-left: auto;" in css), (True, False, True))
+    fig = kpi[kpi.index('<div className="kpi-figure">'):]
+    check("D8: the sparkline sits in the figure's row, not under it",
+          ("<Spark values={series} />" in fig[:fig.index('className="kpi-row"')],
+           kpi.count("<Spark values={series} />"),
+           ".kpi-figure { display: flex; align-items: flex-end;" in css), (True, 1, True))
+
+
+def test_review_rd_command_a_scan_detail_says_what_is_stored():
+    """The rd-command review (2026-10-15), D10: the scan detail page said
+    "only one scan of this token is stored for this chat" beside its own
+    side card listing two. `previous` asks for a scan strictly OLDER than
+    the latest, and two stored in the same second have none. The reason is
+    now said from the history the page shows."""
+    import os
+    import tempfile
+    from data import store as ds
+    from services import scan_diff, query_service as qs
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "scan-d10.db"))
+    TOKEN = "0x" + "d1" * 20
+    A = "WalletA" + "x" * 30
+    result = _scan_result([_holder(A, 1000)], token=TOKEN)
+
+    class _Clock:
+        t = 1_760_000_000
+        def time(self):
+            return self.t
+    real = scan_diff.time
+    clock = _Clock()
+    scan_diff.time = clock
+    try:
+        scan_diff.capture(result, chat_id=-100, chain="base", token=TOKEN)
+        one = qs.scan_detail(-100, "base", TOKEN)
+        scan_diff.capture(result, chat_id=-100, chain="base", token=TOKEN)
+        same = qs.scan_detail(-100, "base", TOKEN)
+        clock.t += 3600
+        scan_diff.capture(result, chat_id=-100, chain="base", token=TOKEN)
+        later = qs.scan_detail(-100, "base", TOKEN)
+    finally:
+        scan_diff.time = real
+    check("one stored scan: only one is stored",
+          (one["ok"], len(one["history"]), one["diff"]["reason"]),
+          (True, 1, "only one scan of this token is stored for this chat"))
+    check("two in the same second: never 'only one', beside a list of two",
+          (len(same["history"]), "only one scan" in same["diff"]["reason"],
+           "same time as the latest" in same["diff"]["reason"]), (2, False, True))
+    check("an earlier scan is compared as before",
+          (later["previous"] is not None, later["diff"].get("reason") is None
+           or "only one scan" not in later["diff"]["reason"]), (True, True))
+
+
+def test_redesign_settings_is_calm_grouped_rows_and_still_writes_nothing():
+    """The redesign override (owner, 2026-10-15: "Settings as calm grouped
+    cards"). Each setting is ONE row -- what it is and does, its state at the
+    right -- in a card per purpose, with what never happens beside them. It
+    is still a READ: a host switch is a name and a value, nothing on the
+    page can post one, and the theme is still the one store."""
+    s = _tsx_code("dashboard/web/src/pages/Settings.tsx")
+    check("every setting is a row; the switches split by the kind of value",
+          ("function SetRow(" in s, "function SwitchRows(" in s,
+           '.filter(([, v]) => typeof v === "boolean")' in s,
+           '.filter(([, v]) => typeof v !== "boolean")' in s,
+           "<Table" in s), (True, True, True, True, False))
+    check("the theme is the one store, offered as System, Light and Dark",
+          ("const { pref, theme, setPref } = useTheme();" in s,
+           '<Segmented label="Theme" value={pref}' in s), (True, True))
+    check("nothing here writes a host setting",
+          [w in s for w in ("api.post", "post(", "fetch(", '"POST"', "<input")],
+          [False] * 5)
+    check("an OFF mode says off, never a dash",
+          ('"the operations layer is off"' in s, "stateValue(state)" in s), (True, True))
+    check("the rows are styled",
+          [c in _css_code() for c in (".set-list {", ".set-row {", ".set-text {", ".set-ctl {")],
+          [True] * 4)
 
 
 def test_qa_discovery_h4_health_judges_each_chain_by_what_can_run_now():

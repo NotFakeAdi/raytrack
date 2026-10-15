@@ -3122,20 +3122,175 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 .filters.compact { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
   margin: 0 0 12px; padding: 0; border: none; background: none; }
 
-/* ---- service cards on Health (§25) ----------------------------------- */
-.svc-grid { display: grid; gap: 10px; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
-.svc { border-left-width: 3px; min-width: 0; }
-.svc-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
-.svc-head b { flex: 1 1 auto; font-size: var(--fs-md); min-width: 0;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc p { margin: 0; font-size: var(--fs-sm); line-height: 1.45; color: var(--dim);
+/* ---- service tiles on Health (§25) ------------------------------------
+   Mission Control's status tiles (the redesign, 2026-10-15; 174.jpg): the
+   name and its status chip, one sentence, and a chain's features-that-run
+   meter. The tile's EDGE carries a problem's tone (171.jpg's severity
+   tiles); a healthy tile is the plain tile. No coloured stripe. */
+.svc-grid { display: grid; gap: var(--sp-3); grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.svc { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-4); }
+.svc-head { display: flex; align-items: center; gap: var(--sp-2); }
+.svc-head b { flex: 1 1 auto; font-size: var(--fs-base); font-weight: var(--fw-semibold); min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.svc p { margin: 0; font-size: var(--fs-sm); line-height: 1.5; color: var(--dim);
   /* Long reasons are common here and must not stretch the grid. Three lines,
      then the full text is on the title attribute. */
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.svc-ok { border-left-color: var(--ok); }
-.svc-warn { border-left-color: var(--warn); }
-.svc-bad { border-left-color: var(--bad); }
-.svc-muted { border-left-color: var(--line); }
+.svc-warn { border-color: var(--warn-line); }
+.svc-bad { border-color: var(--bad-line); }
+.svc-meter { display: flex; flex-direction: column; gap: var(--sp-1h); margin-top: auto; padding-top: var(--sp-1); }
+.svc-meter > span { color: var(--muted); font-size: var(--fs-xs); }
+
+/* THE VERDICT CARD (Health and Providers; the redesign, 2026-10-15, after
+   174.jpg's timeline card): the system's ONE word at the title's size, the
+   verdict sentence under it, and beside it every part counted by status --
+   a segmented bar and a legend of chips. The card's edge carries the tone.
+   The shared `Verdict` block sits inside it flat: the card is its surface. */
+.vh { display: grid; gap: var(--sp-5) var(--sp-8); grid-template-columns: minmax(0, 1fr); align-items: center; }
+@container page (min-width: 900px) { .vh { grid-template-columns: minmax(0, 1fr) minmax(280px, 360px); } }
+.vh.vh-ok { border-color: var(--ok-line); }
+.vh.vh-warn { border-color: var(--warn-line); }
+.vh.vh-bad { border-color: var(--bad-line); }
+.vh-main { min-width: 0; display: flex; flex-direction: column; gap: var(--sp-3); }
+.vh-word { margin: 0; display: inline-flex; align-items: center; gap: var(--sp-3);
+  font-size: var(--fs-h1); font-weight: var(--fw-bold); letter-spacing: var(--ls-title);
+  line-height: 1.1; color: var(--text); }
+.vh-word::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: currentColor; flex: none; }
+.vh-word.ok { color: var(--ok); }
+.vh-word.warn { color: var(--warn); }
+.vh-word.bad { color: var(--bad); }
+.vh-word.muted { color: var(--muted); }
+.vh-main > .state-block.verdict { display: block; margin: 0; padding: 0; border: 0; background: none; }
+.vh-main > .state-block.verdict > .sb-icon { display: none; }
+.vh-main > .state-block.verdict > .sb-body { padding-top: 0; }
+.vh-tally { display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0;
+  padding: var(--sp-5); border-radius: var(--r-pop); background: var(--panel-2); }
+.vh-count { color: var(--muted); font-size: var(--fs-base); }
+.vh-count b { color: var(--text); font-size: var(--fs-num); font-weight: var(--fw-bold);
+  font-variant-numeric: tabular-nums; letter-spacing: var(--ls-title); margin-right: 2px; }
+.vh-bar { display: flex; gap: 3px; height: 12px; border-radius: var(--r-pill); overflow: hidden;
+  background: var(--well); }
+.vh-seg { flex: 1 1 0; min-width: 8px; }
+.vh-seg.ok { background: var(--ok); }
+.vh-seg.warn { background: var(--warn); }
+.vh-seg.bad { background: var(--bad); }
+.vh-seg.muted { background: var(--faint); }
+.vh-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px;
+  color: var(--dim); font-size: var(--fs-sm); }
+.vh-legend > li { display: inline-flex; align-items: center; gap: 7px; }
+.vh-legend b { color: var(--text); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+
+/* A system page's main + side grid keeps the page's rhythm under it, and
+   its last card in a column sits flush (the cards keep their own margin). */
+.sys-grid { margin-bottom: var(--gap); }
+.sys-grid > * > .card:last-child, .sys-grid > * > .panel:last-child { margin-bottom: 0; }
+/* A side card's list: one row per item, the status chip at the right. */
+.hp-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.hp-list > li { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3);
+  min-height: 52px; padding: 8px 14px; border-radius: var(--r-pop); background: var(--panel-2); }
+.hp-name { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.hp-name > b { color: var(--text); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.hp-name > span { color: var(--muted); font-size: var(--fs-sm); }
+.hp-list > li > .badge { flex: none; }
+/* Label / value rows, the label muted above-left of its value. */
+.kv-list { margin: 0; display: grid; }
+.kv-list > div { display: grid; grid-template-columns: minmax(96px, 34%) minmax(0, 1fr); gap: var(--sp-3);
+  padding: 11px 0; border-top: 1px solid var(--line-soft); align-items: baseline; }
+.kv-list > div:first-child { border-top: 0; padding-top: 0; }
+.kv-list > div:last-child { padding-bottom: 0; }
+.kv-list dt { color: var(--muted); font-size: var(--fs-label); }
+.kv-list dd { margin: 0; color: var(--text); font-size: var(--fs-md); overflow-wrap: anywhere; }
+/* PROVIDER CARDS (Providers; the redesign, 2026-10-15): the service tile,
+   with the last hour and today as two label / value pairs, a day's budget
+   as its real fraction, and the env var NAMES quiet at the foot. */
+.pv-grid { grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); }
+.pv-figs { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-3); }
+.pv-figs > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+/* A keyless index has no Today: its last hour takes the whole row, or "5
+   calls, 5 failed, 5 refused" broke at half the card. */
+.pv-figs > div:only-child { grid-column: 1 / -1; }
+.pv-figs dt { color: var(--muted); font-size: var(--fs-xs); }
+.pv-figs dd { margin: 0; color: var(--text); font-size: var(--fs-md); font-variant-numeric: tabular-nums; }
+.pv-note { margin: 0; color: var(--dim); font-size: var(--fs-sm); }
+.pv-card > .pv-env { margin-top: auto; padding: 0; background: none; border: 0; color: var(--muted);
+  font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.pv-unset { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2);
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); }
+.pv-unset > li { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 10px 14px;
+  border-radius: var(--r-pop); border: 1px dashed var(--line); }
+.pv-unset b { color: var(--dim); font-weight: var(--fw-semibold); }
+.pv-unset code { padding: 0; background: none; border: 0; color: var(--muted); font-size: var(--fs-xs);
+  overflow-wrap: anywhere; }
+/* SCAN HISTORY (the redesign, 2026-10-15): the token cell -- the symbol and
+   its chain on one line, the short contract under it. */
+.scan-token { display: inline-flex; flex-direction: column; gap: 3px; min-width: 0; }
+.scan-token > .entity { font-weight: var(--fw-semibold); font-size: var(--fs-base); align-self: flex-start; }
+.scan-sym { display: inline-flex; align-items: center; gap: var(--sp-2); }
+/* When (and who asked) may wrap, so the table can always give way: at 1024
+   every cell held one line and the table ran 8px past its card -- "1 more
+   column" and Open cut at the edge. */
+.scan-table table.row-cards > tbody > tr > td:nth-child(3) { white-space: normal; min-width: 128px; }
+/* Between a phone and a desktop the four fields share one row in equal
+   columns: at 1024 Order wrapped alone onto a second line. */
+@container page (min-width: 641px) and (max-width: 900px) {
+  .scan-filters > .lfields { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; }
+  .filters.scan-filters .lfield > select { min-width: 0; width: 100%; }
+}
+/* On a phone the four fields are two by two, each as wide as its column. */
+@container page (max-width: 640px) {
+  .scan-filters > .lfields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .filters.scan-filters .lfield > select { min-width: 0; width: 100%; }
+  /* EACH SCAN A STACKED CARD on a phone (rd-command, 2026-10-15): at 375 the
+     five columns sat behind "3 more columns" and Open was off the edge.
+     The token and its status pill, then when and who asked, then the top
+     wallets beside Open -- the outcome and the way in both on screen. The
+     header row goes; the one figure that needs its name says it. */
+  .scan-table table.row-cards { display: block; width: 100%; margin-top: 0; }
+  .scan-table table.row-cards > thead { display: none; }
+  .scan-table table.row-cards > tbody { display: grid; gap: var(--sp-2); }
+  .scan-table table.row-cards > tbody > tr { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--sp-2) var(--sp-3); align-items: center; padding: 14px 16px;
+    border-radius: var(--r-pop); background: var(--panel-2); }
+  .scan-table table.row-cards > tbody > tr > td { display: block; padding: 0; min-width: 0;
+    background: none; border-radius: 0; text-align: left; }
+  .scan-table table.row-cards > tbody > tr > td:nth-child(2),
+  .scan-table table.row-cards > tbody > tr > td:nth-child(5) { justify-self: end; }
+  .scan-table table.row-cards > tbody > tr > td:nth-child(3) { grid-column: 1 / -1; }
+  .scan-table table.row-cards > tbody > tr > td:nth-child(4)::before { content: "Top wallets";
+    display: block; margin-bottom: 2px; color: var(--muted); font-size: var(--fs-xs); }
+  .scan-table table.row-cards tbody tr:hover > td,
+  .scan-table table.row-cards tbody tr:focus-within > td { background: none; }
+  .scan-table table.row-cards > tbody > tr:hover,
+  .scan-table table.row-cards > tbody > tr:focus-within { background: var(--btn-hover); }
+}
+/* ONE ROOM'S STORED SCANS as a timeline (the scan page's side card). */
+.sd-note { margin: calc(-1 * var(--sp-2)) 0 var(--sp-4); }
+.sd-timeline { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.sd-timeline > li { display: flex; flex-direction: column; gap: 4px; padding: 10px 14px;
+  border-radius: var(--r-pop); background: var(--panel-2); }
+.sd-when { color: var(--text); font-size: var(--fs-md); font-weight: var(--fw-medium); }
+.sd-figs { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--text); font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums; }
+.sd-figs i { font-style: normal; color: var(--muted); }
+/* SETTINGS AS CALM GROUPED CARDS (the redesign, 2026-10-15): one row per
+   setting -- what it is and what it does on the left, its state or its
+   control on the right -- where a variable / value / meaning table read as
+   a spreadsheet. */
+.set-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.set-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-5); min-height: 56px; padding: 12px 0; border-top: 1px solid var(--line-soft); }
+.set-list > .set-row:first-child { border-top: 0; padding-top: 2px; }
+.set-list > .set-row:last-child { padding-bottom: 0; }
+.set-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1 1 240px; }
+.set-text > b { color: var(--text); font-weight: var(--fw-semibold); font-size: var(--fs-base);
+  overflow-wrap: break-word; }
+.set-text > b.mono { font-family: var(--font-mono); font-size: var(--fs-md); font-weight: var(--fw-medium); }
+.set-text > span { color: var(--muted); font-size: var(--fs-sm); line-height: 1.45; }
+.set-ctl { flex: none; display: inline-flex; align-items: center; max-width: 100%; }
+.set-ctl > .filter-group > label { position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap; }
+.set-num { color: var(--text); font-size: var(--fs-base); font-variant-numeric: tabular-nums; }
+.set-foot { margin: var(--sp-4) 0 0; }
 /* A muted state on a card is still a pill (qa-discovery L6: PARTIAL read as
    plain grey text, its fill the card's own surface). */
 .svc .badge.muted { box-shadow: inset 0 0 0 1px var(--line); }
@@ -3312,6 +3467,95 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
     grid-column: span 2; --span-cols: 2; }
 }
 .widget-ctl-row { display: flex; justify-content: flex-end; margin-bottom: 4px; }
+/* CALMER PANEL HEADS (the redesign, 2026-10-15): seven "live -- updated 2s
+   ago" pills on one page said one thing seven times. A live panel shows a
+   dot (its words stay in the accessibility tree); stale, error and loading
+   are still the full pill, so a panel that stopped answering still says so. */
+.widget-grid > .widget > .panel > header > .fresh.live { width: 8px; height: 8px; padding: 0;
+  border: 0; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px var(--ok-soft);
+  font-size: 0; overflow: hidden; flex: none; }
+.widget-grid > .widget > .panel > header > h2 { font-size: var(--fs-lg); }
+/* A panel's note UNDER its title (rd-command, 2026-10-15): in a half-width
+   card "Last hour, from calls already made..." broke into two cramped lines
+   squeezed between the title and its link. The title, its dot and the link
+   keep the first row. */
+.widget-grid > .widget > .panel > header > .note { order: 3; flex: 1 0 100%; margin-top: -6px; }
+.widget-grid > .widget > .panel > header > .panel-actions { order: 2; margin-left: auto; }
+/* ON A PHONE each alert, provider and warning row is a stacked card
+   (rd-command, 2026-10-15): at 375 Live alerts hid Type and Peak behind "2
+   more columns" and Provider health its State. Same cells, same order in
+   the DOM; only where they sit changes, and a bare figure says its name. */
+@container page (max-width: 640px) {
+  .widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards { display: block; width: 100%; margin-top: 0; }
+  .widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards > thead { display: none; }
+  .widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards > tbody { display: grid; gap: var(--sp-2); }
+  .widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards > tbody > tr {
+    display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 6px var(--sp-3);
+    align-items: center; padding: 12px 14px; border-radius: var(--r-pop); background: var(--panel-2); }
+  .widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards > tbody > tr > td {
+    display: block; padding: 0; min-width: 0; background: none; border-radius: 0; text-align: left; }
+  .widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards tbody tr:hover > td { background: none; }
+  .widget-grid > :is(.w-alerts, .w-providers, .w-warnings) table.row-cards > tbody > tr:hover { background: var(--btn-hover); }
+  /* Each card's cells by NAMED areas -- never grid-column under
+     .widget-grid, which the packer's guard reads as a widget's span.
+     Live alerts: the token and its peak, then when · chain · type. */
+  .widget-grid > .w-alerts table.row-cards > tbody > tr { grid-template-areas: "tok tok peak" "when chain type"; }
+  .widget-grid > .w-alerts table.row-cards > tbody > tr > td:nth-child(1) { grid-area: when; color: var(--muted); }
+  .widget-grid > .w-alerts table.row-cards > tbody > tr > td:nth-child(2) { grid-area: tok; }
+  .widget-grid > .w-alerts table.row-cards > tbody > tr > td:nth-child(3) { grid-area: chain; }
+  .widget-grid > .w-alerts table.row-cards > tbody > tr > td:nth-child(4) { grid-area: type; }
+  .widget-grid > .w-alerts table.row-cards > tbody > tr > td:nth-child(5) { grid-area: peak; justify-self: end; }
+  .widget-grid > .w-alerts table.row-cards > tbody > tr > td:nth-child(5)::before { content: "Peak";
+    margin-right: 6px; color: var(--muted); font-size: var(--fs-xs); }
+  /* Provider health: the provider and its state, then its three counts. */
+  .widget-grid > .w-providers table.row-cards > tbody > tr { grid-template-areas: "name name state" "calls failed limited"; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(1) { grid-area: name; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(2) { grid-area: calls; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(3) { grid-area: failed; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(4) { grid-area: limited; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(5) { grid-area: state; justify-self: end; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(2)::before { content: "Calls"; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(3)::before { content: "Failed"; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(4)::before { content: "429s"; }
+  .widget-grid > .w-providers table.row-cards > tbody > tr > td:nth-child(n+2):nth-child(-n+4)::before {
+    margin-right: 5px; color: var(--muted); font-size: var(--fs-xs); }
+  /* System warnings: the subsystem and its state, then what is happening. */
+  .widget-grid > .w-warnings table.row-cards > tbody > tr { grid-template-areas: "sub sub state" "what what what"; }
+  .widget-grid > .w-warnings table.row-cards > tbody > tr > td:nth-child(1) { grid-area: sub; }
+  .widget-grid > .w-warnings table.row-cards > tbody > tr > td:nth-child(2) { grid-area: state; justify-self: end; }
+  .widget-grid > .w-warnings table.row-cards > tbody > tr > td:nth-child(3) { grid-area: what; white-space: normal; }
+}
+/* A CALM FEED (the rd-command review, D2, 2026-10-15): each event is a
+   dot, its subject over ONE quiet line (what kind, which chain, a failure
+   said as a word), and the time at the right. It had been a type chip, a
+   chain chip and the subject -- twenty chips in one panel -- and the alpha
+   rows three underlined links that wrapped back under the time on a phone.
+   No chip and no underline inside it: the chain is its dot and name, a
+   link shows itself on hover, colour is the dot's and only for a problem. */
+/* `.feed.compact` (two classes) capped it at 340px -- five two-line rows. */
+.feed.compact.cc-feed { max-height: 460px; }
+.cc-feed .feed-row.cc-ev { display: grid; grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: start; gap: 0 var(--sp-3); flex-wrap: nowrap; min-height: 0;
+  padding: 8px 10px; border-radius: var(--r-sm); border-bottom: 1px solid var(--line-soft); }
+.cc-feed .feed-row.cc-ev:last-child { border-bottom: 0; }
+.cc-dot { width: 7px; height: 7px; margin-top: 6px; border-radius: 50%; background: var(--faint); }
+.cc-dot.warn { background: var(--warn); }
+.cc-dot.bad { background: var(--bad); }
+.cc-ev-main { display: flex; flex-direction: column; gap: 1px; min-width: 0; line-height: 1.4; }
+.cc-ev-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0;
+  color: var(--text); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.cc-ev-count { color: var(--warn); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.cc-ev-to { color: var(--faint); }
+.cc-ev-sub { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 10px; min-width: 0;
+  color: var(--muted); font-size: var(--fs-sm); }
+.cc-ev-sub > .chip[class*="chain-"] { padding: 0; border: 0; background: none; height: auto;
+  color: var(--muted); font-size: var(--fs-sm); font-weight: var(--fw-regular); }
+.cc-ev-sub .f-why { color: var(--muted); }
+.cc-ev-sub .signal { font-size: var(--fs-sm); }
+.cc-feed .cc-ev .f-when { min-width: 0; padding-top: 1px; text-align: right; white-space: nowrap;
+  color: var(--muted); font-size: var(--fs-sm); }
+.cc-feed .cc-ev a.entity { border-bottom-color: transparent; }
+.cc-feed .cc-ev a.entity:hover { border-bottom-color: var(--faint); }
 .sub-head { margin: 14px 0 8px; }
 
 /* The hero: five instruments, each a value, a direction, an age and a way in. */
@@ -3321,9 +3565,16 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
    width (a container query), because the sidebar collapses. */
 @container page (min-width: 1080px) { .hero { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
 @container page (min-width: 560px) and (max-width: 1079px) { .hero { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+/* Three across leaves five instruments 3 + 2 with a hole: on a six-track
+   grid the last two take half the row each (nothing moves; they widen). */
+@container page (min-width: 560px) and (max-width: 1079px) {
+  .hero { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .hero > .kpi { grid-column: span 2; }
+  .hero > .kpi:nth-child(4), .hero > .kpi:nth-child(5) { grid-column: span 3; }
+}
 /* A linked CARD: it lifts a pixel on hover, the only cards that move. */
-.kpi { position: relative; display: flex; flex-direction: column; gap: 8px;
-  padding: 20px 22px 16px; color: var(--text); overflow: hidden; min-width: 0; }
+.kpi { position: relative; display: flex; flex-direction: column; gap: 10px;
+  padding: var(--sp-5) var(--sp-6) 18px; color: var(--text); overflow: hidden; min-width: 0; }
 .kpi:hover { border-color: var(--line-strong); transform: translateY(-1px); text-decoration: none; }
 /* A tone line only when the instrument HAS a tone: the beam line every
    instrument wore was decoration in the colour of the identity. */
@@ -3332,18 +3583,22 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .kpi.tone-ok::before { background: var(--ok); }
 .kpi.tone-warn::before { background: var(--warn); }
 .kpi.tone-bad::before { background: var(--bad); }
-.kpi-top { display: flex; align-items: center; gap: 8px; }
-.kpi-icon { width: 32px; height: 32px; border-radius: var(--r-md); display: grid; place-items: center;
-  background: var(--accent-soft); color: var(--accent); flex: none; }
-.kpi-label { min-width: 0; }
-.kpi-go { margin-left: auto; color: var(--faint); font-size: 14px; }
-.kpi:hover .kpi-go { color: var(--accent); }
+/* THE KPI CARD (the redesign, 2026-10-15; 172.jpg's "Realized Profit"):
+   a muted sentence-case label at 14px with a quiet glyph -- no tinted icon
+   tile competing with the figure -- then the figure, then one quiet line. */
+.kpi-top { display: flex; align-items: center; gap: 8px; min-height: 20px; }
+.kpi-label { min-width: 0; font-size: var(--fs-base); }
+.kpi-icon { margin-left: auto; display: inline-grid; place-items: center; color: var(--muted); flex: none;
+  transition: color var(--dur-fast) var(--ease-out); }
+.kpi:hover .kpi-icon { color: var(--accent); }
 .kpi-value { font-size: 32px; font-weight: var(--fw-bold); letter-spacing: -0.02em; line-height: 1.05;
   font-variant-numeric: tabular-nums; }
 .kpi-value.ok { color: var(--ok); }
 .kpi-value.warn { color: var(--warn); }
 .kpi-value.bad { color: var(--bad); }
-.kpi-value .stat-word { font-size: 24px; text-transform: capitalize; }
+.kpi-value .stat-word { font-size: 28px; text-transform: capitalize; }
+/* Larger figures where five cards still have the room (the redesign). */
+@container page (min-width: 1080px) { .hero .kpi-value { font-size: 36px; } }
 .kpi-row { display: flex; align-items: center; gap: 8px; min-height: 20px; flex-wrap: wrap; }
 /* A STATUS pill: the soft tone recipe. */
 .trend { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); font-weight: var(--fw-semibold);
@@ -3353,9 +3608,17 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 .trend.down { color: var(--bad); background: var(--bad-soft); }
 .trend.flat { color: var(--dim); }
 .kpi-hint { font-size: var(--fs-sm); color: var(--muted); min-width: 0; line-height: 1.35; }
-.kpi-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px;
-  font-size: var(--fs-xs); color: var(--muted); border-top: 1px solid var(--line-soft); padding-top: 10px;
-  margin-top: auto; }
+.kpi-foot { display: flex; align-items: center; gap: 8px;
+  font-size: var(--fs-xs); color: var(--muted); padding-top: 2px; margin-top: auto; }
+/* The way in, said without a hover (the rd-command review, D4). */
+.kpi-go { margin-left: auto; color: var(--faint); font-size: var(--fs-sm);
+  transition: color var(--dur-fast) var(--ease-out), transform var(--dur-fast) var(--ease-out); }
+.kpi:hover .kpi-go { color: var(--accent); transform: translateX(2px); }
+/* The figure and its spark on ONE row (D8): the spark under the figure
+   made one card ~70px taller and the row stretched the other four. */
+.kpi-figure { display: flex; align-items: flex-end; gap: var(--sp-3); min-width: 0; }
+.kpi-figure > .kpi-value { flex: none; }
+.kpi-figure > .kpi-spark { flex: 1 1 auto; min-width: 48px; max-width: 160px; margin-left: auto; }
 .kpi-spark { height: 34px; width: 100%; display: block; }
 .kpi-spark path.line { fill: none; stroke: var(--accent); stroke-width: 1.6; }
 /* The area's fill is the instance's own gradient (Kpi.tsx, `useId`): one
@@ -3369,21 +3632,24 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
 /* quick actions: linked CARDS (a Link or a button). The surface is set
    here because the button rule would outrank the zero-specificity card
    group. */
-.quick { display: grid; gap: var(--sp-3); margin-bottom: var(--gap);
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 160px), 1fr)); }
-.quick-act { display: flex; align-items: center; gap: 12px; padding: 14px 16px; height: auto;
-  border-radius: var(--r-lg); border: 1px solid var(--line-soft); background: var(--panel);
-  color: var(--text); font-weight: var(--fw-semibold); font-size: var(--fs-md); text-align: left;
-  justify-content: flex-start; box-shadow: var(--shadow); }
-.quick-act:hover { border-color: var(--line-strong); text-decoration: none; background: var(--panel);
-  color: var(--text); transform: translateY(-1px); }
-.quick-act .qa-icon { width: 34px; height: 34px; border-radius: var(--r-md); display: grid; place-items: center;
-  background: var(--accent-soft); color: var(--accent); flex: none; }
-.quick-act small { display: block; color: var(--muted); font-weight: var(--fw-medium); font-size: var(--fs-xs); }
-/* Eight in a row only where each still has room for its sub-line; otherwise
-   two rows of four, never six and an orphaned two. */
-@container page (min-width: 1440px) { .quick { grid-template-columns: repeat(8, minmax(0, 1fr)); } }
-@container page (min-width: 560px) and (max-width: 1439px) { .quick { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* ONE STRIP, NOT SIX CARDS (the redesign, 2026-10-15): the quick actions
+   stay where they were, as pill buttons on one quiet card -- six cards the
+   size of the instruments above them competed with the figures. Each
+   pill's sub-line is its hover (`title`) and stays in its accessible name. */
+.quick { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2);
+  margin-bottom: var(--gap); padding: 12px 14px; border-radius: var(--r-lg);
+  background: var(--panel); border: 1px solid var(--line-soft); box-shadow: var(--shadow); }
+.quick-label { font-size: var(--fs-label); font-weight: var(--fw-medium); color: var(--muted);
+  padding: 0 var(--sp-2) 0 var(--sp-1h); }
+.quick-act { display: inline-flex; align-items: center; gap: 8px; height: var(--control-h);
+  padding: 0 14px 0 11px; border-radius: var(--r-pill); border: 1px solid var(--line-soft);
+  background: var(--panel-2); color: var(--text); font-weight: var(--fw-medium);
+  font-size: var(--fs-md); white-space: nowrap; box-shadow: none; }
+.quick-act:hover { border-color: var(--line); text-decoration: none; background: var(--btn-hover);
+  color: var(--text); }
+.quick-act .qa-icon { display: inline-grid; place-items: center; color: var(--accent); flex: none; }
+.quick-act small { position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip-path: inset(50%); white-space: nowrap; }
 
 .section-head { display: flex; align-items: center; gap: 10px; margin: 6px 0 12px; }
 .section-head h2 { margin: 0; }
@@ -3400,13 +3666,19 @@ ol.pipeline li.pipe-not_reached { opacity: 0.55; }
    (same specificity, so order decides). */
 @media (max-width: 520px) {
   .hero { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .kpi { padding: 12px; gap: 4px; }
-  .kpi-value { font-size: 24px; }
+  /* Five instruments two across: the last takes the whole row rather
+     than leaving a hole beside it (nothing moves; it only widens). */
+  .hero > .kpi:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .kpi { padding: 14px; gap: 6px; }
+  .kpi-value { font-size: 26px; }
+  .kpi-label { font-size: var(--fs-label); }
   .kpi-spark { height: 24px; }
-  .kpi-foot span:last-child { display: none; }
-  .quick { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-  .quick-act { padding: 8px 10px; }
-  .quick-act small { display: none; }
+  /* (A `.kpi-foot span:last-child { display: none }` here hid the "open"
+     word; once that word went, the last span was the AGE, and every
+     instrument's age vanished on a phone -- the rd-command review, D3.) */
+  .quick { padding: 10px; gap: 6px; }
+  .quick-label { display: none; }
+  .quick-act { padding: 0 12px 0 9px; height: var(--control-h-sm); font-size: var(--fs-sm); }
 }
 
 /* ------------------------------------------------------------------ v33 --

@@ -11,11 +11,12 @@
 import { useState } from "react";
 import { REFRESH, useLive } from "../lib/refresh";
 import { hourWord, type HourUsage } from "../lib/providerhour";
-import { Badge, Body, Freshly, Panel, Table, num } from "../lib/ui";
+import { Badge, Body, Dot, Freshly, Panel, Table, num } from "../lib/ui";
 import { HeliusQuotaBlocks, heliusExhausted, heliusKeyName, type HeliusQuota,
          State, Verdict, words } from "./OpsCommon";
 import { PageHeader } from "../components/PageHeader";
-import { ProviderFailureBlock, type ProviderState } from "../components/StateBlock";
+import { EmptyBlock, ProviderFailureBlock, type ProviderState } from "../components/StateBlock";
+import { ProgressBar } from "../components/ProgressBar";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 
 interface Provider {
@@ -98,6 +99,68 @@ function refusal(p: Provider, readAt: number | null, hour: Record<string, HourUs
   return null;
 }
 
+type Tone = "ok" | "warn" | "bad" | "muted";
+
+/**
+ * ONE provider, ONE card (the redesign, 2026-10-15: Mission Control's
+ * status tiles, 174.jpg). Its status as a chip -- from the SAME reading the
+ * verdict counts (`refusal`, `hourWord`) -- then what it did in the last
+ * hour, what it has spent today against its day's budget when it has one
+ * (the real fraction, never a guess), and the env var NAMES it reads.
+ */
+function ProviderCard({ p, status, tone, hour, resumes, exhausted }: {
+  p: Provider;
+  status: string;
+  tone: Tone;
+  hour: HourUsage | null | undefined;
+  resumes: number | null;
+  exhausted: boolean;
+}) {
+  const budget = p.day_budget != null && p.remaining_today != null && p.day_budget > 0
+    ? { used: Math.max(0, p.day_budget - p.remaining_today), of: p.day_budget } : null;
+  return (
+    <div className={`pv-card svc svc-${tone === "ok" || tone === "muted" ? "ok" : tone}`}>
+      <div className="svc-head">
+        <b>{p.provider}</b>
+        {p.integrated === false && <Badge tone="muted" title={p.would_add}>not wired</Badge>}
+        <Badge tone={tone}>{status}</Badge>
+      </div>
+      {(hour?.calls || p.calls_today != null) && (
+      <dl className="pv-figs">
+        {/* Not called is the chip's word ("Not called · 1h"), and the
+            card said it twice (the review, D5): a figure only for calls. */}
+        {hour?.calls ? (
+          <div><dt>Last hour</dt>
+            <dd>{num(hour.calls)} calls{hour.failures ? <>, <span className="bad">{num(hour.failures)} failed</span></> : ""}
+              {hour.rate_limited ? <>, <span className="warn">{num(hour.rate_limited)} refused</span></> : ""}</dd></div>
+        ) : null}
+        {/* Today only where this process counts it: a keyless index has
+            no day's count, and a dash on every card said nothing. */}
+        {p.calls_today != null && (
+          <div><dt>Today</dt><dd>{num(p.calls_today)} calls</dd></div>
+        )}
+      </dl>
+      )}
+      {budget && (
+        <div className="svc-meter">
+          <ProgressBar value={budget.used} max={budget.of} size="sm"
+                       tone={budget.used >= budget.of ? "bad" : budget.used / budget.of > 0.8 ? "warn" : "accent"}
+                       label={`${p.provider}: today's budget used`}
+                       valueText={`${num(budget.used)} of ${num(budget.of)}`} />
+          <span>{num(p.remaining_today)} of {num(budget.of)} left today</span>
+        </div>
+      )}
+      {(resumes != null || exhausted) && (
+        <p className="pv-note">{exhausted ? "Allowance used up: its block above says when it is checked."
+          : `Cooling down; calls resume ${new Date(resumes! * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`}</p>
+      )}
+      {p.env.length > 0 && (
+        <code className="pv-env" title="Env var names only, never a value">{p.env.join(" · ")}</code>
+      )}
+    </div>
+  );
+}
+
 export default function Providers() {
   const live = useLive<Doc>("/providers", { interval: REFRESH.steady });
   // The per-provider table is the raw diagnostics: folded, and rendered
@@ -140,6 +203,36 @@ export default function Providers() {
   const unset = (rows ?? []).filter((p) => !p.configured);
   const names = [...helius.map(heliusKeyName), ...refusing.map((j) => j.p.provider)];
   const list = (xs: Provider[]) => xs.map((p) => p.provider).join(", ");
+  const verdictTone = helius.length || refusing.some((j) => j.r!.state === "failed") ? "bad"
+    : refusing.length || shaky.length ? "warn"
+      : !hourKnown ? "muted" : answering.length ? "ok" : "muted";
+
+  // EACH CONFIGURED PROVIDER'S STATUS, from the verdict's own sets -- the
+  // cards, the tally and the verdict cannot disagree. Problems first.
+  const nowS = Math.floor((live.updatedAt ?? Date.now()) / 1000);
+  const cards = (rows ?? []).filter((p) => p.configured).map((p) => {
+    const exhausted = p.provider === "helius" && helius.length > 0;
+    const r = refusing.find((j) => j.p === p)?.r ?? null;
+    const [status, tone, rank]: [string, Tone, number] = exhausted ? ["Allowance used up", "bad", 0]
+      : r?.state === "failed" ? ["Failing", "bad", 0]
+        : r?.state === "rate_limited" ? ["Rate limited", "warn", 1]
+          : r?.state === "unsupported" ? ["Refused by plan", "warn", 1]
+            : shaky.includes(p) ? ["Some calls failing", "warn", 2]
+              : answering.includes(p) ? ["Answering", "ok", 3]
+                : !hourKnown ? ["Not judged", "muted", 4]
+                  : ["Not called · 1h", "muted", 4];
+    const resumes = r?.until ?? null;
+    return { p, status, tone, rank, resumes: resumes && resumes > nowS ? resumes : null, exhausted };
+  }).sort((a, b) => a.rank - b.rank);
+  const tally: [string, Tone, number][] = [
+    ["Answering", "ok", answering.length],
+    ["Refusing", "warn", names.length],
+    ["Some calls failing", "warn", shaky.length],
+    ["Not called", "muted", hourKnown ? idle.length : 0],
+  ];
+  // The tally is over the CONFIGURED providers: no key is "not set up",
+  // never a status of a provider in use -- those are their own list below.
+  const configured = (rows ?? []).filter((p) => p.configured).length;
 
   return (
     <div className="page">
@@ -153,46 +246,75 @@ export default function Providers() {
 
       {/* THE CONCLUSION FIRST (the 2026-10-14 UX brief: "All providers
           answering" / "2 providers refusing: ..."), counted from the same
-          rows the table below draws -- configured providers only, because
-          no key is "not set up", never a refusal. Each refusing provider is
-          the shared provider block: named by the payload, its state in
-          plain words, when calls resume. */}
+          rows the cards below draw -- configured providers only, because
+          no key is "not set up", never a refusal. As the verdict CARD (the
+          redesign, 2026-10-15): the one sentence, and every known provider
+          counted by status beside it. Each refusing provider is then the
+          shared provider block: named by the payload, its state in plain
+          words, when calls resume. */}
       {rows && healthIn && (
         <>
-          <Verdict
-            tone={helius.length || refusing.some((j) => j.r!.state === "failed") ? "bad"
-              : refusing.length || shaky.length ? "warn"
-                : !hourKnown ? "muted" : answering.length ? "ok" : "muted"}
-            icon={names.length || shaky.length ? "alert" : "plug"}
-            title={names.length
-              ? `${names.length} provider${names.length === 1 ? "" : "s"} refusing: ${names.join(", ")}`
-              : !hourKnown ? "No provider is cooling down or refused by its plan"
-                : shaky.length
-                  ? `${shaky.length} provider${shaky.length === 1 ? "" : "s"} failing some calls: ${list(shaky)}`
-                  : answering.length && !idle.length ? "All configured providers answering"
-                    : answering.length ? "Every provider called in the last hour answered"
-                      : judged.length ? "No provider was called in the last hour"
-                        : "No provider is configured"}>
-            <p className="sb-line sb-hint">
-              {hourKnown
-                ? `${num(answering.length)} answering in the last hour`
-                : "Whether each one is answering is not known: the last hour's calls could not be read"}
-              {names.length ? `, ${num(names.length)} refusing` : ""}
-              {shaky.length
-                ? `; ${num(shaky.length)} answering with some calls failing (${shaky.map((p) =>
-                    `${p.provider}: ${num(hour![p.provider].failures)} of ${num(hour![p.provider].calls)}`).join(", ")})`
-                : ""}
-              {/* COUNTS, the names one hover away (the qa-discovery audit,
-                  M10: the line was a run-on list of thirteen provider ids);
-                  every one is a row of "Every provider" below. */}
-              {hourKnown && idle.length
-                ? <>; <span className="has-tip" title={list(idle)}>{num(idle.length)} not called in the last hour</span>, so not judged</>
-                : ""}
-              {unset.length
-                ? <>; <span className="has-tip" title={list(unset)}>{num(unset.length)} not set up</span> (no key, so nothing is asked of {unset.length === 1 ? "it" : "them"})</>
-                : ""}.
-            </p>
-          </Verdict>
+          <section className={`card vh vh-${verdictTone}`} aria-label="Provider verdict">
+            <div className="vh-main">
+              <p className={`vh-word ${verdictTone}`}>
+                {names.length ? "Refusing" : shaky.length ? "Some failing"
+                  : !hourKnown ? "Not measured" : answering.length ? "Answering" : "Quiet"}
+              </p>
+              <Verdict
+                tone={verdictTone}
+                icon={names.length || shaky.length ? "alert" : "plug"}
+                title={names.length
+                  ? `${names.length} provider${names.length === 1 ? "" : "s"} refusing: ${names.join(", ")}`
+                  : !hourKnown ? "No provider is cooling down or refused by its plan"
+                    : shaky.length
+                      ? `${shaky.length} provider${shaky.length === 1 ? "" : "s"} failing some calls: ${list(shaky)}`
+                      : answering.length && !idle.length ? "All configured providers answering"
+                        : answering.length ? "Every provider called in the last hour answered"
+                          : judged.length ? "No provider was called in the last hour"
+                            : "No provider is configured"}>
+                {/* ONLY WHAT THE TALLY BESIDE IT CANNOT SAY (the rd-command
+                    review, D5): this line counted answering, refusing and
+                    failing again, beside the legend that counts them, above
+                    the cards that show them. The not-called and not-set-up
+                    names stay one hover away. */}
+                {(!hourKnown || idle.length > 0 || unset.length > 0) && (
+                <p className="sb-line sb-hint">
+                  {hourKnown ? "" : "Whether each one is answering is not known: the last hour's calls could not be read"}
+                  {/* COUNTS, the names one hover away (the qa-discovery audit,
+                      M10: the line was a run-on list of thirteen provider ids);
+                      every one is a card or a chip below. */}
+                  {hourKnown && idle.length
+                    ? <><span className="has-tip" title={list(idle)}>{num(idle.length)} not called in the last hour</span>, so not judged</>
+                    : ""}
+                  {unset.length
+                    ? <>{!hourKnown || idle.length ? "; " : ""}<span className="has-tip" title={list(unset)}>{num(unset.length)} not set up</span> (no key, so nothing is asked of {unset.length === 1 ? "it" : "them"})</>
+                    : ""}
+                  .
+                </p>
+                )}
+              </Verdict>
+            </div>
+            <div className="vh-tally">
+              <div className="vh-count">
+                {/* ANSWERED, not "answering": a provider failing SOME calls
+                    still answered the rest, and "1 of 5 answering" beside
+                    "blockscout: 3 of 4 answered" read as four silent (the
+                    review, D6). The legend splits the two. */}
+                <b>{hourKnown ? answering.length + shaky.length : "—"}</b><span> of {num(configured)} configured answered · 1h</span>
+              </div>
+              <div className="vh-bar" role="img"
+                   aria-label={tally.filter(([, , n]) => n).map(([w, , n]) => `${n} ${w.toLowerCase()}`).join(", ")}>
+                {tally.filter(([, , n]) => n).map(([w, t, n]) => (
+                  <span key={w} className={`vh-seg ${t}`} style={{ flexGrow: n }} />
+                ))}
+              </div>
+              <ul className="vh-legend">
+                {tally.filter(([, , n]) => n).map(([w, t, n]) => (
+                  <li key={w}><Dot tone={t === "muted" ? "off" : t as "ok" | "warn" | "bad"} />{w} <b>{n}</b></li>
+                ))}
+              </ul>
+            </div>
+          </section>
           <HeliusQuotaBlocks q={health.data?.providers?.helius_quota} />
           {refusing.length > 0 && (
             <div className="verdict-stack">
@@ -211,28 +333,27 @@ export default function Providers() {
         </>
       )}
 
-      <Panel title="State">
-        <Body live={live} what="the provider list">
-          {(d) => {
-            const on = d.providers.filter((p) => p.configured);
-            // The SAME reading as the verdict above (`refusal`): these
-            // counted `cooldown_s` only, and said "Cooling down 0" under
-            // "dexscreener refusing" -- a keyless index cools down by
-            // `state`, not by a cooldown field (seen in this track's QA).
-            // Each tile counts one SOURCE of the refusal, so the three add
-            // up to the verdict's providers (a used-up Helius key apart:
-            // its block says it).
-            const by = (from: Refusal["from"]) => d.providers.filter(
-              (p) => p.configured && !(p.provider === "helius" && helius.length)
-                && refusal(p, live.updatedAt, hour)?.from === from);
-            const cooling = by("cooldown");
-            const unsupported = by("plan");
-            const lastHour = by("hour");
-            return (
-              // min 130 in a panel (here and on every System page): a phone
-              // leaves a panel ~300px, and at the row's default 160 every
-              // short figure took a row of its own (seen in this track's QA).
-              <SummaryRow label="Providers at a glance" min={130}>
+      {/* THE KPI ROW (the redesign): the figures on the page itself, not in
+          a "State" panel around them. */}
+      <Body live={live} what="the provider list">
+        {(d) => {
+          const on = d.providers.filter((p) => p.configured);
+          // The SAME reading as the verdict above (`refusal`): these
+          // counted `cooldown_s` only, and said "Cooling down 0" under
+          // "dexscreener refusing" -- a keyless index cools down by
+          // `state`, not by a cooldown field (seen in this track's QA).
+          // Each tile counts one SOURCE of the refusal, so the three add
+          // up to the verdict's providers (a used-up Helius key apart:
+          // its block says it).
+          const by = (from: Refusal["from"]) => d.providers.filter(
+            (p) => p.configured && !(p.provider === "helius" && helius.length)
+              && refusal(p, live.updatedAt, hour)?.from === from);
+          const cooling = by("cooldown");
+          const unsupported = by("plan");
+          const lastHour = by("hour");
+          return (
+            <>
+              <SummaryRow label="Providers at a glance" min={150}>
                 <SummaryTile label="Configured" value={on.length}
                              basis={`${d.providers.length} known`} />
                 {/* A zero is plain, never green (L7: two zeros green, one
@@ -241,7 +362,8 @@ export default function Providers() {
                              tone={cooling.length ? "warn" : undefined}
                              basis="rate limited; the fallback is in use" />
                 <SummaryTile label="Refused by plan" value={unsupported.length}
-                             tone={unsupported.length ? "warn" : undefined} />
+                             tone={unsupported.length ? "warn" : undefined}
+                             basis="the provider's limit, not a fault" />
                 {/* Unknown is not zero: no hour read, no figure. */}
                 <SummaryTile label="Refusing calls · 1h" loading={!healthIn}
                              value={hourKnown ? lastHour.length : null}
@@ -252,10 +374,46 @@ export default function Providers() {
                              value={num(d.backfill_queue?.queue_depth ?? null)}
                              basis="bounded wallet-history jobs waiting" />
               </SummaryRow>
-            );
-          }}
-        </Body>
-      </Panel>
+
+              {/* THE WORKING AREA: one card per configured provider, problems
+                  first, then the ones with no key as one quiet list. */}
+              <section className="card">
+                <div className="card-head">
+                  <h2 className="card-title">Configured providers</h2>
+                </div>
+                {cards.length ? (
+                  <div className="svc-grid pv-grid">
+                    {cards.map((c) => (
+                      <ProviderCard key={c.p.provider} p={c.p} status={c.status} tone={c.tone}
+                                    hour={hour ? hour[c.p.provider] : null}
+                                    resumes={c.resumes} exhausted={c.exhausted} />
+                    ))}
+                  </div>
+                ) : (
+                  <EmptyBlock title="No provider is configured."
+                              checked="every provider the registry knows" />
+                )}
+              </section>
+              {unset.length > 0 && (
+                <section className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Not set up</h2>
+                    <span className="muted small">No key is set, so nothing is asked of these. Not a fault.</span>
+                  </div>
+                  <ul className="pv-unset">
+                    {unset.map((p) => (
+                      <li key={p.provider} title={p.would_add ?? undefined}>
+                        <b>{p.provider}</b>
+                        <code>{p.env.join(" or ")}</code>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+            </>
+          );
+        }}
+      </Body>
 
       <details className="run-more diag" open={every}
                onToggle={(e) => setEvery((e.target as HTMLDetailsElement).open)}>

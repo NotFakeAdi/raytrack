@@ -136,7 +136,10 @@ export default function ScanDetail() {
         const m = d.diff?.market ?? {};
         return (
           <>
-            <SummaryRow label="The latest scan">
+            {/* THE KPI ROW (the redesign, 2026-10-15): four figures, each
+                with its basis -- liquidity rides the market cap, the scanned
+                count rides the notable figure. */}
+            <SummaryRow label="The latest scan" min={150}>
               {/* The age is the figure, the full stamp its basis: the stamp
                   wrapped to three lines at a tile's figure size. */}
               <SummaryTile label="Latest scan"
@@ -145,75 +148,90 @@ export default function ScanDetail() {
               <SummaryTile label="Market cap" value={usd(d.latest?.mcap_usd)}
                            delta={{ change: m.mcap_pct,
                                     format: (n) => `${n}%`,
-                                    vs: "since the previous scan" }} />
-              <SummaryTile label="Liquidity" value={usd(d.latest?.liquidity_usd)} />
+                                    vs: "since the previous scan" }}
+                           basis={d.latest?.liquidity_usd != null
+                             ? `${usd(d.latest.liquidity_usd)} liquidity` : undefined} />
               <SummaryTile label="Holders" value={num(d.latest?.holder_count)} />
               <SummaryTile label="Notable" value={num(d.latest?.notable)}
                            basis={`of ${num(d.latest?.scanned)} scanned`} />
-              <SummaryTile label="Scans stored" value={num(d.history?.length)}
-                           basis="bounded: the oldest drop off" />
             </SummaryRow>
 
-            <Panel
-              title="Changes since the previous scan"
-              note={d.diff?.note}
-            >
-              {!d.diff?.available ? (
-                // "First scan" and "nothing changed" are different sentences:
-                // the first is not enough to compare (no conclusion), the
-                // second a read of both scans that found nothing.
-                <InsufficientBlock title="Nothing to compare yet"
-                                   missing={["a comparable earlier scan"]}
-                                   have={d.diff?.reason} />
-              ) : !(d.diff.changes ?? []).length ? (
-                <EmptyBlock title="No wallet moved enough to report between these two scans."
-                            checked="every holder in both stored scans" />
-              ) : (
-                <Table
-                  head={["Change", "Wallet", "Detail"]}
-                  rows={d.diff.changes.map((c) => {
-                    const [word, tone] = KINDS[c.kind] ?? [c.kind, "muted"];
-                    return [
-                      <Badge tone={tone}>{word}</Badge>,
-                      <WalletLink chain={chain} address={c.owner} />,
-                      describe(c),
-                    ];
-                  })}
-                />
-              )}
-            </Panel>
+            {/* MAIN + SIDE (the redesign): what changed and who is notable
+                are the working area; the stored scans are the timeline. */}
+            <div className="page-grid with-side sys-grid">
+              <div>
+                <Panel
+                  title="Changes since the previous scan"
+                  note={d.diff?.note}
+                >
+                  {!d.diff?.available ? (
+                    // "First scan" and "nothing changed" are different sentences:
+                    // the first is not enough to compare (no conclusion), the
+                    // second a read of both scans that found nothing.
+                    <InsufficientBlock title="Nothing to compare yet"
+                                       missing={["a comparable earlier scan"]}
+                                       have={d.diff?.reason} />
+                  ) : !(d.diff.changes ?? []).length ? (
+                    <EmptyBlock title="No wallet moved enough to report between these two scans."
+                                checked="every holder in both stored scans" />
+                  ) : (
+                    <Table
+                      variant="cards"
+                      head={["Change", "Wallet", "Detail"]}
+                      rows={d.diff.changes.map((c) => {
+                        const [word, tone] = KINDS[c.kind] ?? [c.kind, "muted"];
+                        return [
+                          <Badge tone={tone}>{word}</Badge>,
+                          <WalletLink chain={chain} address={c.owner} />,
+                          describe(c),
+                        ];
+                      })}
+                    />
+                  )}
+                </Panel>
 
-            <div className="grid two">
-              <Panel title="Notable wallets in the latest scan">
-                <Table
-                  dense
-                  head={["Wallet", "Position", "Labels"]}
-                  rows={(d.latest?.holders ?? [])
-                    .filter((h) => h.notable)
-                    .slice(0, 25)
-                    .map((h) => [
-                      <WalletLink chain={chain} address={h.owner} />,
-                      usd(h.usd),
-                      (h.labels ?? []).map((l) => (
-                        <Badge key={l} tone="info">{l}</Badge>
-                      )),
-                    ])}
-                  empty="No notable wallet in this scan."
-                />
-              </Panel>
-
-              <Panel title="Every stored scan"
-                     note="Bounded history: the oldest are dropped as new ones arrive.">
-                <Table
-                  dense
-                  head={["When", "Market cap", "Liquidity", "Notable"]}
-                  rows={(d.history ?? []).map((h) => [
-                    stamp(h.ts), usd(h.mcap_usd), usd(h.liquidity_usd),
-                    num(h.notable),
-                  ])}
-                  empty="No scan history."
-                />
-              </Panel>
+                <Panel title="Notable wallets in the latest scan">
+                  <Table
+                    variant="cards"
+                    head={["Wallet", "Position", "Labels"]}
+                    align={[, "right"]}
+                    rows={(d.latest?.holders ?? [])
+                      .filter((h) => h.notable)
+                      .slice(0, 25)
+                      .map((h) => [
+                        <WalletLink chain={chain} address={h.owner} />,
+                        usd(h.usd),
+                        (h.labels ?? []).map((l) => (
+                          <Badge key={l} tone="info">{l}</Badge>
+                        )),
+                      ])}
+                    empty="No notable wallet in this scan."
+                  />
+                </Panel>
+              </div>
+              <aside>
+                <section className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Every stored scan</h2>
+                    <span className="ph-count"><b>{num(d.history?.length)}</b> kept</span>
+                  </div>
+                  <p className="muted small sd-note">Bounded history: the oldest are dropped as new ones arrive.</p>
+                  {(d.history ?? []).length ? (
+                    <ol className="sd-timeline">
+                      {(d.history ?? []).map((h) => (
+                        <li key={h.id}>
+                          <span className="sd-when">{stamp(h.ts)}</span>
+                          <span className="sd-figs">
+                            <span>{usd(h.mcap_usd)} <i>cap</i></span>
+                            <span>{usd(h.liquidity_usd)} <i>liquidity</i></span>
+                            <span>{num(h.notable)} <i>notable</i></span>
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  ) : <p className="empty">No scan history.</p>}
+                </section>
+              </aside>
             </div>
           </>
         );

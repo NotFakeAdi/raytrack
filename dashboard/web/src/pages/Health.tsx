@@ -10,7 +10,9 @@ import { EmptyBlock } from "../components/StateBlock";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { useChainSupport, type ChainRow, type FeatureCell, type FeatureKey } from "../components/ChainTabs";
 import { HeliusQuotaBlocks, heliusExhausted, heliusKeyName, type HeliusQuota,
-         Verdict } from "./OpsCommon";
+         Verdict, words } from "./OpsCommon";
+import { ProgressBar } from "../components/ProgressBar";
+import { hourWord } from "../lib/providerhour";
 
 interface Pipeline {
   name: string;
@@ -115,35 +117,95 @@ function useDashboardRow(): { pipeline: Pipeline; stats: typeof liveStats;
 }
 
 
+/** A §37 word as a sentence-case status: "LIMITED" -> "Limited". */
+const said = (w: string) => {
+  const t = words(w);
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+type Tone = "ok" | "warn" | "bad" | "muted";
+const toneOf = (status: string): Tone =>
+  status === "HEALTHY" ? "ok"
+    : status === "DEGRADED" || status === "LIMITED" ? "warn"
+      : status === "PARTIAL" || status === "UNSUPPORTED" ? "muted"
+        : "bad";
+
 /**
- * One subsystem, one card.
+ * One subsystem, one tile (the redesign, 2026-10-15: Mission Control's
+ * status tiles, 174.jpg). The name and its status chip, one sentence saying
+ * why, and -- for a chain -- how many of the features built there can run
+ * NOW, as the real fraction (the capability map's own count).
  *
  * PARTIAL is deliberately not an error tone. A chain that cannot read wallet
  * history is not broken — it is a chain whose provider does not serve that,
  * and colouring it red would have an operator chasing a fault that does not
  * exist. That is the same distinction `chain.missing_signals()` exists for.
  */
-function ServiceCard({ name, status, why, detail }: {
+function ServiceCard({ name, status, why, detail, meter }: {
   name: string;
   status: string;
   why: string;
   detail?: unknown;
+  meter?: { ok: number; of: number };
 }) {
-  const tone =
-    status === "HEALTHY" ? "ok"
-      : status === "DEGRADED" || status === "LIMITED" ? "warn"
-        : status === "PARTIAL" || status === "UNSUPPORTED" ? "muted"
-          : "bad";
+  const tone = toneOf(status);
   return (
     <div className={`svc svc-${tone}`}>
       <div className="svc-head">
-        <Dot tone={tone === "muted" ? "off" : tone} />
         <b>{name}</b>
-        <Badge tone={tone === "muted" ? "muted" : tone}>{status}</Badge>
+        <Badge tone={tone}>{said(status)}</Badge>
       </div>
       <p title={detail ? JSON.stringify(detail).slice(0, 500) : undefined}>
         {why}
       </p>
+      {meter && (
+        <div className="svc-meter">
+          <ProgressBar value={meter.ok} max={meter.of} size="sm"
+                       tone={meter.ok === meter.of ? "ok" : meter.ok ? "warn" : "bad"}
+                       label={`${name}: features that can run now`}
+                       valueText={`${meter.ok} of ${meter.of}`} />
+          <span>{meter.ok} of {meter.of} features run now</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The verdict card's tally: every part counted by its status, as one
+ *  segmented bar and a legend of chips. Counted from the same parts the
+ *  tiles draw, so the two cannot disagree. */
+/** The statuses the verdict's title counts as needing attention: a degraded
+ *  or blocked pipeline, a LIMITED chain (the title's own sets). */
+const ATTENTION = ["BLOCKED", "DEGRADED", "LIMITED"];
+
+function Tally({ statuses, label }: { statuses: string[]; label: string }) {
+  const order = ["HEALTHY", "LIMITED", "DEGRADED", "BLOCKED", "PARTIAL", "UNSUPPORTED"];
+  const counts = order.map((s) => [s, statuses.filter((x) => x === s).length] as const)
+    .filter(([, n]) => n > 0);
+  const total = statuses.length;
+  // THE HEADLINE COUNTS WHAT NEEDS A LOOK, never "N healthy" (the review,
+  // D6): the server calls a part with no calls yet ("Wallet history -- no
+  // explorer calls yet") HEALTHY, and a big "4 of 9 healthy" amplified a
+  // status nothing measured -- not called is not judged. The legend keeps
+  // the server's own words, the same ones the tiles wear.
+  const attention = statuses.filter((s) => ATTENTION.includes(s)).length;
+  return (
+    <div className="vh-tally">
+      <div className="vh-count">
+        <b>{attention}</b><span> of {total} {label} need{attention === 1 ? "s" : ""} attention</span>
+      </div>
+      <div className="vh-bar" role="img"
+           aria-label={counts.map(([s, n]) => `${n} ${words(s)}`).join(", ")}>
+        {counts.map(([s, n]) => (
+          <span key={s} className={`vh-seg ${toneOf(s)}`} style={{ flexGrow: n }} />
+        ))}
+      </div>
+      <ul className="vh-legend">
+        {counts.map(([s, n]) => (
+          <li key={s}><Dot tone={toneOf(s) === "muted" ? "off" : toneOf(s) as "ok" | "warn" | "bad"} />
+            {said(s)} <b>{n}</b></li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -189,6 +251,32 @@ export default function Health() {
   const count = concerns.length + helius.length + limited.length + (dashBad ? 1 : 0);
   // The server's verdicts are its LAST GOOD answer while /health is stale.
   const lastGood = live.state === "stale";
+  const verdictTone = overall === "BLOCKED" || helius.length ? "bad"
+    : overall === "DEGRADED" || dashBad || limited.length ? "warn"
+      : overall === "HEALTHY" ? "ok" : "muted";
+  // The server's word covers its pipelines; a LIMITED chain is not
+  // "HEALTHY" (H4). ONE word, for the verdict card and the tiles' title.
+  const overallWord = live.data?.overall === "HEALTHY" && limited.length
+    ? "LIMITED" : live.data?.overall ?? "unknown";
+
+  // Each chain as a part, judged from the capability map (H4) -- the tiles
+  // AND the verdict card's tally read this one list.
+  const chainParts = (live.data?.chains ?? []).map((c) => {
+    const n = nowOf(c.key);
+    return {
+      key: `chain:${c.key}`,
+      name: c.name || c.key,
+      status: n?.down.length ? "LIMITED"
+        : c.missing_signals?.length ? "PARTIAL" : "HEALTHY",
+      why: n?.down.length ? limitedWhy(n)
+        : c.missing_signals?.length
+          ? `cannot look for: ${c.missing_signals.join(", ")}`
+          : n ? `${n.ok} of ${n.built} features working now · watching ${num(c.watching)}`
+            : `watching ${num(c.watching)}`,
+      detail: { capabilities: c.capabilities, missing: c.missing_signals },
+      meter: n && n.built ? { ok: n.ok, of: n.built } : undefined,
+    };
+  });
 
   return (
     <>
@@ -202,97 +290,55 @@ export default function Health() {
                        cause={live.cause} />}
       />
 
-      {/* §19, and the 2026-10-14 UX brief: "is anything wrong" is why the
-          page gets opened, so it is the FIRST thing on it -- one sentence,
-          the parts by name -- before any card or counter. */}
+      {/* THE VERDICT CARD (the redesign, 2026-10-15; 174.jpg's timeline
+          card): "is anything wrong" is why the page gets opened, so it is
+          the FIRST thing on it -- the system's ONE word, the sentence naming
+          the parts, and every part counted by status in one bar -- before
+          any tile or counter. */}
       {pipelines && (
-        <Verdict
-          tone={overall === "BLOCKED" || helius.length ? "bad"
-            : overall === "DEGRADED" || dashBad || limited.length ? "warn"
-              : overall === "HEALTHY" ? "ok" : "muted"}
-          icon={count ? "alert" : "heart"}
-          title={count
-            ? `${count} part${count === 1 ? "" : "s"} of the system need${count === 1 ? "s" : ""} attention: ${
-                [...concerns.map((p) => p.name), ...helius.map(heliusKeyName),
-                 ...limited.map(({ c }) => c.name || c.key),
-                 ...(dashBad ? ["This dashboard"] : [])].join(", ")}`
-            : overall === "HEALTHY" ? "Every part of the system is working"
-              : `System health: ${(overall ?? "unknown").toLowerCase()}`}>
-          {concerns.slice(0, 3).map((p) => (
-            <p key={p.name} className="sb-line"><b>{p.name}</b> {p.why}</p>
-          ))}
-          {concerns.length > 3 && (
-            <p className="sb-line sb-hint">and {concerns.length - 3} more below.</p>
-          )}
-          {limited.slice(0, Math.max(0, 3 - concerns.length)).map(({ c, n }) => (
-            <p key={c.key} className="sb-line"><b>{c.name || c.key}</b> {limitedWhy(n)}</p>
-          ))}
-          {/* A used-up Helius key is NAMED in the title only: the provider
-              block directly below says it in full, and a line here said the
-              same thing again (the review, L6). */}
-          {dashBad && (
-            <p className="sb-line"><b>This dashboard</b> {dash.pipeline.why}
-              {lastGood ? "; the verdicts below are the server's last good answer." : "."}</p>
-          )}
-          {!count && overall === "HEALTHY" && (
-            <p className="sb-line sb-hint">
-              Counted from calls already made: {live.data?.pipelines?.length ?? 0} parts and{" "}
-              {live.data?.chains?.length ?? 0} chains below, none degraded or blocked.
-            </p>
-          )}
-        </Verdict>
+        <section className={`card vh vh-${verdictTone}`} aria-label="System verdict">
+          <div className="vh-main">
+            <p className={`vh-word ${verdictTone}`}>{said(overallWord)}</p>
+            <Verdict
+              tone={verdictTone}
+              icon={count ? "alert" : "heart"}
+              title={count
+                ? `${count} part${count === 1 ? "" : "s"} of the system need${count === 1 ? "s" : ""} attention: ${
+                    [...concerns.map((p) => p.name), ...helius.map(heliusKeyName),
+                     ...limited.map(({ c }) => c.name || c.key),
+                     ...(dashBad ? ["This dashboard"] : [])].join(", ")}`
+                : overall === "HEALTHY" ? "Every part of the system is working"
+                  : `System health: ${(overall ?? "unknown").toLowerCase()}`}>
+              {/* THE CONCLUSION, NOT THE REPORT (the rd-command review, D1,
+                  2026-10-15): a line per part here -- env-var names and whole
+                  feature lists -- repeated its tile word for word, ran ~530px
+                  on a phone before the first figure, and showed three of five
+                  named parts with no "more" hint for the rest. The title names
+                  every part; each tile below says why. */}
+              {(concerns.length + limited.length) > 0 && (
+                <p className="sb-line sb-hint">Each part says why, and what would fix it, in its tile below.</p>
+              )}
+              {/* A used-up Helius key is NAMED in the title only: the provider
+                  block directly below says it in full, and a line here said the
+                  same thing again (the review, L6). */}
+              {dashBad && (
+                <p className="sb-line"><b>This dashboard</b> {dash.pipeline.why}
+                  {lastGood ? "; the verdicts below are the server's last good answer." : "."}</p>
+              )}
+              {!count && overall === "HEALTHY" && (
+                <p className="sb-line sb-hint">
+                  Counted from calls already made: {live.data?.pipelines?.length ?? 0} parts and{" "}
+                  {live.data?.chains?.length ?? 0} chains below, none degraded or blocked.
+                </p>
+              )}
+            </Verdict>
+          </div>
+          <Tally label="parts"
+                 statuses={[...pipelines.map((p) => p.status), ...chainParts.map((c) => c.status)]} />
+        </section>
       )}
 
       <HeliusQuotaBlocks q={live.data?.providers?.helius_quota} />
-
-      {/* The counters below answer "what are the numbers". Every verdict is
-          derived from a counter already on this response, so the two
-          cannot disagree. Problems first. */}
-      {pipelines && (
-        <Panel
-          // The server's word covers its pipelines; a LIMITED chain below
-          // is not "HEALTHY" (H4).
-          title={`System health — ${live.data?.overall === "HEALTHY" && limited.length
-            ? "LIMITED" : live.data?.overall ?? "unknown"}`}
-          // How a verdict is derived is the page header's note (said once).
-          note="Each part of the system, and one sentence saying why."
-        >
-          {/* §25: cards rather than a table. An operations page is read by
-              scanning for the one thing that is wrong, and a row of identical
-              table rows is the worst shape for that -- the eye has nothing to
-              catch on. A card carries its own state colour. */}
-          <div className="svc-grid">
-            {[...pipelines].sort(byConcern).map((p) => (
-              <ServiceCard key={p.name} name={p.name} status={p.status}
-                           why={p.why} detail={p.detail} />
-            ))}
-            {/* The chains are their own services and are NOT in `pipelines`,
-                which folds them all into one "Wallet history" row. A chain
-                that cannot read wallets at all is a different fact from an
-                explorer having a bad minute, and §25 asks for both. */}
-            {(live.data?.chains ?? []).map((c) => {
-              const n = nowOf(c.key);
-              return (
-                <ServiceCard
-                  key={`chain:${c.key}`}
-                  name={c.name || c.key}
-                  status={n?.down.length ? "LIMITED"
-                    : c.missing_signals?.length ? "PARTIAL" : "HEALTHY"}
-                  why={
-                    n?.down.length ? limitedWhy(n)
-                      : c.missing_signals?.length
-                        ? `cannot look for: ${c.missing_signals.join(", ")}`
-                        : n ? `${n.ok} of ${n.built} features working now · watching ${num(c.watching)}`
-                          : `watching ${num(c.watching)}`
-                  }
-                  detail={{ capabilities: c.capabilities,
-                            missing: c.missing_signals }}
-                />
-              );
-            })}
-          </div>
-        </Panel>
-      )}
 
       <Body live={live} what="the health report">
         {(d) => {
@@ -300,34 +346,124 @@ export default function Health() {
           // whether opening them is worth it (raw counters grouped into a
           // meaning -- the brief's own example).
           const p1h = "error" in (d.providers_1h ?? {}) ? null
-            : Object.values(d.providers_1h as Record<string, { calls: number;
-                failures: number; rate_limited: number }>);
-          const calls = p1h ? p1h.reduce((a, u) => a + (u.calls ?? 0), 0) : null;
-          const failed = p1h ? p1h.reduce((a, u) => a + (u.failures ?? 0), 0) : null;
-          const limited = p1h ? p1h.reduce((a, u) => a + (u.rate_limited ?? 0), 0) : null;
+            : d.providers_1h as Record<string, { calls: number; live: number;
+                failures: number; rate_limited: number; avg_ms: number | null }>;
+          const usage = p1h ? Object.values(p1h) : null;
+          const calls = usage ? usage.reduce((a, u) => a + (u.calls ?? 0), 0) : null;
+          const failed = usage ? usage.reduce((a, u) => a + (u.failures ?? 0), 0) : null;
+          const limited = usage ? usage.reduce((a, u) => a + (u.rate_limited ?? 0), 0) : null;
           const slow = (d.api_latency ?? []).filter((r) => r.p95_ms >= 1000).length;
           return (
           <>
-            {/* Conclusion-first tiles (SummaryTile): the figure, then what it
-                was counted from. A row of five balances, never a hole. */}
-            <SummaryRow label="System at a glance">
+            {/* THE KPI ROW (the redesign): four figures, each with what it
+                was counted from. The schema rides the database's basis and
+                the provider hour is a figure of its own -- it was a counter
+                folded inside Diagnostics. */}
+            {/* `wide`: above a phone a tile pads 24px, and at 1024 four
+                across left ~125px inside -- "Provider calls · 1h" and
+                "Active watches" broke onto two lines and dropped their
+                figures below the others (the review, D7). Two by two there. */}
+            <SummaryRow label="System at a glance" min={150} wide={200}>
               <SummaryTile label="Bot" value={<><Dot tone="ok" /> online</>}
                            basis={`up ${Math.floor((d.uptime_seconds ?? 0) / 3600)}h`} />
-              <SummaryTile label="Active watches" value={num(d.watches?.active)}
-                           href="/admin/live" basis="live watches now · opens the Watchboard" />
+              <SummaryTile label="Provider calls · 1h" href="/admin/providers"
+                           value={calls == null ? null : num(calls)}
+                           basis={calls == null ? "the last hour's calls could not be read"
+                             : `${num(failed)} failed · ${num(limited)} rate limited`} />
               <SummaryTile label="Database"
                            value={<><Dot tone={d.store?.connected ? "ok" : "bad"} />{" "}
                              {d.store?.backend}</>}
-                           basis={d.db_error ?? (d.db_latency_ms != null
-                             ? `${d.db_latency_ms}ms round trip` : undefined)}
+                           basis={d.db_error ?? [
+                             d.db_latency_ms != null ? `${d.db_latency_ms}ms round trip` : null,
+                             d.store?.schema_version != null
+                               ? `schema v${d.store.schema_version}, ${num(d.store?.tables)} tables` : null,
+                           ].filter(Boolean).join(" · ")}
                            tone={d.db_error ? "bad" : undefined} />
-              <SummaryTile label="Schema" value={num(d.store?.schema_version)}
-                           basis={`${num(d.store?.tables)} tables`} />
-              <SummaryTile label="Claude"
-                           value={<><Dot tone={d.claude?.configured ? "ok" : "off"} />{" "}
-                             {d.claude?.configured ? "on" : "off"}</>}
-                           basis="enrichment only — watching never needs it" />
+              <SummaryTile label="Active watches" value={num(d.watches?.active)}
+                           href="/admin/live" basis="live watches now · opens the Watchboard" />
             </SummaryRow>
+
+            {/* MAIN + SIDE (the redesign): the parts are the working area;
+                the provider hour and the runtime facts support it. */}
+            <div className="page-grid with-side sys-grid">
+              <div>
+                {pipelines && (
+                  <Panel title={`System health — ${said(overallWord)}`}
+                         // How a verdict is derived is the page header's note (said once).
+                         note="Each part of the system, and one sentence saying why.">
+                    {/* §25: tiles rather than a table. An operations page is read
+                        by scanning for the one thing that is wrong, and a row of
+                        identical table rows is the worst shape for that -- the
+                        eye has nothing to catch on. A tile carries its state. */}
+                    <div className="svc-grid">
+                      {[...pipelines].sort(byConcern).map((p) => (
+                        <ServiceCard key={p.name} name={p.name} status={p.status}
+                                     why={p.why} detail={p.detail} />
+                      ))}
+                      {/* The chains are their own services and are NOT in
+                          `pipelines`, which folds them all into one "Wallet
+                          history" row. A chain that cannot read wallets at all
+                          is a different fact from an explorer having a bad
+                          minute, and §25 asks for both. */}
+                      {chainParts.map((c) => (
+                        <ServiceCard key={c.key} name={c.name} status={c.status}
+                                     why={c.why} detail={c.detail} meter={c.meter} />
+                      ))}
+                    </div>
+                  </Panel>
+                )}
+              </div>
+              <aside>
+                <section className="card">
+                  <div className="card-head">
+                    <h2 className="card-title">Providers · last hour</h2>
+                    <span className="card-actions"><Link to="/admin/providers">all providers →</Link></span>
+                  </div>
+                  {!p1h ? (
+                    <p className="muted small">
+                      Provider usage could not be read: {(d.providers_1h as { error: string }).error}
+                    </p>
+                  ) : !Object.keys(p1h).length ? (
+                    <EmptyBlock title="No provider was called in the last hour."
+                                checked="every provider call made in the last hour" />
+                  ) : (
+                    <ul className="hp-list">
+                      {Object.entries(p1h)
+                        .sort((x, y) => (y[1].calls ?? 0) - (x[1].calls ?? 0))
+                        .map(([name, u]) => {
+                          // The SAME word the Command Centre and Providers use.
+                          const word = hourWord(u);
+                          return (
+                            <li key={name}>
+                              <span className="hp-name"><b>{name}</b>
+                                <span>{num(u.calls)} calls{u.failures ? ` · ${num(u.failures)} failed` : ""}</span>
+                              </span>
+                              <Badge tone={word === "OK" ? "ok" : word === "FAILING" ? "bad" : "warn"}>
+                                {word === "OK" ? "OK" : said(word.replace(" ", "_"))}
+                              </Badge>
+                            </li>
+                          );
+                        })}
+                    </ul>
+                  )}
+                </section>
+                <section className="card">
+                  <div className="card-head"><h2 className="card-title">Runtime</h2></div>
+                  <dl className="kv-list">
+                    <div><dt>Dashboard routes</dt>
+                      <dd>{num((d.api_latency ?? []).length)} measured
+                        {slow ? <>, <span className="warn">{slow} slow</span> (p95 1s or more)</> : ", none slow"}</dd></div>
+                    <div><dt>Queries</dt>
+                      <dd>{d.db_queries ? `${num(d.db_queries.per_min)} a minute, ${num(d.db_queries.slow)} slow`
+                        : "not measured on this server"}</dd></div>
+                    <div><dt>This tab</dt>
+                      <dd>{num(dash.stats.requests)} requests, {num(dash.stats.failures)} failed</dd></div>
+                    <div><dt>Claude</dt>
+                      <dd>{d.claude?.configured ? "on" : "off"} · enrichment only, watching never needs it</dd></div>
+                  </dl>
+                </section>
+              </aside>
+            </div>
 
             <details className="run-more diag" open={diag}
                      onToggle={(e) => setDiag((e.target as HTMLDetailsElement).open)}>

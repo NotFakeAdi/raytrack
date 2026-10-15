@@ -1324,6 +1324,7 @@ def scan_detail(chat_id, chain: str, token: str) -> dict:
         return {"ok": False,
                 "reason": "could not read this room's stored scans of the token"}
     prior = scan_diff.previous(chat_id, chain, token, before=latest["ts"])
+    history = scan_diff.history(chat_id, chain, token).get("scans", [])
     # The price and the floor flag ride along too: a position move is sized
     # from the quantity at the latest scan's price, and a holder count is
     # compared only when neither side was a floor -- the same two facts the
@@ -1343,9 +1344,16 @@ def scan_detail(chat_id, chain: str, token: str) -> dict:
                              # next morning.
                              at=latest.get("ts")) if prior else {
         "available": False,
-        "reason": "only one scan of this token is stored for this chat"}
+        # `previous` asks for a scan strictly OLDER than the latest. Two
+        # stored in the same second have none, and the page said "only one
+        # scan ... is stored" beside a list of two (the rd-command review,
+        # D10): what is stored is said from the history it shows.
+        "reason": "only one scan of this token is stored for this chat"
+        if len(history) < 2 else
+        "every other stored scan of this token has the same time as the "
+        "latest, so there is no earlier one to compare it with"}
     return {"ok": True, "latest": latest, "previous": prior, "diff": diff,
-            "history": scan_diff.history(chat_id, chain, token).get("scans", [])}
+            "history": history}
 
 
 # -------------------------------------------------------- one token, whole --

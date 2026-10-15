@@ -3892,6 +3892,25 @@ def discovery_run_top_traders(run_id: int,
     return got
 
 
+# "Read the full history" (the 2026-10-15 Cali report, item 4): a partial
+# walk ranks the most profitable in what it read; this asks for the rest.
+# ONE deeper walk of the token, queued through `top_traders_queue` at the
+# walk's own pool -- one at a time, paced -- with its cost said on the panel
+# BEFORE the press, and refused (409) while the Helius allowance is used up.
+# `run_id` is the walk, or the holder scan it answered. A second press while
+# it is queued or running answers its state. No provider is called here.
+@router.post("/discovery/runs/{run_id}/top-traders/full-history")
+async def discovery_run_full_history(run_id: int,
+                                     authorization: str | None = Header(default=None)):
+    _auth(authorization)
+    from services import top_traders
+    got = top_traders.ask_full_history(run_id)
+    if not got.get("ok"):
+        raise HTTPException(int(got.get("code") or 409),
+                            got.get("why") or "refused")
+    return got
+
+
 @router.get("/discovery/runs/{run_id}/wallets")
 def discovery_run_wallets(
         run_id: int, scope: str = Query("qualified"),
@@ -4134,7 +4153,8 @@ async def toptraders_start(request: Request,
                            authorization: str | None = Header(default=None)):
     """Start a top-traders walk; returns the run id at once.
 
-    The walk (up to 20 Helius calls; 25 at the large pool) runs in the
+    The walk (up to 20 Helius calls; 25 at the large pool; plus up to 20
+    signature calls while it looks for the token's launch) runs in the
     background and the page polls the GET below. The pool is 30, or 100
     when ONE market read verifies a current cap over $50M
     (`top_traders.begin` -> `read_pool`). A token walked in the last half

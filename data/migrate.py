@@ -262,6 +262,8 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # The pool a queued top-traders ask was decided at (30, or 100 above a
     # verified $50M cap; schema comment on top_traders_requests).
     ("top_traders_requests", "ADD COLUMN pool JSON_"),
+    # A "Read the full history" ask (schema comment on top_traders_requests).
+    ("top_traders_requests", "ADD COLUMN depth TEXT_"),
 
     # A re-scan row's job, its outcome code, its bounded retry and what it
     # found (schema comment on discovery_jobs). NULL on every older row: a

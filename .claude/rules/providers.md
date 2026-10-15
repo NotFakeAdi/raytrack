@@ -182,7 +182,15 @@ calls (<= 25 Helius calls; env `TOPTRADERS_LARGE_NEWEST_PAGES` /
 keeps EXACTLY 100 unique wallets (`interleave`; it was the union, up to
 130) -- <= 100 wallets into this scan line, where they can push older
 scans' unread wallets out (`_make_scan_room`, which then read "not read").
-Still one walk at a time, queued walks paced by `BACKGROUND_PAUSE_S`. A
+Still one walk at a time, queued walks paced by `BACKGROUND_PAUSE_S`.
+Either walk may spend up to `launch_sig_calls()` (20) MORE signature calls
+(a credit each, about 2% of a walk's credits; parse budget unchanged)
+while it has not reached the first signature, so its earliest slice is the
+launch (the 2026-10-15 Cali report): at most 40 / 45 calls, the winner
+excavation's worst case. "Read the full history" is a person's press with
+its cost said first (`full_history_estimate`: up to 50 signature + 120
+parse calls, ~12,050 credits), queued through the same one-at-a-time line
+and refused while `helius_block("walk")` (services.md). A
 typed walk (/toptraders, `/scan <CA> traders`, the Top Traders page,
 Discovery's traders mode) spends ONE extra `market_for` call for its pool
 -- none when a recent walk already answers it -- and DexScreener refusing

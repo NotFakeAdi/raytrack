@@ -2584,12 +2584,17 @@ CREATE TABLE IF NOT EXISTS top_traders_requests (
   reused           BOOL_ NOT NULL DEFAULT 0,
   error            TEXT_,
   pool             JSON_,
+  depth            TEXT_,
   UNIQUE (chain, discovery_run_id)
 )"""
 # `pool` is the asking scan's pool decision (`top_traders.pool_for`: 30, or
 # 100 above a verified $50M market cap, with its reason). A queued ask
 # carries it so the walk that answers it -- riders included -- is walked at
 # the largest pool asked. NULL on a request stored before the rule (= 30).
+# `depth` is 'full' for a "Read the full history" ask (the 2026-10-15 Cali
+# report: origin FULL_HISTORY, `discovery_run_id` = the PARTIAL WALK it was
+# pressed on -- one ask per walk); NULL = the standard walk. The walk that
+# answers is walked at the deepest depth any rider asked.
 
 # ---- recent checkup ----
 # The wallet page's Run recent checkup (`services/wallet_checkup.py`, owner

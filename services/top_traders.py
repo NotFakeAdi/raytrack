@@ -28,11 +28,18 @@ THE WALK IS BOUNDED, AND SAYS SO
         1,000 transactions. The newest 600 and the EARLIEST 400 the
         signature walk reached, so the launch-week traders -- the ones a
         newest-first read never gets to on a busy token -- are seen too.
-    So one run costs at most 20 Helius calls. The coverage block reports
+    So one run costs at most 20 Helius calls -- plus up to LAUNCH_SIG_CALLS
+    (20) more SIGNATURE calls, a credit each, only while the walk has not
+    reached the first signature: the search for the LAUNCH, so a busy
+    token's earliest slice is its first buyers and not the middle of its
+    history (the 2026-10-15 Cali report). The coverage block reports
     pages read, signatures seen, the span covered and whether the walk was
     COMPLETE (reached the first signature and parsed every live one). A
-    partial walk ranks what it read and says that it is partial: a wallet
-    whose trades fell in the unread middle is absent, not unprofitable.
+    partial walk ranks what it read and SAYS SO on every surface
+    (`scope_of`: "most profitable in N of at least M transactions read",
+    never "top 30"): a wallet whose trades fell in the unread middle is
+    absent, not unprofitable. "Read the full history" (`ask_full_history`)
+    queues one deeper walk at the same pool, its cost said first.
 
 EVM
     No free source enumerates a token's historical swaps cheaply: the public
@@ -139,6 +146,38 @@ def newest_pages() -> int:
 def earliest_pages() -> int:
     """Parse calls for the earliest slice the signature walk reached."""
     return _env_int("TOPTRADERS_EARLIEST_PAGES", 4)
+
+
+def launch_sig_calls() -> int:
+    """Signature calls a walk may spend PAST `sig_calls()` looking for the
+    token's LAUNCH, only while the newest 10,000 signatures did not reach
+    it (the 2026-10-15 Cali report). Without them a busy token's "earliest
+    slice" was the oldest of the newest 10,000 -- the middle of its
+    history, neither its newest traders nor its first buyers, who made the
+    big multiples. A signature call is one credit (a parse call is 100),
+    so 20 more cost about 2% of a walk's credits; the parse budget is
+    unchanged. 0 switches the search off. Env TOPTRADERS_LAUNCH_SIG_CALLS."""
+    return _env_int("TOPTRADERS_LAUNCH_SIG_CALLS", 20, lo=0, hi=90)
+
+
+#: How deep a walk reads: STANDARD (the budget above, every scan's walk)
+#: or FULL ("Read the full history", pressed on a partial walk -- the Cali
+#: report). Stored on the walk's context (`depth`) and the request row.
+STANDARD, FULL = "standard", "full"
+
+
+def deep_sig_calls() -> int:
+    """Signature calls a FULL walk may make (1,000 each): its ceiling on
+    how many transactions it can find. Env TOPTRADERS_DEEP_SIG_CALLS."""
+    return _env_int("TOPTRADERS_DEEP_SIG_CALLS", 50, lo=1, hi=200)
+
+
+def deep_parse_pages() -> int:
+    """Parse calls a FULL walk may make (100 transactions each, 100 credits
+    each): its ceiling on how many it can READ. A token with more live
+    transactions than this stays partial after a full read, and the offer
+    says so before the press. Env TOPTRADERS_DEEP_PARSE_PAGES."""
+    return _env_int("TOPTRADERS_DEEP_PARSE_PAGES", 120, lo=1, hi=500)
 
 
 # ------------------------------------------------------------- the pool --
@@ -299,19 +338,33 @@ async def read_pool(chain: str, token: str, *, client=None) -> dict:
         return out
 
 
-def walk_budget(size: int | None = None) -> dict:
+def walk_budget(size: int | None = None, depth: str | None = None) -> dict:
     """What a walk of this pool may read: the signature calls and the two
-    parse slices. 30 is today's 10 + 6 + 4 = 20 calls; the large pool reads
-    more transactions (default 10 + 9 + 6 = 25 calls), so the extra
-    candidates are traders the walk actually saw, not the 31st-100th of
-    the same 1,000 transactions."""
+    parse slices. 30 is 10 + 6 + 4 = 20 calls; the large pool reads more
+    transactions (default 10 + 9 + 6 = 25 calls), so the extra candidates
+    are traders the walk actually saw, not the 31st-100th of the same
+    1,000 transactions. Either may spend up to `launch_sig_calls()` (20)
+    more SIGNATURE calls looking for the launch when the newest 10,000 did
+    not reach it, so its earliest slice is the first buyers (the Cali
+    report) -- at most 40 (45) calls, the winner excavation's measured
+    worst case. `depth` FULL is the "Read the full history" walk."""
     large = int(size or CANDIDATES) > CANDIDATES
-    newest = large_newest_pages() if large else newest_pages()
-    earliest = large_earliest_pages() if large else earliest_pages()
-    return {"signature_calls": sig_calls(), "newest_pages": newest,
+    if depth == FULL:
+        # "Read the full history" (the Cali report): a deeper walk, asked
+        # by a person with its cost said first (`full_history_offer`).
+        sig, launch = deep_sig_calls(), 0
+        pages = deep_parse_pages()
+        newest = -(-pages // 2)
+        earliest = pages - newest
+    else:
+        sig, launch = sig_calls(), launch_sig_calls()
+        newest = large_newest_pages() if large else newest_pages()
+        earliest = large_earliest_pages() if large else earliest_pages()
+    return {"signature_calls": sig, "launch_signature_calls": launch,
+            "newest_pages": newest,
             "earliest_pages": earliest, "page": PARSE_CHUNK,
-            "signature_block": SIG_BLOCK,
-            "max_calls": sig_calls() + newest + earliest}
+            "signature_block": SIG_BLOCK, "depth": depth or STANDARD,
+            "max_calls": sig + launch + newest + earliest}
 
 
 #: A finished run this young is shown again rather than walked again: the
@@ -378,9 +431,18 @@ async def walk_solana(mint: str, *, newest: int | None = None,
                       earliest: int | None = None,
                       sig_budget: int | None = None,
                       pause_s: float = 0.0,
-                      earliest_first: bool = False) -> dict:
-    """The mint's history, bounded: {"state", "why", "txs", "coverage",
-    "earliest_sigs", "earliest_complete"}.
+                      earliest_first: bool = False,
+                      launch_sig_calls: int = 0) -> dict:
+    """The mint's history, bounded: {"state", "why", "legs", "txs",
+    "coverage", "earliest_sigs", "earliest_complete"}.
+
+    `legs` are the mint's trades and transfers out (`legs_of`), made from
+    each parse page AS IT ARRIVES; `txs` is always empty. THE RAW
+    TRANSACTIONS ARE NEVER HELD (the Cali review, D3): a full read keeps up
+    to 12,000 enhanced transactions -- measured at about 32 KB each in
+    Python, ~380 MB at peak inside the process serving the webhooks and
+    Telegram -- where its legs are a few hundred bytes each. The signature
+    list keeps only what the walk reads of it (signature, time, err).
 
     Signatures first (cheap: 1,000 per call), then the enhanced parse of
     the newest slice and the earliest slice. A failure part-way keeps what
@@ -400,9 +462,18 @@ async def walk_solana(mint: str, *, newest: int | None = None,
     the same; only the order, and so which one a refusal cuts, changes.
     `earliest_complete` says every signature of a non-empty earliest slice
     was parsed.
+
+    `launch_sig_calls`: signature calls it may spend PAST `sig_budget`,
+    only while the walk has not reached the first signature -- the search
+    for the LAUNCH (the 2026-10-15 Cali report: the earliest slice of a
+    busy token was the middle of its history). Signatures only; the parse
+    budget is the same, and the earliest slice is then the first buyers.
+    A refusal on the way stops the walk like any other (`stopped`), and
+    whatever was read is kept.
     """
     from providers import solana_history
     budget = sig_calls() if sig_budget is None else int(sig_budget)
+    launch = max(0, int(launch_sig_calls or 0))
     n_newest = newest_pages() if newest is None else int(newest)
     n_earliest = earliest_pages() if earliest is None else int(earliest)
     sigs: list = []
@@ -410,7 +481,10 @@ async def walk_solana(mint: str, *, newest: int | None = None,
     before = None
     more = True
     fail_state, stopped = None, None
-    while more and calls < budget:
+    # The base budget, then -- only if the start is still not reached -- the
+    # launch search: one loop, because a call past the base is the same
+    # call, and `more` ends both the moment the first signature is read.
+    while more and calls < budget + launch:
         if calls and pause_s:
             await asyncio.sleep(pause_s)
         r = await solana_history.signature_block(mint, before=before,
@@ -421,7 +495,10 @@ async def walk_solana(mint: str, *, newest: int | None = None,
             break
         got = (r.data or {}).get("sigs") or []
         more = bool((r.data or {}).get("more")) and bool(got)
-        sigs.extend(got)
+        # Only what the walk reads (a full read sees up to 50,000).
+        sigs.extend({"signature": s.get("signature"),
+                     "blockTime": s.get("blockTime"), "err": s.get("err")}
+                    for s in got)
         if got:
             before = got[-1].get("signature")
     # The first signature was reached only if the last block came back
@@ -435,7 +512,9 @@ async def walk_solana(mint: str, *, newest: int | None = None,
     earliest = live[max(len(newest),
                         len(live) - n_earliest * PARSE_CHUNK):]
     slices: list = []
-    txs: list = []
+    legs: list = []
+    seen_legs: set = set()
+    got_txs = 0
     parse_calls = 0
     parse_failed = False
     # The earliest slice's signatures that were parsed: the winner
@@ -461,7 +540,11 @@ async def walk_solana(mint: str, *, newest: int | None = None,
                 parse_failed = True
                 fail_state, stopped = pr.state, (pr.why or pr.state)
                 break
-            txs.extend((pr.data or {}).get("txs") or [])
+            page = (pr.data or {}).get("txs") or []
+            got_txs += len(page)
+            # Into legs NOW, the page dropped (D3, above).
+            legs.extend(legs_of(page, mint, seen=seen_legs))
+            del page
             read_here += len(chunk)
         if read_here:
             span = [times.get(s) for s in part[:read_here] if times.get(s)]
@@ -476,16 +559,22 @@ async def walk_solana(mint: str, *, newest: int | None = None,
     cov = _coverage(sigs, calls, budget, reached_start, slices, parse_calls,
                     parsed, stopped, more,
                     parse_budget=n_newest + n_earliest)
+    if launch:
+        # The launch search, said apart: what it may spend, what it spent,
+        # and whether it found the first signature.
+        cov["launch_search"] = {"budget": launch,
+                                "calls": max(0, calls - budget),
+                                "reached": bool(reached_start)}
     # Something read is a result, with the stop recorded in the coverage.
     # Nothing read after a failure is the provider's state -- never an empty
     # list. Nothing read because the mint has no signatures is an honest
     # empty walk (complete, zero trades).
-    if fail_state and not txs:
-        return {"state": fail_state, "why": stopped, "txs": [],
+    if fail_state and not got_txs:
+        return {"state": fail_state, "why": stopped, "legs": [], "txs": [],
                 "coverage": cov, "earliest_sigs": [],
                 "earliest_complete": False}
-    return {"state": OK, "why": None, "txs": txs, "coverage": cov,
-            "earliest_sigs": earliest_read,
+    return {"state": OK, "why": None, "legs": legs, "txs": [],
+            "coverage": cov, "earliest_sigs": earliest_read,
             "earliest_complete": bool(earliest)
             and len(earliest_read) == len(earliest)}
 
@@ -515,6 +604,92 @@ def _coverage(sigs, calls, budget, reached_start, slices, parse_calls,
     }
 
 
+#: The coverage keys `scope_of` reads -- all a play keeps of a partial
+#: walk's coverage (`_play_of`), so the Top traders tab can say the same
+#: words without decoding every walk.
+_SCOPE_KEYS = ("transactions_read", "signatures_seen", "failed_signatures",
+               "unread_transactions", "slices", "reached_start",
+               "oldest_ts", "complete", "stopped", "signature_calls")
+
+
+def scope_of(cov: dict | None) -> dict | None:
+    """WHAT A WALK'S RANKING IS RANKED OVER, in the words every surface
+    prints -- the run page's panel, the walk's own page, the Top traders
+    tab, /toptraders and the /scan card's line (one source, so Telegram and
+    the web never disagree).
+
+    THE 2026-10-15 REPORT ("watching Cali, it shows wrong Top traders
+    data"): "Top traders — 30 of top 30" sat over $1-$30 traders of a $268K
+    token. The walk had read the NEWEST 1,000 of at least 10,000
+    transactions; the token's real top traders -- above all the early
+    buyers, who made the big multiples -- were in the 9,000 it never read.
+    A ranking of part of a history is "most profitable in what was read",
+    never "top 30" (a floor is not a total).
+
+    {complete, read, seen, seen_floor, launch, newest, earliest, unread,
+    stopped, short, headline, caveat} -- None with no coverage (a walk that
+    failed or is still running). `seen` is a FLOOR while the signature walk
+    did not reach the first transaction (`seen_floor`), and is said "at
+    least". `launch`: the earliest slice read IS the token's first
+    transactions. A COMPLETE walk read every transaction from the launch,
+    and its surfaces keep their words."""
+    if not isinstance(cov, dict) or not cov:
+        return None
+
+    def n(key):
+        try:
+            return int(cov.get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+    read, seen, unread = (n("transactions_read"), n("signatures_seen"),
+                          n("unread_transactions"))
+    slices = {s.get("which"): s for s in cov.get("slices") or []
+              if isinstance(s, dict)}
+    new = int((slices.get("newest") or {}).get("signatures") or 0)
+    ear_s = slices.get("earliest") or {}
+    ear = int(ear_s.get("signatures") or 0)
+    reached = bool(cov.get("reached_start"))
+    launch = bool(reached and ear and ear_s.get("from_ts") is not None
+                  and ear_s.get("from_ts") == cov.get("oldest_ts"))
+    complete = bool(cov.get("complete"))
+    floor = not reached
+    stopped = cov.get("stopped") or None
+    out = {"complete": complete, "read": read, "seen": seen,
+           "seen_floor": floor, "launch": launch, "newest": new,
+           "earliest": ear, "unread": unread, "stopped": stopped}
+    if complete:
+        out.update(short="complete",
+                   headline=(f"Every one of its {read:,} transactions read, "
+                             "from the launch"),
+                   caveat=None)
+        return out
+    total = f"at least {seen:,}" if floor else f"{seen:,}"
+    if new and ear:
+        what = (f"the launch's first {ear:,} and the newest {new:,}"
+                if launch else f"the newest {new:,} and {ear:,} older ones")
+    elif new:
+        what = f"the newest {new:,}"
+    elif ear:
+        what = (f"the launch's first {ear:,}" if launch
+                else f"{ear:,} of the oldest the walk reached")
+    else:
+        what = None
+    head = (f"Most profitable in {read:,} of {total} transactions read"
+            + (f" ({what})" if what else ""))
+    if stopped:
+        caveat = ("the provider refused part-way, so the rest was not read: "
+                  "a trader whose trades fell there is absent, not "
+                  "unprofitable")
+    elif launch:
+        caveat = (f"the {unread:,} in between were not read: a trader whose "
+                  "trades fell there is absent, not unprofitable")
+    else:
+        caveat = ("the token's biggest (often earliest) traders may be in "
+                  "the part not read: absent, not unprofitable")
+    out.update(short="partial read", headline=head, caveat=caveat)
+    return out
+
+
 # ------------------------------------------------------------ the trades --
 
 #: The two sides that are trades. A `transfer_out` row (`legs_of`) is not
@@ -523,7 +698,7 @@ TRADE_SIDES = ("buy", "sell")
 TRANSFER_OUT = "transfer_out"
 
 
-def legs_of(txs: list, mint: str) -> list:
+def legs_of(txs: list, mint: str, *, seen: set | None = None) -> list:
     """Every trade of `mint`, one leg per (transaction, fee payer) -- plus
     every movement of it OUT of the fee payer's wallet that was not a trade.
 
@@ -544,9 +719,13 @@ def legs_of(txs: list, mint: str) -> list:
     mark, and none of those is. A plain (unchecked) SPL transfer names no
     mint, so the mint's signature list never shows it: "still holding" is
     only ever within what was read.
+
+    `seen` is shared across calls when a walk turns its parse pages into
+    legs one page at a time (`walk_solana`): one leg per (transaction, fee
+    payer) across the whole walk.
     """
     out = []
-    seen = set()
+    seen = set() if seen is None else seen
     for tx in txs or []:
         signer = (tx or {}).get("feePayer")
         sig = (tx or {}).get("signature")
@@ -659,6 +838,15 @@ def trader_stats(wallet: str, trades: list, mint: str,
             unreal = p.qty * float(px) - p.cost_basis_usd
     known = [x for x in (realised, unreal) if x is not None]
     total_pnl = sum(known) if known else None
+    # THE POSITION'S SIZE, priced (`rank_min_size_usd`, the Cali report):
+    # the larger of what went in and what came out plus what is still held
+    # at the mark. None when nothing of it carried a price.
+    held_value = p.qty * float(px) if unreal is not None else None
+    size = (max(p.invested_usd if p.priced_buys else 0.0,
+                (p.proceeds_usd if p.priced_sells else 0.0)
+                + (held_value or 0.0))
+            if (p.priced_buys or p.priced_sells or held_value is not None)
+            else None)
     basis = ("realised+unrealised" if realised is not None and unreal is not None
              else "realised" if realised is not None
              else "unrealised" if unreal is not None else None)
@@ -690,6 +878,7 @@ def trader_stats(wallet: str, trades: list, mint: str,
                             else None),
         "invested_usd": round(p.invested_usd, 2) if p.priced_buys else None,
         "proceeds_usd": round(p.proceeds_usd, 2) if p.priced_sells else None,
+        "size_usd": round(size, 2) if size is not None else None,
         "unbacked_proceeds_usd": (round(p.unbacked_proceeds_usd, 2)
                                   if p.unbacked_proceeds_usd else None),
         "avg_entry_usd": p.avg_entry_usd,
@@ -790,6 +979,18 @@ def pct_min_cost_usd() -> float:
     $245: ranked by % alone, launch dust would fill every slot. Read at
     call time, like every other knob here."""
     return max(0.0, _env_float("TOPTRADERS_PCT_MIN_COST_USD", 250.0))
+
+
+def rank_min_size_usd() -> float:
+    """The smallest priced POSITION a trader needs to be RANKED at all --
+    by total, by realised or by return % (the 2026-10-15 Cali report: the
+    "top 30" of a $268K token were $1-$30 traders, #3 "$2.52 on $19.86").
+    The size is `trader_stats`' `size_usd`: the larger of what it put in
+    (priced buys) and what it took out plus what it still holds at the
+    walk's mark -- so a $50 buy now worth $5,000 is no dust. Under it a
+    trader is COUNTED (`dust`), never ranked; the panels say the floor.
+    Read at call time, like every other knob here."""
+    return max(0.0, _env_float("TOPTRADERS_RANK_MIN_SIZE_USD", 100.0))
 
 
 #: Share of the wallet's trades on the token that must carry a price: a
@@ -1078,20 +1279,28 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
     measured = [s for s in stats if s["total_usd"] is not None]
     n = max(0, int(limit))
     floor = pct_min_cost_usd()
-    by_total = sorted(measured, key=lambda s: (-s["total_usd"], s["wallet"]))
+    # NO DUST AS "TOP" (the 2026-10-15 Cali report: the ranked rows of a
+    # $268K token were $1-$30 positions, #1 "$22.32 on $730", #3 "$2.52 on
+    # $19.86"). A trader whose priced position is under the size floor is
+    # COUNTED (`dust`) and ranked by none of the three: a P&L of cents on
+    # a few dollars is not a top trader's, however few traders there are.
+    size_floor = rank_min_size_usd()
+    sized = [s for s in measured if (s.get("size_usd") or 0) >= size_floor]
+    dust = len(measured) - len(sized)
+    by_total = sorted(sized, key=lambda s: (-s["total_usd"], s["wallet"]))
     # THE BEST OF EACH RANKING, NOT ITS TAIL (the review). In strict turns,
     # once the profitable sellers ran out the realised and return turns took
     # LOSING wallets -- a $-2,000 seller labelled "top realised P&L on this
     # token" -- and pushed out positive-total traders the old union always
     # kept. Only a realised PROFIT and a positive return take a turn there;
     # a ranking with nothing positive left gives its turns to the others.
-    by_realised = sorted((s for s in measured
+    by_realised = sorted((s for s in sized
                           if s["realised_usd"] is not None
                           and s["realised_usd"] > 0),
                          key=lambda s: (-s["realised_usd"], s["wallet"]))
     # Unknown return is never ranked, and a return over less than the floor
     # of priced cost is not a top trader's return -- it is dust.
-    by_return = sorted((s for s in measured
+    by_return = sorted((s for s in sized
                         if s.get("return_pct") is not None
                         and s["return_pct"] > 0
                         and (s.get("return_cost_usd") or 0) >= floor),
@@ -1121,6 +1330,9 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
             "candidate_cap": n, "return_min_cost_usd": floor,
             "traders": len(by),
             "measured": len(measured),
+            # With a P&L but a priced position under the size floor:
+            # counted, never ranked (`rank_min_size_usd`).
+            "dust": dust, "rank_min_size_usd": size_floor,
             # Of the ranked pool: how many had a realised figure, and how
             # many an open bag marked at the walk's price.
             "realised_count": sum(1 for s in measured
@@ -1161,7 +1373,8 @@ _REUSE_LOOKBACK = 5
 
 @safe(None)
 def recent_run(chain: str, token: str, *, max_age: int = REUSE_SECONDS,
-               min_pool: int | None = None, complete_only: bool = False):
+               min_pool: int | None = None, complete_only: bool = False,
+               full_only: bool = False):
     """The newest finished run of this token younger than `max_age` whose
     pool was at least `min_pool` -- {"id", "pool"} or None.
 
@@ -1172,7 +1385,17 @@ def recent_run(chain: str, token: str, *, max_age: int = REUSE_SECONDS,
 
     `complete_only`: a walk a refusal cut short (`coverage.stopped`) is no
     answer either -- a Rescan's ask (and Retry of a PARTIAL contract) must
-    walk again, or it is handed back the same gap it is retrying."""
+    walk again, or it is handed back the same gap it is retrying.
+
+    `full_only`: only a walk that read the token's WHOLE history
+    (`coverage.complete`) answers -- a "Read the full history" ask is never
+    handed back the partial walk it was pressed on.
+
+    A FULL READ A REFUSAL CUT SHORT ANSWERS NOBODY (the Cali review, D1):
+    its press failed and is offered again, and it may hold LESS than the
+    walk it was pressed on (a 429 on its 2nd signature call left 10
+    transactions where the partial walk had 20) -- handed to the next
+    /scan in the half hour, it was a worse answer than before the press."""
     rows = engine.query(
         "SELECT id, stages FROM discovery_runs WHERE source=? AND chain=? "
         "AND token=? AND status='done' AND started_at>=? ORDER BY id DESC "
@@ -1181,13 +1404,23 @@ def recent_run(chain: str, token: str, *, max_age: int = REUSE_SECONDS,
          _REUSE_LOOKBACK)) or []
     need = int(min_pool or 0)
     for r in rows:
-        stored = _stored_pool(r.get("stages"))
+        st = engine.decode(r.get("stages")) or {}
+        stored = _stored_pool(st)
         size = pool_size(stored)
-        if complete_only and _cut_short(r.get("stages")):
+        if complete_only and _cut_short(st):
+            continue
+        tt = st.get("top_traders") if isinstance(st, dict) else None
+        if isinstance(tt, dict) and tt.get("depth") == FULL and _cut_short(st):
+            continue
+        cov = tt.get("coverage") if isinstance(tt, dict) else None
+        if full_only and not (isinstance(cov, dict) and cov.get("complete")):
             continue
         if size >= need:
+            # What it read (`scope_of`): the /scan card says a partial
+            # recent walk as what it is, never as "top 30" (the Cali report).
             return {"id": r["id"], "pool": size,
-                    "basis": (stored or {}).get("basis")}
+                    "basis": (stored or {}).get("basis"),
+                    "scope": scope_of(cov)}
     return None
 
 
@@ -1300,6 +1533,11 @@ def _play_of(r: dict, coverage: dict | None,
             "mark_ts": r.get("mark_ts"),
             "unrealised_why": r.get("unrealised_why"),
             "walk_complete": cov.get("complete") if cov else None,
+            # How much of the token's history the ranking is over (the Cali
+            # report): the Top traders tab says "#3 of 30" of a partial read
+            # in these words (`scope_of`), never as the token's top 30.
+            "walk_scope": ({k: cov.get(k) for k in _SCOPE_KEYS}
+                           if cov and not cov.get("complete") else None),
             # Which door the walk came through (/scan, Discovery, ...), so
             # the plays list can say it.
             "found_via": org.get("found_via"),
@@ -1332,9 +1570,16 @@ def pool_sentence(tt: dict | None, cap: int, count: int | None = None) -> str:
     rule = pool_rule_of(tt)
     if rule == POOL_RULE:
         n = int(cap) if count is None else min(int(cap), int(count))
-        size = (f"the top {n} unique wallets" if n >= int(cap) else
-                f"{n} unique wallet{'' if n == 1 else 's'} (of up to "
-                f"{int(cap)}: no more had a P&L)")
+        # A PARTIAL walk's pool is the most profitable in what it read,
+        # never "the top N" of the token (the Cali report, `scope_of`).
+        partial = (scope_of(tt.get("coverage")) or {}).get("complete") is False
+        read = " most profitable in what was read" if partial else ""
+        top = (f"the {n} unique wallets{read}" if partial
+               else f"the top {n} unique wallets")
+        size = (top if n >= int(cap) else
+                f"{n} unique wallet{'' if n == 1 else 's'}{read} (of up to "
+                f"{int(cap)}: no more had a P&L"
+                + (" on a real size" if tt.get("dust") else "") + ")")
         return (f"The pool is {size}, taken in "
                 f"turn from the best by total, by realised and by return % "
                 f"over at least ${float(floor if floor is not None else pct_min_cost_usd()):,.0f}"
@@ -1504,24 +1749,36 @@ async def execute(run_id: int, chain: str, token: str, *,
     pool = ctx.get("pool") if isinstance(ctx.get("pool"), dict) else None
     pool = dict(pool) if pool else default_pool()
     size = pool_size(pool)
-    budget = walk_budget(size)
+    # STANDARD, or FULL for a "Read the full history" ask (`ask_full_history`
+    # -> the queue -> `start(depth=FULL)`, carried in the context).
+    depth = FULL if ctx.get("depth") == FULL else STANDARD
+    budget = walk_budget(size, depth)
     try:
-        walk = await walk_solana(token, newest=budget["newest_pages"],
-                                 earliest=budget["earliest_pages"],
-                                 sig_budget=sig_budget, pause_s=pause_s,
-                                 earliest_first=earliest_first)
+        # A caller's own signature budget (the winner excavation's 30, to
+        # reach the launch) is the whole budget: no launch search on top.
+        walk = await walk_solana(
+            token, newest=budget["newest_pages"],
+            earliest=budget["earliest_pages"],
+            sig_budget=(budget["signature_calls"] if sig_budget is None
+                        else sig_budget),
+            launch_sig_calls=(budget["launch_signature_calls"]
+                              if sig_budget is None else 0),
+            pause_s=pause_s, earliest_first=earliest_first)
         cov = walk["coverage"]
         if walk["state"] != OK:
             out = {"state": walk["state"], "why": walk.get("why"),
                    "coverage": cov, "rows": [], "pool": pool,
-                   "candidate_cap": size}
+                   "candidate_cap": size, "depth": depth}
             _wd.finish_run(run_id, counts={}, stages={"top_traders": out},
                            provider_calls=cov.get("provider_calls") or 0,
                            duration_ms=int((time.time() - began) * 1000),
                            status=_wd.FAILED,
                            error=str(walk.get("why") or walk["state"])[:300])
             return {"run_id": run_id, **out, **kept(walk)}
-        legs = legs_of(walk["txs"], token)
+        # The walk made the legs page by page (it holds no transactions);
+        # a walk handed back raw transactions is turned into legs here.
+        legs = (walk["legs"] if walk.get("legs") is not None
+                else legs_of(walk.get("txs"), token))
         trades = await price_legs(legs)
         ranked = rank(trades, token, coverage=cov, limit=size)
         # Trades are buys and sells: a transfer row is neither a trade nor
@@ -1538,7 +1795,7 @@ async def execute(run_id: int, chain: str, token: str, *,
         symbol = _symbol(chain, token)
         pipe = adopt(run_id, chain, token, ranked["rows"], symbol=symbol,
                      coverage=cov, origin=_origin(ctx), cap=size)
-        out = {"state": OK, "why": None, "coverage": cov,
+        out = {"state": OK, "why": None, "coverage": cov, "depth": depth,
                "rows": ranked["rows"], "measured": ranked["measured"],
                "strong": ranked.get("strong"),
                "rank_basis": ranked.get("rank_basis"),
@@ -1553,6 +1810,8 @@ async def execute(run_id: int, chain: str, token: str, *,
                "return_min_cost_usd": ranked.get("return_min_cost_usd"),
                "realised_count": ranked.get("realised_count"),
                "marked": ranked.get("marked"),
+               "dust": ranked.get("dust"),
+               "rank_min_size_usd": ranked.get("rank_min_size_usd"),
                "unmeasured": ranked["unmeasured"],
                "excluded": ranked["excluded"],
                "excluded_count": ranked["excluded_count"],
@@ -1616,10 +1875,13 @@ def release(chain: str, token: str) -> None:
 def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
           identity: dict | None = None, requested_by=None,
           fresh: bool = False, context: dict | None = None,
-          pool: dict | None = None, complete_only: bool = False) -> dict:
+          pool: dict | None = None, complete_only: bool = False,
+          depth: str | None = None) -> dict:
     """Open (or reuse) a run. Returns {"state", "run_id", "reused", "why",
     "pool"}. `complete_only` reuses no walk a refusal cut short
-    (`recent_run`): a Rescan's asks pass it.
+    (`recent_run`): a Rescan's asks pass it. `depth` FULL (a "Read the
+    full history" ask) reuses only a walk that read the whole history, and
+    a new walk carries it in its context, where `execute` reads it.
 
     The caller decides how to run it: the dashboard spawns `execute` and
     returns at once; Telegram awaits it behind a progress message.
@@ -1643,9 +1905,10 @@ def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
         return {"state": FAILED, "chain": chain,
                 "why": "that is an EVM address, not a Solana mint"}
     token = norm_address(chain, token)
+    full = depth == FULL
     if not fresh:
         prior = recent_run(chain, token, min_pool=pool_size(pool),
-                           complete_only=complete_only)
+                           complete_only=complete_only, full_only=full)
         if prior:
             return {"state": OK, "run_id": prior["id"], "reused": True,
                     "chain": chain, "token": token, "pool": pool,
@@ -1657,6 +1920,8 @@ def start(chain: str | None, token: str, *, source: str = "DASHBOARD",
     ctx = dict(context or {})
     if pool:
         ctx["pool"] = pool
+    if full:
+        ctx["depth"] = FULL
     run_id = open_run(chain, token, source=source, identity=identity,
                       requested_by=requested_by, context=ctx)
     if not run_id:
@@ -1723,6 +1988,429 @@ def spawn(run_id: int, chain: str, token: str, *, pause_s: float = 0.0):
 
 
 _TASKS: set = set()
+
+
+# ------------------------------------------------------- the full history --
+#
+# THE 2026-10-15 CALI REPORT, item 4: a partial walk ranks what it read; the
+# owner can ask for the rest. "Read the full history" queues ONE deeper walk
+# of the token (`walk_budget(depth=FULL)`) through the same queue every
+# scan's walk uses -- one at a time, paced, refused while the Helius
+# allowance is used up -- at the SAME pool as the walk it was pressed on,
+# with its cost said BEFORE the press, from the transactions the walk saw.
+# When it lands, the scans that walk answered move to it
+# (`top_traders_queue._relink_deepened`) and the ranking says "complete".
+
+#: Helius credits per call, as `providers/solana_history` and providers.md
+#: state them: a signatures call is one credit, an enhanced parse of 100
+#: transactions is 100.
+CREDITS_PER_SIG_CALL = 1
+CREDITS_PER_PARSE_CALL = 100
+
+
+def full_history_estimate(cov: dict | None) -> dict | None:
+    """What reading the token's WHOLE history would cost, from what the
+    partial walk saw -- said before the press. None with no coverage or a
+    complete walk (nothing left to read).
+
+    {sig_calls, parse_calls, calls, credits, max_calls, max_credits,
+    at_least, will_complete ("yes" | "if_no_more" | "no"), reads, of,
+    sentence}. While the walk did not reach the first transaction its
+    count is a FLOOR, so the cost is "at least" (with the ceiling a full
+    read stops at), never a total."""
+    if not isinstance(cov, dict) or not cov or cov.get("complete"):
+        return None
+    seen = int(cov.get("signatures_seen") or 0)
+    live = max(0, seen - int(cov.get("failed_signatures") or 0))
+    floor = not cov.get("reached_start")
+    sig_cap, parse_cap = deep_sig_calls(), deep_parse_pages()
+    # What it took to reach the start, when it did; one more than it spent
+    # when it did not (a floor: there is more).
+    sig_need = int(cov.get("signature_calls") or -(-seen // SIG_BLOCK) or 1)
+    if floor:
+        sig_need += 1
+    parse_need = -(-live // PARSE_CHUNK)
+    sig, parse = min(sig_need, sig_cap), min(parse_need, parse_cap)
+    calls = sig + parse
+    credits = sig * CREDITS_PER_SIG_CALL + parse * CREDITS_PER_PARSE_CALL
+    mx = sig_cap + parse_cap
+    mxc = sig_cap * CREDITS_PER_SIG_CALL + parse_cap * CREDITS_PER_PARSE_CALL
+    cap = min(parse_cap * PARSE_CHUNK, sig_cap * SIG_BLOCK)
+    if sig_need > sig_cap or parse_need > parse_cap:
+        will = "no"
+    else:
+        will = "if_no_more" if floor else "yes"
+    of = f"at least {seen:,}" if floor else f"{seen:,}"
+    if will == "yes":
+        sentence = (f"About {calls:,} Helius calls (~{credits:,} credits) to "
+                    f"read all {live:,} of its transactions, from the launch.")
+    elif will == "if_no_more":
+        sentence = (f"At least {calls:,} Helius calls (~{credits:,} credits), "
+                    f"at most {mx:,} (~{mxc:,}): it has {of} transactions and "
+                    f"a full read covers up to {cap:,}, so it is complete only "
+                    f"if it has no more.")
+    else:
+        sentence = (f"About {calls:,} Helius calls (~{credits:,} credits) to "
+                    f"read {min(live, cap):,} of its {of} transactions: "
+                    f"deeper, but a full read stops at {cap:,}, so it stays "
+                    f"partial.")
+    return {"sig_calls": sig, "parse_calls": parse, "calls": calls,
+            "credits": credits, "max_calls": mx, "max_credits": mxc,
+            "at_least": floor, "will_complete": will,
+            "reads": min(live, cap), "of": seen, "cap": cap,
+            "sentence": sentence}
+
+
+def _request_view(row: dict | None) -> dict | None:
+    """A FULL_HISTORY request row as the panels show it."""
+    if not row:
+        return None
+    from services import top_traders_queue as Q
+    out = {"state": row.get("state"), "requested_at": row.get("requested_at"),
+           "started_at": row.get("started_at"),
+           "finished_at": row.get("finished_at"),
+           "walk_run_id": row.get("walk_run_id"), "error": row.get("error")}
+    if row.get("state") == Q.QUEUED:
+        out["position"] = Q.position(row)
+    return out
+
+
+#: What a "Read the full history" walk came to (`full_read_answer`): it
+#: read everything; it read further but stopped at a full read's CEILING
+#: (still partial, and pressing again would stop there too); a provider
+#: refusal CUT it short (the press failed -- offered again); or it never
+#: finished (failed, lost) -- offered again.
+READ_IN_FULL, STILL_PARTIAL, CUT_SHORT, NOT_FINISHED = (
+    "complete", "still_partial", "cut_short", "not_finished")
+
+
+def _ceiling_words(cov: dict | None) -> str:
+    """Why a full read that was NOT cut short still left history unread:
+    which of its two ceilings it met, in the env var's name."""
+    cov = cov if isinstance(cov, dict) else {}
+    read = int(cov.get("transactions_read") or 0)
+    seen = int(cov.get("signatures_seen") or 0)
+    live = max(0, seen - int(cov.get("failed_signatures") or 0))
+    if not cov.get("reached_start"):
+        return (f"its signature walk stopped at {seen:,} transactions without "
+                "reaching the launch, the most a full read looks through "
+                "(TOPTRADERS_DEEP_SIG_CALLS)")
+    return (f"it read {read:,} of {live:,} transactions, the most a full "
+            "read parses (TOPTRADERS_DEEP_PARSE_PAGES)")
+
+
+def _answer_from(walk_run_id: int, status: str | None, stages) -> dict:
+    """`full_read_answer` from a walk's stored status and stages (pure)."""
+    st = stages if isinstance(stages, dict) else (engine.decode(stages) or {})
+    tt = st.get("top_traders") if isinstance(st, dict) else None
+    cov = tt.get("coverage") if isinstance(tt, dict) else None
+    wid = int(walk_run_id)
+    if status != "done" or not isinstance(cov, dict):
+        return {"walk_run_id": wid, "outcome": NOT_FINISHED, "read": None,
+                "sentence": f"The full read (walk #{wid}) did not finish"}
+    read = int(cov.get("transactions_read") or 0)
+    if cov.get("stopped"):
+        return {"walk_run_id": wid, "outcome": CUT_SHORT, "read": read,
+                "sentence": (f"The full read (walk #{wid}) was cut short by "
+                             f"a provider refusal after {read:,} "
+                             "transactions")}
+    if cov.get("complete"):
+        return {"walk_run_id": wid, "outcome": READ_IN_FULL, "read": read,
+                "sentence": f"Read in full on request: walk #{wid}"}
+    ceiling = _ceiling_words(cov)
+    return {"walk_run_id": wid, "outcome": STILL_PARTIAL, "read": read,
+            "ceiling": ceiling,
+            "sentence": (f"Read further on request, still partial: walk "
+                         f"#{wid} — {ceiling}")}
+
+
+def full_read_answer(walk_run_id: int | None) -> dict | None:
+    """What the walk a "Read the full history" ask landed on came to:
+    {walk_run_id, outcome, read, sentence} -- `READ_IN_FULL`,
+    `STILL_PARTIAL`, `CUT_SHORT` or `NOT_FINISHED` (a walk the store no
+    longer has is that too). Store reads only.
+
+    A DONE REQUEST IS NOT A FULL READ (the Cali review, D1): a full read
+    whose 2nd signature call met a 429 ended done with `coverage.stopped`
+    after 10 transactions, and every surface said "read in full by walk
+    #3" with the button dead everywhere."""
+    if not walk_run_id:
+        return None
+    r = engine.one("SELECT status, stages FROM discovery_runs WHERE id=?",
+                   (int(walk_run_id),)) or {}
+    return _answer_from(int(walk_run_id), r.get("status"), r.get("stages"))
+
+
+def full_history_offer(walk_id: int, cov: dict | None, *,
+                       depth: str | None, status: str | None,
+                       chain: str | None = "solana",
+                       request: dict | None = None,
+                       blocked: dict | None = None,
+                       answer: dict | None = None) -> dict | None:
+    """The "Read the full history" control of ONE walk: {walk_run_id,
+    estimate, available, why_not, blocked, request, answer, retry}. None
+    when there is nothing to offer -- a walk not finished, not Solana, or
+    complete.
+
+    Not available (with the reason ON the control, services.md: a control
+    that cannot fire must say why): a full read already queued or running,
+    one that landed and read everything (its walk named), one that read
+    further but met a full read's ceiling (still partial, and so would a
+    second), a walk that IS a full read and met its ceiling, and a used-up
+    Helius allowance (`helius_block`, the state only).
+
+    `answer` (`full_read_answer`) is what a DONE ask's walk came to. A full
+    read a refusal CUT SHORT, or one that never finished, is neither read
+    in full nor final (the Cali review, D1): the press is offered again
+    with `retry` saying why -- on the scan, the partial walk and the full
+    read's own page alike."""
+    from services import top_traders_queue as Q
+    if (chain or "solana") != "solana" or status != "done" \
+            or not isinstance(cov, dict) or not cov or cov.get("complete"):
+        return None
+    est = full_history_estimate(cov)
+    out = {"walk_run_id": int(walk_id), "estimate": est, "available": True,
+           "why_not": None, "blocked": False,
+           "request": _request_view(request), "answer": None, "retry": None}
+    st = (request or {}).get("state")
+    if st == Q.QUEUED:
+        pos = (out["request"] or {}).get("position")
+        out.update(available=False,
+                   why_not="a full read of it is queued"
+                           + (f" (#{pos} in line)" if pos else ""))
+    elif st == Q.RUNNING:
+        out.update(available=False, why_not="a full read of it is running")
+    elif st == Q.DONE and request.get("walk_run_id") and not (
+            depth == FULL and int(request["walk_run_id"]) == int(walk_id)):
+        # (A full read's own page, when it IS the ask's answer, is worded
+        # by the depth branch below: "read further by walk #<itself>" is
+        # no sentence.)
+        ans = answer or {"walk_run_id": int(request["walk_run_id"]),
+                         "outcome": NOT_FINISHED, "read": None,
+                         "sentence": ("The full read (walk "
+                                      f"#{int(request['walk_run_id'])}) "
+                                      "could not be read back")}
+        out["answer"] = ans
+        wid = ans.get("walk_run_id")
+        if ans.get("outcome") == READ_IN_FULL:
+            out.update(available=False, why_not=f"read in full by walk #{wid}")
+        elif ans.get("outcome") == STILL_PARTIAL:
+            out.update(available=False,
+                       why_not=(f"read further by walk #{wid}, still partial: "
+                                + str(ans.get("ceiling")
+                                      or "it met a full read's ceiling")))
+        else:
+            out["retry"] = f"{ans.get('sentence')}: press to read it again."
+    if out["available"] and depth == FULL and not out["retry"]:
+        # This walk IS a full read. Cut short by a refusal it is offered
+        # again (the ask is its partial walk's -- `ask_full_history`);
+        # stopped at its ceiling it is final, and says WHICH ceiling (it
+        # said "it stops at 2,000 transactions" over a walk a 429 had
+        # stopped at 10).
+        if cov.get("stopped"):
+            out["retry"] = (
+                "This full read was cut short by a provider refusal after "
+                f"{int(cov.get('transactions_read') or 0):,} transactions: "
+                "press to read it again.")
+        else:
+            out.update(available=False,
+                       why_not=("this walk is a full read already: "
+                                + _ceiling_words(cov)))
+    if out["available"] and blocked:
+        out.update(available=False, blocked=True,
+                   why_not=("refused while the Helius allowance is used up: "
+                            + str(blocked.get("why") or "quota exhausted")))
+    return out
+
+
+def _helius_walk_block() -> dict | None:
+    try:
+        from services import scan_outcome as _so
+        return _so.helius_block("walk")
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def _ask_walk(walk_id: int, depth: str | None, deepens) -> int:
+    """The walk whose ONE ask a walk's control reads and presses: its own,
+    or -- for a full read -- the partial walk it read further (the ask is
+    keyed on that walk, so a re-press shows on both pages)."""
+    if depth == FULL and deepens:
+        try:
+            return int(deepens)
+        except (TypeError, ValueError):
+            pass
+    return int(walk_id)
+
+
+def full_history_of(walk_id: int, res: dict | None = None) -> dict | None:
+    """`full_history_offer` for one stored walk (`result`'s fields), with
+    its request row, what that ask's walk came to and the allowance read
+    here. Store reads only."""
+    from services import top_traders_queue as Q
+    res = res if res is not None else (result(int(walk_id),
+                                              with_quality=False) or {})
+    row = Q.for_run(_ask_walk(walk_id, res.get("depth"), res.get("deepens")))
+    if row and (row.get("origin") or "") != Q.FULL_HISTORY:
+        row = None
+    answer = (full_read_answer(row.get("walk_run_id"))
+              if row and row.get("state") == Q.DONE else None)
+    return full_history_offer(
+        int(walk_id), res.get("coverage"), depth=res.get("depth"),
+        status=res.get("status"), chain=res.get("chain"), request=row,
+        blocked=_helius_walk_block(), answer=answer)
+
+
+def full_history_offers(walks: dict) -> dict:
+    """{walk id: offer} for many walks at once (the Top traders tab's
+    page): `walks` is {walk id: coverage} -- a play's compact coverage is
+    enough for the estimate -- and the status, depth, request rows and what
+    each DONE ask's walk came to are read in three batched queries. Store
+    reads only."""
+    from services import top_traders_queue as Q
+    ids = sorted({int(i) for i in walks if i is not None})
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    runs = {int(r["id"]): r for r in engine.query(
+        f"SELECT id, status, chain, token_context FROM discovery_runs "
+        f"WHERE id IN ({marks})", tuple(ids)) or []}
+    ctxs = {i: (engine.decode(r.get("token_context")) or {})
+            for i, r in runs.items()}
+    asks = {i: _ask_walk(i, c.get("depth"), c.get("deepens"))
+            for i, c in ctxs.items()}
+    want = sorted(set(asks.values()))
+    reqs = {}
+    if want:
+        am = ",".join("?" * len(want))
+        reqs = {int(r["discovery_run_id"]): r for r in engine.query(
+            f"SELECT * FROM top_traders_requests WHERE origin=? AND "
+            f"discovery_run_id IN ({am})", (Q.FULL_HISTORY, *want)) or []}
+    landed = sorted({int(r["walk_run_id"]) for r in reqs.values()
+                     if r.get("state") == Q.DONE and r.get("walk_run_id")})
+    answers = {}
+    if landed:
+        lm = ",".join("?" * len(landed))
+        answers = {int(r["id"]): _answer_from(r["id"], r.get("status"),
+                                              r.get("stages"))
+                   for r in engine.query(
+                       f"SELECT id, status, stages FROM discovery_runs "
+                       f"WHERE id IN ({lm})", tuple(landed)) or []}
+    blocked = _helius_walk_block()
+    out = {}
+    for i in ids:
+        r = runs.get(i)
+        if not r:
+            continue
+        req = reqs.get(asks[i])
+        ans = None
+        if req and req.get("state") == Q.DONE and req.get("walk_run_id"):
+            wid = int(req["walk_run_id"])
+            ans = answers.get(wid) or _answer_from(wid, None, None)
+        got = full_history_offer(i, walks.get(i), depth=ctxs[i].get("depth"),
+                                 status=r.get("status"), chain=r.get("chain"),
+                                 request=req, blocked=blocked, answer=ans)
+        if got:
+            out[i] = got
+    return out
+
+
+def _walk_of(run_id: int) -> int | None:
+    """The walk a run id names: a walk's own id, or the walk a holder scan
+    is linked to (its request row, else its stages' link)."""
+    r = engine.one("SELECT id, source, stages FROM discovery_runs WHERE id=?",
+                   (int(run_id),))
+    if not r:
+        return None
+    if (r.get("source") or "").upper() == RUN_SOURCE:
+        return int(r["id"])
+    from services import top_traders_queue as Q
+    req = Q.for_run(int(run_id)) or {}
+    if req.get("walk_run_id"):
+        return int(req["walk_run_id"])
+    st = engine.decode(r.get("stages")) or {}
+    link = st.get("top_traders") if isinstance(st, dict) else None
+    wid = link.get("run_id") if isinstance(link, dict) else None
+    return int(wid) if wid else None
+
+
+def ask_full_history(run_id: int, *, identity: dict | None = None) -> dict:
+    """"Read the full history" pressed on a run's partial walk (the run is
+    the walk, or the holder scan it answered): ONE FULL_HISTORY ask queued
+    in `top_traders_requests` at the walk's own pool, `depth` full, and the
+    drain kicked. {ok, state, walk_run_id, position, offer} -- or {ok:
+    False, code, why}: 404 no walk, 409 nothing to read / already asked /
+    the allowance used up. A second press while it is queued or running
+    answers its state (idempotent: one ask per walk).
+
+    Pressed on a FULL READ's own page (or a scan it answers) the ask is the
+    partial walk's it read further -- one ask per walk -- so a full read a
+    refusal cut short is asked again on the same row (the Cali review, D1:
+    every one of those presses was a 409 "read in full by walk #3")."""
+    from services import top_traders_queue as Q
+    wid = _walk_of(int(run_id))
+    if not wid:
+        return {"ok": False, "code": 404,
+                "why": "this run has no top-traders walk to read further"}
+    res = result(wid, with_quality=False) or {}
+    ask = _ask_walk(wid, res.get("depth"), res.get("deepens"))
+    if ask != wid and not (res.get("coverage") or {}).get("complete"):
+        # (A full read that read everything answers for itself: "this walk
+        # read the token's whole history already".)
+        wid = ask
+        res = result(wid, with_quality=False) or {}
+    row = Q.for_run(wid)
+    if row and (row.get("origin") or "") != Q.FULL_HISTORY:
+        row = None
+    offer = full_history_offer(wid, res.get("coverage"),
+                               depth=res.get("depth"),
+                               status=res.get("status"),
+                               chain=res.get("chain"), request=row,
+                               blocked=_helius_walk_block(),
+                               answer=(full_read_answer(row.get("walk_run_id"))
+                                       if row and row.get("state") == Q.DONE
+                                       else None))
+    if offer is None:
+        cov = res.get("coverage") or {}
+        why = ("this walk read the token's whole history already"
+               if cov.get("complete") else
+               "top traders read Solana only"
+               if (res.get("chain") or "solana") != "solana" else
+               "the walk has not finished")
+        return {"ok": False, "code": 409, "why": why, "walk_run_id": wid}
+    if row and row.get("state") in (Q.QUEUED, Q.RUNNING):
+        return {"ok": True, "state": row["state"], "already": True,
+                "walk_run_id": wid, "offer": offer,
+                "position": (offer.get("request") or {}).get("position")}
+    if not offer["available"]:
+        return {"ok": False, "code": 409, "why": offer["why_not"],
+                "walk_run_id": wid, "offer": offer}
+    pool = res.get("pool") if isinstance(res.get("pool"), dict) else None
+    if row:
+        # A full read that failed, was cut short by a refusal, or whose walk
+        # was lost, asked again: the same row back in the line, never a
+        # second.
+        engine.execute(
+            "UPDATE top_traders_requests SET state=?, requested_at=?, "
+            "started_at=NULL, finished_at=NULL, walk_run_id=NULL, reused=0, "
+            "error=NULL, depth=? WHERE id=?",
+            (Q.QUEUED, _now(), FULL, int(row["id"])), write=True)
+        row = Q.for_run(wid)
+    else:
+        row = Q.enqueue(wid, res.get("chain") or "solana", res.get("token"),
+                        origin=Q.FULL_HISTORY, identity=identity, pool=pool,
+                        depth=FULL)
+    if not row:
+        return {"ok": False, "code": 503, "why": "the store would not queue it",
+                "walk_run_id": wid}
+    try:
+        asyncio.get_running_loop()
+        Q.remember_loop()
+        Q.schedule_drain()
+    except RuntimeError:
+        Q.kick()
+    return {"ok": True, "state": Q.QUEUED, "walk_run_id": wid,
+            "position": Q.position(row), "offer": full_history_of(wid, res)}
 
 
 # ------------------------------------------------------------------ reads --
@@ -1803,6 +2491,7 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
         ctx.get("pool"), dict) else None)
     cap = pool_size(pool)
     rule = pool_rule_of(tt)
+    depth = FULL if (tt.get("depth") or ctx.get("depth")) == FULL else STANDARD
     return {"run_id": r["id"], "chain": chain, "token": r.get("token"),
             "symbol": symbol, "status": status,
             # Which door the walk came through, and the Discovery run that
@@ -1833,6 +2522,13 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
                            or ("realised" if tt.get("state") == OK else None)),
             "realised_count": tt.get("realised_count"),
             "marked": tt.get("marked"),
+            # With a P&L, under the size floor: counted, never ranked (the
+            # Cali report). None on a walk stored before the floor.
+            "dust": tt.get("dust"),
+            "rank_min_size_usd": tt.get("rank_min_size_usd"),
+            # What the ranking is over, in words (`scope_of`): a partial
+            # walk is "most profitable in what was read", never "top 30".
+            "scope": scope_of(tt.get("coverage")),
             "mark": (tt.get("coverage") or {}).get("mark"),
             # How many each ranking took (they add up to the pool on an
             # interleaved walk; None on a walk stored before the union).
@@ -1854,12 +2550,21 @@ def result(run_id: int, *, with_quality: bool = True) -> dict | None:
             "excluded_count": tt.get("excluded_count"),
             "observed": tt.get("observed"),
             "queued": tt.get("queued"),
-            "budget": walk_budget(cap),
+            # STANDARD, or FULL for a "Read the full history" walk -- and,
+            # for one, the partial walk it read further (its ask is that
+            # walk's: `ask_full_history`, `full_history_of`).
+            "depth": depth,
+            "deepens": ctx.get("deepens"),
+            "budget": walk_budget(cap, depth),
             "note": (("Ranked by total P&L on this token only: realised, "
                       "plus the open bag valued at "
                       + _mark_words((tt.get("coverage") or {}).get("mark"))
                       + " (unrealised, said apart). "
                       + pool_sentence(tt, cap, len(rows))
+                      + (f"A trader whose priced position is under "
+                         f"${float(tt['rank_min_size_usd']):,.0f} is "
+                         f"counted, not ranked. "
+                         if tt.get("rank_min_size_usd") is not None else "")
                       if tt.get("rank_basis") == RANK_BASIS else
                       "Ranked by realised P&L on this token only (walked "
                       "before open bags were marked). ") + "These are "

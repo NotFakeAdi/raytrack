@@ -2197,6 +2197,25 @@ details.gap-note summary { cursor: pointer; font-size: 12.5px; }
   display: flex; flex-direction: column; gap: var(--sp-2); min-width: 0; }
 .tt-others-title { margin: 0; font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--text); }
 .tt-others > p { margin: 0; }
+/* A PARTIAL walk's lead (the Cali report): what the ranking is over, in
+   the server's words, with "Read the full history" under it. */
+.tt-scope { margin: 0 0 var(--sp-3); }
+.tt-scope > .sb-body > .sb-title { color: var(--text); }
+.tt-scope > .sb-body > .sb-line:not(.sb-hint) { color: var(--text); }
+.tt-deepened { margin: 0 0 var(--sp-2); }
+.fh-action { display: flex; flex-direction: column; gap: var(--sp-1h);
+  margin-top: var(--sp-2); min-width: 0; }
+.fh-action > p { margin: 0; overflow-wrap: anywhere; }
+.fh-cost { color: var(--dim); }
+.fh-buttons { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+.fh-state { margin: var(--sp-2) 0 0; }
+.fh-compact { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h);
+  margin-top: var(--sp-1); }
+.fh-why { overflow-wrap: anywhere; }
+/* In a table cell (the Top traders tab) the cost wraps at a reading
+   width: one long line widened the column and pushed the rest off. */
+td .fh-action, td .fh-compact { white-space: normal; max-width: 40ch; }
+td .fh-action { min-width: 30ch; }
 .attention-more > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--dim);
   margin-bottom: var(--sp-2); }
 /* STATUS FIRST (the Track D review, after 165.jpg): what needs a person,

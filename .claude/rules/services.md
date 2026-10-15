@@ -600,6 +600,39 @@ Discovery's run page leads with exactly these (the 2026-10-14 report).
     (`plays.WITH_TOTAL`). A finished walk retires the mark of every play of
     the token it did not rank (`plays.retire_marks`: unrealised NULL, total
     = realised, evidence says why; `pnl_state` `open_unmarked`).
+- **A partial walk is never "top 30" (the 2026-10-15 Cali report: "Top
+  traders — 30 of top 30" over $1-$30 traders of a $268K token, from the
+  newest 1,000 of at least 10,000 transactions).** Each `test_cali_*`:
+  - `top_traders.scope_of(coverage)` is THE words (`headline` "Most
+    profitable in N of [at least] M transactions read (...)", `caveat`,
+    `seen_floor`, `launch`); `result()`, `_walk_block`, `_walk_counts`,
+    `recent_run` (-> `scan_top_traders` -> the /scan card line), the play's
+    evidence (`walk_scope`, `_SCOPE_KEYS` -> the Top traders tab) and
+    `pool_sentence` read it. A complete walk keeps every old word; the /scan
+    line is byte-identical then (the card suite holds it).
+  - **The size floor** `rank_min_size_usd()` ($100,
+    `TOPTRADERS_RANK_MIN_SIZE_USD`): `trader_stats.size_usd` = max(priced
+    in, priced out + held at the mark); under it COUNTED (`dust`), ranked by
+    none of the three; `below_cut` excludes dust. Said on the card's fold,
+    the panel and the note.
+  - **The launch search** `launch_sig_calls()` (20, signatures only, 1
+    credit each): a walk short of the first signature keeps walking
+    signatures so its earliest slice IS the launch; parse budget unchanged;
+    `coverage.launch_search`; an explicit `sig_budget` (the winner
+    excavation) gets none. `walk_budget` `max_calls` 40 / 45.
+  - **Read the full history** (`ask_full_history`, POST `/discovery/runs/
+    {id}/top-traders/full-history`, `id` = the walk or its scan): ONE
+    `top_traders_queue.FULL_HISTORY` row keyed on the PARTIAL WALK (`depth`
+    full, the walk's own pool), never linked into the walk's stages
+    (`_link` skips it); `start_one` walks the deepest rider asked
+    (`walk_budget(depth=FULL)`: `deep_sig_calls` 50, `deep_parse_pages`
+    120), from the walk's own door; `start(depth=FULL)` reuses only a
+    COMPLETE walk (`recent_run(full_only)`). The cost is said first
+    (`full_history_estimate`, a floor as "at least ... at most"); refused
+    (409, the reason on the control) while `helius_block("walk")`, while one
+    is queued / running, on a walk that IS a full read. When it lands
+    `_relink_deepened` moves every scan the partial walk answered to it
+    (`deepened_from` on the link), unless a refusal cut it short.
 ### One Track (owner sections 39-43)
 
 `services/tracked_wallets.py` is THE Track: Telegram `/add`, the dashboard

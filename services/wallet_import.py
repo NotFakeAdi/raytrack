@@ -232,8 +232,11 @@ def _first_buyers(walk: dict, token: str) -> list:
     "first"); every leg when it read the whole history."""
     from services import top_traders as TT
     cov = walk.get("coverage") or {}
-    legs = [l for l in TT.legs_of(walk.get("txs"), token)
-            if l.get("side") == "buy"]
+    # The walk made its legs page by page (`walk_solana` holds no raw
+    # transactions); one handed back raw transactions is read here.
+    made = (walk.get("legs") if walk.get("legs") is not None
+            else TT.legs_of(walk.get("txs"), token))
+    legs = [l for l in made if l.get("side") == "buy"]
     if cov.get("unread_transactions"):
         early = set(walk.get("earliest_sigs") or ())
         legs = [l for l in legs if l.get("sig") in early]

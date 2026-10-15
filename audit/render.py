@@ -1342,6 +1342,20 @@ def scan_top_traders_line(tt: dict | None) -> str:
         size = int(((tt.get("pool") or {}).get("size")) or 30)
     except (TypeError, ValueError, AttributeError):
         size = 30
+    scope = tt.get("scope") if isinstance(tt.get("scope"), dict) else None
+    if tt.get("recent") and scope and scope.get("complete") is False:
+        # THE RECENT WALK READ PART OF THE HISTORY (the 2026-10-15 Cali
+        # report): its ranking is the most profitable in what was read,
+        # never the token's "top 30" -- said with the service's own count
+        # (`top_traders.scope_of`). A complete walk keeps the line above.
+        try:
+            read, seen = int(scope.get("read") or 0), int(scope.get("seen") or 0)
+        except (TypeError, ValueError):
+            read = seen = 0
+        of = f"at least {seen:,}" if scope.get("seen_floor") else f"{seen:,}"
+        return (f"Its <b>most profitable traders</b> in {read:,} of {of} "
+                f"transactions were read in the last half hour (a partial "
+                f"read) · good wallets are reported in the home group")
     return (f"Its <b>top {size} traders</b> {when} · good wallets are "
             f"reported in the home group")
 
@@ -4033,6 +4047,18 @@ def _roster_source(s: dict | None) -> tuple:
         return ((f"{out} {name} #{int(rank)}", f"{out} {name}")
                 if rank is not None else (f"{out} {name}",))
     if kind == "top_traders":
+        if s.get("walk_complete") is False:
+            # A PARTIAL walk's rank is within what it read, never the
+            # token's (the Cali review, D2: this card goes to the home group
+            # unasked, and said "#3 trader on $CALI" for a rank inside 1,000
+            # of at least 10,000 transactions). Where the qualified rank
+            # does not fit, the rank is DROPPED -- "trader on $X" is true of
+            # any walk -- never printed bare, and never "top".
+            if not name:
+                return ("a trader in a partial read",)
+            return ((f"#{int(rank)} in a partial read of {name}",
+                     f"trader on {name}")
+                    if rank is not None else (f"trader on {name}",))
         if not name:
             return ("a top trader",)
         return ((f"#{int(rank)} trader on {name}",) if rank is not None
@@ -4994,13 +5020,21 @@ def top_traders_progress(token: str, chain: str, budget: dict | None = None) -> 
     """What /toptraders says at once, before the walk (edited when done)."""
     b = budget or {}
     pages = (b.get("newest_pages") or 0) + (b.get("earliest_pages") or 0)
+    block = b.get("signature_block") or 1000
+    # The launch search (the Cali report): more signatures only while the
+    # newest ones have not reached the token's first transaction.
+    launch = (f" ({(b['signature_calls'] + b['launch_signature_calls']) * block:,}"
+              " to find the launch)"
+              if b.get("signature_calls") and b.get("launch_signature_calls")
+              else "")
     return "\n".join(_tt_head({"token": token, "chain": chain}) + [
         "",
         "⏳ <b>Reading this token's trade history…</b>",
         "<i>Up to "
-        + (f"{b['signature_calls'] * (b.get('signature_block') or 1000):,} "
+        + (f"{b['signature_calls'] * block:,} "
            if b.get("signature_calls") else "")
-        + "signatures, then the newest and the earliest transactions"
+        + "signatures" + launch + ", then the newest and the earliest "
+          "transactions"
         + (f" ({pages * (b.get('page') or 100):,} at most)" if pages else "")
         + ". This message updates when it is done — usually under a "
           "minute.</i>"])
@@ -5014,8 +5048,12 @@ def _tt_coverage(cov: dict) -> list[str]:
     rows = []
     seen = cov.get("signatures_seen") or 0
     read = cov.get("transactions_read") or 0
-    rows.append(kv("Read", f"{read:,} of {seen:,}" if seen else "0",
-                   "transactions"))
+    # A walk that did not reach the first signature saw a FLOOR of the
+    # token's transactions (the Cali report): "at least", never a total.
+    floor = not cov.get("complete") and (cov.get("more_history")
+                                         or cov.get("reached_start") is False)
+    rows.append(kv("Read", (f"{read:,} of {'at least ' if floor else ''}"
+                            f"{seen:,}") if seen else "0", "transactions"))
     if cov.get("oldest_ts") and cov.get("newest_ts"):
         rows.append(kv("Span", f"{_day(cov['oldest_ts'])} → "
                                f"{_day(cov['newest_ts'])}",
@@ -5194,6 +5232,18 @@ def top_traders_card(res: dict, page: int = 0) -> str:
     cov = section("📜", "COVERAGE", _tt_coverage(res.get("coverage") or {}))
     if cov:
         L.append(cov)
+    # WHAT THE RANKING IS OVER (the 2026-10-15 Cali report): a walk that
+    # read part of the token's history ranks the most profitable IN WHAT
+    # WAS READ -- never the token's top 30 -- and says so above the rows,
+    # in the service's words (`top_traders.scope_of`). A complete walk's
+    # card is unchanged.
+    scope = res.get("scope") if isinstance(res.get("scope"), dict) else None
+    partial = bool(scope and scope.get("complete") is False
+                   and scope.get("headline"))
+    if partial:
+        L += ["", f"⚠️ <b>{esc(str(scope['headline']))}</b>"
+              + (f" — <i>{esc(str(scope['caveat']))}</i>"
+                 if scope.get("caveat") else "")]
     total = len(rows)
     pages = max(1, -(-total // TOP_TRADERS_PAGE))
     page = max(0, min(int(page or 0), pages - 1))
@@ -5201,9 +5251,12 @@ def top_traders_card(res: dict, page: int = 0) -> str:
     by_total = (res.get("rank_basis") == "total"
                 or any(_tt_total_rank(r) for r in rows))
     # Raw: `sec` escapes its scope.
-    basis = ("total P&L on this token, USD" if by_total
-             else "realised P&L on this token, USD")
+    where = "in what was read" if partial else "on this token"
+    basis = (f"total P&L {where}, USD" if by_total
+             else f"realised P&L {where}, USD")
     mk = (res.get("mark") or (res.get("coverage") or {}).get("mark") or {})
+    floor_usd = res.get("rank_min_size_usd")
+    dust = int(res.get("dust") or 0)
     if not part:
         L += ["", miss(("No wallet has a realised result or a priced open "
                         "bag on this token in what was read" if by_total else
@@ -5211,7 +5264,12 @@ def top_traders_card(res: dict, page: int = 0) -> str:
                         "what was read") + (
                            f" ({res['unmeasured']} traded without a priced "
                            f"{'cost' if by_total else 'sale'})"
-                           if res.get("unmeasured") else "") + ".")]
+                           if res.get("unmeasured") else "") + ".")
+              if not dust else
+              miss(f"No wallet traded it on a real size in what was read: "
+                   f"{dust:,} with a P&L, every one under the "
+                   f"${float(floor_usd or 0):,.0f} size floor (counted, not "
+                   f"ranked).")]
     else:
         a = page * TOP_TRADERS_PAGE + 1
         L += ["", sec("🏅", f"RANKED {a}–{a + len(part) - 1} OF {total}",
@@ -5268,6 +5326,10 @@ def top_traders_card(res: dict, page: int = 0) -> str:
     if cv and not cv.get("complete"):
         notes.append("Partial walk: a wallet whose trades fell outside what "
                      "was read is absent, not unprofitable.")
+    if floor_usd is not None and dust:
+        # The size floor (the Cali report: "$2.52 on $19.86" ranked #3).
+        notes.append(f"{dust:,} with a P&amp;L on a position under "
+                     f"${float(floor_usd):,.0f} priced: counted, not ranked.")
     if res.get("queued") is not None and total:
         notes.append(f"{res['queued']} of {total} queued for a full history "
                      "read.")

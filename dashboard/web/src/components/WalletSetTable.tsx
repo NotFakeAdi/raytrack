@@ -159,7 +159,10 @@ export interface SetRow {
    *  its rank "of" the walk's ranked count; `plays` the distinct tokens it
    *  was a top trader on. */
   play?: { token: string | null; symbol: string | null; rank: number | null;
-           of: number | null } | null;
+           of: number | null;
+           /** False: its walk read PART of the token's history, so the rank
+            *  is within what was read (the 2026-10-15 Cali report). */
+           walk_complete?: boolean | null } | null;
   plays?: number | null;
   /** GOOD: the member's stored warnings (`wallet_roster.warnings`) --
    *  membership is permanent, a verdict under the rule is said here. */
@@ -701,7 +704,10 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       const p = r.play;
       const tok = p?.symbol ? `$${p.symbol}` : p?.token ? short(p.token, 4, 4) : null;
       if (!tok) return "a top trader of a scanned token";
-      const rank = p?.rank != null ? ` (#${p.rank}${p.of != null ? ` of ${p.of}` : ""})` : "";
+      // A partial walk's rank is within what it read, never the token's.
+      const rank = p?.rank != null
+        ? ` (#${p.rank}${p.of != null ? ` of ${p.of}` : ""}${p.walk_complete === false ? " in a partial read" : ""})`
+        : "";
       const more = (r.plays ?? 0) > 1 ? ` · +${(r.plays ?? 1) - 1} more` : "";
       return `top trader on ${tok}${rank}${more}`;
     }

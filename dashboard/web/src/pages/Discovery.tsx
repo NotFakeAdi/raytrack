@@ -44,6 +44,9 @@ import {
 } from "../components/ScanProgress";
 import { PageHeader } from "../components/PageHeader";
 import { EmptyBlock, NoticeBlock, PartialBlock, ReadFailedBlock } from "../components/StateBlock";
+import {
+  FullHistoryAction, PartialRead, isPartial, type FullHistory, type WalkScope,
+} from "../components/FullHistory";
 import { toast } from "../lib/toast";
 import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
@@ -157,6 +160,11 @@ interface Run {
     not_ranked?: number | null; excluded?: number | null; rank_basis?: string | null;
     /** "interleaved" (exactly the top N unique wallets) or "union" (older). */
     pool_rule?: string | null;
+    /** With a P&L on a position under the size floor: counted, never
+     *  ranked (the Cali report). Absent on a walk stored before. */
+    dust?: number | null; rank_min_size_usd?: number | null;
+    /** What the ranking is over (`top_traders.scope_of`). */
+    scope?: WalkScope | null;
   } | null;
   /** The scan's outcome in one vocabulary (`services/scan_outcome`, the
    *  2026-10-14 master prompt 3.2): COMPLETE / EMPTY / PARTIAL / rate-limited
@@ -174,9 +182,12 @@ const isWalk = (r: Run | null | undefined) => r?.kind === "top_traders_walk";
 /** An interleaved pool in words: the COUNT it holds, never the cap alone
  *  (the review: "exactly 30 unique wallets" beside a 12-row title). A token
  *  with fewer traders with a P&L than the pool holds fewer, and says so. */
-const poolWords = (held: number | null, cap: number) =>
+const poolWords = (held: number | null, cap: number, partial = false) =>
   held != null && held < cap
-    ? `${num(held)} unique wallet${held === 1 ? "" : "s"} (of up to ${num(cap)}: no more had a P&L)`
+    ? `${num(held)} unique wallet${held === 1 ? "" : "s"}${partial ? " most profitable in what was read" : ""} (of up to ${num(cap)}: no more had a P&L)`
+    // A PARTIAL read's pool is never "the top N" of the token (the Cali
+    // report, `top_traders.pool_sentence`).
+    : partial ? `the ${num(cap)} unique wallets most profitable in what was read`
     : `exactly the top ${num(cap)} unique wallets`;
 
 /** One contract in "Previously scanned" (`wallet_discovery.recent_contracts`):
@@ -418,6 +429,20 @@ interface TTBlock {
   rank_basis?: string | null;
   /** The walk's own page: this block IS the run, not a walk it asked for. */
   is_walk?: boolean;
+  /** What the ranking is over (`top_traders.scope_of`, the Cali report): a
+   *  partial walk is "most profitable in what was read", never "top 30". */
+  scope?: WalkScope | null;
+  /** With a P&L, under the size floor: counted, never ranked. */
+  dust?: number | null;
+  rank_min_size_usd?: number | null;
+  /** "Read the full history": the cost said first, its state once asked.
+   *  null when there is nothing to offer (complete, not finished). */
+  full_history?: FullHistory | null;
+  depth?: string | null;
+  /** The partial walk a full read replaced on this scan. */
+  deepened_from?: number | null;
+  /** On a full-read walk's own page: the partial walk it read further. */
+  deepens?: number | null;
   coverage?: { complete?: boolean; reached_start?: boolean; more_history?: boolean;
                transactions_read?: number; signatures_seen?: number;
                unread_transactions?: number; stopped?: string | null;
@@ -1095,6 +1120,9 @@ function FoundCard({ run, notable, onShowEvery }: {
       : tt?.state === "failed" ? "the walk failed — nothing said about who traded it"
         : tt?.state === "off" || tt?.state === "not_requested" || chk?.mode === "notable" ? "not asked for"
           : missing;
+  // A partial walk's ranked traders are the most profitable in what it
+  // read, never the token's top traders (the Cali report).
+  const partialRead = tt?.state === "done" && isPartial(tt.scope);
   const good = chk?.good ?? null;
   const goodBasis = !chk ? "no wallet check recorded"
     : chk.pending ? `${num(chk.pending)} still being checked` : "by the Good wallets rule";
@@ -1105,12 +1133,12 @@ function FoundCard({ run, notable, onShowEvery }: {
         {isWalk(run) ? (<>
           {tile("Traders seen", wc?.traders_seen, "traded it in what the walk read")}
           {tile("With a P&L", wc?.with_pnl, "a priced result or open bag")}
-          {tile("Ranked", wc?.ranked, "the pool this walk judged")}
+          {tile("Ranked", wc?.ranked, isPartial(wc?.scope) ? "from a partial read of its history" : "the pool this walk judged")}
         </>) : (<>
           {tile("Holders read", run.holders_read ?? run.stages?.stage1_holders, "from the top of its holder list")}
           {tile("Kept as notable", notable, "whales, rich, dormant, fresh")}
         </>)}
-        {!isWalk(run) && (traders != null ? tile("Top traders", traders, "ranked on this token") : (
+        {!isWalk(run) && (traders != null ? tile("Top traders", traders, partialRead ? "from a partial read of its history" : "ranked on this token") : (
           <div className="fl-row" key="Top traders">
             <dt><span className="fl-label">Top traders</span>
               <span className="fl-basis">{tradersWhy}</span></dt>
@@ -2348,9 +2376,12 @@ export default function Discovery() {
                      : "a realised result (walked before open bags were marked)"} />
               <Kpi label="Ranked"
                    value={run.walk_counts?.ranked != null ? num(run.walk_counts.ranked) : walkMissing}
-                   hint={`${run.walk_counts?.pool_rule === "interleaved"
-                     ? `${poolWords(run.walk_counts?.ranked ?? null, run.top_traders?.candidate_cap ?? 30)}, taken in turn by total P&L (realised + open bag), realised and return %`
-                     : `the top ${run.top_traders?.candidate_cap ?? 30} by ${run.walk_counts?.rank_basis === "total" ? `total P&L (realised + open bag)${run.walk_counts?.realised_extra != null ? ", and the top ones by realised kept beside them" : ""}` : "realised P&L"}`} on this token${run.walk_counts?.below_cut != null ? ` · ${num(run.walk_counts.below_cut)} more with a P&L fell below the cut` : ""}`} />
+                   /* A partial read: the most profitable in it, never "the
+                      top 30" (the Cali report); dust is counted apart. */
+                   hint={`${isPartial(run.walk_counts?.scope)
+                     ? `${run.walk_counts?.scope?.headline}; ` : ""}${run.walk_counts?.pool_rule === "interleaved"
+                     ? `${poolWords(run.walk_counts?.ranked ?? null, run.top_traders?.candidate_cap ?? 30, isPartial(run.walk_counts?.scope))}, taken in turn by total P&L (realised + open bag), realised and return %`
+                     : `the top ${run.top_traders?.candidate_cap ?? 30} by ${run.walk_counts?.rank_basis === "total" ? `total P&L (realised + open bag)${run.walk_counts?.realised_extra != null ? ", and the top ones by realised kept beside them" : ""}` : "realised P&L"}`} on this token${run.walk_counts?.below_cut != null ? ` · ${num(run.walk_counts.below_cut)} more with a P&L fell below the cut` : ""}${run.walk_counts?.dust ? ` · ${num(run.walk_counts.dust)} under the ${usd(run.walk_counts.rank_min_size_usd ?? null)} size floor, counted, never ranked` : ""}`} />
               {/* NAMED FOR WHAT IT COUNTS (the review: "Not ranked 1" beside
                   38 with a P&L and 30 ranked). The 8 below the cut are not
                   ranked either; this tile is the traders with no P&L at all. */}
@@ -2971,7 +3002,10 @@ export default function Discovery() {
 }
 
 const TT_MOVING = (b: TTBlock | null | undefined) =>
-  b?.state === "queued" || b?.state === "running";
+  b?.state === "queued" || b?.state === "running"
+  // An asked full read moves too: the panel follows it until it lands.
+  || b?.full_history?.request?.state === "QUEUED"
+  || b?.full_history?.request?.state === "RUNNING";
 
 function held(r: TTRow): string {
   if (r.still_holding) return "holding";
@@ -3020,6 +3054,14 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
     d.return_extra ? `${num(d.return_extra)} by return %` : "",
   ].filter(Boolean);
   const pickedBy = takes.length ? ` (${takes.join(", ")})` : "";
+  // A PARTIAL walk ranks the most profitable IN WHAT IT READ (the Cali
+  // report: "Top traders — 30 of top 30" over the newest 1,000 of at least
+  // 10,000 transactions). Its title, note and lead say so in the server's
+  // words (`scope`), never "top 30".
+  const partial = d.state === "done" && isPartial(d.scope) ? d.scope : null;
+  const floorUsd = d.rank_min_size_usd ?? null;
+  const floorWords = floorUsd != null
+    ? ` A trader whose priced position is under ${usd(floorUsd)} is counted, never ranked.` : "";
   return (
     <Panel
       title={`${d.is_walk ? "This walk's top traders" : "Top traders"}${d.rows.length
@@ -3027,15 +3069,19 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
         // interleaved walk's rows ARE its top N -- "30 of top 30", or
         // fewer when the token had fewer traders with a P&L. An older
         // walk was a union of cuts and says so in its own numbers.
-        ? (interleaved
+        ? (partial
+          ? ` — ${num(d.rows.length)} ranked from a partial read`
+          : interleaved
           ? ` — ${num(d.rows.length)} of top ${num(d.candidate_cap)}`
           : d.realised_extra || d.return_extra
             ? ` — top ${num(d.by_total ?? null)} by total${d.realised_extra ? ` + ${num(d.realised_extra)} by realised` : ""}${d.return_extra ? ` + ${num(d.return_extra)} by return %` : ""}`
             : ` — ${d.rows.length} of ${d.candidate_cap}`)
         : ""}`}
       note={byTotal
-        ? (interleaved
-          ? `${d.rows.length < d.candidate_cap ? `The ${num(d.rows.length)} traders of ${sym} with a P&L` : `The top ${d.candidate_cap} traders of ${sym}`} — ${poolWords(d.rows.length, d.candidate_cap)}, taken in turn from the best by total P&L (realised plus the open bag valued at ${valued}), by realised, and by return % over ${usd(d.return_min_cost_usd ?? null)} of priced cost${pickedBy}. Each figure is shown apart; a paper gain is never counted as realised. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
+        ? (partial
+          ? `The ${num(d.rows.length)} most profitable traders of ${sym} in what the walk read — not the token's top ${num(d.candidate_cap)}: ${partial.headline}. Taken in turn from the best by total P&L (realised plus the open bag valued at ${valued}), by realised, and by return % over ${usd(d.return_min_cost_usd ?? null)} of priced cost${pickedBy}.${floorWords} Each figure is shown apart; a paper gain is never counted as realised. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
+          : interleaved
+          ? `${d.rows.length < d.candidate_cap ? `The ${num(d.rows.length)} traders of ${sym} with a P&L` : `The top ${d.candidate_cap} traders of ${sym}`} — ${poolWords(d.rows.length, d.candidate_cap)}, taken in turn from the best by total P&L (realised plus the open bag valued at ${valued}), by realised, and by return % over ${usd(d.return_min_cost_usd ?? null)} of priced cost${pickedBy}.${floorWords} Each figure is shown apart; a paper gain is never counted as realised. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`
           : `The ${d.candidate_cap} wallets that made the most trading ${sym}, by total P&L on it — realised plus the open bag valued at ${valued}, each shown apart; a paper gain is never counted as realised${d.by_total != null ? `, and the top ${d.realised_cap ?? d.candidate_cap} by realised were kept beside them (walked before the pool was exactly ${d.candidate_cap})` : ""}${d.return_extra ? `, and the best returns % over ${usd(d.return_min_cost_usd ?? null)} of priced cost` : ""}. Not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`)
         : `The ${d.candidate_cap} wallets that made the most trading ${sym}, by realised P&L on it — not its holders. Why a wallet was found is kept apart from whether it is good: "Is it good" is its own stored record.`}
       actions={!d.is_walk && d.walk_run_id ? (
@@ -3054,8 +3100,27 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
         {d.walk_run_id ? <> · walk #{d.walk_run_id}</> : null}
         {/* Why 30 or 100 (`top_traders.pool_for`): a verified current cap,
             or the reason it fell back to the default. */}
-        {d.pool?.why ? <> · top {num(d.pool.size ?? d.candidate_cap)}: {d.pool.why}</> : null}
+        {d.pool?.why
+          ? <> · {partial ? "pool of" : "top"} {num(d.pool.size ?? d.candidate_cap)}: {d.pool.why}</>
+          : null}
       </div>
+      {/* A full read replaced a partial walk on this scan, or this walk IS
+          the full read of one (`_relink_deepened`): said, with the walk. */}
+      {/* "In full" only over a walk that READ everything: a full read that
+          met its ceiling read further and is still partial (the Cali
+          review, D6) -- its notice below says so in the server's words. */}
+      {d.deepened_from ? (
+        <p className="small muted tt-deepened">
+          {partial ? "Read further on request (still partial)" : "Read in full on request"} — it replaced the partial{" "}
+          <Link to={`/admin/discovery?run=${d.deepened_from}`}>walk #{d.deepened_from}</Link>.
+        </p>
+      ) : null}
+      {d.is_walk && d.deepens ? (
+        <p className="small muted tt-deepened">
+          The full read of the history asked on the partial{" "}
+          <Link to={`/admin/discovery?run=${d.deepens}`}>walk #{d.deepens}</Link>.
+        </p>
+      ) : null}
       {d.state === "queued" && (
         <div className="gap-note">
           <Badge tone="warn">queued</Badge>{" "}
@@ -3092,14 +3157,25 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
           </p>
         </NoticeBlock>
       )}
+      {/* WHAT THE RANKING IS OVER leads a partial walk's table (the Cali
+          report), with the one action that reads the rest. */}
+      {partial && (
+        <PartialRead scope={partial} floorUsd={floorUsd} dust={d.dust}
+                     action={d.full_history
+                       ? <FullHistoryAction runId={runId} fh={d.full_history}
+                                            onAsked={() => { setWatch(true); live.reload(); }} />
+                       : null} />
+      )}
       {d.state === "done" && cov && (
         <p className="muted small" style={{ margin: "0 0 8px" }}>
           {cov.complete ? "Complete walk" : "Partial walk"} · {num(cov.transactions_read ?? null)} of{" "}
+          {partial?.seen_floor ? "at least " : ""}
           {num(cov.signatures_seen ?? null)} transactions read · {num(cov.traders ?? null)} traders seen
           {d.measured != null ? <> · {num(d.measured)} with a P&amp;L</> : null}
           {byTotal && d.realised_count != null
             ? <> ({num(d.realised_count)} realised · {num(d.marked ?? null)} open bag marked)</> : null}
           {" · "}{num(d.rows.length)} ranked
+          {d.dust ? <> · {num(d.dust)} under the {usd(floorUsd)} size floor (counted, not ranked)</> : null}
           {d.unmeasured ? <> · {num(d.unmeasured)} not ranked (no priced result or bag)</> : null}
           {d.strong != null ? <> · <b>{num(d.strong)}</b> strong plays</> : null}
           {!cov.complete ? " · a wallet whose trades fell in the unread part is absent, not unprofitable" : ""}
@@ -3118,6 +3194,10 @@ function TopTradersPanel({ runId, initial }: { runId: number; initial: TTBlock |
           // the QA seed's reused walk did), never "no wallet has a result".
           empty={others.length
             ? `${d.walk_run_id ? `Walk #${d.walk_run_id}'s` : "This walk's"} table lists no wallet — the ${num(others.length)} counted on ${sym} are below.`
+            // Every trader with a P&L was under the size floor: said as
+            // that, never "no wallet has a result" (the Cali report).
+            : d.dust
+              ? `No trader in what was read had a real size: ${num(d.dust)} with a P&L, every one under the ${usd(floorUsd)} size floor (counted, not ranked).`
             : byTotal
               ? "No wallet has a realised result or a priced open bag on this token in what was read."
               : "No wallet has a realised result on this token in what was read."}

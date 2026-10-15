@@ -18150,9 +18150,11 @@ def test_review_discovery_the_trader_pool_takes_only_profitable_turns():
     txs = []
     for i, w in enumerate(H):                          # $0.01 a token
         txs.append(_tt_tx(f"h{i}", t0 + 100 + i, w, "buy", 1000, sol=0.1))
-    for i, w in enumerate(W):                          # +$40 realised
-        txs.append(_tt_tx(f"w{i}a", t0 + 200 + i, w, "buy", 1000, sol=0.1))
-        txs.append(_tt_tx(f"w{i}b", t0 + 5000 + i, w, "sell", 1000, sol=0.5))
+    # +$400 realised on $100: a real size, so the size floor (the Cali
+    # report, `rank_min_size_usd`) is not what keeps them out or in.
+    for i, w in enumerate(W):
+        txs.append(_tt_tx(f"w{i}a", t0 + 200 + i, w, "buy", 1000, sol=1.0))
+        txs.append(_tt_tx(f"w{i}b", t0 + 5000 + i, w, "sell", 1000, sol=5.0))
     for i, w in enumerate(L):                          # -$80 realised
         txs.append(_tt_tx(f"l{i}a", t0 + 300 + i, w, "buy", 1000, sol=1.0))
         txs.append(_tt_tx(f"l{i}b", t0 + 5100 + i, w, "sell", 1000, sol=0.2))
@@ -20939,8 +20941,10 @@ def test_owner_pool_is_top_100_only_above_a_verified_50m_market_cap():
         restore()
         tt.SPAWN = None
     res = tt.result(walk)
-    check("and walked at it: cap 100, the reason kept on the walk, 25 calls",
-          (res["candidate_cap"], res["pool"]["basis"], res["budget"]["max_calls"]),
+    check("and walked at it: cap 100, the reason kept on the walk, 25 calls "
+          "(+20 signature calls only while looking for the launch)",
+          (res["candidate_cap"], res["pool"]["basis"],
+           res["budget"]["max_calls"] - res["budget"]["launch_signature_calls"]),
           (100, "verified_mcap", 25))
     block = wd.top_traders_of(big_run)
     check("the run's panel shows the walk's own pool",
@@ -21128,11 +21132,18 @@ def test_owner_top_100_walk_budget_scales_and_stays_paced():
               "TOPTRADERS_NEWEST_PAGES", "TOPTRADERS_EARLIEST_PAGES",
               "TOPTRADERS_SIG_CALLS", "TOPTRADERS_LARGE_POOL"):
         os.environ.pop(k, None)
+    os.environ.pop("TOPTRADERS_LAUNCH_SIG_CALLS", None)
     b30, b100 = tt.walk_budget(30), tt.walk_budget(100)
-    check("30 reads today's 10 + 6 + 4 = 20 calls; 100 reads 10 + 9 + 6 = 25",
-          ((b30["newest_pages"], b30["earliest_pages"], b30["max_calls"]),
-           (b100["newest_pages"], b100["earliest_pages"], b100["max_calls"])),
-          ((6, 4, 20), (9, 6, 25)))
+    # Plus up to 20 signature calls looking for the launch when the newest
+    # 10,000 do not reach it (the Cali report, `launch_sig_calls`): 40 / 45
+    # at most, the parse budget unchanged.
+    check("30 reads 10 + 6 + 4 (+20 launch search) = 40 calls; 100 reads "
+          "10 + 9 + 6 (+20) = 45",
+          ((b30["newest_pages"], b30["earliest_pages"],
+            b30["launch_signature_calls"], b30["max_calls"]),
+           (b100["newest_pages"], b100["earliest_pages"],
+            b100["launch_signature_calls"], b100["max_calls"])),
+          ((6, 4, 20, 40), (9, 6, 20, 45)))
     _scan_store("budget_pool")
     _st_reset()
     now = int(time.time())
@@ -59941,6 +59952,1003 @@ def test_a_partial_top_traders_walk_says_it_is_partial():
           (walk["state"], walk["txs"]), ("RATE_LIMITED", []))
 
 
+_CALI_MINT = "Ca1iToken" + "c" * 35
+_CALI_ENV = ("TOPTRADERS_SIG_CALLS", "TOPTRADERS_NEWEST_PAGES",
+             "TOPTRADERS_EARLIEST_PAGES", "TOPTRADERS_LAUNCH_SIG_CALLS",
+             "TOPTRADERS_RANK_MIN_SIZE_USD", "TOPTRADERS_DEEP_SIG_CALLS",
+             "TOPTRADERS_DEEP_PARSE_PAGES")
+
+
+def _cali_history():
+    """A Cali-shaped token, newest first (the 2026-10-15 report): 55
+    signatures in blocks of 10 (`SIG_BLOCK` is shrunk to 10, `PARSE_CHUNK`
+    to 5, so a "page" is 5 transactions). The NEWEST ten are a dying
+    token's traders -- dust ($2-$12 positions), three $100 buyers who set
+    the $1.00 mark, and T50, a $50 buy of 5,000 tokens now worth $5,000.
+    The OLDEST ten are the LAUNCH: L0 turns $100 into $3,000 and L1 $200
+    into $2,000 inside it, L2 sells half of $200 for $500, L3 is launch
+    dust. The 35 in between are signatures the parser returns nothing for.
+    SOL is $100 at every hour."""
+    w = lambda name: "Ca1i" + name + "W" * (40 - len(name))
+    who = {k: w(k) for k in ("M0", "M1", "M2", "D0", "D1", "D2", "D3",
+                             "T50", "L0", "L1", "L2", "L3")}
+    t0 = 1_760_000_000
+    n = 55
+    ts = lambda i: t0 + (n - 1 - i) * 60
+    m = _CALI_MINT
+    trades = {
+        0: (who["M0"], "buy", 100, 1.0), 1: (who["M1"], "buy", 100, 1.0),
+        2: (who["M2"], "buy", 100, 1.0), 3: (who["D0"], "sell", 10, 0.12),
+        4: (who["D1"], "sell", 10, 0.12), 5: (who["D0"], "buy", 10, 0.10),
+        6: (who["D1"], "buy", 10, 0.10), 7: (who["T50"], "buy", 5000, 0.5),
+        8: (who["D2"], "buy", 5, 0.05), 9: (who["D3"], "buy", 3, 0.02),
+        46: (who["L2"], "sell", 25_000, 5.0),
+        47: (who["L3"], "sell", 10_000, 0.1),
+        48: (who["L3"], "buy", 10_000, 0.05),
+        49: (who["L1"], "sell", 100_000, 20.0),
+        50: (who["L0"], "sell", 100_000, 30.0),
+        51: (who["L2"], "buy", 50_000, 2.0),
+        52: (who["L1"], "buy", 100_000, 2.0),
+        53: (who["L0"], "buy", 100_000, 1.0),
+    }
+    sigs, txs = [], []
+    for i in range(n):
+        s = f"cali{i:03d}"
+        sigs.append({"signature": s, "blockTime": ts(i), "err": None})
+        if i in trades:
+            wal, side, qty, sol = trades[i]
+            txs.append(_tt_tx(s, ts(i), wal, side, qty, sol=sol, mint=m))
+    return sigs, txs, who
+
+
+def _cali_stub(sigs, txs, *, calls=None, refuse_sig_call=None):
+    """Helius PAGED like the real one: `before` continues after a
+    signature, `more` is "the block came back full". Shrinks the walk's
+    block sizes (restored by the returned function). `refuse_sig_call`: the
+    Nth signature call is refused with a 429."""
+    from providers import solana_history as sh, prices as pp
+    from providers.core import Result, OK as ROK
+    from services import top_traders as tt
+    calls = calls if calls is not None else {}
+    by_sig = {t["signature"]: t for t in txs}
+    order = [s["signature"] for s in sigs]
+    saved = (sh.signature_block, sh.parse_page, pp.native_prices,
+             tt.SIG_BLOCK, tt.PARSE_CHUNK)
+
+    async def sig_block(addr, *, before=None, limit=1000):
+        calls["sig"] = calls.get("sig", 0) + 1
+        if refuse_sig_call and calls["sig"] == refuse_sig_call:
+            return Result("RATE_LIMITED", provider="helius", why="429 Too Many")
+        start = order.index(before) + 1 if before else 0
+        got = sigs[start:start + limit]
+        return Result(ROK, {"sigs": got, "more": len(got) >= limit},
+                      provider="helius")
+
+    async def parse(chunk):
+        calls["parse"] = calls.get("parse", 0) + 1
+        calls["parsed"] = calls.get("parsed", 0) + len(chunk)
+        return Result(ROK, {"txs": [by_sig[s] for s in chunk if s in by_sig]},
+                      provider="helius")
+
+    async def prices(chain, timestamps):
+        return {int(t): 100.0 for t in timestamps}
+    sh.signature_block, sh.parse_page, pp.native_prices = sig_block, parse, prices
+    tt.SIG_BLOCK, tt.PARSE_CHUNK = 10, 5
+
+    def restore():
+        (sh.signature_block, sh.parse_page, pp.native_prices,
+         tt.SIG_BLOCK, tt.PARSE_CHUNK) = saved
+    return restore
+
+
+def _cali_walk(*, launch: int, sig_calls: int = 3, earliest: int = 2,
+               refuse_sig_call=None, fresh_store: bool = True):
+    """One real walk of the Cali token (`top_traders.run`, typed, the pool
+    30 from a stubbed market read): 3 signature calls of 10, 2 newest + 2
+    earliest pages of 5, and `launch` signature calls of launch search.
+    `fresh_store` False walks into the store the caller set up."""
+    import asyncio
+    from services import top_traders as tt
+    from audit import market as _mk
+    os.environ.pop("HELIUS_API_KEY", None)
+    if fresh_store:
+        _fresh_store().setup()
+    tt._ACTIVE.clear()
+    for k in _CALI_ENV:
+        os.environ.pop(k, None)
+    os.environ.update({"TOPTRADERS_SIG_CALLS": str(sig_calls),
+                       "TOPTRADERS_NEWEST_PAGES": "2",
+                       "TOPTRADERS_EARLIEST_PAGES": str(earliest),
+                       "TOPTRADERS_LAUNCH_SIG_CALLS": str(launch)})
+    sigs, txs, who = _cali_history()
+    calls: dict = {}
+    restore = _cali_stub(sigs, txs, calls=calls,
+                         refuse_sig_call=refuse_sig_call)
+    saved_market = _mk.market_for
+
+    async def market_for(client, mint, *a, **kw):
+        return {"marketCap": 268_000.0, "priceUsd": 0.000268,
+                "source": "dexscreener"}
+    _mk.market_for = market_for
+    try:
+        res = asyncio.run(tt.run("solana", _CALI_MINT, source="TELEGRAM"))
+    finally:
+        restore()
+        _mk.market_for = saved_market
+    return res, who, calls
+
+
+def _cali_env_clear():
+    for k in _CALI_ENV:
+        os.environ.pop(k, None)
+
+
+def test_cali_a_partial_walk_is_never_called_top_30_on_any_surface():
+    """The owner, 2026-10-15: "watching Cali, it shows wrong Top traders
+    data" -- "Top traders — 30 of top 30" over $1-$30 traders of a $268K
+    token, from the NEWEST 1,000 of at least 10,000 transactions. The
+    token's real top traders (the launch buyers) were in the part never
+    read. Through the REAL walk with Helius paged: every surface says what
+    the ranking is over -- "most profitable in N of at least M
+    transactions read" with the caveat -- never "top 30": the walk's
+    result, its run page block and counts, /toptraders, the pool
+    sentence, the /scan card's line and the Top traders tab's play."""
+    from audit import render
+    from data import engine
+    from services import top_traders as tt, wallet_discovery as wd
+    from services import wallet_overview as WO
+    try:
+        res, who, calls = _cali_walk(launch=0)
+        sc = res.get("scope") or {}
+        check("the walk is partial, its count a floor: 20 of at least 30 read",
+              (res.get("status"), sc.get("complete"), sc.get("seen_floor"),
+               sc.get("read"), sc.get("seen"), sc.get("launch")),
+              ("done", False, True, 20, 30, False))
+        check("said as what it is, never as the token's top 30",
+              (sc.get("headline"),
+               "biggest (often earliest) traders" in (sc.get("caveat") or "")),
+              ("Most profitable in 20 of at least 30 transactions read "
+               "(the newest 10 and 10 older ones)", True))
+        wallets = {r["wallet"] for r in res["rows"]}
+        check("the launch's 30x and 10x traders are not in what was read",
+              (who["L0"] in wallets, who["L1"] in wallets), (False, False))
+        check("the pool sentence never says 'the top N unique wallets'",
+              ("the top" not in res["note"].split("The pool is")[1][:20],
+               "most profitable in what was read" in res["note"]), (True, True))
+        card = render.top_traders_card(res)
+        check("/toptraders leads with the scope and never says top 30",
+              (sc["headline"] in card.replace("&amp;", "&"),
+               "top 30" in card.lower(), "in what was read, USD" in card),
+              (True, False, True))
+        wid = res["run_id"]
+        block = wd.top_traders_of(wid)
+        check("the walk's own run page block carries the same words",
+              ((block.get("scope") or {}).get("headline"), block["state"]),
+              (sc["headline"], "done"))
+        counts = wd.run(wid)["walk_counts"]
+        check("and its counts' scope too",
+              (counts.get("scope") or {}).get("headline"), sc["headline"])
+        line = render.scan_top_traders_line(
+            wd.scan_top_traders("solana", _CALI_MINT))
+        check("a /scan in the half hour says the recent read was partial",
+              line, "Its <b>most profitable traders</b> in 20 of at least 30 "
+                    "transactions were read in the last half hour (a partial "
+                    "read) · good wallets are reported in the home group")
+        play = engine.one("SELECT * FROM wallet_plays WHERE wallet=? AND "
+                          "token=?", (who["T50"], _CALI_MINT))
+        pv = WO._play_view(play, len(res["rows"]))
+        check("the Top traders tab's play says the same scope, from the play",
+              (pv.get("walk_complete"), (pv.get("walk_scope") or {}).get("headline")),
+              (False, sc["headline"]))
+        # A COMPLETE walk keeps every surface's words: the /scan card line
+        # is byte-identical (test_cards holds the fixture too).
+        _cali_env_clear()
+        os.environ.pop("HELIUS_API_KEY", None)
+        txs, _ = _tt_history()
+        restore = _tt_stub(txs)
+        try:
+            import asyncio
+            _fresh_store().setup()
+            tt._ACTIVE.clear()
+            done = asyncio.run(tt.run("solana", _TT_MINT, source="TELEGRAM"))
+        finally:
+            restore()
+        check("a complete walk: scope complete, the line byte-identical",
+              ((done.get("scope") or {}).get("complete"),
+               render.scan_top_traders_line(
+                   wd.scan_top_traders("solana", _TT_MINT))),
+              (True, "Its <b>top 30 traders</b> were read in the last half "
+                     "hour · good wallets are reported in the home group"))
+        check("and its pool sentence still says the top 30",
+              "The pool is the top 30 unique wallets" in done["note"], True)
+    finally:
+        _cali_env_clear()
+
+
+def test_cali_dust_is_counted_never_ranked_as_top():
+    """The same report: the ranked rows were dust -- "#1 P&L $22.32 on
+    $730, #3 $2.52 on $19.86, sizes $1-$30". A trader whose priced position
+    is under the size floor (`rank_min_size_usd`, $100) is COUNTED, never
+    ranked by total, realised or return; a $50 buy now worth $5,000 is no
+    dust (its size counts what it holds at the mark). Through the real
+    walk; the card and the panel say the floor."""
+    from audit import render
+    from services import top_traders as tt, wallet_discovery as wd
+    try:
+        res, who, _ = _cali_walk(launch=0)
+        rows = {r["wallet"]: r for r in res["rows"]}
+        check("the $2-$12 traders are counted, not ranked",
+              ([k for k in ("D0", "D1", "D2", "D3") if who[k] in rows],
+               res.get("dust"), res.get("rank_min_size_usd")),
+              ([], 4, 100.0))
+        t50 = rows.get(who["T50"]) or {}
+        check("the $50 buy worth $5,000 is ranked first, sized by what it holds",
+              (t50.get("rank"), t50.get("size_usd"), t50.get("total_usd")),
+              (1, 5000.0, 4950.0))
+        check("the three $100 buyers are a real size and ranked",
+              sorted(rows[who[k]]["size_usd"] for k in ("M0", "M1", "M2")),
+              [100.0, 100.0, 100.0])
+        counts = wd.run(res["run_id"])["walk_counts"]
+        check("the walk's counts keep dust apart from below the cut",
+              (counts.get("with_pnl"), counts.get("ranked"), counts.get("dust"),
+               counts.get("below_cut")), (8, 4, 4, 0))
+        card = render.top_traders_card(res)
+        check("the card's fold says the floor and the count",
+              "4 with a P&amp;L on a position under $100 priced: counted, "
+              "not ranked." in card, True)
+        check("the note says the floor", "under $100 is counted, not ranked"
+              in res["note"], True)
+        # Every trader under the floor: the card says so, never "no wallet
+        # has a result".
+        os.environ["TOPTRADERS_RANK_MIN_SIZE_USD"] = "100000"
+        solo = tt.rank([{"wallet": who["D0"], "side": "buy", "qty": 10,
+                         "usd": 10.0, "ts": 1, "tx_hash": "a"},
+                        {"wallet": who["D0"], "side": "sell", "qty": 10,
+                         "usd": 12.0, "ts": 2, "tx_hash": "b"}], _CALI_MINT)
+        check("a token whose traders are all dust ranks none, counts them",
+              (len(solo["rows"]), solo["measured"], solo["dust"]), (0, 1, 1))
+        said = render.top_traders_card({**res, "rows": [], "dust": 8,
+                                        "rank_min_size_usd": 100000.0})
+        check("and the card says every one was under the floor",
+              "every one under the $100,000 size floor" in said, True)
+    finally:
+        _cali_env_clear()
+
+
+def test_cali_a_partial_walk_reads_the_launch_within_its_budget():
+    """Item 2 of the Cali report: the walk already parsed an "earliest
+    slice", but on a busy token that was the oldest of the newest 10,000
+    signatures -- the middle of the history, never the first buyers. A walk
+    that has not reached the first signature now spends up to
+    `launch_sig_calls()` more SIGNATURE calls (a credit each; the parse
+    budget unchanged) looking for it, so the earliest slice IS the launch:
+    the 30x and 10x launch traders are ranked, their entry places exact,
+    and the scope says "the launch's first N". A small token spends none,
+    and a refusal on the way keeps what was read."""
+    from services import top_traders as tt
+    try:
+        res, who, calls = _cali_walk(launch=5)
+        cov, sc = res["coverage"], res.get("scope") or {}
+        check("the launch search found the first signature in 3 more calls",
+              (cov.get("reached_start"), cov.get("launch_search"),
+               calls.get("sig")),
+              (True, {"budget": 5, "calls": 3, "reached": True}, 6))
+        check("the parse budget is unchanged: 2 newest + 2 launch pages",
+              (calls.get("parse"), calls.get("parsed"), cov["parse_budget"]),
+              (4, 20, 4))
+        check("the earliest slice is the launch, said as that",
+              (sc.get("launch"), sc.get("seen_floor"), sc.get("headline")),
+              (True, False, "Most profitable in 20 of 55 transactions read "
+                            "(the launch's first 10 and the newest 10)"))
+        rows = {r["wallet"]: r for r in res["rows"]}
+        check("the launch's 30x and 10x sellers are ranked with their money",
+              ((rows.get(who["L0"]) or {}).get("realised_usd"),
+               (rows.get(who["L0"]) or {}).get("return_pct"),
+               (rows.get(who["L1"]) or {}).get("realised_usd")),
+              (2900.0, 2900.0, 1800.0))
+        check("their entry places are exact: L0 first, L1 second",
+              ((rows.get(who["L0"]) or {}).get("entry_rank"),
+               (rows.get(who["L1"]) or {}).get("entry_rank")), (1, 2))
+        check("a launch buyer's bag before the unread middle is never marked",
+              ((rows.get(who["L2"]) or {}).get("realised_usd"),
+               (rows.get(who["L2"]) or {}).get("unrealised_usd"),
+               (rows.get(who["L2"]) or {}).get("open_unmarked")),
+              (400.0, None, True))
+        check("launch dust is still dust", who["L3"] in rows, False)
+        check("within the budget: 6 signature + 4 parse calls of at most "
+              "3 + 5 + 4", (cov["provider_calls"],
+                            res["budget"]["max_calls"]), (10, 12))
+
+        # A token whose newest signatures already reach the start spends no
+        # launch search at all.
+        small, _, c2 = _cali_walk(launch=5, sig_calls=6)
+        check("a history the base budget reaches spends no launch search",
+              (c2.get("sig"), small["coverage"]["launch_search"]["calls"]),
+              (6, 0))
+        # A refusal during the search: what was read is kept, said stopped.
+        cut, _, c3 = _cali_walk(launch=5, refuse_sig_call=5)
+        check("a refused launch-search call keeps the walk, says it stopped",
+              (cut["state"], cut["coverage"]["reached_start"],
+               bool(cut["coverage"]["stopped"]),
+               (cut.get("scope") or {}).get("stopped") is not None,
+               len(cut["rows"]) > 0), ("OK", False, True, True, True))
+        # The winner excavation's own signature budget is the whole budget.
+        seen = []
+        real = tt.walk_solana
+
+        async def spy(mint, **kw):
+            seen.append(kw)
+            return await real(mint, **kw)
+        import asyncio
+        _fresh_store().setup()
+        tt._ACTIVE.clear()
+        rid = tt.open_run("solana", _CALI_MINT, source="WINNER_EXCAVATION")
+        sigs, txs, _ = _cali_history()
+        restore = _cali_stub(sigs, txs)
+        tt.walk_solana = spy
+        try:
+            asyncio.run(tt.execute(rid, "solana", _CALI_MINT, sig_budget=30))
+        finally:
+            tt.walk_solana = real
+            restore()
+        check("an explicit signature budget gets no launch search on top",
+              (seen[0].get("sig_budget"), seen[0].get("launch_sig_calls")),
+              (30, 0))
+    finally:
+        _cali_env_clear()
+
+
+def test_cali_the_dashboard_says_a_partial_walk_and_offers_the_full_read():
+    """The Cali report on the dashboard: the run page's Top traders panel
+    (a scan's and a walk's own page) and the Top traders tab draw the
+    SERVER's scope words for a partial walk -- never "N of top 30" -- and
+    the "Read the full history" control: its cost said before the press,
+    disabled with its reason as TEXT, posting to the route the API serves,
+    and the panel following the asked read until it lands. Source checks:
+    the behaviour is the service's (the walk tests above) and the QA
+    screenshots."""
+    import io
+    import re
+    src = lambda p: io.open(p, encoding="utf-8").read()
+    disc = src("dashboard/web/src/pages/Discovery.tsx")
+    fh = src("dashboard/web/src/components/FullHistory.tsx")
+    tab = src("dashboard/web/src/pages/TopTraders.tsx")
+    api = src("dashboard/api.py")
+    panel = disc[disc.index("function TopTradersPanel"):]
+    panel = panel[:panel.index("\nfunction ", 10)]
+    check("the panel's title says a partial read before it can say 'of top'",
+          (re.search(r"partial\s*\?\s*` — \$\{num\(d\.rows\.length\)\} ranked "
+                     r"from a partial read`", panel) is not None,
+           panel.index("ranked from a partial read") < panel.index("of top ${")),
+          (True, True))
+    check("its lead is the server's scope with the full-read control",
+          ("isPartial(d.scope)" in panel, "<PartialRead scope={partial}" in panel,
+           "<FullHistoryAction runId={runId} fh={d.full_history}" in panel),
+          (True, True, True))
+    check("the panel follows an asked full read until it lands",
+          bool(re.search(r"const TT_MOVING[^;]*full_history\?\.request\?\.state "
+                         r"=== \"QUEUED\"", disc, re.S)), True)
+    check("dust is said with the floor, and a floor count says 'at least'",
+          ("under the {usd(floorUsd)} size floor (counted, not ranked)" in panel,
+           'partial?.seen_floor ? "at least " : ""' in panel), (True, True))
+    check("the found card and the walk's tile say a partial read too",
+          (disc.count('"from a partial read of its history"'),
+           "isPartial(run.walk_counts?.scope)" in disc), (2, True))
+    route = "/discovery/runs/{run_id}/top-traders/full-history"
+    check("the control posts to the route the API serves",
+          ("`/discovery/runs/${runId}/top-traders/full-history`" in fh,
+           f'@router.post("{route}")' in api), (True, True))
+    body = fh[fh.index("export function FullHistoryAction"):]
+    check("the cost is drawn before the press; a refusal is TEXT, not a hover",
+          (body.index("fh-cost") < body.index("onClick={press}"),
+           "{!fh.available && fh.why_not && <p className=\"small muted fh-why\">"
+           in body), (True, True))
+    check("the Top traders tab says a partial read and offers the full read",
+          ("r.play.walk_complete === false" in tab, "in a partial read" in tab,
+           "<FullHistoryAction runId={r.play.run_id} fh={r.play.full_history} compact"
+           in tab), (True, True, True))
+
+
+@_restores_admin_env
+def test_cali_read_the_full_history_queues_one_deeper_walk_at_the_same_pool():
+    """Item 4 of the Cali report: "Read the full history" on a partial
+    walk queues ONE deeper walk of the token through the existing
+    top_traders_queue at the SAME pool, with its estimated provider cost
+    said before the press (from the transactions the walk saw), refused
+    while the Helius allowance is used up -- and when it lands, the scan's
+    ranking says complete. Through the real scan -> queue -> walk path and
+    the real route, Helius paged."""
+    import asyncio
+    from audit import helius_quota as HQ
+    from data import engine
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    client, H = _admin_client("fullhistory.db")
+    _st_reset()
+    HQ.reset_for_tests()
+    for k in ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY"):
+        os.environ.pop(k, None)
+    _cali_env_clear()
+    os.environ.update({"TOPTRADERS_SIG_CALLS": "3",
+                       "TOPTRADERS_NEWEST_PAGES": "2",
+                       "TOPTRADERS_EARLIEST_PAGES": "2",
+                       "TOPTRADERS_LAUNCH_SIG_CALLS": "0",
+                       "TOPTRADERS_DEEP_SIG_CALLS": "10",
+                       "TOPTRADERS_DEEP_PARSE_PAGES": "20"})
+    sigs, txs, who = _cali_history()
+    pool = tt.pool_for({"marketCap": 268_000.0, "priceUsd": 0.000268},
+                       read_at=int(time.time()))
+    scan = wd.start_run("solana", _CALI_MINT, source="TELEGRAM")
+    wd.finish_run(scan, counts={})
+    spawned, kicked, calls = [], [], {}
+    saved_pause, saved_sched = tt.BACKGROUND_PAUSE_S, Q.schedule_drain
+    keep_hooks = (list(HQ.ON_FLIP), list(HQ.ON_CHANGE))
+    tt.BACKGROUND_PAUSE_S = 0.0
+    tt.SPAWN = lambda coro: spawned.append(coro)
+    restore = _cali_stub(sigs, txs, calls=calls)
+    url = f"/admin/api/discovery/runs/{scan}/top-traders/full-history"
+    try:
+        wd.request_top_traders("solana", _CALI_MINT, discovery_run_id=scan,
+                               source="SCAN", pool=pool)
+        asyncio.run(Q.drain())
+        asyncio.run(spawned.pop(0))
+        partial = Q.for_run(scan)["walk_run_id"]
+        block = wd.top_traders_of(scan)
+        fh = block.get("full_history") or {}
+        est = fh.get("estimate") or {}
+        check("the scan's partial walk offers the full read, cost said first",
+              ((block.get("scope") or {}).get("complete"), fh.get("available"),
+               est.get("calls"), est.get("credits"), est.get("at_least"),
+               est.get("will_complete")),
+              (False, True, 10, 604, True, "if_no_more"))
+        check("in words, a floor said as a floor with its ceiling",
+              est.get("sentence"),
+              "At least 10 Helius calls (~604 credits), at most 30 (~2,010): "
+              "it has at least 30 transactions and a full read covers up to "
+              "100, so it is complete only if it has no more.")
+        # The Top traders tab: a good wallet's play from this walk carries
+        # the same control, from the play's own compact coverage.
+        from services import wallet_overview as WO
+        play = engine.one("SELECT * FROM wallet_plays WHERE wallet=? AND "
+                          "token=?", (who["T50"], _CALI_MINT))
+        tab = [{"play": WO._play_view(play, len(block["rows"]))}]
+        WO._attach_full_history(tab)
+        tfh = tab[0]["play"].get("full_history") or {}
+        check("the Top traders tab's play offers the same full read",
+              (tfh.get("walk_run_id"), tfh.get("available"),
+               (tfh.get("estimate") or {}).get("sentence")),
+              (partial, True, est.get("sentence")))
+
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = [], []
+        HQ.trip(HQ.ALERT, "max usage reached")
+        try:
+            off = wd.top_traders_of(scan)["full_history"]
+            refused = client.post(url, headers=H)
+        finally:
+            HQ.reset_for_tests()
+        check("refused while the Helius allowance is used up: the control "
+              "says why, the route 409s, nothing is queued",
+              (off["available"], off["blocked"],
+               "Helius allowance" in (off["why_not"] or ""),
+               refused.status_code, Q.for_run(partial)),
+              (False, True, True, 409, None))
+
+        Q.schedule_drain = lambda gap=0.0: kicked.append(gap)
+        r = client.post(url, headers=H)
+        body = r.json()
+        row = Q.for_run(partial) or {}
+        rpool = engine.decode(row.get("pool")) or {}
+        check("the press queues ONE full-history ask for the walk, at the "
+              "walk's own pool, and kicks the drain",
+              (r.status_code, body.get("state"), body.get("walk_run_id"),
+               row.get("origin"), row.get("depth"), tt.pool_size(rpool),
+               rpool.get("basis"), len(kicked)),
+              (200, "QUEUED", partial, "FULL_HISTORY", "full", 30,
+               "verified_mcap", 1))
+        again = client.post(url, headers=H).json()
+        check("a second press answers its state, never a second ask",
+              (again.get("state"), again.get("already"),
+               engine.scalar("SELECT COUNT(*) AS n FROM top_traders_requests "
+                             "WHERE origin=?", ("FULL_HISTORY",))),
+              ("QUEUED", True, 1))
+        res0 = tt.result(partial)
+        check("nothing was written into the partial walk's own result",
+              (len(res0["rows"]), (res0.get("scope") or {}).get("complete"),
+               ((engine.decode(engine.one("SELECT stages FROM discovery_runs "
+                                          "WHERE id=?", (partial,))["stages"])
+                 or {}).get("top_traders") or {}).get("state")),
+              (len(block["rows"]), False, "OK"))
+        check("and the panel says it is queued",
+              ((wd.top_traders_of(scan)["full_history"].get("request") or {})
+               .get("state")), "QUEUED")
+
+        Q.schedule_drain = saved_sched
+        Q._LOOP = None
+        asyncio.run(Q.drain())
+        deep = (Q.for_run(partial) or {}).get("walk_run_id")
+        dctx = engine.decode(engine.one(
+            "SELECT token_context FROM discovery_runs WHERE id=?",
+            (deep,))["token_context"]) if deep else {}
+        check("the drain starts one FULL walk, from the walk's own door, "
+              "naming the walk it deepens and the scan",
+              (bool(deep) and deep != partial, dctx.get("depth"),
+               dctx.get("deepens"), dctx.get("discovery_run_id"),
+               dctx.get("asked_from"), tt.pool_size(dctx.get("pool"))),
+              (True, "full", partial, scan, "SCAN", 30))
+        calls.clear()
+        asyncio.run(spawned.pop(0))
+        res = tt.result(deep)
+        check("it read the whole history: complete, the launch traders in",
+              ((res.get("scope") or {}).get("complete"),
+               res["coverage"]["transactions_read"],
+               who["L0"] in {x["wallet"] for x in res["rows"]},
+               calls.get("sig"), calls.get("parse")),
+              (True, 55, True, 6, 11))
+        after = wd.top_traders_of(scan)
+        check("the scan moves to the full read: its panel says complete",
+              (after.get("walk_run_id"), (after.get("scope") or {}).get("complete"),
+               after.get("deepened_from"), after.get("full_history"),
+               Q.for_run(scan)["walk_run_id"]),
+              (deep, True, partial, None, deep))
+        page = wd.top_traders_of(partial).get("full_history") or {}
+        check("the partial walk's own page names the full read",
+              (page.get("available"), page.get("why_not"),
+               (page.get("request") or {}).get("state")),
+              (False, f"read in full by walk #{deep}", "DONE"))
+        done = client.post(url, headers=H)
+        check("asked again on the scan: nothing left to read (409)",
+              (done.status_code,
+               "whole history" in str(done.json().get("detail"))),
+              (409, True))
+    finally:
+        restore()
+        tt.BACKGROUND_PAUSE_S = saved_pause
+        Q.schedule_drain = saved_sched
+        HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = keep_hooks
+        HQ.reset_for_tests()
+        _st_reset()
+        _cali_env_clear()
+
+
+@_restores_ops_env
+def test_cali_review_d2_a_partial_walks_rank_is_never_the_tokens_on_any_card():
+    """The Cali review, D2: the home group's Good wallets card -- sent
+    unasked -- said "#1 trader on $X" for a rank inside the newest 20 of at
+    least 30 transactions, and All wallets' Found from said "Top traders ·
+    X #1". Through the REAL walk (its plays record `walk_complete`), the
+    roster's real source read and the real digest pass: a partial walk's
+    rank is "#1 in a partial read of $X" on the card and "(partial read)"
+    in Found from; a COMPLETE walk's words are unchanged."""
+    import asyncio
+    import io
+    import time as _t
+    import config
+    from audit import render
+    from data import nicknames
+    from ops import delivery as DEL
+    from services import found_from, top_traders as tt
+    from services import wallet_roster as WR
+    saved_sender = DEL.SENDER
+    try:
+        _ops_store("cali-roster.db", OPS_ROUTING_ENABLED="0")
+        sink = _sink()
+        DEL.SENDER = sink
+        res, who, _ = _cali_walk(launch=0, fresh_store=False)
+        t50 = who["T50"]
+        check("the walk is partial and ranks T50 first",
+              ((res.get("scope") or {}).get("complete"),
+               {r["wallet"]: r["rank"] for r in res["rows"]}.get(t50)),
+              (False, 1))
+        src = WR._sources("solana", [t50]).get(t50) or {}
+        check("the roster's source carries the walk's partial read",
+              (src.get("kind"), src.get("rank"), src.get("walk_complete")),
+              ("top_traders", 1, False))
+        ff = found_from.for_wallets("solana", [t50]).get(t50) or {}
+        e = next((x for x in ff.get("entries") or []
+                  if x.get("kind") == "top_traders"), {})
+        check("Found from says the rank is in a partial read",
+              (e.get("walk_complete"), found_from.words(e).endswith(
+                  "#1 (partial read)"), "(partial read)" in ff.get("text", "")),
+              (False, True, True))
+        words = render._roster_source(src)
+        check("the card's words: the rank in a partial read, else no rank",
+              (len(words), words[0].startswith("#1 in a partial read of "),
+               words[1].startswith("trader on ")), (2, True, True))
+        config.PUBLIC_URL = "https://raytrack.example"
+        nicknames.set(t50, "Joe", by="test")
+        now = int(_t.time())
+        WR.build(now=now - 100)
+        _roster_put(t50, _roster_q("PROMISING"), realised=4_100.0)
+        got = asyncio.run(WR.digest_pass(now + 60))
+        text = sink.sent[0]["text"] if sink.sent else ""
+        check("the home group's card names where it was found without the "
+              "partial walk's rank as the token's (beside its money, the "
+              "rank does not fit: dropped)",
+              (got.get("state"), '">Joe</a> · +$4.1k realised · trader on '
+               in text, "#1 trader on" in text, "top trader" in text),
+              ("SENT", True, False, False))
+
+        # A COMPLETE walk keeps its words exactly.
+        _cali_env_clear()
+        txs, _ = _tt_history()
+        restore = _tt_stub(txs)
+        try:
+            tt._ACTIVE.clear()
+            done = asyncio.run(tt.run("solana", _TT_MINT, source="TELEGRAM"))
+        finally:
+            restore()
+        first = next(r for r in done["rows"] if r["rank"] == 1)["wallet"]
+        csrc = WR._sources("solana", [first]).get(first) or {}
+        words = render._roster_source(csrc)
+        check("a complete walk: '#1 trader on ...', as before",
+              (csrc.get("walk_complete"), len(words),
+               words[0].startswith("#1 trader on "), "partial" in words[0]),
+              (True, 1, True, False))
+        src_of = lambda p: io.open(p, encoding="utf-8").read()
+        dw = src_of("dashboard/web/src/components/DiscoveredWallets.tsx")
+        fft = src_of("dashboard/web/src/components/FoundFrom.tsx")
+        check("All wallets' chip and Found from say a partial read",
+              ("const partialRank = r.trader?.walk_complete === false;" in dw,
+               '${partialRank ? " · partial read" : ""}' in dw,
+               'e.walk_complete === false ? " (partial read)" : ""' in fft),
+              (True, True, True))
+    finally:
+        DEL.SENDER = saved_sender
+        _cali_env_clear()
+
+
+def _cali_bench(deep_parse_pages: int = 20) -> dict:
+    """The scan -> partial walk half of a "Read the full history" test,
+    through the real scan -> queue -> walk path, Helius paged
+    (`_cali_stub`): a TELEGRAM scan of the Cali token whose walk read 20 of
+    at least 30 transactions. Close with `_cali_bench_close`."""
+    import asyncio
+    from audit import helius_quota as HQ
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    client, H = _admin_client("fullread.db")
+    _st_reset()
+    HQ.reset_for_tests()
+    for k in ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY"):
+        os.environ.pop(k, None)
+    _cali_env_clear()
+    os.environ.update({"TOPTRADERS_SIG_CALLS": "3",
+                       "TOPTRADERS_NEWEST_PAGES": "2",
+                       "TOPTRADERS_EARLIEST_PAGES": "2",
+                       "TOPTRADERS_LAUNCH_SIG_CALLS": "0",
+                       "TOPTRADERS_DEEP_SIG_CALLS": "10",
+                       "TOPTRADERS_DEEP_PARSE_PAGES": str(deep_parse_pages)})
+    sigs, txs, who = _cali_history()
+    b = {"client": client, "H": H, "sigs": sigs, "txs": txs, "who": who,
+         "spawned": [], "calls": {},
+         "saved": (tt.BACKGROUND_PAUSE_S, Q.schedule_drain,
+                   list(HQ.ON_FLIP), list(HQ.ON_CHANGE)),
+         "url": lambda rid: f"/admin/api/discovery/runs/{rid}/top-traders/"
+                            "full-history"}
+    HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = [], []
+    tt.BACKGROUND_PAUSE_S = 0.0
+    tt.SPAWN = lambda coro: b["spawned"].append(coro)
+    b["restore"] = _cali_stub(sigs, txs, calls=b["calls"])
+    pool = tt.pool_for({"marketCap": 268_000.0, "priceUsd": 0.000268},
+                       read_at=int(time.time()))
+    b["scan"] = wd.start_run("solana", _CALI_MINT, source="TELEGRAM")
+    wd.finish_run(b["scan"], counts={})
+    wd.request_top_traders("solana", _CALI_MINT, discovery_run_id=b["scan"],
+                           source="SCAN", pool=pool)
+    asyncio.run(Q.drain())
+    asyncio.run(b["spawned"].pop(0))
+    b["partial"] = Q.for_run(b["scan"])["walk_run_id"]
+    # A press never drains by itself here: `_cali_bench_land` does.
+    Q.schedule_drain = lambda gap=0.0: None
+    return b
+
+
+def _cali_bench_restub(b: dict, *, refuse_sig_call=None) -> None:
+    """Helius again, counted from zero, the Nth signature call refused."""
+    b["restore"]()
+    b["calls"].clear()
+    b["restore"] = _cali_stub(b["sigs"], b["txs"], calls=b["calls"],
+                              refuse_sig_call=refuse_sig_call)
+
+
+def _cali_bench_land(b: dict) -> int | None:
+    """Drain the queued full read and run its walk; the full read's id."""
+    import asyncio
+    from services import top_traders_queue as Q
+    Q._LOOP = None
+    asyncio.run(Q.drain())
+    deep = (Q.for_run(b["partial"]) or {}).get("walk_run_id")
+    if b["spawned"]:
+        asyncio.run(b["spawned"].pop(0))
+    return deep
+
+
+def _cali_bench_close(b: dict) -> None:
+    from audit import helius_quota as HQ
+    from services import top_traders as tt, top_traders_queue as Q
+    b["restore"]()
+    pause, sched, flip, change = b["saved"]
+    tt.BACKGROUND_PAUSE_S, Q.schedule_drain = pause, sched
+    HQ.ON_FLIP[:], HQ.ON_CHANGE[:] = flip, change
+    HQ.reset_for_tests()
+    _st_reset()
+    _cali_env_clear()
+
+
+@_restores_admin_env
+def test_cali_review_d1_a_cut_short_full_read_is_not_read_in_full_and_asks_again():
+    """The Cali review, D1: a "Read the full history" walk whose 2nd
+    signature call met a 429 ended `done` with `coverage.stopped` after 10
+    transactions -- fewer than the partial walk's 20 -- and every surface
+    said "read in full by walk #N" with the button dead everywhere (every
+    press a 409). Through the real scan -> queue -> walk path and the real
+    route: the cut-short read is said as cut short, the scan stays on its
+    partial walk, no later scan is handed the cut-short read, the press is
+    offered again on the scan, the partial walk and the full read's own
+    page (ONE ask), and the retry reads the history in full."""
+    from data import engine
+    from services import top_traders as tt, top_traders_queue as Q
+    from services import wallet_discovery as wd
+    b = _cali_bench()
+    client, H, scan, partial = b["client"], b["H"], b["scan"], b["partial"]
+    try:
+        r = client.post(b["url"](scan), headers=H)
+        check("the first press queues the full read",
+              (r.status_code, r.json().get("state")), (200, "QUEUED"))
+        _cali_bench_restub(b, refuse_sig_call=2)
+        deep = _cali_bench_land(b)
+        cov = (tt.result(deep) or {}).get("coverage") or {}
+        check("the full read was cut short: done, stopped, 10 read",
+              (bool(deep) and deep != partial, bool(cov.get("stopped")),
+               cov.get("complete"), cov.get("transactions_read")),
+              (True, True, False, 10))
+        after = wd.top_traders_of(scan)
+        fh = after.get("full_history") or {}
+        check("the scan stays on its partial walk, still said partial",
+              (after.get("walk_run_id"), (after.get("scope") or {}).get("complete"),
+               after.get("deepened_from"), Q.for_run(scan)["walk_run_id"]),
+              (partial, False, None, partial))
+        check("its control says cut short and offers the press again",
+              (fh.get("available"), fh.get("why_not"),
+               (fh.get("answer") or {}).get("outcome"), fh.get("retry")),
+              (True, None, "cut_short",
+               f"The full read (walk #{deep}) was cut short by a provider "
+               "refusal after 10 transactions: press to read it again."))
+        own = wd.top_traders_of(deep).get("full_history") or {}
+        tab = tt.full_history_offers({partial: tt.result(partial)["coverage"]})
+        check("the partial walk's page, the Top traders tab and the full "
+              "read's own page offer it again too",
+              ((wd.top_traders_of(partial).get("full_history") or {})
+               .get("available"), (tab.get(partial) or {}).get("available"),
+               own.get("available"), bool(own.get("retry"))),
+              (True, True, True, True))
+        said = str([fh, own, tab, wd.top_traders_of(partial)]).lower()
+        check("no surface says 'read in full'", "read in full" in said, False)
+        check("a later scan is never handed the cut-short read",
+              ((tt.recent_run("solana", _CALI_MINT) or {}).get("id") == deep,
+               tt.recent_run("solana", _CALI_MINT, full_only=True)),
+              (False, None))
+
+        again = client.post(b["url"](scan), headers=H)
+        body = again.json()
+        rows = engine.query("SELECT state, walk_run_id FROM top_traders_requests "
+                            "WHERE origin=?", (Q.FULL_HISTORY,)) or []
+        check("the press works again: the SAME ask back in the line",
+              (again.status_code, body.get("state"), body.get("walk_run_id"),
+               [(x["state"], x["walk_run_id"]) for x in rows]),
+              (200, "QUEUED", partial, [("QUEUED", None)]))
+        from_own = client.post(b["url"](deep), headers=H).json()
+        check("pressed on the full read's own page: the same ask, answered",
+              (from_own.get("state"), from_own.get("already"),
+               from_own.get("walk_run_id")), ("QUEUED", True, partial))
+        check("Scan History lists the scan once, never the cut-short read "
+              "the re-press let go of",
+              [x["id"] for x in wd.runs_page(token=_CALI_MINT,
+                                             limit=50)["rows"]], [scan])
+
+        _cali_bench_restub(b)
+        deep2 = _cali_bench_land(b)
+        res = tt.result(deep2) or {}
+        landed = wd.top_traders_of(scan)
+        check("the retry reads it in full and the scan moves to it",
+              (deep2 not in (None, partial, deep),
+               (res.get("coverage") or {}).get("complete"),
+               landed.get("walk_run_id"), landed.get("deepened_from"),
+               (wd.top_traders_of(partial).get("full_history") or {})
+               .get("why_not")),
+              (True, True, deep2, partial, f"read in full by walk #{deep2}"))
+    finally:
+        _cali_bench_close(b)
+
+
+@_restores_admin_env
+def test_cali_review_d6_a_full_read_at_its_ceiling_is_never_read_in_full():
+    """The Cali review, D6: a "Read the full history" walk that met a full
+    read's CEILING (here 6 parse pages: 30 of 55 transactions) read further
+    but is still partial -- and the scan's panel said "Read in full on
+    request", the partial walk's control "read in full by walk #N". Through
+    the real scan -> queue -> walk path and the real route: every surface
+    says it read further and is still partial, names the ceiling (the env
+    var), and a second press is refused with that ceiling."""
+    import io
+    from audit import render
+    from services import top_traders as tt
+    from services import wallet_discovery as wd
+    b = _cali_bench(deep_parse_pages=6)
+    client, H, scan, partial = b["client"], b["H"], b["scan"], b["partial"]
+    try:
+        r = client.post(b["url"](scan), headers=H)
+        check("the press queues the full read",
+              (r.status_code, r.json().get("state")), (200, "QUEUED"))
+        _cali_bench_restub(b)
+        deep = _cali_bench_land(b)
+        cov = (tt.result(deep) or {}).get("coverage") or {}
+        check("the full read met its parse ceiling: not cut short, partial",
+              (bool(cov.get("stopped")), cov.get("complete"),
+               cov.get("transactions_read"), cov.get("reached_start")),
+              (False, False, 30, True))
+        ceiling = ("it read 30 of 55 transactions, the most a full read "
+                   "parses (TOPTRADERS_DEEP_PARSE_PAGES)")
+        after = wd.top_traders_of(scan)
+        fh = after.get("full_history") or {}
+        check("the scan reads the deeper ranking, still said partial",
+              (after.get("walk_run_id"), after.get("deepened_from"),
+               (after.get("scope") or {}).get("complete")),
+              (deep, partial, False))
+        check("its control is final and names the ceiling",
+              (fh.get("available"), fh.get("why_not"), fh.get("retry")),
+              (False, "this walk is a full read already: " + ceiling, None))
+        pfh = wd.top_traders_of(partial).get("full_history") or {}
+        tab = (tt.full_history_offers(
+            {partial: tt.result(partial)["coverage"]}).get(partial) or {})
+        further = f"read further by walk #{deep}, still partial: {ceiling}"
+        check("the partial walk's page and the Top traders tab: read "
+              "further, still partial",
+              (pfh.get("available"), pfh.get("why_not"),
+               (pfh.get("answer") or {}).get("outcome"), tab.get("why_not")),
+              (False, further, "still_partial", further))
+        said = str([fh, pfh, tab]).lower()
+        check("no control calls it read in full", "read in full" in said,
+              False)
+        check("Scan History lists the scan once: the replaced partial walk "
+              "and the full read are not rows of their own",
+              [x["id"] for x in wd.runs_page(token=_CALI_MINT,
+                                             limit=50)["rows"]], [scan])
+        again = client.post(b["url"](scan), headers=H)
+        check("pressed again: refused with the ceiling, never 'whole history'",
+              (again.status_code, again.json().get("detail")),
+              (409, further))
+        line = render.scan_top_traders_line(
+            wd.scan_top_traders("solana", _CALI_MINT)) or ""
+        check("a /scan in the half hour says a partial read",
+              ("(a partial read)" in line, "top 30" in line), (True, False))
+        src = lambda p: io.open(p, encoding="utf-8").read()
+        disc = src("dashboard/web/src/pages/Discovery.tsx")
+        fht = src("dashboard/web/src/components/FullHistory.tsx")
+        check("the panel's notice and the control say 'in full' only over "
+              "a walk that read everything",
+              ('{partial ? "Read further on request (still partial)" : '
+               '"Read in full on request"}' in disc,
+               'landed.outcome === "complete" ? "Read in full on request: " : '
+               '"Read further on request (still partial): "' in fht),
+              (True, True))
+    finally:
+        _cali_bench_close(b)
+
+
+def test_cali_review_d3_a_full_read_holds_one_parse_page_of_raw_transactions():
+    """The Cali review, D3: a full read kept every enhanced transaction it
+    parsed -- up to 12,000, about 32 KB each in Python, ~380 MB at peak in
+    the process serving the webhooks and Telegram -- until the walk ended.
+    Through the REAL full walk (`start(depth=FULL)` + `execute`), Helius
+    paged and EVERY one of the 55 signatures parsing to a transaction:
+    each page is turned into legs as it arrives and dropped, so no more
+    than one page of raw transactions is ever alive, none outlives the
+    walk, and the ranking is the one the whole history gives."""
+    import asyncio
+    import copy
+    import gc
+    import weakref
+    from providers import solana_history as sh
+    from providers.core import Result, OK as ROK
+    from services import top_traders as tt
+    os.environ.pop("HELIUS_API_KEY", None)
+    _fresh_store().setup()
+    tt._ACTIVE.clear()
+    _cali_env_clear()
+    os.environ.update({"TOPTRADERS_DEEP_SIG_CALLS": "10",
+                       "TOPTRADERS_DEEP_PARSE_PAGES": "20"})
+    sigs, txs, who = _cali_history()
+    by_sig = {t["signature"]: t for t in txs}
+    when = {s["signature"]: s["blockTime"] for s in sigs}
+
+    class _Raw(dict):
+        __slots__ = ("__weakref__",)
+
+    def filler(s):
+        # A transaction of the mint that is no trade of it (35 of the 55).
+        return {"signature": s, "timestamp": when[s], "slot": when[s],
+                "type": "TRANSFER", "feePayer": "F111" + "f" * 40,
+                "tokenTransfers": [], "nativeTransfers": [],
+                "accountData": [], "transactionError": None}
+    refs: list = []
+    peak: list = []
+
+    def alive() -> int:
+        gc.collect()
+        return sum(1 for r in refs if r() is not None)
+    restore = _cali_stub(sigs, txs)
+    counted = sh.parse_page
+
+    async def parse(chunk):
+        peak.append(alive())
+        await counted(chunk)
+        page = [_Raw(copy.deepcopy(by_sig[s]) if s in by_sig else filler(s))
+                for s in chunk]
+        refs.extend(weakref.ref(t) for t in page)
+        return Result(ROK, {"txs": page}, provider="helius")
+    sh.parse_page = parse
+    try:
+        st = tt.start("solana", _CALI_MINT, source="DASHBOARD",
+                      depth=tt.FULL, fresh=True)
+        asyncio.run(tt.execute(st["run_id"], "solana", _CALI_MINT))
+        page_size = tt.PARSE_CHUNK
+    finally:
+        restore()
+        _cali_env_clear()
+    res = tt.result(st["run_id"]) or {}
+    cov = res.get("coverage") or {}
+    check("a full read of all 55 transactions, each handed over raw",
+          (cov.get("complete"), cov.get("transactions_read"), len(refs),
+           len(peak)), (True, 55, 55, 11))
+    check("never more than one page of raw transactions alive at once",
+          (max(peak), page_size), (5, 5))
+    check("and none outlives the walk", alive(), 0)
+    ranked = {r["wallet"]: r for r in res.get("rows") or []}
+    check("the legs made page by page rank the whole history: the launch's "
+          "30x and 10x sellers with their money",
+          ((ranked.get(who["L0"]) or {}).get("realised_usd"),
+           (ranked.get(who["L1"]) or {}).get("realised_usd")),
+          (2900.0, 1800.0))
+
+
+@_restores_admin_env
+def test_cali_review_d5_the_safe_decorator_is_good_top_traders_again():
+    """The Cali review, D5: `_attach_full_history` was inserted between
+    `@safe(...)` and `good_top_traders` (tests.md: inserting a function
+    above a decorated one moves the decorator). The route lost its ok:false
+    answer -- a failed read was a 500 -- and the helper handed back a stray
+    dict on a failure. Through the real route with the roster read failing,
+    then the helper with the offers read failing."""
+    from services import top_traders as tt, wallet_overview as WO
+    client, H = _admin_client("d5.db")
+    real_members, real_offers = WO.members, tt.full_history_offers
+
+    def broken(*a, **k):
+        raise RuntimeError("roster read refused")
+    WO.members = broken
+    try:
+        try:
+            r = client.get("/admin/api/wallets/top-traders", headers=H)
+            got = (r.status_code, r.json().get("ok"), r.json().get("reason"))
+        except Exception as e:                               # noqa: BLE001
+            got = ("raised", type(e).__name__, str(e)[:60])
+        check("a failed read is the tab's ok:false answer, never a 500",
+              got, (200, False, "the top traders could not be read"))
+        WO.members = real_members
+        tt.full_history_offers = broken
+        rows = [{"play": {"walk_complete": False, "run_id": 7,
+                          "walk_coverage": {"transactions_read": 20}}}]
+        check("the helper is not the decorated one: a failure returns "
+              "nothing and leaves the play without the control",
+              (hasattr(WO._attach_full_history, "__wrapped__"),
+               hasattr(WO.good_top_traders, "__wrapped__"),
+               WO._attach_full_history(rows), "full_history" in rows[0]["play"]),
+              (False, True, None, False))
+    finally:
+        WO.members, tt.full_history_offers = real_members, real_offers
+
+
 @_restores_admin_env
 def test_the_top_traders_get_route_never_calls_a_provider():
     """POST /toptraders/runs starts a walk and returns a run id at once;
@@ -76581,9 +77589,12 @@ def test_good_wallets_table_is_the_owners_columns_in_order_with_the_rest_in_the_
           ("r.good_why" in why, "provenance(r)" in why,
            "<RosterWarnings warnings={r.good_warnings} />" in why),
           (True, True, True))
+    # ... and "(#3 of 30 in a partial read)" when its walk read part of the
+    # token's history (the 2026-10-15 Cali report).
     check("a top trader says where: \"top trader on $X (#3 of 30)\"",
           ("`top trader on ${tok}${rank}${more}`" in table,
-           '` (#${p.rank}${p.of != null ? ` of ${p.of}` : ""})`' in table),
+           '` (#${p.rank}${p.of != null ? ` of ${p.of}` : ""}'
+           '${p.walk_complete === false ? " in a partial read" : ""})`' in table),
           (True, True))
     good_branch = table.split("if (good) {", 1)[1].split("\n  }\n", 1)[0]
     check("no Order control on Good: it is drawn only after the Good branch",

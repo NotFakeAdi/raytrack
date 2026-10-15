@@ -27,6 +27,7 @@ import { TrackButton } from "../components/TrackWalletModal";
 import { WalletRowActions } from "../components/WalletActions";
 import { NoRecord, type SetRow } from "../components/WalletSetTable";
 import { RosterWarnings } from "../components/RosterAction";
+import { FullHistoryAction, type FullHistory, type WalkScope } from "../components/FullHistory";
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Badge, Body, Chain, DataState, Freshly, Prov, StaleNote, TokenLink, WalletLink,
@@ -67,6 +68,13 @@ interface Play extends PnlSplit {
   still_holding: boolean | null;
   /** Why it is in the pool: "total", "realised" or "return". */
   kept_for?: string | null;
+  /** Whether its walk read the token's whole history (null: an older play
+   *  that did not keep it), and -- when it did not -- what the rank is over
+   *  (the Cali report: "#3 of 30" of a partial read is not the token's #3). */
+  walk_complete?: boolean | null;
+  walk_scope?: WalkScope | null;
+  /** "Read the full history" for that walk: the cost said first. */
+  full_history?: FullHistory | null;
 }
 
 interface Row extends SetRow {
@@ -251,7 +259,18 @@ export default function TopTraders() {
           <span className="muted small" title={r.play.kept_for ? KEPT_WHY[r.play.kept_for] : undefined}>
             {r.play.rank != null ? `#${r.play.rank}` : "ranked"}
             {r.play.of != null ? ` of ${num(r.play.of)}` : ""}
+            {/* A partial walk's rank is within what it read, never the
+                token's (the Cali report): said, the scope on hover. */}
+            {r.play.walk_complete === false && (
+              <span className="warn" title={r.play.walk_scope?.headline
+                ? `${r.play.walk_scope.headline}${r.play.walk_scope.caveat ? ` — ${r.play.walk_scope.caveat}` : ""}`
+                : "ranked within a partial read of the token's history"}> in a partial read</span>
+            )}
           </span>
+          {r.play.full_history && r.play.run_id != null && (
+            <FullHistoryAction runId={r.play.run_id} fh={r.play.full_history} compact
+                               onAsked={() => live.reload()} />
+          )}
         </span>
       ) : <span className="muted">—</span>) },
     { key: "pnl", label: "P&L on token", align: "right",

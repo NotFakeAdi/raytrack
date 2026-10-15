@@ -13,6 +13,9 @@ export interface FoundEntry {
   token?: string | null;
   symbol?: string | null;
   rank?: number | null;
+  /** False: a top-traders rank from a walk that read PART of the token's
+   *  history -- within what was read, never the token's (the Cali review). */
+  walk_complete?: boolean | null;
   return_pct?: number | null;
   at?: number | null;
   times?: number | null;
@@ -25,7 +28,7 @@ const TONE: Record<string, string> = {
 function phrase(e: FoundEntry): string {
   const tok = e.symbol || (e.token ? short(e.token, 4, 3) : "");
   let out = tok ? `${e.label} · ${tok}` : e.label;
-  if (e.rank != null) out += ` #${e.rank}`;
+  if (e.rank != null) out += ` #${e.rank}${e.walk_complete === false ? " (partial read)" : ""}`;
   if (e.return_pct != null) out += ` ${e.return_pct >= 0 ? "+" : ""}${e.return_pct.toFixed(0)}%`;
   return out;
 }
@@ -55,7 +58,13 @@ export function FoundFrom({ chain, entries, total, show = 2 }: {
               {e.symbol || short(e.token, 4, 3)}
             </Link>
           )}
-          {e.rank != null && <span className="ff-rank">#{e.rank}</span>}
+          {e.rank != null && (
+            <span className="ff-rank"
+                  title={e.walk_complete === false
+                    ? "Ranked in a partial read of the token's history — not the token's own rank" : undefined}>
+              #{e.rank}{e.walk_complete === false ? " · partial" : ""}
+            </span>
+          )}
           {e.return_pct != null && (
             <span className={e.return_pct >= 0 ? "ok" : "bad"}>
               {e.return_pct >= 0 ? "+" : ""}{e.return_pct.toFixed(0)}%

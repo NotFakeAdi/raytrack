@@ -57,8 +57,12 @@ def for_wallets(chain: str, wallets: list) -> dict:
     """{wallet: {"entries": [...], "total": n, "text": "..."}}.
 
     Each entry: {kind, label, token, symbol, rank, return_pct, at, times,
-    run_id} -- `run_id` the newest scan / Discovery run / walk that found it
-    there (None for a sighting with no run: an alert, a manual add).
+    run_id, walk_complete} -- `run_id` the newest scan / Discovery run /
+    walk that found it there (None for a sighting with no run: an alert, a
+    manual add); `walk_complete` False when a top-traders rank came from a
+    walk that read PART of the token's history (the Cali review, D2: the
+    home group's roster card said "#3 trader on $CALI" for a rank inside
+    1,000 of at least 10,000 transactions), None when not known.
     A wallet with nothing recorded gets no key -- unknown, not "nowhere".
     A failed read leaves what the other reads found; it never raises.
     """
@@ -66,7 +70,7 @@ def for_wallets(chain: str, wallets: list) -> dict:
     found: dict = {}
 
     def add(w, kind, token=None, symbol=None, rank=None, ret=None, at=None,
-            times=1, run_id=None):
+            times=1, run_id=None, walk_complete=None):
         key = (kind, token)
         got = found.setdefault(w, {})
         cur = got.get(key)
@@ -74,7 +78,7 @@ def for_wallets(chain: str, wallets: list) -> dict:
             got[key] = {"kind": kind, "label": LABELS.get(kind, kind),
                         "token": token, "symbol": symbol, "rank": rank,
                         "return_pct": ret, "at": at, "times": times or 1,
-                        "run_id": run_id}
+                        "run_id": run_id, "walk_complete": walk_complete}
             return
         cur["times"] += times or 1
         if run_id is not None and (cur.get("run_id") is None
@@ -82,6 +86,8 @@ def for_wallets(chain: str, wallets: list) -> dict:
             cur["run_id"] = run_id
         if rank is not None and (cur["rank"] is None or rank < cur["rank"]):
             cur["rank"] = rank
+            # The rank's own walk says what it is ranked over.
+            cur["walk_complete"] = walk_complete
         if at and (cur["at"] is None or at > cur["at"]):
             cur["at"] = at
         cur["symbol"] = cur["symbol"] or symbol
@@ -114,7 +120,7 @@ def for_wallets(chain: str, wallets: list) -> dict:
         try:
             for r in engine.query(
                     "SELECT wallet, token, symbol, source, role, rank, "
-                    "return_pct, found_at, run_id FROM wallet_plays "
+                    "return_pct, found_at, run_id, evidence FROM wallet_plays "
                     f"WHERE chain=? AND wallet IN ({m})",
                     (chain, *part)) or []:
                 kind = ("early_buyer" if r.get("role") == "early_buyer"
@@ -123,7 +129,8 @@ def for_wallets(chain: str, wallets: list) -> dict:
                             (r.get("source") or "").upper()))
                 add(r["wallet"], kind, r.get("token"), r.get("symbol"),
                     r.get("rank"), r.get("return_pct"), r.get("found_at"),
-                    run_id=r.get("run_id"))
+                    run_id=r.get("run_id"),
+                    walk_complete=_walk_complete(kind, r.get("evidence")))
         except Exception as e:                               # noqa: BLE001
             print("[found_from plays]", type(e).__name__, str(e)[:100])
         try:
@@ -178,9 +185,25 @@ def for_wallets(chain: str, wallets: list) -> dict:
     return out
 
 
+def _walk_complete(kind: str, evidence) -> bool | None:
+    """Whether a TRADER play's walk read the token's whole history (the
+    play's evidence, `top_traders._play_of`); None when the play does not
+    say (recorded before the field) or is not a trader's."""
+    if kind != "top_traders":
+        return None
+    try:
+        ev = evidence if isinstance(evidence, dict) else engine.decode(evidence)
+    except Exception:                                        # noqa: BLE001
+        return None
+    wc = ev.get("walk_complete") if isinstance(ev, dict) else None
+    return None if wc is None else bool(wc)
+
+
 def words(e: dict) -> str:
     """One entry as a short phrase: '/scan · BONK #4', 'Top traders · WIF
-    #3 +240%'. The token is named by symbol when known, else shortened."""
+    #3 +240%' -- 'Top traders · CALI #3 (partial read)' when the walk read
+    part of the history. The token is named by symbol when known, else
+    shortened."""
     tok = e.get("symbol") or ((e.get("token") or "")[:4] + "…"
                               if e.get("token") else "")
     bits = [e.get("label") or e.get("kind") or "?"]
@@ -189,6 +212,8 @@ def words(e: dict) -> str:
     out = " · ".join(bits)
     if e.get("rank") is not None:
         out += f" #{e['rank']}"
+        if e.get("walk_complete") is False:
+            out += " (partial read)"
     if e.get("return_pct") is not None:
         out += f" {e['return_pct']:+.0f}%"
     return out

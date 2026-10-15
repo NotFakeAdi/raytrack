@@ -10,7 +10,9 @@ the moment it cannot start at once.
 
 ONE WALK AT A TIME, AND NOTHING DROPPED
     A walk spends up to 20 Helius calls (25 at the large pool: 100 above a
-    verified $50M cap, `top_traders.walk_budget`) on the key the wallet
+    verified $50M cap, `top_traders.walk_budget`; plus up to 20 signature
+    calls looking for the launch; a "Read the full history" walk up to 50 +
+    120, its cost said before the press) on the key the wallet
     webhooks run on, so `top_traders` refuses a second one while one runs (BUSY). A
     request that meets BUSY -- or that arrives off the event loop, which is
     where a Telegram /scan records itself (`asyncio.to_thread`) -- is
@@ -65,6 +67,13 @@ WINNER = "WINNER_EXCAVATION"
 #: its traders join the backfill's line behind every person's scan
 #: (`top_traders.adopt`, as a winner walk's do).
 RESCAN = "RESCAN"
+#: "Read the full history", pressed on a PARTIAL walk (the 2026-10-15 Cali
+#: report): a person's ask, so it is claimed like one, but its row's
+#: `discovery_run_id` is the partial WALK (one ask per walk) and nothing is
+#: linked into that walk's stages -- the row is the link (`_link`). When
+#: its deeper walk lands, every scan the partial walk answered is relinked
+#: to it (`_relink_deepened`), so their panels say "complete".
+FULL_HISTORY = "FULL_HISTORY"
 #: Origins whose asks yield to a person's.
 BULK_ORIGINS = (RESCAN,)
 #: Walks with NO request row whose traders still join All wallets
@@ -89,6 +98,7 @@ ORIGIN_LABELS = {SCAN: "/scan", DISCOVERY: "Discovery",
                  SCAN_TRADERS: "/scan traders",
                  DISCOVERY_TRADERS: "Discovery (traders)",
                  WINNER: "Winner excavation", RESCAN: "Rescan all",
+                 FULL_HISTORY: "Read the full history",
                  "TELEGRAM": "/toptraders", "DASHBOARD": "Top Traders page"}
 
 #: Seconds between one walk finishing and the next queued one starting: the
@@ -117,20 +127,22 @@ def origin_label(origin: str | None) -> str | None:
 @safe(None)
 def enqueue(discovery_run_id: int, chain: str, token: str, *, origin: str,
             identity: dict | None = None,
-            pool: dict | None = None) -> dict | None:
+            pool: dict | None = None,
+            depth: str | None = None) -> dict | None:
     """One QUEUED request for this discovery run (idempotent on the run).
     Returns the stored row, or None when the store would not take it.
-    `pool` is the asking scan's decision (`top_traders.pool_for`)."""
+    `pool` is the asking scan's decision (`top_traders.pool_for`); `depth`
+    'full' a "Read the full history" ask (`FULL_HISTORY`)."""
     # Filed by the one chain decision (`repo.filed` over
     # `audit.chains.chain_for`): an 0x token is never a Solana row.
     chain = _repo.filed(chain, token, "top_traders_queue.enqueue")
     engine.execute(
         "INSERT INTO top_traders_requests(discovery_run_id,chain,token,origin,"
-        "identity,state,requested_at,pool) VALUES(?,?,?,?,?,?,?,?) "
+        "identity,state,requested_at,pool,depth) VALUES(?,?,?,?,?,?,?,?,?) "
         "ON CONFLICT (chain, discovery_run_id) DO NOTHING",
         (int(discovery_run_id), chain, norm_address(chain, token), origin,
          engine.encode(identity) if identity else None, QUEUED, _now(),
-         engine.encode(pool) if pool else None),
+         engine.encode(pool) if pool else None, depth),
         write=True)
     return engine.one("SELECT * FROM top_traders_requests "
                       "WHERE discovery_run_id=?", (int(discovery_run_id),))
@@ -251,6 +263,11 @@ def _riders(chain: str, token: str, but: int) -> list:
 
 
 def _link(row: dict, **link) -> None:
+    # A FULL_HISTORY ask's run is the partial WALK: writing the scan-side
+    # link into it would overwrite the walk's own `stages.top_traders` (its
+    # result). The row is that ask's link.
+    if (row.get("origin") or "") == FULL_HISTORY:
+        return
     try:
         from services import wallet_discovery as _wd
         _wd.link_top_traders(int(row["discovery_run_id"]), link)
@@ -311,10 +328,12 @@ def walk_finished(walk_run_id: int) -> int:
             return 0
         t = _now()
         if status == "done":
-            return engine.affected(
+            n = engine.affected(
                 "UPDATE top_traders_requests SET state=?, finished_at=? "
                 "WHERE walk_run_id=? AND state=?",
                 (DONE, t, int(walk_run_id), RUNNING))
+            _relink_deepened(int(walk_run_id))
+            return n
         if _quota_refused(err):
             # Refused by the allowance, not by the token: every ask this
             # walk carried waits for the quota instead of failing.
@@ -332,6 +351,36 @@ def walk_finished(walk_run_id: int) -> int:
     except Exception as e:                                   # noqa: BLE001
         print("[toptraders queue] finish", type(e).__name__, str(e)[:100])
         return 0
+
+
+@safe(0)
+def _relink_deepened(walk_run_id: int) -> int:
+    """A "Read the full history" walk has landed: every scan the PARTIAL
+    walk answered now points at the deeper one (its request row and its
+    `stages.top_traders` link), so its panel, counts and outcome read the
+    deeper ranking -- "complete" when it read everything (the Cali report:
+    "When it lands, the ranking says complete"). Only a walk that finished
+    and was not cut short by a refusal: a refused full read never takes a
+    scan off the partial walk it had. Returns the scans relinked."""
+    from services import top_traders as TT
+    r = engine.one("SELECT status, stages FROM discovery_runs WHERE id=?",
+                   (int(walk_run_id),)) or {}
+    if r.get("status") != "done" or TT._cut_short(r.get("stages")):
+        return 0
+    partials = [int(q["discovery_run_id"]) for q in engine.query(
+        "SELECT discovery_run_id FROM top_traders_requests WHERE "
+        "walk_run_id=? AND origin=? AND state=?",
+        (int(walk_run_id), FULL_HISTORY, DONE)) or []]
+    n = 0
+    for pid in partials:
+        for q in engine.query(
+                "SELECT * FROM top_traders_requests WHERE walk_run_id=? AND "
+                "COALESCE(origin,'')<>?", (pid, FULL_HISTORY)) or []:
+            _set(q["id"], walk_run_id=int(walk_run_id), reused=0)
+            _link(q, run_id=int(walk_run_id), state="DONE", reused=False,
+                  deepened_from=pid)
+            n += 1
+    return n
 
 
 @safe(0)
@@ -365,6 +414,16 @@ def _requeue_for_quota(r: dict, err) -> None:
           why=f"waiting for the Helius allowance: {err}")
 
 
+def _walk_context(walk_run_id: int) -> dict:
+    """A walk's token context ({} when unreadable)."""
+    try:
+        return engine.decode((engine.one(
+            "SELECT token_context FROM discovery_runs WHERE id=?",
+            (int(walk_run_id),)) or {}).get("token_context")) or {}
+    except Exception:                                        # noqa: BLE001
+        return {}
+
+
 def widest_pool(rows: list) -> dict | None:
     """The largest pool any of these requests asked for (a request stored
     before the rule asked 30): the one walk that answers them all is walked
@@ -391,12 +450,29 @@ def start_one(row: dict) -> str:
     identity = engine.decode(row.get("identity")) or None
     riders = _riders(row["chain"], row["token"], row["id"])
     pool = widest_pool([row, *riders])
+    # THE DEEPEST ASK WINS, like the widest pool: a "Read the full history"
+    # riding behind a scan's ask (or the other way round) gets its full
+    # read -- one walk answers both.
+    depth = (TT.FULL if any((r.get("depth") or "") == TT.FULL
+                            for r in [row, *riders]) else None)
+    context = {"discovery_run_id": int(row["discovery_run_id"])}
+    source = row.get("origin") or SCAN
+    if source == FULL_HISTORY:
+        # The run on the row is the partial WALK: the deeper walk is asked
+        # from that walk's own door (so who asked, All wallets and Scan
+        # History treat it as they treat the walk) and names the scan that
+        # walk was for, if any.
+        wctx = _walk_context(int(row["discovery_run_id"]))
+        context = {"deepens": int(row["discovery_run_id"])}
+        if wctx.get("discovery_run_id"):
+            context["discovery_run_id"] = wctx["discovery_run_id"]
+        source = str(wctx.get("asked_from") or "DASHBOARD")
     # A bulk (Rescan) ask never takes back a walk a refusal cut short: that
     # walk is the PARTIAL it is there to redo (`recent_run(complete_only)`).
-    st = TT.start(row["chain"], row["token"], source=row.get("origin") or SCAN,
-                  identity=identity, pool=pool,
-                  context={"discovery_run_id": int(row["discovery_run_id"])},
-                  complete_only=(row.get("origin") or "") in BULK_ORIGINS)
+    st = TT.start(row["chain"], row["token"], source=source,
+                  identity=identity, pool=pool, context=context,
+                  complete_only=(row.get("origin") or "") in BULK_ORIGINS,
+                  depth=depth)
     t = _now()
     if st.get("state") == TT.BUSY:
         _set(row["id"], state=QUEUED, started_at=None)
@@ -419,6 +495,9 @@ def start_one(row: dict) -> str:
         _link(r, run_id=wid, state="REUSED" if reused else "RUNNING",
               reused=reused, started_at=t)
     if reused:
+        # A full-history ask answered by a recent COMPLETE walk
+        # (`recent_run(full_only)`): its partial walk's scans move to it now.
+        _relink_deepened(wid)
         return "reused"
     try:
         TT.spawn(wid, st["chain"], st["token"], pause_s=TT.BACKGROUND_PAUSE_S)

@@ -522,7 +522,31 @@ def _play_view(p: dict, ranked: int | None) -> dict:
             "unrealised_why": ev.get("unrealised_why"),
             "mark_usd": ev.get("mark_usd"), "mark_ts": ev.get("mark_ts"),
             "kept_for": ev.get("kept_for"),
+            # Whether the walk read the token's whole history, and when it
+            # did not, what the rank is over (`top_traders.scope_of`, the
+            # Cali report: "#3 of 30" of a partial read is not the token's
+            # #3). None when the play predates the field: not known.
+            "walk_complete": ev.get("walk_complete"),
+            "walk_scope": _walk_scope(ev),
+            # The compact coverage itself (a partial walk only): the Top
+            # traders tab's "Read the full history" estimate reads it.
+            "walk_coverage": (ev.get("walk_scope")
+                              if ev.get("walk_complete") is False else None),
             "found_at": p.get("found_at")}
+
+
+def _walk_scope(ev: dict) -> dict | None:
+    """A play's walk scope in words, from the compact coverage the play
+    kept (`top_traders._play_of`); None for a complete walk or an older
+    play that kept none."""
+    cov = ev.get("walk_scope")
+    if not isinstance(cov, dict) or ev.get("walk_complete") is not False:
+        return None
+    try:
+        from services import top_traders as TT
+        return TT.scope_of(cov)
+    except Exception:                                        # noqa: BLE001
+        return None
 
 
 def _pnl_key(p: dict | None):
@@ -1007,6 +1031,35 @@ def trader_counts(chain: str | None = None) -> dict:
     return out
 
 
+def _attach_full_history(rows: list) -> None:
+    """Each listed play from a PARTIAL walk gets that walk's "Read the full
+    history" control (`top_traders.full_history_offers`: the cost from the
+    play's own compact coverage, the ask's state, the allowance) -- the
+    Cali report's item 4 on the Top traders tab. The page's rows only, two
+    batched reads; a failure leaves the plays without it, never a guess
+    (and never takes the tab down with it)."""
+    try:
+        walks = {}
+        for r in rows:
+            p = r.get("play") if isinstance(r, dict) else None
+            if p and p.get("walk_complete") is False and p.get("run_id") \
+                    and isinstance(p.get("walk_coverage"), dict):
+                walks[int(p["run_id"])] = p["walk_coverage"]
+        if not walks:
+            return
+        from services import top_traders as TT
+        offers = TT.full_history_offers(walks)
+        for r in rows:
+            p = r.get("play") if isinstance(r, dict) else None
+            if p and p.get("run_id") is not None:
+                p["full_history"] = offers.get(int(p["run_id"]))
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet_overview] full history", type(e).__name__, str(e)[:120])
+
+
+# THE DECORATOR IS good_top_traders' (the Cali review, D5): the helper
+# above was inserted between it and its function, so the route lost its
+# ok:false answer (a 500) and the helper returned a stray dict on error.
 @safe({"ok": False, "rows": [], "total": None,
        "reason": "the top traders could not be read"})
 def good_top_traders(chain: str | None = None, *,
@@ -1032,6 +1085,7 @@ def good_top_traders(chain: str | None = None, *,
         print("[wallet_overview] trader counts failed", type(e).__name__,
               str(e)[:120])
         counts = None
+    _attach_full_history(got.get("rows") or [])
     return {"ok": True, **got, "counts": counts,
             "listed_max": TOP_TRADERS_MAX,
             "note": ("Good wallets (the roster's one quality rule) that a "

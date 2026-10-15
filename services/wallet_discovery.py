@@ -1142,9 +1142,15 @@ def _walk_counts(r: dict) -> dict:
         # `not_ranked` is the same count under its older name.
         "no_pnl": tt.get("unmeasured"),
         "not_ranked": tt.get("unmeasured"),
-        "below_cut": (with_pnl - ranked
+        # With a P&L on a position under the size floor (the Cali report):
+        # counted, never ranked -- and not "below the cut" either.
+        "dust": tt.get("dust"),
+        "rank_min_size_usd": tt.get("rank_min_size_usd"),
+        "below_cut": (with_pnl - ranked - int(tt.get("dust") or 0)
                       if with_pnl is not None and ranked is not None
                       else None),
+        # What the ranking is over (`top_traders.scope_of`).
+        "scope": _scope_of(cov) if ok else None,
         "realised_extra": tt.get("realised_extra"),
         "return_extra": tt.get("return_extra"),
         "pool_rule": tt.get("pool_rule") or (
@@ -1152,6 +1158,13 @@ def _walk_counts(r: dict) -> dict:
         "excluded": tt.get("excluded_count"),
         "rank_basis": tt.get("rank_basis") or ("realised" if ok else None),
     }
+
+
+def _scope_of(cov: dict | None) -> dict | None:
+    """`top_traders.scope_of`, imported when a walk is read (the walk
+    module is not needed to read a holder scan)."""
+    from services import top_traders as TT
+    return TT.scope_of(cov)
 
 
 #: How many good wallets a run's check names; the rest are counted. A play
@@ -1640,10 +1653,24 @@ def _run_where(chain=None, token=None, source=None, telegram_id=None,
         # left out by default; a typed /toptraders walk stays, the
         # TOPTRADERS source filter still lists every walk, and a walk is
         # still opened by its id (From Plays' `?run=` links).
+        # A "Read the full history" walk is shown under the walk it read
+        # further, never as a row of its own (its context names `deepens`);
+        # and a SCAN's walk that a full read replaced -- `_relink_deepened`
+        # moved every request row off it, so the first rule no longer saw
+        # it, and Scan History grew a standalone walk row (the Cali review,
+        # D4) -- stays out too: it was a scan's walk (its context names the
+        # scan) and a FULL_HISTORY ask names it.
         where.append(
-            "(COALESCE(source,'DASHBOARD')<>'TOPTRADERS' OR NOT EXISTS "
+            "(COALESCE(source,'DASHBOARD')<>'TOPTRADERS' OR (NOT EXISTS "
             "(SELECT 1 FROM top_traders_requests q "
-            "WHERE q.walk_run_id = discovery_runs.id))")
+            "WHERE q.walk_run_id = discovery_runs.id) "
+            "AND COALESCE(CAST(token_context AS TEXT),'') NOT LIKE ? "
+            "AND NOT (COALESCE(CAST(token_context AS TEXT),'') LIKE ? "
+            "AND EXISTS (SELECT 1 FROM top_traders_requests f "
+            "WHERE f.discovery_run_id = discovery_runs.id "
+            "AND f.origin = ?))))")
+        from services.top_traders_queue import FULL_HISTORY as _FH
+        args.extend(['%"deepens"%', '%"discovery_run_id"%', _FH])
         # Nor a WINNER walk (the "more wallets" review): the alpha loop's,
         # nobody asked for it, and every attempt -- failed ones too -- was a
         # "Winner excavation" row. The TOPTRADERS filter still lists it.
@@ -4394,6 +4421,17 @@ def _walk_block(walk_id: int, r: dict, *, holders: set,
             "unmeasured": res.get("unmeasured"),
             "realised_count": res.get("realised_count"),
             "marked": res.get("marked"), "mark": res.get("mark"),
+            # Under the size floor: counted, never ranked; and what the
+            # ranking is over, in words (the Cali report: a partial walk is
+            # "most profitable in what was read", never "top 30").
+            "dust": res.get("dust"),
+            "rank_min_size_usd": res.get("rank_min_size_usd"),
+            "scope": res.get("scope"),
+            # "Read the full history" (the Cali report, item 4): the cost
+            # said before the press, refused while the allowance is used
+            # up, and the ask's state once pressed. None: nothing to offer.
+            "depth": res.get("depth"),
+            "full_history": TT.full_history_of(int(walk_id), res),
             "rank_basis": res.get("rank_basis"),
             "by_total": res.get("by_total"),
             "realised_extra": res.get("realised_extra"),
@@ -4479,6 +4517,9 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
                "origin": asked, "found_via": Q.origin_label(asked),
                "requested_at": None, "queued_at": None, "reused": False,
                "walk_run_id": int(run_id), "rows": [], "is_walk": True,
+               # A "Read the full history" walk names the partial walk it
+               # read further.
+               "deepens": ctx.get("deepens"),
                # The walk's own run page (the Top traders tab lists good
                # wallets, not walks, since the 2026-10-14 report).
                "page": f"/admin/discovery?run={int(run_id)}"}
@@ -4521,6 +4562,9 @@ def top_traders_of(run_id: int, *, row: dict | None = None) -> dict | None:
             "AND excluded=0", (int(run_id), r.get("chain"))) or []}
         out.update(_walk_block(int(walk_id), r, holders=held))
         out["asked_pool"] = status.get("pool")
+        # The partial walk this scan had before a full read replaced it
+        # (`top_traders_queue._relink_deepened`), so the panel can say so.
+        out["deepened_from"] = link.get("deepened_from")
         out["others"] = _traders_beside_walk(r, out["rows"], held)
         return out
     out.update(state=status["state"], why=status.get("why"),
@@ -4555,8 +4599,15 @@ def scan_top_traders(chain: str | None, token: str | None, *,
                 or tok.lower().startswith("0x")):
             return None
         pool = TT.pool_for(market, read_at=read_at)
-        return {"recent": bool(TT.recent_run(
-                    ch, norm_address(ch, tok), min_pool=TT.pool_size(pool))),
-                "pool": pool}
+        prior = TT.recent_run(ch, norm_address(ch, tok),
+                              min_pool=TT.pool_size(pool))
+        out = {"recent": bool(prior), "pool": pool}
+        scope = (prior or {}).get("scope")
+        if isinstance(scope, dict) and scope.get("complete") is False:
+            # A recent walk that read PART of the history (the Cali
+            # report): the card says it as that, never "top 30". A complete
+            # one adds nothing -- the card stays byte-identical.
+            out["scope"] = scope
+        return out
     except Exception:                                        # noqa: BLE001
         return None

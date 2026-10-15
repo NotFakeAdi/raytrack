@@ -2255,6 +2255,60 @@ def _panel(which: str):
                           "realised_state": "measured", "trades": 6,
                           "buys": 3, "sells": 3, "status": "sold_out",
                           "hold_seconds": 7200, "in_ledger": False}]}), None
+    if which == "top_traders_partial":
+        # The 2026-10-15 Cali report: a walk that read the NEWEST 1,000 of
+        # at least 10,000 transactions -- `result()` carries `scope`
+        # (`top_traders.scope_of`), dust under the size floor is counted.
+        mark = {"usd": 0.000268, "ts": now - 600, "trades": 5,
+                "min_usd": 5.0}
+        with nicknames(NAMES):
+            return render.top_traders_card({
+                "run_id": 637, "chain": "solana", "token": HIGGS,
+                "symbol": "CALI", "state": "OK", "status": "done",
+                "rank_basis": "total", "candidate_cap": 30, "by_total": 2,
+                "realised_extra": 1, "return_extra": 0,
+                "pool_rule": "interleaved", "return_min_cost_usd": 250.0,
+                "pool": _pool(30, 268_000), "excluded_count": 1,
+                "queued": 3, "mark": mark, "dust": 39,
+                "rank_min_size_usd": 100.0,
+                "scope": {"complete": False, "read": 1_000, "seen": 10_000,
+                          "seen_floor": True, "launch": False,
+                          "short": "partial read",
+                          "headline": "Most profitable in 1,000 of at least "
+                                      "10,000 transactions read (the newest "
+                                      "600 and 400 older ones)",
+                          "caveat": "the token's biggest (often earliest) "
+                                    "traders may be in the part not read: "
+                                    "absent, not unprofitable"},
+                "coverage": {"signatures_seen": 10_000,
+                             "transactions_read": 1_000,
+                             "oldest_ts": now - 2 * 86400,
+                             "newest_ts": now - 600, "complete": False,
+                             "more_history": True,
+                             "unread_transactions": 9_000,
+                             "trades": 640, "traders": 134,
+                             "unpriced_trades": 12, "mark": mark},
+                "rows": [{"rank": 1, "wallet": UNCLE, "total_usd": 8_000.0,
+                          "realised_usd": None, "unrealised_usd": 8_000.0,
+                          "pnl_basis": "unrealised", "realised_state": "none",
+                          "trades": 1, "buys": 1, "sells": 0,
+                          "still_holding": True, "in_ledger": True,
+                          "trader_quality": "CONSISTENT",
+                          "evidence_state": "MEASURED", "concerns": []},
+                         {"rank": 2, "wallet": WHALE2, "total_usd": 240.0,
+                          "realised_usd": 240.0, "unrealised_usd": None,
+                          "pnl_basis": "realised",
+                          "realised_state": "measured", "return_pct": 60.0,
+                          "trades": 2, "buys": 1, "sells": 1,
+                          "status": "sold_out", "hold_seconds": 1380,
+                          "in_ledger": False},
+                         {"rank": 3, "wallet": OTHER, "total_usd": 22.32,
+                          "realised_usd": 22.32, "unrealised_usd": None,
+                          "pnl_basis": "realised",
+                          "realised_state": "measured", "return_pct": 3.0,
+                          "trades": 2, "buys": 1, "sells": 1,
+                          "status": "sold_out", "hold_seconds": 7200,
+                          "in_ledger": False}]}), None
     if which == "top_wallets":
         # `services.top_wallets.top_wallets(period, limit=10)`'s row shape,
         # as `commands._topwallets_card` calls it -- the evidence gate on.
@@ -2480,6 +2534,9 @@ def _g(group, name, build, renderer, *, budget="alert", kind=None,
 
 PENDING: list[Fixture] = [
     _g("5E Commands", "/toptraders", lambda: _panel("top_traders"),
+       "render.top_traders_card", budget="panel", kind="top_traders"),
+    _g("5E Commands", "/toptraders · a partial walk (Cali)",
+       lambda: _panel("top_traders_partial"),
        "render.top_traders_card", budget="panel", kind="top_traders"),
     _g("5E Commands", "/topwallets", lambda: _panel("top_wallets"),
        "render.top_wallets_card", budget="panel", kind="top_wallets"),
@@ -2760,6 +2817,26 @@ def _command(which: str):
                 "diff": {"available": False,
                          "reason": "first scan of this token in this chat"}}
         return render.summary(data), None
+    if which == "scan_recent_partial":
+        # The 2026-10-15 Cali report: a /scan inside the half hour whose
+        # recent walk read PART of the history -- the line says so, never
+        # "top 30" (`wallet_discovery.scan_top_traders` carries the walk's
+        # `top_traders.scope_of`).
+        data = {"token": {"mint": HIGGS, "symbol": "CALI",
+                          "mintedTs": now - 2 * 86400, "mintAuthority": None,
+                          "freezeAuthority": None},
+                "market": {"marketCap": 268_000, "liquidityUsd": 41_000},
+                "stats": {"uniqueOwners": 1_904, "pooledPct": 12.0,
+                          "scanned": 50, "notable": 3, "notablePct": 2.1,
+                          "flaggedPct": 9, "entryUnknown": 4},
+                "holders": [],
+                "topTraders": {"recent": True, "pool": _pool(30, 268_000),
+                               "scope": {"complete": False, "read": 1_000,
+                                         "seen": 10_000, "seen_floor": True,
+                                         "launch": False}},
+                "diff": {"available": False,
+                         "reason": "first scan of this token in this chat"}}
+        return render.summary(data), None
     if which in ("bundle", "cluster"):
         members = [{"wallet": w, "pct": p, "usd": u, "sol": s}
                    for w, p, u, s in ((BUYER, 1.2, 1400.0, 2.5),
@@ -3035,6 +3112,9 @@ COMMAND_FIXTURES: list[Fixture] = [
        traits=TOKEN, mint=HIGGS),
     _c("/scan · verified cap over $50M: its top 100 traders",
        lambda: _command("scan_large_cap"), "render.summary", "scan",
+       traits=TOKEN, mint=HIGGS),
+    _c("/scan · the recent walk read part of the history (Cali)",
+       lambda: _command("scan_recent_partial"), "render.summary", "scan",
        traits=TOKEN, mint=HIGGS),
     _c("bundle-like group (deep dive)", lambda: _command("bundle"),
        "render.coordination_card", "bundle", traits=TOKEN, mint=HIGGS),

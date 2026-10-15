@@ -129,6 +129,33 @@ async def main():
           in render.watch_alert(hit), render.watch_alert(hit))
 
     print()
+    # THE /scan CARD'S TRADERS LINE (the 2026-10-15 Cali report): a recent
+    # walk that read PART of the history is said as that, never "top 30";
+    # a complete one -- or a walk still to come -- is byte-identical.
+    print("scan card traders line")
+    pool30 = {"size": 30, "basis": "verified_mcap"}
+    check("a walk still to come: byte-identical",
+          render.scan_top_traders_line({"recent": False, "pool": pool30})
+          == "Its <b>top 30 traders</b> are being read in the background · "
+             "good wallets are reported in the home group")
+    done_line = ("Its <b>top 30 traders</b> were read in the last half hour · "
+                 "good wallets are reported in the home group")
+    check("a complete recent walk: byte-identical",
+          render.scan_top_traders_line({"recent": True, "pool": pool30})
+          == done_line
+          and render.scan_top_traders_line(
+              {"recent": True, "pool": pool30,
+               "scope": {"complete": True, "read": 80, "seen": 80}})
+          == done_line)
+    part = render.scan_top_traders_line(
+        {"recent": True, "pool": pool30,
+         "scope": {"complete": False, "read": 1000, "seen": 10000,
+                   "seen_floor": True}})
+    check("a partial recent walk says what it read, never top 30",
+          ("top 30" not in part and "1,000 of at least 10,000" in part
+           and "partial" in part), part)
+
+    print()
     print("follow-up lifecycle")
     db.schedule_followup(MINT, -100, 42, "buy", "OSAMA", A,
                          0.0000617, 61710, 1.64, 60)

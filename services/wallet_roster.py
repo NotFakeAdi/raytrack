@@ -1082,8 +1082,11 @@ def _sources(chain: str, wallets: list) -> dict:
         e = next((x for x in f.get("entries") or []
                   if x.get("kind") in DISCOVERY_KINDS), None)
         if e:
+            # `walk_complete`: a top-traders rank from a PARTIAL walk is
+            # within what it read, and the card says so (the Cali review).
             out[w] = {k: e.get(k) for k in ("kind", "label", "symbol",
-                                             "token", "rank")}
+                                             "token", "rank",
+                                             "walk_complete")}
     return out
 
 

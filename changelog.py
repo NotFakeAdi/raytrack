@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.468",
+        "headline": "Top traders say how much of the token they read, and can read it all",
+        "added": [
+            "<b>Read the full history</b> on a partial walk: one deeper read of the token at the same pool, with its Helius cost shown before you press. It is refused while the Helius allowance is used up, and if it is cut short it says so and can be asked again.",
+        ],
+        "fixed": [
+            "When the top-traders walk read only part of a token's history, every page and card now says so (for example \"most profitable in 1,000 of at least 10,000 transactions\") instead of calling them the token's top 30. A partial rank is never printed as the token's rank.",
+            "Tiny positions (under $100) are counted but never ranked as top traders, and a walk now also reads the token's launch, where the biggest early traders usually are.",
+        ],
+    },
+    {
         "version": "2026.09.25.467",
         "headline": "Tokens are no longer duplicated across chains",
         "fixed": [

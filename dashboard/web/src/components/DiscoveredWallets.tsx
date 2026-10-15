@@ -93,6 +93,9 @@ interface TraderSide {
   mark_usd?: number | null; mark_ts?: number | null;
   still_holding?: boolean | null; unrealised_why?: string | null;
   strong: boolean; found_at: number | null; tokens: number | null;
+  /** False: its walk read PART of the token's history, so the rank is
+   *  within what was read, never the token's (the Cali review, D2). */
+  walk_complete?: boolean | null;
 }
 
 /** The trader's realised word when it has no figure: "unknown" when it
@@ -339,6 +342,10 @@ function FoundAs({ r }: { r: Row }) {
   const trader = parts.includes("trader");
   const watch = parts.includes("watch");
   const tSym = r.trader?.symbol ? `$${r.trader.symbol}` : "its token";
+  // A PARTIAL walk's rank is within what it read (the Cali report: "#3 of
+  // top 30" over the newest 1,000 of at least 10,000 transactions) -- the
+  // chip and its hover never call it the token's #3 (the review, D2).
+  const partialRank = r.trader?.walk_complete === false;
   const hSym = r.found_on?.symbol ? `$${r.found_on.symbol}` : "a scanned token";
   // Ways found are CATEGORY tags (`.chip`, outlined); tracked is a role
   // with a status, so it keeps its badge (the system: badge = status, tag =
@@ -352,10 +359,12 @@ function FoundAs({ r }: { r: Row }) {
       )}
       {trader && (
         <span className="chip"
-              title={`Top trader #${r.trader?.rank ?? "?"} of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`
+              title={(partialRank
+                       ? `#${r.trader?.rank ?? "?"} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} in a PARTIAL read of ${tSym}'s history — the walk did not read all of it, so this is not the token's #${r.trader?.rank ?? "?"}`
+                       : `Top trader #${r.trader?.rank ?? "?"} of ${tSym} by ${r.trader?.pnl_basis ? "total P&L (realised + open bag)" : "realised P&L"} on that token`)
                      + (r.trader?.strong ? " — a strong play" : "")
                      + ((r.trader?.tokens ?? 0) > 1 ? ` · trader on ${r.trader?.tokens} walked tokens` : "")}>
-          top trader{r.trader?.rank != null ? ` #${r.trader.rank}` : ""}
+          top trader{r.trader?.rank != null ? ` #${r.trader.rank}${partialRank ? " · partial read" : ""}` : ""}
         </span>
       )}
       {watch && (

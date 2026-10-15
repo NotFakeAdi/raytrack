@@ -369,10 +369,6 @@ def chats() -> list[dict]:
     return [{"id": k, **v} for k, v in _load()["chats"].items()]
 
 
-def unused_codes() -> list[str]:
-    return [c for c, v in _load()["codes"].items() if v.get("uses", 0) > 0]
-
-
 def owner_link(owner: str) -> str:
     """How to point at the person who hands out codes, on this platform.
 

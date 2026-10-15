@@ -26,7 +26,7 @@ rather than mysterious.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 
 
 def _now() -> int:
@@ -246,6 +246,3 @@ class ContractInteraction:
     source: str = ""
 
 
-def to_row(model) -> dict:
-    """A dataclass as a plain dict, for the repositories."""
-    return asdict(model)

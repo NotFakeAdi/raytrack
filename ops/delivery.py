@@ -144,14 +144,6 @@ def _settle(row_id: int, state: str, why: str | None = None, *,
          now, int(row_id)), write=True)
 
 
-@safe(0)
-def group_size(group: str, exclude_id: int | None = None) -> int:
-    """How many facts are in this coalescing bucket already."""
-    rows = engine.query(
-        "SELECT id FROM ops_deliveries WHERE coalesce_group=?", (group,)) or []
-    return len([r for r in rows if int(r["id"]) != (exclude_id or -1)])
-
-
 @safe(None)
 def _cooled(dest_id: int, chain: str | None, subject: str | None,
             cooldown_s: int, now: int) -> dict | None:

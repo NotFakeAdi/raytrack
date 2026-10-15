@@ -265,10 +265,6 @@ def _command_centre(hours: int):
     Everything here is a stored read. Nothing on this route calls a provider
     -- §23's rule that the browser must not be able to drive the rate limit.
     """
-    from data import store as datastore
-    from audit import evm, market
-
-    since = int(time.time()) - hours * 3600
     # ONLY WHAT THIS PAGE RENDERS. `overview()` runs a COUNT per field and
     # the Command Centre read five of them -- so every thirty seconds this
     # route counted every row in `trades`, every token, every user and

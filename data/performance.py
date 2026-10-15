@@ -29,7 +29,7 @@ to say so; they are honest as "the highest we saw" and dishonest as "the high".
 from __future__ import annotations
 
 
-from . import repo, usage
+from . import repo
 
 # How many due horizons one pass will measure. The worker this runs inside also
 # sends follow-ups and expires watches, and a backlog must not hold that up --

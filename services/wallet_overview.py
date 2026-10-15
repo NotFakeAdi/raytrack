@@ -708,7 +708,7 @@ def _characteristics(chain: str | None, total: int) -> dict:
     has = ("EXISTS (SELECT 1 FROM trades t WHERE t.chain=w.chain "
            "AND t.wallet=w.address)")
     traded = engine.scalar(
-        f"SELECT COUNT(*) FROM wallets w WHERE "
+        "SELECT COUNT(*) FROM wallets w WHERE "
         + ("w.chain = ? AND " if chain else "") + has,
         tuple([chain] if chain else []), default=None)
     examined = int(row.get("n") or 0)

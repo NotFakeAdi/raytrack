@@ -53,23 +53,6 @@ LABELS = [
 FLAGGED = {"team", "bundle", "sniper", "insider_linked"}
 SIZE_TIERS = {"whale", "rich", "fish", "shrimp"}
 
-LABEL_NAMES = {
-    "rich": "Rich holders",
-    "whale": "Whale holders",
-    "new_holder": "Just arrived",
-    "kol": "KOL",
-    "smart_money": "Smart money",
-    "bot": "Bot",
-    "exchange": "Potential exchange",
-    "arb": "Arbitrage",
-    "mm": "Market maker",
-    "scam": "Scam",
-}
-
-
-def label_name(l: str) -> str:
-    return LABEL_NAMES.get(l, l.replace("_", " "))
-
 
 # Labels that keep a wallet in the report however small it is. Timing is the one
 # thing worth as much as money here.
@@ -156,14 +139,6 @@ def is_notable(h: dict, params: dict) -> bool:
     if any(l in NOTABLE_REGARDLESS for l in h["labels"]):
         return True
     return h.get("usdKnown") is True and (h.get("usdTotal") or 0) >= params["minNotableUsd"]
-
-
-def is_unremarkable(h: dict) -> bool:
-    return not any(
-        l in FLAGGED or l in ("fresh", "exchange", "kol", "smart_money", "bot", "new_holder")
-        or l.startswith("dormant")
-        for l in h["labels"]
-    )
 
 
 def _add(h: dict, label: str, reason: str):

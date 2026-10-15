@@ -2711,12 +2711,6 @@ PROMOTE_WINDOW_S = 30 * 86400
 #: Strong plays looked at per pass (an indexed read; no provider call).
 PROMOTE_SCAN = 1000
 
-_LAST_PROMOTE: dict = {}
-
-
-def last_promote_pass() -> dict:
-    return dict(_LAST_PROMOTE)
-
 
 def _reason(play: dict, n_plays: int) -> str:
     """The candidate's found_reason. Starts with the source name, which is
@@ -2826,6 +2820,4 @@ def promote_pass(now: int | None = None, *,
                 sample=int(v.get("graded_positions") or 0))
             P.mark_proposed(ch, w, tokens, now=t)
             out["proposed"] += 1
-    _LAST_PROMOTE.clear()
-    _LAST_PROMOTE.update(out)
     return out

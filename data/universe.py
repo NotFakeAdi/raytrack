@@ -23,8 +23,6 @@ preferences:
 """
 from __future__ import annotations
 
-import time
-
 from . import engine
 from data import repo as _repo
 from .repo import safe, _now

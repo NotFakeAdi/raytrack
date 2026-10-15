@@ -10,7 +10,6 @@ HTML parse mode, matching the rest of RayTrack. MarkdownV2 needs fifteen
 characters escaped where HTML needs three, and addresses, dollar amounts and
 percentages contain most of the fifteen.
 """
-import html
 import math
 import re as _re
 import time
@@ -218,7 +217,7 @@ def _winrate(g: dict) -> str:
         return "Win rate <i>— not enough data</i>"
 
     if wr is not None and wr <= 0 and not g.get("sells") and not (g.get("realisedUsd") or 0):
-        return (f"Win rate <b>N/A</b> <i>— no closed trades yet"
+        return ("Win rate <b>N/A</b> <i>— no closed trades yet"
                 + (f" across {tokens} tokens" if tokens else "") + "</i>")
 
     if wr is None and closed is not None:
@@ -1424,13 +1423,6 @@ def coordination_block(c: dict | None) -> list[str]:
     scope, rows, notes = coordination_rows(c)
     return [p for p in (section("⚡", "COORDINATION", rows, scope=scope),
                         folded(notes)) if p]
-
-
-def _wallet_lines(wallets: list[str], cap: int = 8) -> list[str]:
-    out = [f"<code>{esc(w)}</code>" for w in wallets[:cap]]
-    if len(wallets) > cap:
-        out.append(f"<i>…and {len(wallets) - cap} more</i>")
-    return out
 
 
 # Section 38: a wallet's ONE nickname (`data/nicknames`), installed here by
@@ -4584,24 +4576,6 @@ def followup(step: dict) -> str:
 _FOLLOWUP_WHO = {"whale": "Whale", "dormant_whale": "Dormant whale",
                  "dormant": "Dormant wallet", "fresh": "Fresh wallet",
                  "dormant_fresh": "Dormant fresh wallet"}
-
-
-def _worth_tail(read: dict) -> str:
-    """The non-exact half of a worth statement, for cards that print their own
-    label in front of it ("Net worth ...")."""
-    if read["kind"] == "empty":
-        return "<b>nothing</b> — <i>it holds no priced position right now</i>"
-    if read["kind"] == "unpriced":
-        n = read.get("unpriced") or 0
-        return (f"<i>unknown — it holds {n} token{'' if n == 1 else 's'} and "
-                "the explorer has a price for none of them</i>")
-    if read["kind"] == "floor":
-        held = " and ".join(read.get("parts") or []) or "what it holds"
-        return (f"<b>at least {money(read['usd'])}</b> <i>— {held} alone; "
-                "the price index would not value the rest</i>")
-    return ("<i>could not be priced</i>"
-            + (" <i>— the price index did not answer, not a reading of "
-               "zero</i>" if read.get("error") else ""))
 
 
 def worth_line(read: dict) -> str:

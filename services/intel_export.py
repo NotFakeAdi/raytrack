@@ -71,7 +71,7 @@ def export_markdown() -> str:
     """The whole intelligence digest, as one markdown document."""
     L: list[str] = []
     ts = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(_now()))
-    L += [f"# RayTrack intelligence export", "",
+    L += ["# RayTrack intelligence export", "",
           f"Read from the live store at **{ts}**. Read-only.", "",
           "This exists because the Railway volume filled up and data had to "
           "be removed from outside the database. Everything below is what "

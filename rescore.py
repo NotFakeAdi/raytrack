@@ -4,7 +4,7 @@ rewrite wallets.json, refresh the Helius webhook, and Telegram a diff.
     python rescore.py            # score + write + notify
     python rescore.py --dry-run  # score + report, change nothing
 """
-import json, sys, time, pathlib, collections, subprocess
+import json, sys, time, pathlib, collections
 import httpx
 from config import HELIUS_KEY, TELEGRAM_TOKEN, CHAT_IDS, QUOTE_MINTS, WALLETS_FILE
 

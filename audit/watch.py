@@ -543,15 +543,6 @@ async def backfill_gaps(mint: str, chat_id, limit: int = BACKFILL_BATCH) -> int:
     return filled
 
 
-def missing_gaps(mint: str, chat_id) -> int:
-    """How many rows still have nothing to sort on and have not been tried."""
-    entry = _db["tokens"].get(mint) or {}
-    alerted = entry.get("alerted") or {}
-    return sum(1 for r in dormant_buyers(mint, chat_id)
-               if not r["gapSec"]
-               and not (alerted.get(r["wallet"]) or {}).get("gapChecked"))
-
-
 # Only the rows a card actually shows. Reading a position is a signature walk
 # and a parse per wallet, so doing it for a hundred sleepers to print twelve of
 # them would be paying for eighty-eight answers nobody reads.

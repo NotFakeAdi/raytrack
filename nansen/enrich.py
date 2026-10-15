@@ -24,7 +24,7 @@ from data import engine
 from data.models import norm_address
 
 from . import contract as nc
-from . import facts, gate, pit
+from . import facts, gate
 
 # How many holders of one token may be labelled individually. The holder
 # endpoint returns labels for the whole page in ONE request, so this is only
@@ -466,75 +466,3 @@ async def token_flow(chain: str, token: str, *, timeframe: str = "1d",
 
 # ---------------------------------------------------------- historical ------
 
-async def historical_holders(chain: str, token: str, t0: int, *, budget=None,
-                             reason: str = BY_INVESTIGATION,
-                             limit: int = 100) -> dict:
-    """Top holders as of a past day, anchored STRICTLY BEFORE T0's day.
-
-    The anchor is chosen by `nansen.pit`, never here and never by the
-    caller. A transport or a call site picking an as-of date is how a
-    day-granular provider silently hands a second-granular dataset the
-    rest of T0's day.
-    """
-    tok = norm_address(chain, token)
-    ep = "historical_top_holders"
-    name = "nansen_historical_labeled_holder_share"
-
-    anchor = pit.as_of_for(t0)
-    if anchor.get("state") != nc.AVAILABLE:
-        return {"state": nc.UNAVAILABLE, "requested": False,
-                "answered_by": "refused", "why": anchor.get("why")}
-    as_of = anchor["as_of_date"]
-    if not pit.covered(chain, as_of):
-        return {"state": nc.UNAVAILABLE, "requested": False,
-                "answered_by": "refused",
-                "why": f"Nansen has no {chain} data on {as_of} (coverage "
-                       f"begins {nc.COVERAGE_FROM.get(chain)}), and an empty "
-                       f"answer would read as nobody holding it"}
-
-    row, is_fresh = _stored(chain, tok, name, ep, as_of_date=as_of)
-    if row and is_fresh:
-        return {"state": row["data_state"], "requested": False,
-                "answered_by": "stored", "as_of_date": as_of,
-                "value": row.get("value"), "sample": row.get("sample"),
-                "staleness_s": row.get("staleness_s"),
-                "why": "a reconstructed past day, which cannot change"}
-
-    refused = gate.may_spend(ep, chain, budget)
-    if refused:
-        return {**refused, "requested": False, "answered_by": "refused"}
-
-    from providers import nansen as api
-    t = time.time()
-    res = await api.historical_top_holders(chain, tok, as_of, limit=limit,
-                                           priority=PRIORITY.get(reason, 6))
-    ms = int((time.time() - t) * 1000)
-    meta = res.meta or {}
-    credits = meta.get("credits")
-    facts.record_call(ep, chain=chain, subject=tok, state=res.state,
-                      http_status=res.status, latency_ms=ms, credits=credits,
-                      request_id=meta.get("request_id"), cached=res.cached,
-                      why=res.why)
-    if budget is not None:
-        (budget.note_cache_hit(ep) if res.cached
-         else budget.note_spend(ep, credits))
-    if not res.ok:
-        return {"state": nc.ERROR if res.state == "failed" else nc.UNAVAILABLE,
-                "requested": True, "answered_by": "provider", "why": res.why}
-
-    rows = [r for r in api.rows(res) if isinstance(r, dict)]
-    got = summarise_holders(chain, rows)
-    facts.put(chain, "token", tok, name, endpoint=ep,
-              state=nc.AVAILABLE if rows else nc.UNKNOWN,
-              value=got["labeled_share"], sample=got["sample"],
-              payload=got["labels"], as_of_date=as_of,
-              requested_as_of_ts=int(t0),
-              provider_reference_ts=anchor["anchor_end_ts"],
-              staleness_s=anchor["staleness_s"], credits=credits,
-              request_id=meta.get("request_id"))
-    return {"state": nc.AVAILABLE if rows else nc.UNKNOWN, "requested": True,
-            "answered_by": "provider", "as_of_date": as_of, **got,
-            "staleness_s": anchor["staleness_s"],
-            "anchor_note": nc.PIT_DAY_GRANULARITY_NOTE,
-            "why": (nc.NOTHING_FOUND_IS_NOT_A_FINDING if not rows
-                    else f"holders reconstructed as of {as_of}")}

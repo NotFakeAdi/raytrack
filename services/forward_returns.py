@@ -440,8 +440,8 @@ def entry_timing(age_sec, mfe_pct, samples_24h, *,
                          f"{EARLY_MOVE_X:g}x the entry — it bought before "
                          f"most of the move")
     if mfe_pct < LATE_MFE_PCT:
-        return "LATE", ((f"move: no candle high more than " if candles else
-                         f"move: nothing sampled more than ")
+        return "LATE", (("move: no candle high more than " if candles else
+                         "move: nothing sampled more than ")
                         + f"+{LATE_MFE_PCT:g}% above the entry in 24h — it "
                         f"bought at or near the top of what followed")
     return "MID", (f"move: the {peak} was +{LATE_MFE_PCT:g}% to "

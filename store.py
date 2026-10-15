@@ -58,16 +58,6 @@ def remove(address: str) -> tuple[bool, str]:
         return True, f"removed ({tier}-tier)"
 
 
-def set_tier(address: str, tier: str) -> tuple[bool, str]:
-    with _lock:
-        all()
-        if address not in _cache:
-            return False, "not tracked"
-        _cache[address]["tier"] = tier.upper()
-        _flush()
-        return True, f"moved to {tier.upper()}-tier"
-
-
 def get(address: str) -> dict | None:
     return all().get(address)
 

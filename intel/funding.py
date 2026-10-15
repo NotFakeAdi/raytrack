@@ -154,24 +154,6 @@ def chain_to_root(chain: str, wallet: str, max_hops: int = 4) -> list[dict]:
     return out
 
 
-def common_funders(chain: str, wallets: list[str]) -> list[dict]:
-    """Funders shared by two or more of these wallets, exchanges excluded.
-
-    The exclusion happens in SQL rather than afterwards so a caller cannot
-    forget it. An exchange in this result is not a weak signal to be scored
-    down -- it is noise that would drown the real ones.
-    """
-    addrs = [norm_address(chain, w) for w in (wallets or []) if w]
-    if len(addrs) < 2:
-        return []
-    marks = ",".join("?" * len(addrs))
-    return engine.query(
-        f"SELECT src, COUNT(DISTINCT dst) AS n FROM funding_edges "
-        f"WHERE chain=? AND dst IN ({marks}) AND is_exchange=0 "
-        f"GROUP BY src HAVING COUNT(DISTINCT dst) > 1 ORDER BY n DESC",
-        (chain, *addrs))
-
-
 def siblings(chain: str, wallet: str, limit: int = 50) -> list[dict]:
     """Other wallets funded by this wallet's first funder.
 

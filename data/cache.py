@@ -227,13 +227,6 @@ def put(chain: str, source: str, kind: str, entity: str, payload,
     return bool(ok)
 
 
-def invalidate(chain: str, source: str, kind: str, entity: str) -> None:
-    k = _k(chain, source, kind, entity)
-    _hot.pop(k, None)
-    engine.execute("DELETE FROM cache_entries WHERE chain=? AND source=? AND "
-                   "kind=? AND entity=?", k, write=True)
-
-
 def sweep(limit: int = 5000) -> int:
     """Drop expired rows. Cheap, and only worth running occasionally.
 

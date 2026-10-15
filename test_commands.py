@@ -1,5 +1,5 @@
 """Command tests. Telegram calls are captured, not sent."""
-import asyncio, json, os, pathlib, shutil, tempfile
+import asyncio, os, pathlib, shutil, tempfile
 
 TMP = tempfile.mkdtemp(prefix="raytrack_test_")
 shutil.copy("wallets.json", pathlib.Path(TMP) / "wallets.json")
@@ -185,7 +185,7 @@ async def main():
     r = await run("/status", uid=STRANGER, chat=LOCKED)
     check("a locked room gets a lock notice, not the command",
           notice(r) and f"{a0 + b0}" not in r, r)
-    r = await run(f"/set min_buy_sol 9", uid=STRANGER, chat=LOCKED)
+    r = await run("/set min_buy_sol 9", uid=STRANGER, chat=LOCKED)
     check("and cannot change settings", notice(r) and "is now" not in r, r)
 
     # Buttons outlive access: a list button pressed in a locked room (an old

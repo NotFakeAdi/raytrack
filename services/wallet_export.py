@@ -373,7 +373,7 @@ def token_txt(bundle: dict) -> str:
               # row the honest answer is that nobody walked it. Printing
               # "open" there says the wallet is still holding, which is
               # exactly the sentence an export must not invent.
-              f"  Position closed:   "
+              "  Position closed:   "
               + (_stamp(pos.get("closed_ts")) if pos.get("closed_ts")
                  else ("still open" if pos else "unknown")),
               "",
@@ -1263,17 +1263,17 @@ def dormant_txt(bundle: dict) -> str:
               "",
               f"Historical Gap:      median {_days(r.get('gap_median_sec'))}, "
               f"max {_days(r.get('gap_max_sec'))}",
-              f"Gap vs its median:   "
+              "Gap vs its median:   "
               + (f"{r['gap_ratio']:.1f}x" if r.get("gap_ratio") is not None
                  else "unknown"),
-              f"Trades during gap:   "
+              "Trades during gap:   "
               + ("unknown" if r.get("trades_in_gap") is None
                  else str(r["trades_in_gap"])),
-              f"Active days (90d):   "
+              "Active days (90d):   "
               + ("unknown" if r.get("active_days_90d") is None
                  else str(r["active_days_90d"])),
               "",
-              f"First CA we hold:    "
+              "First CA we hold:    "
               + (f"${ca.get('symbol') or '?'} ({ca.get('token')}) "
                  f"{_day(ca.get('ts'))}" if ca else "unknown"),
               f"First trade we hold: {_stamp(tr.get('first_ts')) if tr.get('first_ts') else 'unknown'}",
@@ -1315,11 +1315,11 @@ def dormant_txt(bundle: dict) -> str:
                  if r.get("graded_positions") else ""),
               f"Trade Count:         {_num((tr or {}).get('n'))}",
               "",
-              f"Discovery Source:    "
+              "Discovery Source:    "
               + (", ".join(r.get("discovery_sources") or []) or "unknown"),
               f"Sightings:           {_num(r.get('discovery_count'))} across "
               f"{_num(r.get('unique_tokens'))} token(s)",
-              f"Connections:         "
+              "Connections:         "
               + (f"{len(r['connections'])} non-CEX"
                  if r.get("connections") else "none recorded"),
               f"Data Quality:        {r.get('wallet_data_quality') or r.get('data_quality') or 'unknown'}",

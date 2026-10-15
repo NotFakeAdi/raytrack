@@ -17,7 +17,6 @@ from __future__ import annotations
 import os
 from fastapi import APIRouter, Header, HTTPException, Query
 
-from data.repo import safe
 from nansen import contract as nc
 from nansen import facts, gate, reconcile, worker
 

@@ -19,7 +19,7 @@ that rule for the older routes.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Body, Header
+from fastapi import APIRouter, Header
 
 from data import universe as U
 

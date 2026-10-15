@@ -127,7 +127,6 @@ API = "https://api.telegram.org/bot{}/{}"
 # glossary is a message nobody reads the middle of.
 
 
-
 # What went wrong, as something a caller can branch on. §22.
 #
 # Every Telegram failure used to arrive as `{"ok": False}` and a print, so a
@@ -668,33 +667,6 @@ def _scope_title(scope, uid) -> str | None:
         if str(c.get("id")) == str(scope):
             return c.get("title") or c.get("name") or "a group"
     return "a group"
-
-
-async def _private(client, chat: dict, uid, text: str, kb: dict | None,
-                   mid=None, *, ack: str = "👤 <i>Sent to you privately.</i>") -> None:
-    """Show a personal screen to its owner and nobody else.
-
-    In a group, a reply is seen by every member -- the wallet, its name and
-    its state included -- so a personal screen goes to the owner's DM. If the
-    owner has never opened a DM with the bot, Telegram refuses, and the group
-    is told only that the list is private, with a link to open the DM.
-    """
-    if chat.get("type") == "private" or not uid:
-        await reply(client, chat.get("id"), text, mid, markup=kb)
-        return
-    r = await tg(client, "sendMessage", chat_id=uid, text=text,
-                 parse_mode="HTML", disable_web_page_preview=True,
-                 reply_markup=kb or {"inline_keyboard": []})
-    if (r or {}).get("ok"):
-        await reply(client, chat.get("id"), ack, mid)
-        return
-    link = (f"https://t.me/{config.BOT_USERNAME}?start=tw_{chat.get('id')}"
-            if config.BOT_USERNAME else None)
-    await reply(client, chat.get("id"),
-                "👤 <b>Tracked wallets are private.</b>" + NL2
-                + "<i>Open a DM with me once, then it works from here.</i>", mid,
-                markup=({"inline_keyboard": [[{"text": "💬 Open DM", "url": link}]]}
-                        if link else None))
 
 
 async def _resync_if_changed(client, before: set) -> None:
@@ -1330,20 +1302,6 @@ def _known_commands() -> tuple:
 
 
 KNOWN = _known_commands()
-
-
-def _set_nickname(address: str, name, *, by: str) -> bool:
-    """The one store's writer (`data/nicknames.set`); True when the name
-    CHANGED. False without a store: the bot runs with `data/` absent, and a
-    name is never worth a crash."""
-    try:
-        from data import nicknames as _nicknames
-        before = _nicknames.get(address)
-        return (bool(_nicknames.set(address, name, by=by))
-                and _nicknames.get(address) != before)
-    except Exception as e:                                   # noqa: BLE001
-        print("[nick]", type(e).__name__, str(e)[:100])
-        return False
 
 
 def _nick_usage() -> str:
@@ -2187,7 +2145,6 @@ def _lockdown_reach() -> int:
         if not (config.CHAT_IDS and cid in config.CHAT_IDS):
             n += 1
     return n
-
 
 
 def _leaving_card(room: str, at: int, asked: int | None) -> tuple[str, dict]:

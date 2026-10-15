@@ -25,7 +25,6 @@ import config, db, alerts, enrich, store, commands
 import personal
 import trackprefs
 import flows
-import trackprefs
 
 # Before anything can log: every secret in the environment is masked out of
 # stdout and stderr (see audit/redact.install_log_redaction).

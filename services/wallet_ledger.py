@@ -2368,7 +2368,6 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
             market.update(market_map(book["chain"], missing) or {})
         except Exception:                                    # noqa: BLE001
             pass
-    live = age is not None and age <= PRICE_LIVE
     usable = age is not None and age <= PRICE_USABLE
     src = meta.get("source") or "a balance read"
     rows, seen = [], set()

@@ -231,7 +231,6 @@ def assess(recent_ts: list[int], entry_ts: int, *,
         return out
 
     median = s["median_gap_sec"] or 0
-    p75 = s["p75_gap_sec"] or 0
     longest = s["max_gap_sec"] or 0
     ratio = (gap / median) if median else None
     out["ratio"] = round(ratio, 2) if ratio else None

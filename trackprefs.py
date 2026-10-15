@@ -65,10 +65,6 @@ def prefs(chat_id) -> dict:
     return {**_default(chat_id), **_db.get(str(chat_id), {})}
 
 
-def is_onboarded(chat_id) -> bool:
-    return prefs(chat_id).get("onboarded", False)
-
-
 def wants_alerts(chat_id) -> bool:
     p = prefs(chat_id)
     return bool(p.get("alerts")) and p.get("onboarded")
@@ -94,18 +90,6 @@ def set_prefs(chat_id, **fields) -> dict:
     _db[str(chat_id)] = row
     _save()
     return prefs(chat_id)
-
-
-def onboard(chat_id, keep: bool, alerts: bool, seed: list[str]) -> dict:
-    """Answer the question asked when a chat first unlocks.
-
-    keep=False starts the room empty rather than deleting anything: the wallets
-    are shared, and one room clearing its own list must not take them away from
-    another.
-    """
-    return set_prefs(chat_id, onboarded=True, alerts=alerts,
-                     mode=ALL if keep else CUSTOM,
-                     wallets=[] if keep else list(seed or []))
 
 
 def follow(chat_id, wallet: str) -> bool:
@@ -137,10 +121,6 @@ def unfollow(chat_id, wallet: str, everything: list[str]) -> bool:
     wallets.remove(wallet)
     set_prefs(chat_id, mode=CUSTOM, wallets=wallets)
     return True
-
-
-def chats_following(wallet: str, chat_ids) -> list:
-    return [c for c in chat_ids if follows(c, wallet)]
 
 
 def touched(chat_id) -> float:

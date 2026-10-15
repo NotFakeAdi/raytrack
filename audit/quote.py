@@ -24,7 +24,7 @@ import httpx
 from . import evm as _evm
 from .helius import Helius
 from .market import jupiter_holders, market_for
-from .solana import SolanaAdapter, exclusion_kind
+from .solana import exclusion_kind
 
 COUNT_PAGES = 3        # 3,000 token accounts, purely to count holders
 COUNT_BUDGET = 4.0     # seconds; a bigger token just reports a floor
@@ -191,7 +191,6 @@ async def _chain(mint: str, client=None) -> dict:
     """
     out: dict = {}
     async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
-        sol = SolanaAdapter(h)
 
         # The holder COUNT is a different question from the concentration and
         # answered by paging, a call per thousand holders. Capped hard and

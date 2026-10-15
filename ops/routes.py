@@ -142,11 +142,6 @@ def static_routes() -> list[dict]:
             if p["path"] not in dyn and ":" not in p["path"]]
 
 
-def detail_routes() -> list[dict]:
-    """Parameterised routes. Visiting one needs a fixture (§20)."""
-    return [r for r in routed() if r["dynamic"]]
-
-
 def qa_targets(max_routes: int | None = None) -> list[dict]:
     """What a QA pass should visit: every static page, plus its tabs.
 

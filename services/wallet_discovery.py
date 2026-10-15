@@ -2133,18 +2133,6 @@ def _watch_wallets(chain: str | None) -> dict:
     return out
 
 
-def _good_and_judged(pairs: list) -> tuple[dict, set]:
-    """({(chain, wallet): roster label} for the wallets on the good-wallet
-    roster, {(chain, wallet)} with a stored verdict) -- two batched reads,
-    the roster table itself rather than a re-reading of the verdicts, so
-    the Good count here is the Good wallets tab's."""
-    vs = _verdict_states(pairs)
-    good = {k: v["verdict_label"] for k, v in vs.items()
-            if v["verdict_state"] == GOOD}
-    judged = {k for k, v in vs.items() if v["verdict_state"] != NOT_JUDGED}
-    return good, judged
-
-
 #: The verdict fields every found-wallet surface carries (`_verdict_states`).
 VERDICT_FIELDS = ("verdict_state", "verdict_label", "verdict_reason",
                   "verdict_warnings", "evidence_state", "data_confidence",

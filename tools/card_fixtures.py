@@ -471,7 +471,6 @@ def tracked_received(case: str, *, room=DM_ROOM,
     it. `verdict` stands in for the stored verdict row `received_card`
     reads."""
     import alerts
-    from audit import cardkit
     now = int(time.time())
     tok = {**BOCCA_TOK, "mint": BOCCA}
     kw = dict(sig=SIG, at=now, verdict=INCONSISTENT)

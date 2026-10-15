@@ -206,12 +206,6 @@ def compare(ctx_a: dict, ctx_b: dict, relationship: dict) -> str | None:
         "common ownership.", merged, kind="compare", deep=True)
 
 
-def explain_unusual(ctx: dict, note: str) -> str | None:
-    return ask(f"Something unusual was flagged: {note}. Explain what it might "
-               f"mean, and what would be needed to be sure.",
-               ctx, kind="unusual", deep=True)
-
-
 def health() -> dict:
     """What /health and the dashboard report about the model layer."""
     return {"configured": configured(),

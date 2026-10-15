@@ -30,7 +30,6 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
 
 CALLS = {"helius": 0, "errors": 0}
 

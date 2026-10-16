@@ -38326,6 +38326,60 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
           True)
 
 
+def test_owner_rescan_all_walks_top_traders_and_every_trader_it_walks_gets_read():
+    """Owner, 2026-10-16, on "Rescan all · 68": "make sure it goes through
+    the top traders as well to find good wallets apart from searching
+    notable wallets". It did walk them (a RESCAN run asks a walk queued
+    behind every person's), but 68 walks x 30 traders went into a history
+    line of 300 sized for the shared key's 40 pages an hour, and each walk's
+    traders evicted the last walk's unread ones -- most never judged. The
+    line scales with the hour's allowance, and a bulk walk waits until the
+    line has room for its whole pool."""
+    import inspect
+    import os
+    from services import top_traders_queue as TTQ
+    from services import wallet_backfill as WB
+    from services import wallet_discovery as WD
+    src = inspect.getsource(WD.run_pipeline)
+    check("a Rescan-all run asks for the token's top traders",
+          'elif source in ("DASHBOARD", RESCAN_SOURCE):' in src, True)
+    keep = os.environ.get("BACKFILL_SOLANA_PAGES_PER_HOUR")
+    try:
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "40"
+        shared = WB.scan_line_max()
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "120"
+        dedicated = WB.scan_line_max()
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "10"
+        slow = WB.scan_line_max()
+    finally:
+        if keep is None:
+            os.environ.pop("BACKFILL_SOLANA_PAGES_PER_HOUR", None)
+        else:
+            os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = keep
+    check("the line holds about a day of reads at the key's rate, never less than before",
+          (shared, dedicated, slow),
+          (WB.SCAN_LINE_MAX, WB.SCAN_LINE_MAX * 3, WB.SCAN_LINE_MAX))
+    keep_w, keep_m = WB.scan_line_waiting, WB.scan_line_max
+    try:
+        WB.scan_line_max = lambda: 900
+        WB.scan_line_waiting = lambda: 880
+        full = TTQ.bulk_room({"origin": TTQ.RESCAN, "pool": {"size": 30}})
+        WB.scan_line_waiting = lambda: 860
+        room = TTQ.bulk_room({"origin": TTQ.RESCAN, "pool": {"size": 30}})
+        wide = TTQ.bulk_room({"origin": TTQ.RESCAN, "pool": '{"size": 100}'})
+        def boom():
+            raise RuntimeError("store refused")
+        WB.scan_line_waiting = boom
+        broken = TTQ.bulk_room({"origin": TTQ.RESCAN})
+    finally:
+        WB.scan_line_waiting, WB.scan_line_max = keep_w, keep_m
+    check("a bulk walk waits until its whole pool fits; our own error never holds it",
+          (full, room, wide, broken), (False, True, False, True))
+    body = inspect.getsource(TTQ.claim_next)
+    check("the claim asks for room before a bulk walk starts",
+          'in BULK_ORIGINS and not bulk_room(row):' in body, True)
+
+
 def test_owner_discovery_result_fills_its_empty_right_column_with_the_live_chart():
     """Owner, 2026-10-16, on a scan's result ($Nihilism, 0 good of 6 judged):
     "do something of the gap on the right side ... it is empty, either fill

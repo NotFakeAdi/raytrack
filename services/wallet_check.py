@@ -311,7 +311,7 @@ def status(now: int | None = None) -> dict:
         "history": {
             "queued": None if queued is None else int(queued),
             "scan_line_waiting": bf.scan_line_waiting(),
-            "scan_line_max": bf.SCAN_LINE_MAX,
+            "scan_line_max": bf.scan_line_max(),
             "observed_never_read": None if never is None else int(never),
         },
         "counts": {

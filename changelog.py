@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.475",
+        "headline": "Rescan all: every top trader it walks now gets read and judged",
+        "fixed": [
+            "Rescan all already walked each Solana contract's top 30 traders as well as its notable holders. But those traders waited in a history-read line of 300 wallets, sized for the old read speed. 68 contracts are about 2,000 traders, so each walk's traders pushed the previous walk's unread ones out, and most were never judged.",
+            "The line now matches the read speed: 900 with the second Helius key. A Rescan-all walk also waits until the line has room for its whole list of traders, so none of them is pushed out.",
+        ],
+        "known": [
+            "The job takes longer: walks wait for room while the line drains at about 120 pages an hour. Ethereum, Base and BNB contracts are rescanned for holders only; top-trader walks are Solana-only.",
+        ],
+    },
+    {
         "version": "2026.09.25.474",
         "headline": "Discovery: a live chart of the coin fills the empty right side of a scan's result",
         "changed": [

@@ -344,11 +344,22 @@ def _strip_winner(reason) -> str:
 
 def _line_full_why(winner: bool, tail: str) -> str:
     if winner:
-        return (f"the scan line is full ({SCAN_LINE_MAX} waiting) and no "
+        return (f"the scan line is full ({scan_line_max()} waiting) and no "
                 f"other winner walk's unread wallet can make room -- a walk "
                 f"nobody asked for never pushes out a person's scan; {tail}")
-    return (f"the scan line is full ({SCAN_LINE_MAX} waiting) and every one "
+    return (f"the scan line is full ({scan_line_max()} waiting) and every one "
             f"of them has been read before or is tracked; {tail}")
+
+
+def scan_line_max() -> int:
+    """The line's ceiling at THIS key's rate: SCAN_LINE_MAX is about a day of
+    reads at 40 pages an hour, so it scales with the hour's allowance (300
+    shared, 900 with HELIUS_BACKFILL_API_KEY's 120). Owner, 2026-10-16, on
+    Rescan all: "make sure it goes through the top traders as well" -- 68
+    contracts' walks are ~2,000 traders, and a line sized for the shared
+    key's rate turned most of them away before they were ever judged."""
+    return max(SCAN_LINE_MAX,
+               SCAN_LINE_MAX * solana_background_pages_per_hour() // 40)
 
 
 @safe(0)
@@ -375,7 +386,7 @@ def _make_scan_room(*, winner: bool = False) -> bool:
     repeats the never-run guard, so a row the worker claimed in between is
     left alone and the next candidate is tried.
     """
-    if scan_line_waiting() < SCAN_LINE_MAX:
+    if scan_line_waiting() < scan_line_max():
         return True
     if _drop_oldest(only_winner=True):
         return True
@@ -3609,7 +3620,7 @@ def metrics(window: int = 86400) -> dict:
         "waiting_by_tier": by_tier,
         # The scan line and its ceiling. `dropped_since_start` counts
         # never-read scan rows taken off a full line by this process.
-        "scan_line": {"waiting": scan_line_waiting(), "max": SCAN_LINE_MAX,
+        "scan_line": {"waiting": scan_line_waiting(), "max": scan_line_max(),
                       "dropped_since_start": _scan_line["dropped"],
                       # Of those, winner walks' rows (nobody asked for
                       # them; they go first, `_make_scan_room`).

@@ -228,6 +228,27 @@ def position(row: dict) -> int:
         (QUEUED, RESCAN, *args), default=0) or 0)
 
 
+def bulk_room(row: dict) -> bool:
+    """Can a BULK (Rescan-all) walk start without its traders pushing other
+    unread wallets out of the history-read line? Owner, 2026-10-16: "make
+    sure it goes through the top traders as well to find good wallets" --
+    68 contracts x 30 traders went into a line of 300, and each walk's
+    traders evicted the last walk's before any was read, so most were never
+    judged. A bulk walk now waits until the line has room for its whole
+    pool (`wallet_backfill.scan_line_max`); the job takes longer, and every
+    trader it walks is read. A read that fails says yes: a walk is never
+    held back on our own error."""
+    try:
+        from services import top_traders as TT
+        from services import wallet_backfill as bf
+        p = row.get("pool")
+        p = engine.decode(p) if p is not None and not isinstance(p, dict) else p
+        need = TT.pool_size(p if isinstance(p, dict) else None)
+        return bf.scan_line_waiting() + need <= bf.scan_line_max()
+    except Exception:                                        # noqa: BLE001
+        return True
+
+
 @safe(None)
 def claim_next() -> dict | None:
     """The oldest QUEUED request, marked RUNNING by a CONDITIONAL update:
@@ -239,6 +260,10 @@ def claim_next() -> dict | None:
                      "ELSE 0 END, requested_at, id LIMIT 1",
                      (QUEUED, RESCAN))
     if not row:
+        return None
+    if (row.get("origin") or "") in BULK_ORIGINS and not bulk_room(row):
+        # Every person's ask sorts first, so nothing is waiting behind it;
+        # the next drain (a walk ending, the alpha loop, a kick) asks again.
         return None
     took = engine.affected(
         "UPDATE top_traders_requests SET state=?, started_at=? "

@@ -164,6 +164,13 @@ loud when nothing can go. A dropped wallet reads "not read", which is
 true. `/health` providers.backfill `scan_line` = {waiting, max,
 dropped_since_start, dropped_winner_rows_since_start}. Unbounded, this
 exemption is the 589 -> 840 blow-up the cap was built to stop.
+**The line scales with the key, and a bulk walk waits for room** (owner,
+2026-10-16, Rescan all · 68: "make sure it goes through the top traders").
+`scan_line_max()` = SCAN_LINE_MAX x the hour's allowance / 40 (900 with
+`HELIUS_BACKFILL_API_KEY`); every reader of the ceiling calls it, never the
+constant. `top_traders_queue.claim_next` starts a BULK (Rescan-all) walk
+only when `bulk_room` -- the line has room for its whole pool -- or each
+walk's traders evicted the previous walk's unread ones.
 **A WINNER walk's traders are behind every person (the "more wallets"
 review).** `top_traders.adopt` passes `request(winner=True)` for a walk
 asked from `top_traders_queue.WINNER`: the row's `reason` starts

@@ -9734,7 +9734,11 @@ def test_a_missing_sleep_length_is_recoverable_not_a_shrug():
           "silent for 3 months" in by["Wnew"]["why"][0], True)
 
     text, kb = render.dormant_card("ZCAT", MINT, rows)
-    check("and printed on the card", "silent for 3 months before this" in text, True)
+    # Owner, 2026-10-16 ("so ugly"): the row's own lines say the sleep and
+    # the last active date, so the "silent for ..." sentence is not repeated.
+    check("the sleep sentence is not repeated under the row",
+          ("silent for 3 months before this" in text, "<b>3 months</b> asleep" in text),
+          (False, True))
     check("but not the size line, which the row already says",
           "$412,000" in text, False)
 
@@ -38320,6 +38324,46 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
     check("the list button attaches the win rates before rendering",
           "await _attach_win_rates(result)\n        for i, page in enumerate(full_list(result)):" in src,
           True)
+
+
+def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():
+    """Owner, 2026-10-16, on /dormantlist for $Dacity: "so ugly ... it looks
+    so packed up ... a proper format of cards, better designing and
+    interpretation of the information". Thirteen wallets sat in ONE quote,
+    each with a "silent for ... last active" sentence repeating the row with
+    a different clock (14:07 vs 14:21). Now: a summary of what the sleepers
+    did -- counts over the rows that carry each fact, bags over the bags
+    READ -- then one quote per wallet: the sleep and the size, when, what it
+    did, the bag, the address."""
+    import re
+    import time
+    from audit import render
+    now = int(time.time())
+    D = 86400
+    rows = [{"wallet": "Aaaa" + "a" * 40, "gapSec": 700 * D, "wokeSec": 840,
+             "at": now - 3600, "buyUsd": 600, "buys": 1, "checked": 1,
+             "why": ["silent for 2 years before this — last active Dec 29 2024, 14:21 UTC"]},
+            {"wallet": "Bbbb" + "b" * 40, "gapSec": 54 * D, "wokeSec": 20,
+             "at": now - 7200, "buyUsd": 400, "buys": 2, "checked": 1,
+             "posAt": now, "posBuys": 2, "costUsd": 400, "bagUsd": 900.0},
+            {"wallet": "Cccc" + "c" * 40, "gapSec": 40 * D, "at": now - 900,
+             "buyUsd": 1000, "buys": 1, "checked": 1}]
+    text, _ = render.dormant_card("DAC", "Mint" + "m" * 40, rows,
+                                  since=now - 86400, chain="solana")
+    check("the summary says what they did, counted honestly",
+          ("<b>3</b> woke up for this · <b>$2.0k</b> bought" in text,
+           "<b>1</b> asleep over a year · <b>2</b> over a month" in text,
+           "<b>1</b> moved within the hour before buying" in text,
+           "<b>1</b> bought again since" in text,
+           "Of <b>1</b> bag read: <b>1</b> holding · <b>0</b> sold out" in text),
+          (True, True, True, True, True))
+    check("one summary box, then one box per wallet, numbered",
+          (text.count("<blockquote>"),
+           len(re.findall(r"(?m)^<blockquote>\d+\. ", text))), (4, 3))
+    check("the sleep sentence is not repeated under its row",
+          "silent for 2 years" in text, False)
+    check("last active is a date, the buy a time, never both clocks",
+          ("last active " in text, "14:21" in text), (True, False))
 
 
 def test_owner_baobao_never_went_5x_a_fill_under_the_market_is_not_a_multiple():

@@ -3012,8 +3012,42 @@ def dormant_card(symbol, mint: str, rows: list[dict],
     # already been read for and had no gap to give is answered, not pending,
     # and offering to go and read it again is offering to buy the same nothing.
     blank = sum(1 for r in rows if not r["gapSec"] and not r.get("checked"))
-    top = [f"<b>{len(rows)}</b> woke up for this, longest sleep first"
-           + (f" · since {_when(since)}" if since else "")]
+    # THE SUMMARY (owner, 2026-10-16, /dormantlist: "it looks so packed up
+    # ... a proper format of cards, better designing and interpretation of
+    # the information"). What the sleepers did, as counts in ONE box before
+    # the list (the top block stays the head and the count: S5). Each count
+    # takes only the rows that carry its fact: an unread sleep or an unread
+    # bag is left out of it, never counted as a no.
+    total_in = sum(r.get("buyUsd") or 0 for r in rows)
+    top = [f"<b>{len(rows)}</b> woke up for this"
+           + (f" · <b>{money(total_in)}</b> bought" if total_in else "")]
+    summary = []
+    year = sum(1 for r in rows if (r.get("gapSec") or 0) >= 365 * 86400)
+    month = sum(1 for r in rows
+                if 30 * 86400 <= (r.get("gapSec") or 0) < 365 * 86400)
+    if year or month:
+        summary.append(" · ".join(p for p in (
+            f"<b>{year}</b> asleep over a year" if year else "",
+            (f"<b>{month}</b> over a month" if year else
+             f"<b>{month}</b> asleep over a month") if month else "") if p))
+    # "moved N before buying": its first move after the sleep came minutes
+    # before the buy -- it woke up FOR this token. Under the judge's own
+    # threshold the buy was the first move, which says nothing extra.
+    quick = sum(1 for r in rows
+                if WOKE_MIN_SEC <= (r.get("wokeSec") or 0) <= 3600)
+    if quick:
+        summary.append(f"<b>{quick}</b> moved within the hour before buying")
+    again = sum(1 for r in rows if (r.get("buys") or 1) > 1)
+    if again:
+        summary.append(f"<b>{again}</b> bought again since")
+    # Over the bags READ, and said so: "1 holding" of 13 would read as
+    # twelve that sold.
+    held = [r for r in rows if r.get("posAt") and r.get("bagUsd") is not None]
+    if held:
+        holding = sum(1 for r in held if r["bagUsd"] > 0)
+        summary.append(f"Of <b>{len(held)}</b> bag{'' if len(held) == 1 else 's'} "
+                   f"read: <b>{holding}</b> holding · "
+                   f"<b>{len(held) - holding}</b> sold out")
     if blank:
         # Say what happened, rather than printing a blank at somebody twenty
         # seven times. The sleep length is still readable off the chain, and
@@ -3036,54 +3070,71 @@ def dormant_card(symbol, mint: str, rows: list[dict],
                        else "<b>asleep</b> <i>· length not yet read back</i>"))
         e = [f"{i}. {slept}"
              + (f" · bought <b>{money(r['buyUsd'])}</b>" if r.get("buyUsd") else "")]
-        bits = []
-        if (r.get("wokeSec") or 0) >= WOKE_MIN_SEC:
-            # The funding hop, gated on the judge's own threshold and worded
-            # in the judge's own units, because this line and the quote under
-            # it are the same claim: `_left` floored everything under two
-            # minutes to "1m", and 57 of 58 $ASTEROID rows claimed "moved 1m
-            # before buying" over a reasons block that said nothing of it.
-            bits.append(f"moved {_span_words(r['wokeSec'])} before buying")
-        if r.get("at"):
-            bits.append(f"bought {_when(r['at'])}")
-        # The times a dormant entry is about, in time order: when it was last
-        # active (the buy, less the wake delay, less the gap -- the gap is
-        # measured to before it woke), when it moved, when it bought; then
-        # how many buys since.
+        # WHEN: last active (a date -- the clock of a two-year-old trade is
+        # noise; the buy, less the wake delay, less the gap, which is
+        # measured to before it woke), then when it bought.
+        when = []
         if r.get("at") and r.get("gapSec"):
-            bits.insert(0, "last active " + _when(r["at"] - (r.get("wokeSec") or 0)
-                                                  - r["gapSec"]))
+            when.append("last active " + cardkit.day(
+                r["at"] - (r.get("wokeSec") or 0) - r["gapSec"]))
+        if r.get("at"):
+            when.append(f"bought {_when(r['at']).replace(' UTC', '')}")
+        if when:
+            e.append("<i>" + " · ".join(when) + "</i>")
+        # WHAT IT DID: the funding hop, gated on the judge's own threshold
+        # and worded in the judge's own units, because this line and the
+        # judge's quote are the same claim (`_left` floored everything under
+        # two minutes to "1m", and 57 of 58 $ASTEROID rows claimed "moved 1m
+        # before buying"); and the buys since.
+        did = []
+        if (r.get("wokeSec") or 0) >= WOKE_MIN_SEC:
+            did.append(f"moved {_span_words(r['wokeSec'])} before buying")
         if (r.get("buys") or 1) > 1:
-            bits.append(f"{r['buys']} buys since")
-        if bits:
-            e.append("<i>" + " · ".join(bits) + "</i>")
+            did.append(f"{r['buys']} buys since")
+        if did:
+            e.append("<i>" + " · ".join(did) + "</i>")
         # Where the wallet stands on this token: what it paid, what the bag is
         # worth now, and everything realised and on paper added together. The
         # sleep says who woke up; this says whether they were right.
         if pos := _dormant_position(r):
             e.append(pos)
-        # What the alert itself said, when it was kept -- ONE reason, and not
-        # the size line the bag already says. The bot already wrote this
-        # sentence once; rebuilding a worse one from the parts was the bug.
-        for why in (r.get("why") or [])[:2]:
-            if why and not why.startswith("wallet holds"):
+        # What the alert itself said, when it adds something -- not the size
+        # line the bag already says, not "silent for N ... last active" and
+        # not "woke up N before the buy": the lines above say those (the
+        # quote's clock disagreed with them by minutes, 14:07 vs 14:21).
+        for why in (r.get("why") or [])[:3]:
+            if why and not why.startswith(("wallet holds", "silent for",
+                                           "woke up")):
                 e.append(f"<i>“{esc(why)}”</i>")
                 break
         name = nickname(r["wallet"])
         e.append((f"{esc(name)} " if name else "") + f"<code>{esc(r['wallet'])}</code>")
         entries.append(e)
+    # ONE BOX PER WALLET: thirteen wallets in one quote read as one wall of
+    # text; two boxes keep a blank line between them (`cardkit.card`).
     # Measured before it is boxed, not trimmed after: `fit` is the safety net
     # that stops a broken card reaching Telegram; counting here is what lets
     # the card say honestly how many wallets it left out (twelve rows once
     # came to 4,096 characters exactly, and the cut card was refused whole).
+    kept, used = [], 0
+    for e in entries:
+        cost = sum(len(x) + 1 for x in e) + len("<blockquote></blockquote>") + 1
+        if kept and (used + cost > ROOM - 900 or len(kept) >= cardkit.LIST_BOXES):
+            break
+        kept.append(e)
+        used += cost
+    left = len(rows) - len(kept)
     return (cardkit.card(
         cardkit.head("dormant", str(len(rows)), tag="DORMANT BUYERS",
                      slot_html=slot),
         top=top,
-        panel_html=cardkit.panel(*_bounded(entries, ROOM - 700,
-                                           "more, the longest asleep are "
-                                           "shown first", total=len(rows))),
-        foot=[cardkit.ca(mint)], budget=cardkit.PANEL, name="dormant_card"),
+        panel_html=cardkit.panel(*summary),
+        sections=[cardkit.panel(*e) for e in kept],
+        foot=([f"<i>and {left} more, the longest asleep are shown first</i>"]
+              if left > 0 else []) + [cardkit.ca(mint)]
+             + ([_kit_meta(f"since {_when(since)}", "longest asleep first")]
+                if since else []),
+        budget=cardkit.LIST, name="dormant_card"),
         dormant_keyboard(mint, blank))
 
 

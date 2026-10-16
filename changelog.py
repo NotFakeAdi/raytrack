@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.473",
+        "headline": "/dormantlist redesigned: what the sleepers did, then one box per wallet",
+        "changed": [
+            "The card opens with a summary of what the dormant buyers did: how many woke up and how much they bought in total, how many slept over a year or a month, how many moved within the hour before buying, how many bought again, and, of the positions read, how many still hold.",
+            "Each wallet is its own box: the sleep and the buy size, when it was last active and when it bought, what it did (moved before buying, buys since), its position when read, then the address to copy.",
+            "The repeated \"silent for ... last active ...\" sentence is gone. It said the row again with a second clock that disagreed by minutes.",
+        ],
+        "known": [
+            "Holding and sold-out counts are over the positions read only, and the card says how many that is.",
+        ],
+    },
+    {
         "version": "2026.09.25.472",
         "headline": "A wallet that bought below the market no longer gets a fake \"5x since buy\"",
         "fixed": [

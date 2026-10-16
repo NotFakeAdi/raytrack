@@ -104,6 +104,12 @@ ALERT = Budget("alert", 9, 700, 1, 0, True)
 DIGEST = Budget("digest", 12, 1100, 1, 0, True)
 OPS = Budget("ops", 10, 1200, 1, 1)
 PANEL = Budget("panel", None, 3600, 6, 1)
+# A LIST reply: PANEL's size, one box per entry plus a summary box (owner,
+# 2026-10-16, /dormantlist: thirteen wallets in one quote "looks so packed
+# up"). LIST_BOXES bounds the entries a renderer boxes; the rest are "and N
+# more".
+LIST_BOXES = 12
+LIST = Budget("list", None, 3600, LIST_BOXES + 1, 1)
 # A tracked wallet's own trade (owner 2026-10-14, `trade_card`): no quote
 # box at all -- `exact` with zero quotes, so a panel creeping back fails.
 TRADE = Budget("trade", 10, 900, 0, 0, True)

@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.474",
+        "headline": "Discovery: a live chart of the coin fills the empty right side of a scan's result",
+        "changed": [
+            "The space under \"Good wallets from this play\" now holds a live chart of the coin: its market cap in 15-minute candles from GeckoTerminal, updating as it trades, with a link to the full chart. The column now ends level with the token and count cards."
+        ],
+        "known": [
+            "Your browser loads the chart and finds the coin's deepest pool, so it costs the bot nothing. If that lookup fails, the panel says so; Robinhood Chain coins get no chart."
+        ],
+    },
+    {
         "version": "2026.09.25.473",
         "headline": "/dormantlist redesigned: what the sleepers did, then one box per wallet",
         "changed": [

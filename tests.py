@@ -38326,6 +38326,34 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
           True)
 
 
+def test_owner_discovery_result_fills_its_empty_right_column_with_the_live_chart():
+    """Owner, 2026-10-16, on a scan's result ($Nihilism, 0 good of 6 judged):
+    "do something of the gap on the right side ... it is empty, either fill
+    or reformat", then "fill that space with the current chart of the coin
+    ... like realtime chart". The good panel is followed by GeckoTerminal's
+    live embed of the coin's deepest pool (found by the browser from
+    DexScreener's pairs list), stretched to end level with the side column.
+    The BROWSER does both: the dashboard calls no provider for it."""
+    import io
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    comp = page.split("function TokenChart(", 1)[1].split("\nfunction ", 1)[0]
+    check("the chart is GeckoTerminal's embed of the coin's deepest pool, no call of ours",
+          ("https://www.geckoterminal.com/" in comp, "embed=1" in comp, "<iframe" in comp,
+           "api.dexscreener.com/token-pairs/v1/" in comp,
+           "api.get" in comp, "useLive" in comp), (True, True, True, True, False, False))
+    check("a refused lookup is not 'no pool', and a chain neither charts draws nothing",
+          ("the pool lookup did not answer" in comp, "pool === null ?" in comp,
+           "if (!gt || !ds || !token) return null;" in comp, "robinhood" in comp),
+          (True, True, True, False))
+    check("it sits under the good panel in the result column",
+          "<TokenChart chain={run.chain} token={run.token}" in page, True)
+    check("the old wallet list there is gone", "WhereTheyStand" in page, False)
+    css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
+    check("the chart stretches to end level with the side column",
+          ("grid-template-rows: auto minmax(440px, 1fr);" in css,
+           ".token-chart > iframe { flex: 1;" in css), (True, True))
+
+
 def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():
     """Owner, 2026-10-16, on /dormantlist for $Dacity: "so ugly ... it looks
     so packed up ... a proper format of cards, better designing and

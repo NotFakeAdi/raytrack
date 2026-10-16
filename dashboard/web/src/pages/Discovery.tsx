@@ -2333,8 +2333,15 @@ export default function Discovery() {
               counts, every holder, the category tables, the top-traders
               table and their filters -- is one click away, collapsed. */}
           {run.wallet_check ? (
+            <>
             <PlayGoodWallets check={run.wallet_check} chain={run.chain} runId={run.id}
                              walk={isWalk(run)} />
+            {/* The column's empty half (owner, 2026-10-16): the coin's live
+                chart fills what the good panel leaves of it. */}
+            <TokenChart chain={run.chain} token={run.token}
+                        symbol={typeof run.token_context?.symbol === "string"
+                          ? run.token_context.symbol : null} />
+            </>
           ) : (
             <section className="card">
               <p className="muted small play-none">
@@ -3369,6 +3376,72 @@ function WinRates({ w, gm }: { w: DWallet; gm?: { win_rate: number | null; token
 
 /** One category's own evidence (hardening brief, Part 15). Only facts the
  *  scan read; a missing one says so. */
+/** The coin's LIVE chart, in the result's right column (owner, 2026-10-16:
+ *  the column sat empty under the good panel -- "fill that space with the
+ *  current chart of the coin ... like realtime chart"). GeckoTerminal's
+ *  embed of the coin's deepest pool: live, free, and no call of OURS -- the
+ *  BROWSER finds the pool (DexScreener's public pairs list, once per run
+ *  opened, never a poll) and loads the widget; the server spends nothing.
+ *  DexScreener's own embed was tried first and never left "Loading pair".
+ *  A refused lookup says so; "no pool listed" only when it answered empty;
+ *  a chain neither charts draws nothing. */
+const GT_SLUG: Record<string, string> = {
+  solana: "solana", ethereum: "eth", base: "base", bnb: "bsc",
+};
+const DS_CHAIN: Record<string, string> = {
+  solana: "solana", ethereum: "ethereum", base: "base", bnb: "bsc",
+};
+
+function TokenChart({ chain, token, symbol }: {
+  chain: string; token: string; symbol?: string | null;
+}) {
+  const gt = GT_SLUG[chain], ds = DS_CHAIN[chain];
+  // undefined = looking, null = the list answered with no pool.
+  const [pool, setPool] = useState<string | null | undefined>(undefined);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!gt || !ds || !token) return;
+    let gone = false;
+    setPool(undefined);
+    setFailed(false);
+    fetch(`https://api.dexscreener.com/token-pairs/v1/${ds}/${encodeURIComponent(token)}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((pairs: { pairAddress?: string; liquidity?: { usd?: number } }[]) => {
+        if (gone) return;
+        const best = (Array.isArray(pairs) ? pairs : []).filter((p) => p.pairAddress)
+          .sort((x, y) => (y.liquidity?.usd ?? 0) - (x.liquidity?.usd ?? 0))[0];
+        setPool(best?.pairAddress ?? null);
+      })
+      .catch(() => { if (!gone) setFailed(true); });
+    return () => { gone = true; };
+  }, [gt, ds, token]);
+  if (!gt || !ds || !token) return null;
+  const light = document.documentElement.getAttribute("data-theme") === "light";
+  const page = pool ? `https://www.geckoterminal.com/${gt}/pools/${pool}`
+    : `https://dexscreener.com/${ds}/${encodeURIComponent(token)}`;
+  return (
+    <Panel title="Live chart" note="market cap, 15-minute candles, updating live (GeckoTerminal)"
+           actions={<a className="button-link tiny" href={page} target="_blank"
+                       rel="noreferrer noopener">Open full chart ↗</a>}>
+      <div className="token-chart">
+        {pool ? (
+          <iframe key={`${gt}:${pool}:${light}`}
+                  title={`${symbol ? `$${symbol}` : "Token"} live chart`}
+                  src={`${page}?embed=1&info=0&swaps=0&grayscale=0&light_chart=${light ? 1 : 0}`
+                       + "&chart_type=market_cap&resolution=15m"}
+                  loading="lazy" referrerPolicy="no-referrer" />
+        ) : (
+          <p className="muted small token-chart-note">
+            {failed ? "The chart could not be loaded: the pool lookup did not answer."
+              : pool === null ? "No trading pool is listed for this coin, so there is no chart yet."
+              : "Finding the coin's pool…"}
+          </p>
+        )}
+      </div>
+    </Panel>
+  );
+}
+
 function CategoryTable({ cat, rows, run, onPeek, records }: {
   cat: Cat; rows: DWallet[]; run: Run; onPeek: (w: DWallet) => void; records?: Records | null;
 }) {

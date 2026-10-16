@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.477",
+        "headline": "Tracked performance: each wallet judged on its alerts, its buys one click away",
+        "changed": [
+            "Tracked performance is now one row per tracked wallet: its alerts, how many reached 2x, the median and best peak, the median now, its realised P&amp;L, and a verdict on its alerts: performing, mixed, not performing, or too few alerts to judge.",
+            "Click a wallet to open its buys underneath: market cap at the buy and now, the peak, and what it did with each bag.",
+            "Sort wallets by best on alerts, most alerts, or newest alert. The nickname is no longer printed twice.",
+        ],
+        "known": [
+            "The verdict counts only alerts whose buy was priced, and needs at least 3. Performing: 40% or more of its alerts reached 2x, or its median peak is 2x or more. Mixed: from 20% with a 1.3x median. Peaks are sampled, so they are at least that high.",
+        ],
+    },
+    {
         "version": "2026.09.25.476",
         "headline": "New Wallets tab: Tracked performance, every tracked buy and how it did",
         "added": [

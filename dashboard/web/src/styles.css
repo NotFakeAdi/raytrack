@@ -5369,3 +5369,31 @@ html[data-theme-switching] *::after { transition: none !important; }
   button:active:not(:disabled), .button-link:active, .back-btn:active,
   .quick-act:active, .stat.linked:active, .sum-tile.linked:active { translate: none; }
 }
+
+/* TRACKED PERFORMANCE (owner, 2026-10-16): one row per tracked wallet --
+   who, the verdict on its alerts, its figures -- and a click opens its buys
+   (`pages/TrackedPerformance.tsx`). A details/summary row, so it needs no
+   state and the keyboard opens it. */
+.tp-list { display: grid; gap: var(--sp-2); }
+.tp-wallet { border: 1px solid var(--line-soft); border-radius: var(--r-md);
+  background: var(--panel-2); }
+.tp-wallet[open] { border-color: var(--line); }
+.tp-wallet > summary { list-style: none; cursor: pointer; display: grid;
+  grid-template-columns: minmax(170px, 1.1fr) minmax(170px, 1.2fr) minmax(0, 3fr);
+  gap: var(--sp-2) var(--sp-4); align-items: center; padding: var(--sp-3) var(--sp-4); }
+.tp-wallet > summary::-webkit-details-marker { display: none; }
+.tp-wallet > summary::after { content: "›"; justify-self: end; color: var(--muted);
+  grid-column: -1; grid-row: 1; transition: transform 120ms; }
+.tp-wallet[open] > summary::after { transform: rotate(90deg); }
+.tp-who, .tp-verdict { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tp-verdict > .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tp-verdict > :first-child { align-self: flex-start; }
+.tp-figs { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: var(--sp-2); padding-right: var(--sp-4); }
+.tp-fig { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.tp-fig > b { font-variant-numeric: tabular-nums; }
+.tp-buys { padding: 0 var(--sp-3) var(--sp-3); border-top: 1px solid var(--line-soft); }
+@container page (max-width: 900px) {
+  .tp-wallet > summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .tp-figs { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}

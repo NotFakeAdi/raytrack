@@ -81,6 +81,78 @@ def _view(rows: list) -> list:
     return out
 
 
+#: The verdict on a wallet's ALERTS (owner, 2026-10-16: "every tracked buy
+#: should come under a respective wallet ... if that wallet is performing,
+#: alerts, peak, median, and verdict based on alerts"). Judged only over
+#: alerts whose buy was priced, and only from VERDICT_MIN of them: fewer is
+#: "too few to judge", never a weak wallet. A peak is "at least" (sampled).
+VERDICT_MIN = 3
+STRONG_HIT, STRONG_MEDIAN = 0.40, 2.0     # 40%+ of alerts reached 2x, or median peak 2x+
+MIXED_HIT, MIXED_MEDIAN = 0.20, 1.3
+
+
+def _median(xs: list) -> float | None:
+    xs = sorted(x for x in xs if x is not None)
+    if not xs:
+        return None
+    m = len(xs) // 2
+    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+
+
+def verdict(priced: int, hits: int, median_peak: float | None) -> tuple:
+    """(STRONG | MIXED | WEAK | TOO_FEW, the sentence) over a wallet's
+    priced alerts -- the one place this is decided."""
+    if priced < VERDICT_MIN:
+        return "TOO_FEW", (f"{priced} priced alert{'' if priced == 1 else 's'}; "
+                           f"a verdict needs {VERDICT_MIN}")
+    rate = hits / priced
+    words = (f"{hits} of {priced} alerts reached 2x, median peak "
+             f"{median_peak:.2f}x" if median_peak is not None
+             else f"{hits} of {priced} alerts reached 2x")
+    if rate >= STRONG_HIT or (median_peak or 0) >= STRONG_MEDIAN:
+        return "STRONG", words
+    if rate >= MIXED_HIT and (median_peak or 0) >= MIXED_MEDIAN:
+        return "MIXED", words
+    return "WEAK", words
+
+
+def _wallets(rows: list) -> list:
+    """One summary per wallet over its rows: alerts, priced, 2x hits, median
+    and best peak, median now, still holding, realised (summed over the
+    alerts whose sales were priced, with how many were not), and the
+    verdict. Newest alert's order is kept for the entry ids."""
+    by: dict = {}
+    for r in rows:
+        by.setdefault((r["chain"], r["wallet"]), []).append(r)
+    out = []
+    for (chain, wallet), rs in by.items():
+        priced = [r for r in rs if r.get("peak_multiple") is not None]
+        peaks = [r["peak_multiple"] for r in priced]
+        hits = sum(1 for p in peaks if p >= 2)
+        med = _median(peaks)
+        real = [r["realised_usd"] for r in rs if r.get("realised_usd") is not None]
+        sold = [r for r in rs if r.get("exited_at") or (r.get("sold_share") or 0) > 0]
+        word, why = verdict(len(priced), hits, med)
+        best = max(priced, key=lambda r: r["peak_multiple"]) if priced else None
+        out.append({
+            "chain": chain, "wallet": wallet, "name": rs[0].get("name"),
+            "alerts": len(rs), "priced": len(priced), "hit_2x": hits,
+            "median_peak": med, "best_peak": best["peak_multiple"] if best else None,
+            "best_symbol": best.get("symbol") if best else None,
+            "median_now": _median([r.get("multiple_now") for r in priced]),
+            "holding": sum(1 for r in rs if not r.get("exited_at")),
+            "realised_usd": sum(real) if real else None,
+            "realised_unknown": max(0, len(sold) - len(real)),
+            "last_alert_ts": max(int(r.get("entry_ts") or 0) for r in rs),
+            "verdict": word, "verdict_why": why,
+            "entries": [r["id"] for r in rs],
+        })
+    rank = {"STRONG": 3, "MIXED": 2, "WEAK": 1, "TOO_FEW": 0}
+    out.sort(key=lambda w: (rank[w["verdict"]], w["median_peak"] or 0,
+                            w["alerts"]), reverse=True)
+    return out
+
+
 def due(now: int | None = None) -> bool:
     built = _STATE.get("built_at")
     return not _STATE["building"] and (built is None
@@ -145,7 +217,8 @@ def status() -> dict:
         got = _read(MAX_ROWS)
         rows = _view(got) if got is not None else None
     built = _STATE.get("built_at")
-    return {"rows": rows, "built_at": built,
+    return {"rows": rows, "wallets": _wallets(rows) if rows is not None else None,
+            "built_at": built,
             "next_at": (built + REFRESH_S) if built else None,
             "refresh_s": REFRESH_S, "building": _STATE["building"],
             "error": _STATE.get("error") if rows is not None

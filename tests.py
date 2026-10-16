@@ -38326,6 +38326,41 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
           True)
 
 
+def test_owner_tracked_performance_groups_buys_under_each_wallet_with_a_verdict_on_its_alerts():
+    """Owner, 2026-10-16, on the Tracked performance table: "every tracked
+    buy should come under a respective wallet when I click, it shows if that
+    wallet is performing, alerts, peak, median, and verdict based on alerts".
+    One summary per wallet (alerts, 2x hits over PRICED alerts, median and
+    best peak, median now, realised over priced sales with the unpriced
+    counted) and ONE verdict function: too few priced alerts is TOO_FEW,
+    never a weak wallet."""
+    import io
+    from services import tracked_performance as TP
+    def r(i, w, peak, now_, real=None, exited=None):
+        return {"id": i, "chain": "solana", "wallet": w, "name": None, "symbol": f"T{i}",
+                "entry_ts": 1000 + i, "peak_multiple": peak, "multiple_now": now_,
+                "realised_usd": real, "exited_at": exited, "sold_share": 1.0 if exited else None}
+    rows = [r(1, "A", 3.0, 2.0, 100, 5), r(2, "A", 2.5, 1.0, None, 6), r(3, "A", 1.2, 0.5, -10, 7),
+            r(4, "B", 1.1, 0.4, -3, 8), r(5, "B", 1.0, 0.3, -2, 9), r(6, "B", 1.05, 0.2, -1, 10),
+            r(7, "C", 4.0, 3.0), r(8, "C", None, None)]
+    ws = {w["wallet"]: w for w in TP._wallets(rows)}
+    a, b, c = ws["A"], ws["B"], ws["C"]
+    check("a wallet's figures are over its own alerts, priced ones for peaks",
+          (a["alerts"], a["priced"], a["hit_2x"], a["median_peak"], a["best_peak"],
+           a["realised_usd"], a["realised_unknown"]), (3, 3, 2, 2.5, 3.0, 90, 1))
+    check("the verdict is decided once, and too few priced alerts is never weak",
+          (a["verdict"], b["verdict"], c["verdict"], c["priced"]),
+          ("STRONG", "WEAK", "TOO_FEW", 1))
+    check("performing wallets lead the list", [w["wallet"] for w in TP._wallets(rows)][0], "A")
+    check("the payload carries the wallets beside the rows",
+          "\"wallets\": _wallets(rows) if rows is not None else None" in
+          io.open("services/tracked_performance.py", encoding="utf-8").read(), True)
+    page = io.open("dashboard/web/src/pages/TrackedPerformance.tsx", encoding="utf-8").read()
+    check("the page is one row per wallet that opens to its buys",
+          ('<details key={`${w.chain}:${w.wallet}`} className="tp-wallet">' in page,
+           "<WalletBuys rows={buys} />" in page, "w.verdict_why" in page), (True, True, True))
+
+
 def test_owner_tracked_performance_lists_every_tracked_buy_rebuilt_every_4h_with_refresh():
     """Owner, 2026-10-16: "add a category of tracked performance and put all
     the alerts in there with their performance, keep updating it every 4

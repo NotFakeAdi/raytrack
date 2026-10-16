@@ -1,11 +1,14 @@
 // Tracked performance (owner, 2026-10-16: "add a category of tracked
 // performance and put all the alerts in there with their performance, keep
-// updating it every 4 hours, and add refresh button"). Every tracked buy the
-// bot followed, with what its token did since -- one table over
-// `services/tracked_performance`, rebuilt every 4 hours by the worker and on
-// Refresh. The multiples are the 2x / 3x replies' own figures (counted from
-// the market at the buy), so this page and the replies never disagree. A
-// dash is unknown, never 0x.
+// updating it every 4 hours, and add refresh button"; then "every tracked
+// buy should come under a respective wallet when I click, it shows if that
+// wallet is performing, alerts, peak, median, and verdict based on alerts").
+// One row per WALLET -- its alerts, 2x hits, median and best peak, median
+// now, realised and the verdict on its alerts (`tracked_performance.verdict`,
+// the one place it is decided) -- and a click opens that wallet's buys.
+// Rebuilt every 4 hours by the worker and on Refresh. The multiples are the
+// 2x / 3x replies' own figures (counted from the market at the buy), so this
+// page and the replies never disagree. A dash is unknown, never 0x.
 
 import { useMemo, useState } from "react";
 import { PageHeader } from "../components/PageHeader";
@@ -13,7 +16,7 @@ import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { api, ApiError } from "../lib/api";
 import { useLive } from "../lib/refresh";
 import { toast } from "../lib/toast";
-import { Panel, Table, Tabs, TokenLink, WalletLink, ago, num, stamp, usd } from "../lib/ui";
+import { Badge, Panel, Table, Tabs, TokenLink, WalletLink, ago, num, stamp, usd } from "../lib/ui";
 
 interface PerfRow {
   id: number; chain: string; wallet: string; name: string | null;
@@ -27,15 +30,32 @@ interface PerfRow {
   exited_at: number | null; notes: string[];
 }
 
+type Verdict = "STRONG" | "MIXED" | "WEAK" | "TOO_FEW";
+
+interface WalletPerf {
+  chain: string; wallet: string; name: string | null;
+  alerts: number; priced: number; hit_2x: number;
+  median_peak: number | null; best_peak: number | null; best_symbol: string | null;
+  median_now: number | null; holding: number;
+  realised_usd: number | null; realised_unknown: number;
+  last_alert_ts: number; verdict: Verdict; verdict_why: string; entries: number[];
+}
+
 interface Payload {
-  rows: PerfRow[] | null; built_at: number | null; next_at: number | null;
+  rows: PerfRow[] | null; wallets: WalletPerf[] | null;
+  built_at: number | null; next_at: number | null;
   refresh_s: number; building: boolean; error: string | null;
   from_store: boolean; max_rows: number;
 }
 
-type Sort = "newest" | "peak" | "now";
+type Sort = "verdict" | "alerts" | "newest";
 
-const SORTS: [Sort, string][] = [["newest", "Newest buy"], ["peak", "Best peak"], ["now", "Best now"]];
+const SORTS: [Sort, string][] = [["verdict", "Best on alerts"], ["alerts", "Most alerts"], ["newest", "Newest alert"]];
+
+const VERDICT: Record<Verdict, [string, "ok" | "info" | "bad" | "muted"]> = {
+  STRONG: ["performing", "ok"], MIXED: ["mixed", "info"],
+  WEAK: ["not performing", "bad"], TOO_FEW: ["too few alerts", "muted"],
+};
 
 function mult(v: number | null | undefined) {
   if (v == null) return "—";
@@ -46,11 +66,14 @@ function tone(v: number | null | undefined) {
   return v == null ? "muted" : v >= 2 ? "ok" : v < 1 ? "bad" : "";
 }
 
+function signedUsd(v: number) {
+  return `${v >= 0 ? "+" : "−"}${usd(Math.abs(v))}`;
+}
+
 /** What the wallet did with the bag: still in, part sold, or out -- and
  *  the realised money only when a sale was priced. */
 function did(r: PerfRow) {
-  const real = r.realised_usd != null
-    ? ` · ${r.realised_usd >= 0 ? "+" : "−"}${usd(Math.abs(r.realised_usd))} realised` : "";
+  const real = r.realised_usd != null ? ` · ${signedUsd(r.realised_usd)} realised` : "";
   if (r.exited_at) return <span>exited {ago(r.exited_at)} ago{real}</span>;
   if (r.sold_share != null && r.sold_share > 0) {
     return <span>sold {Math.round(r.sold_share * 100)}%{real}</span>;
@@ -58,22 +81,67 @@ function did(r: PerfRow) {
   return <span className="muted">holding</span>;
 }
 
+/** A figure in the wallet row: the value, its label under it. */
+function Fig({ label, children, title }: { label: string; children: React.ReactNode; title?: string }) {
+  return (
+    <span className="tp-fig" title={title}>
+      <b>{children}</b>
+      <span className="muted small">{label}</span>
+    </span>
+  );
+}
+
+function WalletBuys({ rows }: { rows: PerfRow[] }) {
+  return (
+    <Table
+      head={["Token", "Bought", "Now", "Peak", "Wallet did"]}
+      empty="No buy recorded."
+      rows={rows.map((r) => [
+        <TokenLink key="t" chain={r.chain} token={r.token} symbol={r.symbol} />,
+        <span key="b" className="stack" title={stamp(r.entry_ts)}>
+          <span>{r.entry_mcap_usd != null ? `${usd(r.entry_mcap_usd)} mc` : "—"}</span>
+          <span className="muted small">
+            {ago(r.entry_ts)} ago{r.cost_usd != null ? ` · ${usd(r.cost_usd)}` : ""}
+            {(r.buys ?? 1) > 1 ? ` · ${r.buys} buys` : ""}
+          </span>
+        </span>,
+        <span key="n" className="stack" title={r.notes.join("\n") || undefined}>
+          <b className={tone(r.multiple_now)}>{mult(r.multiple_now)}</b>
+          <span className="muted small">
+            {r.last_mcap_usd != null ? `${usd(r.last_mcap_usd)} mc` : "—"}
+            {r.last_price_ts ? ` · ${ago(r.last_price_ts)} ago` : ""}
+          </span>
+        </span>,
+        <span key="p" className="stack">
+          <b className={tone(r.peak_multiple)}>{mult(r.peak_multiple)}</b>
+          <span className="muted small">
+            {r.peak_mcap_usd != null ? `at least ${usd(r.peak_mcap_usd)} mc` : "—"}
+          </span>
+        </span>,
+        <span key="d">{did(r)}</span>,
+      ])}
+    />
+  );
+}
+
 export default function TrackedPerformance() {
   // The table changes only on a rebuild (4 hours, or Refresh); a slow poll
   // just picks that up.
   const live = useLive<Payload>("/tracked-performance", { interval: 300 });
   const [busy, setBusy] = useState(false);
-  const [sort, setSort] = useState<Sort>("newest");
+  const [sort, setSort] = useState<Sort>("verdict");
   const d = live.data;
-  const rows = useMemo(() => {
-    const all = [...(d?.rows ?? [])];
-    const key = (r: PerfRow) => (sort === "peak" ? r.peak_multiple : sort === "now"
-      ? r.multiple_now : r.entry_ts) ?? -1;
-    return all.sort((a, b) => key(b) - key(a));
+  const rows = useMemo(() => d?.rows ?? [], [d]);
+  const byId = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
+  const wallets = useMemo(() => {
+    const all = [...(d?.wallets ?? [])];
+    if (sort === "alerts") all.sort((a, b) => b.alerts - a.alerts);
+    if (sort === "newest") all.sort((a, b) => b.last_alert_ts - a.last_alert_ts);
+    return all;
   }, [d, sort]);
   const priced = rows.filter((r) => r.peak_multiple != null);
-  const open = rows.filter((r) => !r.exited_at).length;
   const twoX = priced.filter((r) => (r.peak_multiple ?? 0) >= 2).length;
+  const strong = wallets.filter((w) => w.verdict === "STRONG").length;
   const best = priced.reduce<PerfRow | null>(
     (b, r) => (!b || (r.peak_multiple ?? 0) > (b.peak_multiple ?? 0) ? r : b), null);
 
@@ -100,8 +168,8 @@ export default function TrackedPerformance() {
     <>
       <PageHeader
         title="Tracked performance"
-        purpose="Every tracked wallet's buy, and what its token did since."
-        note="One row per tracked buy (a wallet's position from its first buy to its exit). Now and Peak count from the market price at the buy, the same figures the 2x / 3x replies use. The table is rebuilt every 4 hours, and Refresh re-reads the market for coins nobody sampled in that time. A dash is unknown, never 0x."
+        purpose="Every tracked wallet, judged on how its alerts did."
+        note="One row per tracked wallet: its alerts (each a buy it was tracked for), how many reached 2x, the median and best peak, the median now and its realised P&L. The verdict is over its alerts whose buy was priced: performing when 40% or more reached 2x or the median peak is 2x+, mixed from 20% and a 1.3x median, and too few to judge under 3. Click a wallet for its buys. Now and Peak count from the market price at the buy, the same figures the 2x / 3x replies use. Rebuilt every 4 hours; Refresh re-reads the market now. A dash is unknown, never 0x."
         meta={<span className="muted small">{updated}</span>}
         primary={
           <button className="primary" onClick={() => void refresh()}
@@ -111,54 +179,64 @@ export default function TrackedPerformance() {
         }
       />
       <SummaryRow min={150}>
-        <SummaryTile label="Tracked buys" value={d?.rows ? num(rows.length) : null}
-                     basis={d && rows.length >= d.max_rows ? `the newest ${num(d.max_rows)}` : "every one followed"}
+        <SummaryTile label="Wallets" value={d?.wallets ? num(wallets.length) : null}
+                     basis={`${num(strong)} performing on their alerts`} loading={!d} />
+        <SummaryTile label="Alerts" value={d?.rows ? num(rows.length) : null}
+                     basis={d && rows.length >= d.max_rows ? `the newest ${num(d.max_rows)}` : "every tracked buy followed"}
                      loading={!d} />
-        <SummaryTile label="Still holding" value={d?.rows ? num(open) : null}
-                     basis="no exit recorded" loading={!d} />
         <SummaryTile label="Reached 2x" value={d?.rows ? num(twoX) : null}
-                     basis={`of ${num(priced.length)} with a priced entry`} loading={!d} />
+                     basis={`of ${num(priced.length)} with a priced buy`} loading={!d} />
         <SummaryTile label="Best peak" value={best ? mult(best.peak_multiple) : d?.rows ? "—" : null}
                      basis={best ? `$${best.symbol ?? "?"}` : "none priced yet"} loading={!d} />
       </SummaryRow>
-      <Panel title="Every tracked buy"
-             note={d?.error ? `the last refresh did not finish: ${d.error}` : "newest first unless sorted"}
+      <Panel title="Tracked wallets"
+             note={d?.error ? `the last refresh did not finish: ${d.error}` : "click a wallet for its buys"}
              actions={<Tabs value={sort} onChange={setSort} options={SORTS} />}>
         {!d && !live.error ? <p className="muted small">Loading…</p> : live.error && !d ? (
           <p className="bad small">Tracked performance could not be read: {live.error}</p>
+        ) : !wallets.length ? (
+          <p className="muted small">No tracked buy has been followed yet.</p>
         ) : (
-          <Table
-            head={["Wallet", "Token", "Bought", "Now", "Peak", "Wallet did"]}
-            empty="No tracked buy has been followed yet."
-            rows={rows.map((r) => [
-              <span key="w" className="stack">
-                <WalletLink chain={r.chain} address={r.wallet} from="tracked-performance" />
-                {r.name && <span className="muted small">{r.name}</span>}
-              </span>,
-              <TokenLink key="t" chain={r.chain} token={r.token} symbol={r.symbol} />,
-              <span key="b" className="stack" title={stamp(r.entry_ts)}>
-                <span>{r.entry_mcap_usd != null ? `${usd(r.entry_mcap_usd)} mc` : "—"}</span>
-                <span className="muted small">
-                  {ago(r.entry_ts)} ago{r.cost_usd != null ? ` · ${usd(r.cost_usd)}` : ""}
-                  {(r.buys ?? 1) > 1 ? ` · ${r.buys} buys` : ""}
-                </span>
-              </span>,
-              <span key="n" className="stack" title={r.notes.join("\n") || undefined}>
-                <b className={tone(r.multiple_now)}>{mult(r.multiple_now)}</b>
-                <span className="muted small">
-                  {r.last_mcap_usd != null ? `${usd(r.last_mcap_usd)} mc` : "—"}
-                  {r.last_price_ts ? ` · ${ago(r.last_price_ts)} ago` : ""}
-                </span>
-              </span>,
-              <span key="p" className="stack">
-                <b className={tone(r.peak_multiple)}>{mult(r.peak_multiple)}</b>
-                <span className="muted small">
-                  {r.peak_mcap_usd != null ? `at least ${usd(r.peak_mcap_usd)} mc` : "—"}
-                </span>
-              </span>,
-              <span key="d">{did(r)}</span>,
-            ])}
-          />
+          <div className="tp-list">
+            {wallets.map((w) => {
+              const [word, vt] = VERDICT[w.verdict];
+              const buys = w.entries.map((id) => byId.get(id)).filter((r): r is PerfRow => !!r);
+              return (
+                <details key={`${w.chain}:${w.wallet}`} className="tp-wallet">
+                  <summary>
+                    <span className="tp-who">
+                      <WalletLink chain={w.chain} address={w.wallet} from="tracked-performance" />
+                      <span className="muted small">last alert {ago(w.last_alert_ts)} ago</span>
+                    </span>
+                    <span className="tp-verdict" title={w.verdict_why}>
+                      <Badge tone={vt}>{word}</Badge>
+                      <span className="muted small">{w.verdict_why}</span>
+                    </span>
+                    <span className="tp-figs">
+                      <Fig label="alerts">{num(w.alerts)}</Fig>
+                      <Fig label="reached 2x" title={`of ${w.priced} with a priced buy`}>
+                        {w.priced ? `${num(w.hit_2x)} of ${num(w.priced)}` : "—"}
+                      </Fig>
+                      <Fig label="median peak"><span className={tone(w.median_peak)}>{mult(w.median_peak)}</span></Fig>
+                      <Fig label={w.best_symbol ? `best · $${w.best_symbol}` : "best peak"}>
+                        <span className={tone(w.best_peak)}>{mult(w.best_peak)}</span>
+                      </Fig>
+                      <Fig label="median now"><span className={tone(w.median_now)}>{mult(w.median_now)}</span></Fig>
+                      <Fig label={w.realised_unknown ? `realised · ${w.realised_unknown} unpriced` : "realised"}
+                           title={w.realised_unknown ? `${w.realised_unknown} sale(s) could not be priced, so this is over the priced ones only` : undefined}>
+                        {w.realised_usd != null
+                          ? <span className={w.realised_usd >= 0 ? "ok" : "bad"}>{signedUsd(w.realised_usd)}</span>
+                          : "—"}
+                      </Fig>
+                    </span>
+                  </summary>
+                  <div className="tp-buys">
+                    <WalletBuys rows={buys} />
+                  </div>
+                </details>
+              );
+            })}
+          </div>
         )}
       </Panel>
     </>

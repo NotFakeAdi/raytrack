@@ -38359,6 +38359,16 @@ def test_owner_tracked_performance_groups_buys_under_each_wallet_with_a_verdict_
     check("the page is one row per wallet that opens to its buys",
           ('<details key={`${w.chain}:${w.wallet}`} className="tp-wallet">' in page,
            "<WalletBuys rows={buys} />" in page, "w.verdict_why" in page), (True, True, True))
+    # Owner, 2026-10-16: "add a remove wallet button on individual row ...
+    # ask me a popup from where I wanna remove". The dialog lists the rooms
+    # it is tracked in (the Track modal's read) and untracks through Track's
+    # own route; nothing is removed without a press naming the room.
+    dlg = page.split("function RemoveDialog(", 1)[1].split("\nexport default", 1)[0]
+    check("Remove asks where, then untracks through Track's route",
+          ("Remove wallet" in page, "setRemoving(w)" in page,
+           "api.post(path, { tracking: false, room })" in dlg,
+           "/wallets/${w.chain}/${w.wallet}/track" in dlg, "createPortal(" in dlg),
+          (True, True, True, True, True))
 
 
 def test_owner_tracked_performance_lists_every_tracked_buy_rebuilt_every_4h_with_refresh():

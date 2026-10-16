@@ -5397,3 +5397,8 @@ html[data-theme-switching] *::after { transition: none !important; }
   .tp-wallet > summary { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .tp-figs { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+
+.tp-acts { display: flex; justify-content: flex-end; padding: var(--sp-2) 0; }
+.tp-remove { max-width: 440px; }
+.tp-remove-rooms { display: grid; gap: var(--sp-2); margin: var(--sp-3) 0; }
+.tp-remove-foot { display: flex; justify-content: flex-end; }

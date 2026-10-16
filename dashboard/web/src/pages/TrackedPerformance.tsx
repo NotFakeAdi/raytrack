@@ -11,6 +11,7 @@
 // page and the replies never disagree. A dash is unknown, never 0x.
 
 import { useMemo, useState } from "react";
+import { createPortal } from "react-dom";
 import { PageHeader } from "../components/PageHeader";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { api, ApiError } from "../lib/api";
@@ -124,12 +125,71 @@ function WalletBuys({ rows }: { rows: PerfRow[] }) {
   );
 }
 
+/** REMOVE, asked first (owner, 2026-10-16: "add a remove wallet button on
+ *  individual row, what its gonna do is ask me a popup from where I wanna
+ *  remove"). Lists the tracking rooms this wallet is tracked in (the Track
+ *  modal's own read) and removes it from the one pressed, through the same
+ *  route Track uses (`tracking: false`). Its past alerts stay on this page. */
+function RemoveDialog({ w, onClose, onDone }: {
+  w: WalletPerf; onClose: () => void; onDone: () => void;
+}) {
+  const path = `/wallets/${w.chain}/${w.wallet}/track`;
+  const state = useLive<{ entries: { room: string; room_label: string }[] }>(path);
+  const [busy, setBusy] = useState<string | null>(null);
+  const remove = async (room: string, label: string) => {
+    setBusy(room);
+    try {
+      await api.post(path, { tracking: false, room });
+      toast.ok(`Removed ${w.name ?? "the wallet"} from ${label}`);
+      onDone();
+    } catch (e) {
+      toast.err(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+  const rooms = state.data?.entries ?? [];
+  // Portalled: `main` is a container, so a fixed overlay inside it would be
+  // boxed into the page column (the Track modal does the same).
+  return createPortal(
+    <div className="tw-scrim" role="presentation" onClick={onClose}>
+      <div className="tw-modal tp-remove" role="dialog" aria-modal="true"
+           aria-label="Remove tracked wallet" onClick={(e) => e.stopPropagation()}
+           onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+        <h3>Remove {w.name ?? "this wallet"} from tracking</h3>
+        <p className="muted small">
+          Pick where to stop tracking it. Its alerts stop there; the buys already
+          on this page stay.
+        </p>
+        {!state.data && !state.error ? <p className="muted small">Reading where it is tracked…</p>
+          : state.error ? <p className="bad small">Could not read where it is tracked: {state.error}</p>
+          : !rooms.length ? <p className="muted small">It is not tracked in any of your rooms now.</p>
+          : (
+            <div className="tp-remove-rooms">
+              {rooms.map((r) => (
+                <button key={r.room} className="danger" disabled={!!busy}
+                        onClick={() => void remove(r.room, r.room_label)}>
+                  {busy === r.room ? "Removing…" : `Remove from ${r.room_label}`}
+                </button>
+              ))}
+            </div>
+          )}
+        <div className="tp-remove-foot">
+          <button onClick={onClose} disabled={!!busy}>Cancel</button>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 export default function TrackedPerformance() {
   // The table changes only on a rebuild (4 hours, or Refresh); a slow poll
   // just picks that up.
   const live = useLive<Payload>("/tracked-performance", { interval: 300 });
   const [busy, setBusy] = useState(false);
   const [sort, setSort] = useState<Sort>("verdict");
+  const [removing, setRemoving] = useState<WalletPerf | null>(null);
   const d = live.data;
   const rows = useMemo(() => d?.rows ?? [], [d]);
   const byId = useMemo(() => new Map(rows.map((r) => [r.id, r])), [rows]);
@@ -231,6 +291,9 @@ export default function TrackedPerformance() {
                     </span>
                   </summary>
                   <div className="tp-buys">
+                    <div className="tp-acts">
+                      <button className="tiny danger" onClick={() => setRemoving(w)}>Remove wallet…</button>
+                    </div>
                     <WalletBuys rows={buys} />
                   </div>
                 </details>
@@ -239,6 +302,10 @@ export default function TrackedPerformance() {
           </div>
         )}
       </Panel>
+      {removing && (
+        <RemoveDialog w={removing} onClose={() => setRemoving(null)}
+                      onDone={() => { setRemoving(null); live.reload(); }} />
+      )}
     </>
   );
 }

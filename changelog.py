@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.478",
+        "headline": "Tracked performance: remove a wallet from tracking, asked first",
+        "added": [
+            "Each wallet on Tracked performance has a Remove wallet button under its buys. It opens a popup listing the groups the wallet is tracked in; press one to stop tracking it there, or Cancel.",
+        ],
+        "known": [
+            "Removing stops its alerts in that group. The buys already on this page stay.",
+        ],
+    },
+    {
         "version": "2026.09.25.477",
         "headline": "Tracked performance: each wallet judged on its alerts, its buys one click away",
         "changed": [

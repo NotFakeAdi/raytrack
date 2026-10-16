@@ -2315,6 +2315,14 @@ async def followup_worker() -> None:
             # history backfill stored (owner, 2026-10-10). Each step is
             # wrapped inside `run`; this try only keeps a surprise from
             # costing the rest of the worker.
+            # TRACKED PERFORMANCE (owner, 2026-10-16): the table of every
+            # tracked buy and what its token did since, rebuilt every 4h.
+            try:
+                from services import tracked_performance as _tperf
+                if _tperf.due():
+                    await _tperf.rebuild(client=client)
+            except Exception as e:                           # noqa: BLE001
+                print("[tracked-perf]", type(e).__name__, str(e)[:90])
             try:
                 from services import tracked_outcomes as _outcomes
                 oc = await _outcomes.run(

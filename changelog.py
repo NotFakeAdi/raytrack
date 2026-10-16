@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.476",
+        "headline": "New Wallets tab: Tracked performance, every tracked buy and how it did",
+        "added": [
+            "A Tracked performance tab beside Tracked lists every tracked wallet's buy with what its token did since: the market cap at the buy and now, the multiple now and at its peak, and what the wallet did (holding, sold part, or exited, with realised P&amp;L).",
+            "Four figures lead the page: tracked buys, still holding, how many reached 2x, and the best peak. Sort by newest buy, best peak or best now.",
+            "The table rebuilds every 4 hours and re-reads the market for coins nobody sampled in that time. Refresh rebuilds it now, once every 5 minutes.",
+        ],
+        "known": [
+            "It shows the newest 300 tracked buys. The multiples are the 2x / 3x replies' own figures, counted from the market at the buy. An entry whose buy was never priced shows a dash, never 0x.",
+        ],
+    },
+    {
         "version": "2026.09.25.475",
         "headline": "Rescan all: every top trader it walks now gets read and judged",
         "fixed": [

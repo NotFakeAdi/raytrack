@@ -30,6 +30,7 @@ const Performance = lazy(() => import("./pages/Performance"));
 const Intelligence = lazy(() => import("./pages/Intelligence"));
 const Candidates = lazy(() => import("./pages/Candidates"));
 const TrackedWallets = lazy(() => import("./pages/TrackedWallets"));
+const TrackedPerformance = lazy(() => import("./pages/TrackedPerformance"));
 const Watchers = lazy(() => import("./pages/Watchers"));
 const Rankings = lazy(() => import("./pages/Rankings"));
 const TopWallets = lazy(() => import("./pages/TopWallets"));
@@ -120,6 +121,7 @@ const router = createBrowserRouter([
       { path: "intelligence", element: <Intelligence /> },
       { path: "candidates", element: <Candidates /> },
       { path: "tracked", element: <TrackedWallets /> },
+      { path: "tracked-performance", element: <TrackedPerformance /> },
       { path: "watchers", element: <Watchers /> },
       { path: "rankings", element: <Rankings /> },
       { path: "top-wallets", element: <TopWallets /> },

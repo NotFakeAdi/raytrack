@@ -123,7 +123,7 @@ export const WORKSPACES: WorkspaceDef[] = [
   { key: "wallets", home: "wallets", title: "Wallets",
     pages: ["wallets", "good-wallets", "top-traders",
             "dormant", "freshies", "whales", "worth-watching", "top-wallets",
-            "watchers", "compare", "tracked", "candidates",
+            "watchers", "compare", "tracked", "tracked-performance", "candidates",
             "rankings", "intelligence", "operators", "wallet-cleanup",
             "discovery-effectiveness"] },
   { key: "scans", home: "scans", title: "Scans",
@@ -254,6 +254,13 @@ export const PAGES: PageDef[] = [
   // Owner section 43: every tracked wallet with positions, recent trades,
   // DCA and realised/unrealised P&L from the one ledger.
   { path: "tracked", title: "Tracked Wallets", icon: "binoculars", group: "Monitor", workspace: "wallets", tabLabel: "Tracked", keywords: ["tracked", "track", "pnl", "positions", "dca", "my wallets", "performance", "nickname"] },
+  // Owner, 2026-10-16: "add a category of tracked performance and put all
+  // the alerts in there with their performance, keep updating it every 4
+  // hours, and add refresh button" -- a tab beside Tracked.
+  { path: "tracked-performance", title: "Tracked Performance", icon: "binoculars", group: "Monitor",
+    workspace: "wallets", tabLabel: "Tracked performance",
+    purpose: "Every tracked wallet's buy, and what its token did since.",
+    keywords: ["tracked performance", "alerts performance", "multiple", "peak", "2x", "since buy", "results"] },
   // .389: the wallet-intelligence backends on screen (sections 26, 27, 33).
   // Hidden; LinkedWallets and Wallet Cleanup still link to Operators.
   { path: "operators", title: "Operators", icon: "users", group: "Monitor",

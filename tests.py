@@ -38326,6 +38326,82 @@ def test_owner_notable_wallets_show_30_60_90d_win_rates_on_the_page_and_in_teleg
           True)
 
 
+def test_owner_tracked_performance_lists_every_tracked_buy_rebuilt_every_4h_with_refresh():
+    """Owner, 2026-10-16: "add a category of tracked performance and put all
+    the alerts in there with their performance, keep updating it every 4
+    hours, and add refresh button". A Tracked performance tab beside
+    Tracked: every tracked entry (the rows the 2x / 3x replies read), now /
+    peak / what the wallet did; the worker rebuilds it every 4 hours
+    (re-reading the market for stale tokens, folding with sample_pass), and
+    Refresh rebuilds it now -- once per cooldown, a second press refused
+    with when. Unknown is never 0x."""
+    import asyncio
+    import inspect
+    import io
+    import time
+    import app
+    from data import entry_outcomes as EO
+    from services import tracked_performance as TP
+    _rv_store("tracked_perf.db")
+    now = int(time.time())
+    EO.upsert({"chain": "solana", "wallet": "Wa" * 22, "token": "Tk" * 22,
+               "entry_tx": "t1", "entry_ts": now - 3600, "state": "HOLDING",
+               "entry_price_usd": 1.0, "entry_mcap_usd": 1000.0,
+               "multiple_now": 2.5, "peak_multiple": 3.0, "last_price_ts": now - 60},
+              now=now)
+    EO.upsert({"chain": "solana", "wallet": "Wb" * 22, "token": "Tn" * 22,
+               "entry_tx": "t2", "entry_ts": now - 60, "state": "HOLDING"}, now=now)
+    keep = dict(TP._STATE)
+    try:
+        TP._STATE.update(built_at=None, rows=None, error=None, building=False,
+                         pressed_at=0)
+        first = TP.status()
+        check("before the first rebuild the rows come from the store, and say so",
+              (first["from_store"], len(first["rows"]), first["rows"][0]["entry_ts"] >= first["rows"][1]["entry_ts"]),
+              (True, 2, True))
+        unpriced = next(r for r in first["rows"] if r["wallet"] == "Wb" * 22)
+        check("an unpriced entry has no multiple, never 0x",
+              (unpriced["multiple_now"], unpriced["peak_multiple"]), (None, None))
+        check("the worker's clock is due with nothing built, then every 4 hours",
+              (TP.due(now), TP.REFRESH_S), (True, 4 * 3600))
+        calls = []
+
+        async def snap(rows, **kw):
+            calls.append(len(rows))
+            return {"asked": len(rows)}
+        from services import watch_passes as WP
+        keep_snap = WP.entry_snapshot_pass
+        WP.entry_snapshot_pass = snap
+        try:
+            out = asyncio.run(TP.rebuild(now=now))
+        finally:
+            WP.entry_snapshot_pass = keep_snap
+        check("a rebuild re-reads only stale tokens and keeps the table",
+              (calls, out["from_store"], out["built_at"] == now, len(out["rows"]),
+               TP.due(now + 60), TP.due(now + TP.REFRESH_S)),
+              ([1], False, True, 2, False, True))
+        check("Refresh is once per cooldown, and a second press says when",
+              (TP.press(now)["ok"], TP.press(now + 10)["ok"],
+               "next press is allowed" in TP.press(now + 10)["why"]), (True, False, True))
+    finally:
+        TP._STATE.clear()
+        TP._STATE.update(keep)
+    check("the worker rebuilds it on its clock",
+          "if _tperf.due():\n                    await _tperf.rebuild(client=client)"
+          in inspect.getsource(app), True)
+    api = io.open("dashboard/api.py", encoding="utf-8").read()
+    check("the page's read and the Refresh press are routes",
+          ('@router.get("/tracked-performance")' in api,
+           '@router.post("/tracked-performance/refresh")' in api,
+           "raise HTTPException(429" in api.split('def tracked_performance_refresh', 1)[1][:600]),
+          (True, True, True))
+    page = io.open("dashboard/web/src/pages/TrackedPerformance.tsx", encoding="utf-8").read()
+    check("the page reads the table, presses Refresh, and never prints 0x for unknown",
+          ('useLive<Payload>("/tracked-performance"' in page,
+           'api.post("/tracked-performance/refresh"' in page,
+           'if (v == null) return "—";' in page), (True, True, True))
+
+
 def test_owner_rescan_all_walks_top_traders_and_every_trader_it_walks_gets_read():
     """Owner, 2026-10-16, on "Rescan all · 68": "make sure it goes through
     the top traders as well to find good wallets apart from searching
@@ -71671,9 +71747,10 @@ def test_the_wallet_more_menu_holds_the_research_views_and_operators_sources_cle
     nav = {p["path"]: p for p in R.pages()}
     wallets = next(ws for ws in qa._workspaces() if ws and ws[0] == "wallets")
     shown = [p for p in wallets if not nav[p]["hidden"]]
-    check("the strip is the three tabs, in order",
+    # Owner, 2026-10-16: a Tracked performance tab beside Tracked.
+    check("the strip is the four tabs, in order",
           [p for p in shown if not nav[p]["secondary"]],
-          ["wallets", "good-wallets", "tracked"])
+          ["wallets", "good-wallets", "tracked", "tracked-performance"])
     check("More is the research views, the P&L leaderboard and Candidates",
           [p for p in shown if nav[p]["secondary"]],
           ["dormant", "freshies", "whales", "worth-watching", "top-wallets",

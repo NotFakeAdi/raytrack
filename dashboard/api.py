@@ -2021,6 +2021,27 @@ async def wallet_track(chain: str, address: str, request: Request,
             "webhook": webhook}
 
 
+@router.get("/tracked-performance")
+def tracked_performance_table(authorization: str | None = Header(default=None)):
+    """Tracked performance: every tracked buy and what its token did since,
+    as last rebuilt (every 4 hours, or a Refresh press). Stored reads."""
+    _auth(authorization)
+    from services import tracked_performance as _tp
+    return _tp.status()
+
+
+@router.post("/tracked-performance/refresh")
+async def tracked_performance_refresh(authorization: str | None = Header(default=None)):
+    """The Refresh button: re-read the market for stale tokens and rebuild
+    now. Once per cooldown; a second press is a 429 saying when."""
+    _auth(authorization)
+    from services import tracked_performance as _tp
+    got = _tp.press()
+    if not got.get("ok"):
+        raise HTTPException(429, got.get("why") or "refreshed recently")
+    return await _tp.rebuild()
+
+
 @router.get("/tracked-wallets")
 def tracked_wallets_performance(chain: str | None = None, who: str = "mine",
                                 authorization: str | None = Header(default=None)):

@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.479",
+        "headline": "Tracked buy cards no longer print a wrong \"now\" market cap or uPnL",
+        "fixed": [
+            "A tracked $USC buy on Raydium Launchlab read \"MC $26.2k · now $9.7k\" and \"uPnL −$157\" on a $250 buy made that minute. The market reading came from another pool, not from the market moving.",
+            "On a live card, when the market price is more than 2x away from the wallet's own fill, the card shows the market cap at the fill and prints neither \"now\" nor a uPnL from that reading.",
+        ],
+        "known": [
+            "A late card (a catch-up sent minutes or hours after the buy) still shows \"now\", because the market may really have moved by then.",
+        ],
+    },
+    {
         "version": "2026.09.25.478",
         "headline": "Tracked performance: remove a wallet from tracking, asked first",
         "added": [

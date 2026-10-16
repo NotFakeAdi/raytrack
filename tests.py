@@ -38569,6 +38569,31 @@ def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():
           ("last active " in text, "14:21" in text), (True, False))
 
 
+def test_owner_usc_buy_card_never_prints_a_now_cap_or_upnl_that_disagrees_with_the_fill():
+    """Owner, 2026-10-16, a tracked BUY of $USC on Raydium Launchlab: "MC
+    $26.2k · now $9.7k" and "uPnL −$157" on a $250 buy made that minute --
+    "showing wrong market cap of now ... now is completely different". The
+    market reading came from another pool; the fill said $26.2k. On a LIVE
+    card a reading more than 2x off the fill prints neither "now" nor a
+    uPnL; the entry cap stays the fill's own."""
+    import alerts
+    W, M = "W" * 44, "M" * 44
+    tok = {"mint": M, "symbol": "USC", "supply": 1_000_000_000,
+           "price_usd": 0.0000097, "mcap": 9700.0}
+    ch = {"held_after": 9_400_000, "cost_after": 250.0, "priced_share_after": 1.0}
+    card = alerts.buy_card(W, tok, 0.0, 250.0, 9_500_000.0, "Raydium Launchlab", {},
+                           9_400_000, None, 150.0, record=None, verdict=None,
+                           change=ch, stable=250.0, stable_sym="USDC")
+    check("the entry cap is the fill's, with no 'now' and no uPnL from another pool",
+          ("MC $26.3k" in card, "now $9.7k" in card, "uPnL" in card), (True, False, False))
+    agree = dict(tok, price_usd=0.0000250, mcap=25000.0)
+    card2 = alerts.buy_card(W, agree, 0.0, 250.0, 9_500_000.0, "Raydium", {},
+                            9_400_000, None, 150.0, record=None, verdict=None,
+                            change=ch, stable=250.0, stable_sym="USDC")
+    check("a reading that agrees with the fill still gives the uPnL",
+          "uPnL" in card2, True)
+
+
 def test_owner_baobao_never_went_5x_a_fill_under_the_market_is_not_a_multiple():
     """Owner, 2026-10-15, on a "5x SINCE BUY" reply for $BaoBao: "it never
     went 5x". The wallet's fill was a $5.2k cap (200 USDC through a thin
@@ -54525,8 +54550,10 @@ def test_wallet_buy_card_leads_with_the_event_and_its_record_from_the_ledger():
           "$OSAMA @ $0.0000102")
     check("then what it holds now",
           lines[4], "✊ Holds 15.3M $OSAMA (1.53% of supply)")
-    check("then the market: the cap at the trade's own price, and now",
-          lines[5], "📊 MC $10.2k · now $61.7k")
+    # CHANGED (owner, 2026-10-16, $USC "now is completely different"): a
+    # LIVE card's reading 6x off the fill is another pool, so no "now".
+    check("then the market: the cap at the trade's own price, no 'now' 6x off it",
+          lines[5], "📊 MC $10.2k")
     check("and the token's full CA closes it",
           lines[-1], f"<code>{M}</code>")
     check("no record, no quote box, no fold",

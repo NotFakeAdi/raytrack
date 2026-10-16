@@ -811,6 +811,21 @@ def _late_line(at) -> str | None:
     return kit.late_line(age) if age >= LATE_AFTER_S else None
 
 
+MARKET_DISAGREE = 2.0
+
+
+def _disagrees(fill, market) -> bool:
+    """True when a market price is more than MARKET_DISAGREE x away from a
+    fill made seconds ago, either way (`buy_card`)."""
+    try:
+        if not market or not fill:
+            return False          # no reading is not a disagreement
+        r = float(market) / float(fill)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return False
+    return r > MARKET_DISAGREE or r < 1 / MARKET_DISAGREE
+
+
 def _moved_cap(mc, now) -> str | None:
     """"now $19.6k" when today's cap has moved more than 5% from `mc`."""
     try:
@@ -879,6 +894,20 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     # The trade's OWN price; none when it was unpriced -- the current price
     # would print today's cap as the entry.
     price = (float(usd) / qty) if (usd and qty) else None
+    # A LIVE card's market reading more than MARKET_DISAGREE x off the buy's
+    # own fill is another pool or a stale read, not the market moving in the
+    # seconds since (owner, 2026-10-16, $USC on Raydium Launchlab: "MC $26.2k
+    # · now $9.7k" and "uPnL −$157" on a $250 buy just made). Neither "now"
+    # nor a uPnL is printed from it; the entry cap is the fill's own. A late
+    # (catch-up) card may really have moved, so it keeps the reading.
+    if price and not _late_line(ch.get("at")) and _disagrees(price, tok.get("price_usd")):
+        # The SUPPLY that reading implies is still the token's (it does not
+        # depend on the pool), so the entry cap keeps it.
+        sup = tok.get("supply") or (float(tok["mcap"]) / float(tok["price_usd"])
+                                    if tok.get("mcap") and tok.get("price_usd") else None)
+        tok = {k: val for k, val in tok.items() if k not in ("price_usd", "mcap")}
+        if sup:
+            tok["supply"] = sup
     v = stored_verdict(wallet) if verdict is False else verdict
     before = _held_before(held, qty, ch)
     got = kit.qty(qty, sym) if qty else "an unknown amount"

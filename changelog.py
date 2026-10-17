@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.481",
+        "headline": "Discovery's live chart skips the pump.fun bonding curve once a coin has graduated",
+        "fixed": [
+            "The chart could show a coin's pump.fun bonding curve instead of its live pool. GeckoTerminal lists the curve as a pool, and just after graduation it can still have the most 24-hour volume. Launchpad curves (pump.fun, Raydium Launchlab, Meteora's bonding curves, Moonshot) are now skipped whenever the coin has another pool. A coin still on its curve still shows the curve.",
+        ],
+    },
+    {
         "version": "2026.09.25.480",
         "headline": "Discovery's live chart picks a pool that has a chart",
         "fixed": [

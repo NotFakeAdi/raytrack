@@ -3422,8 +3422,20 @@ function TokenChart({ chain, token, symbol }: {
         return best?.pairAddress ?? null;
       });
     json(`https://api.geckoterminal.com/api/v2/networks/${gt}/tokens/${encodeURIComponent(token)}/pools?page=1&sort=h24_volume_usd_desc`)
-      .then((d: { data?: { attributes?: { address?: string } }[] }) =>
-        d?.data?.[0]?.attributes?.address ?? fromDs())
+      .then((d: { data?: { attributes?: { address?: string };
+                           relationships?: { dex?: { data?: { id?: string } } } }[] }) => {
+        // NOT THE BONDING CURVE (owner, 2026-10-17: "it's showing the
+        // pumpfun chart I think before bonding"): GeckoTerminal lists a
+        // launchpad's curve as a pool, and just after graduation it can
+        // still lead on 24h volume. A curve is charted only when the coin
+        // has no other pool (it has not graduated).
+        const pools = d?.data ?? [];
+        const curve = (p: (typeof pools)[number]) =>
+          /pump-?fun|launchlab|launchpad|dbc|bonding|moonshot|boop/i.test(
+            p.relationships?.dex?.data?.id ?? "");
+        const pick = pools.find((p) => !curve(p)) ?? pools[0];
+        return pick?.attributes?.address ?? fromDs();
+      })
       .catch(() => fromDs())
       .then((addr) => { if (!gone) setPool(addr ?? null); })
       .catch(() => { if (!gone) setFailed(true); });

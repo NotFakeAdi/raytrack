@@ -38530,6 +38530,11 @@ def test_owner_discovery_result_fills_its_empty_right_column_with_the_live_chart
           ("api.geckoterminal.com/api/v2/networks/" in comp,
            "sort=h24_volume_usd_desc" in comp, ".catch(() => fromDs())" in comp,
            "USDC|USDT" in comp), (True, True, True, True))
+    # Owner, 2026-10-17: "it's showing the pumpfun chart I think before
+    # bonding" -- a launchpad curve is charted only when no other pool exists.
+    check("a bonding-curve pool is skipped while the coin has a real pool",
+          ("pools.find((p) => !curve(p)) ?? pools[0]" in comp, "pump-?fun" in comp),
+          (True, True))
     check("the old wallet list there is gone", "WhereTheyStand" in page, False)
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
     check("the chart stretches to end level with the side column",

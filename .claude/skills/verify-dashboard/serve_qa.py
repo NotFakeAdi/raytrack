@@ -78,7 +78,7 @@ if _leaked:
     raise SystemExit(f"[qa] refusing to start: provider keys present {_leaked}")
 
 
-async def _idle():
+async def _idle(*_a, **_k):
     while True:
         await asyncio.sleep(3600)
 

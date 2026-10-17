@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.482",
+        "headline": "Bulk scan: paste any number of contracts, scanned one by one in the background",
+        "added": [
+            "Paste two or more contract addresses in Telegram, or use /scan with several, and RayTrack queues them all as one bulk scan. They are scanned one at a time in the background with a pause between each. You get ONE status card, edited as it goes (\"Scanning 4 of 12\") and once when it finishes, with the notable wallets recorded, top traders ranked, new wallet candidates and one line per token. Admins only.",
+            "On the Discovery page, a Bulk scan box under the scan form: paste addresses one per line, comma- or space-separated, or inside DexScreener, Birdeye, pump.fun or explorer links. It counts them as you paste. Pick Both, Notable holders or Top traders, then press Scan all. The job card shows which token is being scanned and how many notable wallets have been saved so far.",
+            "Every scan in a batch saves what a single scan saves: notable wallets, top traders, plays and wallet candidates.",
+        ],
+        "known": [
+            "One address works exactly as before: a pasted one is offered to watch, and /scan of one is the normal scan card.",
+            "Duplicates are scanned once. Contracts already queued, being scanned, or scanned in the last 15 minutes are skipped and counted, unless \"rescan fresh ones too\" is ticked. Top traders alone works on Solana only.",
+            "A DexScreener link usually carries the pair's address, not the token's, so that scan reports it is not a token.",
+        ],
+    },
+    {
         "version": "2026.09.25.481",
         "headline": "Discovery's live chart skips the pump.fun bonding curve once a coin has graduated",
         "fixed": [

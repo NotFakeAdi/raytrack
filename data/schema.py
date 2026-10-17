@@ -28,7 +28,7 @@ from . import engine
 
 # Bumped when TABLES or INDEXES change. Migrations are additive and idempotent,
 # so this is a marker for /health and for humans, not a gate.
-SCHEMA_VERSION = 57
+SCHEMA_VERSION = 58
 
 # Tables a deleted subsystem left behind.
 #
@@ -2524,6 +2524,7 @@ CREATE TABLE IF NOT EXISTS discovery_queue (
   next_at      INT_,
   holders      INT_,
   holders_read INT_,
+  mode         TEXT_,
   UNIQUE (chain, token)
 )"""
 
@@ -2553,7 +2554,9 @@ CREATE TABLE IF NOT EXISTS discovery_jobs (
   total          INT_,
   skipped        INT_,
   skipped_detail JSON_,
-  summary        JSON_
+  summary        JSON_,
+  mode           TEXT_,
+  meta           JSON_
 )"""
 
 # ---- scantraders ----

@@ -2974,6 +2974,97 @@ def dormant_picker(rows: list[dict], counts: dict) -> tuple[str, dict | None]:
             {"inline_keyboard": fit_rows(buttons)})
 
 
+# ----------------------------------------------------------- bulk scan --
+#
+# ONE status card per bulk scan (owner, 2026-10-17: "do NOT spam the chat
+# with N separate full scan cards"). Sent when the paste is queued, then
+# EDITED in place as the batch moves and once when it ends -- the figures
+# from `discovery_queue.bulk_report`, counted from the job's rows.
+
+BULK_LINES = 12
+
+
+def _bulk_token_line(t: dict) -> str:
+    sym = t.get("symbol")
+    name = f"${esc(sym)}" if sym else f"<code>{esc(cardkit.short(t['token']))}</code>"
+    chain = esc(chains.get(t.get("chain")).name if t.get("chain") else "?")
+    st = str(t.get("state") or "")
+    if st in ("QUEUED", "RUNNING"):
+        tail = "scanning now" if st == "RUNNING" else "waiting"
+    elif st == "FAILED":
+        tail = "failed"
+    elif st == "CANCELLED":
+        tail = "cancelled"
+    elif (t.get("mode") or "both") == "traders":
+        tail = "top traders walked"
+    elif t.get("notable") is not None:
+        n = int(t["notable"])
+        tail = f"{n} notable wallet{'' if n == 1 else 's'}"
+    else:
+        tail = "notable not counted"
+    return f"{name} · {chain} · {tail}"
+
+
+def bulk_scan_card(rep: dict, *, dashboard: str | None = None) -> str:
+    """The bulk scan's status: queued / scanning N of M / complete, the
+    figures, and one line per token (at most BULK_LINES; the rest counted).
+    Unknown is said, never 0: a candidates count that could not be read is
+    left out."""
+    total = int(rep.get("total") or 0)
+    done = int(rep.get("processed") or 0)
+    skipped = int(rep.get("skipped") or 0)
+    failed = int(rep.get("failed") or 0)
+    final = rep.get("state") in ("completed", "partial", "failed", "cancelled")
+    mode = rep.get("mode_words") or "Holders + Top Traders"
+    if final:
+        head = cardkit.head("scan", f"{done}/{total}", tag="BULK SCAN COMPLETE")
+        top = [f"Tokens scanned: <b>{done}</b>"
+               + (f" ({failed + skipped} skipped, failed or invalid)"
+                  if failed + skipped else "")]
+    else:
+        head = cardkit.head("scan", str(total), tag="BULK SCAN QUEUED")
+        cur = rep.get("current") or {}
+        now_line = (f"Scanning {min(done + 1, total)} of {total}"
+                    + (f": ${esc(cur['symbol'])}" if cur.get("symbol") else "")
+                    if cur else f"{done} of {total} scanned")
+        top = [f"<b>{total}</b> token{'' if total == 1 else 's'} queued · "
+               f"{esc(mode)} · one by one in the background",
+               now_line + (f" ({skipped} skipped)" if skipped else "")]
+    rows = [f"Notable wallets recorded: <b>{int(rep.get('holders') or 0)}</b>"]
+    if (rep.get("mode") or "both") != "notable":
+        trad = int(rep.get("traders") or 0)
+        pend = int(rep.get("walks_pending") or 0)
+        rows.append(f"Top traders ranked: <b>{trad}</b>"
+                    + (f" · {pend} walk{'' if pend == 1 else 's'} still running"
+                       if pend else ""))
+    if rep.get("candidates") is not None:
+        rows.append(f"New wallet candidates since it began: "
+                    f"<b>{int(rep['candidates'])}</b>")
+    toks = rep.get("tokens") or []
+    lines = [_bulk_token_line(t) for t in toks[:BULK_LINES]]
+    more = len(toks) - len(lines) + int(rep.get("tokens_more") or 0)
+    if more > 0:
+        lines.append(f"<i>and {more} more</i>")
+    meta = _kit_meta("Discovery: " + cardkit.link(dashboard, "open")
+                     if dashboard else None,
+                     "the whole list is on the dashboard" if more > 0 else None)
+    return cardkit.card(head, top=top, panel_html=cardkit.panel(*rows),
+                        sections=[cardkit.panel(*lines)] if lines else (),
+                        foot=[meta] if meta else [], budget=cardkit.PANEL,
+                        name="bulk_scan_card")
+
+
+def bulk_scan_refused(out: dict) -> str:
+    """A paste with nothing to queue: every address skipped, by reason."""
+    why = out.get("skipped_by_reason") or {}
+    rows = [f"{esc(k)}: <b>{v}</b>" for k, v in why.items()] or [
+        "no contract address could be read"]
+    return cardkit.card(cardkit.head("scan", "0", tag="BULK SCAN"),
+                        top=["Nothing new to scan in that paste"],
+                        panel_html=cardkit.panel(*rows), budget=cardkit.PANEL,
+                        name="bulk_scan_refused")
+
+
 def dormant_card(symbol, mint: str, rows: list[dict],
                  since: int | None = None,
                  chain: str | None = None) -> tuple[str, dict]:

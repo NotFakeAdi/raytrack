@@ -177,7 +177,7 @@ async def lifespan(_: FastAPI):
     #
     # The handle is kept like every other worker's: a bare create_task
     # has its only reference dropped and can be garbage collected mid-run.
-    _dqueue_worker = asyncio.create_task(discovery_queue_worker())
+    _dqueue_worker = asyncio.create_task(discovery_queue_worker(client))
     # Optional and OFF by default. The task is always created and the
     # loop inside it returns immediately while the switch is off, so
     # "is it running" and "is it enabled" stay two separate questions.
@@ -3350,7 +3350,45 @@ _PROCESS_STARTED = int(time.time())
 _STALE_SWEEP_S = 300
 
 
-async def discovery_queue_worker() -> None:
+async def _bulk_reports(client) -> None:
+    """Edit each bulk scan's ONE Telegram status card (owner, 2026-10-17:
+    no N separate scan cards): progress at most once a minute while the
+    batch moves, and once when it ends (`discovery_queue.bulk_jobs_to_
+    report`). A card that can no longer be edited (deleted, too old) gets
+    the final summary as ONE reply under it. Marked reported either way,
+    so a refusal never loops."""
+    if client is None:
+        return
+    from services import discovery_queue as Q
+    from audit import render as R
+    owed = await asyncio.to_thread(Q.bulk_jobs_to_report)
+    dash = f"{config.PUBLIC_URL}/admin/discovery" if config.PUBLIC_URL else None
+    for job_id, final in owed or []:
+        rep = await asyncio.to_thread(Q.bulk_report, job_id)
+        if not rep:
+            continue
+        meta = rep.get("meta") or {}
+        if not final and int(rep.get("processed") or 0) == int(meta.get("progress_n") or -1):
+            continue
+        text = R.bulk_scan_card(rep, dashboard=dash)
+        got = await commands.tg(client, "editMessageText",
+                                chat_id=meta["chat_id"],
+                                message_id=int(meta["message_id"]), text=text,
+                                parse_mode="HTML", disable_web_page_preview=True)
+        if final and isinstance(got, dict) and got.get("ok") is False                 and "not modified" not in str(got.get("description") or ""):
+            await commands.tg(client, "sendMessage", chat_id=meta["chat_id"],
+                              text=text, parse_mode="HTML",
+                              disable_web_page_preview=True,
+                              reply_to_message_id=int(meta["message_id"]),
+                              allow_sending_without_reply=True)
+        fields = {"progress_at": int(time.time()),
+                  "progress_n": int(rep.get("processed") or 0)}
+        if final:
+            fields["reported_at"] = int(time.time())
+        await asyncio.to_thread(Q.set_job_meta, job_id, **fields)
+
+
+async def discovery_queue_worker(client=None) -> None:
     """Drain the re-scan queue, ONE contract at a time.
 
     Asked for as "scan them all at one time, or maybe add to queue": the
@@ -3390,6 +3428,12 @@ async def discovery_queue_worker() -> None:
             print("[discovery queue] recover", type(e).__name__, str(e)[:120])
         swept = 0.0
         while True:
+            # A bulk scan's status card, edited as the batch moves and once
+            # when it ends: a failed edit costs the worker nothing.
+            try:
+                await _bulk_reports(client)
+            except Exception as e:                           # noqa: BLE001
+                print("[bulk scan report]", type(e).__name__, str(e)[:100])
             held = ("solana",) if SO.helius_block("holders") else ()
             job = Q.claim_next(skip_chains=held)
             if not job:
@@ -3406,14 +3450,43 @@ async def discovery_queue_worker() -> None:
                 await Q.wait(10)
                 continue
             rescan = bool(job.get("job_id"))
+            # A BULK row's mode (owner, 2026-10-17, bulk scan): "notable" is
+            # the holders alone, "traders" the top-traders walk alone --
+            # one at a time like every walk, so a walk already running sends
+            # the row back to wait its turn (never an attempt). None = both.
+            row_mode = (job.get("mode") or "both").lower()
             try:
+                if row_mode == "traders":
+                    got = await wallet_discovery.start_traders_scan(
+                        job["chain"], job["token"],
+                        source="DISCOVERY_TRADERS",
+                        requested_by=job.get("requested_by"))
+                    stt = str(got.get("state") or "").upper()
+                    if stt == "BUSY":
+                        Q.requeue_later(int(job["id"]), 60,
+                                        "waiting for the walk running now")
+                        await asyncio.sleep(Q.GAP_SECONDS)
+                        continue
+                    # `top_traders.begin`: OK (started, or a recent walk
+                    # reused) / UNSUPPORTED (permanent) / UNAVAILABLE or
+                    # FAILED (worth asking again, the queue's own backoff).
+                    started = stt == "OK"
+                    code = (SO.COMPLETE if started else SO.UNSUPPORTED_CHAIN
+                            if stt == "UNSUPPORTED" else SO.PROVIDER_RATE_LIMITED)
+                    Q.finish(int(job["id"]), run_id=got.get("run_id"),
+                             outcome=SO.outcome(code, None if started
+                                                else got.get("why")),
+                             error=None if started else str(got.get("why")))
+                    await asyncio.sleep(Q.GAP_SECONDS)
+                    continue
                 out = await wallet_discovery.run_pipeline(
                     job["chain"], job["token"], symbol=job.get("symbol"),
                     requested_by=job.get("requested_by"),
                     token_context=({"rescan_job": int(job["job_id"])}
                                    if rescan else None),
                     source=(wallet_discovery.RESCAN_SOURCE if rescan
-                            else "QUEUE"))
+                            else "QUEUE"),
+                    mode=("notable" if row_mode == "notable" else "both"))
                 counts = out.get("counts") or {}
                 # The reason travels onto the row. A queue entry that just
                 # says FAILED sends somebody to the logs.

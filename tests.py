@@ -38582,6 +38582,104 @@ def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():
           ("last active " in text, "14:21" in text), (True, False))
 
 
+def test_owner_bulk_scan_queues_a_paste_as_one_job_scanned_one_by_one_with_one_card():
+    """Owner, 2026-10-17: "paste any number of contract addresses at once and
+    have RayTrack scan them sequentially (one by one) in the background",
+    without "spamming Telegram with 20 separate cards". ONE parser; ONE BULK
+    job per paste on the Rescan queue (one contract at a time, its gap and
+    Helius guard), never joined by a Rescan press; each row in the pasted
+    mode; duplicates, invalid addresses, an EVM walk and anything scanned in
+    the last 15 minutes skipped by reason (force rescans the fresh); ONE
+    status card edited as the batch moves and once when it ends."""
+    import inspect
+    import io
+    import time
+    import app
+    import commands
+    from audit import command as AC
+    from audit import render as R
+    from data import engine as e
+    from services import discovery_queue as Q
+    _rv_store("bulk_scan.db")
+    _st_reset()
+    SOL = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+    PUMP = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+    FRESH = "7GCihgDB8fe6KNjn2MYtkzZcRjQy3t9GHdC8uHYmW2hr"
+    EVM = "0xf280b16ef293d8e534e370794ef26bf312694126"
+    text = (f"https://dexscreener.com/solana/{SOL}\n{PUMP}, {FRESH} {SOL} "
+            f"https://basescan.org/token/{EVM}")
+    addrs = AC.extract_all_token_addresses(text)
+    check("one parser, paste order, each once", addrs, [SOL, PUMP, FRESH, EVM])
+    check("Telegram reads a paste with the same parser",
+          commands.extract_all_token_addresses is AC.extract_all_token_addresses, True)
+    now = int(time.time())
+    e.execute("INSERT INTO discovery_runs(chain,token,status,started_at,finished_at,"
+              "source) VALUES(?,?,?,?,?,?)", ("solana", FRESH, "done", now - 300,
+                                             now - 200, "DASHBOARD"), write=True)
+    out = Q.enqueue_bulk_scans(addrs, None, "both", "owner",
+                               resolved={EVM: "base"}, meta={"source": "TEST"})
+    rows = e.query("SELECT token, chain, mode, state FROM discovery_queue "
+                   "WHERE job_id=? ORDER BY id", (out["batch_id"],)) or []
+    check("one BULK job; fresh skipped; queued in paste order, EVM on its chain",
+          (bool(out["batch_id"]), out["queued_count"],
+           out["skipped_by_reason"], [(r["token"], r["chain"]) for r in rows]),
+          (True, 3, {Q.SCANNED_RECENTLY: 1},
+           [(SOL, "solana"), (PUMP, "solana"), (EVM, "base")]))
+    job = Q._job(out["batch_id"])
+    check("the job is BULK, mode both, and rows carry no mode (= both)",
+          (job["kind"], job["mode"], {r["mode"] for r in rows}), ("BULK", "both", {None}))
+    again = Q.enqueue_bulk_scans([SOL, FRESH], None, "both", "owner", force=True)
+    check("already queued is skipped; force rescans the fresh one",
+          (again["queued_count"], again["skipped_by_reason"]), (1, {"already queued": 1}))
+    tr = Q.enqueue_bulk_scans(["0x" + "1" * 40], "base", "traders", "owner")
+    check("top traders alone are Solana-only", tr["skipped_by_reason"], {Q.EVM_TRADERS: 1})
+    rescan = Q.create_job([{"chain": "solana", "token": "So1" + "x" * 40}])
+    check("a Rescan press never joins the bulk job", rescan.get("job_id") != out["batch_id"], True)
+    # The card: queued, then complete.
+    rep = Q.bulk_report(out["batch_id"])
+    card = R.bulk_scan_card(rep, dashboard="https://x.test/admin/discovery")
+    check("ONE queued card: the count, the mode, a line per token",
+          ("BULK SCAN QUEUED" in card, "3</b> tokens queued" in card,
+           "Holders + Top Traders" in card, "waiting" in card), (True, True, True, True))
+    for r in e.query("SELECT id FROM discovery_queue WHERE job_id=?", (out["batch_id"],)) or []:
+        Q.claim_next()
+    for r in e.query("SELECT id FROM discovery_queue WHERE job_id=? AND state=?",
+                     (out["batch_id"], Q.RUNNING)) or []:
+        Q.finish(int(r["id"]), outcome={"code": "COMPLETE"}, holders=4, holders_read=50)
+    Q.finalize()
+    done = Q.bulk_report(out["batch_id"])
+    final = R.bulk_scan_card(done)
+    check("the complete card counts what the rows saved",
+          ("BULK SCAN COMPLETE" in final, "Notable wallets recorded: <b>12</b>" in final,
+           "4 notable wallets" in final), (True, True, True))
+    Q.set_job_meta(out["batch_id"], chat_id=-100, message_id=7, progress_at=now)
+    check("a finished job with a status message is owed its final edit",
+          (out["batch_id"], True) in Q.bulk_jobs_to_report(now=now), True)
+    # The worker: one row at a time, in the row's mode; the report each tick.
+    src = inspect.getsource(app.discovery_queue_worker)
+    check("the worker runs each row in its mode and reports bulk cards",
+          ('row_mode = (job.get("mode") or "both").lower()' in src,
+           "wallet_discovery.start_traders_scan(" in src,
+           'mode=("notable" if row_mode == "notable" else "both")' in src,
+           "await _bulk_reports(client)" in src, "await asyncio.sleep(Q.GAP_SECONDS)" in src),
+          (True, True, True, True, True))
+    paste = inspect.getsource(commands.handle) if hasattr(commands, "handle") else ""
+    cm = io.open("commands.py", encoding="utf-8").read()
+    check("one pasted address keeps its old path; two or more is a bulk scan",
+          ("if len(pasted) >= 2 and access.is_admin(uid):" in cm,
+           "await _offer_watch(client, chat, text, mid)" in cm,
+           "if len(many) >= 2:" in cm), (True, True, True))
+    api = io.open("dashboard/api.py", encoding="utf-8").read()
+    check("the dashboard route parses, resolves and queues",
+          ('@router.post("/discovery/bulk-scan")' in api,
+           "_ac.extract_all_token_addresses(" in api,
+           "discovery_queue.enqueue_bulk_scans" in api), (True, True, True))
+    page = io.open("dashboard/web/src/components/BulkScan.tsx", encoding="utf-8").read()
+    check("the page counts as it is pasted and posts once",
+          ('api.post<BulkAnswer>("/discovery/bulk-scan"' in page,
+           "contract address{n === 1" in page, "Scan all (" in page), (True, True, True))
+
+
 def test_owner_usc_buy_card_never_prints_a_now_cap_or_upnl_that_disagrees_with_the_fill():
     """Owner, 2026-10-16, a tracked BUY of $USC on Raydium Launchlab: "MC
     $26.2k · now $9.7k" and "uPnL −$157" on a $250 buy made that minute --

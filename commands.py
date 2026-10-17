@@ -1742,6 +1742,69 @@ def _near(cmd: str) -> str | None:
     return hit[0] if hit else None
 
 
+#: The one parser of a paste's addresses (`audit.command`), re-exported so
+#: Telegram and the dashboard read a paste identically.
+extract_all_token_addresses = audit_cmd.extract_all_token_addresses
+
+#: The words a bulk paste may carry for its mode (`/scan <ca> <ca> notable`).
+_BULK_MODE_WORDS = {"both": "both", "holders": "notable", "notable": "notable",
+                    "traders": "traders"}
+
+
+def _bulk_mode(words) -> str:
+    """The mode a bulk paste asked for: the first mode word in it, else
+    "both" (holders + top traders)."""
+    for w in words or []:
+        m = _BULK_MODE_WORDS.get(str(w).strip().lower())
+        if m:
+            return m
+    return "both"
+
+
+async def _bulk_scan_start(client: httpx.AsyncClient, chat: dict, uid, mid,
+                           addrs: list, mode: str, who: str) -> None:
+    """BULK SCAN from Telegram (owner, 2026-10-17): resolve each 0x
+    address's chain (one at a time, bounded), queue the paste as ONE job
+    (`discovery_queue.enqueue_bulk_scans`), and answer with ONE status card
+    whose message the worker edits as the batch moves and when it ends
+    (`app._bulk_reports`). Runs as a task: the webhook never waits on it."""
+    chat_id = chat["id"]
+    try:
+        from services import discovery_queue as Q
+        resolved: dict = {}
+        for a in addrs:
+            if not a.lower().startswith("0x"):
+                continue
+            try:
+                ch = await asyncio.wait_for(audit_evm.resolve_chain(client, a), 10)
+            except Exception:                                # noqa: BLE001
+                ch = None
+            key = getattr(ch, "key", ch)
+            if key:
+                resolved[a] = key
+        out = await asyncio.to_thread(Q.enqueue_bulk_scans, addrs, None, mode,
+                                      who, resolved=resolved,
+                                      meta={"source": "TELEGRAM"})
+        if not (out or {}).get("batch_id"):
+            await reply(client, chat_id, audit_render.bulk_scan_refused(out or {}), mid)
+            return
+        rep = await asyncio.to_thread(Q.bulk_report, int(out["batch_id"]))
+        dash = (f"{config.PUBLIC_URL}/admin/discovery" if config.PUBLIC_URL
+                else None)
+        got = await reply(client, chat_id,
+                          audit_render.bulk_scan_card(rep or {}, dashboard=dash), mid)
+        msg_id = ((got or {}).get("result") or {}).get("message_id") \
+            if isinstance(got, dict) else None
+        if msg_id:
+            Q.set_job_meta(int(out["batch_id"]), chat_id=chat_id,
+                           message_id=int(msg_id), progress_at=int(time.time()),
+                           progress_n=0)
+    except Exception as e:                                   # noqa: BLE001
+        print("[bulk scan]", type(e).__name__, str(e)[:120])
+        await reply(client, chat_id, "The bulk scan could not be queued: "
+                    f"{html.escape(type(e).__name__)}.", mid)
+
+
 async def _offer_watch(client: httpx.AsyncClient, chat: dict, text: str, mid) -> None:
     """One address in the message, and offer whatever it actually is.
 
@@ -2395,6 +2458,16 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
                             "<code>90m</code>, <code>6h</code> or <code>3d</code>.", mid)
                 return
             await _start_watch(client, chat_id, uid, pending, seconds, mid)
+            return
+        # TWO OR MORE CONTRACTS PASTED by an admin: one bulk scan, queued
+        # and scanned one by one in the background, ONE status card (owner,
+        # 2026-10-17). One address keeps exactly what it always did.
+        pasted = extract_all_token_addresses(text)
+        if len(pasted) >= 2 and access.is_admin(uid):
+            _frm = msg.get("from") or {}
+            asyncio.create_task(_bulk_scan_start(
+                client, chat, uid, mid, pasted, _bulk_mode(text.split()),
+                f"@{_frm['username']}" if _frm.get("username") else str(uid)))
             return
         await _offer_watch(client, chat, text, mid)
         return
@@ -3189,6 +3262,21 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
         # walk); `traders` is the top-traders walk alone, the /toptraders
         # path. A second word that names no mode gets the usage, before a
         # scan is spent.
+        # `/scan <ca> <ca> ...`: a BULK scan (owner, 2026-10-17) -- queued as
+        # one job, one status card. One contract is the scan it always was.
+        many = extract_all_token_addresses(" ".join(args))
+        if len(many) >= 2:
+            if not access.is_admin(uid):
+                await reply(client, chat_id,
+                            "Scanning several contracts at once is for the "
+                            "bot's admins. Scan one at a time: "
+                            "<code>/scan CA</code>.", mid)
+                return
+            _frm = msg.get("from") or {}
+            asyncio.create_task(_bulk_scan_start(
+                client, chat, uid, mid, many, _bulk_mode(args),
+                f"@{_frm['username']}" if _frm.get("username") else str(uid)))
+            return
         scan_mode = _scan_mode(args)
         if not args or not CA.match(args[0]) or scan_mode is None:
             await reply(client, chat_id, SCAN_USAGE, mid)

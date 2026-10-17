@@ -208,6 +208,44 @@ async def main():
           "editMessageText" in [m for m, _ in tg_calls], str(tg_calls))
 
     print()
+    print("bulk scan (owner, 2026-10-17)")
+    X = commands.extract_all_token_addresses
+    SOL = "DezXAZ8z7PnrnRJjz3wXBoRgixCa6xjnB7YaB1pPB263"
+    PUMP = "9xQeWvG816bUx9EPjHmaT23yvVM2ZWbrrpZb9PusVFin"
+    EVM = "0xf280B16EF293D8e534e370794ef26bF312694126"
+    check("newlines, commas and spaces", X(f"{SOL}\n{PUMP}, {EVM}") == [SOL, PUMP, EVM])
+    check("inside DexScreener / pump.fun / explorer URLs",
+          X(f"https://dexscreener.com/solana/{SOL}?x=1 https://pump.fun/coin/{PUMP} "
+            f"https://basescan.org/token/{EVM}") == [SOL, PUMP, EVM])
+    check("deduplicated in paste order (EVM case-folded)",
+          X(f"{EVM} {SOL} {EVM.lower()} {SOL}") == [EVM, SOL])
+    check("one address in, one out", X(SOL) == [SOL])
+    check("no address, none", X("gm frens, what is up") == [])
+    bulk_calls = []
+
+    async def fake_bulk(client, chat, uid, mid, addrs, mode, who):
+        bulk_calls.append((list(addrs), mode, who))
+    real_bulk = commands._bulk_scan_start
+    commands._bulk_scan_start = fake_bulk
+    try:
+        await run(f"{SOL}\n{PUMP}")
+        await asyncio.sleep(0)
+        check("an admin pasting two contracts queues ONE bulk scan, mode both",
+              bulk_calls[-1:] == [([SOL, PUMP], "both", "7138768024")], str(bulk_calls))
+        n = len(bulk_calls)
+        await run(f"/scan {SOL} {EVM} notable")
+        await asyncio.sleep(0)
+        check("/scan with two contracts is a bulk scan in the mode asked",
+              len(bulk_calls) == n + 1 and bulk_calls[-1][:2] == ([SOL, EVM], "notable"),
+              str(bulk_calls))
+        r = await run(f"/scan {SOL} {PUMP}", uid=STRANGER)
+        await asyncio.sleep(0)
+        check("a non-admin's multi-contract /scan is refused, nothing queued",
+              "for the bot's admins" in r and len(bulk_calls) == n + 1, r)
+    finally:
+        commands._bulk_scan_start = real_bulk
+
+    print()
     if fails:
         print("FAILURES:")
         for f in fails:

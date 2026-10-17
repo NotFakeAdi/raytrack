@@ -134,7 +134,7 @@ async def wait(timeout: float) -> None:
 
 @safe(dict)
 def enqueue(items: list, *, requested_by: str | None = None,
-            job_id: int | None = None) -> dict:
+            job_id: int | None = None, mode: str | None = None) -> dict:
     """Add contracts to the queue. Idempotent by (chain, token).
 
     An entry already waiting or running is LEFT ALONE rather than reset:
@@ -164,17 +164,20 @@ def enqueue(items: list, *, requested_by: str | None = None,
             continue
         engine.execute(
             "INSERT INTO discovery_queue(chain,token,symbol,state,"
-            "requested_at,requested_by,job_id,attempts) "
-            "VALUES(?,?,?,?,?,?,?,0) "
+            "requested_at,requested_by,job_id,attempts,mode) "
+            "VALUES(?,?,?,?,?,?,?,0,?) "
             "ON CONFLICT (chain,token) DO UPDATE SET state=excluded.state, "
             "requested_at=excluded.requested_at, "
             "requested_by=excluded.requested_by, job_id=excluded.job_id, "
+            # The mode is the ASK's, never kept from an older one: a row a
+            # bulk "notable" press queued is rescanned as "both" later.
+            "mode=excluded.mode, "
             "symbol=COALESCE(excluded.symbol, discovery_queue.symbol), "
             "started_at=NULL, finished_at=NULL, run_id=NULL, error=NULL, "
             "outcome=NULL, retryable=NULL, attempts=0, next_at=NULL, "
             "holders=NULL, holders_read=NULL",
             (chain, token, it.get("symbol"), QUEUED, _now(), requested_by,
-             job_id), write=True)
+             job_id, mode), write=True)
         added += 1
         added_keys.append((chain, token))
     # `added_keys`: which ones, so a caller can say how many of a KIND it
@@ -405,8 +408,16 @@ def _job(job_id: int) -> dict | None:
                       (int(job_id),))
 
 
-def active_job() -> dict | None:
-    """The job still running (at most one is ACTIVE at a time)."""
+def active_job(*, kinds: tuple | None = None) -> dict | None:
+    """The newest job still running, of `kinds` when given. One Rescan job
+    is ACTIVE at a time (a second press joins it); a BULK scan is its own
+    job beside it (`enqueue_bulk_scans`), so its report covers exactly
+    what was pasted."""
+    if kinds:
+        return engine.one(
+            "SELECT * FROM discovery_jobs WHERE state=? AND kind IN ("
+            + ",".join("?" * len(kinds)) + ") ORDER BY id DESC LIMIT 1",
+            (JOB_ACTIVE, *kinds))
     return engine.one("SELECT * FROM discovery_jobs WHERE state=? "
                       "ORDER BY id DESC LIMIT 1", (JOB_ACTIVE,))
 
@@ -598,7 +609,9 @@ def create_job(items: list | None = None, *, all_contracts: bool = False,
             s["examples"].append({"chain": it["chain"], "token": it["token"],
                                   "symbol": it.get("symbol")})
 
-    job = active_job()
+    # A Rescan press joins the active RESCAN job, never a bulk scan's: the
+    # bulk job's report is what was pasted, nothing else.
+    job = active_job(kinds=(JOB_ALL, JOB_SELECTED))
     joined = job is not None
     # JOINING IS NOT RETRYING. A contract already in the ACTIVE job -- done,
     # failed, waiting -- stays as it is: re-queueing it from a second press
@@ -732,6 +745,255 @@ def create_job(items: list | None = None, *, all_contracts: bool = False,
             "failed_only": failed_only,
             "skipped": n_skipped,
             "skipped_by_reason": {k: v["count"] for k, v in skipped.items()}}
+
+
+# ----------------------------------------------------------- bulk scan --
+#
+# BULK SCAN (owner, 2026-10-17: "paste any number of contract addresses at
+# once and have RayTrack scan them sequentially (one by one) in the
+# background"). The same queue, worker and guards as Rescan all -- one
+# contract at a time, GAP_SECONDS apart, Solana held while the Helius
+# allowance is used up (`scan_outcome.helius_block`), a cooling provider's
+# chain held -- as ONE job of kind BULK per paste, never joined by a Rescan
+# press, so its report says what was pasted and nothing else. Each row runs
+# in the pasted MODE: "both" (holders + the top-traders walk, queued behind
+# every person's ask), "notable" (holders only) or "traders" (the walk
+# alone, Solana only). Everything a scan finds -- notable wallets, plays,
+# candidates -- is saved by the scan itself (`wallet_discovery.run_pipeline`
+# / `top_traders`), exactly as a single /scan saves it.
+
+JOB_BULK = "BULK"
+#: A contract scanned this recently is fresh: the paste skips it (and says
+#: so) unless forced. Shorter than Rescan all's 6h because a paste is a
+#: person asking NOW.
+BULK_FRESH_S = 900
+#: The paste's words for a mode -> the scan's (`wallet_discovery.SCAN_MODES`).
+BULK_MODES = {"both": "both", "holders": "notable", "notable": "notable",
+              "traders": "traders"}
+BULK_MODE_WORDS = {"both": "Holders + Top Traders", "notable": "Notable Holders",
+                   "traders": "Top Traders"}
+#: Per-token lines a bulk job's status carries (the Telegram card shows
+#: fewer; the rest are counted).
+BULK_TOKENS_SHOWN = 60
+SCANNED_RECENTLY = "scanned in the last 15 minutes"
+EVM_TRADERS = "top traders are Solana-only"
+
+
+def bulk_chain(address: str, chain_hint: str | None = None,
+               resolved: dict | None = None) -> str | None:
+    """The chain a pasted address is scanned on. Base58 is Solana whatever
+    the hint says; an 0x address takes what the caller RESOLVED for it (the
+    index / explorers, `audit.evm.resolve_chain`), else an EVM hint, else
+    the chain the store's evidence names, else the one labelled default
+    (`audit.chains.chain_for`) -- never Solana."""
+    from audit import chains as _chains
+    a = (address or "").strip()
+    if not a.lower().startswith("0x"):
+        return "solana" if a else None
+    hint = (chain_hint or "").strip().lower() or None
+    hint = hint if hint and hint != "solana" else None
+    stored = None
+    try:
+        from data import chain_repair as _cr
+        stored = _cr.stored_chain(a)
+    except Exception:                                        # noqa: BLE001
+        stored = None
+    got = (resolved or {}).get(a) or (resolved or {}).get(a.lower())
+    return _chains.chain_for(a, got, hint, stored)
+
+
+def _scanned_recently(pairs: list, window: int) -> set:
+    """(chain, token) whose latest holder scan or walk FINISHED inside
+    `window` -- one read."""
+    if not pairs or window <= 0:
+        return set()
+    want = {(c, t) for c, t in pairs}
+    rows = engine.query(
+        "SELECT chain, token FROM discovery_runs WHERE status='done' AND "
+        "finished_at >= ?", (_now() - window,)) or []
+    return {(r["chain"], r["token"]) for r in rows
+            if (r["chain"], r["token"]) in want}
+
+
+@safe(dict)
+def enqueue_bulk_scans(addresses: list, chain_hint: str | None = None,
+                       scan_mode: str = "both", requested_by: str = "owner",
+                       *, force: bool = False, resolved: dict | None = None,
+                       meta: dict | None = None) -> dict:
+    """Queue every pasted address as ONE BULK job, scanned one by one.
+
+    Order is the paste's (duplicates already dropped by the parser, again
+    here by (chain, token)). Skipped, by reason and never silently: an
+    unsupported chain, an invalid address, a walk asked for an EVM
+    contract, one already queued or being scanned right now, and -- unless
+    `force` -- one scanned in the last BULK_FRESH_S ("already fresh"). A
+    paste with nothing to do opens no job. Returns the job id as
+    `batch_id`."""
+    from services import wallet_discovery as WD
+    from audit import chains as _chains
+    mode = BULK_MODES.get((scan_mode or "both").strip().lower())
+    if not mode:
+        return {"ok": False, "error": f"unknown scan mode {scan_mode!r}"}
+    seen, cand = set(), []
+    for a in addresses or []:
+        a = (a or "").strip()
+        chain = bulk_chain(a, chain_hint, resolved)
+        token = norm_address(chain, a) if chain else a
+        if not token or (chain, token) in seen:
+            continue
+        seen.add((chain, token))
+        cand.append({"chain": chain or "", "token": token, "address": a})
+    skipped: dict = {}
+
+    def skip(it, reason):
+        s = skipped.setdefault(reason, {"count": 0, "examples": []})
+        s["count"] += 1
+        if len(s["examples"]) < SKIP_EXAMPLES:
+            s["examples"].append({"chain": it["chain"], "token": it["token"]})
+        it["skipped"] = reason
+
+    live = {(r["chain"], r["token"]) for r in engine.query(
+        "SELECT chain, token FROM discovery_queue WHERE state IN (?,?)",
+        LIVE) or []}
+    scanning = {(x["chain"], x["token"])
+                for x in (WD.running_scans(limit=200) or [])}
+    eligible = []
+    for it in cand:
+        k = (it["chain"], it["token"])
+        ok, _why = WD.chain_supported(it["chain"]) if it["chain"] else (False, None)
+        if not ok:
+            skip(it, "unsupported chain")
+            continue
+        if WD.address_problem(_chains.BY_KEY.get(it["chain"]), it["token"]):
+            skip(it, "invalid address")
+            continue
+        if mode == "traders" and it["chain"] != "solana":
+            skip(it, EVM_TRADERS)
+            continue
+        if k in live:
+            skip(it, "already queued")
+            continue
+        if k in scanning:
+            skip(it, "being scanned right now")
+            continue
+        eligible.append(it)
+    fresh = set() if force else _scanned_recently(
+        [(i["chain"], i["token"]) for i in eligible], BULK_FRESH_S)
+    todo = []
+    for it in eligible:
+        if (it["chain"], it["token"]) in fresh:
+            skip(it, SCANNED_RECENTLY)
+        else:
+            todo.append(it)
+    n_skipped = sum(v["count"] for v in skipped.values())
+    out = {"ok": True, "batch_id": None, "mode": mode,
+           "mode_words": BULK_MODE_WORDS[mode], "requested": len(cand),
+           "queued_count": 0, "skipped_count": n_skipped,
+           "skipped_by_reason": {k: v["count"] for k, v in skipped.items()},
+           "addresses": [{"chain": i["chain"], "token": i["token"],
+                          "skipped": i.get("skipped")} for i in cand]}
+    if not todo:
+        return out
+    job_id = engine.returning_id(
+        "INSERT INTO discovery_jobs(kind,state,requested_by,created_at,asked,"
+        "total,skipped,skipped_detail,mode,meta) VALUES(?,?,?,?,?,?,?,?,?,?)",
+        (JOB_BULK, JOB_ACTIVE, requested_by, _now(), len(cand), 0, n_skipped,
+         engine.encode({k: v for k, v in skipped.items()}), mode,
+         engine.encode({**(meta or {}), "force": bool(force),
+                        "chain_hint": chain_hint})))
+    if not job_id:
+        return {**out, "ok": False, "error": "the store would not open a job"}
+    got = enqueue(todo, requested_by=requested_by, job_id=job_id,
+                  mode=None if mode == "both" else mode) or {}
+    total = int(engine.scalar("SELECT COUNT(*) AS n FROM discovery_queue "
+                              "WHERE job_id=?", (job_id,), default=0) or 0)
+    engine.execute("UPDATE discovery_jobs SET total=? WHERE id=?",
+                   (total, job_id), write=True)
+    wake()
+    return {**out, "batch_id": int(job_id),
+            "queued_count": int(got.get("added") or 0),
+            "already_queued": int(got.get("already_queued") or 0)}
+
+
+def set_job_meta(job_id: int, **fields) -> None:
+    """Merge `fields` into a job's `meta` (the Telegram status message, the
+    last progress edit, when it was reported)."""
+    row = engine.one("SELECT meta FROM discovery_jobs WHERE id=?", (int(job_id),))
+    cur = engine.decode((row or {}).get("meta")) or {}
+    cur = cur if isinstance(cur, dict) else {}
+    cur.update(fields)
+    engine.execute("UPDATE discovery_jobs SET meta=? WHERE id=?",
+                   (engine.encode(cur), int(job_id)), write=True)
+
+
+@safe(None)
+def requeue_later(queue_id: int, seconds: int, why: str) -> bool:
+    """A RUNNING row back to QUEUED for `seconds`, NOT an attempt: a
+    traders-only row whose walk could not start because another walk runs
+    (one at a time) waits its turn."""
+    return bool(engine.affected(
+        "UPDATE discovery_queue SET state=?, started_at=NULL, next_at=?, "
+        "error=? WHERE id=? AND state=?",
+        (QUEUED, _now() + int(seconds), why, int(queue_id), RUNNING)))
+
+
+@safe(None)
+def bulk_report(job_id: int) -> dict | None:
+    """What a bulk job's card says: progress, the figures, and one line per
+    token -- from `job_status` and the rows (never a stored counter). The
+    candidates figure is wallet_candidates CREATED since the job opened,
+    every source (said so): a candidate is not stamped with the scan that
+    found it."""
+    job = _job(job_id)
+    if not job:
+        return None
+    st = job_status(job) or {}
+    rows = engine.query(
+        "SELECT q.chain, q.token, q.symbol, q.state, q.holders, q.run_id, "
+        "q.outcome, q.mode, r.symbol AS run_symbol FROM discovery_queue q "
+        "LEFT JOIN discovery_runs r ON r.id = q.run_id WHERE q.job_id=? "
+        "ORDER BY q.id", (int(job_id),)) or []
+    cands = engine.scalar(
+        "SELECT COUNT(*) AS n FROM wallet_candidates WHERE created_at >= ?",
+        (int(job["created_at"]),), default=None)
+    meta = engine.decode(job.get("meta")) or {}
+    return {**{k: st.get(k) for k in (
+        "id", "state", "total", "processed", "remaining", "succeeded",
+        "partial", "failed", "cancelled", "skipped", "skipped_by_reason",
+        "holders", "traders", "walks_pending", "current", "blocker")},
+        "mode": job.get("mode") or "both",
+        "mode_words": BULK_MODE_WORDS.get(job.get("mode") or "both"),
+        "candidates": None if cands is None else int(cands),
+        "meta": meta if isinstance(meta, dict) else {},
+        "created_at": job.get("created_at"),
+        "tokens": [{"chain": r["chain"], "token": r["token"],
+                    "symbol": r.get("symbol") or r.get("run_symbol"),
+                    "state": r["state"], "notable": r.get("holders"),
+                    "run_id": r.get("run_id"), "outcome": r.get("outcome"),
+                    "mode": r.get("mode") or "both"}
+                   for r in rows[:BULK_TOKENS_SHOWN]],
+        "tokens_more": max(0, len(rows) - BULK_TOKENS_SHOWN)}
+
+
+@safe(list)
+def bulk_jobs_to_report(now: int | None = None, every: int = 60) -> list:
+    """Bulk jobs with a Telegram status message that is owed an edit: a
+    FINISHED (or cancelled) job not yet reported, or an ACTIVE one whose
+    last progress edit is older than `every` seconds and whose processed
+    count moved. [(job_id, final)]."""
+    t = int(now or _now())
+    out = []
+    for j in engine.query(
+            "SELECT id, state, meta FROM discovery_jobs WHERE kind=? AND "
+            "created_at >= ?", (JOB_BULK, t - 7 * 86400)) or []:
+        meta = engine.decode(j.get("meta")) or {}
+        if not isinstance(meta, dict) or not meta.get("chat_id") \
+                or not meta.get("message_id") or meta.get("reported_at"):
+            continue
+        final = j["state"] in (JOB_FINISHED, JOB_CANCELLED)
+        if final or t - int(meta.get("progress_at") or 0) >= every:
+            out.append((int(j["id"]), final))
+    return out
 
 
 def _public_detail(raw) -> dict:
@@ -1159,6 +1421,8 @@ def job_status(job: dict | None) -> dict | None:
              live=state in ("queued", "running", "paused"))
     return {
         "id": int(job["id"]), "kind": job.get("kind"), "state": state,
+        # A bulk scan's mode (None = both, every Rescan job).
+        "mode": job.get("mode"),
         "created_at": job.get("created_at"), "started_at": started_at,
         # Set once Retry resumed the job: elapsed and the ETA count from it.
         "resumed_at": resumed, "timed_from": began,
@@ -1200,10 +1464,17 @@ def finalize() -> dict | None:
     """Close the ACTIVE job once its contracts and the walks they asked
     for have all ended: state FINISHED, the time, and the summary frozen
     (a later job reusing a contract's row cannot rewrite this one).
-    Called from the worker's idle tick -- never from a read."""
-    job = active_job()
-    if not job:
-        return None
+    Called from the worker's idle tick -- never from a read. EVERY active
+    job is looked at (a bulk scan runs beside a Rescan job); the summary
+    returned is the last one closed, None when none closed."""
+    closed = None
+    for job in engine.query("SELECT * FROM discovery_jobs WHERE state=? "
+                            "ORDER BY id", (JOB_ACTIVE,)) or []:
+        closed = _finalize_one(job) or closed
+    return closed
+
+
+def _finalize_one(job: dict) -> dict | None:
     st = job_status(job) or {}
     if st.get("state") not in ("completed", "partial", "failed"):
         return None
@@ -1296,6 +1567,17 @@ def status(limit: int = 60, *, rows: bool = False) -> dict:
         "scans_running": scans,
         "server_time": _now(),
     }
+    # BULK SCAN (owner, 2026-10-17): the contract being scanned now, and the
+    # newest bulk batch's report (`bulk_report`, without its Telegram meta).
+    out["current"] = engine.one(
+        "SELECT chain, token, symbol, job_id, started_at, mode FROM "
+        "discovery_queue WHERE state=? ORDER BY started_at DESC LIMIT 1",
+        (RUNNING,))
+    bj = engine.one("SELECT id FROM discovery_jobs WHERE kind=? "
+                    "ORDER BY id DESC LIMIT 1", (JOB_BULK,))
+    rep = bulk_report(int(bj["id"])) if bj else None
+    out["bulk"] = ({k: v for k, v in rep.items() if k != "meta"}
+                   if rep else None)
     if rows:
         out["rows"] = engine.query(
             "SELECT * FROM discovery_queue ORDER BY "

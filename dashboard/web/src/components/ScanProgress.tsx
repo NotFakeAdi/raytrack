@@ -105,6 +105,12 @@ export type JobState =
   | "queued" | "running" | "paused" | "completed" | "partial" | "failed" | "cancelled";
 
 /** `discovery_queue.job_status` (or a finished job's frozen summary). */
+/** The job card's name: a bulk paste, the ticked contracts, or all of them. */
+export function jobTitle(job: { kind?: string | null }) {
+  return job.kind === "BULK" ? "Bulk scan"
+    : job.kind === "SELECTED" ? "Rescan selected" : "Rescan all";
+}
+
 export interface RescanJob {
   id: number;
   kind?: string | null;
@@ -423,7 +429,7 @@ export function JobProgress({ job, skew, busy, onCancel, onReview }: {
              role="status" aria-live="polite">
       <div className="job-head">
         <span className={`dot ${dotTone}`} aria-hidden="true" />
-        <b className="job-title">{job.kind === "SELECTED" ? "Rescan selected" : "Rescan all"}</b>
+        <b className="job-title">{jobTitle(job)}</b>
         <span className="muted small">job #{job.id}</span>
         <Badge tone={STATE_TONE[st] ?? "muted"}>{STATE_WORD[st] ?? st}</Badge>
         <span className="scan-actions">
@@ -442,12 +448,24 @@ export function JobProgress({ job, skew, busy, onCancel, onReview }: {
         </span>
       </div>
 
+      {/* A BULK scan's line (owner, 2026-10-17): which token of how many,
+          and the notable wallets its scans have saved so far. */}
+      {job.kind === "BULK" && (
+        <p className="small bulk-now">
+          {live && job.current
+            ? <>Scanning {num(Math.min(job.processed + 1, job.total))} of {num(job.total)}
+                {job.current.symbol ? <>: <b>${job.current.symbol}</b></> : null}</>
+            : <>{num(job.processed)} of {num(job.total)} scanned</>}
+          {" — "}{num(job.holders ?? 0)} notable wallet{(job.holders ?? 0) === 1 ? "" : "s"} saved so far
+          {job.traders ? <> · {num(job.traders)} top traders ranked</> : null}
+        </p>
+      )}
       <div className="job-timeline">
         {/* The shared bar: processed / total, its sheen only while the job
             is moving (never paused), none under reduced motion. */}
         <ProgressBar value={job.processed} max={job.total} running={live && st !== "paused"}
                      size="lg" showValue
-                     tone={barTone} label={`${job.kind === "SELECTED" ? "Rescan selected" : "Rescan all"} job #${job.id}`}
+                     tone={barTone} label={`${jobTitle(job)} job #${job.id}`}
                      valueText={`${num(job.processed)} of ${num(job.total)} contracts processed`} />
         <div className="job-axis small">
           <span>

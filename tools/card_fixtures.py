@@ -3075,6 +3075,26 @@ WALLETCHECK_RATING = {
               {"points": -10, "text": "half its positions went below −50%"}]}
 
 
+def _bulk(final: bool):
+    """A bulk scan's ONE status card (owner, 2026-10-17), mid-batch or done."""
+    from audit import render
+    toks = [{"chain": "solana", "token": HIGGS, "symbol": "HIGGS", "state": "DONE",
+             "notable": 7, "mode": "both"},
+            {"chain": "base", "token": PEPE, "symbol": "PEPE",
+             "state": "DONE" if final else "RUNNING", "notable": 3 if final else None,
+             "mode": "both"},
+            {"chain": "solana", "token": "So1" + "q" * 41, "symbol": None,
+             "state": "FAILED" if final else "QUEUED", "notable": None, "mode": "both"}]
+    rep = {"state": "completed" if final else "running", "total": 3,
+           "processed": 3 if final else 1, "skipped": 1, "failed": 1 if final else 0,
+           "holders": 10 if final else 7, "traders": 24 if final else 11,
+           "walks_pending": 0 if final else 1, "candidates": 2, "mode": "both",
+           "mode_words": "Holders + Top Traders",
+           "current": None if final else {"symbol": "PEPE"}, "tokens": toks,
+           "tokens_more": 0}
+    return render.bulk_scan_card(rep, dashboard="https://example.test/admin/discovery"), None
+
+
 def _c(name, build, renderer, kind, *, group="5D Commands", traits=(),
        wallet=None, mint=None, note="") -> Fixture:
     return _f(name, build, budget="panel", kind=kind, traits=set(traits),
@@ -3143,6 +3163,10 @@ COMMAND_FIXTURES: list[Fixture] = [
     _c("/walletcheck record · Base, built from the chain",
        lambda: _panel("walletcheck_evm_record"), "render.wallet_check",
        "wallet"),
+    _c("bulk scan · queued, scanning 2 of 3", lambda: _bulk(False),
+       "render.bulk_scan_card", "scan"),
+    _c("bulk scan · complete", lambda: _bulk(True), "render.bulk_scan_card",
+       "scan"),
     _c("dormant picker", lambda: _panel("dormant_picker"),
        "render.dormant_picker", "dormant"),
     _c("dormant buyers", lambda: _panel("dormant"), "render.dormant_card",

@@ -49,6 +49,7 @@ import {
 } from "../components/FullHistory";
 import { toast } from "../lib/toast";
 import type { WindowRecord } from "../components/WalletSetTable";
+import BulkScan from "../components/BulkScan";
 import {
   Badge, Chain, Copy, DataState, Panel, Skeleton, StaleNote, Table, WalletLink,
   ago, num, price, stamp, usd,
@@ -1687,6 +1688,10 @@ export default function Discovery() {
   const qBusy = !!(queue.data?.waiting || queue.data?.running || jobIsLive(job)
                    || (queue.data?.scans_running?.length ?? 0) > 0 || busy);
   useEffect(() => { setQWaiting(qBusy); }, [qBusy]);
+  // As each contract of a job finishes, Previously scanned re-reads, so a
+  // bulk scan's tokens appear one by one (owner, 2026-10-17).
+  const jobDone = job?.processed ?? null;
+  useEffect(() => { if (jobDone) loadRecent(); }, [jobDone]);  // eslint-disable-line react-hooks/exhaustive-deps
   // The server's clock minus this browser's, from the last read: elapsed
   // times count on the server's clock, never a skewed local one.
   const skew = queue.data?.server_time && queue.updatedAt
@@ -2141,6 +2146,9 @@ export default function Discovery() {
             </p>
           </NoticeBlock>
         )}
+        {/* BULK SCAN (owner, 2026-10-17): paste many contracts, scanned one
+            by one as ONE job; its progress is the job card below. */}
+        <BulkScan onQueued={() => { queue.reload(); loadRecent(); }} />
         {notOffered.length > 0 && (
           <p className="muted small not-offered">
             Not offered here:{" "}

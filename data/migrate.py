@@ -278,6 +278,13 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("discovery_queue", "ADD COLUMN holders_read INT_"),
     # When Retry last resumed a job (schema comment on discovery_jobs).
     ("discovery_jobs", "ADD COLUMN resumed_at INT_"),
+    # BULK SCAN (owner, 2026-10-17: paste any number of contracts, scanned
+    # one by one): the scan mode a row runs in (NULL = both, every row
+    # queued before), a job's mode, and its `meta` -- where it was asked
+    # from and the Telegram status message to report into.
+    ("discovery_queue", "ADD COLUMN mode TEXT_"),
+    ("discovery_jobs", "ADD COLUMN mode TEXT_"),
+    ("discovery_jobs", "ADD COLUMN meta JSON_"),
     # The checkup's own unread stretches (schema comment on wallet_checkups);
     # for a store created before the column was in the table.
     ("wallet_checkups", "ADD COLUMN stretches JSON_"),

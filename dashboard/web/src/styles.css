@@ -5402,3 +5402,17 @@ html[data-theme-switching] *::after { transition: none !important; }
 .tp-remove { max-width: 440px; }
 .tp-remove-rooms { display: grid; gap: var(--sp-2); margin: var(--sp-3) 0; }
 .tp-remove-foot { display: flex; justify-content: flex-end; }
+
+/* BULK SCAN (owner, 2026-10-17): the paste box under the scan form and the
+   job card's "Scanning N of M" line (`BulkScan.tsx`, `ScanProgress.tsx`). */
+.bulk-scan { margin-top: var(--sp-3); border: 1px solid var(--line-soft);
+  border-radius: var(--r-md); background: var(--panel-2); }
+.bulk-scan > summary { cursor: pointer; padding: var(--sp-2) var(--sp-3);
+  font-weight: var(--fw-medium); }
+.bulk-body { display: grid; gap: var(--sp-2); padding: 0 var(--sp-3) var(--sp-3); }
+.bulk-input textarea { width: 100%; min-height: 110px; resize: vertical;
+  font-family: var(--font-mono); font-size: var(--fs-sm); }
+.bulk-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-3); }
+.bulk-row > .primary { margin-left: auto; }
+.bulk-force { display: inline-flex; align-items: center; gap: 4px; }
+.bulk-now { margin: 0 0 var(--sp-2); }

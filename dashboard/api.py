@@ -3987,6 +3987,56 @@ def discovery_queue_status(authorization: str | None = Header(default=None)):
     return discovery_queue.status()
 
 
+@router.post("/discovery/bulk-scan")
+async def discovery_bulk_scan(request: Request,
+                              authorization: str | None = Header(default=None)):
+    """BULK SCAN (owner, 2026-10-17): paste any number of contracts, scanned
+    one by one in the background. Body: raw_input (addresses one per line,
+    comma- or space-separated, or inside URLs), chain (a hint for 0x
+    addresses), mode (holders | traders | both), force (rescan contracts
+    scanned in the last 15 minutes). The one parser
+    (`audit.command.extract_all_token_addresses`); each 0x address's chain
+    resolved one at a time (bounded); then ONE job
+    (`discovery_queue.enqueue_bulk_scans`). Returns batch_id, queued_count,
+    skipped_count and every address with why it was skipped."""
+    _auth(authorization)
+    import asyncio
+    from audit import command as _ac
+    from audit import evm as _evm
+    from services import discovery_queue
+    try:
+        body = await request.json()
+    except Exception:                                        # noqa: BLE001
+        body = {}
+    addrs = _ac.extract_all_token_addresses(str(body.get("raw_input") or ""))
+    if not addrs:
+        raise HTTPException(400, "no contract address found in that text")
+    mode = str(body.get("mode") or "both").strip().lower()
+    if mode not in discovery_queue.BULK_MODES:
+        raise HTTPException(400, f"mode must be one of {sorted(discovery_queue.BULK_MODES)}")
+    hint = (str(body.get("chain") or "").strip().lower() or None)
+    resolved: dict = {}
+    evm = [a for a in addrs if a.lower().startswith("0x")]
+    if evm and not (hint and hint != "solana"):
+        import httpx as _httpx
+        async with _httpx.AsyncClient(timeout=10.0) as c:
+            for a in evm:
+                try:
+                    ch = await asyncio.wait_for(_evm.resolve_chain(c, a), 10)
+                except Exception:                            # noqa: BLE001
+                    ch = None
+                key = getattr(ch, "key", ch)
+                if key:
+                    resolved[a] = key
+    out = await asyncio.to_thread(
+        discovery_queue.enqueue_bulk_scans, addrs, hint, mode, "dashboard",
+        force=bool(body.get("force")), resolved=resolved,
+        meta={"source": "DASHBOARD"})
+    if not (out or {}).get("ok"):
+        raise HTTPException(500, (out or {}).get("error") or "could not queue")
+    return out
+
+
 @router.post("/discovery/queue")
 async def discovery_queue_add(request: Request,
                               authorization: str | None = Header(default=None)):

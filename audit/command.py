@@ -1442,6 +1442,35 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
 # that will not open) the card simply has no RayTrack section.
 stored_record = None
 
+# EVERY contract address in a paste (owner, 2026-10-17, bulk scan: "paste
+# any number of contract addresses at once"): Solana base58 mints (32-44)
+# and EVM 0x addresses (40 hex), anywhere -- one per line, after commas or
+# spaces, or inside a DexScreener / Birdeye / pump.fun / explorer URL. The
+# EVM form is tried first at each position, so the base58 run that an 0x
+# address's hex can contain is never read as a second address; each match
+# must end where the alphabet ends, so a longer word is no address. A URL
+# carries whatever address it names -- a DexScreener link's is often the
+# PAIR, and a scan of a pair is said as not a token, never guessed.
+_ANY_ADDRESS = _re.compile(
+    r"(?<![0-9A-Za-z])(0x[0-9a-fA-F]{40})(?![0-9A-Za-z])"
+    r"|(?<![1-9A-HJ-NP-Za-km-z])([1-9A-HJ-NP-Za-km-z]{32,44})"
+    r"(?![1-9A-HJ-NP-Za-km-z])")
+
+
+def extract_all_token_addresses(text: str) -> list[str]:
+    """Every address in `text`, in the order pasted, each once (an EVM
+    address compared case-folded, a Solana one exactly -- base58 is
+    case-sensitive). One address in, one out: a single-address paste reads
+    exactly as it always did."""
+    out, seen = [], set()
+    for m in _ANY_ADDRESS.finditer(str(text or "")):
+        a = m.group(1) or m.group(2)
+        k = a.lower() if a.startswith("0x") else a
+        if k not in seen:
+            seen.add(k)
+            out.append(a)
+    return out
+
 # The notable list's 30D / 60D / 90D win rates (owner, 2026-10-15: "when I
 # open notable wallets in dashboard, also in telegram, make sure to add a
 # column of winrate"). `commands.py` sets this to

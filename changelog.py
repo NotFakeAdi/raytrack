@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.480",
+        "headline": "Discovery's live chart picks a pool that has a chart",
+        "fixed": [
+            "A Twin chart read \"No data here\". The chart used DexScreener's deepest pair, which was Twin against the PUMP token on PumpSwap, and GeckoTerminal draws no candles for that pool. The chart now takes the busiest pool from GeckoTerminal's own list, so it always picks one GeckoTerminal charts. DexScreener's pairs are only the fallback, with SOL and stablecoin pairs first.",
+        ],
+    },
+    {
         "version": "2026.09.25.479",
         "headline": "Tracked buy cards no longer print a wrong \"now\" market cap or uPnL",
         "fixed": [

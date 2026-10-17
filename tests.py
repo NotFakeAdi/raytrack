@@ -38522,6 +38522,14 @@ def test_owner_discovery_result_fills_its_empty_right_column_with_the_live_chart
           (True, True, True, False))
     check("it sits under the good panel in the result column",
           "<TokenChart chain={run.chain} token={run.token}" in page, True)
+    # Owner, 2026-10-17: a Twin chart read "No data here" -- DexScreener's
+    # deepest pair was Twin/PUMP on PumpSwap, which GeckoTerminal does not
+    # chart. The pool now comes from GeckoTerminal's own list (busiest
+    # first), DexScreener only as the fallback with SOL / stable quotes first.
+    check("the pool is one GeckoTerminal lists, DexScreener only as the fallback",
+          ("api.geckoterminal.com/api/v2/networks/" in comp,
+           "sort=h24_volume_usd_desc" in comp, ".catch(() => fromDs())" in comp,
+           "USDC|USDT" in comp), (True, True, True, True))
     check("the old wallet list there is gone", "WhereTheyStand" in page, False)
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
     check("the chart stretches to end level with the side column",

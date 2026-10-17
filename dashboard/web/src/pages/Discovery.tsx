@@ -3404,14 +3404,28 @@ function TokenChart({ chain, token, symbol }: {
     let gone = false;
     setPool(undefined);
     setFailed(false);
-    fetch(`https://api.dexscreener.com/token-pairs/v1/${ds}/${encodeURIComponent(token)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))))
-      .then((pairs: { pairAddress?: string; liquidity?: { usd?: number } }[]) => {
-        if (gone) return;
+    // GECKOTERMINAL'S OWN POOL LIST FIRST (owner, 2026-10-17: a Twin chart
+    // read "No data here" -- DexScreener's deepest pair was Twin/PUMP on
+    // PumpSwap, a pool GeckoTerminal draws no candles for). A pool GT lists,
+    // in GT's own order, is one GT charts. DexScreener's pairs are the
+    // fallback, a SOL / stablecoin quote before an exotic one.
+    const json = (u: string) => fetch(u).then((r) =>
+      (r.ok ? r.json() : Promise.reject(new Error(`HTTP ${r.status}`))));
+    const fromDs = () => json(`https://api.dexscreener.com/token-pairs/v1/${ds}/${encodeURIComponent(token)}`)
+      .then((pairs: { pairAddress?: string; liquidity?: { usd?: number };
+                      quoteToken?: { symbol?: string } }[]) => {
+        const main = (p: { quoteToken?: { symbol?: string } }) =>
+          /^(W?SOL|USDC|USDT|W?ETH|W?BNB)$/i.test(p.quoteToken?.symbol ?? "") ? 1 : 0;
         const best = (Array.isArray(pairs) ? pairs : []).filter((p) => p.pairAddress)
-          .sort((x, y) => (y.liquidity?.usd ?? 0) - (x.liquidity?.usd ?? 0))[0];
-        setPool(best?.pairAddress ?? null);
-      })
+          .sort((x, y) => main(y) - main(x)
+                || (y.liquidity?.usd ?? 0) - (x.liquidity?.usd ?? 0))[0];
+        return best?.pairAddress ?? null;
+      });
+    json(`https://api.geckoterminal.com/api/v2/networks/${gt}/tokens/${encodeURIComponent(token)}/pools?page=1&sort=h24_volume_usd_desc`)
+      .then((d: { data?: { attributes?: { address?: string } }[] }) =>
+        d?.data?.[0]?.attributes?.address ?? fromDs())
+      .catch(() => fromDs())
+      .then((addr) => { if (!gone) setPool(addr ?? null); })
       .catch(() => { if (!gone) setFailed(true); });
     return () => { gone = true; };
   }, [gt, ds, token]);

@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.486",
+        "headline": "Tracked performance names its tokens instead of showing addresses",
+        "fixed": [
+            "Some buys on Tracked performance showed a bare address like 6k6mkc4U…pump instead of the token's name, because the buy itself carried no name. The page now names every token the bot has seen a name for anywhere (alerts, scans, watches, token records). Any still unnamed are queued for the bot's background naming pass and show their name on a later load.",
+        ],
+    },
+    {
         "version": "2026.09.25.485",
         "headline": "Tracked performance lists every tracked wallet, and no impossible multiples",
         "fixed": [

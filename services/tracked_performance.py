@@ -206,6 +206,49 @@ def _wallets(rows: list, tracked: list | None = None) -> list:
     return out
 
 
+def _named(rows: list | None) -> list | None:
+    """Every row's token NAMED where the store knows it (owner, 2026-10-20:
+    "it didn't give the name of token. Needs universal fixing"): the entry
+    row kept no symbol when its trade carried none, so the page showed a
+    bare address. `query_service.token_labels` asks every table that
+    records a symbol (store reads, no provider); the tokens still unnamed
+    are queued for the worker's naming pass (`wallet_backfill.
+    want_described`), and are named on a later read. Run on every read --
+    a name learned since the 4-hourly rebuild shows at once."""
+    if not rows:
+        return rows
+    missing = list(dict.fromkeys((r.get("chain") or "solana", r["token"])
+                                 for r in rows if not r.get("symbol") and r.get("token")))
+    if not missing:
+        return rows
+    try:
+        from services import query_service as QS
+        labels = QS.token_labels(missing) or {}
+    except Exception:                                        # noqa: BLE001
+        labels = {}
+    from data.models import norm_address
+    out, unnamed = [], []
+    for r in rows:
+        if r.get("symbol") or not r.get("token"):
+            out.append(r)
+            continue
+        ch = r.get("chain") or "solana"
+        lab = labels.get((ch, norm_address(ch, r["token"]))) or {}
+        sym = lab.get("symbol") or lab.get("name")
+        if sym:
+            out.append({**r, "symbol": sym})
+        else:
+            out.append(r)
+            unnamed.append(r["token"])
+    if unnamed:
+        try:
+            from services import wallet_backfill as WB
+            WB.want_described("solana", list(dict.fromkeys(unnamed)))
+        except Exception:                                    # noqa: BLE001
+            pass
+    return out
+
+
 def due(now: int | None = None) -> bool:
     built = _STATE.get("built_at")
     return not _STATE["building"] and (built is None
@@ -270,6 +313,7 @@ def status() -> dict:
         got = _read()
         rows = _view(got) if got is not None else None
     built = _STATE.get("built_at")
+    rows = _named(rows)
     tracked = _tracked()
     return {"rows": rows,
             "wallets": _wallets(rows, tracked) if rows is not None else None,

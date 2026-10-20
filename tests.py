@@ -38383,6 +38383,44 @@ def test_owner_tracked_performance_groups_buys_under_each_wallet_with_a_verdict_
           (True, True, True, True, True))
 
 
+def test_owner_tracked_performance_names_every_token_it_can():
+    """Owner, 2026-10-20, on Tracked performance: a buy listed as
+    "6k6mkc4U...pump" -- "it didn't give the name of token. Needs universal
+    fixing as I saw a few wallets having same error". The entry row kept no
+    symbol when its trade carried none. Every read now names it from every
+    table that records one (`query_service.token_labels`, store only) and
+    queues the rest for the worker's naming pass -- never a provider call
+    from the page."""
+    import time
+    from data import entry_outcomes as EO
+    from data import repo
+    from services import tracked_performance as TP
+    from services import wallet_backfill as WB
+    _rv_store("tracked_perf_names.db")
+    now = int(time.time())
+    W = "Name" * 11
+    KNOWN, UNKNOWN = "6k6mkc4U" + "k" * 32 + "pump", "Unkn" + "u" * 36 + "pump"
+    repo.upsert_token("solana", KNOWN, symbol="LURK")
+    for tok, tx in ((KNOWN, "n1"), (UNKNOWN, "n2")):
+        EO.upsert({"chain": "solana", "wallet": W, "token": tok, "entry_tx": tx,
+                   "entry_ts": now - 60, "state": "HOLDING"}, now=now)
+    keep, keep_tracked = dict(TP._STATE), TP._tracked
+    WB._describe_queue.discard(UNKNOWN)
+    try:
+        TP._tracked = lambda: [W]
+        TP._STATE.update(built_at=None, rows=None, error=None, building=False,
+                         pressed_at=0)
+        rows = {r["token"]: r for r in TP.status()["rows"]}
+        check("a token the store can name is named; the rest is queued to be named",
+              (rows[KNOWN]["symbol"], rows[UNKNOWN]["symbol"],
+               UNKNOWN in WB._describe_queue), ("LURK", None, True))
+    finally:
+        TP._STATE.clear()
+        TP._STATE.update(keep)
+        TP._tracked = keep_tracked
+        WB._describe_queue.discard(UNKNOWN)
+
+
 def test_owner_tracked_performance_shows_every_tracked_wallet_and_no_fiction_multiples():
     """Owner, 2026-10-20, on Tracked performance: "errors, + it isn't showing
     all wallets. It should show all tracked wallet regardless of alerts

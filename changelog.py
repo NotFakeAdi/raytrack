@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.487",
+        "headline": "The dashboard opens again: Tracked performance no longer stalls the server",
+        "fixed": [
+            "The website was very slow on every page, then would not open at all (the health check took up to four minutes). Tracked performance re-read, re-named and re-grouped every tracked wallet's buys on each page refresh, ran part of that work inside the server's main loop, and retried a failed build on every worker cycle. Every other page waited behind it.",
+            "The table is now built once in the background (every 4 hours or on Refresh) and each page load just shows it. Token names are filled in by a separate background pass every 10 minutes. A failed build waits 10 minutes before trying again.",
+            "Token-name lookups use the database index instead of scanning the whole alerts table, and each wallet's newest 100 buys are cut in the database instead of reading all of them first.",
+        ],
+    },
+    {
         "version": "2026.09.25.486",
         "headline": "Tracked performance names its tokens instead of showing addresses",
         "fixed": [

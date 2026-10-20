@@ -184,14 +184,18 @@ def for_wallets(chain: str, wallets: list, limit_each: int = 50) -> dict | None:
     chain = (chain or "solana").lower()
     addrs = [norm_address(chain, w) for w in dict.fromkeys(wallets or []) if w]
     out: dict = {}
+    # The cut is the QUERY's (2026-10-21): every row of every wallet was read
+    # and cut in Python, so one busy wallet's thousands held the store's one
+    # lock for each Tracked page read -- the server stopped answering.
     for i in range(0, len(addrs), 200):
         part = addrs[i:i + 200]
         rows = engine.query(
-            "SELECT * FROM tracked_entry_outcomes WHERE chain=? AND wallet "
-            f"IN ({','.join('?' for _ in part)}) "
-            "ORDER BY entry_ts DESC, id DESC", (chain, *part)) or []
+            "SELECT * FROM (SELECT t.*, ROW_NUMBER() OVER (PARTITION BY wallet "
+            "ORDER BY entry_ts DESC, id DESC) AS rn_ FROM tracked_entry_outcomes t "
+            f"WHERE chain=? AND wallet IN ({','.join('?' for _ in part)})) q "
+            "WHERE rn_ <= ? ORDER BY entry_ts DESC, id DESC",
+            (chain, *part, int(limit_each))) or []
         for r in rows:
-            got = out.setdefault(r["wallet"], [])
-            if len(got) < int(limit_each):
-                got.append(_row(r))
+            r.pop("rn_", None)
+            out.setdefault(r["wallet"], []).append(_row(r))
     return out

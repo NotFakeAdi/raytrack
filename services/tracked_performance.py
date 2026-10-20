@@ -33,10 +33,25 @@ MAX_PER_WALLET = 100
 #: The market re-read is bounded like every pass: GeckoTerminal answers 30
 #: tokens a call, so a few hundred entries are at most ten calls every 4 hours.
 MARKET_TIMEOUT_S = 120
+#: A failed rebuild waits this long before the worker tries again. A failure
+#: never set `built_at`, so `due()` stayed true and EVERY worker tick re-read
+#: the whole table (2026-10-21: the site stopped opening, /health 248 s).
+RETRY_S = 600
+#: Names learned since the build (the worker's naming pass) are folded into
+#: the still-unnamed rows this often, in a thread -- never on a page read.
+NAMES_EVERY_S = 600
 
-_STATE: dict = {"built_at": None, "rows": None, "error": None,
-                "market": None, "pressed_at": 0, "building": False}
+# The page's table is BUILT (rows, wallets, tracked) and a read only copies
+# it out: reading, naming and grouping on every poll held the store's one
+# lock for seconds a time, and every other page waited behind it.
+_STATE: dict = {"built_at": None, "rows": None, "wallets": None,
+                "tracked": None, "error": None, "market": None,
+                "pressed_at": 0, "building": False, "failed_at": 0,
+                "named_at": 0}
 _LOCK = threading.Lock()
+#: One first read at a time: a second poll while it runs is told it is
+#: loading, never a second copy of the same read behind the lock.
+_FIRST = threading.Lock()
 
 
 def _now() -> int:
@@ -213,8 +228,9 @@ def _named(rows: list | None) -> list | None:
     bare address. `query_service.token_labels` asks every table that
     records a symbol (store reads, no provider); the tokens still unnamed
     are queued for the worker's naming pass (`wallet_backfill.
-    want_described`), and are named on a later read. Run on every read --
-    a name learned since the 4-hourly rebuild shows at once."""
+    want_described`), and are named on a later pass. Run when the table is
+    built and every NAMES_EVERY_S after (`rename`), in a thread -- run on
+    every page read it held the store's lock for minutes (2026-10-21)."""
     if not rows:
         return rows
     missing = list(dict.fromkeys((r.get("chain") or "solana", r["token"])
@@ -249,10 +265,44 @@ def _named(rows: list | None) -> list | None:
     return out
 
 
+def _compose(raw: list) -> dict:
+    """The page's table from the stored entries: rows, named, then grouped
+    per wallet with every tracked wallet listed. Blocking store reads -- a
+    thread's work, never the event loop's."""
+    rows = _named(_view(raw))
+    tracked = _tracked()
+    return {"rows": rows, "tracked": tracked, "wallets": _wallets(rows, tracked)}
+
+
 def due(now: int | None = None) -> bool:
+    t = int(now or _now())
+    if _STATE["building"] or t - int(_STATE.get("failed_at") or 0) < RETRY_S:
+        return False
     built = _STATE.get("built_at")
-    return not _STATE["building"] and (built is None
-                                       or int(now or _now()) - built >= REFRESH_S)
+    return built is None or t - built >= REFRESH_S
+
+
+def names_due(now: int | None = None) -> bool:
+    rows = _STATE.get("rows")
+    return (not _STATE["building"] and bool(rows)
+            and any(not r.get("symbol") for r in rows)
+            and int(now or _now()) - int(_STATE.get("named_at") or 0) >= NAMES_EVERY_S)
+
+
+def rename(now: int | None = None) -> int:
+    """Fold names learned since the build into the unnamed rows; how many
+    gained one. A thread's work (the worker's), like `_compose`."""
+    _STATE["named_at"] = int(now or _now())
+    rows = _STATE.get("rows")
+    if not rows:
+        return 0
+    named = _named(rows)
+    gained = sum(1 for a, b in zip(rows, named)
+                 if b.get("symbol") and not a.get("symbol"))
+    # A rebuild that landed meanwhile wins: never put back an older table.
+    if gained and _STATE.get("rows") is rows:
+        _STATE.update(rows=named, wallets=_wallets(named, _STATE.get("tracked")))
+    return gained
 
 
 async def rebuild(*, client=None, now: int | None = None) -> dict:
@@ -260,7 +310,7 @@ async def rebuild(*, client=None, now: int | None = None) -> dict:
     table. One at a time; a second caller gets the running build's state."""
     with _LOCK:
         if _STATE["building"]:
-            return status()
+            return _payload()
         _STATE["building"] = True
     t = int(now or _now())
     try:
@@ -284,13 +334,14 @@ async def rebuild(*, client=None, now: int | None = None) -> dict:
         fresh = await asyncio.to_thread(_read)
         if fresh is None:
             raise RuntimeError("the entries could not be read back")
-        _STATE.update(built_at=t, rows=_view(fresh), error=None,
-                      market={"stale": len(stale), **(market or {})})
+        table = await asyncio.to_thread(_compose, fresh)
+        _STATE.update(built_at=t, error=None, failed_at=0, named_at=t,
+                      market={"stale": len(stale), **(market or {})}, **table)
     except Exception as e:                                   # noqa: BLE001
-        _STATE["error"] = f"{type(e).__name__}: {str(e)[:120]}"
+        _STATE.update(error=f"{type(e).__name__}: {str(e)[:120]}", failed_at=t)
     finally:
         _STATE["building"] = False
-    return status()
+    return _payload()
 
 
 def press(now: int | None = None) -> dict:
@@ -304,24 +355,50 @@ def press(now: int | None = None) -> dict:
     return {"ok": True}
 
 
-def status() -> dict:
-    """What the page draws. Before the first rebuild in this process the
-    rows come straight from the store (as last sampled), and say so."""
-    rows = _STATE.get("rows")
-    stored = rows is None
-    if stored:
+def _first_read() -> None:
+    """Before the first rebuild in this process: the table straight from the
+    store (as last sampled), built ONCE and kept. A caller that finds the
+    read running returns at once and is told it is loading."""
+    if not _FIRST.acquire(blocking=False):
+        return
+    try:
+        if _STATE.get("rows") is not None:
+            return
         got = _read()
-        rows = _view(got) if got is not None else None
+        if got is None:
+            _STATE["error"] = "the entries could not be read"
+            return
+        table = _compose(got)
+        if _STATE.get("rows") is None:            # a rebuild may have landed
+            _STATE.update(named_at=_now(), **table)
+    finally:
+        _FIRST.release()
+
+
+def _payload() -> dict:
+    """The built table as the page draws it -- no store read, so it is safe
+    on the event loop (`rebuild`, the Refresh route)."""
+    rows = _STATE.get("rows")
     built = _STATE.get("built_at")
-    rows = _named(rows)
-    tracked = _tracked()
+    tracked = _STATE.get("tracked")
+    loading = rows is None and _FIRST.locked()
     return {"rows": rows,
-            "wallets": _wallets(rows, tracked) if rows is not None else None,
+            "wallets": _STATE.get("wallets") if rows is not None else None,
             "tracked": None if tracked is None else len(tracked),
             "built_at": built,
             "next_at": (built + REFRESH_S) if built else None,
-            "refresh_s": REFRESH_S, "building": _STATE["building"],
+            "refresh_s": REFRESH_S, "building": _STATE["building"] or loading,
             "error": _STATE.get("error") if rows is not None
-            else (_STATE.get("error") or "the entries could not be read"),
-            "from_store": stored, "max_per_wallet": MAX_PER_WALLET,
-            "market": _STATE.get("market")}
+            else ("the table is being read -- it shows in a moment" if loading
+                  else _STATE.get("error") or "the entries could not be read"),
+            "from_store": rows is not None and built is None,
+            "max_per_wallet": MAX_PER_WALLET, "market": _STATE.get("market")}
+
+
+def status() -> dict:
+    """What the page draws (the sync route, a threadpool thread). Before the
+    first rebuild in this process the rows come straight from the store, and
+    say so; after, the built table -- a read never rebuilds it."""
+    if _STATE.get("rows") is None:
+        _first_read()
+    return _payload()

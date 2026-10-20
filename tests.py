@@ -38365,7 +38365,7 @@ def test_owner_tracked_performance_groups_buys_under_each_wallet_with_a_verdict_
           ("STRONG", "WEAK", "TOO_FEW", 1))
     check("performing wallets lead the list", [w["wallet"] for w in TP._wallets(rows)][0], "A")
     check("the payload carries the wallets beside the rows",
-          "\"wallets\": _wallets(rows, tracked) if rows is not None else None" in
+          "\"wallets\": _wallets(rows, tracked)}" in
           io.open("services/tracked_performance.py", encoding="utf-8").read(), True)
     page = io.open("dashboard/web/src/pages/TrackedPerformance.tsx", encoding="utf-8").read()
     check("the page is one row per wallet that opens to its buys",
@@ -38381,6 +38381,118 @@ def test_owner_tracked_performance_groups_buys_under_each_wallet_with_a_verdict_
            "api.post(path, { tracking: false, room })" in dlg,
            "/wallets/${w.chain}/${w.wallet}/track" in dlg, "createPortal(" in dlg),
           (True, True, True, True, True))
+
+
+def test_owner_the_site_answers_while_tracked_performance_is_built():
+    """Owner, 2026-10-21: "website feels very slow whenever I navigate to any
+    category. Very very slow", then "for some reason the web wont open" --
+    /health (an async route) took 248 s. Tracked performance read, named and
+    grouped every tracked wallet's entries on EVERY page poll and once more
+    ON THE EVENT LOOP at the end of each rebuild, `token_labels` scanned the
+    alerts table once per 200 tokens with a row-value IN, and a failed
+    rebuild never set `built_at`, so every worker tick rebuilt again. All
+    behind the store's one lock. Now: the table is built in a thread and a
+    page read only copies it; the naming pass runs in a thread on its own
+    clock; a failure waits RETRY_S; the per-wallet cut is the query's."""
+    import asyncio
+    import inspect
+    import threading
+    import time
+    import app
+    from data import engine
+    from data import entry_outcomes as EO
+    from data import repo
+    from services import query_service as QS
+    from services import tracked_performance as TP
+    _rv_store("tracked_perf_stall.db")
+    now = int(time.time())
+    W, TOK = "Stal" * 11, "Lurk" + "l" * 36 + "pump"
+    for i in range(5):
+        EO.upsert({"chain": "solana", "wallet": W, "token": f"S{i}" + "s" * 40,
+                   "entry_tx": f"s{i}", "entry_ts": now - 100 + i, "state": "HOLDING", "symbol": f"S{i}",
+                   "entry_price_usd": 1.0, "entry_mcap_usd": 50000.0,
+                   "last_price_ts": now}, now=now)
+    EO.upsert({"chain": "solana", "wallet": W, "token": TOK, "entry_tx": "n1",
+               "entry_ts": now - 10, "state": "HOLDING", "last_price_ts": now}, now=now)
+    seen = []
+    keep_q = engine.query
+
+    def counting(sql, params=()):
+        got = keep_q(sql, params)
+        if "FROM tracked_entry_outcomes" in sql:
+            seen.append(len(got or []))
+        return got
+    engine.query = counting
+    try:
+        got = EO.for_wallets("solana", [W], limit_each=2)
+    finally:
+        engine.query = keep_q
+    check("the per-wallet cut is the query's, not Python's",
+          (len(got[W]), seen, "rn_" in got[W][0]), (2, [2], False))
+    repo.upsert_token("solana", TOK, symbol="LURK")
+    check("names are read per chain, never by a row-value IN",
+          (QS.token_labels([("solana", TOK)]).get(("solana", TOK), {}).get("symbol"),
+           "{col}) IN" in inspect.getsource(QS.token_labels)), ("LURK", False))
+    engine.execute("UPDATE tokens SET symbol=NULL WHERE address=?", (TOK,), write=True)
+
+    keep, keep_tracked, keep_named = dict(TP._STATE), TP._tracked, TP._named
+    on_loop = []
+
+    def named(rows):
+        on_loop.append(threading.current_thread() is threading.main_thread())
+        return keep_named(rows)
+    from services import watch_passes as WP
+    keep_snap = WP.entry_snapshot_pass
+
+    async def snap(rows, **kw):
+        return {"asked": len(rows)}
+    try:
+        TP._tracked = lambda: [W]
+        TP._named = named
+        WP.entry_snapshot_pass = snap
+        TP._STATE.update(built_at=None, rows=None, wallets=None, tracked=None,
+                         error=None, building=False, pressed_at=0, failed_at=0,
+                         named_at=0)
+        out = asyncio.run(TP.rebuild(now=now))
+        check("the rebuild names and groups in a thread, never on the loop",
+              (len(out["rows"]), on_loop, out["wallets"][0]["wallet"]),
+              (6, [False], W))
+        reads = []
+        keep_read = TP._read
+        TP._read = lambda *a, **k: reads.append(1) or keep_read(*a, **k)
+        try:
+            for _ in range(3):
+                TP.status()
+        finally:
+            TP._read = keep_read
+        check("a page read copies the built table: no store read, no naming",
+              (reads, on_loop), ([], [False]))
+        repo.upsert_token("solana", TOK, symbol="LURK")
+        check("the naming pass is due on its own clock, and names in place",
+              (TP.names_due(now + 1), TP.names_due(now + TP.NAMES_EVERY_S),
+               TP.rename(now + TP.NAMES_EVERY_S),
+               next(r["symbol"] for r in TP.status()["rows"] if r["token"] == TOK),
+               TP.names_due(now + 2 * TP.NAMES_EVERY_S)),
+              (False, True, 1, "LURK", False))
+
+        def boom():
+            raise RuntimeError("store gone")
+        TP._tracked = boom
+        TP._STATE.update(built_at=None)
+        asyncio.run(TP.rebuild(now=now))
+        check("a failed rebuild waits RETRY_S -- never every worker tick",
+              (TP._STATE["failed_at"], TP.due(now + 5), TP.due(now + TP.RETRY_S)),
+              (now, False, True))
+    finally:
+        TP._STATE.clear()
+        TP._STATE.update(keep)
+        TP._tracked, TP._named = keep_tracked, keep_named
+        WP.entry_snapshot_pass = keep_snap
+    src = inspect.getsource(app)
+    check("the worker names in a thread; the routes never rebuild on a read",
+          ("elif _tperf.names_due():\n                    await asyncio.to_thread(_tperf.rename)" in src,
+           "return _payload()" in inspect.getsource(TP.rebuild),
+           "_named(" in inspect.getsource(TP._payload)), (True, True, False))
 
 
 def test_owner_tracked_performance_names_every_token_it_can():

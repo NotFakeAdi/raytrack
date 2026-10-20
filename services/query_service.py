@@ -2849,34 +2849,38 @@ def token_labels(pairs: list) -> dict:
 
     def batch(sql_head: str, col: str):
         todo = [k for k in keys if k not in out or not out[k].get("symbol")]
-        for i in range(0, len(todo), 200):
-            chunk = todo[i:i + 200]
-            marks = ",".join("(?,?)" for _ in chunk)
-            flat: list = []
-            for c, t in chunk:
-                flat += [c, t]
-            try:
-                rows = engine.query(
-                    f"{sql_head} WHERE (chain, {col}) IN ({marks})",
-                    tuple(flat)) or []
-            except Exception:                                # noqa: BLE001
-                rows = []
-            for r in rows:
-                k = (r["chain"], r["token"])
-                cur = out.setdefault(k, {"symbol": None, "name": None})
-                cur["symbol"] = cur["symbol"] or r.get("symbol")
-                cur["name"] = cur["name"] or r.get("name")
+        by_chain: dict = {}
+        for c, t in todo:
+            by_chain.setdefault(c, []).append(t)
+        # `chain=? AND col IN (...)`, never a row-value `(chain, col) IN`:
+        # that form scanned the whole alerts table once per 200 tokens, under
+        # the store's one lock (2026-10-21: /health took 248 s).
+        for c, toks in by_chain.items():
+            for i in range(0, len(toks), 200):
+                chunk = toks[i:i + 200]
+                try:
+                    rows = engine.query(
+                        f"{sql_head} WHERE chain=? AND {col} IN "
+                        f"({','.join('?' for _ in chunk)})", (c, *chunk)) or []
+                except Exception:                            # noqa: BLE001
+                    rows = []
+                for r in rows:
+                    k = (r["chain"], r["token"])
+                    cur = out.setdefault(k, {"symbol": None, "name": None})
+                    cur["symbol"] = cur["symbol"] or r.get("symbol")
+                    cur["name"] = cur["name"] or r.get("name")
 
     batch("SELECT chain, address AS token, symbol, name FROM tokens", "address")
     batch("SELECT DISTINCT chain, token, symbol, NULL AS name FROM alerts",
           "token")
     batch("SELECT chain, token, symbol, NULL AS name FROM discovery_runs", "token")
     # Watches carry their symbol in the live registry.
+    wanted = set(keys)
     try:
         from . import watch_service
         for w in watch_service.everything()["watches"]:
             k = (w.get("chain"), norm_address(w.get("chain"), w.get("mint")))
-            if k in dict.fromkeys(keys) and w.get("symbol"):
+            if k in wanted and w.get("symbol"):
                 cur = out.setdefault(k, {"symbol": None, "name": None})
                 cur["symbol"] = cur["symbol"] or w["symbol"]
     except Exception:                                        # noqa: BLE001

@@ -2321,6 +2321,8 @@ async def followup_worker() -> None:
                 from services import tracked_performance as _tperf
                 if _tperf.due():
                     await _tperf.rebuild(client=client)
+                elif _tperf.names_due():
+                    await asyncio.to_thread(_tperf.rename)
             except Exception as e:                           # noqa: BLE001
                 print("[tracked-perf]", type(e).__name__, str(e)[:90])
             try:

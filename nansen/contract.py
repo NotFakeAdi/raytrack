@@ -197,7 +197,10 @@ WIRED = frozenset({
     "token_holders",            # nansen/enrich.py
     "token_flow",               # flows.py, nansen/enrich.py
     "smart_money_netflow",      # nansen/enrich.py
-    "historical_top_holders",   # nansen/enrich.py
+    # Not `historical_top_holders`: its one caller, nansen.enrich.
+    # historical_holders, was deleted as dead code in 281fbc54, and this
+    # set kept claiming it was in use (the source-grep test below failed on
+    # every clean checkout since).
 })
 
 

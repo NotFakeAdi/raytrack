@@ -38495,6 +38495,48 @@ def test_owner_the_site_answers_while_tracked_performance_is_built():
            "_named(" in inspect.getsource(TP._payload)), (True, True, False))
 
 
+def test_owner_health_names_the_line_that_held_the_event_loop():
+    """Owner, 2026-10-21: "the web wont open" -- /health took 248 s and
+    nothing on it said the event loop was stuck, or where. The watchdog
+    samples the loop thread when its heartbeat is STALL_S late and keeps
+    file:line + function (never locals); /health carries it as
+    `state.loop`, read fresh even when the rest of the doc is cached."""
+    import asyncio
+    import inspect
+    import time
+    import app
+    import loop_watch as LW
+    keep = dict(LW._state)
+    keep_stall = LW.STALL_S
+
+    def hog():
+        time.sleep(1.4)                     # a blocking call on the loop
+
+    async def main():
+        hb = asyncio.create_task(LW.heartbeat())
+        await asyncio.sleep(0.6)
+        hog()
+        await asyncio.sleep(0.6)
+        hb.cancel()
+    try:
+        LW.STALL_S = 0.8
+        LW._state.update(stalls=[], count=0, max_s=0.0, beat=None, tid=None)
+        LW.start()
+        asyncio.run(main())
+        st = LW.status()
+        where = (st["recent"][0]["where"] if st["recent"] else [])
+        check("a stall is caught with the line that held the loop",
+              (st["stalls"] >= 1, any("tests.py" in w and "hog" in w for w in where),
+               st["max_s"] >= 0.8), (True, True, True))
+    finally:
+        LW.STALL_S = keep_stall
+        LW._state.update(keep)
+    src = inspect.getsource(app)
+    check("boot starts it and /health serves it fresh",
+          ("loop_watch.start()" in src and "asyncio.create_task(loop_watch.heartbeat())" in src,
+           "return _with_loop(doc)" in inspect.getsource(app.health)), (True, True))
+
+
 def test_owner_tracked_performance_names_every_token_it_can():
     """Owner, 2026-10-20, on Tracked performance: a buy listed as
     "6k6mkc4U...pump" -- "it didn't give the name of token. Needs universal

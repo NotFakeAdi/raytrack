@@ -128,6 +128,11 @@ async def lifespan(_: FastAPI):
     # Publish the command menu on every boot. It is what Telegram autocompletes,
     # and keeping it in step with the router by hand did not work: removed
     # commands lingered in the menu and new ones never appeared.
+    # Where the event loop is when it stops answering (2026-10-21: /health
+    # took 248 s and nothing said which line held the loop).
+    import loop_watch
+    loop_watch.start()
+    asyncio.create_task(loop_watch.heartbeat())
     asyncio.create_task(_publish_commands())
     # Push the address list to Helius on every boot.
     #
@@ -3961,7 +3966,7 @@ async def health():
     now = time.time()
     doc = _health_cache["doc"]
     if doc is not None and now - _health_cache["at"] < _HEALTH_TTL:
-        return doc
+        return _with_loop(doc)
     # IN A THREAD. Everything below is synchronous store work, and
     # `async def` without an await is a promise to the event loop that
     # this function does not keep.
@@ -3982,6 +3987,16 @@ async def health():
         pass
     _health_cache["at"] = now
     _health_cache["doc"] = doc
+    return _with_loop(doc)
+
+
+def _with_loop(doc: dict) -> dict:
+    """The loop watchdog's stalls, read NOW (the rest of the doc is cached)."""
+    try:
+        import loop_watch
+        doc.setdefault("state", {})["loop"] = loop_watch.status()
+    except Exception:                                        # noqa: BLE001
+        pass
     return doc
 
 

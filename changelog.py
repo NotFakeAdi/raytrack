@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.488",
+        "headline": "Health now shows where the server got stuck",
+        "fixed": [
+            "When the server stops answering, the health page now records where it was stuck: which line, for how long, and when. The slowdown can then be traced to its cause instead of guessed at. It records only code locations, never any data.",
+        ],
+    },
+    {
         "version": "2026.09.25.487",
         "headline": "The dashboard opens again: Tracked performance no longer stalls the server",
         "fixed": [

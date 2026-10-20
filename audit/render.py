@@ -3364,6 +3364,43 @@ def _got_row(hit: dict) -> str | None:
     return cardkit.row("Got", missing="unpriced")
 
 
+#: A buy whose tokens were delivered to ANOTHER wallet (owner's report,
+#: 2026-10-20, $FTR: DFlow `Swap2WithDestination`; `flows.destination_buy`
+#: decides it). The buyer is the wallet that paid; the card must also say
+#: where the tokens went, or it reads as the buyer holding them -- and its
+#: balance will never show this buy. ONE phrase for the watch card's row and
+#: the tracked trade card's line, so the two cannot word it apart.
+SENT_TO = "Sent to"
+
+
+def _sent_row(hit: dict) -> str | None:
+    """`Sent to LWP6oA…k9Qz · new holder`: the recipient's short address,
+    linked, and what its token account showed before this buy -- "new
+    holder" when it had no earlier transaction, a floor ("3+ earlier txs",
+    a first page of signatures) when it had some, nothing when unread.
+    None for an ordinary buy."""
+    to = hit.get("recipient")
+    if not to:
+        return None
+    chain = chains.chain_for(hit.get("mint") or to, hit.get("chain"))
+    n = hit.get("recipientPriorTxs")
+    tail = "new holder" if n == 0 else (f"{n}+ earlier txs" if n else None)
+    return cardkit.row(SENT_TO, cardkit.wallet_link(chain, to), tail)
+
+
+def sent_to_line(chain, recipient, held_html: str | None = None) -> str | None:
+    """The tracked trade card's ✊ line for a buy delivered elsewhere:
+    `✊ Sent to LWP6oA…k9Qz`, with what the BUYER itself holds as a tail
+    only when its balance was read above zero (`held_html`) -- the bag this
+    buy made is the recipient's, so "Holds" alone would be about the wrong
+    wallet. None for an ordinary buy."""
+    if not recipient:
+        return None
+    line = f"✊ {esc(SENT_TO)} {cardkit.wallet_link(chain, recipient)}"
+    return cardkit.with_tails(line, f"buyer holds {held_html}"
+                              if held_html else None)
+
+
 def _market_rows(hit: dict) -> list:
     """The market as one row -- `MC $4.9M · Liq $332k · 24h ▲ 45%` -- or two
     when THIS room has a "since you watched" move of 5% or more.
@@ -3635,7 +3672,8 @@ def watch_alert(hit: dict) -> str:
     rows = _trim_rows(
         [*(("mc" if i == 0 else "liq", r)
            for i, r in enumerate(_market_rows(hit))),
-         ("got", _got_row(hit)), ("worth", _worth_row(hit, read)),
+         ("got", _got_row(hit)), ("sent", _sent_row(hit)),
+         ("worth", _worth_row(hit, read)),
          ("record", _record_row(verdict))],
         ("liq", "record"))
     return cardkit.card(
@@ -3742,7 +3780,7 @@ def watch_dca(hit: dict) -> str:
     rows = _trim_rows(
         [*(("mc" if i == 0 else "liq", r)
            for i, r in enumerate(_market_rows(hit))),
-         ("got", _got_row(hit)), ("holds", holds),
+         ("got", _got_row(hit)), ("sent", _sent_row(hit)), ("holds", holds),
          ("buys", _buys_row(hit, intel)), ("record", _record_row(verdict))],
         ("liq", "record", "buys"))
     return cardkit.card(

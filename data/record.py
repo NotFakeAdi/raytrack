@@ -208,10 +208,15 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     price = hit.get("priceUsd") or snap.get("price")
     liq = hit.get("liquidityUsd") or snap.get("liquidity")
 
+    # `sent_to`: a buy delivered to ANOTHER wallet (`flows.destination_buy`,
+    # the $FTR report) is the payer's, and the event keeps where the tokens
+    # went -- the payer's own balance will never show them.
     event_id = repo.record_watch_event(
         chain, token, wallet, kind, labels=labels,
         buy_usd=hit.get("buyUsd"), tx_hash=hit.get("sig"),
-        payload={"reasons": (hit.get("reasons") or [])[:4]})
+        payload={"reasons": (hit.get("reasons") or [])[:4],
+                 **({"sent_to": hit["recipient"]}
+                    if hit.get("recipient") else {})})
 
     # The wallet as the card understands it, so the alert row can be read back
     # without re-deriving anything. worth_kind carries the honesty: 'floor' and

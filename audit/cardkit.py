@@ -206,7 +206,10 @@ LABELS: frozenset[str] = frozenset({
 #: CAPS words that may appear below line 1 (units and acronyms).
 CAPS_OK = frozenset({"CA", "MC", "UTC", "DYOR", "KOL", "FDV", "SOL", "ETH",
                      "BNB", "USD", "USDC", "USDT", "EVM", "RPC", "QA", "TX",
-                     "DCA", "PNL", "NFT", "LP"})
+                     "DCA", "PNL", "NFT", "LP",
+                     # Phantom's stablecoin, a unit like USDC ($FTR report:
+                     # "swapped 2.5k CASH for ...").
+                     "CASH"})
 
 
 # --------------------------------------------------------------- escaping --

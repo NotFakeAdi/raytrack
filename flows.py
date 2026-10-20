@@ -38,13 +38,14 @@ webhook payload, which is what makes it testable against real transactions.
 """
 from __future__ import annotations
 
-from audit.watch import STABLE_MINTS, WSOL
+from audit.watch import STABLE_MINTS, STABLE_SYMBOLS, WSOL
 from config import QUOTE_MINTS
 
 
 def _stable_symbol(mint: str) -> str:
-    """USDC or USDT -- the only two `STABLE_MINTS` -- as a card says it."""
-    return "USDC" if mint.startswith("EPjF") else "USDT"
+    """USDC, USDT or CASH as a card says it (`STABLE_SYMBOLS`, kept beside
+    the table of stables it names)."""
+    return STABLE_SYMBOLS.get(mint, "stables")
 
 # Below this, a "payment" is the network fee and the rent for an associated
 # token account (0.00204 SOL), not a purchase. A claim that creates an ATA
@@ -206,6 +207,153 @@ def _quote_side(wallet: str, flow: dict, balances: dict, weighed: bool,
     return sol, usd, spent_unpriced, took_unpriced
 
 
+# ---------------------------------------------------- bought for another --
+#
+# Owner's report, 2026-10-20, $FTR: a dormant wallet on the watchlist bought
+# and no alert came. It signs DFlow `Swap2WithDestination` swaps, pays in
+# CASH, and the token is DELIVERED TO A DIFFERENT WALLET. Both readers of a
+# buy -- `audit/watch.py :: buys` for the watch alerts and `read()` below for
+# tracked wallets and every history backfill -- required the payer to end up
+# holding the token, so they saw a payment with no purchase and a token
+# arriving with no payment, and credited nobody. `destination_buy` is the ONE
+# decision both of them read: the buy is the PAYER's, the tokens are the
+# recipient's, and the recipient is never a buyer because of it (a token
+# transfer is not a trade).
+
+_B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+_B58_INDEX = {c: i for i, c in enumerate(_B58)}
+_P = 2 ** 255 - 19
+_D = (-121665 * pow(121666, _P - 2, _P)) % _P
+
+
+def _on_curve(address) -> bool | None:
+    """Whether a Solana address is an ed25519 point -- a key somebody can
+    sign with -- or None when it is not a 32-byte address at all.
+
+    A pool's vault, an AMM authority and every program-owned account are
+    PROGRAM-DERIVED addresses, and a PDA is by construction a hash that is
+    NOT on the curve. So this is the one test the payload itself can answer
+    for "is the account that received the token a wallet or a pool?",
+    without a call. Pure arithmetic: decompress y, then ask whether
+    (y^2 - 1) / (d*y^2 + 1) has a square root mod p -- the same question
+    `Pubkey::is_on_curve` asks curve25519-dalek.
+    """
+    s = str(address or "")
+    if not 32 <= len(s) <= 44:
+        return None
+    n = 0
+    for ch in s:
+        if ch not in _B58_INDEX:
+            return None
+        n = n * 58 + _B58_INDEX[ch]
+    raw = n.to_bytes((n.bit_length() + 7) // 8, "big") if n else b""
+    raw = b"\x00" * (len(s) - len(s.lstrip("1"))) + raw
+    if len(raw) != 32:
+        return None
+    y = (int.from_bytes(raw, "little") & ((1 << 255) - 1)) % _P
+    u, v = (y * y - 1) % _P, (_D * y * y + 1) % _P
+    x2 = u * pow(v, _P - 2, _P) % _P
+    return x2 == 0 or pow(x2, (_P - 1) // 2, _P) == 1
+
+
+def _programs(tx: dict) -> set:
+    """Every program the transaction invoked, inner instructions included:
+    an account that IS a program received nothing as a wallet."""
+    out = set()
+    for ix in tx.get("instructions") or []:
+        out.add(ix.get("programId"))
+        for inner in ix.get("innerInstructions") or []:
+            out.add(inner.get("programId"))
+    out.discard(None)
+    return out
+
+
+def destination_buy(tx: dict) -> dict | None:
+    """A swap the signer PAID for that delivered the token to ONE other wallet.
+
+    Credited to the paying signer only when all of this holds, and None --
+    no buy at all, exactly as before -- for anything less clear:
+
+    1. the fee payer spent money: SOL, wrapped SOL or a stablecoin (USDC,
+       USDT, CASH), read from where it ENDED UP (`_quote_side`, net
+       `tokenBalanceChanges`) and over the floor a fee plus an account's
+       rent never reaches; a payment in a quote asset nothing here prices
+       (mSOL, jitoSOL, JLP) is a spend that leaves the buy UNPRICED, never
+       a cost of zero. A payer that also TOOK value back is ambiguous;
+    2. the payer itself took and gave no token -- it did not receive what
+       was bought, and it is not sending a bag it already held;
+    3. exactly ONE other account gained the bought token, and it only
+       gained: it lost no token and no SOL, it is on the ed25519 curve (a
+       pool vault, an AMM authority or any program-owned account is a PDA,
+       off it), and it is not a program the transaction ran;
+    4. the transaction is not one Helius types as never-a-trade (a plain
+       TRANSFER a relayer paid the fee for is not a purchase).
+
+    Two tokens each landing at their own wallet on one payment is two buys
+    nobody can size apart: None. Returns {payer, recipient, mint, qty, sol,
+    usd_quote, quote_stable, unpriced, spent_unpriced}; `qty` is what the
+    recipient received, `sol` / `usd_quote` what the payer paid.
+    """
+    if not tx or tx.get("transactionError"):
+        return None
+    payer = tx.get("feePayer")
+    if not payer or (tx.get("type") or "").upper() in NON_TRADE_TYPES:
+        return None
+    flow = token_flow(tx)
+    if not flow:
+        return None
+    balances, weighed = balances_of(tx)
+    native = native_change(tx)
+
+    # A route can hand a token through an account and back; its net is then
+    # float noise, not a movement. "Nothing" is measured against how much of
+    # that token the transaction moved at all.
+    volume: dict = {}
+    for t in tx.get("tokenTransfers") or []:
+        amount = _num(t.get("tokenAmount"))
+        if t.get("mint") and amount > 0:
+            volume[t["mint"]] = volume.get(t["mint"], 0.0) + amount
+
+    def _moved(q: float, mint: str) -> bool:
+        return abs(q) > 1e-9 * volume.get(mint, 0.0)
+
+    if any(who == payer and mint not in QUOTE_MINTS and _moved(q, mint)
+           for (who, mint), q in flow.items()):
+        return None                     # it took or gave a token itself
+
+    sol, usd, spent_unpriced, took_unpriced = _quote_side(
+        payer, flow, balances, weighed, native.get(payer, 0.0))
+    paid = sol <= -MIN_TRADE_SOL or usd <= -MIN_TRADE_USD
+    took = sol >= MIN_TRADE_SOL or usd >= MIN_TRADE_USD or took_unpriced
+    if not (paid or spent_unpriced) or took:
+        return None
+
+    programs = _programs(tx)
+    found = []
+    for mint in sorted({m for (_, m) in flow if m not in QUOTE_MINTS}):
+        gained = [who for (who, m), q in flow.items()
+                  if m == mint and who != payer and q > 0 and _moved(q, mint)]
+        if len(gained) != 1:
+            continue                    # nobody, or two recipients: unclear
+        to = gained[0]
+        if any(who == to and q < 0 and _moved(q, m)
+               for (who, m), q in flow.items()):
+            continue                    # it paid out a token: a pool's shape
+        if native.get(to, 0.0) < 0 or to in programs or _on_curve(to) is not True:
+            continue
+        found.append((mint, to))
+    if len(found) != 1:
+        return None
+    mint, to = found[0]
+    stables = {_stable_symbol(m) for (who, m), q in flow.items()
+               if who == payer and m in STABLE_MINTS and q}
+    return {"payer": payer, "recipient": to, "mint": mint,
+            "qty": flow[(to, mint)],
+            "sol": max(0.0, -sol), "usd_quote": max(0.0, -usd),
+            "quote_stable": next(iter(stables)) if len(stables) == 1 else None,
+            "unpriced": not paid, "spent_unpriced": spent_unpriced}
+
+
 def _tx_kind(tx_type: str, source: str, inbound: bool) -> tuple[str, str]:
     """(kind, why) for a movement that was not a trade."""
     t = (tx_type or "").upper()
@@ -258,10 +406,26 @@ def read(tx: dict, wallets) -> dict:
     flow = token_flow(tx)
     balances, weighed = balances_of(tx)
     native = native_change(tx)
+    # A swap paid for here and delivered elsewhere (`destination_buy`, the
+    # $FTR report): the payer's buy, the recipient's transfer -- the same
+    # decision the watch path reads, so the two cannot drift apart.
+    dest = destination_buy(tx)
 
     legs, transfers, funding = [], [], []
 
     for w in sorted(mine):
+        if dest and w == dest["payer"]:
+            legs.append({"sig": sig, "wallet": w, "mint": dest["mint"],
+                         "side": "buy", "sol": dest["sol"],
+                         "usd_quote": dest["usd_quote"],
+                         "quote_stable": dest["quote_stable"],
+                         "qty": dest["qty"], "venue": venue, "ts": ts,
+                         "slot": slot, "unpriced": dest["unpriced"],
+                         "type": tx_type,
+                         # Where the tokens went: the card says so, and the
+                         # wallet's own balance will not show this buy.
+                         "recipient": dest["recipient"]})
+            continue
         sol, usd, spent_unpriced, took_unpriced = _quote_side(
             w, flow, balances, weighed, native.get(w, 0.0))
         moved = {m: q for (who, m), q in flow.items()
@@ -345,6 +509,12 @@ def read(tx: dict, wallets) -> dict:
                     why = ("origin unknown — not classified as an airdrop"
                            if counterparty != w else
                            "the wallet signed this transfer itself")
+                if (dest and w == dest["recipient"]
+                        and mint == dest["mint"]):
+                    # Still a transfer, never this wallet's buy: the money
+                    # was the payer's. But its origin IS established now.
+                    why = (f"bought in a swap {dest['payer']} signed and "
+                           f"paid for, delivered to this wallet")
             transfers.append({
                 "sig": sig, "ts": ts, "wallet": w, "token": mint,
                 "direction": "in" if inbound else "out",

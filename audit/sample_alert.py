@@ -37,6 +37,8 @@ def watch_alert_hit(dashboard_url: str | None = None,
     return {
         "kind": "major", "chain": "solana", "heldBefore": None,
         "priorTxs": 0,
+        # An ordinary buy: the tokens are the buyer's own (no "Sent to").
+        "recipient": None, "recipientPriorTxs": None,
         "labels": ["dormant_10d", "whale"],
         "reasons": [
             "silent for 41 days before this — last active "

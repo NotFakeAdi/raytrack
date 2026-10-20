@@ -952,8 +952,14 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # The balance AFTER this transaction (its slot), or None when it could
     # not be read -- unknown, which only `position_change` tells apart from
     # none; every reader below takes 0.0 as "unread".
-    balance = await enrich.holdings(client, wallet, mint,
-                                    slot=leg.get("slot"))
+    #
+    # Not read for a buy DELIVERED to another wallet (`flows.destination_buy`,
+    # the $FTR report): the buyer's balance does not hold this buy, so as the
+    # "after" of it every reader below would see a bag that never grew.
+    # Unread is the honest input; the card says where the tokens went.
+    balance = (None if leg.get("recipient") else
+               await enrich.holdings(client, wallet, mint,
+                                     slot=leg.get("slot")))
     held = balance or 0.0
     pos = db.position(wallet, mint)
     vname = enrich.venue(leg.get("venue"))
@@ -996,7 +1002,8 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         # Why a buy alerted when BUY MORE cannot say it ("Heavy DCA · 3rd
         # buy in 7d"): the category note, one line, the same in every room.
         text = alerts.buy_card(wallet, tok, sol, usd, qty, vname, pos, held,
-                               None, px, note=alerts.trade_note(sigs), **paid)
+                               None, px, note=alerts.trade_note(sigs),
+                               recipient=leg.get("recipient"), **paid)
     record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
                                  held, change)
     landed = await alerts.deliver(

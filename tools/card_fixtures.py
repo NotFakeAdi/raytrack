@@ -53,6 +53,12 @@ JANDI_W = "HBLvNQ7wDk3mPq9XzR2sYt5uVb8nC4eF6gH1jK2LrRJm"
 TAILING = "HsrJz1Crk8cNWiFu9eRMYgvnVu8zzti3Rz7rWRNkpump"
 MITCH = "7mtcHaLt9xQwErTyUiOpAsDfGhJkLzXcVbNm4321Qw8e"
 NAMES = {UNCLE: "UncleWhale", CALID: "calid", MITCH: "mitchalt"}
+# The owner's $FTR report (2026-10-20): a DFlow swap the buyer paid for in
+# CASH, delivered to another wallet. The prefix is the report's; the rest
+# stands in, on the ed25519 curve as any real wallet's key is.
+FTR = "DFMt2FyLpB6ekPNAzVErLXgpSnJ9CRf1VnxBAkTLpump"
+FTR_PAYER = "AuHRSvaexiR7CJHjDYhBgVfEcbpd4bJ1GbyEQfLkxCDE"
+FTR_TO = "LWP6oArWpiuMEX4iwsY6A3MZE5GU6cFhjaEA43B8ppJ"
 
 
 def _pool(size: int, mcap: float) -> dict:
@@ -328,7 +334,8 @@ def _bag_after_buy(before: dict | None, qty: float, usd, at: int) -> dict:
 def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
                 usd=7.3 * SOL_PX, qty=10_090_000.0, held=None, verdict=None,
                 before=None, venue="PumpSwap", stable=0.0, stable_sym=None,
-                px=SOL_PX, names=None) -> tuple[str, dict]:
+                px=SOL_PX, names=None,
+                recipient=None) -> tuple[str, dict]:
     """M3 exactly as `app.evaluate` builds it: `buy_card(wallet, tok, sol,
     usd, qty, vname, pos, held, None, px, change=, sig=, stable=,
     stable_sym=)`, the change from the REAL `trackprefs.position_change`
@@ -347,7 +354,8 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
             room_state(state):
         body = alerts.buy_card(wallet, tok, sol, usd, qty, venue, {}, held,
                                None, px, verdict=v or None, change=ch,
-                               sig=SIG, stable=stable, stable_sym=stable_sym)
+                               sig=SIG, stable=stable, stable_sym=stable_sym,
+                               recipient=recipient)
         return tracked_trade(body, wallet=wallet, mint=tok["mint"],
                              track=True)
 
@@ -756,6 +764,21 @@ ALERT_FIXTURES: list[Fixture] = [
                            "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="H4"),
+    # The $FTR report (2026-10-20): the buyer paid, the tokens went to
+    # another wallet. The buyer's own history is unknown (no "first buy");
+    # the recipient's account had none before, said on the Sent to row.
+    _f("watch first buy · delivered to another wallet (Sent to row)",
+       lambda: watch_card(watch_hit(
+           owner=FTR_PAYER, mint=FTR, symbol="FTR", buyUsd=2500.45,
+           qty=6_412_885.44, priorTxs=None, recipient=FTR_TO,
+           recipientPriorTxs=0, labels=["whale"], intel={},
+           reasons=["wallet holds $312,000 across everything"],
+           mcapAtWatch=None,
+           dashboardUrl=f"{DASH}/admin/wallets/solana/{FTR_PAYER}"), OFF),
+       kind="buy", traits={"token", "single_wallet", "unsolicited",
+                           "watching_room"},
+       wallet=FTR_PAYER, mint=FTR, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="$FTR, Sent to"),
     # 5A M2 -- watch top-up
     _f("watch top-up · light top-up of $HIGGS (reply)",
        lambda: watch_card(dca_hit(), ON), kind="add",
@@ -763,6 +786,20 @@ ALERT_FIXTURES: list[Fixture] = [
        wallet=DORMANT, mint=HIGGS, state=ON, group="5A Watch alerts",
        renderer="render.watch_dca",
        reply_to="🟢 BUY $9.1k · $HIGGS"),
+    # The $FTR shape again, as a top-up: every summed clip went to the one
+    # wallet (`watch._hold`'s pendingSentTo), and the payer has no token
+    # account of its own to walk -- no position, no conviction metrics.
+    _f("watch top-up · delivered to another wallet (Sent to row)",
+       lambda: watch_card(dca_hit(
+           owner=FTR_PAYER, mint=FTR, symbol="FTR", labels=["whale"],
+           position=None, intel=UNSCORED, recipient=FTR_TO,
+           mcapAtWatch=None,
+           dashboardUrl=f"{DASH}/admin/wallets/solana/{FTR_PAYER}"), ON),
+       kind="add",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=FTR_PAYER, mint=FTR, state=ON, group="5A Watch alerts",
+       renderer="render.watch_dca", reply_to="🟢 BUY $2.5k · $FTR",
+       note="$FTR, Sent to"),
     # A whale's top-up with a walked position: the card's money is the BAG
     # ("Holds $7.1k"), not the wallet's worth, so the WHO says "wallet" --
     # "Proven dormant whale" over $7.1k claimed a $312k it never printed.
@@ -887,6 +924,20 @@ ALERT_FIXTURES: list[Fixture] = [
        budget="trade", kind="buy", traits=_TRADE_BUY, wallet=UNCLE,
        mint=BOCCA, state=OFF, group="5A Tracked wallets",
        renderer="alerts.buy_card", note="never the fee"),
+    # The $FTR report (2026-10-20): paid in CASH, delivered to another
+    # wallet. `app.evaluate` reads no balance for such a buy (0.0, unread),
+    # and the ✊ line says where the tokens went instead of "Holds".
+    _f("tracked buy · paid in CASH, delivered to another wallet",
+       lambda: tracked_buy(state=OFF, wallet=FTR_PAYER,
+                           tok={**BOCCA_TOK, "mint": FTR, "symbol": "FTR",
+                                "price_usd": 0.00039, "mcap": 390_000.0},
+                           sol=0.00215, usd=2500.0, qty=6_412_885.44,
+                           stable=2500.0, stable_sym="CASH", held=0.0,
+                           venue="DFlow", verdict={}, names={},
+                           recipient=FTR_TO),
+       budget="trade", kind="buy", traits=_TRADE_BUY, wallet=FTR_PAYER,
+       mint=FTR, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card", note="$FTR, Sent to"),
     # Unpriced as it reaches a card: SOL paid with no SOL price read (a
     # third-token payment moves no SOL and is under the alert floor).
     _f("tracked buy · unpriced, balance unread",

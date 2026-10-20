@@ -38365,7 +38365,7 @@ def test_owner_tracked_performance_groups_buys_under_each_wallet_with_a_verdict_
           ("STRONG", "WEAK", "TOO_FEW", 1))
     check("performing wallets lead the list", [w["wallet"] for w in TP._wallets(rows)][0], "A")
     check("the payload carries the wallets beside the rows",
-          "\"wallets\": _wallets(rows) if rows is not None else None" in
+          "\"wallets\": _wallets(rows, tracked) if rows is not None else None" in
           io.open("services/tracked_performance.py", encoding="utf-8").read(), True)
     page = io.open("dashboard/web/src/pages/TrackedPerformance.tsx", encoding="utf-8").read()
     check("the page is one row per wallet that opens to its buys",
@@ -38381,6 +38381,61 @@ def test_owner_tracked_performance_groups_buys_under_each_wallet_with_a_verdict_
            "api.post(path, { tracking: false, room })" in dlg,
            "/wallets/${w.chain}/${w.wallet}/track" in dlg, "createPortal(" in dlg),
           (True, True, True, True, True))
+
+
+def test_owner_tracked_performance_shows_every_tracked_wallet_and_no_fiction_multiples():
+    """Owner, 2026-10-20, on Tracked performance: "errors, + it isn't showing
+    all wallets. It should show all tracked wallet regardless of alerts
+    received". The newest 300 buys overall were one busy wallet's 255 and
+    two others' -- every other tracked wallet missing -- and "Best peak
+    213371x $SAPLING" was counted from a fill whose own cap was a few
+    dollars. Now: EVERY tracked wallet (none left out for having no buys),
+    each wallet's own newest MAX_PER_WALLET buys, and no multiple from a
+    fill under MIN_CREDIBLE_ENTRY_MC -- on the page AND in the 2x replies."""
+    import inspect
+    import time
+    from data import entry_outcomes as EO
+    from services import tracked_outcomes as TO
+    from services import tracked_performance as TP
+    _rv_store("tracked_perf_all.db")
+    now = int(time.time())
+    BUSY, QUIET, NONE = "Busy" * 11, "Quie" * 11, "None" * 11
+    for i in range(TP.MAX_PER_WALLET + 20):
+        EO.upsert({"chain": "solana", "wallet": BUSY, "token": f"T{i:03d}" + "t" * 40,
+                   "entry_tx": f"b{i}", "entry_ts": now - i, "state": "HOLDING",
+                   "entry_price_usd": 1.0, "entry_mcap_usd": 50000.0,
+                   "multiple_now": 1.1, "peak_multiple": 1.2}, now=now)
+    EO.upsert({"chain": "solana", "wallet": QUIET, "token": "Sapl" + "s" * 40,
+               "entry_tx": "q1", "entry_ts": now - 9999, "state": "HOLDING",
+               "entry_price_usd": 0.000000001, "entry_mcap_usd": 5.0,
+               "multiple_now": 150000.0, "peak_multiple": 213371.0,
+               "milestone_top": 100.0}, now=now)
+    keep, keep_tracked = dict(TP._STATE), TP._tracked
+    try:
+        TP._tracked = lambda: [BUSY, QUIET, NONE, "0x" + "e" * 40]
+        TP._STATE.update(built_at=None, rows=None, error=None, building=False,
+                         pressed_at=0)
+        st = TP.status()
+        ws = {w["wallet"]: w for w in st["wallets"]}
+        check("every tracked wallet is listed, buys or not; each wallet's own newest",
+              (sorted(ws), ws[BUSY]["alerts"], ws[QUIET]["alerts"],
+               ws[NONE]["verdict"], ws["0x" + "e" * 40]["verdict"], st["tracked"]),
+              (sorted([BUSY, QUIET, NONE, "0x" + "e" * 40]), TP.MAX_PER_WALLET, 1,
+               "NO_BUYS", "NO_BUYS", 4))
+        sap = next(r for r in st["rows"] if r["wallet"] == QUIET)
+        check("a fill whose own cap is a few dollars claims no multiple, and says why",
+              (sap["peak_multiple"], sap["multiple_now"],
+               any("not a credible fill" in n for n in sap["notes"]),
+               ws[QUIET]["best_peak"]), (None, None, True, None))
+    finally:
+        TP._STATE.clear()
+        TP._STATE.update(keep)
+        TP._tracked = keep_tracked
+    bad = {"entry_price_usd": 0.000000001, "entry_mcap_usd": 5.0, "entry_ts": now}
+    check("the replies count no multiple from such a fill either",
+          (TO._credible_base(bad, []), TO.credible_entry({"entry_mcap_usd": None}),
+           "or not credible_entry(r)" in inspect.getsource(TO.multiples_pass)),
+          ((None, None), True, True))
 
 
 def test_owner_tracked_performance_lists_every_tracked_buy_rebuilt_every_4h_with_refresh():
@@ -38409,7 +38464,10 @@ def test_owner_tracked_performance_lists_every_tracked_buy_rebuilt_every_4h_with
     EO.upsert({"chain": "solana", "wallet": "Wb" * 22, "token": "Tn" * 22,
                "entry_tx": "t2", "entry_ts": now - 60, "state": "HOLDING"}, now=now)
     keep = dict(TP._STATE)
+    keep_tracked = TP._tracked
     try:
+        # The page lists the wallets somebody TRACKS (2026-10-20); these two.
+        TP._tracked = lambda: ["Wa" * 22, "Wb" * 22]
         TP._STATE.update(built_at=None, rows=None, error=None, building=False,
                          pressed_at=0)
         first = TP.status()
@@ -38443,6 +38501,7 @@ def test_owner_tracked_performance_lists_every_tracked_buy_rebuilt_every_4h_with
     finally:
         TP._STATE.clear()
         TP._STATE.update(keep)
+        TP._tracked = keep_tracked
     check("the worker rebuilds it on its clock",
           "if _tperf.due():\n                    await _tperf.rebuild(client=client)"
           in inspect.getsource(app), True)

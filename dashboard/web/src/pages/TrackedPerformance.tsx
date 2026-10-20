@@ -31,7 +31,7 @@ interface PerfRow {
   exited_at: number | null; notes: string[];
 }
 
-type Verdict = "STRONG" | "MIXED" | "WEAK" | "TOO_FEW";
+type Verdict = "STRONG" | "MIXED" | "WEAK" | "TOO_FEW" | "NO_BUYS";
 
 interface WalletPerf {
   chain: string; wallet: string; name: string | null;
@@ -46,7 +46,7 @@ interface Payload {
   rows: PerfRow[] | null; wallets: WalletPerf[] | null;
   built_at: number | null; next_at: number | null;
   refresh_s: number; building: boolean; error: string | null;
-  from_store: boolean; max_rows: number;
+  from_store: boolean; max_per_wallet: number; tracked?: number | null;
 }
 
 type Sort = "verdict" | "alerts" | "newest";
@@ -56,6 +56,7 @@ const SORTS: [Sort, string][] = [["verdict", "Best on alerts"], ["alerts", "Most
 const VERDICT: Record<Verdict, [string, "ok" | "info" | "bad" | "muted"]> = {
   STRONG: ["performing", "ok"], MIXED: ["mixed", "info"],
   WEAK: ["not performing", "bad"], TOO_FEW: ["too few alerts", "muted"],
+  NO_BUYS: ["no buys yet", "muted"],
 };
 
 function mult(v: number | null | undefined) {
@@ -239,10 +240,10 @@ export default function TrackedPerformance() {
         }
       />
       <SummaryRow min={150}>
-        <SummaryTile label="Wallets" value={d?.wallets ? num(wallets.length) : null}
+        <SummaryTile label="Tracked wallets" value={d?.wallets ? num(wallets.length) : null}
                      basis={`${num(strong)} performing on their alerts`} loading={!d} />
         <SummaryTile label="Alerts" value={d?.rows ? num(rows.length) : null}
-                     basis={d && rows.length >= d.max_rows ? `the newest ${num(d.max_rows)}` : "every tracked buy followed"}
+                     basis={`each wallet's newest ${num(d?.max_per_wallet ?? 100)} buys`}
                      loading={!d} />
         <SummaryTile label="Reached 2x" value={d?.rows ? num(twoX) : null}
                      basis={`of ${num(priced.length)} with a priced buy`} loading={!d} />

@@ -574,6 +574,19 @@ def _rung_of(key) -> int | None:
 BASE_BEFORE = 600
 BASE_AFTER = 120
 BASE_DISAGREE = 1.5
+#: A buy whose OWN price implies a market cap under this is not a credible
+#: fill (owner, 2026-10-20: "Best peak 213371x $SAPLING"): even a pump.fun
+#: launch curve starts at several thousand dollars, so a cap of a few
+#: dollars is a dust-priced or mis-sized leg, and every multiple counted
+#: from it is fiction. No multiple is claimed from such a fill.
+MIN_CREDIBLE_ENTRY_MC = 1000.0
+
+
+def credible_entry(r: dict) -> bool:
+    """False when the entry's own cap is KNOWN and under the floor; an
+    unknown cap is not judged (unknown is not implausible)."""
+    mc = _num(r.get("entry_mcap_usd"))
+    return mc is None or mc >= MIN_CREDIBLE_ENTRY_MC
 
 
 def _base(r: dict, near: list) -> tuple:
@@ -591,9 +604,18 @@ def _base(r: dict, near: list) -> tuple:
     return fill, None
 
 
+def _credible_base(r: dict, near: list) -> tuple:
+    """`_base`, except that a fill under MIN_CREDIBLE_ENTRY_MC with no market
+    reading to count from gives NO base: no multiple, never one of 213,371x."""
+    entry, off = _base(r, near)
+    if off is None and not credible_entry(r):
+        return None, None
+    return entry, off
+
+
 def _fold(r: dict, new: list, near: list | None = None) -> dict:
     """One entry plus the snapshots newer than its last reading."""
-    entry, off = _base(r, near or [])
+    entry, off = _credible_base(r, near or [])
     last = new[-1]
     unknown = dict(r.get("unknown") or {})
     upd = {k: r.get(k) for k in ("chain", "wallet", "token", "entry_tx",
@@ -647,6 +669,10 @@ def _fold(r: dict, new: list, near: list | None = None) -> dict:
             tops = [x for x in (_rung_of(k) for k in ms) if x]
             upd["milestone_top"] = float(max(tops)) if tops else None
         unknown.pop("multiple", None)
+    elif _num(r.get("entry_price_usd")):
+        unknown["multiple"] = ("the buy's own price implies a market cap under "
+                               f"${MIN_CREDIBLE_ENTRY_MC:,.0f} -- not a credible "
+                               "fill, so no multiple is claimed")
     else:
         unknown["multiple"] = ("the entry was not priced, so no multiple is "
                                "claimed")
@@ -872,7 +898,8 @@ async def multiples_pass(send, rows: list | None = None, *,
         left = bot_store.muted()
         for r in rows:
             top = int(_num(r.get("milestone_top")) or 0)
-            if top < RUNGS[0] or not _num(r.get("entry_price_usd")):
+            if top < RUNGS[0] or not _num(r.get("entry_price_usd")) \
+                    or not credible_entry(r):
                 continue
             memo = _announced.get(r.get("id"))
             if memo and memo[0] >= top and t - memo[1] < RECHECK:

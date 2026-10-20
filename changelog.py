@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.485",
+        "headline": "Tracked performance lists every tracked wallet, and no impossible multiples",
+        "fixed": [
+            "Tracked performance showed only three wallets: it read the newest 300 buys overall, and one busy wallet had 255 of them. It now lists every wallet you track, each with its own newest 100 buys, and wallets with no buys yet are listed as \"no buys yet\".",
+            "\"Best peak 213371x $SAPLING\" came from a buy whose own price implied a market cap of a few dollars, a dust-priced or mis-sized trade. When a buy's price implies a market cap under $1,000, no multiple is claimed from it, on this page or in the 2x / 3x replies. The note says why.",
+        ],
+        "known": [
+            "EVM wallets are listed but show no buys: tracked EVM wallets alert, but their buys are not followed for outcomes yet.",
+        ],
+    },
+    {
         "version": "2026.09.25.484",
         "headline": "Helius key pool: add more keys, and when one runs out the next takes over",
         "added": [

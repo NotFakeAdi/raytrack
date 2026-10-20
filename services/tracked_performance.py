@@ -25,9 +25,13 @@ from data.repo import safe
 
 REFRESH_S = 4 * 3600
 PRESS_COOLDOWN_S = 300
-MAX_ROWS = 300
+#: Each tracked wallet's newest buys (owner, 2026-10-20: "it isn't showing
+#: all wallets. It should show all tracked wallet regardless of alerts
+#: received"): the newest 300 overall was one busy wallet's 255 and two
+#: others', every other wallet missing.
+MAX_PER_WALLET = 100
 #: The market re-read is bounded like every pass: GeckoTerminal answers 30
-#: tokens a call, so MAX_ROWS entries are at most ten calls every 4 hours.
+#: tokens a call, so a few hundred entries are at most ten calls every 4 hours.
 MARKET_TIMEOUT_S = 120
 
 _STATE: dict = {"built_at": None, "rows": None, "error": None,
@@ -39,14 +43,32 @@ def _now() -> int:
     return int(time.time())
 
 
+def _tracked() -> list | None:
+    """Every wallet somebody tracks now, any chain (`personal`); None when
+    the tracking store could not be read -- never "nobody is tracked"."""
+    try:
+        import personal
+        return sorted(personal.tracked_addresses(None) or [])
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 @safe(None)
-def _read(limit: int = MAX_ROWS) -> list | None:
-    """The newest `limit` entries, every chain, newest first."""
+def _read(limit: int | None = None) -> list | None:
+    """Each tracked wallet's newest MAX_PER_WALLET buys (one batched read;
+    entries are Solana's -- EVM lists are save-only), newest first."""
     from data import entry_outcomes as EO
-    rows = engine.query(
-        "SELECT * FROM tracked_entry_outcomes ORDER BY entry_ts DESC, id DESC "
-        "LIMIT ?", (int(limit),)) or []
-    return [EO._row(r) for r in rows]
+    wallets = _tracked()
+    if wallets is None:
+        return None
+    sol = [w for w in wallets if not w.lower().startswith("0x")]
+    got = EO.for_wallets("solana", sol, limit_each=MAX_PER_WALLET) if sol else {}
+    if got is None:
+        return None
+    rows = [r for rs in got.values() for r in rs]
+    rows.sort(key=lambda r: (int(r.get("entry_ts") or 0), int(r.get("id") or 0)),
+              reverse=True)
+    return rows
 
 
 def _view(rows: list) -> list:
@@ -58,9 +80,18 @@ def _view(rows: list) -> list:
         names = nicknames.many([r["wallet"] for r in rows]) or {}
     except Exception:                                        # noqa: BLE001
         pass
+    from services import tracked_outcomes as TO
     out = []
     for r in rows:
         unknown = r.get("unknown") if isinstance(r.get("unknown"), dict) else {}
+        # A fill whose own cap is under the floor: its stored multiples are
+        # fiction (213,371x), so none is shown and the note says why.
+        if not TO.credible_entry(r):
+            r = {**r, "multiple_now": None, "peak_multiple": None,
+                 "milestone_top": None}
+            unknown = {**unknown, "multiple": (
+                f"the buy's own price implies a ${float(r['entry_mcap_usd']):,.0f} "
+                "market cap -- not a credible fill, so no multiple is claimed")}
         out.append({
             "id": r.get("id"), "chain": r.get("chain"), "wallet": r.get("wallet"),
             "name": names.get(r.get("wallet")), "token": r.get("token"),
@@ -116,7 +147,7 @@ def verdict(priced: int, hits: int, median_peak: float | None) -> tuple:
     return "WEAK", words
 
 
-def _wallets(rows: list) -> list:
+def _wallets(rows: list, tracked: list | None = None) -> list:
     """One summary per wallet over its rows: alerts, priced, 2x hits, median
     and best peak, median now, still holding, realised (summed over the
     alerts whose sales were priced, with how many were not), and the
@@ -147,7 +178,29 @@ def _wallets(rows: list) -> list:
             "verdict": word, "verdict_why": why,
             "entries": [r["id"] for r in rs],
         })
-    rank = {"STRONG": 3, "MIXED": 2, "WEAK": 1, "TOO_FEW": 0}
+    # EVERY tracked wallet, buys or not (owner, 2026-10-20: "regardless of
+    # alerts received"): one with none is listed as such, never left out.
+    have = {(w["chain"], w["wallet"]) for w in out}
+    names: dict = {}
+    try:
+        from data import nicknames
+        names = nicknames.many(list(tracked or [])) or {}
+    except Exception:                                        # noqa: BLE001
+        pass
+    for a in tracked or []:
+        ch = "evm" if a.lower().startswith("0x") else "solana"
+        if (ch, a) in have or ("solana", a) in have:
+            continue
+        out.append({"chain": ch, "wallet": a, "name": names.get(a), "alerts": 0,
+                    "priced": 0, "hit_2x": 0, "median_peak": None, "best_peak": None,
+                    "best_symbol": None, "median_now": None, "holding": 0,
+                    "realised_usd": None, "realised_unknown": 0, "last_alert_ts": 0,
+                    "verdict": "NO_BUYS",
+                    "verdict_why": ("EVM wallets are tracked for alerts only; "
+                                    "their buys are not followed yet" if ch == "evm"
+                                    else "no tracked buy recorded yet"),
+                    "entries": []})
+    rank = {"STRONG": 3, "MIXED": 2, "WEAK": 1, "TOO_FEW": 0, "NO_BUYS": -1}
     out.sort(key=lambda w: (rank[w["verdict"]], w["median_peak"] or 0,
                             w["alerts"]), reverse=True)
     return out
@@ -168,7 +221,7 @@ async def rebuild(*, client=None, now: int | None = None) -> dict:
         _STATE["building"] = True
     t = int(now or _now())
     try:
-        rows = await asyncio.to_thread(_read, MAX_ROWS)
+        rows = await asyncio.to_thread(_read)
         if rows is None:
             raise RuntimeError("the entries could not be read")
         stale = [r for r in rows
@@ -185,7 +238,7 @@ async def rebuild(*, client=None, now: int | None = None) -> dict:
                 market = {"error": type(e).__name__}
         from services import tracked_outcomes as TO
         await asyncio.to_thread(TO.sample_pass, rows, now=t)
-        fresh = await asyncio.to_thread(_read, MAX_ROWS)
+        fresh = await asyncio.to_thread(_read)
         if fresh is None:
             raise RuntimeError("the entries could not be read back")
         _STATE.update(built_at=t, rows=_view(fresh), error=None,
@@ -214,14 +267,17 @@ def status() -> dict:
     rows = _STATE.get("rows")
     stored = rows is None
     if stored:
-        got = _read(MAX_ROWS)
+        got = _read()
         rows = _view(got) if got is not None else None
     built = _STATE.get("built_at")
-    return {"rows": rows, "wallets": _wallets(rows) if rows is not None else None,
+    tracked = _tracked()
+    return {"rows": rows,
+            "wallets": _wallets(rows, tracked) if rows is not None else None,
+            "tracked": None if tracked is None else len(tracked),
             "built_at": built,
             "next_at": (built + REFRESH_S) if built else None,
             "refresh_s": REFRESH_S, "building": _STATE["building"],
             "error": _STATE.get("error") if rows is not None
             else (_STATE.get("error") or "the entries could not be read"),
-            "from_store": stored, "max_rows": MAX_ROWS,
+            "from_store": stored, "max_per_wallet": MAX_PER_WALLET,
             "market": _STATE.get("market")}

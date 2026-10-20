@@ -67,10 +67,45 @@ async def _rpc(client: httpx.AsyncClient, method: str, params):
     raise HQ.QuotaExhausted(last)
 
 
-async def sol_price(client: httpx.AsyncClient) -> float:
+#: A SOL price read this recently still values a trade -- the ledger's rule
+#: (`app.LEG_PRICE_MAX_AGE` is this number) and, on a failed read, the card's.
+SOL_PRICE_USABLE = 1800
+
+#: After a failed SOL price read, the next is not asked for this long: a
+#: Helius outage must not cost every webhook leg a 20-second timeout.
+SOL_RETRY_S = 30
+
+#: When the last SOL price read FAILED (0.0 = none since a good one).
+_sol_failed = [0.0]
+
+
+def _last_sol_price() -> float:
+    """The last GOOD SOL price while it is still usable, else 0.0 --
+    unpriced, never a stale number passed off as today's."""
     hit = _cache.get("__sol__")
-    if hit and time.time() - hit[0] < TTL:
+    if hit and hit[1].get("p") and time.time() - hit[0] <= SOL_PRICE_USABLE:
         return hit[1]["p"]
+    return 0.0
+
+
+async def sol_price(client: httpx.AsyncClient) -> float:
+    """The SOL price, cached TTL. A failed read never replaces a good price.
+
+    Reported (review of the owner's 2026-10-20 "not accuracy in ... bought,
+    sold"): a 429 or a timeout was cached as 0.0 OVER the good price held,
+    so the card said "(USD unpriced)" and every leg `app._record_leg` stored
+    for the next 15 minutes (`_warm_sol_price` does not re-read a fresh
+    entry) went in with no cost basis -- for good, every later sale of those
+    bags "Realised unknown". `token()` already refuses to cache an unpriced
+    read and `put_wallet` to overwrite a good price with a failed one. A
+    failed read now answers the last good price while it is usable (the
+    ledger values the leg with that same price), and is not asked again for
+    SOL_RETRY_S."""
+    hit = _cache.get("__sol__")
+    if hit and hit[1].get("p") and time.time() - hit[0] < TTL:
+        return hit[1]["p"]
+    if time.time() - _sol_failed[0] < SOL_RETRY_S:
+        return _last_sol_price()
     p = 0.0
     try:
         j = await _rpc(client, "getAsset",
@@ -79,6 +114,10 @@ async def sol_price(client: httpx.AsyncClient) -> float:
         p = (info.get("price_info") or {}).get("price_per_token") or 0.0
     except Exception:
         pass
+    if not p:
+        _sol_failed[0] = time.time()
+        return _last_sol_price()
+    _sol_failed[0] = 0.0
     _cache["__sol__"] = (time.time(), {"p": p})
     return p
 
@@ -101,7 +140,13 @@ async def _external_price(client: httpx.AsyncClient, mint: str) -> dict:
                              params={"query": mint}, timeout=8)
         if r.status_code == 200:
             data = r.json()
-            t = (data[0] if isinstance(data, list) and data else data) or {}
+            # A SEARCH: only the entry whose id IS this mint. The first
+            # result whatever it was printed another token's price, cap and
+            # ticker on this one's card (review of the owner's 2026-10-20
+            # report) -- the check DexScreener's half below already makes.
+            rows = data if isinstance(data, list) else [data]
+            t = next((x for x in rows if isinstance(x, dict)
+                      and str(x.get("id") or "") == mint), None) or {}
             if px := t.get("usdPrice"):
                 return {"price_usd": float(px), "mcap": float(t.get("mcap") or 0),
                         "symbol": t.get("symbol") or ""}

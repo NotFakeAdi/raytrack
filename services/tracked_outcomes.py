@@ -589,6 +589,21 @@ def credible_entry(r: dict) -> bool:
     return mc is None or mc >= MIN_CREDIBLE_ENTRY_MC
 
 
+def entry_base(fill, market) -> tuple:
+    """(the price a move since a buy counts from, how far the fill sat
+    under the market or None): the fill, unless the market reading AT the
+    buy is more than BASE_DISAGREE above it -- then that reading. Pure;
+    THE rule for the multiples here (`_base`) and for the follow-up of a
+    tracked BUY card (`alerts.followup_basis`), so one buy can never be "2x
+    since buy" in one reply and "▲ 400%" in the other."""
+    fill, mkt = _num(fill), _num(market)
+    if not fill or not mkt:
+        return fill, None
+    if mkt > fill * BASE_DISAGREE:
+        return mkt, mkt / fill
+    return fill, None
+
+
 def _base(r: dict, near: list) -> tuple:
     """(price multiples count from, how far the fill sat under the market
     or None). `near`: the token's snapshots around the entry."""
@@ -599,9 +614,7 @@ def _base(r: dict, near: list) -> tuple:
     if not fill or not close:
         return fill, None
     mkt = float(min(close, key=lambda s: abs(int(s["ts"]) - e))["price_usd"])
-    if mkt > fill * BASE_DISAGREE:
-        return mkt, mkt / fill
-    return fill, None
+    return entry_base(fill, mkt)
 
 
 def _credible_base(r: dict, near: list) -> tuple:

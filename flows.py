@@ -42,9 +42,18 @@ from audit.watch import STABLE_MINTS, WSOL
 from config import QUOTE_MINTS
 
 
+#: How a card names each of `STABLE_MINTS`. It was "USDC if the mint starts
+#: EPjF, else USDT" -- right only while there were two.
+STABLE_SYMBOLS = {
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "USD1",
+}
+
+
 def _stable_symbol(mint: str) -> str:
-    """USDC or USDT -- the only two `STABLE_MINTS` -- as a card says it."""
-    return "USDC" if mint.startswith("EPjF") else "USDT"
+    """A `STABLE_MINTS` coin as a card says it ("USDC", "USD1")."""
+    return STABLE_SYMBOLS.get(mint, "USD")
 
 # Below this, a "payment" is the network fee and the rent for an associated
 # token account (0.00204 SOL), not a purchase. A claim that creates an ATA

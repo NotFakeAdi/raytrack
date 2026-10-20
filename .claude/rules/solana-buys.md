@@ -76,6 +76,12 @@ pool and 22,548 on another; GMGN showed only the second leg, so the card's
 59,470 tokens looked like nearly three times the truth and was exactly right.
 Add the legs before believing the screenshot.
 
+**A dollar the lists do not name is a token.** USD1 (LetsBonk / Raydium's
+quote) was in neither `audit.watch.STABLE_MINTS` nor `config.QUOTE_MINTS`,
+so a USD1-paid buy was token-for-token: unpriced, plus a SELL of the USD1
+in `trades`. A new stablecoin goes in BOTH sets and in
+`flows.STABLE_SYMBOLS` (the card's name for it).
+
 **"Looked at once, judged unremarkable" must not be permanent when nothing was
 established.** A wallet earning no labels is memoised and every later buy from
 it on that token returns None for free. But if its portfolio would not price,

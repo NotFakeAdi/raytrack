@@ -136,6 +136,19 @@ sale). Budget `cardkit.TRADE`, contract `_trade_problems` + fixtures'
 `_trade_skeleton`; fixtures carry `budget="trade"`. Full spec:
 `docs/CARD_SYSTEM_V3.md` section 10.
 
+**Tracked trade card figures (owner 2026-10-20, "not accuracy in market
+cap bought, sold, held").** Every cap on a trade card is on ONE supply:
+the fill's is `_mc_at` (price x the supply on record) and "now" is
+`_now_cap` (the reading's PRICE on that supply) -- never `tok["mcap"]`,
+which `enrich.token` takes from an index on a CIRCULATING supply ("MC
+$1.8M · now $720k" on a token that had not moved). `_live_reading` is the
+`.479` rule for BOTH `buy_card` and `sell_card`. The ✊ uPnL is the
+ledger's bag and is dropped when the chain balance it sits beside differs
+from that bag past `wallet_ledger.QTY_TOLERANCE` (tokens from before
+tracking). A follow-up of a tracked buy counts from `alerts.
+followup_basis` (the fill, by `tracked_outcomes.entry_base` -- the
+multiples' rule), never the reading at the alert.
+
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local
 named `ck` in `alerts.deliver` is the card KIND: the module is `kit` there.

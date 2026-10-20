@@ -65,6 +65,11 @@ WSOL = "So11111111111111111111111111111111111111112"
 STABLE_MINTS = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": 1.0,   # USDC
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": 1.0,   # USDT
+    # World Liberty Financial's USD1: the quote of LetsBonk / Raydium's USD1
+    # pairs. Missing, a USD1-paid buy was token-for-token -- unpriced, and a
+    # SELL of the USD1 stored beside it (review of the owner's 2026-10-20
+    # "not accuracy in market cap bought, sold"). Also in config.QUOTE_MINTS.
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": 1.0,   # USD1
 }
 
 # What the size floor turned away and could not price. Reported through

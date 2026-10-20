@@ -526,6 +526,46 @@ def _mc_at(price: float, tok: dict) -> float | None:
         return None
 
 
+def _now_cap(tok: dict) -> float | None:
+    """Today's cap on the SAME supply `_mc_at` puts a trade's cap on: the
+    reading's price x the supply on record (else the one that reading
+    implies, which is its own cap). Never the reading's `mcap` beside a
+    fill's cap: `enrich.token` takes Helius' supply and an index's cap, and
+    Jupiter / DexScreener count a CIRCULATING supply -- owner, 2026-10-20
+    ("not accuracy in market cap bought, sold"): a token that had not moved
+    read "📊 MC $1.8M · now $720k". The follow-up's MC row was fixed for
+    the same two supplies (`followup_card`)."""
+    return _mc_at(tok.get("price_usd"), tok) or tok.get("mcap") or None
+
+
+def _fill_price(usd, qty) -> float | None:
+    """A trade's OWN price per token, or None when it was unpriced -- the
+    current price would print today's cap as the fill's."""
+    try:
+        return (float(usd) / float(qty)) if (usd and qty) else None
+    except (TypeError, ValueError, ZeroDivisionError):
+        return None
+
+
+def followup_basis(tok: dict, usd, qty) -> tuple:
+    """(price0, mcap0) a follow-up of a tracked BUY counts from: the buy
+    card's own entry -- the fill and its cap on the token's supply -- by the
+    ONE rule the "Nx since buy" replies use (`tracked_outcomes.entry_base`:
+    a reading more than BASE_DISAGREE above the fill is counted from
+    instead, a fill under the market being no gain). The reading alone for
+    a buy nobody priced (and a confluence: no one fill). Reported (review
+    of the owner's 2026-10-20 report): the row stored the market READING
+    at the alert, so on $USC (fill $26.3k, a reading from another pool at
+    $9.7k) a 20% fall from the fill read "▲ 117% · Followed +$292" under a
+    card that said "MC $26.3k"."""
+    from services import tracked_outcomes as _to
+    market = tok.get("price_usd") or None
+    base, _off = _to.entry_base(_fill_price(usd, qty), market)
+    if not base:
+        return market, (_now_cap(tok) if market else None)
+    return base, _mc_at(base, tok)
+
+
 def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
     """The wallet's STORED quality verdict, for the event headline (§46).
 
@@ -767,17 +807,31 @@ def _held_before(held: float, qty: float, ch: dict) -> float | None:
     return None
 
 
-def _upnl_words(ch: dict, tok: dict) -> str | None:
+def _upnl_words(ch: dict, tok: dict, held: float = 0.0) -> str | None:
     """"uPnL −$2" on the LEDGER's bag after the buy -- its quantity at
     today's price minus its cost -- only when that bag was priced whole
     (`priced_share_after`) and a price is known. A bag with an unpriced
     part has no cost for that part: value over a partial cost is not a
-    profit, and no uPnL is said at all."""
+    profit, and no uPnL is said at all.
+
+    `held` is the chain's balance after the buy (0.0 unread): the ✊ line
+    it sits on says what the wallet HOLDS. A balance the ledger's bag does
+    not account for (past `wallet_ledger.QTY_TOLERANCE`, the holdings
+    page's rule) is a holding with a part of no cost on record -- tokens
+    from before tracking, or a bag the ledger missed leaving -- and a uPnL
+    of the ledger's part beside it reads as the whole's (review of the
+    owner's 2026-10-20 report: "Holds 5.4M · was 5M before · uPnL +$375",
+    the +$375 being 417k of it)."""
     a_qty, cost = ch.get("held_after"), ch.get("cost_after")
     ps, p = ch.get("priced_share_after"), tok.get("price_usd")
     try:
         if not (a_qty and cost and p) or ps is None or float(ps) < 0.999:
             return None
+        if held and held > 0:
+            from services.wallet_ledger import QTY_TOLERANCE
+            if abs(float(held) - float(a_qty)) > QTY_TOLERANCE * max(
+                    float(held), float(a_qty)):
+                return None
         v = float(a_qty) * float(p) - float(cost)
     except (TypeError, ValueError):
         return None
@@ -826,6 +880,33 @@ def _disagrees(fill, market) -> bool:
     return r > MARKET_DISAGREE or r < 1 / MARKET_DISAGREE
 
 
+def _live_reading(tok: dict, price, at) -> dict:
+    """The market reading a LIVE trade card may print beside its own fill.
+
+    A reading more than MARKET_DISAGREE x off a fill made seconds ago is
+    another pool or a stale read, not the market moving in the seconds
+    since (owner, 2026-10-16, $USC on Raydium Launchlab: "MC $26.2k · now
+    $9.7k" and "uPnL −$157" on a $250 buy just made). Neither its "now" nor
+    a uPnL is printed from it; the trade's cap is the fill's own, on the
+    SUPPLY that reading implies (it does not depend on the pool). A late
+    (catch-up) card may really have moved, so it keeps the reading. ONE
+    rule for `buy_card` and `sell_card`: `.479` fixed the buy alone, and a
+    live sale printed "MC $25.3k at the sale · now $9.7k" from the same
+    pool (review of the owner's 2026-10-20 report)."""
+    if not price or _late_line(at) or not _disagrees(price, tok.get("price_usd")):
+        return tok
+    try:
+        sup = tok.get("supply") or (float(tok["mcap"]) / float(tok["price_usd"])
+                                    if tok.get("mcap") and tok.get("price_usd")
+                                    else None)
+    except (TypeError, ValueError, ZeroDivisionError):
+        sup = None
+    out = {k: val for k, val in tok.items() if k not in ("price_usd", "mcap")}
+    if sup:
+        out["supply"] = sup
+    return out
+
+
 def _moved_cap(mc, now) -> str | None:
     """"now $19.6k" when today's cap has moved more than 5% from `mc`."""
     try:
@@ -841,9 +922,9 @@ def _buy_market(tok: dict, price, ch: dict) -> str | None:
     OWN price (price x supply) -- today's, said as "now", only for a buy
     with no price; the pool's liquidity when a reading carried it, never a
     default; and for BUY MORE the bag's average entry cap over its PRICED
-    part (`avg_entry_after`)."""
+    part (`avg_entry_after`). Every cap here is on ONE supply (`_now_cap`)."""
     mc = _mc_at(price, tok) if price else None
-    now = tok.get("mcap") or None
+    now = _now_cap(tok)
     liq = f"Liq {_r_money(tok['liquidity'])}" if tok.get("liquidity") else None
     avg = (_mc_at(ch["avg_entry_after"], tok)
            if ch.get("kind") == "add" and ch.get("avg_entry_after") else None)
@@ -893,21 +974,10 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     held, qty = float(held or 0.0), float(qty or 0.0)
     # The trade's OWN price; none when it was unpriced -- the current price
     # would print today's cap as the entry.
-    price = (float(usd) / qty) if (usd and qty) else None
-    # A LIVE card's market reading more than MARKET_DISAGREE x off the buy's
-    # own fill is another pool or a stale read, not the market moving in the
-    # seconds since (owner, 2026-10-16, $USC on Raydium Launchlab: "MC $26.2k
-    # · now $9.7k" and "uPnL −$157" on a $250 buy just made). Neither "now"
-    # nor a uPnL is printed from it; the entry cap is the fill's own. A late
-    # (catch-up) card may really have moved, so it keeps the reading.
-    if price and not _late_line(ch.get("at")) and _disagrees(price, tok.get("price_usd")):
-        # The SUPPLY that reading implies is still the token's (it does not
-        # depend on the pool), so the entry cap keeps it.
-        sup = tok.get("supply") or (float(tok["mcap"]) / float(tok["price_usd"])
-                                    if tok.get("mcap") and tok.get("price_usd") else None)
-        tok = {k: val for k, val in tok.items() if k not in ("price_usd", "mcap")}
-        if sup:
-            tok["supply"] = sup
+    price = _fill_price(usd, qty)
+    # A LIVE card's reading more than MARKET_DISAGREE x off the fill prints
+    # no "now" and no uPnL (`_live_reading`, the $USC report).
+    tok = _live_reading(tok, price, ch.get("at"))
     v = stored_verdict(wallet) if verdict is False else verdict
     before = _held_before(held, qty, ch)
     got = kit.qty(qty, sym) if qty else "an unknown amount"
@@ -922,7 +992,7 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         holds = "✊ Holds <i>balance unread</i>"
     holds = kit.with_tails(
         holds, f"was {kit.amount(before)} before" if before else None,
-        _upnl_words(ch, tok))
+        _upnl_words(ch, tok, held))
     return kit.trade_card(
         kit.trade_head("buy", "BUY MORE" if before else "BUY", chain="solana",
                        mint=mint, symbol=sym, venue=venue),
@@ -954,10 +1024,11 @@ def _sale_market(tok: dict, price, avg_entry=None) -> str | None:
     """`📊 MC $34.2k at the sale · avg entry $36.6k · now $19.6k`. A cap
     only from a price x supply -- the sale's own, the bag's average entry
     -- never today's passed off as either: today's is a tail when it has
-    moved, or the lead (with "sale not priced") when the sale had none."""
+    moved, or the lead (with "sale not priced") when the sale had none.
+    Every cap here is on ONE supply (`_now_cap`)."""
     entry = _mc_at(avg_entry, tok) if avg_entry else None
     sale = _mc_at(price, tok) if price else None
-    now = tok.get("mcap") or None
+    now = _now_cap(tok)
     was = f"avg entry {_r_money(entry)}" if entry else None
     if sale:
         return kit.with_tails(f"📊 MC {_r_money(sale)} at the sale", was,
@@ -1063,7 +1134,10 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     kind = ch.get("kind") or "sell"
     share = ch.get("share")
     qty = float(qty or 0.0)
-    price = (float(usd) / qty) if (usd and qty) else None
+    price = _fill_price(usd, qty)
+    # The same rule as the buy's: a LIVE sale's reading more than
+    # MARKET_DISAGREE x off its own fill prints no "now".
+    tok = _live_reading(tok, price, ch.get("at"))
     v = stored_verdict(wallet) if verdict is False else verdict
     flat_unread = bool(ch.get("ledger_flat") and ch.get("balance_unread"))
     opened = bool(ch.get("held_before")) and (
@@ -1202,7 +1276,7 @@ def trade_record(tok: dict, sig: str | None, usd, qty, venue: str | None,
     `usd` None is an unpriced leg, never $0. `via` says a card came from
     the catch-up rather than the live webhook."""
     ch = change or {}
-    price = (usd / qty) if (usd and qty) else None
+    price = _fill_price(usd, qty)
     detail = {"venue": venue, "sol": sol, "held": held or None,
               "change": ch.get("kind"), "share": ch.get("share"),
               "realised": ch.get("realised"),

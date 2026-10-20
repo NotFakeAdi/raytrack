@@ -390,7 +390,9 @@ def _record_tx(tx: dict) -> None:
 
 # A SOL price the bot read this recently is used to value a webhook leg;
 # older, and the leg is stored unpriced rather than priced from a stale number.
-LEG_PRICE_MAX_AGE = 1800
+# ONE number with the card's (`enrich.sol_price` answers the last good price
+# this old when a read fails), so the card and the ledger value a leg alike.
+LEG_PRICE_MAX_AGE = enrich.SOL_PRICE_USABLE
 
 # A market reading this old still describes the trade. Past it the leg keeps
 # its quantity and its price and carries NO market cap, because a cap from
@@ -555,12 +557,21 @@ def cooling(mint: str, recips: list, size_usd: float | None) -> list:
     return out
 
 
-def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None):
+def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None,
+              fill=(None, None)):
     """Queue the outcome check, but only for rooms that asked to be told.
 
     `usd_spent` is the buy's dollar size (`flows.value_leg`) or None when it
     could not be priced; `sol_spent` is kept for a purely SOL-paid leg only
     (`_followup_sizes`), so a USDC buy's fee can never be sized as the buy.
+
+    `fill` is the buy's own (usd, qty): the follow-up counts from the BUY
+    CARD's entry (`alerts.followup_basis` -- the fill and its cap, or the
+    market reading above a thin fill), never the reading alone. It stored
+    `tok["price_usd"]` / `tok["mcap"]`: on $USC (fill $26.3k, a reading at
+    $9.7k) a 20% fall read "▲ 117%" under a card that said "MC $26.3k"
+    (review of the owner's 2026-10-20 report). A confluence has no one
+    fill: the reading.
 
     This used to queue one unconditionally for every chat the card reached,
     which meant an automatic re-price and an automatic Telegram reply per alert
@@ -578,11 +589,12 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None):
     if config.FOLLOWUP_MIN <= 0:
         return
     chain = audit_chains.chain_for(mint, (tok or {}).get("chain"))
+    price0, mcap0 = alerts.followup_basis(tok or {}, *fill)
     for chat_id, mid in landed:
         if mid and tracking_service.wants(chat_id, chain, mint):
             db.schedule_followup(mint, chat_id, mid, kind,
                                  tok.get("symbol") or None,
-                                 wallet, tok.get("price_usd"), tok.get("mcap"),
+                                 wallet, price0, mcap0,
                                  sol_spent, config.FOLLOWUP_MIN,
                                  usd_spent=usd_spent)
 
@@ -1011,7 +1023,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         db.log_alert(mint, side, 1)
         sol_spent, usd_spent = _followup_sizes(leg, usd, basis)
         _schedule(landed, mint, "buy", tok, wallet, sol_spent,
-                  usd_spent=usd_spent)
+                  usd_spent=usd_spent, fill=(usd, qty))
 
 
 async def _transfer_alerts(read: dict) -> None:

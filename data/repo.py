@@ -1042,29 +1042,29 @@ def latest_snapshots(pairs: list) -> dict:
     if not keys:
         return {}
     out: dict = {}
-    by_chain: dict = {}
-    for c, t in dict.fromkeys(keys):
-        by_chain.setdefault(c, []).append(t)
-    for c, toks in by_chain.items():
-        for i in range(0, len(toks), 200):
-            chunk = toks[i:i + 200]
-            marks = ",".join("?" for _ in chunk)
-            # The newest row per token by joining on its MAX(ts), which the
-            # (chain, token, ts) index answers per group. It used to read
-            # EVERY snapshot the token ever had, oldest first, and keep the
-            # last -- on the watchboard's ten-second poll. `chain=? AND token
-            # IN` per chain: the plain form, index probes on any SQLite build.
-            for r in engine.query(
-                    f"SELECT s.chain AS chain, s.token AS token, s.ts AS ts, "
-                    f"s.price_usd AS price_usd, s.mcap_usd AS mcap_usd, "
-                    f"s.liquidity_usd AS liquidity_usd, s.volume24h AS volume24h "
-                    f"FROM token_performance_snapshots s JOIN ("
-                    f"SELECT chain, token, MAX(ts) AS mts FROM "
-                    f"token_performance_snapshots WHERE chain=? AND token IN ({marks}) "
-                    f"GROUP BY chain, token) m ON s.chain = m.chain "
-                    f"AND s.token = m.token AND s.ts = m.mts ORDER BY s.id ASC",
-                    (c, *chunk)) or []:
-                out[(r["chain"], r["token"])] = r
+    for i in range(0, len(keys), 200):
+        chunk = keys[i:i + 200]
+        marks = ",".join("(?,?)" for _ in chunk)
+        flat: list = []
+        for c, t in chunk:
+            flat += [c, t]
+        # The newest row per token by joining on its MAX(ts), which the
+        # (chain, token, ts) index answers per group. It used to read EVERY
+        # snapshot the token ever had, oldest first, and keep the last --
+        # on the watchboard's ten-second poll, for tokens snapshotted at every
+        # alert horizon for days. Still no window function, which SQLite's
+        # older builds and the Postgres translation would have to agree about.
+        for r in engine.query(
+                f"SELECT s.chain AS chain, s.token AS token, s.ts AS ts, "
+                f"s.price_usd AS price_usd, s.mcap_usd AS mcap_usd, "
+                f"s.liquidity_usd AS liquidity_usd, s.volume24h AS volume24h "
+                f"FROM token_performance_snapshots s JOIN ("
+                f"SELECT chain, token, MAX(ts) AS mts FROM "
+                f"token_performance_snapshots WHERE (chain, token) IN ({marks}) "
+                f"GROUP BY chain, token) m ON s.chain = m.chain "
+                f"AND s.token = m.token AND s.ts = m.mts ORDER BY s.id ASC",
+                tuple(flat)) or []:
+            out[(r["chain"], r["token"])] = r
     return out
 
 

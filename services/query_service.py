@@ -2852,8 +2852,9 @@ def token_labels(pairs: list) -> dict:
         by_chain: dict = {}
         for c, t in todo:
             by_chain.setdefault(c, []).append(t)
-        # `chain=? AND col IN (...)` per chain: the plain form, planned as
-        # index probes whatever the SQLite build.
+        # `chain=? AND col IN (...)`, never a row-value `(chain, col) IN`:
+        # that form scanned the whole alerts table once per 200 tokens, under
+        # the store's one lock (2026-10-21: /health took 248 s).
         for c, toks in by_chain.items():
             for i in range(0, len(toks), 200):
                 chunk = toks[i:i + 200]

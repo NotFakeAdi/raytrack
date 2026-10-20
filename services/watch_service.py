@@ -369,27 +369,23 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
     if need:
         try:
             from data import engine as _e
-            from data import repo as _repo
-            # The NEWEST reading per token (`latest_snapshots`), never every
-            # snapshot each token ever had, oldest first, kept last in Python:
-            # on the 10 s watch poll -- and from every `token_labels` call --
-            # that one statement held the store's lock while the site stopped
-            # answering (2026-10-21).
-            snap = _repo.latest_snapshots(
-                [(r.get("chain"), r.get("mint")) for r in need]) or {}
-            held: dict = {}
-            by_chain: dict = {}
+            marks = ",".join("(?,?)" for _ in need)
+            flat: list = []
             for r in need:
-                if r.get("chain") and r.get("mint"):
-                    by_chain.setdefault(r["chain"], []).append(r["mint"])
-            for c, toks in by_chain.items():
-                for i in range(0, len(toks), 200):
-                    part = toks[i:i + 200]
-                    for t in (_e.query(
-                            "SELECT chain, address, holder_count FROM tokens "
-                            f"WHERE chain=? AND address IN ({','.join('?' for _ in part)})",
-                            (c, *part)) or []):
-                        held[(t["chain"], t["address"])] = t.get("holder_count")
+                flat += [r.get("chain"), r.get("mint")]
+            snap: dict = {}
+            for m in (_e.query(
+                    f"SELECT chain, token, mcap_usd, liquidity_usd, ts "
+                    f"FROM token_performance_snapshots "
+                    f"WHERE (chain, token) IN ({marks}) ORDER BY ts ASC",
+                    tuple(flat)) or []):
+                snap[(m["chain"], m["token"])] = m
+            held: dict = {}
+            for t in (_e.query(
+                    f"SELECT chain, address, holder_count FROM tokens "
+                    f"WHERE (chain, address) IN ({marks})",
+                    tuple(flat)) or []):
+                held[(t["chain"], t["address"])] = t.get("holder_count")
             for r in need:
                 key = (r.get("chain"), r.get("mint"))
                 m = snap.get(key) or {}

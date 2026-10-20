@@ -3605,12 +3605,9 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     # -- forty-one re-scanned contracts must not refill the scan line.
     oc = SO.of_holders(len(holders or []), partial_why=partial_why)
     try:
-        # In a thread, as /scan's path already runs it: every Discovery,
-        # Rescan-all and bulk row ran hundreds of store calls on the loop.
-        out = await asyncio.to_thread(
-            analyse, ch.key, token, holders, run_id=run_id, symbol=sym,
-            token_context=context, scan=(source == "DASHBOARD"),
-            extra_stages={"scan_mode": mode, "outcome": oc})
+        out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
+                      token_context=context, scan=(source == "DASHBOARD"),
+                      extra_stages={"scan_mode": mode, "outcome": oc})
     except Exception as e:                                   # noqa: BLE001
         # The holders WERE read; what they showed was not kept. Never left
         # RUNNING, never called a provider failure.

@@ -776,10 +776,7 @@ def checkpoint() -> dict:
         c = connect()
         if c is None:
             return {"error": "store unavailable"}
-        # Under the lock: retention runs in a thread now, and the shared
-        # connection is not safe to use from two threads at once.
-        with _lock:
-            row = c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        row = c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         after = 0
         try:
             after = os.path.getsize(SQLITE_PATH + "-wal")

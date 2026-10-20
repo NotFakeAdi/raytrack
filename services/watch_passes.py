@@ -27,6 +27,8 @@ pass is wired into the clock that already turns (`app.py`'s alpha worker).
 """
 from __future__ import annotations
 
+import asyncio
+
 from audit.chains import chain_for
 from data import engine, universe as U
 from data.repo import _now
@@ -228,7 +230,9 @@ async def snapshot_pass(limit: int = SNAPSHOT_PER_PASS, *, client=None,
     if measure:
         try:
             from services import forward_returns
-            out["forward"] = forward_returns.forward_pass(now=now)
+            # In a thread (the loop watchdog, 2026-10-21: 3.9 s on the loop).
+            out["forward"] = await asyncio.to_thread(forward_returns.forward_pass,
+                                                     now=now)
         except Exception as e:                               # noqa: BLE001
             out["forward"] = {"error": type(e).__name__}
     return out

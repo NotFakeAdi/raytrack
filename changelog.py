@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.489",
+        "headline": "The server stops freezing: heavy background jobs moved off its main loop",
+        "fixed": [
+            "The website still would not open after .487. The new stall recorder showed why: background jobs running on the server's main loop held it for 2 to 13 seconds at a time, several times a minute. While that happens nothing else can answer, including the dashboard.",
+            "Those jobs now run in the background: the old-database cleanup, the per-trade wallet history replay, the price-snapshot pass, the hourly retention pass, the every-minute wallet passes, and each Discovery scan's analysis step.",
+            "The watch list read every price snapshot ever stored for each watched token. Live, Watches and Alerts pages trigger it every 10 to 30 seconds. It now reads only the newest snapshot per token.",
+            "The bare site address now takes you to the dashboard instead of showing \"Not Found\".",
+        ],
+    },
+    {
         "version": "2026.09.25.488",
         "headline": "Health now shows where the server got stuck",
         "fixed": [
@@ -28,7 +38,7 @@ RELEASES = [
         "fixed": [
             "The website was very slow on every page, then would not open at all (the health check took up to four minutes). Tracked performance re-read, re-named and re-grouped every tracked wallet's buys on each page refresh, ran part of that work inside the server's main loop, and retried a failed build on every worker cycle. Every other page waited behind it.",
             "The table is now built once in the background (every 4 hours or on Refresh) and each page load just shows it. Token names are filled in by a separate background pass every 10 minutes. A failed build waits 10 minutes before trying again.",
-            "Token-name lookups use the database index instead of scanning the whole alerts table, and each wallet's newest 100 buys are cut in the database instead of reading all of them first.",
+            "Each wallet's newest 100 buys are cut in the database instead of reading all of them first.",
         ],
     },
     {

@@ -1099,7 +1099,7 @@ async def _transfer_out(row: dict, slot: int | None = None) -> None:
     qty = float(row.get("qty") or 0.0)
     if not (wallet and mint and sig) or qty <= 0:
         return
-    bag = _ledger_bag(wallet, mint, sig) or {}
+    bag = await asyncio.to_thread(_ledger_bag, wallet, mint, sig) or {}
     before = bag.get("before")
     if not trackprefs._is_open(before):
         return
@@ -1760,7 +1760,8 @@ async def refresh_watch_markets(client, market_for, *, now: float | None = None,
             if (w.get("seconds_left") or 0) > 0 or (w.get("until") or 0) > now]
     if not rows:
         return {"due": 0, "stored": 0, "failed": 0}
-    snaps = _repo.latest_snapshots([(w["chain"], w["mint"]) for w in rows]) or {}
+    snaps = await asyncio.to_thread(
+        _repo.latest_snapshots, [(w["chain"], w["mint"]) for w in rows]) or {}
     from data.models import norm_address as _norm
 
     def last(w):
@@ -2218,7 +2219,9 @@ async def followup_worker() -> None:
                     print(f"[followup] id={fid} mint={f['mint'][:10]} "
                           f"chat={f['chat_id']} attempt={attempts} {state}: "
                           f"{type(e).__name__} {str(e)[:120]}")
-            db.prune()
+            # IN A THREAD, like everything heavy below (2026-10-21: the
+            # loop watchdog caught this DELETE holding the loop 12.8 s).
+            await asyncio.to_thread(db.prune)
             # AND GIVE THE SPACE BACK. `prune` empties a week of pages every
             # pass and the legacy file never returned one: 158MB on
             # production with no way to tell live rows from emptied pages.
@@ -2227,7 +2230,7 @@ async def followup_worker() -> None:
             if time.time() - _legacy_reclaimed[0] > 3600:
                 _legacy_reclaimed[0] = time.time()
                 try:
-                    got = db.reclaim()
+                    got = await asyncio.to_thread(db.reclaim)
                     if got.get("freed_mb") or got.get("error"):
                         print("[db] legacy reclaim", got)
                 except Exception as e:                       # noqa: BLE001
@@ -2246,7 +2249,7 @@ async def followup_worker() -> None:
                     # would be a silent swap of one writer for another.
                     from data import retention as dataretention
                     from data import store as _ds
-                    done = dataretention.run_all()
+                    done = await asyncio.to_thread(dataretention.run_all)
                     if any(done.values()):
                         print("[worker] retention", done)
                     # ONTO /health, not only into a log. "Is retention
@@ -2374,7 +2377,8 @@ async def followup_worker() -> None:
             # staleness-filtered so it cannot grow into the most expensive
             # thing the bot does; it reads stored rows only.
             try:
-                if (n := wallet_intel.refresh_all_discovery(limit=150)):
+                if (n := await asyncio.to_thread(wallet_intel.refresh_all_discovery,
+                                                 limit=150)):
                     print(f"[discovery] rescored {n} wallet(s)")
             except Exception as e:
                 print("[discovery]", type(e).__name__, str(e)[:90])
@@ -2383,7 +2387,7 @@ async def followup_worker() -> None:
             # against relating everyone to everyone -- see derive_cotrading
             # for the three thresholds.
             try:
-                if (n := wallet_intel.derive_cotrading()):
+                if (n := await asyncio.to_thread(wallet_intel.derive_cotrading)):
                     print(f"[relations] {n} co-trading pair(s)")
             except Exception as e:
                 print("[relations]", type(e).__name__, str(e)[:90])
@@ -2394,7 +2398,7 @@ async def followup_worker() -> None:
             # edge excluded from the relationship graph. Bounded, resumable,
             # and it stops once it has caught up.
             try:
-                got = wallet_intel.reconcile_funding_pass()
+                got = await asyncio.to_thread(wallet_intel.reconcile_funding_pass)
                 if got.get("changed"):
                     print(f"[funding] reconciled {got['changed']} flag(s), "
                           f"{got.get('cleared', 0)} edge(s) released")
@@ -2451,8 +2455,8 @@ async def followup_worker() -> None:
             # and the dashboard timeline are unaffected; `due` now returns only
             # the rooms that turned tracking on, so nothing is sent unasked.
             try:
-                datafollowup.sweep()
-                for step in datafollowup.due():
+                await asyncio.to_thread(datafollowup.sweep)
+                for step in await asyncio.to_thread(datafollowup.due):
                     try:
                         step["detail"] = datastore.engine.decode(step.get("detail"))
                         step["dashboardUrl"] = audit_render.dashboard_wallet_url(
@@ -2726,7 +2730,10 @@ async def _on_leg(leg: dict) -> None:
     # profit / trimmed) and an add from. ONE read (`_ledger_bag`); a store
     # that cannot answer leaves the stored row after the leg and no
     # "before", so nothing is claimed about what it held.
-    bag = _ledger_bag(leg["wallet"], leg["mint"], leg.get("sig"))
+    # In a thread: a busy wallet's whole history in the token, replayed,
+    # held the loop 2-4 s per leg (the loop watchdog, 2026-10-21).
+    bag = await asyncio.to_thread(_ledger_bag, leg["wallet"], leg["mint"],
+                                  leg.get("sig"))
     if bag is None:
         bag = {"before": None, "after": _ledger_position(leg)}
         # Said on the card: a sell with no bag before is then a failed
@@ -3267,6 +3274,14 @@ except Exception as _e:                              # pragma: no cover
 # index.html rather than 404: those paths exist in the browser's router, not on
 # disk.
 _ADMIN_DIST = pathlib.Path(__file__).parent / "dashboard" / "web" / "dist"
+
+
+@app.get("/", include_in_schema=False)
+async def root():
+    """The bare address goes to the dashboard (owner, 2026-10-21: it said
+    {"detail":"Not Found"}, which read as the site being down)."""
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/admin/", status_code=307)
 
 
 @app.get("/admin")

@@ -24507,7 +24507,7 @@ def test_retention_is_actually_called():
     import io
     app = io.open("app.py", encoding="utf-8").read()
     check("retention runs on the worker's clock",
-          "dataretention.run_all()" in app, True)
+          "await asyncio.to_thread(dataretention.run_all)" in app, True)
     # The rescue was `emergency_drop_checkpoints`, a one-shot DROP of the
     # retired engine's biggest table. With that engine gone the rescue is
     # the idempotent drop of every retired table.
@@ -38535,6 +38535,61 @@ def test_owner_health_names_the_line_that_held_the_event_loop():
     check("boot starts it and /health serves it fresh",
           ("loop_watch.start()" in src and "asyncio.create_task(loop_watch.heartbeat())" in src,
            "return _with_loop(doc)" in inspect.getsource(app.health)), (True, True))
+
+
+def test_owner_the_loop_watchdog_culprits_run_off_the_event_loop():
+    """Owner, 2026-10-21: "website just wont open ... It's fucked from
+    inside". The loop watchdog (.488) named what held the event loop on
+    production: db.prune's DELETEs (12.8 s), the webhook's `_ledger_bag`
+    replay per leg (2-4 s), forward_pass inside the snapshot pass (3.9 s);
+    the audit added the minute passes (cotrading, discovery rescoring,
+    funding reconcile, follow-up sweep), hourly retention and a Discovery
+    run's analyse. Each runs in a thread now. And `watch_service.everything`
+    -- the 10 s watch poll, and every `token_labels` call -- read EVERY
+    snapshot each open watch ever had: it reads the newest one now."""
+    import inspect
+    import time
+    from fastapi.testclient import TestClient
+    import app
+    from data import engine, repo
+    from services import watch_passes, watch_service, wallet_discovery
+    src = inspect.getsource(app)
+    for call in ("await asyncio.to_thread(db.prune)",
+                 "await asyncio.to_thread(db.reclaim)",
+                 "await asyncio.to_thread(dataretention.run_all)",
+                 "await asyncio.to_thread(wallet_intel.refresh_all_discovery,",
+                 "await asyncio.to_thread(wallet_intel.derive_cotrading)",
+                 "await asyncio.to_thread(wallet_intel.reconcile_funding_pass)",
+                 "await asyncio.to_thread(datafollowup.sweep)",
+                 "await asyncio.to_thread(datafollowup.due)",
+                 "bag = await asyncio.to_thread(_ledger_bag, wallet, mint, sig)",
+                 "bag = await asyncio.to_thread(_ledger_bag, leg[\"wallet\"]",
+                 "_repo.latest_snapshots, [(w[\"chain\"], w[\"mint\"]) for w in rows]"):
+        check(f"off the loop: {call[:60]}", call in src, True)
+    check("forward_pass and a Discovery run's analyse run in threads",
+          ("await asyncio.to_thread(forward_returns.forward_pass" in inspect.getsource(watch_passes),
+           "await asyncio.to_thread(\n            analyse, ch.key" in
+           inspect.getsource(wallet_discovery.run_pipeline)), (True, True))
+    check("retention's checkpoint takes the store lock (it runs in a thread now)",
+          "with _lock:\n            row = c.execute(\"PRAGMA wal_checkpoint" in
+          inspect.getsource(engine.checkpoint), True)
+    _rv_store("loop_culprits.db")
+    now = int(time.time())
+    T = "Snap" + "p" * 36 + "pump"
+    for i in range(6):
+        engine.execute("INSERT INTO token_performance_snapshots(chain,token,ts,"
+                       "price_usd,mcap_usd) VALUES(?,?,?,?,?)",
+                       ("solana", T, now - 600 + i * 100, 1.0 + i, 1000.0 * (i + 1)),
+                       write=True)
+    got = repo.latest_snapshots([("solana", T)])
+    check("the newest reading per token", got[("solana", T)]["mcap_usd"], 6000.0)
+    ev = inspect.getsource(watch_service.everything)
+    check("the watch list reads the newest reading, never every snapshot",
+          ("_repo.latest_snapshots(" in ev, "ORDER BY ts ASC" in ev,
+           "(chain, token) IN" in ev), (True, False, False))
+    r = TestClient(app.app).get("/", follow_redirects=False)
+    check("the bare address goes to the dashboard, never 'Not Found'",
+          (r.status_code, r.headers.get("location")), (307, "/admin/"))
 
 
 def test_owner_tracked_performance_names_every_token_it_can():
@@ -63944,7 +63999,7 @@ def test_the_legacy_store_gives_pruned_pages_back_to_the_volume():
               '"legacy_db"' in io.open("app.py", encoding="utf-8").read(), True)
         src = io.open("app.py", encoding="utf-8").read()
         check("and the worker calls the reclaim after prune",
-              src.index("db.reclaim()") > src.index("db.prune()"), True)
+              src.index("asyncio.to_thread(db.reclaim)") > src.index("asyncio.to_thread(db.prune)"), True)
     finally:
         db.reset_for_tests(saved_path)
 

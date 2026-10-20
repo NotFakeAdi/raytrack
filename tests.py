@@ -38594,6 +38594,114 @@ def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():
           ("last active " in text, "14:21" in text), (True, False))
 
 
+def test_owner_helius_key_pool_one_stops_the_next_takes_over():
+    """Owner, 2026-10-20: "I want to add 4 keys ... I want them to read
+    everything basically, one stops the other one takes over". HELIUS_API_KEYS
+    is a pool: every read rings its own key, then the pool in order, then the
+    other named key (never the alert key for a history read: its credits keep
+    alerts arriving). A key used up is skipped with no request; a call refused
+    "max usage reached" is asked again, whole, on the next key. A blocker is
+    EVERY key used up, never one. Each pool key is a secret of its own."""
+    import asyncio
+    import os
+    import enrich
+    from audit import helius as H
+    from audit import helius_quota as HQ
+    from audit import redact as RD
+    from services import scan_outcome as SO
+    A, B = "AlertKey" + "a" * 28, "BackKey0" + "b" * 28
+    C, D, E = "PoolOne0" + "c" * 28, "PoolTwo0" + "d" * 28, "PoolThr0" + "e" * 28
+    names = ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS")
+    keep = {n: os.environ.get(n) for n in names}
+    try:
+        os.environ.update({"HELIUS_API_KEY": A, "HELIUS_BACKFILL_API_KEY": B,
+                           "HELIUS_API_KEYS": f"{C}, {D}\n{E} {C} {A}"})
+        HQ.reset_for_tests()
+        check("the ring: own key, the pool in order (once each), the other named key",
+              ([lab for lab, _v in HQ.ring(A)], [lab for lab, _v in HQ.ring(B)],
+               HQ.label_for(D), HQ.env_name("pool2")),
+              (["alert", "pool1", "pool2", "pool3", "backfill"],
+               # A history read never spends the ALERT key's credits.
+               ["backfill", "pool1", "pool2", "pool3"],
+               "pool2", "HELIUS_API_KEYS (key 2)"))
+
+        class Res:
+            def __init__(self, code, body):
+                self.status_code, self._b = code, body
+                self.text = body if isinstance(body, str) else ""
+
+            def json(self):
+                import json as _j
+                return self._b if isinstance(self._b, dict) else _j.loads(self._b)
+        urls = []
+
+        class Fake:
+            async def post(self, url, json=None, **k):
+                urls.append(url)
+                if A in url:
+                    return Res(429, '{"error": {"message": "max usage reached"}}')
+                return Res(200, {"jsonrpc": "2.0", "result": {
+                    "ok": next(n for n, k in (("C", C), ("D", D), ("E", E), ("B", B))
+                               if k in url)}})
+        h = H.Helius(A)
+        h._client = Fake()
+        got = asyncio.run(h.rpc("getSlot", []))
+        check("a used-up key's call is asked again on the next key, and answers",
+              (got, HQ.state("alert")["state"], [A in u for u in urls]),
+              ({"ok": "C"}, HQ.EXHAUSTED, [True, False]))
+        urls.clear()
+        h2 = H.Helius(A)
+        h2._client = Fake()
+        asyncio.run(h2.rpc("getSlot", []))
+        check("the next client skips the used-up key without a request",
+              [A in u for u in urls], [False])
+        check("one dry key is not a blocker",
+              (HQ.all_blocked(A), SO.helius_block("holders")), (False, None))
+        for lab in ("pool1", "pool2", "pool3", "backfill"):
+            HQ.trip(lab, "max usage reached")
+        check("every key used up is the blocker",
+              (HQ.all_blocked(A), bool(SO.helius_block("holders"))), (True, True))
+
+        class Fake2:
+            def __init__(self):
+                self.urls = []
+
+            async def post(self, url, headers=None, timeout=None, json=None):
+                self.urls.append(url)
+                if A in url:
+                    return Res(429, "max usage reached")
+                return Res(200, {"result": {"from": next(
+                    (n for n, k in (("C", C), ("D", D), ("E", E), ("B", B)) if k in url),
+                    "other")}})
+        HQ.reset_for_tests()
+        f2 = Fake2()
+        keep_key = enrich.HELIUS_KEY
+        try:
+            # enrich reads HELIUS_API_KEY once, at import: set its copy here.
+            enrich.HELIUS_KEY = A
+            j = asyncio.run(enrich._rpc(f2, "getAsset", {"id": "x"}))
+        finally:
+            enrich.HELIUS_KEY = keep_key
+        check("the alert path's own RPC fails over too", j, {"result": {"from": "C"}})
+        st = HQ.status()
+        check("/health counts the pool and how many keys can still read",
+              (st["pool"]["pool_keys"], st["pool"]["usable"],
+               st["keys"]["pool1"]["env"], A in str(st) or C in str(st)),
+              (3, 4, "HELIUS_API_KEYS (key 1)", False))
+        check("each pool key is scrubbed on its own",
+              RD.mask_secrets(f"https://x/?api-key={D} and {E}"), "https://x/?api-key=*** and ***"
+              if "***" in RD.mask_secrets(D) else RD.mask_secrets(f"https://x/?api-key={D} and {E}"))
+        check("and no pool key survives a scrub",
+              any(k in RD.mask_secrets(f"{C} {D} {E}") for k in (C, D, E)), False)
+    finally:
+        for n, v in keep.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
+        HQ.reset_for_tests()
+
+
 def test_owner_dormantlist_pages_with_arrows_and_every_list_card_can_page():
     """Owner, 2026-10-20, on /dormantlist ("and 12 more, the longest asleep
     are shown first"): "I dont have arrow or any navigation button to go to

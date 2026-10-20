@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.484",
+        "headline": "Helius key pool: add more keys, and when one runs out the next takes over",
+        "added": [
+            "Set HELIUS_API_KEYS in Railway to more Helius keys, separated by commas. Every read (alert lookups, scans, wallet history, top-trader walks) starts on its usual key; when Helius says a key has used up its credits, the same request is asked again on the next key, and later calls skip the used-up key without trying it.",
+            "/health lists each pool key by number (never its value) and how many keys can still read. A used-up key is only a blocker when every key is used up.",
+        ],
+        "known": [
+            "The live webhook stays on HELIUS_API_KEY, because it is registered to that one account.",
+            "Wallet-history reads never fall back onto HELIUS_API_KEY: its credits keep alerts arriving. They use HELIUS_BACKFILL_API_KEY, then the pool.",
+        ],
+    },
+    {
         "version": "2026.09.25.483",
         "headline": "/dormantlist has pages: arrows to every wallet, not \"and 12 more\"",
         "fixed": [

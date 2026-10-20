@@ -48,6 +48,7 @@ def redact(x) -> str:
 # a log line nobody can debug from.
 
 SECRET_ENV = ("TELEGRAM_BOT_TOKEN", "HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY",
+              "HELIUS_API_KEYS",
               "GMGN_API_KEY",
               "ADMIN_API_TOKEN", "WEBHOOK_AUTH", "WEBHOOK_SECRET",
               "HELIUS_WEBHOOK_SECRET",
@@ -64,6 +65,12 @@ def _secret_values() -> list[str]:
         # every occurrence of those four characters in the log.
         if len(v) >= 8:
             vals.append(v)
+    # The Helius key POOL is a LIST: each key is a secret of its own, or a
+    # URL quoting one key would pass a scrubber looking for the whole list.
+    import re as _re0
+    for v in _re0.split(r"[\s,;]+", os.getenv("HELIUS_API_KEYS") or ""):
+        if len(v.strip()) >= 8:
+            vals.append(v.strip())
     # A database URL's password, on its own, in case a driver prints it apart
     # from the URL.
     import re as _re

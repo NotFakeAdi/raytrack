@@ -335,6 +335,15 @@ def helius_quota(flip: dict) -> dict | None:
             paused = "Paused: history reads, walks, webhook sync"
             also = (f"history reads can move to {HQ.ENV[HQ.BACKFILL]}, "
                     f"a key of their own")
+        # THE POOL (HELIUS_API_KEYS) takes the reads over: say so, rather
+        # than "paused" over a bot still reading on another key.
+        pool_ok = [k for k in HQ.configured()
+                   if k.startswith(HQ.POOL_PREFIX) and not HQ.blocked(k)]
+        if pool_ok:
+            paused = (f"Reads moved to the {HQ.POOL_ENV} keys "
+                      f"({len(pool_ok)} still reading)")
+            also = (f"only the webhook stays on {HQ.ENV[HQ.ALERT]}"
+                    if key == HQ.ALERT else also)
         return signal(
             c.PROVIDER_QUOTA, subject=f"Helius {word} key used up",
             event=flip.get("event"), source="audit/helius_quota.py flip",

@@ -75,6 +75,9 @@ class Helius:
     def __init__(self, api_key: str, *, rps: float = 8.0, timeout: float = 30.0,
                  meter: str = "helius"):
         if not api_key:
+            # Only the POOL set: start on its first key.
+            api_key = next(iter(HQ.pool_values()), "")
+        if not api_key:
             raise HeliusError("HELIUS_API_KEY is not set")
         self.api_key = api_key
         # WHICH KEY'S BOOK THIS CLIENT SPENDS FROM. History reads can run on
@@ -86,12 +89,41 @@ class Helius:
         # backfill key is judged apart from the alert key when it is set.
         self.quota_key = HQ.label_for(api_key)
         self.rpc_url = f"{RPC_HOST}/?api-key={api_key}"
+        # THE KEY RING (owner, 2026-10-20: "one stops the other one takes
+        # over"): this client's own key, then HELIUS_API_KEYS in order, then
+        # the other named key (`helius_quota.ring`). A key used up is
+        # skipped without a request; a call refused "max usage reached" is
+        # asked again, whole, on the next key. One key = the old behaviour.
+        self._ring = HQ.ring(api_key) or [(self.quota_key, api_key)]
+        self._ri = 0
+        self._own_meter = meter
         self.min_interval = 1.0 / rps
         self.timeout = timeout
         self.calls = 0
         self._next = 0.0
         self._lock = asyncio.Lock()
         self._client: httpx.AsyncClient | None = None
+
+    def _use(self, i: int) -> None:
+        """Spend ring key `i` from the next request on."""
+        label, key = self._ring[i]
+        self._ri = i
+        self.api_key = key
+        self.quota_key = label
+        self.rpc_url = f"{RPC_HOST}/?api-key={key}"
+        # Its own book: a pool key's credits are not the alert key's month.
+        self.meter = (self._own_meter if i == 0
+                      else {HQ.ALERT: "helius", HQ.BACKFILL: "helius_backfill"}
+                      .get(label, "helius_pool"))
+
+    def _next_key(self) -> bool:
+        """Move to the next ring key that is not used up. False when none is
+        left -- the caller then raises as it always did."""
+        for j in range(self._ri + 1, len(self._ring)):
+            if not HQ.blocked(self._ring[j][0]):
+                self._use(j)
+                return True
+        return False
 
     async def __aenter__(self):
         # Connection retries and a short connect timeout, matching the app's
@@ -137,24 +169,31 @@ class Helius:
         allowance is used up (no request, no retry -- 2,748 refused calls in
         forty minutes was the loop this stops), or, when the cooldown has run
         out, spend the ONE cheap probe first."""
-        gate = HQ.admit(self.quota_key)
-        if gate == HQ.SKIP:
-            raise HeliusQuotaExhausted(self.quota_key)
-        if gate != HQ.PROBE:
-            return
-        if self._client is None:
-            HQ.release_probe(self.quota_key, "no client")
-            raise HeliusError("Helius used outside its context manager")
-        await self._throttle()
-        self.calls += 1
-        t0 = time.time()
-        try:
-            await quota_probe(self._client, self.api_key, self.quota_key)
-        except HeliusQuotaExhausted:
-            self._meter(False, int((time.time() - t0) * 1000),
-                        status="quota", method="getSlot")
-            raise
-        self._meter(True, int((time.time() - t0) * 1000), method="getSlot")
+        while True:
+            gate = HQ.admit(self.quota_key)
+            if gate == HQ.SKIP:
+                # Used up: the next key in the ring, without a request.
+                if self._next_key():
+                    continue
+                raise HeliusQuotaExhausted(self.quota_key)
+            if gate != HQ.PROBE:
+                return
+            if self._client is None:
+                HQ.release_probe(self.quota_key, "no client")
+                raise HeliusError("Helius used outside its context manager")
+            await self._throttle()
+            self.calls += 1
+            t0 = time.time()
+            try:
+                await quota_probe(self._client, self.api_key, self.quota_key)
+            except HeliusQuotaExhausted:
+                self._meter(False, int((time.time() - t0) * 1000),
+                            status="quota", method="getSlot")
+                if self._next_key():
+                    continue
+                raise
+            self._meter(True, int((time.time() - t0) * 1000), method="getSlot")
+            break
         if self.meter == "helius":
             try:
                 usage.record("getSlot")
@@ -168,7 +207,13 @@ class Helius:
 
     async def _post(self, url: str, body: dict, attempt: int = 0) -> dict:
         if not attempt:
+            before = self.api_key
             await self._quota_gate()
+            # The gate may have moved to the next ring key: the URL must
+            # carry THAT key, or the old key's refusal is read as the new
+            # key's and every key in the ring is tripped in turn.
+            if self.api_key != before:
+                url = url.replace(before, self.api_key)
         await self._throttle()
         self.calls += 1
         if not attempt and self.meter == "helius":
@@ -206,6 +251,10 @@ class Helius:
             if res.status_code == 429 and self._quota_refused(res):
                 self._meter(False, int((time.time() - _t0) * 1000),
                             status="429", method=_m, retries=attempt)
+                old = self.api_key
+                if self._next_key():
+                    # The SAME request on the next key, from its gate.
+                    return await self._post(url.replace(old, self.api_key), body)
                 raise HeliusQuotaExhausted(
                     self.quota_key, HQ.state(self.quota_key).get("why"))
             if attempt >= 5:
@@ -219,6 +268,9 @@ class Helius:
             self._meter(False, int((time.time() - _t0) * 1000),
                         status=str(res.status_code), method=_m, retries=attempt)
             if self._quota_refused(res):
+                old = self.api_key
+                if self._next_key():
+                    return await self._post(url.replace(old, self.api_key), body)
                 raise HeliusQuotaExhausted(
                     self.quota_key, HQ.state(self.quota_key).get("why"))
             raise HeliusError(f"Helius {res.status_code}: {res.text[:200]}")
@@ -235,6 +287,8 @@ class Helius:
             msg = (err.get("message") if isinstance(err, dict) else None) or err
             # The same words can come back as a JSON-RPC error on a 200.
             if HQ.observe(self.quota_key, str(msg)):
+                if self._next_key():
+                    return await self.rpc(method, params)
                 raise HeliusQuotaExhausted(
                     self.quota_key, HQ.state(self.quota_key).get("why"))
             raise HeliusError(f"{method}: {msg}")

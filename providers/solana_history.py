@@ -41,8 +41,12 @@ def dedicated() -> bool:
 
 
 def _key() -> str:
+    # The first key of the POOL when neither named key is set: the client
+    # fails over through the rest (`helius_quota.ring`).
+    from audit import helius_quota as HQ
     return ((os.environ.get(BACKFILL_KEY_ENV) or "").strip()
-            or (os.environ.get("HELIUS_API_KEY") or "").strip())
+            or (os.environ.get("HELIUS_API_KEY") or "").strip()
+            or next(iter(HQ.pool_values()), ""))
 
 
 def _meter() -> str:
@@ -57,8 +61,10 @@ def _fail(e: Exception) -> Result:
     msg = str(e)
     # BOTH keys, not just the one in use: an error string can quote a URL
     # built from either, and a key in a log line is a key leaked.
+    from audit import helius_quota as _hq
     for k in {(os.environ.get(BACKFILL_KEY_ENV) or "").strip(),
-              (os.environ.get("HELIUS_API_KEY") or "").strip()}:
+              (os.environ.get("HELIUS_API_KEY") or "").strip(),
+              *_hq.pool_values()}:
         if k:
             msg = msg.replace(k, "***")
     from audit import helius_quota as HQ

@@ -337,6 +337,19 @@ it and falls back to `HELIUS_API_KEY`. Alerts and the webhook use
   instead of 40, still overridden by `BACKFILL_SOLANA_PAGES_PER_HOUR`;
 - running that key dry pauses the backfill and nothing else.
 
+**A KEY POOL: `HELIUS_API_KEYS`** (owner, 2026-10-20: "one stops the other
+one takes over"), comma- or space-separated. Every Helius client and
+`enrich._rpc` read on a RING (`helius_quota.ring`): its own key, the pool in
+order, then the other named key -- but a history read NEVER falls onto
+`HELIUS_API_KEY` (its credits keep alerts arriving). A used-up key is skipped
+with no request; a "max usage reached" refusal is asked again on the next
+key (`Helius._next_key`; the request URL is rebuilt with the new key, or
+every key is tripped by the first one's refusal -- a test holds it). Each
+pool key has its own state (`pool1`..), its own `env_name`, its own meter
+(`helius_pool`), and is a secret of its own in `redact`. "Blocked" is EVERY
+key in the ring (`all_blocked`); /health `helius_quota.pool` counts usable
+keys; the webhook stays on `HELIUS_API_KEY`.
+
 **Never swap it in as `HELIUS_API_KEY`.** The webhook is registered on the
 main key's Helius account. Both names are in `audit/redact.SECRET_ENV`.
 

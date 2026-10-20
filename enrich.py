@@ -36,25 +36,35 @@ async def _rpc(client: httpx.AsyncClient, method: str, params):
     skipped -- no request -- and raises, which every caller here already
     reads as "could not read" (None, never 0)."""
     from audit import helius_quota as HQ
-    gate = HQ.admit(HQ.ALERT)
-    if gate == HQ.SKIP:
-        raise HQ.QuotaExhausted(HQ.ALERT)
-    if gate == HQ.PROBE:
-        from audit.helius import quota_probe
-        await quota_probe(client, HELIUS_KEY, HQ.ALERT)
-    r = await client.post(RPC.format(HELIUS_KEY), headers=UA, timeout=20,
-                          json={"jsonrpc": "2.0", "id": "1",
-                                "method": method, "params": params})
-    code = getattr(r, "status_code", None)
-    if isinstance(code, int) and code >= 400 and HQ.observe(
-            HQ.ALERT, getattr(r, "text", "") or "", status=code):
-        raise HQ.QuotaExhausted(HQ.ALERT)
-    j = r.json()
-    err = j.get("error") if isinstance(j, dict) else None
-    if err and HQ.observe(HQ.ALERT, str((err.get("message")
-                                         if isinstance(err, dict) else err))):
-        raise HQ.QuotaExhausted(HQ.ALERT)
-    return j
+    # THE KEY RING (owner, 2026-10-20): the alert key, then HELIUS_API_KEYS,
+    # then the history key -- a used-up key is skipped, a "max usage" refusal
+    # asks the next one. Every key used up raises as before.
+    last = HQ.ALERT
+    for label, key in HQ.ring(HELIUS_KEY) or [(HQ.ALERT, HELIUS_KEY)]:
+        last = label
+        gate = HQ.admit(label)
+        if gate == HQ.SKIP:
+            continue
+        if gate == HQ.PROBE:
+            from audit.helius import quota_probe
+            try:
+                await quota_probe(client, key, label)
+            except HQ.QuotaExhausted:
+                continue
+        r = await client.post(RPC.format(key), headers=UA, timeout=20,
+                              json={"jsonrpc": "2.0", "id": "1",
+                                    "method": method, "params": params})
+        code = getattr(r, "status_code", None)
+        if isinstance(code, int) and code >= 400 and HQ.observe(
+                label, getattr(r, "text", "") or "", status=code):
+            continue
+        j = r.json()
+        err = j.get("error") if isinstance(j, dict) else None
+        if err and HQ.observe(label, str((err.get("message")
+                                          if isinstance(err, dict) else err))):
+            continue
+        return j
+    raise HQ.QuotaExhausted(last)
 
 
 async def sol_price(client: httpx.AsyncClient) -> float:

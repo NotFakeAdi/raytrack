@@ -681,16 +681,20 @@ def helius_block(kind: str = "holders") -> dict | None:
     QUOTA_OR_KEY, not retryable, naming the variable."""
     try:
         from audit import helius_quota as HQ
+        import os as _os
         if kind == "walk":
             try:
                 from providers import solana_history as _sh
-                key = HQ.label_for(_sh._key())
+                value = _sh._key()
             except Exception:                                # noqa: BLE001
-                key = HQ.ALERT
+                value = (_os.environ.get("HELIUS_API_KEY") or "").strip()
         else:
-            key = HQ.ALERT
-        env = HQ.ENV.get(key, HQ.ENV[HQ.ALERT])
-        if HQ.blocked(key):
+            value = (_os.environ.get("HELIUS_API_KEY") or "").strip()
+        key = HQ.label_for(value)
+        env = HQ.env_name(key)
+        # A POOL (HELIUS_API_KEYS): blocked only when EVERY key this read
+        # could fail over to is used up -- one dry key is not a blocker.
+        if HQ.all_blocked(value):
             return {**outcome(QUOTA_OR_KEY, HQ.reason(key), retryable=True,
                               helius=True),
                     "env": env, "retry_at": HQ.next_probe_at(key)}

@@ -832,8 +832,9 @@ def _ledger_bag(wallet: str, mint: str, sig: str | None) -> dict | None:
     row, so a trade a history backfill stored seconds earlier is never
     read as its own "before"."""
     try:
-        from services.wallet_ledger import bag_around
-        return bag_around(wallet, mint, sig, chain="solana")
+        from services.wallet_ledger import LIVE_BAG_MAX_ROWS, bag_around
+        return bag_around(wallet, mint, sig, chain="solana",
+                          max_rows=LIVE_BAG_MAX_ROWS)
     except Exception as e:                                   # noqa: BLE001
         print("[ledger bag]", type(e).__name__, str(e)[:120])
         return None

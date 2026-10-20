@@ -158,7 +158,7 @@ def build(trades: list, *, chain: str = "", wallet: str = "",
 
 
 def replay(trades: list, *, chain: str = "", wallet: str = "",
-           token: str = "") -> list[dict]:
+           token: str = "", snapshots: bool = True) -> list[dict]:
     """Every trade in order, with the position AS IT WAS after each one.
 
     What a trade-by-trade reconstruction needs and a final total cannot give:
@@ -186,6 +186,12 @@ def replay(trades: list, *, chain: str = "", wallet: str = "",
     `token_transfers`; trades never carry it) is a third kind of event: it
     reduces the bag and its cost pro rata and realises nothing -- see that
     branch below. A caller passing only trades gets exactly the old replay.
+
+    `snapshots=False` leaves `position` None on every event but the last
+    (which is the live position either way): a caller that reads only the
+    end state and the running quantities -- `wallet_ledger.fold_bag`, on
+    every webhook leg -- paid a copy per row, seconds on a busy wallet's
+    history, on the event loop (2026-10-21: the site stopped answering).
     """
     rows = sorted(trades, key=lambda t: (_ts(t) or 0, _get(t, "tx_hash") or ""))
     # Spelled out rather than as a conditional expression: `a or b if c else d`
@@ -297,7 +303,7 @@ def replay(trades: list, *, chain: str = "", wallet: str = "",
             "invested_to_date": p.invested_usd,
             "realised_here": realised_here,
             "realised_to_date": p.realised_usd,
-            "position": _snapshot(p),
+            "position": _snapshot(p) if snapshots else None,
         })
 
     if p.buys and not p.priced_buys:

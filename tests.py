@@ -38537,6 +38537,70 @@ def test_owner_health_names_the_line_that_held_the_event_loop():
            "return _with_loop(doc)" in inspect.getsource(app.health)), (True, True))
 
 
+def test_owner_a_busy_wallets_leg_is_folded_without_a_copy_per_row():
+    """Owner, 2026-10-21: "website just wont open", "even the telegram bot
+    isn't responding". The loop watchdog (.488) showed the event loop held
+    ~2 s per webhook leg, over and over, in `_ledger_bag` -> `bag_around` ->
+    `fold_bag` -> `replay` -> `_snapshot` (a copy of the position per ROW of
+    the wallet's history in the token, twice per leg) and in its transfers
+    read, which walked the wallet's every transfer of every token. Now the
+    fold copies nothing (same figures) and the read has its own index."""
+    import intel.positions as P
+    from data import schema
+    from services import wallet_ledger as WL
+    rows = []
+    for i in range(400):
+        rows.append({"tx_hash": f"b{i}", "side": "buy", "qty": 10.0,
+                     "usd": 1.0 + i % 7, "ts": 1000 + 2 * i})
+        rows.append({"tx_hash": f"s{i}", "side": "sell", "qty": 4.0,
+                     "usd": 2.0 if i % 3 else None, "ts": 1001 + 2 * i})
+    rows.append({"tx_hash": "t1", "side": "transfer_out", "qty": 50.0, "ts": 5000})
+    full = P.replay(rows, chain="solana", wallet="W", token="T")
+    copies = []
+    keep = P._snapshot
+    P._snapshot = lambda pos: copies.append(1) or keep(pos)
+    try:
+        bag = WL.fold_bag(rows, "W", "T", "solana")
+        lean = P.replay(rows, chain="solana", wallet="W", token="T", snapshots=False)
+    finally:
+        P._snapshot = keep
+    end = full[-1]["position"]
+    check("the fold copies no position per row, and its figures are the same",
+          (copies, round(bag["qty"], 6), round(bag["cost_usd"], 6),
+           round(bag["realised_usd"], 6), bag["transfers_out"],
+           [(e["qty_before"], e["qty_after"]) for e in lean] ==
+           [(e["qty_before"], e["qty_after"]) for e in full],
+           lean[-1]["position"] is not None, lean[0]["position"]),
+          ([], round(end.qty, 6), round(end.cost_basis_usd, 6),
+           round(end.realised_usd, 6), 1, True, True, None))
+    check("a wallet's transfers out of ONE token have their own index",
+          any("ON token_transfers(chain, from_address, token, ts)" in i
+              for i in schema.INDEXES), True)
+    import inspect
+    import time
+    import app
+    from data import engine
+    _rv_store("busy_bag.db")
+    W, T = "Busy" + "b" * 40, "Volu" + "v" * 36 + "pump"
+    now = int(time.time())
+    keep_max = WL.LIVE_BAG_MAX_ROWS
+    try:
+        WL.LIVE_BAG_MAX_ROWS = 5
+        for i in range(6):
+            engine.execute("INSERT INTO trades(chain, wallet, token, tx_hash, side, qty,"
+                           " usd, ts) VALUES(?,?,?,?,?,?,?,?)",
+                           ("solana", W, T, f"v{i}", "buy", 10.0, 1.0, now - 60 + i),
+                           write=True)
+        check("a volume bot's live bag is not read past the cap; under it, it is",
+              (app._ledger_bag(W, T, "v5"),
+               (WL.bag_around(W, T, "v5", max_rows=6) or {}).get("before", {}).get("qty")),
+              (None, 50.0))
+    finally:
+        WL.LIVE_BAG_MAX_ROWS = keep_max
+    check("the live path passes the cap",
+          "max_rows=LIVE_BAG_MAX_ROWS" in inspect.getsource(app._ledger_bag), True)
+
+
 def test_owner_tracked_performance_names_every_token_it_can():
     """Owner, 2026-10-20, on Tracked performance: a buy listed as
     "6k6mkc4U...pump" -- "it didn't give the name of token. Needs universal

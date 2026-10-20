@@ -674,7 +674,10 @@ def fold_bag(rows: list, wallet: str, token: str,
     webhook never handled are caught up by `services/tracked_outcomes`),
     so the live card and the catch-up card read ONE bag."""
     import trackprefs
-    events = _positions.replay(rows, chain=chain, wallet=wallet, token=token)
+    # No per-row copies: only the end state and the running quantities are
+    # read here, and the copies cost ~2 s a webhook leg (2026-10-21).
+    events = _positions.replay(rows, chain=chain, wallet=wallet, token=token,
+                               snapshots=False)
     if not events:
         return None
     start = closed = None
@@ -692,8 +695,17 @@ def fold_bag(rows: list, wallet: str, token: str,
             "opened_ts": start, "closed_ts": closed if start is None else None}
 
 
+#: The live webhook folds at most this many of a wallet's trades in one token
+#: per leg. A volume bot's thousands, folded on every one of its legs, held
+#: the event loop ~2 s a leg, over and over: the dashboard and the Telegram
+#: bot stopped answering (the loop watchdog, 2026-10-21). Past it the live
+#: bag is NOT READ (None): the card says less, never more.
+LIVE_BAG_MAX_ROWS = 1000
+
+
 def bag_around(wallet: str, token: str, sig: str | None, *,
-               chain: str = "solana", in_order: bool = False) -> dict | None:
+               chain: str = "solana", in_order: bool = False,
+               max_rows: int | None = None) -> dict | None:
     """The ledger's bag of this token just BEFORE and just AFTER one
     transaction (`sig`), transfers out included: {"before", "after",
     "last", "next_ts", "traded"}, each bag a `fold_bag` dict or None; `last`
@@ -716,8 +728,15 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
     "before" is the rows the ledger orders BEFORE it (`replay` sorts on
     (ts, tx_hash)) -- every other row would fold a later sell or re-entry
     into the bag this sell came out of. Transfers are de-duplicated by the
-    ledger's own rule (`_transfer_rows`)."""
+    ledger's own rule (`_transfer_rows`).
+
+    `max_rows` (the live path's LIVE_BAG_MAX_ROWS): a pair with more trades
+    than that returns None -- one index probe that stops at the cap."""
     w, t = norm_address(chain, wallet), norm_address(chain, token)
+    if max_rows is not None and engine.query(
+            "SELECT 1 AS x FROM trades WHERE chain=? AND wallet=? AND token=? "
+            "LIMIT 1 OFFSET ?", (chain, w, t, int(max_rows))):
+        return None
     rows = engine.query(
         "SELECT 'trade' AS src, tx_hash, token, side, qty, usd, price_usd,"
         " ts, NULL AS amount_ui, NULL AS to_address FROM trades"

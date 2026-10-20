@@ -2853,6 +2853,11 @@ INDEXES = [
     # per-wallet read could not use it.
     "CREATE INDEX IF NOT EXISTS ix_transfers_to ON token_transfers(chain, to_address, ts)",
     "CREATE INDEX IF NOT EXISTS ix_transfers_from ON token_transfers(chain, from_address, ts)",
+    # One wallet's transfers out of ONE token: `wallet_ledger.bag_around`,
+    # read on every webhook leg. By (chain, from_address) alone it walked a
+    # busy wallet's every transfer of every token, ~2 s a leg on the event
+    # loop (the loop watchdog, 2026-10-21, while the site stopped answering).
+    "CREATE INDEX IF NOT EXISTS ix_transfers_from_token ON token_transfers(chain, from_address, token, ts)",
     # "who funded this wallet, newest first". The existing pair stops at the
     # address, so the ordering was a sort of everything that address ever did.
     "CREATE INDEX IF NOT EXISTS ix_funding_dst_ts ON funding_edges(chain, dst, ts)",

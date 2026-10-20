@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.491",
+        "headline": "The server stops choking on busy wallets' trades",
+        "fixed": [
+            "The dashboard and the Telegram bot stopped answering because, for every trade a tracked wallet made, the bot replayed that wallet's whole history in the token, copying the position at every step. It took about 2 seconds per trade on the server's main loop, back to back for busy wallets.",
+            "The replay no longer copies anything, and the lookup of a wallet's transfers in one token has its own database index. A wallet with more than 1,000 trades in a token (a volume bot) is no longer replayed live; its trade card just leaves out the before/after bag details.",
+        ],
+    },
+    {
         "version": "2026.09.25.490",
         "headline": "Rolled back .489 while the site was not answering",
         "fixed": [

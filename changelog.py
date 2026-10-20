@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.483",
+        "headline": "/dormantlist has pages: arrows to every wallet, not \"and 12 more\"",
+        "fixed": [
+            "/dormantlist showed the first nine wallets and \"and 12 more\" with no way to reach them. It now pages: every wallet is on a page, ◀ 1 / 3 ▶ arrows sit under the card, numbering carries across pages, and Refresh stays on the page you are reading.",
+            "The pager is shared, so any list card that runs past one message uses the same arrows.",
+        ],
+    },
+    {
         "version": "2026.09.25.482",
         "headline": "Bulk scan: paste any number of contracts, scanned one by one in the background",
         "added": [

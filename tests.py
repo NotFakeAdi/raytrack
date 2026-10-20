@@ -7906,8 +7906,17 @@ def test_every_command_reply_is_a_cardkit_panel_with_no_empty_space():
     check("a list that outgrows the card is bounded, never dropped whole",
           (len(text) <= render.CAP, 0 < shown < 60, "<blockquote>" in text),
           (True, True, True))
-    check("and counts what it left out against EVERY row, not the 30 built",
-          f"and {60 - shown} more" in text, True)
+    # CHANGED (owner, 2026-10-20, "no arrow ... to go to second page"): the
+    # rest are on the NEXT pages, reached by the arrows, never "and N more".
+    pages = []
+    for p in range(1, 20):
+        t, _kb = render.dormant_card("ZCAT", "Mint" + "z" * 40, rows, page=p)
+        nums = [int(x) for x in _re.findall(r"(?m)^(?:<blockquote>)?(\d+)\. ", t)]
+        if pages and nums == pages[-1]:
+            break
+        pages.append(nums)
+    check("and every one of the 60 is on exactly one page, in order",
+          sum(pages, []), list(range(1, 61)))
     check("a box with nothing in it is no box",
           (render._kit_section("Empty", ["", None]),
            render._kit_section("One", ["a"])),
@@ -9763,9 +9772,9 @@ def test_a_missing_sleep_length_is_recoverable_not_a_shrug():
     import inspect
     from audit import command as ac
     body = inspect.getsource(ac.handle_callback)
-    check("opening a token starts the read on its own",
-          "_dormant_fill(client, tg, chat_id, mid, target, edit_now=False)"
-          in body, True)
+    check("opening a token starts the read on its own (on the page opened)",
+          "_dormant_fill(client, tg, chat_id, mid, target, edit_now=False,\n"
+          "                              page=page)" in body, True)
     check("and two opens do not pay for it twice",
           "_dormant_filling" in inspect.getsource(ac._dormant_fill), True)
 
@@ -11695,8 +11704,11 @@ def test_a_long_card_comes_back_short_never_broken():
         check(f"{n} fits inside Telegram's limit", len(text) <= render.CAP, True)
         check(f"{n} shows at least some of them", shown >= 7, True)
         if n > shown:
-            check(f"{n} says how many it left out",
-                  f"and {n - shown} more" in text, True)
+            # CHANGED (2026-10-20): the rest are a page away, with arrows.
+            nav = (kb.get("inline_keyboard") or [[]])[0]
+            check(f"{n} says which page, and has the arrow to the next",
+                  ("page 1 of " in text, any(b["text"] == "▶" for b in nav)),
+                  (True, True))
 
     # The whole point of the helper is that no card can reach Telegram broken,
     # so no card may go back to slicing.
@@ -38580,6 +38592,61 @@ def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():
           "silent for 2 years" in text, False)
     check("last active is a date, the buy a time, never both clocks",
           ("last active " in text, "14:21" in text), (True, False))
+
+
+def test_owner_dormantlist_pages_with_arrows_and_every_list_card_can_page():
+    """Owner, 2026-10-20, on /dormantlist ("and 12 more, the longest asleep
+    are shown first"): "I dont have arrow or any navigation button to go to
+    second page. fix it universally if it's a multi pager". ONE pager for
+    every card that splits a list (`cardkit.pages_of` + `pager_row`): each
+    entry on exactly one page, ◀ page / pages ▶ under the card, the page in
+    the callback (under Telegram's 64 bytes), Refresh keeping the page, and
+    the callback route opening the page asked for."""
+    import asyncio
+    import time
+    from audit import cardkit as ck
+    from audit import command as C
+    from audit import render
+    from audit import watch
+    pages = ck.pages_of([["a" * 10]] * 7, room=10_000, max_items=3)
+    check("pages hold every entry once, in order, at most max_items each",
+          [len(p) for p in pages], [3, 3, 1])
+    row = ck.pager_row(2, 3, lambda n: f"x:{n}")
+    check("the arrows go where there is somewhere to go",
+          [(b["text"], b["callback_data"]) for b in row],
+          [("◀", "x:1"), ("2 / 3", "a:noop"), ("▶", "x:3")])
+    check("one page draws no arrows", ck.pager_row(1, 1, str), None)
+    now = int(time.time())
+    MINT = "Mint" + "m" * 40
+    rows = [{"wallet": f"W{i:02d}" + "w" * 41, "gapSec": 86400 * (400 - i), "wokeSec": 600,
+             "at": now - 3600, "buyUsd": 500, "buys": 1, "checked": 1} for i in range(21)]
+    t2, kb2 = render.dormant_card("OTC", MINT, rows, page=2)
+    nav = kb2["inline_keyboard"][0]
+    refresh = next(b for r in kb2["inline_keyboard"] for b in r if "Refresh" in b["text"])
+    check("page 2: its wallets, both arrows, Refresh keeps the page, bytes fit",
+          ("page 2 of" in t2, [b["text"] for b in nav][0], refresh["callback_data"],
+           max(len(b["callback_data"].encode()) for r in kb2["inline_keyboard"] for b in r) <= 64),
+          (True, "◀", f"a:D:p:2:{MINT}", True))
+    seen = {}
+
+    def fake_card(sym, mint, rws, since=None, chain=None, page=1):
+        seen["page"] = page
+        return "card", {"inline_keyboard": []}
+
+    async def fake_rows(client, mint, chat_id):
+        return rows
+
+    async def fake_edit(*a, **k):
+        return None
+    keep = (C.dormant_card, C._dormant_rows, C._safe_edit, watch.entry)
+    try:
+        C.dormant_card, C._dormant_rows, C._safe_edit = fake_card, fake_rows, fake_edit
+        watch.entry = lambda m: {"symbol": "OTC", "chats": {}}
+        asyncio.run(C.handle_callback(None, f"a:D:p:3:{MINT}", -100, 5,
+                                      lambda *a, **k: None, 42))
+    finally:
+        C.dormant_card, C._dormant_rows, C._safe_edit, watch.entry = keep
+    check("the page button opens that page", seen.get("page"), 3)
 
 
 def test_owner_bulk_scan_queues_a_paste_as_one_job_scanned_one_by_one_with_one_card():

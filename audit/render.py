@@ -60,7 +60,9 @@ ROOM = CAP - 400
 # A ceiling on the dormant rows regardless of size, so a token with 94 sleepers
 # does not spend a second building rows the card has no room to print. The real
 # limit is ROOM; this only stops the work.
-MAX_DORMANT_ROWS = 30
+# Every sleeper is on SOME page (owner, 2026-10-20: "I dont have arrow or
+# any navigation button to go to second page"); this only bounds the work.
+MAX_DORMANT_ROWS = 300
 
 TIER = {
     # The fallback when a badge is withdrawn for want of evidence: the alert
@@ -3067,7 +3069,7 @@ def bulk_scan_refused(out: dict) -> str:
 
 def dormant_card(symbol, mint: str, rows: list[dict],
                  since: int | None = None,
-                 chain: str | None = None) -> tuple[str, dict]:
+                 chain: str | None = None, page: int = 1) -> tuple[str, dict]:
     """Who slept, how long, and what they did when they woke up (CARD
     SYSTEM v3: the count on line 1, one box of numbered entries -- the sleep
     and the buy, the times, the position, the address to copy).
@@ -3207,26 +3209,26 @@ def dormant_card(symbol, mint: str, rows: list[dict],
     # that stops a broken card reaching Telegram; counting here is what lets
     # the card say honestly how many wallets it left out (twelve rows once
     # came to 4,096 characters exactly, and the cut card was refused whole).
-    kept, used = [], 0
-    for e in entries:
-        cost = sum(len(x) + 1 for x in e) + len("<blockquote></blockquote>") + 1
-        if kept and (used + cost > ROOM - 900 or len(kept) >= cardkit.LIST_BOXES):
-            break
-        kept.append(e)
-        used += cost
-    left = len(rows) - len(kept)
+    # PAGES, not "and 12 more" (owner, 2026-10-20): every wallet is on one
+    # page, the arrows under the card move between them
+    # (`cardkit.pages_of` / `pager_row`). A page past the end is the last.
+    pages = cardkit.pages_of(entries, ROOM - 900, cardkit.LIST_BOXES) or [[]]
+    page = max(1, min(int(page or 1), len(pages)))
+    kept = pages[page - 1]
+    unshown = max(0, len(rows) - len(entries))
     return (cardkit.card(
         cardkit.head("dormant", str(len(rows)), tag="DORMANT BUYERS",
                      slot_html=slot),
         top=top,
         panel_html=cardkit.panel(*summary),
         sections=[cardkit.panel(*e) for e in kept],
-        foot=([f"<i>and {left} more, the longest asleep are shown first</i>"]
-              if left > 0 else []) + [cardkit.ca(mint)]
-             + ([_kit_meta(f"since {_when(since)}", "longest asleep first")]
-                if since else []),
+        foot=([f"<i>and {unshown} more beyond the newest {len(entries)}</i>"]
+              if unshown else []) + [cardkit.ca(mint)]
+             + [_kit_meta(f"page {page} of {len(pages)}" if len(pages) > 1 else None,
+                          f"since {_when(since)}" if since else None,
+                          "longest asleep first")],
         budget=cardkit.LIST, name="dormant_card"),
-        dormant_keyboard(mint, blank))
+        dormant_keyboard(mint, blank, page=page, pages=len(pages)))
 
 
 def _dormant_position(r: dict) -> str:
@@ -3275,7 +3277,8 @@ def _dormant_position(r: dict) -> str:
     return "▸ " + " · ".join(bits) + tail
 
 
-def dormant_keyboard(mint: str, missing: int = 0) -> dict:
+def dormant_keyboard(mint: str, missing: int = 0, *, page: int = 1,
+                     pages: int = 1) -> dict:
     """Two buttons, and no "go and read it" button among them.
 
     There was one. It sat under twelve rows of wallet addresses, which is a
@@ -3286,10 +3289,15 @@ def dormant_keyboard(mint: str, missing: int = 0) -> dict:
     # Packed rather than paired: "🔄 Refresh (3 left)" is nineteen wide
     # and will not sit beside anything on a phone, so it takes its own
     # row when it has a count and shares one when it does not.
-    return {"inline_keyboard": fit_rows([
+    # The page rides the callback ("a:D:p:2:<mint>", 53 bytes for a 44-char
+    # mint), so Refresh re-reads the page being looked at.
+    here = f"a:D:p:{page}:{mint}" if page > 1 else f"a:D:{mint}"
+    rows = fit_rows([
         {"text": "↩ All tokens", "callback_data": "a:D:-"},
         {"text": "🔄 Refresh" if not missing else f"🔄 Refresh ({missing} left)",
-         "callback_data": f"a:D:{mint}"}])}
+         "callback_data": here}])
+    nav = cardkit.pager_row(page, pages, lambda n: f"a:D:p:{n}:{mint}")
+    return {"inline_keyboard": ([nav] if nav else []) + rows}
 
 
 def _left(seconds) -> str:

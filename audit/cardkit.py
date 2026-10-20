@@ -701,6 +701,44 @@ def _flat(items) -> list[str]:
     return out
 
 
+def pages_of(entries: list, room: int, max_items: int) -> list[list]:
+    """A long list as PAGES (owner, 2026-10-20, /dormantlist: "I dont have
+    arrow or any navigation button to go to second page. fix it universally
+    if it's a multi pager"). Each entry (a list of lines, one box) is kept
+    whole; a page holds at most `max_items` entries and `room` characters.
+    Every entry is on exactly one page, in order -- "and N more" with no way
+    to reach them is never the end of a list again. [] for no entries."""
+    pages: list[list] = []
+    cur: list = []
+    used = 0
+    for e in entries:
+        cost = sum(len(x) + 1 for x in e) + len("<blockquote></blockquote>") + 1
+        if cur and (used + cost > room or len(cur) >= max_items):
+            pages.append(cur)
+            cur, used = [], 0
+        cur.append(e)
+        used += cost
+    if cur:
+        pages.append(cur)
+    return pages
+
+
+def pager_row(page: int, pages: int, cb) -> list | None:
+    """THE page arrows under any card that splits a list into pages:
+    ◀ · "page / pages" · ▶, the arrows only where there is somewhere to go.
+    `cb(n)` is the callback data that opens page n (under CALLBACK_LIMIT
+    bytes); the middle button does nothing. None for a single page."""
+    if pages < 2:
+        return None
+    row = []
+    if page > 1:
+        row.append({"text": "◀", "callback_data": cb(page - 1)})
+    row.append({"text": f"{page} / {pages}", "callback_data": "a:noop"})
+    if page < pages:
+        row.append({"text": "▶", "callback_data": cb(page + 1)})
+    return row
+
+
 def panel(*items) -> str | None:
     """THE box of numbers: rows and entries in ONE quote, no blank lines."""
     lines = _flat(items)

@@ -989,7 +989,7 @@ async def _dormant_rows(client, mint: str, chat_id: int) -> list[dict]:
 
 
 async def _dormant_fill(client, tg, chat_id: int, mid: int, mint: str,
-                        edit_now: bool = True) -> None:
+                        edit_now: bool = True, page: int = 1) -> None:
     """Work out the missing sleep lengths and rewrite the card with them.
 
     This used to be a button, on the reasoning that reading a signature history
@@ -1027,7 +1027,7 @@ async def _dormant_fill(client, tg, chat_id: int, mid: int, mint: str,
         text, kb = dormant_card(entry.get("symbol"), mint,
                                 await _dormant_rows(client, mint, chat_id),
                                 since=seat.get("at"),
-                                chain=entry.get("chain"))
+                                chain=entry.get("chain"), page=page)
         if not filled:
             text += ("\n<i>Nothing came back — either the index would not "
                      "answer, or those wallets have been active since and no "
@@ -1219,6 +1219,11 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
             mint = ":".join(parts[3:])
             await _dormant_fill(client, tg, chat_id, mid, mint)
             return True
+        # A PAGE of the card (owner, 2026-10-20: "no arrow or any navigation
+        # button to go to second page"): "a:D:p:<n>:<mint>".
+        page = 1
+        if len(parts) > 4 and parts[2] == "p" and parts[3].isdigit():
+            page, parts = int(parts[3]), parts[:2] + parts[4:]
 
         target = ":".join(parts[2:])
         if not target or target == "-":
@@ -1244,10 +1249,11 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         if pos_stale or any(not r["gapSec"] and not r.get("checked")
                             for r in rows[:watch.POSITION_ROWS]):
             asyncio.create_task(
-                _dormant_fill(client, tg, chat_id, mid, target, edit_now=False))
+                _dormant_fill(client, tg, chat_id, mid, target, edit_now=False,
+                              page=page))
         text, kb = dormant_card(entry.get("symbol"), target, rows,
                                 since=seat.get("at"),
-                                chain=entry.get("chain"))
+                                chain=entry.get("chain"), page=page)
         await _safe_edit(client, tg, chat_id, mid, text, markup=kb)
         return True
 

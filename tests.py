@@ -66177,6 +66177,20 @@ def test_a_room_without_the_buy_card_gets_a_standalone_exit_when_its_cost_clears
         rig.restore()
 
 
+def _rig_holds(qty: float):
+    """An `enrich.holdings` double for `_conf_rig` reading `qty` after the
+    sale. The rig's own double reads 0.0 -- "READ, holds none" -- which
+    beside a partial sale is the card the second review of the 2026-10-20
+    accuracy branch refused ("SELL 50%" over "Holds none now"): a test of a
+    partial sale reads what production's chain would, the rest of the bag.
+    `rig.restore()` puts the rig's double back."""
+    import enrich
+
+    async def holdings(client, wallet, mint, slot=None):
+        return float(qty)
+    enrich.holdings = holdings
+
+
 def test_an_unticked_exit_or_a_set_exit_bar_still_holds_a_position_update_back():
     """CHANGED on purpose for the owner's 2026-10-10 report. This pinned
     the release review's rule -- exit defaulted on only where sells were
@@ -66207,6 +66221,7 @@ def test_an_unticked_exit_or_a_set_exit_bar_still_holds_a_position_update_back()
         trackprefs.set_setting(sellbar, "min_sell_usd", "5000")
         got = {p["chat_id"] for p in rig.trade(a, 1000.0, qty=1000.0)}
         check("every room got the buy card", len(got), 4)
+        _rig_holds(950.0)                  # 50 of the 1,000 left
         tp = {p["chat_id"]: p
               for p in rig.trade(a, 150.0, side="sell", qty=50.0)}
         check("a $150 take profit reaches only the room whose one choice "
@@ -66322,6 +66337,7 @@ def test_a_sell_a_week_after_a_usdc_buy_reads_the_ledger_not_the_pruned_log():
         rig.trade(a, 1000.0, qty=1000.0, stable=True)      # paid in USDC
         db._shared.execute("DELETE FROM events")            # db.prune, 7d on
         db._shared.commit()
+        _rig_holds(500.0)                  # half the bag left
         out = rig.trade(a, 3000.0, side="sell", qty=500.0)
         t = out[0]["text"] if out else ""
         check("a take profit, read from the ledger",
@@ -68196,6 +68212,7 @@ def test_a_late_webhook_for_a_caught_up_take_profit_leaves_its_row_sent():
         engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
                        "tx_hash=?", (now - 3 * 3600, "confsig1"), write=True)
         _pu_backfill_sell(a, 200.0, 400.0, sig="pu-tp1", ago=60)
+        _rig_holds(600.0)                  # 400 of the 1,000 left
         before = len(rig.posts)
         asyncio.run(TO.position_pass(app.client, now=now + 600))
         got = rig.posts[before:]
@@ -69413,11 +69430,18 @@ def test_owner_a_watch_buy_with_no_sol_price_is_unsized_never_its_stables_or_zer
     else unsized; a USDC buy's rent and priority fee are still the fee
     (`FEE_CEILING_SOL`, one pair of numbers with `flows`)."""
     import asyncio
+    import inspect
+    import re
     import flows
     from audit import watch
+    # By the SOURCE, never `is`: an earlier test reloading `audit.watch` in
+    # the same process made two equal floats different objects (passed
+    # alone, failed in its shard). `flows` defines neither number itself.
+    own = re.findall(r"^(MIN_TRADE_SOL|FEE_CEILING_SOL)\s*=",
+                     inspect.getsource(flows), re.M)
     check("one pair of numbers for the judge and the tracked valuation",
-          (flows.MIN_TRADE_SOL is watch.MIN_TRADE_SOL,
-           flows.FEE_CEILING_SOL is watch.FEE_CEILING_SOL), (True, True))
+          (own, flows.MIN_TRADE_SOL == watch.MIN_TRADE_SOL,
+           flows.FEE_CEILING_SOL == watch.FEE_CEILING_SOL), ([], True, True))
     asked, snap = [], {}
 
     async def snapshot(client, mint):

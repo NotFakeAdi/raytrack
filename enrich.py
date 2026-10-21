@@ -67,20 +67,55 @@ async def _rpc(client: httpx.AsyncClient, method: str, params):
     raise HQ.QuotaExhausted(last)
 
 
-async def sol_price(client: httpx.AsyncClient) -> float:
-    hit = _cache.get("__sol__")
-    if hit and time.time() - hit[0] < TTL:
+#: A failed SOL-price read is not asked again for this long (a short negative
+#: cache, so a used-up allowance is not hammered once per buy) ...
+SOL_FAIL_TTL = 20
+#: ... and while it lasts the last GOOD price answers, if it is no older
+#: than this. Past it the answer is None: unknown, never a stale guess.
+SOL_STALE_OK = 600
+
+
+def _sol_fallback(hit, now: float) -> float | None:
+    if hit and (hit[1] or {}).get("p") and now - hit[0] <= SOL_STALE_OK:
         return hit[1]["p"]
-    p = 0.0
+    return None
+
+
+async def sol_price(client: httpx.AsyncClient) -> float | None:
+    """SOL in dollars, or None when it could not be read.
+
+    A failed read used to be CACHED as 0.0 for two minutes -- over a good
+    price -- and every caller multiplied by it: a watched SOL-paid buy was
+    then a known $0 and dropped under the size floor in silence (the
+    2026-10-21 watchlist audit; a quota refusal from `_rpc` was enough).
+    Now `__sol__` only ever holds a price that was READ (its timestamp is
+    when, which `app._record_leg` relies on), a failure is remembered apart
+    (`__sol_fail__`, SOL_FAIL_TTL), and the answer to a failure is the last
+    good price if it is recent, else None. Every caller treats a falsy
+    price as unread.
+    """
+    now = time.time()
+    hit = _cache.get("__sol__")
+    if hit and now - hit[0] < TTL and (hit[1] or {}).get("p"):
+        return hit[1]["p"]
+    fail = _cache.get("__sol_fail__")
+    if fail and now - fail[0] < SOL_FAIL_TTL:
+        return _sol_fallback(hit, now)
+    p = None
     try:
         j = await _rpc(client, "getAsset",
                        {"id": "So11111111111111111111111111111111111111112"})
         info = (j.get("result") or {}).get("token_info") or {}
-        p = (info.get("price_info") or {}).get("price_per_token") or 0.0
+        got = (info.get("price_info") or {}).get("price_per_token")
+        p = float(got) if got and float(got) > 0 else None
     except Exception:
-        pass
-    _cache["__sol__"] = (time.time(), {"p": p})
-    return p
+        p = None
+    if p:
+        _cache["__sol__"] = (time.time(), {"p": p})
+        _cache.pop("__sol_fail__", None)
+        return p
+    _cache["__sol_fail__"] = (time.time(), {})
+    return _sol_fallback(hit, now)
 
 
 async def _external_price(client: httpx.AsyncClient, mint: str) -> dict:

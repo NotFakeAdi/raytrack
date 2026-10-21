@@ -194,6 +194,14 @@ _SAVE_EVERY = 2.0
 _dirty = False
 _saved_at = 0.0
 
+#: The last registry write that failed, IN MEMORY, for /health
+#: (`lookup_health()["registry_save"]`). A failed save used to be a bare
+#: `pass` (the 2026-10-21 watchlist audit): the watch kept working until the
+#: next deploy and then vanished, with nothing anywhere saying it had never
+#: reached the volume.
+SAVE_STATE: dict = {"last_error": None, "at": None, "last_ok_at": None,
+                    "failures": 0}
+
 
 def _save(force: bool = True) -> None:
     """Written and renamed, so a crash mid-write cannot leave a half-written
@@ -214,8 +222,15 @@ def _save(force: bool = True) -> None:
             json.dump(_db, f, separators=(",", ":"))
         os.replace(tmp, FILE)
         _dirty, _saved_at = False, time.time()
-    except Exception:
-        pass  # a watch that cannot be persisted still works until restart
+        SAVE_STATE["last_ok_at"] = int(_saved_at)
+    except Exception as e:
+        # A watch that cannot be persisted still works until restart -- and
+        # is gone after it, so the failure is said (log + /health), never
+        # swallowed. The exception's NAME only: a path can carry the volume.
+        SAVE_STATE.update(last_error=type(e).__name__, at=int(time.time()),
+                          failures=SAVE_STATE.get("failures", 0) + 1)
+        print("[watch] registry not saved:", type(e).__name__,
+              "-- watches survive only until the next restart")
 
 
 def flush() -> None:
@@ -819,7 +834,8 @@ async def identify(address: str) -> str:
     return "wallet" if owner == SYSTEM_PROGRAM else "unknown"
 
 
-async def token_history(owner: str, mint: str, before_ts: int) -> int | None:
+async def token_history(owner: str, mint: str, before_ts: int,
+                        slot: int | None = None) -> int | None:
     """How many transactions this wallet had with this token before this one.
 
     Two calls: find the account holding that balance, then read its signatures.
@@ -833,20 +849,38 @@ async def token_history(owner: str, mint: str, before_ts: int) -> int | None:
     # detection AND the market-maker check, so a single failed lookup turns a
     # desk quoting both sides into a whale making a first buy -- which is the
     # most wrong this bot can be about a wallet.
+    #
+    # Read at `confirmed`, no older than the buy's own slot when it is known
+    # (the 2026-10-21 watchlist audit). `getTokenAccountsByOwner` with no
+    # commitment reads at `finalized`, ~13s behind -- and a genuine FIRST buy
+    # creates this very account in the transaction being judged, so a quick
+    # judge found no account and declined to alert on exactly the buy a
+    # watch is for (`enrich.holdings` fixed the same lag the same way). A
+    # missing account is asked once more after a moment before it counts.
     sigs = None
+    missing = 0
     for attempt in range(3):
         try:
             async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
-                acct = await h.token_account(owner, mint)
+                acct = await h.token_account(owner, mint,
+                                             commitment="confirmed",
+                                             min_slot=slot)
                 if not acct:
-                    return None
-                sigs = await h.get_signatures(acct, limit=100)
+                    missing += 1
+                    if missing > 1:
+                        return None
+                    sigs = None
+                else:
+                    sigs = await h.get_signatures(acct, limit=100,
+                                                  commitment="confirmed",
+                                                  min_slot=slot)
             if isinstance(sigs, list):
                 break
         except Exception:
             sigs = None
         if attempt < 2:
-            await asyncio.sleep(1.5 * (attempt + 1))
+            await asyncio.sleep(2.0 if missing and not isinstance(sigs, list)
+                                else 1.5 * (attempt + 1))
     if not isinstance(sigs, list):
         return None
     return sum(1 for s in sigs
@@ -877,8 +911,9 @@ async def _token_snapshot(client, mint: str) -> dict:
             "pairCreatedAt": m.get("pairCreatedAt")}
 
 
-async def token_position(owner: str, mint: str, sol_price: float,
-                         spot_usd: float | None = None) -> dict | None:
+async def token_position(owner: str, mint: str, sol_price: float | None,
+                         spot_usd: float | None = None,
+                         slot: int | None = None) -> dict | None:
     """This wallet's whole history with this token, and where it stands.
 
     Read from the token account's own transactions rather than from anybody's
@@ -894,7 +929,13 @@ async def token_position(owner: str, mint: str, sol_price: float,
     these positions lives that is close, and it is stated as approximate rather
     than dressed up -- pricing every leg at its own moment would cost a call per
     transaction.
+
+    No SOL price, no position (the 2026-10-21 watchlist audit): `-native *
+    sol_price` at an unread price is a $0 cost basis, a claim nobody
+    measured. Unknown is None here, the shape every caller already handles.
     """
+    if not sol_price:
+        return None
     # Every signature, not the first page.
     #
     # A hundred was the first page and it made the totals mean "recently",
@@ -903,13 +944,17 @@ async def token_position(owner: str, mint: str, sol_price: float,
     # and only a wallet past the ceiling below is reported as partial.
     try:
         async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
-            acct = await h.token_account(owner, mint)
+            # `confirmed`, like `token_history`: at the default `finalized`
+            # the buy that just landed is not in the account's history yet.
+            acct = await h.token_account(owner, mint, commitment="confirmed",
+                                         min_slot=slot)
             if not acct:
                 return None
             sigs: list[dict] = []
             before = None
             while len(sigs) < MAX_POSITION_TXS:
-                page = await h.get_signatures(acct, limit=1000, before=before)
+                page = await h.get_signatures(acct, limit=1000, before=before,
+                                              commitment="confirmed")
                 if not isinstance(page, list) or not page:
                     break
                 sigs += page
@@ -1087,7 +1132,14 @@ async def add(client, mint: str, chat_id, user_id,
             # Only the clock moves. The cap this room started from is the one
             # its alerts are measured against, and extending a watch is not a
             # new decision at a new price.
-            entry["chats"][str(chat_id)]["until"] = int(time.time()) + seconds
+            #
+            # And it never SHORTENS (the 2026-10-21 watchlist audit): the
+            # dashboard's Watch button sends 24h by default, so "extending"
+            # a 3-day watch made it end in 24h -- while the engine row kept
+            # GREATEST and Telegram's +time buttons add to the time left.
+            seat = entry["chats"][str(chat_id)]
+            seat["until"] = max(int(seat.get("until") or 0),
+                                int(time.time()) + seconds)
             _save()
             return False, "extended", entry
 
@@ -1249,7 +1301,8 @@ RESERVED_LOOKUPS = int(os.getenv("WATCH_RESERVED_LOOKUPS", "15"))
 REJUDGE_AFTER = float(os.getenv("WATCH_REJUDGE_AFTER", str(6 * 3600)))
 
 
-def _relook(rec: dict, usd: float, sized: bool) -> bool:
+def _relook(rec: dict, usd: float, sized: bool,
+            ts: float | None = None) -> bool:
     """Should a wallet that was passed over once be judged again?
 
     The record it leaves behind says "looked at, nothing to say", and that memo
@@ -1266,22 +1319,157 @@ def _relook(rec: dict, usd: float, sized: bool) -> bool:
     $3m tonight, and the memo would still be answering this morning's question.
     Re-asking is rationed rather than free: only for a buy big enough to have
     the reserved budget behind it, and only once the verdict has gone stale.
+
+    **And a wallet that slept since is a new question** (the 2026-10-21
+    watchlist audit). The memo is per token and lives as long as the watch:
+    a wallet passed over on Monday that went silent for a week and woke up
+    into the same token was dismissed for free, although "dormant" is the
+    one thing a watch is for. A buy at least the dormant gap
+    (`dormantShortDays`) after the verdict is judged again -- still through
+    the size floor and the hourly budget, so it is rationed like any other
+    first buy.
     """
     if rec.get("passUnpriced"):
         return True
+    passed = rec.get("passAt") or rec.get("at") or 0
+    if passed and ts and (float(ts) - passed) >= (
+            DEFAULTS["dormantShortDays"] * 86400):
+        return True
     if not (sized and usd >= BIG_BUY_USD):
         return False
-    passed = rec.get("passAt") or rec.get("at") or 0
     return bool(passed) and (time.time() - passed) >= REJUDGE_AFTER
 
 # What the budget turned away, so it stops being invisible. A skip used to be a
 # bare `return None` with no log line and nothing on /health, which is
 # indistinguishable from "no dormant wallet bought" -- and that is precisely
 # how this was reported: a real ape, no notification, and no way to tell why.
+#
+# Keyed by MINT. It read `entry.get("mint")`, which `add()` never stores, so
+# in practice every skip was filed under the ticker (the 2026-10-21 audit):
+# two tokens sharing a symbol shared a count. The caller passes the mint now.
 SKIPPED: dict[str, int] = {}
 
 
-def _may_look_up(entry: dict, usd: float = 0.0) -> bool:
+# ------------------------------------------------------------- the funnel --
+#
+# Owner, 2026-10-21: "it feels like the watchlist is rigged and not working
+# properly with alerts". Every exit between a Helius delivery and a card was
+# a bare `return` / `continue`: the quiet flag, the two size floors, the memo,
+# a buy received without paying, a judgement with no label, a label the
+# evidence check took away, a token no room watches any more, a card Telegram
+# refused. From the outside each is the same silence as "nobody bought".
+#
+# IN MEMORY ONLY, and that is a rule, not a shortcut: production went down on
+# 2026-10-21 from synchronous store work on the event loop, and these are
+# counted on the alert path. Reset on every deploy, so every block carries
+# the boot time it counts from and a trailing-hour figure beside the
+# since-boot total -- a number with no "since" reads as a lifetime.
+FUNNEL_BOOT = int(time.time())
+
+#: Every stage a watched buy can stop at (or reach), in the order it meets
+#: them, with the words /health and the dashboard print. A stage not listed
+#: here is still counted -- the words are for the reader, not a gate.
+FUNNEL_STAGES: dict[str, str] = {
+    "not_trade_type": "delivered as a type that is never a buy (not SWAP / UNKNOWN)",
+    "received_without_paying": "received the token without paying for it "
+                               "(a transfer, the pool, or a buy paid by another wallet)",
+    "no_live_room": "no room is watching the token any more",
+    "flagged_quiet": "wallet flagged quiet (bot / market maker)",
+    "sol_price_unread": "SOL price could not be read: the buy went on unsized, not as $0",
+    "unpriced_let_through": "neither side of the buy could be priced: went on unsized",
+    "memo_dismissed": "wallet already looked at on this token and judged unremarkable",
+    "under_dca_floor": "top-up under the top-up floor",
+    "under_floor": "first buy under the first-buy floor",
+    "budget_skipped": "the token's hourly lookup budget was spent",
+    "judge_error": "judging raised: claim released, no card",
+    "history_unread": "its history with this token could not be read: no card",
+    "judged_no_label": "looked up and earned no label",
+    "evidence_removed_label": "every label removed by the evidence check",
+    "alert": "judged worth a card",
+    "refused_send": "Telegram refused the card",
+    "delivered": "card delivered to a room",
+}
+
+_FUNNEL: dict[str, dict[str, int]] = {}       # stage -> {mint: n}, since boot
+_FUNNEL_MIN: dict[str, dict[int, int]] = {}   # stage -> {minute: n}, last hour
+_FUNNEL_LAST: dict[str, int] = {}             # stage -> when it last happened
+_DELIVERIES: dict[str, dict[str, int]] = {}   # feed -> {TYPE: n}, since boot
+_DELIVERIES_MIN: dict[str, dict[int, int]] = {}  # feed -> {minute: n}
+#: Distinct mints kept per stage before the rest are summed as "other": a
+#: token that is never watched again must not grow the dict for weeks.
+FUNNEL_MINTS = 200
+
+
+def _bump(minutes: dict[int, int], now: float, n: int) -> None:
+    """Add to the minute bucket, keeping only the trailing hour's."""
+    m = int(now // 60)
+    minutes[m] = minutes.get(m, 0) + n
+    if len(minutes) > 61:
+        for k in [k for k in minutes if k <= m - 60]:
+            del minutes[k]
+
+
+def _last_hour(minutes: dict[int, int], now: float) -> int:
+    m = int(now // 60)
+    return sum(v for k, v in minutes.items() if k > m - 60)
+
+
+def funnel(stage: str, mint: str | None = None, n: int = 1) -> None:
+    """Count one watched buy at one stage, in memory. Never raises: it runs
+    on the alert path, where a bookkeeping error must cost nothing."""
+    try:
+        now = time.time()
+        by = _FUNNEL.setdefault(stage, {})
+        key = mint or "?"
+        if key not in by and len(by) >= FUNNEL_MINTS:
+            key = "other"
+        by[key] = by.get(key, 0) + n
+        _bump(_FUNNEL_MIN.setdefault(stage, {}), now, n)
+        _FUNNEL_LAST[stage] = int(now)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def note_delivery(feed: str | None, tx_type: str | None) -> None:
+    """One transaction Helius delivered, by webhook and by Helius' type.
+    In memory, and called from the webhook route: no store, no await."""
+    try:
+        now = time.time()
+        f = feed or "main"
+        t = str(tx_type or "").upper() or "(none)"
+        by = _DELIVERIES.setdefault(f, {})
+        if t not in by and len(by) >= 60:
+            t = "other"
+        by[t] = by.get(t, 0) + 1
+        _bump(_DELIVERIES_MIN.setdefault(f, {}), now, 1)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def funnel_health(now: float | None = None) -> dict:
+    """The funnel for /health: per stage the since-boot total, the trailing
+    hour, when it last happened and the tokens it happened to most (by
+    mint); deliveries per feed and per type. Counts only what happened in
+    THIS process -- `since` says from when."""
+    now = now or time.time()
+    stages = {}
+    for stage, by in list(_FUNNEL.items()):
+        stages[stage] = {
+            "since_boot": sum(by.values()),
+            "last_hour": _last_hour(_FUNNEL_MIN.get(stage) or {}, now),
+            "last_at": _FUNNEL_LAST.get(stage),
+            "by_token": dict(sorted(by.items(), key=lambda kv: -kv[1])[:5]),
+            "means": FUNNEL_STAGES.get(stage)}
+    deliveries = {f: {"since_boot": sum(by.values()),
+                      "last_hour": _last_hour(_DELIVERIES_MIN.get(f) or {}, now),
+                      "by_type": dict(sorted(by.items(), key=lambda kv: -kv[1]))}
+                  for f, by in list(_DELIVERIES.items())}
+    return {"since": FUNNEL_BOOT, "window_s": 3600,
+            "min_buy_usd": MIN_BUY_USD, "min_dca_usd": MIN_DCA_USD,
+            "deliveries": deliveries, "stages": stages}
+
+
+def _may_look_up(entry: dict, usd: float = 0.0, mint: str | None = None) -> bool:
     """Is this token's hourly enrichment budget available for a buy this size?
 
     `usd` defaults to 0 so the EVM caller, which has its own size floor before
@@ -1294,14 +1482,15 @@ def _may_look_up(entry: dict, usd: float = 0.0) -> bool:
     ceiling = (HOURLY_LOOKUPS if usd >= BIG_BUY_USD
                else max(0, HOURLY_LOOKUPS - RESERVED_LOOKUPS))
     if used >= ceiling:
-        mint = entry.get("mint") or entry.get("symbol") or "?"
+        mint = mint or entry.get("mint") or entry.get("symbol") or "?"
         SKIPPED[mint] = SKIPPED.get(mint, 0) + 1
+        funnel("budget_skipped", mint)
         # Logged once per token per budget window rather than per buy: a busy
         # token would otherwise print this hundreds of times an hour, which is
         # the log noise SS30 asks to avoid.
         if SKIPPED[mint] == 1 or SKIPPED[mint] % 25 == 0:
-            print(f"[watch] {mint} enrichment budget spent "
-                  f"({used}/{HOURLY_LOOKUPS} this hour); skipped a "
+            print(f"[watch] {entry.get('symbol') or mint} enrichment budget "
+                  f"spent ({used}/{HOURLY_LOOKUPS} this hour); skipped a "
                   f"${usd:,.0f} buy — {SKIPPED[mint]} skipped so far")
         return False
     entry["lookups"].append(now)
@@ -1309,7 +1498,9 @@ def _may_look_up(entry: dict, usd: float = 0.0) -> bool:
 
 
 def lookup_health() -> dict:
-    """What the budget turned away, for /health.
+    """What the budget turned away, for /health -- and, since 2026-10-21,
+    every other place a watched buy stopped (`funnel`) and whether the
+    registry is reaching the volume (`registry_save`). All in memory.
 
     Non-zero here means real buyers went unexamined, which is a decision the
     bot made and should be able to show rather than a silence somebody has to
@@ -1325,7 +1516,9 @@ def lookup_health() -> dict:
             # `unknown` is the one that matters: those went through unsized
             # rather than being dropped, and if it grows the answer is another
             # quote asset here, not a lower floor.
-            "paid_in_other_tokens": dict(UNPRICED)}
+            "paid_in_other_tokens": dict(UNPRICED),
+            "funnel": funnel_health(),
+            "registry_save": dict(SAVE_STATE)}
 
 
 def _prior(entry: dict, wallet: str) -> dict | None:
@@ -1447,6 +1640,9 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
             if weighed:
                 spent += max(0.0, -balances.get((wallet, WSOL), 0.0))
         if spent <= 0 and paid_usd <= 0 and not unpriced:
+            # Counted, in memory (the 2026-10-21 watchlist audit): this is
+            # also where a buy paid by ANOTHER wallet lands, and it was silent.
+            funnel("received_without_paying", mint)
             continue  # received the token without paying: a transfer, or the pool
         out.append({"wallet": wallet, "mint": mint, "qty": qty,
                     "sol": max(spent, 0.0), "usd": round(paid_usd, 2),
@@ -1469,21 +1665,41 @@ async def _leg_usd(client, leg: dict, sol_price: float) -> tuple[float, bool]:
     which is not the same as a small buy and must not be dropped as one — the
     caller lets it through to the enrichment budget, and the card says the size
     is unknown rather than printing a zero.
-    """
-    usd = leg["sol"] * (sol_price or 0) + (leg.get("usd") or 0.0)
-    if usd >= MIN_BUY_USD or not leg.get("unpriced"):
-        return usd, True
 
-    UNPRICED["seen"] += 1
+    **An unread SOL price is not a free buy** (the 2026-10-21 watchlist
+    audit). `enrich.sol_price` answered 0.0 for two minutes after any failed
+    read -- a quota refusal included -- and a SOL-paid leg was then valued at
+    `sol * 0` = $0, KNOWN, and dropped under the floor without a trace. Now
+    the SOL half is UNKNOWN: the buy is valued from the token side like a
+    third-token payment, and when that will not price either it goes on
+    unsized through the budget -- never as a known $0.
+    """
+    sol = float(leg.get("sol") or 0.0)
+    stable = float(leg.get("usd") or 0.0)
+    sol_unread = sol > 0 and not sol_price
+    if sol_unread:
+        funnel("sol_price_unread", leg.get("mint"))
+        usd = stable
+    else:
+        usd = sol * (sol_price or 0) + stable
+        if usd >= MIN_BUY_USD or not leg.get("unpriced"):
+            return usd, True
+        # Paid in a third token: what `paid_in_other_tokens` counts. An
+        # unread SOL price is not that, and stays out of it.
+        UNPRICED["seen"] += 1
+
     price, qty = None, leg.get("qty") or 0.0
     try:
         price = (await _token_snapshot(client, leg["mint"])).get("price")
     except Exception:
         pass                    # an index that will not answer is not a verdict
     if price and qty:
-        UNPRICED["valued_from_token"] += 1
+        if not sol_unread:
+            UNPRICED["valued_from_token"] += 1
         return max(usd, qty * float(price)), True
-    UNPRICED["unknown"] += 1
+    if not sol_unread:
+        UNPRICED["unknown"] += 1
+    funnel("unpriced_let_through", leg.get("mint"))
     return usd, False
 
 
@@ -1556,6 +1772,12 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     # the one function whose whole promise is that nothing is silently held.
     if not isinstance(rec, dict) or not (rec.get("pendingUsd")
                                          or rec.get("pendingBuys")):
+        return None
+    # A top-up is about a wallet the judge LABELLED. Buys held behind a claim
+    # still being judged, or behind a verdict of nothing, are no card (the
+    # 2026-10-21 watchlist audit: a claim a raise never released was swept
+    # into a label-less top-up, which the renderer called NOTABLE).
+    if not rec.get("labels"):
         return None
 
     usd, count = rec.get("pendingUsd") or 0.0, rec.get("pendingBuys") or 1
@@ -1638,6 +1860,10 @@ def due_notes() -> list[tuple[str, str]]:
             # whether or not anything could put a dollar figure on it.
             if not isinstance(rec, dict) or not (rec.get("pendingUsd")
                                                  or rec.get("pendingBuys")):
+                continue
+            # No label, no top-up: a claim still being judged or a wallet
+            # judged unremarkable (`_note` refuses them too).
+            if not rec.get("labels"):
                 continue
             if now - (rec.get("lastNote") or rec.get("at") or 0) >= DCA_COOLDOWN:
                 out.append((mint, wallet))
@@ -1982,7 +2208,7 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             return None
         return await _note(client, mint, wallet)
 
-    if not _may_look_up(entry, usd):
+    if not _may_look_up(entry, usd, mint):
         return None
     entry.setdefault("alerted", {})[wallet] = {
         "at": int(time.time()), "labels": [], "claimed": True, "buys": 1,
@@ -2173,6 +2399,17 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             "ts": leg["ts"]}
 
 
+def _release_claim(entry: dict, wallet: str) -> None:
+    """Drop a claim whose judgement will never land, so the wallet's next
+    buy is judged from scratch -- never held behind it, never swept into a
+    label-less top-up card. Only a CLAIM: a record the judge already
+    finished (labels written, `claimed` False) is left exactly as it is."""
+    rec = (entry.get("alerted") or {}).get(wallet)
+    if isinstance(rec, dict) and rec.get("claimed"):
+        entry["alerted"].pop(wallet, None)
+        _save(force=False)
+
+
 async def judge(client, leg: dict, sol_price: float) -> dict | None:
     """What, if anything, to say about this buy.
 
@@ -2194,6 +2431,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # "bot" or "market maker" is a decision not to be interrupted by it, and
     # honouring that before any work is done is the point of having made it.
     if flags.is_quiet(leg["wallet"]):
+        funnel("flagged_quiet", leg["mint"])
         return None
 
     # Sized before anything is decided, and from whichever side can be priced.
@@ -2209,7 +2447,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # costs nothing to decide: the enrichment, classification and record lookup
     # all happened on its first buy.
     prior = _prior(entry, leg["wallet"])
-    if prior and prior.get("labels") is not None and not prior.get("labels")             and not prior.get("claimed") and _relook(prior, usd, sized):
+    if prior and prior.get("labels") is not None and not prior.get("labels")             and not prior.get("claimed") and _relook(prior, usd, sized, leg.get("ts")):
         # The earlier "nothing to say" was reached without pricing the wallet,
         # or is old enough that a buy this size deserves a fresh answer. Fall
         # through to the first-buy path, which claims the wallet and enriches
@@ -2219,6 +2457,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     if prior:
         if not prior.get("labels"):
             if not prior.get("claimed"):
+                funnel("memo_dismissed", leg["mint"])
                 return None  # looked at once, judged unremarkable, still is
             # Claimed but not yet judged: another buy from this wallet is being
             # worked on right now. Hold this one rather than dropping it -- the
@@ -2227,6 +2466,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             _save(force=False)
             return None
         if sized and usd < MIN_DCA_USD:
+            funnel("under_dca_floor", leg["mint"])
             return None
 
         # Accumulated, not dropped. A top-up inside the quiet window used to be
@@ -2249,8 +2489,9 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # rather than the reserve big buys get, so the cost of being honest about it
     # is bounded by `_may_look_up` exactly like every other buy.
     if sized and usd < MIN_BUY_USD:
+        funnel("under_floor", leg["mint"])
         return None
-    if not _may_look_up(entry, usd if sized else 0.0):
+    if not _may_look_up(entry, usd if sized else 0.0, leg["mint"]):
         return None
 
     # Claim the wallet NOW, before anything is awaited.
@@ -2265,351 +2506,386 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # There is no await between reading _prior above and this write, so the
     # event loop cannot interleave another buy between them. Concurrent buys now
     # see the claim, take the top-up path, and accumulate.
-    entry.setdefault("alerted", {})[leg["wallet"]] = {
-        "at": int(time.time()), "labels": [], "claimed": True, "buys": 1,
-        "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
-    _save(force=False)
+    # From the claim to the final record, ONE guarded block (the 2026-10-21
+    # watchlist audit). `sol.enrich` raises HeliusError / quota refusals
+    # unwrapped, and an exception here used to escape with the claim still
+    # set: every later buy from the wallet was HELD behind a judgement that
+    # would never land, and the sweep then sent them as a top-up card with no
+    # label at all ("NOTABLE" by the renderer's fallback) for a wallet
+    # nobody judged. Any raise releases the claim -- exactly as an unread
+    # history does below -- and says no card.
+    try:
+        entry.setdefault("alerted", {})[leg["wallet"]] = {
+            "at": int(time.time()), "labels": [], "claimed": True, "buys": 1,
+            "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
+        _save(force=False)
 
-    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
-        sol = SolanaAdapter(h)
-        w = store.get_wallet(leg["wallet"])
-        if not w:
-            w = await sol.enrich(leg["wallet"])
-            store.put_wallet(w)
-        # Pricing is tried twice, and a failure is not cached.
-        #
-        # An alert went out reading "WHALE" above "Wallet worth could not be
-        # priced" -- the label came from a figure the card then could not show.
-        # A failed portfolio also used to be remembered as "usdKnown: False",
-        # which meant the next buy from that wallet inherited the failure
-        # instead of asking again.
-        # Three attempts, widening. Two was not enough under load: the DAS
-        # call is rate-limited alongside everything else the bot is doing, and
-        # an alert that says "could not be priced" about a wallet that prices
-        # fine a minute later is worse than an alert that took four seconds
-        # longer.
-        #
-        # Each attempt is capped, and so is the lot. The DAS client backs off
-        # on its own -- five doublings, up to half a minute for one call -- so
-        # three uncapped attempts could sit here for a minute and a half while
-        # Helius, hearing nothing back from the webhook, redelivered the same
-        # transaction and started the whole judgement again alongside this one.
-        # A bounded failure that falls through to the chain balance below beats
-        # an unbounded wait that produces a duplicate card.
-        deadline = time.time() + PRICE_BUDGET
-        for attempt, wait in enumerate((1.5, 4.0, 0)):
-            if w.get("usdKnown") or time.time() >= deadline:
-                break
-            try:
-                w.update(await asyncio.wait_for(
-                    sol.portfolio(leg["wallet"]),
-                    timeout=max(2.0, deadline - time.time())))
-            except asyncio.TimeoutError:
-                w["usdKnown"] = False
-                w["priceError"] = "timed out"
-                break
-            if w.get("usdKnown"):
-                # The failed attempt's reason, dropped. It was left behind on a
-                # success, so a wallet that priced fine on the second try still
-                # carried "ReadTimeout" into the card, where it reads as a
-                # failure that did not happen.
-                w.pop("priceError", None)
+        async with Helius(os.getenv("HELIUS_API_KEY", "")) as h:
+            sol = SolanaAdapter(h)
+            w = store.get_wallet(leg["wallet"])
+            if not w:
+                w = await sol.enrich(leg["wallet"])
                 store.put_wallet(w)
-                break
-            if wait:
-                await asyncio.sleep(wait)
+            # Pricing is tried twice, and a failure is not cached.
+            #
+            # An alert went out reading "WHALE" above "Wallet worth could not be
+            # priced" -- the label came from a figure the card then could not show.
+            # A failed portfolio also used to be remembered as "usdKnown: False",
+            # which meant the next buy from that wallet inherited the failure
+            # instead of asking again.
+            # Three attempts, widening. Two was not enough under load: the DAS
+            # call is rate-limited alongside everything else the bot is doing, and
+            # an alert that says "could not be priced" about a wallet that prices
+            # fine a minute later is worse than an alert that took four seconds
+            # longer.
+            #
+            # Each attempt is capped, and so is the lot. The DAS client backs off
+            # on its own -- five doublings, up to half a minute for one call -- so
+            # three uncapped attempts could sit here for a minute and a half while
+            # Helius, hearing nothing back from the webhook, redelivered the same
+            # transaction and started the whole judgement again alongside this one.
+            # A bounded failure that falls through to the chain balance below beats
+            # an unbounded wait that produces a duplicate card.
+            deadline = time.time() + PRICE_BUDGET
+            for attempt, wait in enumerate((1.5, 4.0, 0)):
+                if w.get("usdKnown") or time.time() >= deadline:
+                    break
+                try:
+                    w.update(await asyncio.wait_for(
+                        sol.portfolio(leg["wallet"]),
+                        timeout=max(2.0, deadline - time.time())))
+                except asyncio.TimeoutError:
+                    w["usdKnown"] = False
+                    w["priceError"] = "timed out"
+                    break
+                if w.get("usdKnown"):
+                    # The failed attempt's reason, dropped. It was left behind on a
+                    # success, so a wallet that priced fine on the second try still
+                    # carried "ReadTimeout" into the card, where it reads as a
+                    # failure that did not happen.
+                    w.pop("priceError", None)
+                    store.put_wallet(w)
+                    break
+                if wait:
+                    await asyncio.sleep(wait)
 
-        # The indexer would not answer. The chain still will: one getBalance
-        # is a definite number about SOL, and a definite floor beats "could
-        # not be priced" -- which was printed for a wallet that had simply
-        # sold everything and held nothing at all.
-        if not w.get("usdKnown"):
-            lamports = None
-            try:
-                lamports = await asyncio.wait_for(
-                    h.get_balance(leg["wallet"]), timeout=8)
-            except Exception:
-                pass          # a floor of nothing is still better than a stall
-            if lamports is not None and sol_price:
-                w["solOnlyUsd"] = lamports / 1e9 * sol_price
+            # The indexer would not answer. The chain still will: one getBalance
+            # is a definite number about SOL, and a definite floor beats "could
+            # not be priced" -- which was printed for a wallet that had simply
+            # sold everything and held nothing at all.
+            if not w.get("usdKnown"):
+                lamports = None
+                try:
+                    lamports = await asyncio.wait_for(
+                        h.get_balance(leg["wallet"]), timeout=8)
+                except Exception:
+                    pass          # a floor of nothing is still better than a stall
+                if lamports is not None and sol_price:
+                    w["solOnlyUsd"] = lamports / 1e9 * sol_price
 
-    labels, reasons = [], []
-    p = DEFAULTS
+        labels, reasons = [], []
+        p = DEFAULTS
 
-    # Dormancy first, because it is the thing being watched for. A wallet that
-    # has been silent for weeks and wakes up for one token is the event whether
-    # it is worth ten thousand dollars or ten million; size only decides how
-    # loud it is. Measured against this buy rather than the token's launch --
-    # the question a watch answers is what woke up just now.
-    # Seven days and up, with nothing capping the top: a wallet asleep for two
-    # years counts, and counts for more. Size and trading style do not enter
-    # into it -- an ordinary trader waking up after a year is the signal just as
-    # much as a whale doing it.
-    gap = dormancy_gap(w.get("recentTs") or [], leg["ts"])
-    woke = waking_span(w.get("recentTs") or [], leg["ts"])
-    if gap and gap >= p["dormantShortDays"] * 86400:
-        labels.append("dormant_10d" if gap >= p["dormantLongDays"] * 86400 else "dormant_7d")
-        last = time.gmtime(int(leg["ts"] - gap))
-        reasons.append(f"silent for {_span_words(gap)} before this — last active "
-                       + time.strftime("%b %d %Y, %H:%M UTC", last))
-        # What it did on the way to the buy. A wallet funded from an exchange
-        # minutes before it bought is the more interesting version of dormant,
-        # not the less -- and the funding hop is exactly what used to hide it.
-        if woke >= WOKE_MIN_SEC:
-            reasons.append(f"woke up {_span_words(woke)} before the buy and "
-                           "moved straight into it")
+        # Dormancy first, because it is the thing being watched for. A wallet that
+        # has been silent for weeks and wakes up for one token is the event whether
+        # it is worth ten thousand dollars or ten million; size only decides how
+        # loud it is. Measured against this buy rather than the token's launch --
+        # the question a watch answers is what woke up just now.
+        # Seven days and up, with nothing capping the top: a wallet asleep for two
+        # years counts, and counts for more. Size and trading style do not enter
+        # into it -- an ordinary trader waking up after a year is the signal just as
+        # much as a whale doing it.
+        gap = dormancy_gap(w.get("recentTs") or [], leg["ts"])
+        woke = waking_span(w.get("recentTs") or [], leg["ts"])
+        if gap and gap >= p["dormantShortDays"] * 86400:
+            labels.append("dormant_10d" if gap >= p["dormantLongDays"] * 86400 else "dormant_7d")
+            last = time.gmtime(int(leg["ts"] - gap))
+            reasons.append(f"silent for {_span_words(gap)} before this — last active "
+                           + time.strftime("%b %d %Y, %H:%M UTC", last))
+            # What it did on the way to the buy. A wallet funded from an exchange
+            # minutes before it bought is the more interesting version of dormant,
+            # not the less -- and the funding hop is exactly what used to hide it.
+            if woke >= WOKE_MIN_SEC:
+                reasons.append(f"woke up {_span_words(woke)} before the buy and "
+                               "moved straight into it")
 
-    # Fresh, likewise relative to the buy: a wallet made three days ago is the
-    # same signal whenever the token started.
-    age = leg["ts"] - (w.get("firstTxTs") or 0)
-    if w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400             and (w.get("txCount") or 0) < p["freshMaxTx"]:
-        labels.append("fresh")
-        days = max(1, round(age / 86400))
-        txs = w.get("txCount", 0)
-        reasons.append(f"wallet is {days} day{'' if days == 1 else 's'} old, "
-                       f"{txs} transaction{'' if txs == 1 else 's'} all in")
+        # Fresh, likewise relative to the buy: a wallet made three days ago is the
+        # same signal whenever the token started.
+        age = leg["ts"] - (w.get("firstTxTs") or 0)
+        if w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400             and (w.get("txCount") or 0) < p["freshMaxTx"]:
+            labels.append("fresh")
+            days = max(1, round(age / 86400))
+            txs = w.get("txCount", 0)
+            reasons.append(f"wallet is {days} day{'' if days == 1 else 's'} old, "
+                           f"{txs} transaction{'' if txs == 1 else 's'} all in")
 
-    # Size last. On its own it is a reason to look; alongside either of the
-    # above it is what makes them worth interrupting a room for.
-    # From the largest figure the card can stand behind, not from the index
-    # alone. When the index refuses, the chain's own SOL balance is still a
-    # definite number, and a wallet sitting on three hundred SOL is a whale
-    # whether or not anything will price the rest of it. Refusing to say so
-    # meant one rate limit could silence the alert entirely.
-    known = _worth.reading(w)
-    if known["usd"] and known["usd"] >= p["whaleUsd"]:
-        labels.append("whale")
-        reasons.append(
-            f"wallet holds ${round(known['usd']):,} across everything"
-            if known["kind"] == "exact" else
-            f"wallet holds at least ${round(known['usd']):,} — in "
-            + " and ".join(known.get("parts") or ["what it holds"])
-            + " alone, with the rest unpriced")
+        # Size last. On its own it is a reason to look; alongside either of the
+        # above it is what makes them worth interrupting a room for.
+        # From the largest figure the card can stand behind, not from the index
+        # alone. When the index refuses, the chain's own SOL balance is still a
+        # definite number, and a wallet sitting on three hundred SOL is a whale
+        # whether or not anything will price the rest of it. Refusing to say so
+        # meant one rate limit could silence the alert entirely.
+        known = _worth.reading(w)
+        if known["usd"] and known["usd"] >= p["whaleUsd"]:
+            labels.append("whale")
+            reasons.append(
+                f"wallet holds ${round(known['usd']):,} across everything"
+                if known["kind"] == "exact" else
+                f"wallet holds at least ${round(known['usd']):,} — in "
+                + " and ".join(known.get("parts") or ["what it holds"])
+                + " alone, with the rest unpriced")
 
-    # A label the card cannot stand behind is worse than no alert. Whale is a
-    # claim about money, and if the money could not be priced by now the claim
-    # has nothing under it.
-    if "whale" in labels and not _worth.is_whale(w):
-        labels.remove("whale")
-        reasons = [r for r in reasons if not r.startswith("wallet holds ")]
+        # A label the card cannot stand behind is worse than no alert. Whale is a
+        # claim about money, and if the money could not be priced by now the claim
+        # has nothing under it.
+        if "whale" in labels and not _worth.is_whale(w):
+            labels.remove("whale")
+            reasons = [r for r in reasons if not r.startswith("wallet holds ")]
 
-    if not labels:
-        # Remembered as looked-at-and-passed, so its next buy costs nothing to
-        # dismiss instead of paying for the same enrichment again.
+        if not labels:
+            # Remembered as looked-at-and-passed, so its next buy costs nothing to
+            # dismiss instead of paying for the same enrichment again.
+            rec = entry["alerted"][leg["wallet"]]
+            rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
+                        "pendingBuys": 0, "pendingClips": [],
+                        # When this verdict was reached, and whether it rests on a
+                        # portfolio that actually priced. Without the second field
+                        # a rate limit is indistinguishable from an ordinary
+                        # wallet, and `_relook` cannot tell them apart later.
+                        "passAt": int(time.time()),
+                        "passUnpriced": not w.get("usdKnown")})
+            _save(force=False)
+            funnel("judged_no_label", leg["mint"])
+            return None
+
+        # Only now, once the wallet has earned an alert, is it worth paying for the
+        # context around it. Both of these are one call each and both can fail
+        # without costing the alert: a missing market cap prints nothing, a missing
+        # record prints nothing. Neither is invented.
+        snap = await _token_snapshot(client, leg["mint"])
+        mcap = snap.get("mcap") or await _mcap(client, leg["mint"])
+
+        record = store.get_gmgn(leg["wallet"])
+        record_error = None
+        if record is None:
+            from .gmgn import configured as gmgn_configured
+            from .gmgn import wallet_records
+            if not gmgn_configured():
+                record_error = "no key"
+            else:
+                # Sixty seconds, not twenty. Two calls go into a record and the
+                # GMGN throttle spaces every call in the whole bot two seconds
+                # apart, so a busy moment puts this behind a queue -- and twenty
+                # seconds of queue was being reported to the reader as "no trading
+                # record found for this wallet". The wallet in the report had a
+                # record: six buys, two sells, tagged fresh by GMGN itself.
+                try:
+                    got, err = await asyncio.wait_for(
+                        wallet_records(client, [leg["wallet"]]), timeout=60)
+                    record = got.get(leg["wallet"])
+                    if record:
+                        store.put_gmgn(leg["wallet"], record)
+                    else:
+                        record_error = err        # None here means genuinely none
+                except asyncio.TimeoutError:
+                    record_error = "timed out"
+                except Exception as e:
+                    record_error = type(e).__name__
+
+        # Identity, once the record is in hand. A whale that is also a KOL is a
+        # different event from a whale nobody follows -- the entry becomes public
+        # the moment they post it -- and it is exactly the tag not to miss on an
+        # alert. Same pass the scanner uses, so "KOL" means one thing across the
+        # bot: GMGN's own kol / top_followed / top_copytraded tags, wallets others
+        # copy-trade, and public handles over ten thousand followers.
+        subject = {"owner": leg["wallet"], "labels": labels, "reasons": reasons,
+                   "gmgn": record}
+        apply_trader_tags([subject])
+        labels = subject["labels"]
+        # The scanner carries reasons as {label, text} so its cards can group them;
+        # the ones built above are plain strings. Flattened here rather than at the
+        # render, so an alert never prints a dict at somebody.
+        reasons = [r.get("text", "") if isinstance(r, dict) else str(r)
+                   for r in subject["reasons"]]
+        reasons = [r for r in reasons if r]
+
+        # Is this really a first buy, or the tenth?
+        #
+        # The old test compared the wallet's position value against the buy: a
+        # bigger position meant it held some already. That fails exactly when the
+        # portfolio cannot be priced, because an unpriced wallet looks empty and
+        # empty looks new -- which is how a wallet with nine hours of buying and
+        # selling behind it was announced as a first buy, over and over.
+        #
+        # The token account's own signature history answers it outright: created by
+        # the first buy, touched by every trade after.
+        prior = await token_history(leg["wallet"], leg["mint"], leg["ts"],
+                                    slot=leg.get("slot"))
+
+        # The history is not optional.
+        #
+        # Whether this is a first buy or the hundredth is the single most important
+        # thing the card says, and it is the one thing that cannot be guessed from
+        # anything else: an unpriced wallet looks empty, and empty looks new. When
+        # the chain will not say, the honest output is no alert -- not a hedged
+        # sentence, which is what shipped three times and read as a first buy each
+        # time.
+        #
+        # The claim is released rather than kept, so the wallet's next buy is judged
+        # from scratch instead of inheriting this failure.
+        if prior is None:
+            entry.setdefault("alerted", {}).pop(leg["wallet"], None)
+            _save(force=False)
+            print(f"[watch] {leg['wallet'][:8]} on {entry.get('symbol')}: could not "
+                  "read its history with this token, so not alerting")
+            funnel("history_unread", leg["mint"])
+            return None
+
+        # Where the wallet actually stands on this token, when it has a history to
+        # stand on. Read from the same transactions that produced the count, so it
+        # costs one parse call and answers the question the count only raises.
+        #
+        # It has to come after that count. It used to sit fifty lines above, where
+        # `prior` still held the previous alert record rather than the transaction
+        # count -- and on this path that record is always None, because a wallet
+        # with one goes to the top-up branch and never reaches here. So the guard
+        # was never true, the call never ran, and the position panel had been
+        # silently missing from every first-alert card since it was added. Nothing
+        # failed; the block just rendered empty, which is the kind of bug that
+        # survives because it looks like a design decision.
+        position = None
+        if prior:
+            position = await token_position(leg["wallet"], leg["mint"], sol_price,
+                                            snap.get("price"),
+                                            slot=leg.get("slot"))
+
+        held_before = None
+        if prior:
+            sym = (entry.get("symbol") or "").strip().lower()
+            for pos in (w.get("positions") or []):
+                if sym and (pos.get("symbol") or "").strip().lower() == sym:
+                    held_before = max(0.0, pos["usd"] - usd)
+                    break
+
+        # Every label has to be supported by the data going out with it.
+        #
+        # This call went missing: it was inserted into a block that a later edit
+        # rewrote, and the rewrite took the call with it while leaving the function
+        # behind. The unit test kept passing because it called the function
+        # directly, so a guard that was never reached looked healthy for four
+        # releases. There is now a test that asserts the CALL exists.
+        # What a person asserted, added last so it survives the evidence check: the
+        # evidence is that somebody recognised the wallet and put their name to it.
+        if (f := flags.get(leg["wallet"])):
+            lbl = flags.KINDS[f["kind"]]["label"]
+            if lbl not in labels:
+                labels.append(lbl)
+            who = f.get("by") or "someone"
+            reasons.append(f"flagged as {flags.KINDS[f['kind']]['name']} by {who}"
+                           + (f" — {f['note']}" if f.get("note") else ""))
+
+        labels, reasons = _supported(w, record, labels, reasons, position)
+        if not labels:
+            # Declined like the no-label path above, pending buys and all
+            # (the 2026-10-21 watchlist audit): the buys held while this was
+            # judged were kept here, and the sweep sent them as a top-up card
+            # -- "NOTABLE" by the renderer's fallback -- for a wallet the
+            # judge had just declined.
+            rec = entry["alerted"][leg["wallet"]]
+            rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
+                        "pendingBuys": 0, "pendingClips": [],
+                        "passAt": int(time.time())})
+            rec.pop("pendingQty", None)
+            _save(force=False)
+            print(f"[watch] {leg['wallet'][:8]}: nothing left after the evidence "
+                  f"check, not alerting")
+            funnel("evidence_removed_label", leg["mint"])
+            return None
+
+        # Logged with the inputs, so the next card that looks wrong can be checked
+        # against what the code actually saw rather than guessed at from the card.
+        print(f"[watch] {leg['wallet'][:8]} on {entry.get('symbol')}: "
+              f"prior={prior} usdKnown={w.get('usdKnown')} "
+              f"usdTotal={round(w.get('usdTotal') or 0)} record={bool(record)} "
+              f"labels={labels}")
+
         rec = entry["alerted"][leg["wallet"]]
-        rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
-                    "pendingBuys": 0, "pendingClips": [],
-                    # When this verdict was reached, and whether it rests on a
-                    # portfolio that actually priced. Without the second field
-                    # a rate limit is indistinguishable from an ordinary
-                    # wallet, and `_relook` cannot tell them apart later.
-                    "passAt": int(time.time()),
-                    "passUnpriced": not w.get("usdKnown")})
+        rec.update({"at": int(time.time()), "labels": labels, "claimed": False,
+                    "lastNote": int(time.time()),
+                    # How long it had been asleep, kept rather than recomputed.
+                    # The label says a wallet was dormant; only the number says
+                    # which of them was dormant longest, and it is expensive to
+                    # work out again later -- the signature history it comes from
+                    # falls out of cache in six hours, and by then the answer is
+                    # gone. One integer at the moment it is known.
+                    "gapSec": gap or 0, "wokeSec": woke or 0,
+                    "buyUsd": round(usd) if sized else None, "buyTs": leg["ts"],
+                    # What the alert actually said about this wallet, in the words
+                    # it said it. The card that lists these afterwards was
+                    # rebuilding a worse version of a sentence the bot had already
+                    # written and thrown away -- and for anything alerted before
+                    # the gap was kept, could not rebuild it at all.
+                    "why": [r[:160] for r in reasons[:3]]})
+        # Buys that arrived while this was being judged are kept, not discarded:
+        # they are real top-ups and the sweep will report them together.
         _save(force=False)
-        return None
-
-    # Only now, once the wallet has earned an alert, is it worth paying for the
-    # context around it. Both of these are one call each and both can fail
-    # without costing the alert: a missing market cap prints nothing, a missing
-    # record prints nothing. Neither is invented.
-    snap = await _token_snapshot(client, leg["mint"])
-    mcap = snap.get("mcap") or await _mcap(client, leg["mint"])
-
-    record = store.get_gmgn(leg["wallet"])
-    record_error = None
-    if record is None:
-        from .gmgn import configured as gmgn_configured
-        from .gmgn import wallet_records
-        if not gmgn_configured():
-            record_error = "no key"
-        else:
-            # Sixty seconds, not twenty. Two calls go into a record and the
-            # GMGN throttle spaces every call in the whole bot two seconds
-            # apart, so a busy moment puts this behind a queue -- and twenty
-            # seconds of queue was being reported to the reader as "no trading
-            # record found for this wallet". The wallet in the report had a
-            # record: six buys, two sells, tagged fresh by GMGN itself.
+        # What this card could not read, written down for the sweep to go back for
+        # later. One dictionary write: the alert waits for nothing, and the answer
+        # is in the cache before this wallet's next buy, which for these wallets is
+        # usually minutes away.
+        missing = ([] if w.get("usdKnown") else ["portfolio"]) +               (["record"] if record_error else [])
+        if missing:
+            # Guarded on its own: past the record above, a raise must not
+            # turn an earned card into no card with the wallet marked alerted.
             try:
-                got, err = await asyncio.wait_for(
-                    wallet_records(client, [leg["wallet"]]), timeout=60)
-                record = got.get(leg["wallet"])
-                if record:
-                    store.put_gmgn(leg["wallet"], record)
-                else:
-                    record_error = err        # None here means genuinely none
-            except asyncio.TimeoutError:
-                record_error = "timed out"
-            except Exception as e:
-                record_error = type(e).__name__
+                repairs.note(leg["wallet"], missing, leg["mint"])
+            except Exception as e:                           # noqa: BLE001
+                print("[watch] repair not noted:", type(e).__name__)
+        funnel("alert", leg["mint"])
 
-    # Identity, once the record is in hand. A whale that is also a KOL is a
-    # different event from a whale nobody follows -- the entry becomes public
-    # the moment they post it -- and it is exactly the tag not to miss on an
-    # alert. Same pass the scanner uses, so "KOL" means one thing across the
-    # bot: GMGN's own kol / top_followed / top_copytraded tags, wallets others
-    # copy-trade, and public handles over ten thousand followers.
-    subject = {"owner": leg["wallet"], "labels": labels, "reasons": reasons,
-               "gmgn": record}
-    apply_trader_tags([subject])
-    labels = subject["labels"]
-    # The scanner carries reasons as {label, text} so its cards can group them;
-    # the ones built above are plain strings. Flattened here rather than at the
-    # render, so an alert never prints a dict at somebody.
-    reasons = [r.get("text", "") if isinstance(r, dict) else str(r)
-               for r in subject["reasons"]]
-    reasons = [r for r in reasons if r]
-
-    # Is this really a first buy, or the tenth?
-    #
-    # The old test compared the wallet's position value against the buy: a
-    # bigger position meant it held some already. That fails exactly when the
-    # portfolio cannot be priced, because an unpriced wallet looks empty and
-    # empty looks new -- which is how a wallet with nine hours of buying and
-    # selling behind it was announced as a first buy, over and over.
-    #
-    # The token account's own signature history answers it outright: created by
-    # the first buy, touched by every trade after.
-    prior = await token_history(leg["wallet"], leg["mint"], leg["ts"])
-
-    # The history is not optional.
-    #
-    # Whether this is a first buy or the hundredth is the single most important
-    # thing the card says, and it is the one thing that cannot be guessed from
-    # anything else: an unpriced wallet looks empty, and empty looks new. When
-    # the chain will not say, the honest output is no alert -- not a hedged
-    # sentence, which is what shipped three times and read as a first buy each
-    # time.
-    #
-    # The claim is released rather than kept, so the wallet's next buy is judged
-    # from scratch instead of inheriting this failure.
-    if prior is None:
-        entry.setdefault("alerted", {}).pop(leg["wallet"], None)
-        _save(force=False)
-        print(f"[watch] {leg['wallet'][:8]} on {entry.get('symbol')}: could not "
-              "read its history with this token, so not alerting")
+        # Every field the card reads, named. Spreading the whole wallet in with
+        # **w meant the payload's shape depended on whichever keys that dict
+        # happened to carry, and which of them a literal before or after the spread
+        # would win -- so a card could disagree with its own badge, claiming a
+        # whale above "could not be priced", and nothing in the code said which
+        # line was the lie. Named fields cannot drift apart like that.
+        return {"kind": "major", "heldBefore": held_before, "priorTxs": prior,
+                # None, not zero, when neither what it paid nor what it bought
+                # could be priced. The card prints the quantity in that case and
+                # says the dollar size is unknown -- "Bought $0" about a real
+                # purchase is the same class of lie as announcing a first buy
+                # nobody verified.
+                "labels": labels, "reasons": reasons,
+                "buyUsd": usd if sized else None,
+                "qty": leg.get("qty"), "mcap": mcap, "token": snap,
+                "position": position,
+                "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
+                "owner": leg["wallet"],
+                "usdKnown": bool(w.get("usdKnown")),
+                "usdTotal": w.get("usdTotal") or 0,
+                "positionCount": w.get("positionCount") or 0,
+                "positions": w.get("positions") or [],
+                "solOnlyUsd": w.get("solOnlyUsd"),
+                "priceError": w.get("priceError"),
+                "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
+                "dormantGapSec": gap, "wokeSec": woke,
+                "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
+                # Carried so the dormancy assessment can tell "we read the history
+                # and it was quiet" from "we could not read the history". Without
+                # it an unreadable wallet looks like a silent one, which is the
+                # single worst way to be wrong about dormancy.
+                "historyUnknown": bool(w.get("historyUnknown")),
+                # Carried so the card can tell "this wallet has no record" from "I
+                # could not read its record" -- the second was being printed as the
+                # first, which is an assertion about a wallet nobody checked.
+                "gmgnError": record_error,
+                "symbol": entry.get("symbol"), "mint": leg["mint"], "sig": leg["sig"],
+                "ts": leg["ts"]}
+    except Exception as e:                                   # noqa: BLE001
+        _release_claim(entry, leg["wallet"])
+        funnel("judge_error", leg["mint"])
+        print(f"[watch] {leg['wallet'][:8]} on {entry.get('symbol')}: "
+              f"judging raised {type(e).__name__}; claim released, "
+              "not alerting")
         return None
-
-    # Where the wallet actually stands on this token, when it has a history to
-    # stand on. Read from the same transactions that produced the count, so it
-    # costs one parse call and answers the question the count only raises.
-    #
-    # It has to come after that count. It used to sit fifty lines above, where
-    # `prior` still held the previous alert record rather than the transaction
-    # count -- and on this path that record is always None, because a wallet
-    # with one goes to the top-up branch and never reaches here. So the guard
-    # was never true, the call never ran, and the position panel had been
-    # silently missing from every first-alert card since it was added. Nothing
-    # failed; the block just rendered empty, which is the kind of bug that
-    # survives because it looks like a design decision.
-    position = None
-    if prior:
-        position = await token_position(leg["wallet"], leg["mint"], sol_price,
-                                        snap.get("price"))
-
-    held_before = None
-    if prior:
-        sym = (entry.get("symbol") or "").strip().lower()
-        for pos in (w.get("positions") or []):
-            if sym and (pos.get("symbol") or "").strip().lower() == sym:
-                held_before = max(0.0, pos["usd"] - usd)
-                break
-
-    # Every label has to be supported by the data going out with it.
-    #
-    # This call went missing: it was inserted into a block that a later edit
-    # rewrote, and the rewrite took the call with it while leaving the function
-    # behind. The unit test kept passing because it called the function
-    # directly, so a guard that was never reached looked healthy for four
-    # releases. There is now a test that asserts the CALL exists.
-    # What a person asserted, added last so it survives the evidence check: the
-    # evidence is that somebody recognised the wallet and put their name to it.
-    if (f := flags.get(leg["wallet"])):
-        lbl = flags.KINDS[f["kind"]]["label"]
-        if lbl not in labels:
-            labels.append(lbl)
-        who = f.get("by") or "someone"
-        reasons.append(f"flagged as {flags.KINDS[f['kind']]['name']} by {who}"
-                       + (f" — {f['note']}" if f.get("note") else ""))
-
-    labels, reasons = _supported(w, record, labels, reasons, position)
-    if not labels:
-        rec = entry["alerted"][leg["wallet"]]
-        rec.update({"claimed": False, "labels": []})
-        _save(force=False)
-        print(f"[watch] {leg['wallet'][:8]}: nothing left after the evidence "
-              f"check, not alerting")
-        return None
-
-    # Logged with the inputs, so the next card that looks wrong can be checked
-    # against what the code actually saw rather than guessed at from the card.
-    print(f"[watch] {leg['wallet'][:8]} on {entry.get('symbol')}: "
-          f"prior={prior} usdKnown={w.get('usdKnown')} "
-          f"usdTotal={round(w.get('usdTotal') or 0)} record={bool(record)} "
-          f"labels={labels}")
-
-    rec = entry["alerted"][leg["wallet"]]
-    rec.update({"at": int(time.time()), "labels": labels, "claimed": False,
-                "lastNote": int(time.time()),
-                # How long it had been asleep, kept rather than recomputed.
-                # The label says a wallet was dormant; only the number says
-                # which of them was dormant longest, and it is expensive to
-                # work out again later -- the signature history it comes from
-                # falls out of cache in six hours, and by then the answer is
-                # gone. One integer at the moment it is known.
-                "gapSec": gap or 0, "wokeSec": woke or 0,
-                "buyUsd": round(usd) if sized else None, "buyTs": leg["ts"],
-                # What the alert actually said about this wallet, in the words
-                # it said it. The card that lists these afterwards was
-                # rebuilding a worse version of a sentence the bot had already
-                # written and thrown away -- and for anything alerted before
-                # the gap was kept, could not rebuild it at all.
-                "why": [r[:160] for r in reasons[:3]]})
-    # Buys that arrived while this was being judged are kept, not discarded:
-    # they are real top-ups and the sweep will report them together.
-    _save(force=False)
-    # What this card could not read, written down for the sweep to go back for
-    # later. One dictionary write: the alert waits for nothing, and the answer
-    # is in the cache before this wallet's next buy, which for these wallets is
-    # usually minutes away.
-    missing = ([] if w.get("usdKnown") else ["portfolio"]) +               (["record"] if record_error else [])
-    if missing:
-        repairs.note(leg["wallet"], missing, leg["mint"])
-
-    # Every field the card reads, named. Spreading the whole wallet in with
-    # **w meant the payload's shape depended on whichever keys that dict
-    # happened to carry, and which of them a literal before or after the spread
-    # would win -- so a card could disagree with its own badge, claiming a
-    # whale above "could not be priced", and nothing in the code said which
-    # line was the lie. Named fields cannot drift apart like that.
-    return {"kind": "major", "heldBefore": held_before, "priorTxs": prior,
-            # None, not zero, when neither what it paid nor what it bought
-            # could be priced. The card prints the quantity in that case and
-            # says the dollar size is unknown -- "Bought $0" about a real
-            # purchase is the same class of lie as announcing a first buy
-            # nobody verified.
-            "labels": labels, "reasons": reasons,
-            "buyUsd": usd if sized else None,
-            "qty": leg.get("qty"), "mcap": mcap, "token": snap,
-            "position": position,
-            "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
-            "owner": leg["wallet"],
-            "usdKnown": bool(w.get("usdKnown")),
-            "usdTotal": w.get("usdTotal") or 0,
-            "positionCount": w.get("positionCount") or 0,
-            "positions": w.get("positions") or [],
-            "solOnlyUsd": w.get("solOnlyUsd"),
-            "priceError": w.get("priceError"),
-            "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
-            "dormantGapSec": gap, "wokeSec": woke,
-            "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
-            # Carried so the dormancy assessment can tell "we read the history
-            # and it was quiet" from "we could not read the history". Without
-            # it an unreadable wallet looks like a silent one, which is the
-            # single worst way to be wrong about dormancy.
-            "historyUnknown": bool(w.get("historyUnknown")),
-            # Carried so the card can tell "this wallet has no record" from "I
-            # could not read its record" -- the second was being printed as the
-            # first, which is an assertion about a wallet nobody checked.
-            "gmgnError": record_error,
-            "symbol": entry.get("symbol"), "mint": leg["mint"], "sig": leg["sig"],
-            "ts": leg["ts"]}

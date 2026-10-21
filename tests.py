@@ -82874,7 +82874,8 @@ def test_owner_next_level_pulse_publish_is_an_o1_append_that_reads_nothing():
                         {"symbol": "ABC", "price_usd": 0.55}, now)
         c2 = pulse.crowd({"side": "buy", "chain": "solana", "token": T,
                           "combined_usd": 7000.0, "independent": 3,
-                          "wallets": [{"wallet": "U" * 44}]},
+                          "wallets": [{"wallet": W}, {"wallet": "V" * 44},
+                                      {"wallet": "U" * 44}]},
                          {"symbol": "ABC", "price_usd": 0.0}, now)
         d = pulse.rung({"chain": "solana", "wallet": W, "token": T,
                         "symbol": "ABC", "entry_tx": "e1",
@@ -82890,10 +82891,12 @@ def test_owner_next_level_pulse_publish_is_an_o1_append_that_reads_nothing():
           (c2, c), (c, c))
     with pulse._LOCK:
         ring = {e["id"]: dict(e) for e in pulse._RING}
-    check("merged: members unioned, the larger count and size kept, the "
-          "first price kept (an unread 0.0 is unknown)",
-          (len(ring[c]["members"]), ring[c]["independent"], ring[c]["usd"],
-           ring[c]["ref_price"]), (3, 3, 7000.0, 0.55))
+    check("merged: members unioned, the larger card's count, wallets and "
+          "size kept together, the first price kept (an unread 0.0 is "
+          "unknown), the merge counted",
+          (len(ring[c]["members"]), ring[c]["independent"], ring[c]["card_n"],
+           ring[c]["usd"], ring[c]["ref_price"], ring[c]["rev"]),
+          (3, 3, 3, 7000.0, 0.55, 1))
     check("an unknown kind is refused, odd input never raises",
           (bad, isinstance(odd, int)), (None, True))
     shown = {e["id"]: pulse.present(e, frozenset()) for e in ring.values()}
@@ -83004,8 +83007,13 @@ def test_owner_next_level_pulse_publishes_from_the_paths_that_already_ran():
         alerts.TELEGRAM_TOKEN, alertprefs.awake, trackprefs.passes = saved[1:]
         pulse.reset_for_tests()
     app_src = io.open("app.py", encoding="utf-8").read()
-    sends = re.findall(r"intel=extra\)\n\s*_pulse_watch\((hit|note)\)", app_src)
-    check("all three watch send paths publish right after the alert row",
+    # The live path is DRIVEN in `test_review_pulse_the_feed_says_what_the_
+    # card_said_*`; the sweep's note loop and the Base sweep share its two
+    # lines (the card's enrichment handed to the feed, review 2026-10-21).
+    sends = re.findall(r"intel=extra\)\n\s*_pulse_watch\((hit|note), extra\)",
+                       app_src)
+    check("all three watch send paths publish right after the alert row, "
+          "with the enrichment the card read",
           sorted(sends), ["hit", "hit", "note"])
     cf = app_src[app_src.index("async def _confluence("):
                  app_src.index("def _ledger_position(")]
@@ -83232,9 +83240,11 @@ def test_owner_next_level_pulse_is_the_landing_page_and_a_live_terminal():
            'NOTIFY_KEY = "raytrack.pulse.notify"' in lib,
            'return localStorage.getItem(key) === "1";' in lib), (True, True, True))
     page = _tsx_code(f"{web}/pages/Pulse.tsx")
-    check("only a FRESH, live, top event chimes or notifies, once",
-          'if (fresh && e.tier === "top" && e.source === "live" && !told.current.has(e.id))'
-          in page, True)
+    check("only a FRESH, live, top event chimes or notifies, once -- told "
+          "per (boot, id), forgotten on a restart",
+          ('if (fresh && e.tier === "top" && e.source === "live" && !told.current.has(k))'
+           in page, "const k = pulseKey(e);" in page,
+           "told.current = new Set();" in page), (True, True, True))
     check("ONE segmented filter, the shared header and state blocks",
           (page.count("<Segmented"), "<PageHeader" in page, "<Body live={live}" in page,
            "<EmptyBlock" in page), (1, True, True, True))
@@ -83244,7 +83254,7 @@ def test_owner_next_level_pulse_is_the_landing_page_and_a_live_terminal():
           fallback, [tuple(c) for c in pulse.CATS])
     check("one read, the active tier; arrivals slide in, filters do not",
           ("useLive<PulsePage>(" in page, "{ interval: REFRESH.active }" in page,
-           "useArrivals(rows.map((e) => e.id), page !== null, cat)" in page,
+           "useArrivals(rows.map(pulseKey), page !== null, cat)" in page,
            "data-new={fresh || undefined}" in page), (True, True, True, True))
     motion = _tsx_code(f"{web}/lib/motion.ts")
     for hook in ("useTicker", "useFlash", "useArrivals"):
@@ -83269,6 +83279,437 @@ def test_owner_next_level_pulse_is_the_landing_page_and_a_live_terminal():
            "border: 1.5px solid var(--hue); color: var(--hue); background: var(--panel);" in css,
            bool(re.search(r"background(?:-color)?: var\(--hue\)", css))),
           (True, True, False))
+
+
+# --- THE PULSE: the adversarial review's rules (2026-10-21) -----------------
+
+def test_review_pulse_the_feed_says_what_the_card_said_about_a_dormant_or_a_whale():
+    """The Pulse decided "Dormant wallet woke" and "Whale bought" from the
+    judge's RAW labels, while the card for the same hit swapped the dormant
+    badge when the wallet's own rhythm disagreed (Re-entry) and dropped a
+    whale it could not show the money for -- and the quiet-window top-up
+    note, carrying the first buy's labels, woke the same wallet a SECOND
+    time (counted again under Dormant and Top, chimed again). Driven through
+    `app.watch_buys`, the live send path, with Telegram stubbed and two
+    rooms watching: the feed reads the card's own rule
+    (`render.hit_tiers`), a top-up is "topped up", and the warm replay of
+    the rows the real writer stored says the same, once per sighting."""
+    import asyncio
+    import time
+    import app
+    from audit import render
+    from data import engine
+    from services import pulse
+    from tools import card_fixtures as F
+    _fresh_store()
+    pulse.reset_for_tests()
+    reentry = {"confidence": 38.0, "verdict": "weak",
+               "classification": "re_entry", "headline": "↩️ RE-ENTRY",
+               "gap_sec": 12 * 86400,
+               "stats": {"median_gap_sec": 9 * 86400, "episodes": 14}}
+    POOR = "Poor" + "p" * 40
+    first = F.watch_hit()
+    poor = F.watch_hit(owner="Q" * 44, sig="sigPoorWhale", mint=POOR,
+                       symbol="POOR", usdTotal=2300.0, labels=["whale"])
+    topup = F.dca_hit()
+    hits = [first, poor, topup]
+    intel = [dict(first.pop("intel"), dormancy=reentry), poor.pop("intel"),
+             topup.pop("intel")]
+    for h in hits:
+        # What `_watch_card` adds; the judge's hit carries neither.
+        h.pop("dashboardUrl", None)
+        h.pop("mcapAtWatch", None)
+    sent: list = []
+    W = app.watch
+    saved = (W.mints, W.buys, W.judge, W.chats_for, app.enrich.sol_price,
+             app.commands.tg, app._enrich, app._alert_send_kw)
+
+    async def sol_price(client):
+        return 150.0
+
+    async def judge(client, leg, px):
+        return hits[leg["i"]]
+
+    async def tg(client, method, **kw):
+        sent.append(kw)
+        return {"ok": True, "result": {"message_id": len(sent)}}
+
+    def enrich_of(hit):
+        return intel[next(i for i, h in enumerate(hits) if h is hit)]
+    W.mints = lambda: {h["mint"] for h in hits}
+    W.buys = lambda tx, watched: [{"mint": h["mint"], "i": i}
+                                  for i, h in enumerate(hits)]
+    W.judge = judge
+    W.chats_for = lambda mint: [-1001, -1002]
+    app.enrich.sol_price = sol_price
+    app.commands.tg = tg
+    app._enrich = enrich_of
+    app._alert_send_kw = lambda hit, chat_id: {}
+    try:
+        asyncio.run(app.watch_buys({"signature": "pulse-review"}))
+    finally:
+        (W.mints, W.buys, W.judge, W.chats_for, app.enrich.sol_price,
+         app.commands.tg, app._enrich, app._alert_send_kw) = saved
+    check("every card reached both rooms", len(sent), 6)
+    evs = {e["token"]: dict(e) for e in pulse._RING}
+    check("one event per sighting, however many rooms", len(evs), 3)
+    for h, i in zip(hits, intel):
+        check(f"the feed carries the card's own badges (${h['symbol']})",
+              evs[h["mint"]].get("badges"),
+              render.hit_tiers({**h, "intel": i}))
+    shown = {t: pulse.present(e, frozenset()) for t, e in evs.items()}
+    card = next(s["text"] for s in sent if F.ASTEROID in s["text"])
+    check("a dormant label the wallet's own rhythm calls Re-entry is no "
+          "wake on the feed, as on the card it was drawn from",
+          (shown[F.ASTEROID]["dormant"], shown[F.ASTEROID]["cat"],
+           shown[F.ASTEROID]["title"], "RE-ENTRY" in card.upper(),
+           "DORMANT WHALE" in card.upper()),
+          (False, "other", "Whale bought $ASTEROID", True, False))
+    check("a whale label the card could not show the money for is no whale",
+          (shown[POOR]["title"], shown[POOR]["tier"]),
+          ("Watch alert on $POOR", "normal"))
+    check("the quiet-window top-up is a top-up: never a second wake, never "
+          "a top event",
+          (shown[F.HIGGS]["title"], shown[F.HIGGS]["cat"],
+           shown[F.HIGGS]["tier"], shown[F.HIGGS]["dormant"]),
+          ("Wallet topped up $HIGGS", "other", "normal", False))
+    now = int(time.time()) + 5
+    d = pulse.page(now=now)
+    cats = {c["key"]: c["n"] for c in d["cats"]}
+    check("nothing counted under Dormant, no top event to chime",
+          (cats["dormant"], d["today"]["top"]), (0, 0))
+    # The record of the day before a restart: the same rows, replayed.
+    engine.execute("UPDATE alerts SET triggered_at = ?",
+                   (pulse.BOOT_TS - 600,), write=True)
+    pulse.reset_for_tests()
+    d = pulse.page(now=now)
+    rec = sorted((e["title"], e["tier"]) for e in d["events"]
+                 if e["source"] == "record")
+    check("the replay of the stored rows says what the cards said, once "
+          "per sighting (two rooms' rows are one event)",
+          rec, sorted([("Whale bought $ASTEROID", "high"),
+                       ("Watch alert on $POOR", "normal"),
+                       ("Wallet topped up $HIGGS", "normal")]))
+    pulse.reset_for_tests()
+
+
+def test_review_pulse_a_crowd_from_several_rooms_keeps_one_cards_facts():
+    """A crowd event folds every room's card for one confluence, and each
+    room sees only the wallets it tracks. The page compared ONE card's
+    independent count with members merged from SEVERAL cards and read the
+    gap as linkage, and the replay kept the newest row's count and size: a
+    4-wallet home copy ($9.4K) plus a DM's own 2-wallet card replayed as
+    "2 tracked wallets bought $ZORP · 4 wallets, linked ones counted once ·
+    $5.0K". Now one card's count, wallets and size travel together (the
+    card that said the most), linkage is said only from that card's own
+    evidence, the union is "N tracked wallets in all", and the member count
+    is the whole union, never the length of the list carried."""
+    import time
+    from data import tracked_alerts as TA
+    from services import confluence as CF
+    from services import pulse
+    # Live, through the REAL webhook path: two rooms, overlapping lists.
+    rig = _conf_rig()
+    pulse.reset_for_tests()
+    try:
+        a, b, c = (_conf_wallet(k) for k in (1, 2, 3))
+        DM = 515151
+        rig.track(a)
+        rig.track(b)
+        rig.track(b, chat=DM, user=DM)
+        rig.track(c, chat=DM, user=DM)
+        for w in (a, b, c):
+            rig.trade(w, 1000.0)
+        check("each room got its own confluence card",
+              sorted({p["chat_id"] for p in rig.cards()}), sorted([_CONF_G, DM]))
+        crowds = [dict(e) for e in pulse._RING if e["kind"] == "crowd"]
+        check("ONE event for the two rooms' cards", len(crowds), 1)
+        ev = pulse.present(crowds[0], frozenset()) if crowds else {}
+        check("one card's count and size; the union said apart; no linkage "
+              "claimed that no card found",
+              (ev.get("title"), ev.get("subtitle"), ev.get("usd"),
+               ev.get("members_n")),
+              ("2 tracked wallets bought $ABC", "3 tracked wallets in all",
+               2000.0, 3))
+    finally:
+        rig.restore()
+        pulse.reset_for_tests()
+    # The replay: a home copy and a DM's own card in the same window.
+    _fresh_store()
+    pulse.reset_for_tests()
+    before = pulse.BOOT_TS - 900
+    bk = CF.bucket(before)
+
+    def card_rows(token, symbol, key, chat, wallets, usd, detail, at):
+        for w in wallets:
+            rid = TA.claim("solana", token, w, "confluence", f"{key}:{w}",
+                           chat, symbol=symbol, usd=usd, price_usd=0.01,
+                           detail=detail, created_at=at)
+            TA.settle(rid, TA.SENT, message_id=9)
+    Z, L, O = ("Zorp" + "z" * 40), ("Lnkd" + "l" * 40), ("Oldr" + "o" * 40)
+    ws = [_conf_wallet(k) for k in range(11, 15)]
+    card_rows(Z, "ZORP", CF.event_key("buy", "solana", Z, 4, bk), -100777, ws,
+              9400.0, {"wallets": 4, "independent": 4, "tier": 4,
+                       "side": "buy", "usd_floor": False}, before)
+    card_rows(Z, "ZORP", CF.event_key("buy", "solana", Z, 2, bk), 515151,
+              ws[:2], 5000.0, {"wallets": 2, "independent": 2, "tier": 2,
+                               "side": "buy", "usd_floor": False}, before + 60)
+    card_rows(L, "LNKD", CF.event_key("buy", "solana", L, 2, bk), -100777,
+              ws[:3], 3300.0, {"wallets": 3, "independent": 2, "tier": 2,
+                               "side": "buy", "usd_floor": True}, before)
+    card_rows(O, "OLDR", CF.event_key("buy", "solana", O, 2, bk), -100777,
+              ws[:2], 2100.0, {"wallets": 2, "independent": 2, "tier": 2,
+                               "side": "buy"}, before)
+    d = pulse.page(now=int(time.time()))
+    by = {e["symbol"]: e for e in d["events"] if e["kind"] == "crowd"}
+    z, lk, old = by.get("ZORP", {}), by.get("LNKD", {}), by.get("OLDR", {})
+    check("a home copy and a DM's own card replay as the card that said "
+          "the most, its count and its money together",
+          (z.get("title"), z.get("subtitle"), z.get("usd"),
+           z.get("usd_floor"), z.get("members_n")),
+          ("4 tracked wallets bought $ZORP", None, 9400.0, None, 4))
+    check("linkage is said from a card's OWN evidence (3 wallets, 2 "
+          "independent on one card), and its floor is a floor",
+          (lk.get("title"), lk.get("subtitle"), lk.get("usd_floor")),
+          ("2 tracked wallets bought $LNKD",
+           "3 wallets, linked ones counted once", True))
+    check("a row stored before the card's floor was kept is said as 'at "
+          "least' (a floor is always true; a total might not be)",
+          old.get("usd_floor"), True)
+    # The payload carries the first few members; the count is the union.
+    pulse.reset_for_tests()
+    many = [f"Many{k:02d}" + "m" * 38 for k in range(15)]
+    pulse.crowd({"side": "buy", "chain": "solana", "token": Z,
+                 "combined_usd": 15000.0, "independent": 15,
+                 "wallets": [{"wallet": w} for w in many]}, {"symbol": "ZORP"})
+    big = pulse.present(dict(pulse._RING[0]), frozenset())
+    check("fifteen members: twelve carried, fifteen counted",
+          (len(big["members"]), big["members_n"], big["title"]),
+          (pulse.MEMBERS_SHOWN, 15, "15 tracked wallets bought $ZORP"))
+    page = _tsx_code("dashboard/web/src/pages/Pulse.tsx")
+    check("the page's +N is the whole count, a floor said as one",
+          ("(e.members_n ?? e.members.length) - 1" in page,
+           'e.members_floor ? " or more" : ""' in page), (True, True))
+    pulse.reset_for_tests()
+
+
+def test_review_pulse_a_restart_never_merges_two_events_under_one_id():
+    """Event ids are the server PROCESS's counter, from 1 on every boot, and
+    Railway restarts the process on every push. A Pulse tab open across a
+    restart counted the old process's events again (Events today, Wins,
+    Top, every segment), showed them twice (the old live row and the new
+    process's replayed record), and spread-merged a new event over an old
+    one with the same id -- an unpriced buy on $ABC wearing the old event's
+    "$31.5K bought". The server ignores an `after` from another boot; the
+    page keys every event (boot, id), drops copies from an older process
+    than its read, forgets old ids when a new boot says hello, and keeps
+    the server's copy whole. The page's merge (`lib/pulsefeed.ts`, pure) is
+    RUN here under node through a restart."""
+    import asyncio
+    import json
+    import os
+    import pathlib
+    import shutil
+    import subprocess
+    import tempfile
+    from services import pulse
+    pulse.reset_for_tests()
+    for i in range(3):
+        pulse.publish("trade", key=f"r{i}", symbol=f"R{i}")
+    lines: list = []
+
+    async def read(after, boot):
+        async for line in pulse.stream(after, boot=boot, life_s=0.3,
+                                       beat_s=0.1):
+            lines.append(json.loads(line))
+    asyncio.run(read(500, pulse.BOOT_TS - 3600))
+    check("an `after` from another process is ignored: the new process's "
+          "events are sent, and hello names this boot",
+          ([m["event"]["symbol"] for m in lines if m["type"] == "event"],
+           lines[0].get("boot")), (["R0", "R1", "R2"], pulse.BOOT_TS))
+    lines.clear()
+    asyncio.run(read(2, pulse.BOOT_TS))
+    check("an `after` from this process still means what it says",
+          [m["event"]["symbol"] for m in lines if m["type"] == "event"], ["R2"])
+    lib = _tsx_code("dashboard/web/src/lib/pulse.ts")
+    check("the page's stream sends its boot with its `after`, and a new "
+          "boot's hello drops the old `after` and tells the page",
+          ('q.set("boot", String(boot))' in lib,
+           "if (b !== null && boot !== null && b !== boot) {" in lib,
+           "booted.current?.(b);" in lib), (True, True, True))
+    pulse.reset_for_tests()
+    node = shutil.which("node")
+    if not node:
+        print("  SKIP  the page's merge under node: no node on PATH")
+        return
+    feed = pathlib.Path("dashboard/web/src/lib/pulsefeed.ts").resolve()
+    script = pathlib.Path(tempfile.mkdtemp()) / "restart.mjs"
+    script.write_text(r"""
+import { pathToFileURL } from "node:url";
+const m = await import(pathToFileURL(process.argv[2]).href);
+const A = 1000, B = 2000;
+const ev = (id, extra) => ({ id, ts: 100 + id, kind: "trade", source: "live",
+  cat: "other", tier: "normal", good: false, good_n: null, dormant: false,
+  title: "t" + id, ...extra });
+const page = (boot, seq, events) => ({ ok: true, seq, cat: "all", cats: [],
+  ring: { boot, size: events.length, max: 500 }, events, today: {},
+  warm: {}, good_known: true, good_error: null, outcome_error: null });
+const out = {};
+// Process A: the read went up to id 3; the stream then delivered id 4.
+let held = new Map();
+held = m.remember(held, { ...ev(4, { symbol: "OLD", usd: 31500 }), boot: A });
+let f = m.feed(page(A, 3, [ev(1), ev(2), ev(3)]), held, "all", 150);
+out.a = { rows: f.rows.length, extra: f.extra.length };
+// Restart. The page re-reads FIRST: process B replays OLD as a record.
+const pageB = page(B, 0, [ev(-1, { source: "record", symbol: "OLD", usd: 31500 })]);
+f = m.feed(pageB, held, "all", 150);
+out.b = { rows: f.rows.map((e) => e.symbol), extra: f.extra.length };
+// A new id 4 arrives BEFORE the hello's reset could run: never merged.
+held = m.remember(held, { ...ev(4, { symbol: "ABC" }), boot: B });
+out.c = { a4: held.get("1000:4").usd, b4: held.get("2000:4").usd ?? null };
+// The hello's reset, then the feed.
+held = m.forgetOtherBoots(held, B);
+f = m.feed(pageB, held, "all", 150);
+out.d = { rows: f.rows.map((e) => [e.symbol, e.usd ?? null]),
+          extra: f.extra.map((e) => e.symbol) };
+// The newer copy wins whole; the read's outcome kept only for its price.
+const k = { ...ev(7, { ref_price: 1, rev: 2, members: ["x", "y"] }), boot: B };
+f = m.feed(page(B, 9, [ev(7, { ref_price: 1, rev: 1, members: ["x"],
+  outcome: { x: 2 } })]), m.remember(new Map(), k), "all", 150);
+out.e = { members: f.rows[0].members.length, x: f.rows[0].outcome?.x ?? null };
+f = m.feed(page(B, 9, [ev(7, { ref_price: 1, rev: 3, members: ["x", "y", "z"],
+  outcome: { x: 2 } })]), m.remember(new Map(), k), "all", 150);
+out.f = { members: f.rows[0].members.length };
+console.log(JSON.stringify(out));
+""", encoding="utf-8")
+    run = subprocess.run([node, "--experimental-strip-types", "--no-warnings",
+                          str(script), str(feed)], capture_output=True,
+                         text=True, timeout=60, env={**os.environ})
+    try:
+        got = json.loads(run.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        got = {"error": (run.stderr or run.stdout)[-400:]}
+    check("before the restart: three read, one streamed past the read",
+          got.get("a"), {"rows": 4, "extra": 1})
+    check("the read from the new process drops the old process's live copy: "
+          "OLD once (as the record), nothing counted again",
+          got.get("b"), {"rows": ["OLD"], "extra": 0})
+    check("a new event under a reused id is never merged over the old one",
+          got.get("c"), {"a4": 31500, "b4": None})
+    check("after the hello: OLD once, $ABC unpriced, and only the new "
+          "process's event counted",
+          got.get("d"), {"rows": [["ABC", None], ["OLD", 31500]],
+                         "extra": ["ABC"]})
+    check("the newer copy is kept whole (a later room folded in), the "
+          "read's outcome kept for the same price; an older stream copy "
+          "loses to the read",
+          (got.get("e"), got.get("f")),
+          ({"members": 2, "x": 2}, {"members": 3}))
+
+
+def test_review_pulse_an_unread_roster_is_said_never_counted_as_zero():
+    """A failed read is not a finding. With the roster unreadable the page
+    said "Good wallets 0" and good wallets' buys became plain rows with
+    nothing saying why: the count is null now and the page names the
+    failed read (and a failed price read). A warm start that failed is
+    tried again after a backoff instead of being lost for the process's
+    life behind a Retry that could never run it. Every reader presents a
+    COPY made under the lock (`_merge` writes the shared dicts from the
+    loop), and the crowd / rung chain is THE chain decision."""
+    import asyncio
+    import time
+    from data import engine
+    from services import pulse
+    _fresh_store()
+    pulse.reset_for_tests()
+    now = int(time.time())
+    W = "W" * 44
+    pulse.publish("watch", key="g1", chain="solana", wallet=W,
+                  token="Tk" + "g" * 42, symbol="GGG", badges=[], ts=now - 5)
+    real_q = engine.query
+
+    def q(sql, *a, **k):
+        if "wallet_roster" in str(sql):
+            raise RuntimeError("roster unreadable")
+        return real_q(sql, *a, **k)
+    engine.query = q
+    try:
+        d = pulse.page(now=now)
+    finally:
+        engine.query = real_q
+    cats = {c["key"]: c["n"] for c in d["cats"]}
+    check("an unread roster: no Good count, the failure named, no event "
+          "called good",
+          (cats["good"], d["good_known"], d["good_error"],
+           d["events"][0]["good"]), (None, False, "RuntimeError", None))
+    page = _tsx_code("dashboard/web/src/pages/Pulse.tsx")
+    check("the page says which read failed, roster and prices",
+          ('title="Part of the feed could not be read"' in page,
+           "failed={failedReads}" in page,
+           '"the good-wallet roster"' in page,
+           '"the stored prices since each card"' in page,
+           "c.n === null ? null" in page), (True, True, True, True, True))
+    # The warm start retries after its backoff.
+    pulse.reset_for_tests()
+    calls = {"n": 0}
+    real_warm = pulse._warm_tracked
+
+    def boom(*a, **k):
+        calls["n"] += 1
+        raise RuntimeError("store busy")
+    pulse._warm_tracked = boom
+    try:
+        w1 = dict(pulse.warm_up(now))
+        pulse.warm_up(now + 10)
+        n_inside = calls["n"]
+        pulse._warm_tracked = real_warm
+        w3 = dict(pulse.warm_up(now + pulse.WARM_RETRY_S + 1))
+    finally:
+        pulse._warm_tracked = real_warm
+    check("a failed warm start says when it is tried again, is not retried "
+          "inside the backoff, and is retried after it",
+          (w1["ok"], w1["retry_at"], n_inside, w3["ok"], w3["done"]),
+          (False, now + pulse.WARM_RETRY_S, 1, True, True))
+    check("and the page says when", "page.warm.retry_at" in page, True)
+    # Readers present copies taken under the lock.
+    pulse.reset_for_tests()
+    pulse.publish("crowd", key="c1", chain="solana", token="Tk" + "c" * 42,
+                  members=["A" * 44, "B" * 44], independent=2, ts=now)
+    handed: list = []
+    real_present = pulse.present
+
+    def spy(ev, good):
+        handed.append(ev)
+        return real_present(ev, good)
+
+    async def one_stream():
+        async for _ in pulse.stream(None, life_s=0.05, beat_s=0.05):
+            pass
+    pulse.present = spy
+    try:
+        pulse.page(now=now)
+        asyncio.run(one_stream())
+    finally:
+        pulse.present = real_present
+    with pulse._LOCK:
+        mine = {id(e) for e in pulse._RING}
+    check("the page and the stream present copies, never the ring's own "
+          "dicts (a merge on the loop changed one mid-iteration)",
+          (len(handed) >= 2, any(id(e) in mine for e in handed)), (True, False))
+    pulse.reset_for_tests()
+    EVM = "0x" + "ab" * 20
+    pulse.crowd({"side": "buy", "chain": None, "token": EVM,
+                 "wallets": [{"wallet": "0x" + "cd" * 20}], "independent": 2},
+                {})
+    pulse.crowd({"side": "buy", "chain": "base", "token": "Sol" + "s" * 41,
+                 "wallets": [{"wallet": W}], "independent": 2}, {})
+    pulse.rung({"token": EVM, "wallet": "0x" + "cd" * 20, "entry_tx": "e",
+                "chain": None}, 2, now)
+    chains = [e["chain"] for e in pulse._RING]
+    check("the chain is THE decision (`chains.chain_for`), never a Solana "
+          "default: an 0x token is EVM, a base58 mint is Solana",
+          chains, ["base", "solana", "base"])
+    pulse.reset_for_tests()
 
 
 if __name__ == "__main__":

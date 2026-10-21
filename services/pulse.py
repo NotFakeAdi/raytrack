@@ -50,6 +50,9 @@ KEYS_MAX = 4000
 WARM_WINDOW_S = 86400
 WARM_TRACKED_LIMIT = 600
 WARM_ALERTS_LIMIT = 300
+#: Stored watch alerts of one wallet, token, kind and size this close
+#: together are one sighting's rooms (see `_warm_alerts`).
+WARM_SAME_SIGHTING_S = 300
 #: The good-roster set, refreshed in the GET's thread at most this often.
 GOOD_TTL_S = 300
 GOOD_MAX = 20000
@@ -684,7 +687,7 @@ def _warm_alerts(since: int, until: int) -> tuple[list, bool]:
     replay of a dormant wallet's top-up woke it again."""
     from data import engine
     rows = engine.query(
-        "SELECT a.id AS id, a.watch_event_id AS weid, a.chain AS chain, "
+        "SELECT a.id AS id, a.chain AS chain, "
         "a.token AS token, a.symbol AS symbol, a.triggered_at AS ts, "
         "a.trigger_price AS price, a.trigger_mcap AS mcap, a.payload AS "
         "payload, w.wallet AS wallet, w.labels AS labels, w.buy_usd AS "
@@ -697,13 +700,24 @@ def _warm_alerts(since: int, until: int) -> tuple[list, bool]:
         "ORDER BY a.triggered_at DESC LIMIT ?",
         (since, until, WARM_ALERTS_LIMIT))
     out: dict = {}
+    # One sighting reaches every room watching the token, one `alerts` row
+    # each -- and only the FIRST room's row carries the watch event's id
+    # (`record_watch_event` is ON CONFLICT DO NOTHING; the next room's id is
+    # NULL, or on SQLite a stale lastrowid), so keyed on it a two-room
+    # sighting replayed as two events. The rooms' rows of one sighting are
+    # the same wallet, token, kind and size within minutes of each other.
+    near: dict = {}
     for r in rows:
-        ident = r.get("weid") or f"{r['token']}:{r.get('wallet')}:{r['ts'] // 60}"
-        key = f"watch:{r['chain']}:record:{ident}"
-        if key in out:
-            continue
         payload = _decode(r.get("payload"))
         payload = payload if isinstance(payload, dict) else {}
+        same = (r["chain"], r["token"], r.get("wallet"),
+                payload.get("kind") == "dca", _num(r.get("buy_usd")))
+        ts = int(_num(r.get("ts")) or 0)
+        prev = near.get(same)
+        near[same] = ts
+        if prev is not None and prev - ts <= WARM_SAME_SIGHTING_S:
+            continue
+        key = f"watch:{r['chain']}:record:{r['token']}:{r.get('wallet')}:{ts}"
         reasons = [str(x) for x in (payload.get("reasons") or [])[:2]]
         labels = _decode(r.get("labels"))
         labels = [str(x) for x in labels] if isinstance(labels, list) else []

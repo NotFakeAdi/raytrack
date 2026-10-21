@@ -9277,18 +9277,28 @@ def test_a_base_watch_does_not_reach_the_solana_webhook():
     from audit import watch
 
     soon = _time.time() + 3600
-    watch._db = {"tokens": {
-        "SOLMINT": {"chain": "solana", "pool": "solpool", "pools": ["solpool"],
-                    "chats": {"-1": {"until": soon, "at": 0}}},
-        "0xabc": {"chain": "base", "pool": "0xpool", "pools": ["0xpool"],
-                  "quote": "0xweth", "chats": {"-1": {"until": soon, "at": 0}}}}}
-    watch._save = lambda force=True: None
+    # Put back afterwards: left patched, `_save` read as a lambda in
+    # test_the_hot_path_does_not_stall_the_loop whenever the shards put
+    # that test after this one.
+    saved = (watch._db, watch._save)
+    try:
+        watch._db = {"tokens": {
+            "SOLMINT": {"chain": "solana", "pool": "solpool",
+                        "pools": ["solpool"],
+                        "chats": {"-1": {"until": soon, "at": 0}}},
+            "0xabc": {"chain": "base", "pool": "0xpool", "pools": ["0xpool"],
+                      "quote": "0xweth",
+                      "chats": {"-1": {"until": soon, "at": 0}}}}}
+        watch._save = lambda force=True: None
 
-    check("only Solana addresses are handed to Helius",
-          watch.pools(), ["SOLMINT", "solpool"])
-    check("and the mint is one of them, so a fill that crosses no pool "
-          "still arrives", "SOLMINT" in watch.pools(), True)
-    check("and the Base one is what the poller reads", watch.base_mints(), ["0xabc"])
+        check("only Solana addresses are handed to Helius",
+              watch.pools(), ["SOLMINT", "solpool"])
+        check("and the mint is one of them, so a fill that crosses no pool "
+              "still arrives", "SOLMINT" in watch.pools(), True)
+        check("and the Base one is what the poller reads", watch.base_mints(),
+              ["0xabc"])
+    finally:
+        watch._db, watch._save = saved
 
     src = inspect.getsource(watch.backfill_pools)
     # `entry_chain` (the one helper over the entry): a chainless registry
@@ -9404,6 +9414,18 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
     from audit import render, watch
     from audit import command as ac
 
+    # Put back in `finally`, whatever raises: left patched, `_save` read as a
+    # lambda in test_the_hot_path_does_not_stall_the_loop when a shard ran
+    # this first (the release review: restored on the last line only, a
+    # failure part way leaked it again).
+    saved = (watch._db, watch._save)
+    try:
+        _dormant_buyers_listed(watch, render, ac, asyncio, _time)
+    finally:
+        watch._db, watch._save = saved
+
+
+def _dormant_buyers_listed(watch, render, ac, asyncio, _time):
     CHAT = -100777
     now = int(_time.time())
     MINT = "A13oRB9FFaiUjfi6LdCg6p9ka1u8SfGkUFs4SKvPpump"
@@ -12779,6 +12801,1205 @@ def test_a_fourteen_thousand_dollar_buy_is_not_sixty_six_cents():
                    {"mint": watch.WSOL, "fromUserAccount": "pool",
                     "toUserAccount": "seller", "tokenAmount": 9}]}, {"M"})],
           [])
+
+
+# The owner's $FTR report (2026-10-20): a DFlow `Swap2WithDestination` the
+# dormant-list wallet signed and paid for in CASH, with the token delivered
+# to ANOTHER wallet (an LWP6oA... address; the rest of it stands in here, on
+# the ed25519 curve as any wallet's key is). The pools and DFlow's route
+# account are program-derived addresses -- off the curve -- as they are on
+# chain. Shaped as Helius's enhanced parser delivers it: transfers between
+# owners, net balance changes on each TOKEN account, the payer's lamports
+# (fee, priority fee, and the rent for the recipient's new token account).
+_FTR = "DFMt2FyLpB6ekPNAzVErLXgpSnJ9CRf1VnxBAkTLpump"
+_FTR_PAYER = "AuHRSvaexiR7CJHjDYhBgVfEcbpd4bJ1GbyEQfLkxCDE"
+_FTR_TO = "LWP6oArWpiuMEX4iwsY6A3MZE5GU6cFhjaEA43B8ppJ"
+_FTR_SECOND = "HtSBXGMDaDxtvXtxjHxtRPXHbSEbxbBdpMBHZMTyBZoq"
+_FTR_CASH = "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH"
+_FTR_POOL = "wi8QaEeXPBgmiqzJ86mqqF3QpT46CynEbuxVcyVs3JP"      # PumpSwap pool
+_FTR_CASH_POOL = "J3bF73QArHLTVwdyUqK1fskHnnfiUwApPkyTX4qxvxFq"  # CASH/SOL pool
+_FTR_ROUTE = "4pDQxJtkHpsjntLvgkPByr7uUyX4Yx5ep818nNzoWvHs"     # DFlow's route PDA
+_FTR_TS = 1792506720                                            # 2026-10-20
+
+
+def _ftr_destination_swap(deliver=None, cash=2500.0, source=_FTR_POOL,
+                          tx_type="SWAP"):
+    """One delivered swap. `deliver` is [(owner, FTR qty)]; `cash` is what
+    the payer spends (0: nothing but the fee and the rent); `source` is who
+    the FTR leaves (the pool, or a wallet for a relayed transfer)."""
+    wsol = "So11111111111111111111111111111111111111112"
+    deliver = [(_FTR_TO, 6_412_885.442171)] if deliver is None else deliver
+    ata = {_FTR_TO: "4qZpX9wRt3YmKc6HbN7sVdJ2gLe5aU8yT1oW4iSnBzK",
+           _FTR_SECOND: "7sVdJ4gLe2aU9yT1oW7iTnBzMqZpX6wRt5YmKc3HbN8",
+           _FTR_ROUTE: "9pQzX4wRt7YmKc2HbN8sVdJ5gLe3aU6yT1oW9iMnBzG",
+           "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1":
+               "8kHnR2wPq5ZtXm9YcVb3sLdJ6fGu7aE4yT1oW2iNpQzD"}
+
+    def move(mint, amount, frm, to, dec):
+        # The FTR lands in a token account this transaction CREATED (its
+        # rent is the payer's); every other account already existed.
+        new = mint == _FTR and to in ata
+        to_acct = ata[to] if new else f"{to[:20]}{mint[:24]}"
+        return ({"mint": mint, "tokenAmount": amount, "tokenStandard": "Fungible",
+                 "fromUserAccount": frm, "toUserAccount": to,
+                 "fromTokenAccount": f"{frm[:20]}{mint[:24]}",
+                 "toTokenAccount": to_acct},
+                {"account": to_acct,
+                 "nativeBalanceChange": 2_039_280 if new else 0,
+                 "tokenBalanceChanges": [{
+                     "userAccount": to, "mint": mint, "tokenAccount": to_acct,
+                     "rawTokenAmount": {"tokenAmount": str(round(amount * 10 ** dec)),
+                                        "decimals": dec}}]},
+                {"account": f"{frm[:20]}{mint[:24]}", "nativeBalanceChange": 0,
+                 "tokenBalanceChanges": [{
+                     "userAccount": frm, "mint": mint,
+                     "tokenAccount": f"{frm[:20]}{mint[:24]}",
+                     "rawTokenAmount": {"tokenAmount": str(-round(amount * 10 ** dec)),
+                                        "decimals": dec}}]})
+
+    legs = []
+    if cash:
+        legs += [move(_FTR_CASH, cash, _FTR_PAYER, _FTR_CASH_POOL, 6),
+                 move(wsol, 13.112441, _FTR_CASH_POOL, _FTR_ROUTE, 9),
+                 move(wsol, 13.112441, _FTR_ROUTE, source, 9)]
+    legs += [move(_FTR, qty, source, owner, 6) for owner, qty in deliver]
+    accounts = [{"account": _FTR_PAYER, "nativeBalanceChange": -2_149_280,
+                 "tokenBalanceChanges": []}]
+    accounts += [{"account": owner, "nativeBalanceChange": 0,
+                  "tokenBalanceChanges": []} for owner, _ in deliver]
+    for _, to_acct, from_acct in legs:
+        accounts += [to_acct, from_acct]
+    return {
+        "signature": ("5hFtrDestSwap2WithDestinationCashPaidLWP6oA"
+                      "x9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPcash1"),
+        "timestamp": _FTR_TS, "slot": 371_204_118, "fee": 110_000,
+        "feePayer": _FTR_PAYER, "type": tx_type, "source": "DFLOW",
+        "description": "", "transactionError": None,
+        "nativeTransfers": [{"fromUserAccount": _FTR_PAYER,
+                             "toUserAccount": ata.get(o, o),
+                             "amount": 2_039_280} for o, _ in deliver],
+        "tokenTransfers": [t for t, _, _ in legs],
+        "accountData": accounts,
+        "instructions": [
+            {"programId": "ComputeBudget111111111111111111111111111111",
+             "accounts": [], "data": "3", "innerInstructions": []},
+            {"programId": "DF1ow4tspfHX9JwWJsAb9epbkA8hmpSEAtxXy1V27QBH",
+             "accounts": [_FTR_PAYER, ata[_FTR_TO]], "data": "Swap2",
+             "innerInstructions": [
+                 {"programId": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"},
+                 {"programId": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"},
+                 {"programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"},
+                 {"programId": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"}]}],
+        "events": {}}
+
+
+def test_owner_ftr_destination_swap_credits_the_paying_wallet():
+    """Owner, 2026-10-20: token DFMt2...pump ($FTR). "A dormant wallet on
+    the watchlist, AuHRS..., bought, and no alert came."
+
+    It signs DFlow `Swap2WithDestination` swaps, pays in CASH, and the FTR
+    is DELIVERED TO A DIFFERENT WALLET. Both buy readers asked who ended up
+    HOLDING the token: the watch path saw the recipient receive without
+    paying (a transfer) and the payer pay without receiving (nothing), the
+    tracked parser the same, so nobody was credited and nothing alerted.
+    The buy is now the PAYER's, carrying the recipient, and every card says
+    where the tokens went. (Separately the wallet traded on 10-14 and
+    10-15, so the dormancy rule -- unchanged, the owner's decision -- does
+    not call it dormant; the judge below alerts it on worth instead.)
+    """
+    import asyncio, inspect, time as _time
+    import app
+    import alerts
+    import flows
+    from audit import cardkit, render, watch
+
+    tx = _ftr_destination_swap()
+
+    # The ONE decision, read by both paths.
+    dest = flows.destination_buy(tx)
+    check("the paying signer is the buyer, the other wallet the recipient",
+          (dest or {}).get("payer"), _FTR_PAYER)
+    check("the recipient is named", (dest or {}).get("recipient"), _FTR_TO)
+    check("of the token that was delivered, all of it",
+          ((dest or {}).get("mint"), (dest or {}).get("qty")),
+          (_FTR, 6_412_885.442171))
+    check("CASH is a stablecoin: sized in dollars from where the payer ended "
+          "up, never the fee and rent it left in SOL",
+          ((dest or {}).get("usd_quote"), (dest or {}).get("quote_stable"),
+           (dest or {}).get("unpriced")), (2500.0, "CASH", False))
+
+    # The watch path, through the real webhook entry (`app.watch_buys` ->
+    # `watch.buys` -> `watch.judge` -> the card), every provider stubbed.
+    legs = watch.buys(tx, {_FTR})
+    check("the watch path credits the payer, once, and never the recipient",
+          [(lg["wallet"], lg.get("recipient")) for lg in legs],
+          [(_FTR_PAYER, _FTR_TO)])
+    check("sized in CASH dollars", (legs[0]["usd"], legs[0]["unpriced"]),
+          (2500.0, False))
+
+    now = int(_time.time())
+    w = {"usdKnown": True, "usdTotal": 312_000.0, "positionCount": 9,
+         "positions": [], "firstTxTs": _FTR_TS - 400 * 86400, "txCount": 900,
+         # Active on 10-14 and 10-15: five days before, not dormant.
+         "recentTs": [_FTR_TS - 5 * 86400 - 3600 * i for i in range(20)]}
+    histories, walks, sent = [], [], []
+
+    class _NoHelius:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    async def _history(owner, mint, before_ts):
+        histories.append(owner)
+        return 0
+
+    async def _walk(*a, **k):
+        walks.append(a)
+        return None
+
+    async def _snap(client, mint):
+        return {"mcap": 390_000.0, "price": 0.00039, "liquidity": 61_000.0}
+
+    async def _sol_price(client):
+        return 190.0
+
+    async def _tg(client, method, **kw):
+        sent.append(kw)
+        # Accepted, so the alert is recorded as `app.watch_buys` records it.
+        return {"ok": True, "result": {"message_id": 501}}
+
+    _fresh_store()
+    from data import engine
+    from data import record as _rec
+    saved = (watch._db, watch._save, watch.flags.is_quiet, watch.flags.get,
+             watch._may_look_up, watch.Helius, watch.SolanaAdapter,
+             watch.store.get_wallet, watch.store.put_wallet,
+             watch.store.get_gmgn, watch._token_snapshot, watch.token_history,
+             watch.token_position, app.enrich.sol_price, app._enrich,
+             app._alert_send_kw, app.commands.tg, _rec.ON_ALERT)
+    try:
+        _rec.ON_ALERT = None
+        watch._db = {"tokens": {_FTR: {
+            "chain": "solana", "symbol": "FTR", "lookups": [], "alerted": {},
+            "chats": {"77": {"until": now + 3600}}}}}
+        watch._save = lambda force=True: None
+        watch.flags.is_quiet = lambda wallet: False
+        watch.flags.get = lambda wallet: None
+        watch._may_look_up = lambda entry, usd: True
+        watch.Helius = _NoHelius
+        watch.SolanaAdapter = lambda h: None
+        watch.store.get_wallet = lambda wallet, *a, **k: dict(w)
+        watch.store.put_wallet = lambda *a, **k: None
+        watch.store.get_gmgn = lambda wallet: {}
+        watch._token_snapshot = _snap
+        watch.token_history = _history
+        watch.token_position = _walk
+        app.enrich.sol_price = _sol_price
+        app._enrich = lambda hit: {}
+        app._alert_send_kw = lambda hit, chat_id: {}
+        app.commands.tg = _tg
+
+        asyncio.run(app.watch_buys(tx))
+        check("the history is read where the tokens are -- the payer holds "
+              "no account for them, and that read was None every time",
+              histories, [_FTR_TO])
+        check("no position is walked under the payer's name", walks, [])
+        card = sent[0]["text"] if sent else ""
+        check("the card went out", len(sent), 1)
+        check("it names the payer as the buyer",
+              cardkit.short(_FTR_PAYER) in card, True)
+        check("and says the tokens were sent to that wallet",
+              f"{render.SENT_TO} <b><a href=" in card
+              and cardkit.short(_FTR_TO) in card, True)
+        check("the recipient's account had nothing before: new holder",
+              "new holder" in card, True)
+        check("and never claims a first buy it cannot verify for the payer",
+              "first buy" in card, False)
+        event = engine.one("SELECT wallet, payload FROM watch_events") or {}
+        check("the stored event is the payer's and keeps where the tokens went",
+              (event.get("wallet"),
+               (engine.decode(event.get("payload")) or {}).get("sent_to")),
+              (_FTR_PAYER, _FTR_TO))
+        check("the stored trade is the payer's buy, and no one else's",
+              [(r["wallet"], r["side"], r["qty"]) for r in engine.query(
+                  "SELECT wallet, side, qty FROM trades WHERE token=?",
+                  (_FTR,))],
+              [(_FTR_PAYER, "buy", 6_412_885.442171)])
+        # test_owner_watchlist_a_delivered_buy_closes_the_payers_bag: the
+        # watch record keeps the recipient too, so the payer's ledger bag
+        # closes again -- it never held these tokens.
+        from services import wallet_ledger as _WL
+        check("the watch record keeps where the tokens went, and the payer's "
+              "ledger bag is closed after it",
+              (engine.scalar("SELECT recipient FROM trades WHERE token=?",
+                             (_FTR,)),
+               (_WL.bag_around(_FTR_PAYER, _FTR, tx["signature"])
+                or {}).get("after", {}).get("qty")), (_FTR_TO, 0.0))
+
+        # A top-up delivered to the same wallet carries it too.
+        rec = watch._db["tokens"][_FTR]["alerted"][_FTR_PAYER]
+        # The second review: the alerted rec keeps where the tokens went, so
+        # the top-up walk and the sleeper row know (written by the judge's
+        # own call, not seeded here).
+        check("the alerted rec keeps the recipient", rec.get("recipient"),
+              _FTR_TO)
+        watch._hold(rec, 600.0, {**legs[0], "ts": _FTR_TS + 60})
+        note = asyncio.run(watch._note(None, _FTR, _FTR_PAYER))
+        check("a delivered top-up walks no position under the payer's name",
+              walks, [])
+        check("a top-up names the wallet its clips went to",
+              (note or {}).get("recipient"), _FTR_TO)
+        check("and its card says so",
+              cardkit.short(_FTR_TO) in render.alert_card(note or {}), True)
+        mixed = {}
+        watch._hold(mixed, 600.0, {**legs[0], "ts": _FTR_TS})
+        watch._hold(mixed, 600.0, {**legs[0], "recipient": None,
+                                   "ts": _FTR_TS + 9})
+        check("clips sent to different places name none",
+              mixed.get("pendingSentTo"), False)
+    finally:
+        (watch._db, watch._save, watch.flags.is_quiet, watch.flags.get,
+         watch._may_look_up, watch.Helius, watch.SolanaAdapter,
+         watch.store.get_wallet, watch.store.put_wallet,
+         watch.store.get_gmgn, watch._token_snapshot, watch.token_history,
+         watch.token_position, app.enrich.sol_price, app._enrich,
+         app._alert_send_kw, app.commands.tg, _rec.ON_ALERT) = saved
+    check("the doubles are put back", watch.token_history is saved[11], True)
+
+    # The tracked path and every history backfill: `flows.read`.
+    read = flows.read(tx, {_FTR_PAYER, _FTR_TO})
+    buys = [lg for lg in read["legs"] if lg["side"] == "buy"]
+    check("a tracked payer gets the buy, carrying the recipient",
+          [(lg["wallet"], lg["mint"], lg["qty"], lg.get("recipient"))
+           for lg in buys], [(_FTR_PAYER, _FTR, 6_412_885.442171, _FTR_TO)])
+    check("paid 2.5k CASH, named as CASH",
+          (buys[0]["usd_quote"], buys[0]["quote_stable"]), (2500.0, "CASH"))
+    usd, basis = flows.value_leg(buys[0], 190.0)
+    # The release review (2026-10-21): the fee and the recipient's rent are
+    # not what the token cost (`flows._destination_payment`).
+    check("valued by the one rule: the CASH alone -- the fee and the "
+          "recipient's rent in SOL are not the price",
+          (round(usd, 2), basis), (2500.0, "stablecoin"))
+    check("a tracked recipient is NOT a buyer: a token transfer is not a trade",
+          [lg for lg in read["legs"] if lg["wallet"] == _FTR_TO], [])
+    row = next((t for t in read["transfers"] if t["wallet"] == _FTR_TO), {})
+    check("it is a transfer in, whose origin is now known",
+          (row.get("kind"), _FTR_PAYER in str(row.get("why"))),
+          ("transfer_in", True))
+    check("and the payer's CASH is a payment, not a funding edge",
+          [f for f in read["funding"] if f.get("asset") == "CASH"], [])
+
+    # The tracked trade card, and the caller that hands it the recipient.
+    card = alerts.buy_card(_FTR_PAYER, {"mint": _FTR, "symbol": "FTR"},
+                           buys[0]["sol"], 2500.0, buys[0]["qty"], "DFlow",
+                           {}, 0.0, None, 190.0, verdict={},
+                           stable=2500.0, stable_sym="CASH",
+                           recipient=_FTR_TO)
+    check("the tracked buy card says where the tokens went",
+          f"✊ {render.SENT_TO} " in card and cardkit.short(_FTR_TO) in card,
+          True)
+    check("and not that the buyer's balance is unread",
+          "balance unread" in card, False)
+    src = inspect.getsource(app.evaluate)
+    check("app.evaluate hands the leg's recipient to the card",
+          'recipient=leg.get("recipient")' in src, True)
+    check("and reads no balance for a buy that is not in it",
+          'None if leg.get("recipient")' in src, True)
+
+    # A plain CASH buy -- the payer receives -- is a priced buy too now.
+    direct = _ftr_destination_swap(deliver=[(_FTR_PAYER, 6_412_885.442171)])
+    leg = flows.legs(direct, {_FTR_PAYER})[0]
+    check("a CASH-paid buy into the payer is sized in dollars",
+          (leg["usd_quote"], leg["quote_stable"], leg.get("recipient")),
+          (2500.0, "CASH", None))
+    check("and is no destination buy", flows.destination_buy(direct), None)
+
+
+def test_owner_ftr_destination_swap_stays_silent_when_unclear():
+    """The $FTR fix credits a delivered swap to its payer ONLY when it is
+    unambiguous. Anything less stays exactly as before -- no buy for
+    anyone: a pool or program-owned account as the "recipient" (a route's
+    own leg, not a wallet), two recipients (one payment, two buys nobody
+    can size apart), or no spend (a relayed transfer whose fee payer paid
+    only the fee and the rent)."""
+    import flows
+    from audit import watch
+
+    def silent(label, tx):
+        check(f"{label}: no destination buy", flows.destination_buy(tx), None)
+        check(f"{label}: the watch path credits nobody",
+              watch.buys(tx, {_FTR}), [])
+        check(f"{label}: the tracked parser credits nobody",
+              flows.read(tx, {_FTR_PAYER, _FTR_TO, _FTR_SECOND})["legs"], [])
+
+    silent("a program-owned account (DFlow's route PDA)",
+           _ftr_destination_swap(deliver=[(_FTR_ROUTE, 6_412_885.442171)]))
+    silent("an AMM authority",
+           _ftr_destination_swap(deliver=[(
+               "5Q544fKrFoe6tsEbD7S8EmxGTJYAKtTVhAW5Q5pge4j1",
+               6_412_885.442171)]))
+    silent("two recipients",
+           _ftr_destination_swap(deliver=[(_FTR_TO, 4_000_000.0),
+                                          (_FTR_SECOND, 2_412_885.442171)]))
+    silent("no spend: a wallet's tokens relayed, the payer paid fee and rent",
+           _ftr_destination_swap(cash=0, source=_FTR_SECOND,
+                                 tx_type="UNKNOWN"))
+    silent("a plain TRANSFER, whatever was paid",
+           _ftr_destination_swap(tx_type="TRANSFER"))
+    check("the curve test: a signer is a key, a PDA is not",
+          (flows._on_curve(_FTR_PAYER), flows._on_curve(_FTR_POOL),
+           flows._on_curve("POOL")), (True, False, None))
+
+
+# ---- the owner's "watchlist is rigged" report (2026-10-21) ----
+#
+# THE REAL $FTR BUY. Signature 5cuoD7...fts, slot 458,090,173: read from the
+# public Solana RPC (`getTransaction`, jsonParsed, no key) on 2026-10-21 and
+# converted to Helius's enhanced shape by the rules Helius documents --
+# one tokenTransfer per SPL transfer, user accounts are the token accounts'
+# OWNERS, nativeTransfers are system transfers and createAccount, and
+# accountData carries every account's lamport change and each token
+# account's net change under its owner. LIMITATION: Helius's own delivery of
+# it was not fetched (no key here), so fields Helius adds beyond those
+# (`events`, `description`) are absent. What it shows: it is a Jupiter
+# RouteV2 for Phantom, not DFlow -- AuHRS... pays 3,901.22 CASH (Phantom's
+# 33.16 fee included), CASH -> USDC (Orca) -> SOL (Tessera) -> FTR
+# (PumpSwap), the FTR lands in AuHRS's OWN new token account and is moved on
+# to LWP6oA's in the same transaction (the payer nets zero FTR), and the
+# payer's lamports went only to the fee and the rent of three accounts it
+# opened (USDC and FTR token accounts, PumpSwap's per-user account).
+_FTR_REAL_SIG = ("5cuoD7CKh2zmZfar5GBRpWD6dCvNCTuKRTai55UH5KLmS46AtHGRHN1QMES"
+                 "wyhMK4N5uahURpfoic9MKfTUERfts")
+_FTR_REAL_TO = "LWP6oAEQYcHpYqPf55gFgfo4e6XvXqt5s8miYLHNqCN"
+_FTR_REAL_POOL = "Fk5MuGv2H3Qpt6AxdhS2KHgDL2os424BvfEoqFNTdv9Y"  # PumpSwap (PDA)
+_FTR_REAL_QTY = 1_287_248.198765
+_FTR_REAL_CASH = 3901.222141
+_FTR_PHANTOM_FEE = "8psNvWTrdNTiVRNzAgsou9kETXNJm2SXZyaKuJraVRtf"  # on the curve
+
+
+def _ftr_real(*, fees=(), to_recipient_sol=0, to_recipient_cash=0.0):
+    """The real buy, as Helius would deliver it. Variants for the review:
+    `fees` = [(owner, token account, FTR qty)] taken out of the delivery --
+    a platform fee or route dust kept in the OUTPUT token, in a token
+    account the payer pays the rent for (the real one took its fees in CASH
+    and wSOL); `to_recipient_sol` (lamports) / `to_recipient_cash` -- value
+    the payer ALSO handed the recipient in the same transaction."""
+    W, U, C = ("So11111111111111111111111111111111111111112",
+               "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", _FTR_CASH)
+    P, POOL, TO = _FTR_PAYER, _FTR_REAL_POOL, _FTR_REAL_TO
+    ORCA = "3wijQvPKm6jHQrAkfPpok5o8WjCWPm1DGG17NmeW8q1w"
+    TESS = "8ekCy2jHHUbW2yeNGFWYJT9Hm9FW7SvZcZK66dSZCDiF"
+    PUMPFEE = "3BpXnfJaUTiwXnJNe7Ej1rcbzqTTQUvLShZaWazebsVR"
+    cash_acct = "YmTmZgsc3Rw8VGev1Rruy2TCV6xykSGxUtJVJoTXGcA"   # AuHRS's CASH
+    usdc_acct = "5ZB9w1LY5E43MZqg8iTq2BuJMghXsKBU9Xv8n9bUe92H"   # opened here
+    ftr_acct = "4H1S6Po2LcdLCYTuYbwbZhh2S95JozFXk1wZvmkmxVZS"    # opened here
+    wsol_acct = "5Q5PCTfubRMYoCjdjYN5UKDzX1Jem4DyPT11phVbH22"   # opened, closed
+
+    def tt(fa, ta, fu, tu, amount, mint):
+        return {"fromTokenAccount": fa, "toTokenAccount": ta,
+                "fromUserAccount": fu, "toUserAccount": tu,
+                "tokenAmount": amount, "mint": mint,
+                "tokenStandard": "Fungible"}
+
+    def ad(account, native=0, owner=None, raw=0, dec=0, mint=None):
+        tbc = ([{"userAccount": owner, "tokenAccount": account, "mint": mint,
+                 "rawTokenAmount": {"tokenAmount": str(raw), "decimals": dec}}]
+               if owner else [])
+        return {"account": account, "nativeBalanceChange": native,
+                "tokenBalanceChanges": tbc}
+
+    fee_qty = sum(q for _, _, q in fees)
+    delivered = round(_FTR_REAL_QTY - fee_qty, 6)
+    spent_cash = round(_FTR_REAL_CASH + to_recipient_cash, 6)
+    payer_native = -4_359_497 - 2_039_280 * len(fees) - to_recipient_sol
+    transfers = [
+        tt(cash_acct, "8MSJ32fi3d673ASnEUFU9pWZcjP2a3BPM5116VEmLEtz", P, ORCA,
+           3868.061753, C),
+        tt("Cu5gFQeLBHto2xHewZao834UkzFtJhpS7ZASHQZaUQuT", usdc_acct, ORCA, P,
+           3866.906528, U),
+        tt(usdc_acct, "9t4P5wMwfFkyn92Z7hf463qYKEZf8ERVZsGBEPNp8uJx", P, TESS,
+           3866.906528, U),
+        tt("5pVN5XZB8cYBjNLFrsBCPWkCQBan5K5Mq2dWGzwPgGJV", wsol_acct, TESS, P,
+           37.234108822, W),
+        tt("338sm25KF31hHkijAm62w1kj6xtS1j1Gwsr2VkUWRqa7", ftr_acct, POOL, P,
+           _FTR_REAL_QTY, _FTR),
+        tt(wsol_acct, "CgkndCXDNXMdiY3K4SUTUG6Q1LCthZcBzJeW3XNxDPuP", P, POOL,
+           37.224874172, W),
+        tt(wsol_acct, "6rVkF4HSgy1jrnC3HogfRgPHrq4CtLg5f11URpsC4i9D", P,
+           PUMPFEE, 0.00923465, W),
+        tt(cash_acct, "8ZjzUhmxDREvwhYfoGYsfsvhLHoKy2BLA5iLCm1GZGVT", P,
+           _FTR_PHANTOM_FEE, 33.160388, C),
+        tt(ftr_acct, "EHukein43CxXDf1drdgRNCareRBBVuNBuB3TrjWmAiAr", P, TO,
+           delivered, _FTR)]
+    transfers += [tt(ftr_acct, acct, P, owner, q, _FTR)
+                  for owner, acct, q in fees]
+    accounts = [
+        ad(P, payer_native),
+        ad("EHukein43CxXDf1drdgRNCareRBBVuNBuB3TrjWmAiAr", 0, TO,
+           round(delivered * 1e6), 6, _FTR),
+        ad(usdc_acct, 1_488_440), ad(ftr_acct, 1_513_840),
+        ad(cash_acct, 0, P, -round(spent_cash * 1e6), 6, C),
+        ad("8ZjzUhmxDREvwhYfoGYsfsvhLHoKy2BLA5iLCm1GZGVT", 0, _FTR_PHANTOM_FEE,
+           33_160_388, 6, C),
+        ad("CbohLjE8CqUuEY1i8Jqg5vuACKTdXhRWTsv4PpGAkcPa", 1_346_200),
+        ad("8MSJ32fi3d673ASnEUFU9pWZcjP2a3BPM5116VEmLEtz", 0, ORCA,
+           3_868_061_753, 6, C),
+        ad("Cu5gFQeLBHto2xHewZao834UkzFtJhpS7ZASHQZaUQuT", 0, ORCA,
+           -3_866_906_528, 6, U),
+        ad("338sm25KF31hHkijAm62w1kj6xtS1j1Gwsr2VkUWRqa7", 0, POOL,
+           -1_287_248_198_765, 6, _FTR),
+        ad("CgkndCXDNXMdiY3K4SUTUG6Q1LCthZcBzJeW3XNxDPuP", 37_224_874_172,
+           POOL, 37_224_874_172, 9, W),
+        ad("6rVkF4HSgy1jrnC3HogfRgPHrq4CtLg5f11URpsC4i9D", 9_234_650,
+           PUMPFEE, 9_234_650, 9, W),
+        ad("5pVN5XZB8cYBjNLFrsBCPWkCQBan5K5Mq2dWGzwPgGJV", -37_234_108_822,
+           TESS, -37_234_108_822, 9, W),
+        ad("9t4P5wMwfFkyn92Z7hf463qYKEZf8ERVZsGBEPNp8uJx", 0, TESS,
+           3_866_906_528, 6, U)]
+    accounts += [ad(acct, 2_039_280, owner, round(q * 1e6), 6, _FTR)
+                 for owner, acct, q in fees]
+    natives = [{"fromUserAccount": P, "toUserAccount": a, "amount": n}
+               for a, n in ((usdc_acct, 1_488_440), (ftr_acct, 1_513_840),
+                            (wsol_acct, 1_488_440),
+                            ("CbohLjE8CqUuEY1i8Jqg5vuACKTdXhRWTsv4PpGAkcPa",
+                             1_346_200))]
+    natives += [{"fromUserAccount": P, "toUserAccount": acct,
+                 "amount": 2_039_280} for _, acct, _ in fees]
+    if to_recipient_sol:
+        natives.append({"fromUserAccount": P, "toUserAccount": TO,
+                        "amount": to_recipient_sol})
+        accounts.append(ad(TO, to_recipient_sol))
+    if to_recipient_cash:
+        to_cash = "LWP6oACashAccount1111111111111111111111111"
+        transfers.append(tt(cash_acct, to_cash, P, TO, to_recipient_cash, C))
+        accounts.append(ad(to_cash, 0, TO, round(to_recipient_cash * 1e6), 6,
+                           C))
+    jup = "JUP6LkbZbjS1jKKwapdHNy74zcZ3tLUZoi5QNyVTaV4"
+    return {
+        "signature": _FTR_REAL_SIG, "timestamp": 1792251739,
+        "slot": 458_090_173, "fee": 11_017, "feePayer": P, "type": "SWAP",
+        "source": "JUPITER", "transactionError": None,
+        "nativeTransfers": natives, "tokenTransfers": transfers,
+        "accountData": accounts,
+        "instructions": [
+            {"programId": "ComputeBudget111111111111111111111111111111",
+             "innerInstructions": []},
+            {"programId": "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+             "innerInstructions": [
+                 {"programId": "11111111111111111111111111111111"}]},
+            {"programId": jup, "innerInstructions": [
+                {"programId": "whirLbMiicVdio4qvUfM5KAg6Ct8VwpYzGff3uctyCc"},
+                {"programId": "TessVdML9pBGgG9yGks7o4HewRaXVAMuoVj4x83GLQH"},
+                {"programId": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"},
+                {"programId": "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"},
+                {"programId": jup}]},
+            {"programId": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+             "innerInstructions": []}]}
+
+
+def test_owner_watchlist_the_real_ftr_buy_is_the_payers_delivered_buy():
+    """The real $FTR transaction (`_ftr_real`), never parsed before: the
+    first fix was built on a hand-made DFlow shape. Read here it credits the
+    payer, sized from the CASH alone, and names LWP6oA... as where the
+    tokens went -- through the ONE decision both readers share. And a
+    platform fee or route dust keeping a little of the TOKEN (two more
+    accounts that gained it) no longer reads as "two recipients"."""
+    import flows
+    from audit import watch
+
+    tx = _ftr_real()
+    dest = flows.destination_buy(tx)
+    check("the real buy is the payer's, delivered to LWP6oA...",
+          ((dest or {}).get("payer"), (dest or {}).get("recipient"),
+           (dest or {}).get("mint"), (dest or {}).get("qty")),
+          (_FTR_PAYER, _FTR_REAL_TO, _FTR, _FTR_REAL_QTY))
+    check("sized from the CASH it spent (Phantom's fee included), never "
+          "the fee and the rent of the three accounts it opened",
+          (round((dest or {}).get("usd_quote") or 0, 6),
+           (dest or {}).get("sol"), (dest or {}).get("quote_stable"),
+           (dest or {}).get("unpriced")), (_FTR_REAL_CASH, 0.0, "CASH", False))
+    check("the payer's lamports really did go past the old 0.003 SOL floor "
+          "-- all of it fee and rent",
+          flows.native_change(tx)[_FTR_PAYER] < -flows.MIN_TRADE_SOL, True)
+    legs = watch.buys(tx, {_FTR})
+    check("the watch path: one leg, the payer's, carrying the recipient",
+          [(lg["wallet"], lg["qty"], lg["usd"], lg["sol"], lg.get("recipient"))
+           for lg in legs],
+          [(_FTR_PAYER, _FTR_REAL_QTY, 3901.22, 0.0, _FTR_REAL_TO)])
+    read = flows.read(tx, {_FTR_PAYER, _FTR_REAL_TO})
+    check("the tracked parser: the payer's buy and the recipient's transfer in",
+          ([(lg["wallet"], lg["side"], lg.get("recipient"))
+            for lg in read["legs"]],
+           [(t["wallet"], t["kind"]) for t in read["transfers"]]),
+          ([(_FTR_PAYER, "buy", _FTR_REAL_TO)],
+           [(_FTR_REAL_TO, "transfer_in")]))
+
+    # Fee accounts and route dust keeping a little of the TOKEN.
+    fees = [(_FTR_PHANTOM_FEE, "8psNvFtrFeeAccount11111111111111111111111",
+             12_872.481988),                       # 1% to a wallet on the curve
+            (_FTR_ROUTE, "4pDQxFtrDustAccount1111111111111111111111",
+             3_861.744596)]                        # 0.3% left in a route PDA
+    dest = flows.destination_buy(_ftr_real(fees=fees))
+    check("a 1% platform fee and 0.3% route dust in the token: still ONE "
+          "recipient, credited with what IT received",
+          ((dest or {}).get("recipient"), (dest or {}).get("qty")),
+          (_FTR_REAL_TO, round(_FTR_REAL_QTY - 16_734.226584, 6)))
+    check("and the fee accounts' rent is not the price either",
+          ((dest or {}).get("sol"), round((dest or {}).get("usd_quote") or 0, 6)),
+          (0.0, _FTR_REAL_CASH))
+    split = [(_FTR_SECOND, "HtSBXFtrSplitAccount111111111111111111111",
+              514_899.279506)]                     # 40%: a second recipient
+    check("a 60/40 split between two wallets is still unclear: no buy",
+          flows.destination_buy(_ftr_real(fees=split)), None)
+    # The payer's own account passed all of it through: its net is float
+    # residue (~1e-10), which both readers once took for a $3.9k buy.
+    check("and the watch path credits nobody for it -- not the payer's "
+          "float residue either", watch.buys(_ftr_real(fees=split), {_FTR}),
+          [])
+    check("nor does the tracked parser",
+          [lg for lg in flows.read(_ftr_real(fees=split),
+                                   {_FTR_PAYER})["legs"]
+           if lg["mint"] == _FTR], [])
+
+
+def test_owner_watchlist_a_relayed_transfer_is_never_a_buy():
+    """Release review: a relayed TRANSFER could be credited as a buy at
+    almost no cost. The relayer that pays the fee always pays the rent for
+    the recipient's new token account (0.00204 SOL); with a tip on top that
+    passed the 0.003 SOL floor, and the payer was announced as a buyer of
+    tokens a third wallet gave away. Now the payment must be real past the
+    fee, the rent and the tips, AND somebody must have SOLD the token (the
+    accounts that gave it up were paid, or are program-owned)."""
+    import flows
+    from audit import watch
+    tip = "96gYZGLnJYVFmbjzopPSU6QiEV5fGqZNyN9nmNhvrZU5"     # a Jito tip account
+    tx = _ftr_destination_swap(cash=0, source=_FTR_SECOND, tx_type="UNKNOWN")
+    tx["accountData"][0]["nativeBalanceChange"] -= 2_000_000
+    tx["accountData"].append({"account": tip, "nativeBalanceChange": 2_000_000,
+                              "tokenBalanceChanges": []})
+    tx["nativeTransfers"].append({"fromUserAccount": _FTR_PAYER,
+                                  "toUserAccount": tip, "amount": 2_000_000})
+    check("the fixture is the review's case: fee + rent + tip is past the "
+          "old SOL floor",
+          -flows.native_change(tx)[_FTR_PAYER] > flows.MIN_TRADE_SOL, True)
+    check("relayed transfer with a tip: no destination buy",
+          flows.destination_buy(tx), None)
+    check("its payment is nothing once fee, rent and tip are out",
+          flows._destination_payment(
+              tx, _FTR_PAYER, _FTR_TO, {_FTR_SECOND}, flows.token_flow(tx),
+              *flows.balances_of(tx), flows.native_change(tx)),
+          (0.0, 0.0, False, False))
+    check("the watch path credits nobody", watch.buys(tx, {_FTR}), [])
+    check("the tracked parser credits nobody",
+          flows.read(tx, {_FTR_PAYER, _FTR_TO, _FTR_SECOND})["legs"], [])
+
+    # Real money paid, but the token came from a wallet that was paid
+    # nothing: the route kept the SOL. Not a purchase of THAT token.
+    unpaid = _ftr_destination_swap(source=_FTR_SECOND)
+    unpaid["tokenTransfers"] = [t for t in unpaid["tokenTransfers"]
+                                if t.get("toUserAccount") != _FTR_SECOND]
+    check("an unpaid sender: no buy, however much the payer spent elsewhere",
+          flows.destination_buy(unpaid), None)
+    # The same wallet, PAID for it in the same transaction, is a market
+    # maker filling the order from its own wallet (solana-buys.md): a buy.
+    paid = flows.destination_buy(_ftr_destination_swap(source=_FTR_SECOND))
+    check("a market maker's wallet that sold it and was paid: still a buy",
+          ((paid or {}).get("payer"), (paid or {}).get("recipient")),
+          (_FTR_PAYER, _FTR_TO))
+
+
+def test_owner_watchlist_value_sent_to_the_recipient_is_not_the_price():
+    """Release review: SOL the payer sent TO the recipient in the same
+    transaction (gas money, a top-up) was counted as what the token cost.
+    It is excluded -- SOL natively, and stables handed over too."""
+    import flows
+    dest = flows.destination_buy(_ftr_real(to_recipient_sol=2_000_000_000,
+                                           to_recipient_cash=150.0))
+    check("2 SOL and 150 CASH handed to the recipient: the price is still "
+          "the swap's CASH alone",
+          ((dest or {}).get("recipient"), (dest or {}).get("sol"),
+           round((dest or {}).get("usd_quote") or 0, 6)),
+          (_FTR_REAL_TO, 0.0, _FTR_REAL_CASH))
+    # A SOL-paid delivery: the price is what reached the pool.
+    tx = _ftr_destination_swap(cash=0)
+    wsol = "So11111111111111111111111111111111111111112"
+    tx["accountData"][0]["nativeBalanceChange"] -= 3_000_000_000 + 500_000_000
+    for a in tx["accountData"]:
+        if a["account"] == _FTR_TO:
+            a["nativeBalanceChange"] = 500_000_000      # handed to it
+    tx["accountData"].append({
+        "account": "wi8QaEeXPBgmiqzJ86mqqF3QpWsolVaultAccount1",
+        "nativeBalanceChange": 3_000_000_000,
+        "tokenBalanceChanges": [{
+            "userAccount": _FTR_POOL, "mint": wsol,
+            "tokenAccount": "wi8QaEeXPBgmiqzJ86mqqF3QpWsolVaultAccount1",
+            "rawTokenAmount": {"tokenAmount": "3000000000", "decimals": 9}}]})
+    tx["tokenTransfers"].append({
+        "mint": wsol, "tokenAmount": 3.0, "fromUserAccount": _FTR_PAYER,
+        "toUserAccount": _FTR_POOL,
+        "fromTokenAccount": "AuHRSwsolTempAccount11111111111111111111",
+        "toTokenAccount": "wi8QaEeXPBgmiqzJ86mqqF3QpWsolVaultAccount1"})
+    tx["nativeTransfers"].append({"fromUserAccount": _FTR_PAYER,
+                                  "toUserAccount": _FTR_TO,
+                                  "amount": 500_000_000})
+    dest = flows.destination_buy(tx)
+    check("paid 3 SOL into the pool and sent the recipient 0.5 SOL: the "
+          "price is 3 SOL, never 3.5 (nor the fee and rent)",
+          (dest or {}).get("sol") is not None
+          and round(dest["sol"], 9), 3.0)
+    # The 0.5 handed over as WRAPPED SOL instead: its wSOL account's
+    # lamports and its wSOL balance are the same 0.5, taken out ONCE --
+    # twice read a 3 SOL buy as 2.5.
+    for a in tx["accountData"]:
+        if a["account"] == _FTR_TO:
+            a["nativeBalanceChange"] = 0
+    tx["nativeTransfers"] = [n for n in tx["nativeTransfers"]
+                             if n["toUserAccount"] != _FTR_TO]
+    to_wsol = "LWP6oAwsolAccount111111111111111111111111"
+    tx["accountData"].append({
+        "account": to_wsol, "nativeBalanceChange": 500_000_000,
+        "tokenBalanceChanges": [{
+            "userAccount": _FTR_TO, "mint": wsol, "tokenAccount": to_wsol,
+            "rawTokenAmount": {"tokenAmount": "500000000", "decimals": 9}}]})
+    tx["tokenTransfers"].append({
+        "mint": wsol, "tokenAmount": 0.5, "fromUserAccount": _FTR_PAYER,
+        "toUserAccount": _FTR_TO,
+        "fromTokenAccount": "AuHRSwsolTempAccount11111111111111111111",
+        "toTokenAccount": to_wsol})
+    dest = flows.destination_buy(tx)
+    check("sent the recipient 0.5 WRAPPED SOL instead: still 3 SOL, the "
+          "0.5 taken out once, not twice",
+          (dest or {}).get("sol") is not None
+          and round(dest["sol"], 9), 3.0)
+
+
+def test_owner_watchlist_a_delivered_buy_closes_the_payers_bag():
+    """Release review: the payer's ledger bag never closed. `flows.read`
+    gave it a buy of tokens it never held and nothing took them out, so the
+    ledger valued a bag the chain does not show. The trade row now carries
+    the recipient (`app._record_leg`, the backfill, the watch record), and
+    the ONE replay (`intel.positions._with_deliveries`) takes the tokens
+    straight back out -- with exactly their own cost, never a pro-rata
+    slice of a bag the payer already held. No second row is written.
+
+    The second review: the stored row of a delivered-ONLY buy must be
+    CLOSED (not qty 0 and "open"), its follow-up never 'holding', and a
+    recipient-less row stored first is named by a later backfill."""
+    import asyncio
+    import inspect
+    import app
+    import flows
+    from data import engine, repo
+    from intel import positions as P
+    from services import top_traders as TT
+    from services import wallet_ledger as WL
+
+    _fresh_store()
+    tx = _ftr_real()
+    leg = flows.read(tx, {_FTR_PAYER})["legs"][0]
+    # The payer's own bag first: 100k FTR it bought and kept, at $0.001.
+    app._record_leg({"sig": "ownbag1", "wallet": _FTR_PAYER, "mint": _FTR,
+                     "side": "buy", "sol": 0.0, "usd_quote": 100.0,
+                     "qty": 100_000.0, "ts": 1792200000, "slot": 1,
+                     "venue": "pumpswap"})
+    app._record_leg(leg)
+    rows = engine.query("SELECT tx_hash, side, qty, usd, recipient FROM trades "
+                        "WHERE wallet=? ORDER BY ts", (_FTR_PAYER,))
+    check("the webhook's trade row keeps where the tokens went",
+          [(r["tx_hash"], r["recipient"]) for r in rows],
+          [("ownbag1", None), (_FTR_REAL_SIG, _FTR_REAL_TO)])
+    check("and nothing else was written for it: no transfer row",
+          engine.scalar("SELECT COUNT(*) FROM token_transfers", default=0), 0)
+    book = WL.ledger("solana", _FTR_PAYER)["books"][_FTR]
+    check("the ledger: only the payer's own 100k is still in its bag",
+          round(book["qty"], 6), 100_000.0)
+    check("at exactly its own cost -- the delivery took ITS cost with it",
+          (round(book["cost_basis_usd"], 6),
+           round(book["position"].transferred_cost_usd, 2)),
+          (100.0, 3901.22))
+    bag = WL.bag_around(_FTR_PAYER, _FTR, _FTR_REAL_SIG)
+    check("the live bag around the delivered buy: the same before and after",
+          (round(bag["before"]["qty"], 6), round(bag["after"]["qty"], 6)),
+          (100_000.0, 100_000.0))
+    pos = engine.one("SELECT qty, cost_usd FROM positions WHERE wallet=? "
+                     "AND token=?", (_FTR_PAYER, _FTR)) or {}
+    check("the stored position row agrees (the same replay)",
+          (round(pos.get("qty") or 0, 6), round(pos.get("cost_usd") or 0, 6)),
+          (100_000.0, 100.0))
+    # The two siblings that read trades into the same replay with their own
+    # SELECT: the wallet profile and the incremental position writer. Left
+    # without `recipient`, both held the delivered 1.29M FTR as the payer's.
+    from intel import incremental, profile
+    doc = profile.build("solana", _FTR_PAYER)
+    check("the wallet profile's position: only the payer's own 100k",
+          [round(p["qty"], 6) for p in doc["positions"] if p["token"] == _FTR],
+          [100_000.0])
+    from data.models import Trade
+    incremental.apply_trade(Trade(
+        chain="solana", tx_hash="delivered2", wallet=_FTR_PAYER, token=_FTR,
+        side="buy", qty=5_000.0, usd=20.0, ts=1792260000))
+    engine.execute("UPDATE trades SET recipient=? WHERE tx_hash=?",
+                   (_FTR_REAL_TO, "delivered2"), write=True)
+    incremental.apply_trade(Trade(
+        chain="solana", tx_hash="ownbag2", wallet=_FTR_PAYER, token=_FTR,
+        side="buy", qty=1_000.0, usd=1.0, ts=1792270000))
+    pos = engine.one("SELECT qty, cost_usd FROM positions WHERE wallet=? "
+                     "AND token=?", (_FTR_PAYER, _FTR)) or {}
+    check("the incremental writer's rebuild closes a delivered buy too",
+          (round(pos.get("qty") or 0, 6), round(pos.get("cost_usd") or 0, 6)),
+          (101_000.0, 101.0))
+    # A delivered buy into an EMPTY bag closes it, as a transfer.
+    alone = P.replay([{"tx_hash": "d1", "ts": 1, "side": "buy", "qty": 50.0,
+                       "usd": 10.0, "recipient": _FTR_REAL_TO}])
+    check("alone, it is in and out: flat, nothing realised, its cost moved",
+          ([e["side"] for e in alone], alone[-1]["position"].qty,
+           alone[-1]["position"].realised_usd,
+           alone[-1]["position"].transferred_cost_usd),
+          (["buy", "transfer_out"], 0.0, 0.0, 10.0))
+    # The top-traders walk (`legs_of` -> `price_legs` -> `trader_stats`).
+    legs = asyncio.run(TT.price_legs(TT.legs_of([tx], _FTR)))
+    check("the walk carries the recipient onto the payer's leg",
+          [(lg["wallet"], lg["side"], lg.get("recipient")) for lg in legs],
+          [(_FTR_PAYER, "buy", _FTR_REAL_TO)])
+    stats = TT.trader_stats(_FTR_PAYER, legs, _FTR, now=1792251800,
+                            mark={"price": 0.01, "ts": 1792251800})
+    check("and the payer holds no open bag there to be marked: sent away",
+          (stats.get("held_qty"), stats.get("still_holding"),
+           stats.get("status"), stats.get("unrealised_usd")),
+          (0.0, False, "sent_away", None))
+    # The backfill writer stores it too.
+    from services import wallet_backfill as WB
+    _fresh_store()
+    WB.write("solana", _FTR_PAYER, flows.read(tx, {_FTR_PAYER}),
+             source="helius_backfill")
+    check("a history backfill's trade row keeps the recipient as well",
+          engine.scalar("SELECT recipient FROM trades WHERE tx_hash=?",
+                        (_FTR_REAL_SIG,)), _FTR_REAL_TO)
+    check("the trade extras include it", "recipient" in repo.TRADE_EXTRAS,
+          True)
+
+    # The second review: the stored row of a delivered-ONLY buy read as
+    # OPEN. `_rebuild_position` wrote closed_ts from `last_exit_ts` alone,
+    # and a delivery empties the bag by a transfer -- qty 0, closed_ts NULL,
+    # counted open by every `closed_ts IS NULL` reader, and the follow-up
+    # called the payer 'holding'.
+    WB.rebuild_positions("solana", _FTR_PAYER, {_FTR})
+    pos = engine.one("SELECT qty, cost_usd, buys, closed_ts FROM positions "
+                     "WHERE wallet=? AND token=?", (_FTR_PAYER, _FTR)) or {}
+    check("a delivered-only bag is stored flat AND closed, when it was "
+          "delivered", (pos.get("qty"), pos.get("cost_usd"), pos.get("buys"),
+                        pos.get("closed_ts")), (0.0, 0.0, 1, tx["timestamp"]))
+    check("so no `closed_ts IS NULL` reader counts it open",
+          engine.scalar("SELECT COUNT(*) FROM positions WHERE wallet=? AND "
+                        "closed_ts IS NULL", (_FTR_PAYER,), default=None), 0)
+    check("the incremental writer reads the same answer",
+          "p.closed_ts" in inspect.getsource(incremental.apply_trade), True)
+    # The follow-up, through the real path: the watch alert's own writer,
+    # then `followup.observe` reading the row it rebuilt.
+    from data import followup, record
+    _fresh_store()
+    keep_hook, record.ON_ALERT = record.ON_ALERT, None
+    try:
+        alert_id = record.watch_alert({
+            "kind": "major", "owner": _FTR_PAYER, "mint": _FTR,
+            "symbol": "FTR", "labels": ["whale"], "buyUsd": 3901.22,
+            "qty": _FTR_REAL_QTY, "sig": _FTR_REAL_SIG,
+            "buyTs": tx["timestamp"], "ts": tx["timestamp"],
+            "recipient": _FTR_REAL_TO,
+            "token": {"mcap": 390_000.0, "price": 0.0003}})
+    finally:
+        record.ON_ALERT = keep_hook
+    step = followup.observe(alert_id, "1h") or {}
+    check("a delivered buy's follow-up is never 'holding' a bag the payer "
+          "never had", (step.get("state"), step.get("closed")),
+          ("unknown", True))
+    check("and says why", "without a sale" in str(step.get("basis")), True)
+    check("an ordinary Solana buy with no sell is still 'holding'",
+          followup._classify({"qty": 5.0, "closed_ts": None}, [], [],
+                             "solana")[0], "holding")
+
+    # The fourth point: `record_trade` keeps the FIRST row, so a buy a
+    # reader stored without a recipient (Solscan, Zerion) kept the payer's
+    # bag open, and the Helius read that knew was dropped as a duplicate.
+    # The backfill now names it (NULLs only) and rebuilds.
+    from data.models import Trade as _T
+    _fresh_store()
+    repo.record_trade(_T(chain="solana", tx_hash=_FTR_REAL_SIG,
+                         wallet=_FTR_PAYER, token=_FTR, side="buy",
+                         qty=_FTR_REAL_QTY, usd=3901.22, ts=tx["timestamp"],
+                         source="zerion_backfill"))
+    got = WB.write("solana", _FTR_PAYER, flows.read(tx, {_FTR_PAYER}),
+                   source="helius_backfill")
+    WB.rebuild_positions("solana", _FTR_PAYER, got["touched"])
+    check("a recipient-less row stored first is named by a later backfill",
+          (engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?",
+                         (_FTR_PAYER,)),
+           engine.scalar("SELECT recipient FROM trades WHERE tx_hash=?",
+                         (_FTR_REAL_SIG,))), (1, _FTR_REAL_TO))
+    check("and the payer's bag closes after the rebuild",
+          (engine.one("SELECT qty, closed_ts FROM positions WHERE wallet=?",
+                      (_FTR_PAYER,)) or {}).get("qty"), 0.0)
+    check("a named recipient is never moved, and a sell never gets one",
+          (repo.attach_recipient(_T(chain="solana", tx_hash=_FTR_REAL_SIG,
+                                    wallet=_FTR_PAYER, token=_FTR,
+                                    side="buy"), "SomeoneElse"),
+           repo.attach_recipient(_T(chain="solana", tx_hash=_FTR_REAL_SIG,
+                                    wallet=_FTR_PAYER, token=_FTR,
+                                    side="sell"), _FTR_REAL_TO)), (0, 0))
+    check("the webhook's writer stays ONE insert: it never attaches",
+          "attach_recipient" in inspect.getsource(app._record_leg), False)
+
+
+def test_owner_watchlist_a_pass_through_is_never_the_payers_bag():
+    """Release review (high): `judge` skipped the position walk for a buy
+    delivered elsewhere, but its two siblings did not -- `_note` (watch
+    top-ups) and `backfill_positions` (/dormantlist sleeper rows) -- and the
+    real $FTR route opens the PAYER's own FTR account, passes the tokens
+    through it and leaves it open. Read gross, `token_position` called that
+    a buy: heldTokens 1,287,248 for $0.83, openUsd $3,862, so "Holds $3.9k"
+    beside "Sent to" on a top-up and a +$3.9k bag at a $643 entry cap on the
+    owner's own sleeper row -- inherited by every later ordinary top-up. The
+    FTR test hid it with a walk double and the fixture with `position=None`.
+
+    Here only Helius is doubled: the REAL transaction through the real
+    `token_position`, `backfill_positions` -> `value_positions` -> the
+    card, and `_note`."""
+    import asyncio
+    import inspect
+    import time as _time
+    from audit import command as ac
+    from audit import render, watch
+    from tools import card_fixtures as CF
+
+    acct = "4H1S6Po2LcdLCYTuYbwbZhh2S95JozFXk1wZvmkmxVZS"   # the payer's FTR
+    history = {"txs": [_ftr_real()]}
+    opened = []
+
+    class _Helius:
+        """getSignaturesForAddress + the enhanced parser, over `history`."""
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def token_account(self, owner, mint):
+            opened.append(owner)
+            return acct if (owner, mint) == (_FTR_PAYER, _FTR) else None
+
+        async def get_signatures(self, address, limit=1000, before=None):
+            return ([{"signature": t["signature"]} for t in history["txs"]]
+                    if address == acct and before is None else [])
+
+        async def parse_transactions(self, sigs):
+            return [t for t in history["txs"] if t["signature"] in sigs]
+
+    def walk(spot=0.003):
+        return asyncio.run(watch.token_position(_FTR_PAYER, _FTR, 190.0, spot))
+
+    # An ordinary buy INTO the payer's own account, after the route.
+    own = {"signature": "ownbuy1", "timestamp": 1792252000,
+           "transactionError": None,
+           "accountData": [{"account": _FTR_PAYER,
+                            "nativeBalanceChange": -1_000_000_000}],
+           "tokenTransfers": [{"mint": _FTR, "tokenAmount": 1000.0,
+                               "fromUserAccount": _FTR_REAL_POOL,
+                               "toUserAccount": _FTR_PAYER}]}
+    now = int(_time.time())
+    saved = (watch.Helius, watch._db, watch._save, watch._token_snapshot,
+             watch.store.get_wallet)
+
+    async def _snap(client, mint):
+        return {"mcap": 3_000_000.0, "price": 0.003, "liquidity": 61_000.0}
+
+    try:
+        watch.Helius = _Helius
+        watch._save = lambda force=True: None
+        watch._token_snapshot = _snap
+        watch.store.get_wallet = lambda *a, **k: {}
+
+        check("the real route through the payer's own account is no buy and "
+              "no holding (it was 1.29M FTR, $3,862 open)", walk(), None)
+        history["txs"] = [_ftr_real(fees=[(
+            _FTR_SECOND, "HtSBXFtrSplitAccount111111111111111111111",
+            514_899.279506)])]
+        check("a split delivery nets to float residue: nothing either",
+              walk(), None)
+        history["txs"] = [_ftr_real(), own]
+        p = walk() or {}
+        check("an ordinary buy into the payer's own account still counts -- "
+              "and only it", (p.get("buys"), p.get("sells"),
+                              p.get("heldTokens"), p.get("openCostUsd")),
+              (1, 0, 1000.0, 190.0))
+
+        # /dormantlist: a sleeper alerted for a DELIVERED buy (`judge` now
+        # keeps `recipient` on the rec) is never walked, and says so.
+        history["txs"] = [_ftr_real()]
+        entry = {"chain": "solana", "symbol": "FTR", "alerted": {},
+                 "chats": {"77": {"until": now + 3600, "at": now - 3600}}}
+        watch._db = {"tokens": {_FTR: entry}}
+        entry["alerted"][_FTR_PAYER] = {
+            "at": now - 60, "labels": ["dormant_10d", "whale"],
+            "gapSec": 40 * 86400, "buyUsd": 3901, "buys": 1,
+            "buyTs": now - 60, "recipient": _FTR_REAL_TO}
+        opened.clear()
+        done = asyncio.run(watch.backfill_positions(_FTR, 77, 190.0))
+        rows = watch.value_positions(watch.dormant_buyers(_FTR, 77), 0.003,
+                                     1_000_000_000)
+        check("a delivered sleeper is never walked",
+              (done, opened, rows[0].get("posAt"), rows[0].get("sentTo")),
+              (0, [], 0, _FTR_REAL_TO))
+        check("and carries no money at all",
+              (rows[0]["bagUsd"], rows[0]["pnlUsd"], rows[0]["avgEntryMc"]),
+              (None, None, None))
+        card, _ = render.dormant_card("FTR", _FTR, rows, since=now - 3600,
+                                      chain="solana")
+        check("its row says where the tokens went, never a bag",
+              (f"{render.SENT_TO} " in card, "not this wallet's bag" in card,
+               "bag <b>" in card, "P&amp;L" in card, "sold out" in card),
+              (True, True, False, False, False))
+        # A rec alerted BEFORE the recipient was kept: walked, and the
+        # netted walk finds nothing -- a failed read, never a $3.9k bag.
+        entry["alerted"][_FTR_PAYER].pop("recipient")
+        asyncio.run(watch.backfill_positions(_FTR, 77, 190.0))
+        rows = watch.value_positions(watch.dormant_buyers(_FTR, 77), 0.003,
+                                     1_000_000_000)
+        rec = entry["alerted"][_FTR_PAYER]
+        check("an older rec is walked, and the pass-through is no position "
+              "(it was bag $3,862, P&L +$3,861, entry $643 MC)",
+              (bool(rec.get("posFailedAt")), rec.get("heldTokens"),
+               rows[0]["bagUsd"], rows[0]["pnlUsd"]), (True, None, None, None))
+        check("the card asks for no fill for a delivered row",
+              'not r.get("sentTo")' in inspect.getsource(ac.handle_callback),
+              True)
+
+        # The top-up: a window of delivered clips is never walked.
+        rec = {"at": now - 600, "labels": ["whale"], "buys": 1,
+               "recipient": _FTR_REAL_TO, "lastNote": now - 600}
+        entry["alerted"] = {_FTR_PAYER: rec}
+        leg = {"wallet": _FTR_PAYER, "mint": _FTR, "qty": 500_000.0,
+               "sol": 0.0, "usd": 1500.0, "unpriced": False, "sig": "clip1",
+               "ts": now - 30, "recipient": _FTR_REAL_TO}
+        watch._hold(rec, 1500.0, leg)
+        opened.clear()
+        note = asyncio.run(watch._note(None, _FTR, _FTR_PAYER)) or {}
+        fx = CF.ftr_delivered_dca()
+        check("a delivered top-up walks nothing and carries no position",
+              (opened, note.get("position"), note.get("recipient")),
+              ([], None, _FTR_REAL_TO))
+        check("the gallery's delivered top-up carries what `_note` sends",
+              (fx["position"], bool(fx["recipient"]), fx["recipientMixed"]),
+              (note.get("position"), bool(note.get("recipient")),
+               note.get("recipientMixed")))
+        text = render.alert_card(note)
+        check("so its card prints no Holds beside Sent to",
+              ("Holds" in text, render.SENT_TO in text), (False, True))
+        # A later ORDINARY top-up by the same payer is walked -- netted, it
+        # holds what its own account bought, never the route's pass-through.
+        history["txs"] = [_ftr_real(), own]
+        watch._hold(rec, 190.0, {**leg, "recipient": None, "qty": 1000.0,
+                                 "sig": "ownbuy1"})
+        note = asyncio.run(watch._note(None, _FTR, _FTR_PAYER)) or {}
+        pos = note.get("position") or {}
+        check("a later ordinary top-up is walked and inherits no phantom bag",
+              (opened, pos.get("heldTokens"), round(pos.get("openUsd") or 0, 2)),
+              ([_FTR_PAYER], 1000.0, 3.0))
+        check("judge keeps the recipient on the alerted rec",
+              '"recipient": recipient})' in inspect.getsource(watch.judge),
+              True)
+    finally:
+        (watch.Helius, watch._db, watch._save, watch._token_snapshot,
+         watch.store.get_wallet) = saved
+
+
+def test_owner_watchlist_destination_leg_through_the_hook():
+    """Release review: the tracked path was tested only by its source text.
+    This sends the real $FTR buy through the webhook as Helius would --
+    `app.hook` -> `flows.read` -> `_on_leg` -> `_record_leg` -> `evaluate`
+    -> `alerts.deliver` -- for a room tracking the payer, and reads what the
+    room got and what was stored."""
+    import alerts
+    from fastapi.testclient import TestClient
+    import app
+    from audit import cardkit, render
+    from data import engine
+    from services import wallet_ledger as WL
+    rig = _conf_rig()
+    keep = (app.WEBHOOK_SECRET, app.watch_buys, alerts.deliver)
+    delivered, watched = [], []
+
+    async def watch_buys(tx):
+        watched.append(tx.get("signature"))
+
+    async def deliver(*a, **kw):
+        delivered.append((kw.get("event_id"), kw.get("kind"),
+                          (kw.get("leg") or {}).get("recipient")))
+        return await keep[2](*a, **kw)
+    try:
+        app.WEBHOOK_SECRET = ""
+        app.watch_buys, alerts.deliver = watch_buys, deliver
+        rig.track(_FTR_PAYER)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, _FTR_PAYER, alerts_on=["buy"],
+                               thresholds={"min_buy_usd": 50})
+        tx = _ftr_real()
+        tx["timestamp"] = int(time.time())
+        before = len(rig.posts)
+        r = TestClient(app.app).post("/helius?feed=transfers", json=[tx])
+        got = rig.posts[before:]
+        check("the webhook answered", r.status_code, 200)
+        check("one card, through alerts.deliver, carrying the recipient",
+              [(k, rec) for _, k, rec in delivered], [("buy", _FTR_REAL_TO)])
+        text = got[0].get("text") if got else ""
+        check("the room got it", (len(got), got[0].get("chat_id") if got
+                                  else None), (1, _CONF_G))
+        check("it names the payer and says the tokens were SENT to LWP6oA...",
+              (cardkit.short(_FTR_PAYER) in text,
+               f"✊ {render.SENT_TO} " in text,
+               cardkit.short(_FTR_REAL_TO) in text), (True, True, True))
+        check("sized in CASH, the fee and rent left out",
+              "3.9k CASH" in text, True)
+        row = engine.one("SELECT wallet, side, qty, usd, usd_basis, recipient "
+                         "FROM trades WHERE tx_hash=?", (_FTR_REAL_SIG,)) or {}
+        check("`_record_leg` stored the payer's buy with its recipient",
+              (row.get("wallet"), row.get("side"), row.get("qty"),
+               round(row.get("usd") or 0, 2), row.get("usd_basis"),
+               row.get("recipient")),
+              (_FTR_PAYER, "buy", _FTR_REAL_QTY, 3901.22, "stablecoin",
+               _FTR_REAL_TO))
+        bag = WL.bag_around(_FTR_PAYER, _FTR, _FTR_REAL_SIG)
+        check("and the payer's ledger bag is closed again after it",
+              (bag["after"]["qty"], bag["after"]["closed_ts"] is not None),
+              (0.0, True))
+        check("the watched-token pass is the main feed's, not this one",
+              watched, [])
+
+        # The second review: a payer that ALREADY held an open ledger bag
+        # got "BUY MORE" (and the room's row "add") for a delivered buy --
+        # `position_change` read "add" off the bag before alone, though the
+        # bag after is the same bag. Its own 100k first, then a second
+        # delivered buy through the same webhook.
+        app._record_leg({"sig": "ownbag1", "wallet": _FTR_PAYER, "mint": _FTR,
+                         "side": "buy", "sol": 0.0, "usd_quote": 100.0,
+                         "qty": 100_000.0, "ts": tx["timestamp"] - 3600,
+                         "slot": 1, "venue": "pumpswap"})
+        tx2 = _ftr_real()
+        tx2["signature"] = "5cuoD7SecondDeliveredBuy1111111111111111111111"
+        tx2["timestamp"] = tx["timestamp"] + 60
+        before = len(rig.posts)
+        TestClient(app.app).post("/helius?feed=transfers", json=[tx2])
+        text = (rig.posts[before:] or [{}])[0].get("text") or ""
+        check("a delivered buy onto the payer's own open bag is a BUY, "
+              "never BUY MORE",
+              ("<b>BUY</b>" in text, "BUY MORE" in text,
+               f"✊ {render.SENT_TO} " in text, " before" in text),
+              (True, False, True, False))
+        check("and the room's row is a buy, not an add",
+              engine.scalar("SELECT kind FROM tracked_alerts WHERE event_id=?",
+                            (f"buy:{tx2['signature']}:{_FTR_PAYER}",)), "buy")
+        bag = WL.bag_around(_FTR_PAYER, _FTR, tx2["signature"])
+        check("the payer's bag is the same before and after it",
+              (round(bag["before"]["qty"], 6), round(bag["after"]["qty"], 6)),
+              (100_000.0, 100_000.0))
+    finally:
+        app.WEBHOOK_SECRET, app.watch_buys, alerts.deliver = keep
+        rig.restore()
+
+
+def test_owner_watchlist_received_without_paying_is_counted():
+    """Owner, 2026-10-21: "it feels like the watchlist is rigged". A wallet
+    that received a watched token without paying -- a transfer, or a buy
+    paid by another wallet that the destination rule could not credit --
+    was dropped by `buys()` with no trace. It is counted now, IN MEMORY
+    (this runs on the webhook loop), split from pools taking the token in
+    on a sell, and served on /health through `lookup_health`."""
+    import inspect
+    import flows
+    from audit import watch
+    saved = {k: (dict(v) if isinstance(v, dict) else v)
+             for k, v in watch.RECEIVED_WITHOUT_PAYING.items()}
+    try:
+        watch.RECEIVED_WITHOUT_PAYING.update(
+            {"wallets": 0, "program_accounts": 0, "unreadable": 0,
+             "by_token": {}})
+        relayed = _ftr_destination_swap(cash=0, source=_FTR_SECOND,
+                                        tx_type="UNKNOWN")
+        check("a relayed transfer to a wallet is no buy",
+              watch.buys(relayed, {_FTR}), [])
+        sell = {"signature": "sellintopool", "feePayer": _FTR_SECOND,
+                "tokenTransfers": [{"mint": _FTR, "tokenAmount": 10.0,
+                                    "fromUserAccount": _FTR_SECOND,
+                                    "toUserAccount": _FTR_POOL}],
+                "accountData": [{"account": _FTR_SECOND,
+                                 "nativeBalanceChange": 5_000_000}]}
+        check("a sale into the pool is no buy", watch.buys(sell, {_FTR}), [])
+        watch.buys(_ftr_real(), {_FTR})       # credited: never counted
+        h = watch.lookup_health()["received_without_paying"]
+        check("counted: one wallet (the transfer), one program account (the "
+              "pool) -- and the credited delivery not at all",
+              (h["wallets"], h["program_accounts"], h["wallets_by_token"]),
+              (1, 1, {_FTR: 1}))
+        check("said as since the process started, not as a total",
+              h["since"], "process start")
+        src = inspect.getsource(watch._count_unpaid)
+        check("in memory only: the counter touches no store",
+              "store" not in src and "repo" not in src
+              and "engine" not in src, True)
+        check("the curve test is the one `flows` owns",
+              "_on_curve" in src and flows._on_curve(_FTR_POOL) is False, True)
+    finally:
+        watch.RECEIVED_WITHOUT_PAYING.clear()
+        watch.RECEIVED_WITHOUT_PAYING.update(saved)
+
+
+def test_owner_watchlist_cash_is_a_stablecoin_everywhere():
+    """Release review: CASH (Phantom's dollar) was a stable only where the
+    buy is sized. The ledger's cash list and the portfolio's stable sum
+    still called it a position. By MINT in both -- never by the "CASH"
+    ticker, which is a common memecoin name."""
+    import asyncio
+    from audit import solana, watch
+    from services import tracked_outcomes, wallet_ledger as WL
+    check("the ledger calls the CASH mint a dollar stablecoin",
+          WL._cash_like(_FTR_CASH, "CASH"), "a dollar stablecoin")
+    check("never a token by its ticker alone",
+          WL._cash_like("CashMemeMint1111111111111111111111111pump", "CASH"),
+          None)
+    check("so a swap into it is cash, not an entry to sample",
+          tracked_outcomes._cash_like(_FTR_CASH, "CASH"), True)
+    check("the portfolio's stable mints are the ones the buy is priced at $1",
+          solana.STABLE_MINTS, set(watch.STABLE_MINTS))
+
+    class _H:
+        async def search_fungible(self, owner):
+            return {"items": [
+                {"id": _FTR_CASH, "token_info": {
+                    "symbol": "CASH", "balance": 2_000_000_000, "decimals": 6,
+                    "price_info": {"total_price": 2000.0,
+                                   "price_per_token": 1.0}}},
+                {"id": "CashMemeMint1111111111111111111111111pump",
+                 "token_info": {"symbol": "CASH", "balance": 1, "decimals": 0,
+                                "price_info": {"total_price": 50.0}}}],
+                "nativeBalance": {}}
+    got = asyncio.run(solana.SolanaAdapter(_H()).portfolio(_FTR_PAYER))
+    check("a wallet's CASH counts as dollars in its portfolio, the memecoin "
+          "named CASH does not", got.get("stableUsd"), 2000.0)
+    from providers import zerion
+
+    def side(address):
+        return zerion._side_of("solana", {"fungible_info": {
+            "symbol": "CASH", "implementations": [
+                {"chain_id": "solana", "address": address}]}})
+    check("a Zerion history read pays in CASH as a stable, by its mint only",
+          (side(_FTR_CASH), side("CashMemeMint1111111111111111111111111pump")),
+          ("stable", "token"))
 
 
 def test_wrapping_sol_to_buy_is_one_payment_not_two():

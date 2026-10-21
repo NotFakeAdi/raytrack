@@ -486,7 +486,13 @@ def _record_leg(leg: dict) -> None:
             venue=leg.get("venue"), source="helius_webhook"),
             mcap_usd=market.get("mcap"), liq_usd=market.get("liq"),
             market_ts=market.get("ts"), market_basis=market.get("basis"),
-            slot=leg.get("slot"), usd_basis=basis)
+            slot=leg.get("slot"), usd_basis=basis,
+            # A buy this wallet paid for and had DELIVERED to another
+            # (`flows.destination_buy`): stored on the row the webhook was
+            # already writing -- no second write on the loop -- so the
+            # ledger's replay takes the tokens straight back out of this
+            # wallet's bag (`intel.positions._with_deliveries`).
+            recipient=leg.get("recipient"))
     except Exception as e:                                   # noqa: BLE001
         print("[trade record]", type(e).__name__)
 
@@ -915,7 +921,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # the rows of rooms dropped before anything is priced.
     early = trackprefs.position_change(
         side, qty=qty, usd=None, before=leg.get("pos_before"),
-        after=leg.get("pos_after"))
+        after=leg.get("pos_after"), recipient=leg.get("recipient"))
     drop = dict(event_id=event_id, kind=side, mint=mint, wallet=wallet,
                 card_kind=trackprefs.card_kind(side, early, ()),
                 record={"tx_hash": leg.get("sig"), "qty": qty or None})
@@ -970,8 +976,14 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # The balance AFTER this transaction (its slot), or None when it could
     # not be read -- unknown, which only `position_change` tells apart from
     # none; every reader below takes 0.0 as "unread".
-    balance = await enrich.holdings(client, wallet, mint,
-                                    slot=leg.get("slot"))
+    #
+    # Not read for a buy DELIVERED to another wallet (`flows.destination_buy`,
+    # the $FTR report): the buyer's balance does not hold this buy, so as the
+    # "after" of it every reader below would see a bag that never grew.
+    # Unread is the honest input; the card says where the tokens went.
+    balance = (None if leg.get("recipient") else
+               await enrich.holdings(client, wallet, mint,
+                                     slot=leg.get("slot")))
     held = balance or 0.0
     pos = db.position(wallet, mint)
     vname = enrich.venue(leg.get("venue"))
@@ -988,7 +1000,9 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     change = trackprefs.position_change(
         side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
         after=leg.get("pos_after"), at=ts,
-        ledger_unread=bool(leg.get("ledger_unread")))
+        ledger_unread=bool(leg.get("ledger_unread")),
+        # Delivered elsewhere: a BUY, never an add to the payer's own bag.
+        recipient=leg.get("recipient"))
     if side == "sell" and change.get("kind") != "exit":
         recips = alerts.sell_cooldown(recips, wallet, mint, change, drop)
         if not recips:
@@ -1014,7 +1028,8 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         # Why a buy alerted when BUY MORE cannot say it ("Heavy DCA · 3rd
         # buy in 7d"): the category note, one line, the same in every room.
         text = alerts.buy_card(wallet, tok, sol, usd, qty, vname, pos, held,
-                               None, px, note=alerts.trade_note(sigs), **paid)
+                               None, px, note=alerts.trade_note(sigs),
+                               recipient=leg.get("recipient"), **paid)
     record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
                                  held, change)
     landed = await alerts.deliver(

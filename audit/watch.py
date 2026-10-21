@@ -64,9 +64,22 @@ MIN_BUY_USD = float(os.getenv("WATCH_MIN_BUY_USD", "250"))
 # token side in `_leg_usd`, because "we could not price what it paid" must not
 # arrive at the size floor looking like "it paid nothing".
 WSOL = "So11111111111111111111111111111111111111112"
+# CASH is Phantom's dollar (issued through Bridge, redeemable 1:1, 6
+# decimals; mint from docs.phantom.com/cash). Owner's report 2026-10-20,
+# $FTR: the dormant wallet paid for its buy in CASH, and a payment in a
+# stable this table did not list could only ever be "some third token".
 STABLE_MINTS = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": 1.0,   # USDC
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": 1.0,   # USDT
+    "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": 1.0,   # CASH
+}
+# How a card names each one. Beside the table it describes, so a stable
+# added above cannot be printed as another one's ticker ("USDT" was the
+# answer for anything that was not USDC while there were only two).
+STABLE_SYMBOLS = {
+    "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
+    "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
+    "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": "CASH",
 }
 
 # What the size floor turned away and could not price. Reported through
@@ -429,7 +442,11 @@ def dormant_buyers(mint: str, chat_id) -> list[dict]:
                     "realisedUsd": rec.get("realisedUsd") or 0,
                     "posBuys": rec.get("posBuys") or 0,
                     "posSells": rec.get("posSells") or 0,
-                    "posPartial": rec.get("posPartial") or False})
+                    "posPartial": rec.get("posPartial") or False,
+                    # The alerted buy was DELIVERED to this wallet
+                    # (`judge` keeps it): the payer's own token account
+                    # never held it, so no walk of it is this row's bag.
+                    "sentTo": rec.get("recipient")})
     # Longest sleep first; an unknown gap sorts last rather than as zero days.
     return sorted(out, key=lambda r: (r["gapSec"] or -1), reverse=True)
 
@@ -651,9 +668,16 @@ async def backfill_positions(mint: str, chat_id, sol_price: float | None = None,
     now = int(time.time())
     # A failed read counts toward the TTL as well, so the don't-retry-on-every-
     # open behaviour survives it being recorded separately from a success.
+    #
+    # A sleeper whose alerted buy was delivered to another wallet (`sentTo`)
+    # is never walked: the walk is the PAYER's token account, and the real
+    # $FTR route left one open behind it -- read, that was a $3.9k bag at a
+    # $643 entry cap on the owner's own sleeper row (the release review).
+    # The card says where the tokens went instead (`render._dormant_position`).
     todo = [r for r in rows
-            if now - max(r.get("posAt") or 0,
-                         r.get("posFailedAt") or 0) > POSITION_TTL]
+            if not r.get("sentTo")
+            and now - max(r.get("posAt") or 0,
+                          r.get("posFailedAt") or 0) > POSITION_TTL]
     if not todo:
         return 0
 
@@ -1084,6 +1108,20 @@ async def token_position(owner: str, mint: str, sol_price: float | None,
                 got += amt
             elif t.get("fromUserAccount") == owner:
                 out += amt
+        # NET per transaction: what the account ended this transaction
+        # holding more (a buy) or less (a sell) of. The real $FTR buy (the
+        # release review, 2026-10-21) opened the PAYER's own FTR account,
+        # passed 1,287,248 FTR through it to LWP6oA... and left it open: read
+        # gross, `got > 0` with lamports down (the fee and the rent) was a
+        # buy -- heldTokens 1.29M, cost $0.83, "Holds $3.9k" on the top-up
+        # card and a +$3.9k sleeper row on /dormantlist about tokens the
+        # wallet never held, inherited by every later top-up. A pass-through
+        # nets to zero, or to float residue against what passed through
+        # (`buys()` uses the same test), and is neither a buy nor a holding.
+        net = got - out
+        if abs(net) <= 1e-9 * max(got, out):
+            net = 0.0
+        got, out = max(net, 0.0), max(-net, 0.0)
 
         when = tx.get("timestamp") or 0
         if got > 0 and native < 0:                     # a buy
@@ -1612,6 +1650,39 @@ def _may_look_up(entry: dict, usd: float = 0.0, mint: str | None = None) -> bool
     return True
 
 
+# Receivers of a watched token that `buys()` dropped because they paid
+# nothing (owner, 2026-10-21: "it feels like the watchlist is rigged"; the
+# $FTR buy was paid by one wallet and delivered to another, and the
+# delivery was dropped here without a trace). Split by what the receiver
+# is: `wallets` (on the ed25519 curve -- a transfer, or a delivered buy the
+# destination rule could not credit) and `program_accounts` (a pool taking
+# the token in on a sell, the ordinary case). Per token for wallets only,
+# capped so a busy process cannot grow it without bound. IN MEMORY, reset
+# on deploy: this is counted on the webhook loop, which must not touch the
+# store (the 2026-10-21 outage).
+RECEIVED_WITHOUT_PAYING: dict = {"wallets": 0, "program_accounts": 0,
+                                 "unreadable": 0, "by_token": {}}
+_UNPAID_TOKENS_MAX = 200
+
+
+def _count_unpaid(mint: str, wallet: str) -> None:
+    try:
+        from flows import _on_curve
+        kind = _on_curve(wallet)
+    except Exception:                                        # noqa: BLE001
+        kind = None
+    c = RECEIVED_WITHOUT_PAYING
+    if kind is True:
+        c["wallets"] += 1
+        by = c["by_token"]
+        if mint in by or len(by) < _UNPAID_TOKENS_MAX:
+            by[mint] = by.get(mint, 0) + 1
+    elif kind is False:
+        c["program_accounts"] += 1
+    else:
+        c["unreadable"] += 1
+
+
 def lookup_health() -> dict:
     """What the budget turned away, for /health -- and, since 2026-10-21,
     every other place a watched buy stopped (`funnel`) and whether the
@@ -1622,6 +1693,7 @@ def lookup_health() -> dict:
     notice from the outside.
     """
     skipped = dict(SKIPPED)      # copied: read off the loop (funnel_health)
+    unpaid = RECEIVED_WITHOUT_PAYING
     return {"hourly_budget": HOURLY_LOOKUPS,
             "reserved_for_big": RESERVED_LOOKUPS,
             "big_buy_usd": BIG_BUY_USD,
@@ -1634,7 +1706,18 @@ def lookup_health() -> dict:
             # quote asset here, not a lower floor.
             "paid_in_other_tokens": dict(UNPRICED),
             "funnel": funnel_health(),
-            "registry_save": dict(SAVE_STATE)}
+            "registry_save": dict(SAVE_STATE),
+            # Receivers dropped for paying nothing, since this process
+            # started. `wallets` is the one to read: a wallet handed a
+            # watched token, which is a transfer -- or a buy paid from
+            # another wallet that `flows.destination_buy` could not credit.
+            "received_without_paying": {
+                "wallets": unpaid["wallets"],
+                "program_accounts": unpaid["program_accounts"],
+                "unreadable": unpaid["unreadable"],
+                "wallets_by_token": dict(sorted(
+                    unpaid["by_token"].items(), key=lambda kv: -kv[1])[:10]),
+                "since": "process start"}}
 
 
 def _prior(entry: dict, wallet: str) -> dict | None:
@@ -1760,8 +1843,32 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
         if frm:
             flow[(frm, mint)] = flow.get((frm, mint), 0.0) - amount
 
+    # A swap the signer paid for that delivered the token to ANOTHER wallet
+    # (owner's report, 2026-10-20, $FTR: DFlow `Swap2WithDestination`, paid
+    # in CASH). Everything below asks who ended up HOLDING the token, so it
+    # saw the recipient receive without paying and the payer pay without
+    # receiving, and named nobody. `flows.destination_buy` is the one
+    # decision -- the tracked-wallet parser and every history backfill read
+    # the same function -- and a failure in it costs this transaction's
+    # destination buy, never the ordinary buyers in it.
+    dest = None
+    try:
+        import flows
+        dest = flows.destination_buy(tx)
+    except Exception as e:                                   # noqa: BLE001
+        print("[watch] destination read failed:", type(e).__name__)
+    if dest and dest["mint"] not in watched:
+        dest = None
+
     out = []
     for (wallet, mint), _gross in got.items():
+        if dest and mint == dest["mint"] and wallet in (dest["recipient"],
+                                                        dest["payer"]):
+            # The recipient received what someone else paid for: not a
+            # buyer. The payer's leg is added once, below -- a route that
+            # passed the token through its own account must not add a
+            # second one of float noise.
+            continue
         # NET, and this guard is load-bearing now that a token payment counts.
         # A route can pass THROUGH a watched token -- USDC in, the watched
         # token bought and sold again, SOL out -- and the wallet ends holding
@@ -1770,7 +1877,11 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
         # transaction with MORE lamports than it started with; nothing rejects
         # it by accident once USDC counts as payment.
         qty = flow.get((wallet, mint), 0.0)
-        if qty <= 0:
+        # Against what it RECEIVED, not against zero: a route through the
+        # wallet's own account nets to float residue (1.16e-10 of the
+        # 1,287,248 $FTR that passed through the payer in a split delivery),
+        # and that residue was announced as a $3.9k buy of nothing.
+        if qty <= 1e-9 * _gross:
             continue
         spent = -native.get(wallet, 0.0)
         paid_usd, unpriced = 0.0, False
@@ -1792,13 +1903,30 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
             if weighed:
                 spent += max(0.0, -balances.get((wallet, WSOL), 0.0))
         if spent <= 0 and paid_usd <= 0 and not unpriced:
-            # Counted, in memory (the 2026-10-21 watchlist audit): this is
-            # also where a buy paid by ANOTHER wallet lands, and it was silent.
+            # Received the token without paying: a transfer, or the pool.
+            # Counted, never silent (the owner's "rigged watchlist" report,
+            # 2026-10-21): a WALLET (on the curve) taking a watched token
+            # for nothing is the shape a delivered buy `destination_buy`
+            # could not credit leaves behind; a program account is a pool
+            # taking the token in on a sell. In memory only -- this runs on
+            # the webhook loop.
+            _count_unpaid(mint, wallet)
             funnel("received_without_paying", mint)
-            continue  # received the token without paying: a transfer, or the pool
+            continue
         out.append({"wallet": wallet, "mint": mint, "qty": qty,
                     "sol": max(spent, 0.0), "usd": round(paid_usd, 2),
                     "unpriced": unpriced,
+                    "sig": tx.get("signature"),
+                    "ts": tx.get("timestamp") or int(time.time())})
+    if dest:
+        # The PAYER's buy, of what the recipient received. `unpriced` keeps
+        # this function's meaning -- it paid in something not priced here
+        # -- so `_leg_usd` can still value it from the token side.
+        out.append({"wallet": dest["payer"], "mint": dest["mint"],
+                    "qty": dest["qty"], "sol": dest["sol"],
+                    "usd": round(dest["usd_quote"], 2),
+                    "unpriced": bool(dest["spent_unpriced"]),
+                    "recipient": dest["recipient"],
                     "sig": tx.get("signature"),
                     "ts": tx.get("timestamp") or int(time.time())})
     return out
@@ -1890,6 +2018,15 @@ def _hold(rec: dict, usd: float, leg: dict, sized: bool = True) -> None:
         rec["pendingQty"] += q
     else:
         rec["pendingQty"] = None
+    # Where the held clips' tokens went (`flows.destination_buy`): one wallet
+    # for every clip is a "Sent to" the top-up card can say; clips that went
+    # to different places -- or some to the buyer itself -- are False, and
+    # the card then says nowhere rather than naming one place for all.
+    sent = leg.get("recipient")
+    if "pendingSentTo" not in rec:
+        rec["pendingSentTo"] = sent
+    elif rec["pendingSentTo"] != sent:
+        rec["pendingSentTo"] = False
     clips = rec.setdefault("pendingClips", [])
     if len(clips) < 12:
         clips.append({"usd": round(usd, 2), "ts": leg["ts"],
@@ -1943,6 +2080,7 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     # Popped, not zeroed: `_hold` starts the next window's sum from the
     # first clip it sees, and a 0 left here would read as a known quantity.
     rec.pop("pendingQty", None)
+    sent = rec.pop("pendingSentTo", None)
     rec["lastNote"] = int(time.time())
     _save(force=False)
 
@@ -1960,9 +2098,16 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     # The position walk is a Solana token ACCOUNT's signatures through Helius.
     # An 0x wallet has none, so off Solana it spent a call to return None --
     # the same None judge_base passes, said here rather than discovered.
+    #
+    # Nor for a window whose clips went to ANOTHER wallet (`sent`: one
+    # recipient, or False for clips sent to different places): the walk is
+    # the payer's own token account, which never held what this top-up
+    # bought, so "Holds" and the conviction metrics beside "Sent to" would
+    # be about the wrong bag (the release review: the real $FTR route
+    # printed "Holds $3.9k" here). None, which the card already words.
     position = (await token_position(wallet, mint, sol_price_hint(),
                                      snap.get("price"))
-                if positions_readable(mint) else None)
+                if positions_readable(mint) and sent is None else None)
     # The wallet's worth, from the cache the first buy filled -- a dict read,
     # no call. Without it the card fell to "Worth could not be read just
     # now" about a read nobody attempted. Expired (6h) means none of these
@@ -1984,6 +2129,11 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
             # What every clip got, summed, or None when any clip's quantity
             # was unknown: the Got row's only measure of an unpriced add.
             "qty": qty or None,
+            # The one wallet every summed clip was delivered to, else None.
+            "recipient": sent if isinstance(sent, str) else None,
+            # Clips that went to different places (`_hold` stored False):
+            # the stored trade then claims no quantity for this wallet.
+            "recipientMixed": sent is False,
             "position": position,
             "mcap": snap.get("mcap") or await _mcap(client, mint),
             # Already fetched; it was dropped, so a top-up had no Liq/24h on
@@ -2872,6 +3022,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                         # wallet, and `_relook` cannot tell them apart later.
                         "passAt": int(time.time()),
                         "passUnpriced": not w.get("usdKnown")})
+            rec.pop("pendingSentTo", None)    # dropped with the clips it named
             _save(force=False)
             funnel("judged_no_label", leg["mint"])
             return None
@@ -2937,7 +3088,12 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         #
         # The token account's own signature history answers it outright: created by
         # the first buy, touched by every trade after.
-        prior = await token_history(leg["wallet"], leg["mint"], leg["ts"],
+        # Unless the tokens went to ANOTHER wallet (`flows.destination_buy`, the
+        # $FTR report): the payer holds no account for this token, so the
+        # account that received them is read, its count carried as the
+        # RECIPIENT's (`recipientPriorTxs`), never as the payer's own.
+        recipient = leg.get("recipient")
+        prior = await token_history(recipient or leg["wallet"], leg["mint"], leg["ts"],
                                     slot=leg.get("slot"))
 
         # The history is not optional.
@@ -2971,13 +3127,13 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # failed; the block just rendered empty, which is the kind of bug that
         # survives because it looks like a design decision.
         position = None
-        if prior:
+        if prior and not recipient:
             position = await token_position(leg["wallet"], leg["mint"], sol_price,
                                             snap.get("price"),
                                             slot=leg.get("slot"))
 
         held_before = None
-        if prior:
+        if prior and not recipient:
             sym = (entry.get("symbol") or "").strip().lower()
             for pos in (w.get("positions") or []):
                 if sym and (pos.get("symbol") or "").strip().lower() == sym:
@@ -3042,7 +3198,9 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                     # rebuilding a worse version of a sentence the bot had already
                     # written and thrown away -- and for anything alerted before
                     # the gap was kept, could not rebuild it at all.
-                    "why": [r[:160] for r in reasons[:3]]})
+                    "why": [r[:160] for r in reasons[:3]],
+                    # Where the alerted buy's tokens went (`flows.destination_buy`).
+                    "recipient": recipient})
         # Buys that arrived while this was being judged are kept, not discarded:
         # they are real top-ups and the sweep will report them together.
         _save(force=False)
@@ -3066,7 +3224,12 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # would win -- so a card could disagree with its own badge, claiming a
         # whale above "could not be priced", and nothing in the code said which
         # line was the lie. Named fields cannot drift apart like that.
-        return {"kind": "major", "heldBefore": held_before, "priorTxs": prior,
+        return {"kind": "major", "heldBefore": held_before,
+                # The payer's own history, or None for a buy delivered elsewhere --
+                # unknown, never "first buy" -- with the recipient's beside it.
+                "priorTxs": None if recipient else prior,
+                "recipient": recipient,
+                "recipientPriorTxs": prior if recipient else None,
                 # None, not zero, when neither what it paid nor what it bought
                 # could be priced. The card prints the quantity in that case and
                 # says the dollar size is unknown -- "Bought $0" about a real

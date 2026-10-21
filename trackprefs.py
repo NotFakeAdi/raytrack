@@ -382,7 +382,8 @@ def _is_open(p: dict | None) -> bool:
 
 def position_change(side: str, *, qty, usd, held=None, before: dict | None = None,
                     after: dict | None = None, at: int | None = None,
-                    ledger_unread: bool = False) -> dict:
+                    ledger_unread: bool = False,
+                    recipient: str | None = None) -> dict:
     """What ONE leg did to the position, read from RayTrack's own ledger:
     the bag just before the leg and just after it, transfers out included
     (`app._ledger_bag`, one read, `positions`-shaped).
@@ -435,6 +436,13 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     to: `cost_before` (the bag's cost on record, None when none) and
     `priced_share_before` (the share of the bag that cost covers: the
     ledger costs only its PRICED part).
+
+    `recipient` is the wallet a buy was DELIVERED to (`flows.destination_
+    buy`): never an "add", and no bag-after figures -- the payer's ledger
+    bag is the same before and after it (`intel.positions._with_deliveries`),
+    so "BUY MORE", "was N before" and an average entry would describe a bag
+    this buy never touched (the release review). Carried as `delivered_to`
+    so `card_kind` says BUY too.
     """
     qty = _num(qty)
     b_qty = _num((before or {}).get("qty"))
@@ -452,6 +460,10 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
            "opened_ts": (before or after or {}).get("opened_ts"),
            "at": int(at) if at else None}
     if side == "buy":
+        if recipient:
+            out["kind"] = "buy"
+            out["delivered_to"] = recipient
+            return out
         out["kind"] = "add" if _is_open(before) else "buy"
         if out["kind"] == "add":
             b_cost = _num((before or {}).get("cost_usd"))
@@ -609,6 +621,10 @@ def card_kind(side: str, change: dict | None, fired) -> str:
     for k in ("dca", "large_change", "new_position"):
         if k in (fired or ()):
             return k
+    # A buy delivered to another wallet did not grow the payer's bag: never
+    # an "add", whatever the ledger held before (the release review).
+    if ch.get("delivered_to"):
+        return "buy"
     return "add" if ch.get("kind") == "add" else "buy"
 
 

@@ -207,7 +207,7 @@ def get_token(chain: str, address: str) -> dict | None:
 # nobody could price a market for is a trade with no market cap, never one
 # with a market cap of zero.
 TRADE_EXTRAS = ("mcap_usd", "liq_usd", "market_ts", "market_basis", "slot",
-                "usd_basis")
+                "usd_basis", "recipient")
 
 
 @safe(0)
@@ -241,6 +241,32 @@ def record_trade(trade, **extra) -> int:
          trade.qty, trade.usd, trade.price_usd, trade.quote_symbol,
          trade.ts, trade.venue, trade.source, _now(),
          *[extra[c] for c in cols]))
+
+
+@safe(0)
+def attach_recipient(trade, recipient: str | None) -> int:
+    """Name where an ALREADY STORED buy's tokens went, when it was stored
+    without saying (1 when a row changed, else 0).
+
+    The release review: `record_trade` keeps whichever row is written
+    first, so a buy a reader stored with no `recipient` (Solscan's
+    aggregated swap, Zerion's history -- neither knows the destination
+    rule) kept the payer's bag open for good, and the Helius read that did
+    know was dropped as a duplicate. Only fills a NULL: a named recipient
+    is never moved, and a sell is never one. The caller rebuilds the
+    position (the backfill does, once per touched token). Called by the
+    history backfill only -- `app._record_leg` stays one INSERT (no new
+    store work on the webhook path, the 2026-10-21 outage), so a webhook
+    copy arriving after a recipient-less row keeps the LIMITATION in
+    wallet-ledger.md."""
+    if not recipient or getattr(trade, "side", None) != "buy":
+        return 0
+    # The Trade `record_trade` just filed (in place), so its chain is the
+    # stored row's.
+    return engine.affected(
+        "UPDATE trades SET recipient=? WHERE chain=? AND tx_hash=? AND "
+        "wallet=? AND token=? AND side='buy' AND recipient IS NULL",
+        (recipient, trade.chain, trade.tx_hash, trade.wallet, trade.token))
 
 
 @safe(0)
@@ -509,8 +535,8 @@ def _rebuild_position(chain, wallet, token, now=None) -> None:
     fold a trade it did not see)."""
     from intel import positions as _positions
     rows = engine.query(
-        "SELECT tx_hash, token, side, qty, usd, price_usd, ts FROM trades "
-        "WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
+        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, recipient "
+        "FROM trades WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
         (chain, wallet, token)) or []
     p = _positions.build(rows, chain=chain, wallet=wallet, token=token)
     engine.execute(
@@ -522,9 +548,12 @@ def _rebuild_position(chain, wallet, token, now=None) -> None:
         "buys=excluded.buys, sells=excluded.sells, "
         "opened_ts=COALESCE(excluded.opened_ts, positions.opened_ts), "
         "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts",
+        # `closed_ts`: the replay's one answer (`Position.closed_ts`), which
+        # counts a bag emptied by a delivery as closed -- `last_exit_ts`
+        # alone left it qty 0 and "open" (the release review).
         (chain, wallet, token, p.qty, p.cost_basis_usd,
          p.realised_usd, p.buys, p.sells, p.first_entry_ts,
-         None if p.is_open else p.last_exit_ts, now or _now()), write=True)
+         p.closed_ts, now or _now()), write=True)
 
 
 @safe(False)

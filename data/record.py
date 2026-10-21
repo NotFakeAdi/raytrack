@@ -208,10 +208,15 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     price = hit.get("priceUsd") or snap.get("price")
     liq = hit.get("liquidityUsd") or snap.get("liquidity")
 
+    # `sent_to`: a buy delivered to ANOTHER wallet (`flows.destination_buy`,
+    # the $FTR report) is the payer's, and the event keeps where the tokens
+    # went -- the payer's own balance will never show them.
     event_id = repo.record_watch_event(
         chain, token, wallet, kind, labels=labels,
         buy_usd=hit.get("buyUsd"), tx_hash=hit.get("sig"),
-        payload={"reasons": (hit.get("reasons") or [])[:4]})
+        payload={"reasons": (hit.get("reasons") or [])[:4],
+                 **({"sent_to": hit["recipient"]}
+                    if hit.get("recipient") else {})})
 
     # The wallet as the card understands it, so the alert row can be read back
     # without re-deriving anything. worth_kind carries the honesty: 'floor' and
@@ -271,6 +276,11 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
         # not, while a floor's usd leaves the unpriced clips out: usd / qty
         # would store a price, and a cost per token, below what was paid.
         qty = None if hit.get("buyUsdIsFloor") else hit.get("qty")
+        # Nor beside clips that went to DIFFERENT places (`recipientMixed`:
+        # some delivered to another wallet, some not): how much of the sum
+        # this wallet kept is unknown, and a quantity would claim it all.
+        if hit.get("recipientMixed"):
+            qty = None
         repo.ingest_trade(Trade(
             chain=chain, tx_hash=hit["sig"], wallet=wallet, token=token,
             side="buy", qty=qty, usd=hit.get("buyUsd"),
@@ -280,7 +290,11 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
             mcap_usd=mcap, liq_usd=liq,
             market_ts=hit.get("ts") or repo._now(),
             market_basis="read_at_detection",
-            usd_basis="alert_card")
+            usd_basis="alert_card",
+            # Delivered to another wallet (`flows.destination_buy`): the
+            # ledger's replay takes it straight back out of the payer's
+            # bag -- it never held these tokens.
+            recipient=hit.get("recipient"))
     # The notification layer, last and best-effort. It must not be able to
     # cost the row that was just written, and it never decides anything:
     # `ops/producers.py` translates this exact hit into one signal and the

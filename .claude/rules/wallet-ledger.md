@@ -226,6 +226,32 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   token never bought makes no position. `book["events"]` stays buys and
   sells only. The stored `positions` row (`repo.apply_trade_to_position`)
   still folds trades only.
+- **A buy DELIVERED to another wallet leaves at once** (`trades.recipient`,
+  the $FTR review: the payer's bag never closed). `replay`
+  (`_with_deliveries`) follows such a buy with its own `transfer_out` --
+  EXACTLY its quantity and cost, never pro rata (a $3 delivery out of a $1
+  bag left the payer's own tokens at $2) -- so the ledger, the live bag,
+  the stored `positions` row and the top-traders walk all close it from the
+  trade row alone. Every SELECT feeding `replay` must carry `recipient`
+  (`_TRADE_COLS`, `ledgers`, `bag_around`, `_rebuild_position`,
+  `intel/profile.build`, `intel/incremental.apply_trade`); every
+  writer passes it (`app._record_leg`, the backfill, `record.watch_alert`).
+  No `token_transfers` row is written for it. The stored row's `closed_ts`
+  is `Position.closed_ts` (the later of the last sale and the last
+  transfer out): `last_exit_ts` alone left a delivered bag qty 0 and
+  "open", and `followup._classify` called the payer 'holding'.
+  LIMITATION: `record_trade` keeps the FIRST row (DO NOTHING). The
+  history backfill names a recipient on a buy stored without one
+  (`repo.attach_recipient`, NULLs only, then the rebuild); the webhook
+  never does (no new store work on that path), and the Solscan normaliser
+  (Solana SECONDARY) and Zerion (FALLBACK) never set `recipient` -- a
+  delivered buy only THEY read keeps the payer's bag open.
+- **The watch's position walk nets each transaction** (`token_position`,
+  got minus out): the real $FTR route passed the token THROUGH the
+  payer's own account, and the gross walk read a $3.9k bag. A delivered
+  window is never walked (`_note`), a delivered sleeper row never
+  (`backfill_positions`, the card says "Sent to"), and `judge` keeps
+  `recipient` on the alerted rec for both.
 - **Every `_position_stats` key is shown** (`life.<key>` in
   `WalletQuality.tsx`), typed on `HorizonRow` and copied by
   `top_wallets._POSITION_FIELDS`; a test fails on a key that is not.

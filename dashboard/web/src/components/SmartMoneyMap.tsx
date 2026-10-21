@@ -24,7 +24,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useLive } from "../lib/refresh";
-import { NoteTip, WalletLink, ago, num, short, usd } from "../lib/ui";
+import { Freshly, NoteTip, WalletLink, ago, num, short, usd } from "../lib/ui";
 import { useNickname } from "../lib/nicknames";
 import { Ticker } from "./Live";
 import { EmptyBlock, LoadingBlock, NoticeBlock, ReadFailedBlock } from "./StateBlock";
@@ -465,7 +465,9 @@ function Legend({ d }: { d: MapPayload }) {
       {has(OUT) && <li><i className="lg-ring dashed" />Out</li>}
       {d.funders.some((f) => f.counted) && <li><i className="lg-funder" />Shared funder (a wallet)</li>}
       {d.wallets.some((w) => w.new) && <li><i className="lg-ping" />Bought in the last day</li>}
-      <li className="lg-size">Size = position value now, else its cost</li>
+      <li className="lg-size">
+        Size = position value now, else its cost{d.wallets.some((w) => w.size_basis === "at the scan") ? ", else the scan's value" : ""}
+      </li>
     </ul>
   );
 }
@@ -603,6 +605,12 @@ export default function SmartMoneyMap({ chain, token, symbol }: {
             </p>
           )}
         </div>
+        {/* The map's own pill, beside the read it describes: a refresh
+            that fails keeps the last map and says STALE, never zeros. */}
+        {d?.ok && (
+          <Freshly state={live.state} updatedAt={live.updatedAt}
+                   error={live.error} cause={live.cause} />
+        )}
       </header>
       {body}
     </section>

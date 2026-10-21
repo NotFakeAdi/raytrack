@@ -103,11 +103,16 @@ MIN_DCA_USD = float(os.getenv("WATCH_MIN_DCA_USD", "100"))
 # They are the trades the top-up records (`data.record.watch_alert`), one row
 # per swap -- not the window's sum under its last signature ($Dacity,
 # 2026-10-21: "these 'added' 10k or 5k messages looks like it's not reading
-# the right buys"). The window lasts DCA_COOLDOWN, so this only binds on a
-# program buying every few seconds; a clip past it gets no row from the top-up
-# and is left to the per-signature writers (the tracked feed, the history
-# backfill) -- less recorded, never a row counted twice.
-CLIPS_KEPT = 50
+# the right buys"). The window lasts DCA_COOLDOWN (five minutes), so this
+# binds only on a program buying every second or so; a clip past it gets no
+# row from the top-up and is left to the per-signature writers (the tracked
+# feed, the history backfill) -- less recorded, never a row counted twice.
+# Most watched wallets are UNTRACKED, so neither of those may ever store it:
+# the cut is counted (`clipsCut`, frozen on the alert as `clips_unstored`)
+# and every follow-up whose period holds that window says "AT LEAST". Was 50:
+# compact entries (usd, ts, sig, qty), so a much higher cap costs a few KB
+# in watches.json for the rare wallet that reaches it.
+CLIPS_KEPT = 250
 
 # A ceiling on how many wallets a single token may put through enrichment per
 # hour. A token going vertical can produce qualifying buys faster than they can

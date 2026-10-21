@@ -234,7 +234,9 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
         watch_event_id=event_id, trigger_price=price, trigger_mcap=mcap,
         trigger_liquidity=liq, wallets=wallets, chat_id=chat_id,
         message_id=message_id,
-        payload={"kind": hit.get("kind"), "reasons": (hit.get("reasons") or [])[:4]})
+        payload={"kind": hit.get("kind"),
+                 "reasons": (hit.get("reasons") or [])[:4],
+                 **_own_buy(hit)})
 
     # The alert-time evidence, written from inside rather than by the caller.
     # Two call sites in app.py record alerts; a snapshot the caller has to
@@ -308,6 +310,60 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     return alert_id
 
 
+def _window_clips(hit: dict) -> tuple[list[dict], int]:
+    """A top-up's clips that carry a signature -- the swaps it can store as
+    trades and the swaps its card can be said to have told -- and how many
+    of the window's swaps have no such clip.
+
+    The LAST clip of a window held before clips carried a signature is
+    provably the note's own `sig` (`watch._hold` appends the clip and sets
+    `lastSig` together) whenever the list was not cut (as many clips as
+    `buys`). Every other unsigned clip, and every clip cut past
+    `watch.CLIPS_KEPT`, is a swap the top-up stores NO row for: on an
+    untracked wallet nothing else may store it either, so a follow-up whose
+    period holds this window says "at least" (`clips_unstored`)."""
+    clips = [c for c in (hit.get("clips") or []) if isinstance(c, dict)]
+    if (clips and not clips[-1].get("sig") and hit.get("sig")
+            and len(clips) == int(hit.get("buys") or 0)):
+        clips[-1] = {**clips[-1], "sig": hit["sig"]}
+    signed = [c for c in clips if c.get("sig")]
+    held = max(int(hit.get("buys") or 0),
+               len(clips) + int(hit.get("clipsCut") or 0))
+    return signed, max(0, held - len(signed))
+
+
+def _own_buy(hit: dict) -> dict:
+    """The alert's OWN buy, frozen on the alert row (`alerts.payload`), so
+    its follow-ups read it from the alert and never guess it from the
+    trades near the alert's time.
+
+    `buy_qty`: what the card's buy got -- a first buy's swap, a top-up's
+    whole window (every clip, the cut ones too; None when any clip's
+    quantity was unknown). `data.followup` measures the share sold from it.
+    It read "the latest buy stamped at or before the alert", which was the
+    window's sum while a top-up was one row and is only its LAST clip now
+    that each clip is a trade at its chain time: a 300k sell after a
+    three-clip top-up read "SOLD 168%" where 56% was true.
+
+    `told_sigs`: the swaps the card told -- a first buy's signature, a
+    top-up's clips'. An OLDER alert's follow-up in the same room leaves
+    exactly those out of its news, never every buy after this card
+    (`data.followup._told`).
+
+    `clips_unstored`: the window's swaps with no row from the top-up (see
+    `_window_clips`); an older alert's ADDED is then a floor."""
+    sigs, out = [], {"buy_qty": hit.get("qty")}
+    if hit.get("kind") == "dca":
+        signed, unstored = _window_clips(hit)
+        sigs = [c["sig"] for c in signed]
+        if unstored:
+            out["clips_unstored"] = unstored
+    if hit.get("sig"):
+        sigs.append(hit["sig"])
+    out["told_sigs"] = list(dict.fromkeys(sigs))
+    return out
+
+
 def _clip_trades(hit: dict, chain: str, token: str, wallet: str,
                  mcap, liq) -> int:
     """A top-up's clips as trades: one row per transaction, under its own
@@ -328,19 +384,14 @@ def _clip_trades(hit: dict, chain: str, token: str, wallet: str,
     (`market_ts`): readers decide how near a buy it is (`forward_returns.
     entry_context`, `repo._hook_market`), never this.
     """
-    clips = [c for c in (hit.get("clips") or []) if isinstance(c, dict)]
-    if (clips and not clips[-1].get("sig") and hit.get("sig")
-            and len(clips) == int(hit.get("buys") or 0)):
-        clips[-1] = {**clips[-1], "sig": hit["sig"]}
+    signed, _ = _window_clips(hit)
     # ONE row per transaction, the store's key: an EVM buy routed through
     # two watched pools is two pool logs -- two clips -- under one hash, and
     # a row per clip would keep the first and drop the second as a
     # duplicate. Summed per signature; a part nobody priced (or sized)
     # makes that transaction's figure unknown, never a smaller one.
     by_sig: dict = {}
-    for c in clips:
-        if not c.get("sig"):
-            continue
+    for c in signed:
         # A clip held unpriced, or a zero nobody flagged, is an UNKNOWN
         # value -- a stored 0 would be a free purchase in every position.
         usd = None if c.get("unpriced") else (c.get("usd") or None)

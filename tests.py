@@ -24506,8 +24506,12 @@ def test_retention_is_actually_called():
     """
     import io
     app = io.open("app.py", encoding="utf-8").read()
+    # CHANGED (owner, 2026-10-21: the site stopped answering; the loop
+    # watchdog named store passes on the event loop): the worker hands the
+    # pass to a thread, `offloop.run("retention", dataretention.run_all`,
+    # so the call is that hand-off, never a bare `dataretention.run_all()`.
     check("retention runs on the worker's clock",
-          "dataretention.run_all()" in app, True)
+          'offloop.run("retention", dataretention.run_all' in app, True)
     # The rescue was `emergency_drop_checkpoints`, a one-shot DROP of the
     # retired engine's biggest table. With that engine gone the rescue is
     # the idempotent drop of every retired table.
@@ -64066,9 +64070,18 @@ def test_the_legacy_store_gives_pruned_pages_back_to_the_volume():
               0 < again["freed_mb"] <= 4.1, True)
         check("/health reports the legacy file on its own",
               '"legacy_db"' in io.open("app.py", encoding="utf-8").read(), True)
-        src = io.open("app.py", encoding="utf-8").read()
-        check("and the worker calls the reclaim after prune",
-              src.index("db.reclaim()") > src.index("db.prune()"), True)
+        # CHANGED (owner, 2026-10-21: the loop watchdog caught db.prune
+        # holding the event loop 11-13 s after every boot): the worker
+        # awaits `_legacy_upkeep()`, which hands both to a thread
+        # (`offloop.run`), the reclaim still after the prune.
+        import inspect
+        import app
+        up = inspect.getsource(app._legacy_upkeep)
+        check("and the worker calls the reclaim after prune, in a thread",
+              ("await _legacy_upkeep()" in inspect.getsource(app.followup_worker),
+               up.index('offloop.run("legacy_reclaim", db.reclaim')
+               > up.index('offloop.run("legacy_prune", db.prune')),
+              (True, True))
     finally:
         db.reset_for_tests(saved_path)
 
@@ -82560,6 +82573,702 @@ def test_cube_twice_every_reader_lists_a_stray_once_and_never_as_solana():
         watch._db = saved
     check("the watch list shows CUBE once, under Base",
           [(w["chain"], w["source"]) for w in listed], [("base", "engine")])
+
+
+# ------------------------------ the loop's remaining stalls (2026-10-21) --
+
+class _HeldLock:
+    """A lock wrapper for the stall tests: counts each hold, keeps what the
+    hold changed on `conn` (`total_changes`), and records, per thread, which
+    other wrapped locks were held when it was taken (the lock-order graph)."""
+
+    def __init__(self, name, inner, *, conn=None, graph=None):
+        import threading
+        self.name, self.inner, self.conn = name, inner, conn
+        self.graph = graph if graph is not None else {"edges": set(),
+                                                      "tls": threading.local()}
+        self.holds, self.changed = 0, []
+        self._mark = None
+
+    def _held(self):
+        tls = self.graph["tls"]
+        if not hasattr(tls, "stack"):
+            tls.stack = []
+        return tls.stack
+
+    def acquire(self, blocking=True, timeout=-1):
+        stack = self._held()
+        ok = self.inner.acquire(blocking, timeout)
+        if ok:
+            for other in stack:
+                if other != self.name:
+                    self.graph["edges"].add((other, self.name))
+            if self.name not in stack:
+                self.holds += 1
+                c = self.conn() if self.conn else None
+                self._mark = c.total_changes if c is not None else None
+            stack.append(self.name)
+        return ok
+
+    def release(self):
+        stack = self._held()
+        stack.reverse()
+        stack.remove(self.name)
+        stack.reverse()
+        if self.name not in stack and self._mark is not None:
+            c = self.conn() if self.conn else None
+            if c is not None:
+                self.changed.append(c.total_changes - self._mark)
+            self._mark = None
+        self.inner.release()
+
+    def __enter__(self):
+        self.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+        return False
+
+    def _is_owned(self):
+        return self.inner._is_owned()
+
+    def locked(self):
+        return self.inner.locked()
+
+
+def test_owner_the_legacy_prune_walks_in_short_steps_and_keeps_what_it_should():
+    """The loop watchdog, 2026-10-21: `followup_worker -> db.prune` held the
+    event loop 11-13 s after every boot -- one DELETE per table under
+    `db._lock`, `events` and `seen` with no index on `ts`, a whole-table
+    scan each. A thread alone is not the fix: every webhook event takes the
+    same lock (`mark_seen`, `record`), so a long hold in a thread stalls it
+    just the same. Now each table is walked a ROWID RANGE at a time, the
+    lock held per step; the reclaim frees a step of pages per hold."""
+    import os
+    import tempfile
+    import time as _t
+    import db
+    saved = db.DB_PATH
+    keep_lock = db._lock
+    path = os.path.join(tempfile.mkdtemp(), "legacy_steps.db")
+    try:
+        db.reset_for_tests(path)
+        now = int(_t.time())
+        old, new = now - 10 * 86400, now - 3600
+        with db._lock, db.conn() as c:
+            c.executemany("INSERT INTO events(sig, wallet, mint, side, sol, ts) "
+                          "VALUES(?,?,?,?,?,?)",
+                          [(f"o{i}" + "x" * 200, "W", "M", "buy", 1.0, old)
+                           for i in range(3000)]
+                          + [(f"n{i}", "W", "M", "buy", 1.0, new) for i in range(50)])
+            # A redelivered webhook: written after the new rows, carrying an
+            # old time. It goes once the walk reaches it.
+            c.execute("INSERT INTO events(sig, wallet, mint, side, sol, ts) "
+                      "VALUES('late','W','M','buy',1.0,?)", (old,))
+            c.executemany("INSERT INTO seen(sig, ts) VALUES(?,?)",
+                          [(f"so{i}", old) for i in range(3000)]
+                          + [(f"sn{i}", new) for i in range(50)])
+            c.executemany("INSERT INTO alerts(mint, kind, ts) VALUES(?,?,?)",
+                          [("M", "k", old)] * 600 + [("M", "k", new)] * 10)
+            for i in range(300):
+                c.execute("INSERT INTO followups(mint, chat_id, message_id, kind, "
+                          "created_ts, due_ts, done) VALUES('M',1,?,'k',?,?,1)",
+                          (i, old, old))
+            for i in range(5):
+                # Still owed: never pruned however old.
+                c.execute("INSERT INTO followups(mint, chat_id, message_id, kind, "
+                          "created_ts, due_ts, done) VALUES('M',1,?,'k',?,?,0)",
+                          (1000 + i, old, old))
+                c.execute("INSERT INTO followups(mint, chat_id, message_id, kind, "
+                          "created_ts, due_ts, done) VALUES('M',1,?,'k',?,?,1)",
+                          (2000 + i, new, new))
+        held = _HeldLock("db", keep_lock, conn=lambda: db._shared)
+        db._lock = held
+        got = db.prune(step=250)
+
+        def count(sql):
+            with db._lock, db.conn() as c:
+                return c.execute(sql).fetchone()[0]
+        db._lock = keep_lock
+        check("prune removes what is older than the week, and only that",
+              (got, count("SELECT COUNT(*) FROM events"),
+               count("SELECT COUNT(*) FROM events WHERE sig='late'"),
+               count("SELECT COUNT(*) FROM seen"),
+               count("SELECT COUNT(*) FROM alerts"),
+               count("SELECT COUNT(*) FROM followups WHERE done=0"),
+               count("SELECT COUNT(*) FROM followups")),
+              ({"events": 3001, "seen": 3000, "alerts": 600, "followups": 300},
+               50, 0, 50, 10, 5, 10))
+        check("in steps: no hold of the lock deleted more than one step",
+              (max(held.changed) <= 250, held.holds >= 3000 // 250), (True, True))
+        held = _HeldLock("db", keep_lock, conn=lambda: db._shared)
+        db._lock = held
+        again = db.prune(step=250)
+        db._lock = keep_lock
+        check("a pass with nothing to delete is a step per table, not a scan",
+              (again, held.holds <= 2 * 4),
+              ({"events": 0, "seen": 0, "alerts": 0, "followups": 0}, True))
+        with db._lock, db.conn() as c:
+            c.executemany("INSERT INTO seen(sig, ts) VALUES(?,?)",
+                          [(f"b{i}", old) for i in range(1000)])
+        some = db.prune(step=100, max_steps=3)
+        check("a backlog is cleared over several passes, never in one sitting",
+              (0 < some["seen"] <= 300,
+               count(f"SELECT COUNT(*) FROM seen WHERE ts < {now - 7 * 86400}") > 0),
+              (True, True))
+        held = _HeldLock("db", keep_lock, conn=lambda: db._shared)
+        keep_pages = db.RECLAIM_STEP_PAGES
+        try:
+            db.RECLAIM_STEP_PAGES = 8
+            db._lock = held
+            rec = db.reclaim(mb=1)
+        finally:
+            db._lock = keep_lock
+            db.RECLAIM_STEP_PAGES = keep_pages
+        check("the reclaim frees a step of pages per hold of the lock",
+              (rec.get("error"), held.holds > 3), (None, True))
+    finally:
+        db._lock = keep_lock
+        db.reset_for_tests(saved)
+
+
+def test_owner_a_busy_pairs_position_is_rebuilt_by_the_worker_not_on_every_leg():
+    """The loop watchdog, 2026-10-21: `app._record_leg -> repo.ingest_trade
+    -> apply_trade_to_position -> _rebuild_position`, ~2 s a leg for a very
+    busy wallet -- its whole history in the token re-read and re-folded on
+    the event loop for EVERY webhook leg (the .491 replay class). Past
+    `repo.LIVE_REBUILD_MAX_ROWS` the leg MARKS the stored row
+    (`rebuild_due`) and the worker rebuilds it in a thread, paged, by the
+    same `intel.positions.build` -- one arithmetic with the page. A marked
+    row is unknown to every live reader, never a figure one leg behind."""
+    import inspect
+    import time
+    import app
+    import intel.positions as P
+    from data import engine, repo
+    from data.models import Trade
+    from services import confluence, wallet_backfill
+    from services import tracking_service as TS
+    _rv_store("busy_positions.db")
+    W, T = "Busy" + "b" * 40, "Volu" + "v" * 36 + "pump"
+    now = int(time.time())
+    keep = (repo.LIVE_REBUILD_MAX_ROWS, repo.REBUILD_PAGE_ROWS, repo._pair_trades,
+            repo._now)
+    reads = []
+    # Whole seconds decide which mark a rebuild settles, so the clock is the
+    # test's: a mark in the rebuild's own second is kept, an older one goes.
+    clock = [now]
+
+    def counted(*a):
+        reads.append(a)
+        return keep[2](*a)
+
+    def leg(i, side="buy", qty=10.0, usd=5.0, ts=None, token=T):
+        return repo.ingest_trade(Trade(chain="solana", tx_hash=f"t{i}", wallet=W,
+                                       token=token, side=side, qty=qty, usd=usd,
+                                       ts=ts or now - 600 + i))
+
+    def stored(token=T):
+        return engine.one("SELECT qty, cost_usd, realised_usd, buys, sells, "
+                          "rebuild_due FROM positions WHERE chain='solana' AND "
+                          "wallet=? AND token=?", (W, token)) or {}
+
+    def built(token=T):
+        rows = engine.query("SELECT tx_hash, token, side, qty, usd, price_usd, ts "
+                            "FROM trades WHERE chain='solana' AND wallet=? AND "
+                            "token=?", (W, token))
+        p = P.build(rows, chain="solana", wallet=W, token=token)
+        return (round(p.qty, 6), round(p.cost_basis_usd, 6),
+                round(p.realised_usd, 6), p.buys, p.sells)
+
+    def figures(row):
+        return (round(row["qty"], 6), round(row["cost_usd"], 6),
+                round(row["realised_usd"], 6), row["buys"], row["sells"])
+    try:
+        repo._now = lambda: clock[0]
+        repo.LIVE_REBUILD_MAX_ROWS = 5
+        repo._pair_trades = counted
+        for i in range(5):
+            leg(i, side="sell" if i == 3 else "buy", qty=4.0 if i == 3 else 10.0,
+                usd=9.0 if i == 3 else 5.0)
+        check("under the cap every leg is rebuilt on the spot",
+              (figures(stored()), stored()["rebuild_due"], len(reads)),
+              (built(), None, 5))
+        before = figures(stored())
+        reads.clear()
+        leg(5)
+        check("past it the leg marks the row and reads no history",
+              (stored()["rebuild_due"] is not None, figures(stored()) == before,
+               reads), (True, True, []))
+        check("a marked row is unknown to the live readers, never a leg behind",
+              (app._ledger_position({"wallet": W, "mint": T}),
+               W in confluence._positions("solana", T, [W])), (None, False))
+        check("the position-crossing read leaves a marked row out",
+              "rebuild_due IS NULL" in inspect.getsource(TS._position_cross), True)
+        # The worker's pass, paged two rows at a time, with a row written
+        # mid-read (a leg landing while the thread reads): that leg's mark
+        # is newer than the rebuild's start and survives it.
+        repo.REBUILD_PAGE_ROWS = 2
+        clock[0] += 2
+        state = {"mid": False}
+
+        def mid_read(*a):
+            out = keep[2](*a)
+            if not state["mid"]:
+                state["mid"] = True
+                repo.record_trade(Trade(chain="solana", tx_hash="mid", wallet=W,
+                                        token=T, side="buy", qty=1.0, usd=1.0,
+                                        ts=now))
+                engine.execute("UPDATE positions SET rebuild_due=? WHERE "
+                               "wallet=? AND token=?", (clock[0], W, T), write=True)
+            return out
+        repo._pair_trades = mid_read
+        got = repo.rebuild_due_positions()
+        check("a mark made while the worker read is kept for the next pass",
+              (got.get("rebuilt"), stored()["rebuild_due"] is not None),
+              (1, True))
+        repo._pair_trades = keep[2]
+        clock[0] += 2
+        got = repo.rebuild_due_positions()
+        check("and the next pass folds every trade, by the one arithmetic",
+              (got.get("rebuilt"), stored()["rebuild_due"], figures(stored())),
+              (1, None, built()))
+        # Paged keyset over (ts, id): rows sharing a time across a page edge.
+        for i in range(7):
+            repo.record_trade(Trade(chain="solana", tx_hash=f"same{i}", wallet=W,
+                                    token=T, side="buy", qty=1.0, usd=1.0,
+                                    ts=now - 300))
+        paged = [r["tx_hash"] for r in repo._pair_trades("solana", W, T)]
+        whole = [r["tx_hash"] for r in engine.query(
+            "SELECT tx_hash FROM trades WHERE chain='solana' AND wallet=? AND "
+            "token=? ORDER BY ts, id", (W, T))]
+        check("pages of two read every row once, in order", paged, whole)
+        # A marked pair a repair took back under the cap stays the worker's.
+        repo.LIVE_REBUILD_MAX_ROWS = 10_000
+        engine.execute("UPDATE positions SET rebuild_due=? WHERE wallet=? AND "
+                       "token=?", (now, W, T), write=True)
+        repo._pair_trades = counted
+        reads.clear()
+        leg(99)
+        check("a marked row is never rebuilt on the loop beside the worker",
+              (reads, stored()["rebuild_due"] is not None), ([], True))
+        repo._pair_trades = keep[2]
+        clock[0] += 2
+        repo.rebuild_due_positions()
+        # A pair over the cap with NO row yet is built on the spot, once:
+        # no reader meets a placeholder of zeros.
+        repo.LIVE_REBUILD_MAX_ROWS = 2
+        T2 = "Fres" + "f" * 36 + "pump"
+        for i in range(3):
+            repo.record_trade(Trade(chain="solana", tx_hash=f"f{i}", wallet=W,
+                                    token=T2, side="buy", qty=2.0, usd=1.0,
+                                    ts=now - 50 + i))
+        leg(200, token=T2)
+        check("a new pair over the cap is built once, unmarked",
+              (figures(stored(T2)), stored(T2)["rebuild_due"]),
+              (built(T2), None))
+        wallet_backfill.rebuild_positions("solana", W, [T2])
+        check("the backfill's rebuild takes the same cap",
+              stored(T2)["rebuild_due"] is not None, True)
+        with repo._due_lock:
+            busy = repo.rebuild_due_positions()
+        check("a deferred pass already running answers busy", busy, {"busy": True})
+        check("the worker rebuilds marked rows before the tracking checks",
+              (lambda src: 0 < src.index("await _rebuild_due_positions()")
+               < src.index("run_tracking("))(inspect.getsource(app.followup_worker)),
+              True)
+    finally:
+        (repo.LIVE_REBUILD_MAX_ROWS, repo.REBUILD_PAGE_ROWS, repo._pair_trades,
+         repo._now) = keep
+
+
+def _loop_gap_while(make):
+    """Run `make()` (a coroutine) beside a 10 ms heartbeat; return its result
+    and the longest gap between two beats -- how long the loop was held."""
+    import asyncio
+    import time
+
+    async def main():
+        gaps, done = [], [False]
+
+        async def beat():
+            last = time.monotonic()
+            while not done[0]:
+                await asyncio.sleep(0.01)
+                t = time.monotonic()
+                gaps.append(t - last)
+                last = t
+        hb = asyncio.create_task(beat())
+        await asyncio.sleep(0.05)
+        out = await make()
+        done[0] = True
+        await hb
+        return out, max(gaps)
+    return asyncio.run(main())
+
+
+def test_owner_every_pass_moved_off_the_loop_keeps_the_loop_ticking():
+    """The loop watchdog, 2026-10-21, and the audit behind .489 (rolled back
+    in .490 when the site stayed down; it stayed down after the rollback
+    too): store passes called bare inside the workers' `async def`s held
+    the event loop that answers the webhook, /health and the dashboard.
+    Each is handed to a thread now. Per pass, a deliberately BLOCKING stub
+    (0.4 s) and a 10 ms heartbeat: the loop must keep beating, and the stub
+    must have run -- the call path, not the helper. The worker's inline
+    hand-offs are run AS WRITTEN: the call expression is lifted out of
+    `followup_worker`'s own source and evaluated with the stub in place."""
+    import ast
+    import asyncio
+    import inspect
+    import textwrap
+    import time
+    import types
+    import app
+    import db
+    import offloop
+    from data import repo
+    from services import forward_returns, watch_passes, watch_service
+    from services import wallet_discovery as wd
+    HOLD, LIMIT = 0.4, 0.2
+    ran = []
+
+    def blocking(name, value=None):
+        def stub(*a, **kw):
+            ran.append(name)
+            time.sleep(HOLD)
+            return value
+        return stub
+
+    def held(name, make):
+        ran.clear()
+        out, gap = _loop_gap_while(make)
+        check(f"{name}: the loop keeps beating while the pass blocks",
+              (gap < LIMIT, bool(ran)), (True, True))
+        return out
+
+    # The legacy prune and reclaim.
+    keep = (db.prune, db.reclaim, app._legacy_reclaimed[0])
+    try:
+        db.prune, db.reclaim = blocking("prune", {}), blocking("reclaim", {})
+        app._legacy_reclaimed[0] = 0.0
+        held("legacy prune + reclaim", app._legacy_upkeep)
+        check("both ran", sorted(set(ran)), ["prune", "reclaim"])
+    finally:
+        db.prune, db.reclaim, app._legacy_reclaimed[0] = keep
+    # The deferred position rebuilds.
+    keep = repo.rebuild_due_positions
+    try:
+        repo.rebuild_due_positions = blocking("rebuild", {"rebuilt": 0})
+        held("deferred position rebuilds", app._rebuild_due_positions)
+    finally:
+        repo.rebuild_due_positions = keep
+
+    # The worker's inline hand-offs, lifted from its source.
+    tree = ast.parse(textwrap.dedent(inspect.getsource(app.followup_worker)))
+    runs = {}
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and ast.unparse(node.func) == "offloop.run" and node.args
+                and isinstance(node.args[0], ast.Constant)):
+            runs[node.args[0].value] = node
+    check("the worker hands each store pass to a thread",
+          {"retention", "discovery_rescore", "cotrading", "funding_reconcile",
+           "followup_sweep"} <= set(runs), True)
+    keep_df = app.datafollowup
+    try:
+        app.datafollowup = types.SimpleNamespace(
+            sweep=blocking("followup.sweep", {}), due=lambda limit=10: [])
+        stubs = {
+            "retention": {"dataretention": types.SimpleNamespace(
+                run_all=blocking("retention", {}))},
+            "discovery_rescore": {"wallet_intel": types.SimpleNamespace(
+                refresh_all_discovery=blocking("discovery", 0))},
+            "cotrading": {"wallet_intel": types.SimpleNamespace(
+                derive_cotrading=blocking("cotrading", 0))},
+            "funding_reconcile": {"wallet_intel": types.SimpleNamespace(
+                reconcile_funding_pass=blocking("funding", {}))},
+            "followup_sweep": {"_followup_sweep_due": app._followup_sweep_due},
+        }
+        for name, ns in stubs.items():
+            code = compile(ast.Expression(runs[name]), f"<worker:{name}>", "eval")
+            env = {"offloop": offloop, **ns}
+            held(f"worker {name}", lambda code=code, env=env: eval(code, env))
+    finally:
+        app.datafollowup = keep_df
+
+    # forward returns, inside the snapshot pass.
+    keep = (watch_passes._sample, forward_returns.forward_pass)
+
+    async def no_sample(*a, **kw):
+        return {"stored": 0}
+    try:
+        watch_passes._sample = no_sample
+        forward_returns.forward_pass = blocking("forward", {"measured": 0})
+        out = held("forward returns", lambda: watch_passes.snapshot_pass())
+        check("and its result rides in `forward`", out.get("forward"),
+              {"measured": 0})
+    finally:
+        watch_passes._sample, forward_returns.forward_pass = keep
+    # The watch market sweep's newest-reading read.
+    mint = "Watc" + "w" * 36 + "pump"
+    keep = (watch_service.listing, repo.latest_snapshots)
+    try:
+        watch_service.listing = lambda *a, **kw: {"watches": [
+            {"chain": "solana", "mint": mint, "seconds_left": 600}]}
+        repo.latest_snapshots = blocking(
+            "latest_snapshots", {("solana", mint): {"ts": int(time.time())}})
+
+        async def no_market(*a, **kw):
+            raise AssertionError("nothing is due")
+        out = held("watch market snapshots",
+                   lambda: app.refresh_watch_markets(None, no_market))
+        check("a fresh reading leaves nothing due", out.get("due"), 0)
+    finally:
+        watch_service.listing, repo.latest_snapshots = keep
+    # A Discovery run's analysis.
+    _rv_store("loop_analyse.db")
+    tok = "0x" + "cd" * 20
+    keep = (wd.read_holders_and_token, wd.analyse)
+
+    async def fake_read(chain, token, *, client=None):
+        return [], {}
+    try:
+        wd.read_holders_and_token = fake_read
+        wd.analyse = blocking("analyse", {"outcome": {"code": "COMPLETE"}})
+        held("discovery analyse", lambda: wd.run_pipeline("base", tok))
+    finally:
+        wd.read_holders_and_token, wd.analyse = keep
+
+    # And nothing on the list is still called bare where it was moved from.
+    bare = {"db.prune", "db.reclaim", "dataretention.run_all",
+            "wallet_intel.refresh_all_discovery", "wallet_intel.derive_cotrading",
+            "wallet_intel.reconcile_funding_pass", "datafollowup.sweep",
+            "datafollowup.due", "_repo.rebuild_due_positions",
+            "_repo.latest_snapshots", "forward_returns.forward_pass", "analyse"}
+    found = []
+    for fn in (app.followup_worker, app._legacy_upkeep, app._rebuild_due_positions,
+               app.refresh_watch_markets, watch_passes.snapshot_pass,
+               wd.run_pipeline):
+        for node in ast.walk(ast.parse(textwrap.dedent(inspect.getsource(fn)))):
+            if isinstance(node, ast.Call) and ast.unparse(node.func) in bare:
+                found.append(f"{fn.__name__}: {ast.unparse(node.func)}")
+    check("no moved pass is called bare on the loop", found, [])
+
+
+def test_owner_offloop_runs_one_copy_per_pass_on_a_bounded_pool():
+    """`offloop.run` is the bound behind every pass moved off the loop:
+    a pass still running (a `wait_for` gave up on its await, the thread
+    did not stop) answers the next call `busy` instead of starting a second
+    copy -- two copies of a cursor pass measure the same rows twice -- and
+    no burst gets more than `MAX_THREADS` threads."""
+    import asyncio
+    import threading
+    import time
+    import offloop
+    live, peak, lock = [0], [0], threading.Lock()
+
+    def work(hold=0.15):
+        with lock:
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+        time.sleep(hold)
+        with lock:
+            live[0] -= 1
+        return "done"
+
+    async def burst():
+        return await asyncio.gather(*(offloop.run(f"burst{i}", work)
+                                      for i in range(3 * offloop.MAX_THREADS)))
+    got = asyncio.run(burst())
+    check("a burst queues on the pool, never past its threads",
+          (got.count("done"), peak[0] <= offloop.MAX_THREADS),
+          (3 * offloop.MAX_THREADS, True))
+
+    async def twice():
+        first = asyncio.create_task(offloop.run("solo", work, 0.3))
+        await asyncio.sleep(0.05)
+        second = await offloop.run("solo", work, busy="busy")
+        return await first, second
+    check("a pass still running answers busy, not a second copy",
+          asyncio.run(twice()), ("done", "busy"))
+
+    async def orphan():
+        try:
+            await asyncio.wait_for(offloop.run("orphan", work, 0.4), 0.05)
+        except asyncio.TimeoutError:
+            pass
+        mid = await offloop.run("orphan", work, 0.0, busy="busy")
+        await asyncio.sleep(0.5)
+        after = await offloop.run("orphan", work, 0.0, busy="busy")
+        return mid, after
+    check("a timed-out await leaves the thread running and the gate shut "
+          "until it ends", asyncio.run(orphan()), ("busy", "done"))
+
+    async def cancelled_in_queue():
+        hogs = [asyncio.create_task(offloop.run(f"hog{i}", work, 0.4))
+                for i in range(offloop.MAX_THREADS)]
+        await asyncio.sleep(0.05)
+        queued = asyncio.create_task(offloop.run("queued", work, 0.0))
+        await asyncio.sleep(0.02)
+        queued.cancel()
+        await asyncio.gather(*hogs)
+        return await offloop.run("queued", work, 0.0, busy="busy")
+    check("a run cancelled before a thread took it lets its gate go",
+          asyncio.run(cancelled_in_queue()), "done")
+
+    def boom():
+        raise ValueError("x")
+
+    async def raises():
+        try:
+            await offloop.run("boom", boom)
+        except ValueError:
+            return await offloop.run("boom", lambda: "again")
+    check("a pass that raises re-raises on the loop and frees its gate",
+          asyncio.run(raises()), "again")
+    st = offloop.status()
+    check("/health's loop block says what ran, in memory only",
+          (st["threads"], st["passes"]["solo"]["busy"] >= 1,
+           "offloop" in __import__("loop_watch").status()), (offloop.MAX_THREADS,
+                                                             True, True))
+
+
+def test_owner_the_store_locks_never_wait_on_each_other():
+    """Moving passes into threads is only safe if no thread can hold one lock
+    while waiting on another the loop holds. `data.engine._lock` and
+    `db._lock` are LEAVES -- nothing is acquired while either is held -- and
+    `repo._due_lock` comes before the engine's, never after. Measured, not
+    assumed: every one of them wrapped, the moved passes run in threads
+    beside the loop's own webhook-style store calls, and the order each
+    thread took them in recorded. No threading lock is held across an
+    `await` anywhere (the loop would park holding it)."""
+    import ast
+    import asyncio
+    import os
+    import tempfile
+    import threading
+    import time
+    import db
+    import offloop
+    from data import engine, repo, retention
+    from data.models import Trade
+    from services import wallet_intel
+
+    # 1. Statically: no `with <threading lock>:` around an await.
+    held_over_await = []
+    for dp, dns, fns in os.walk("."):
+        dns[:] = [d for d in dns if d not in (
+            "node_modules", ".claude", "__pycache__", "dist", ".git", "worktrees")]
+        for fn in fns:
+            if not fn.endswith(".py") or fn == "tests.py":
+                continue
+            p = os.path.join(dp, fn)
+            try:
+                tree = ast.parse(open(p, encoding="utf-8").read())
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.AsyncFunctionDef):
+                    continue
+                for w in ast.walk(node):
+                    if isinstance(w, ast.With) and any(
+                            k in ast.unparse(i.context_expr).lower()
+                            for i in w.items for k in ("lock", "guard")) and any(
+                            isinstance(x, ast.Await)
+                            for b in w.body for x in ast.walk(b)):
+                        held_over_await.append(f"{p}:{w.lineno}")
+    check("no threading lock is held across an await", held_over_await, [])
+    imports = set()
+    for node in ast.walk(ast.parse(open("db.py", encoding="utf-8").read())):
+        if isinstance(node, ast.Import):
+            imports |= {a.name.split(".")[0] for a in node.names}
+        elif isinstance(node, ast.ImportFrom):
+            imports.add((node.module or "").split(".")[0])
+    check("db.py takes no lock but its own: it imports nothing that could",
+          imports <= {"sqlite3", "time", "threading", "contextlib", "config"},
+          True)
+
+    # 2. Measured: the order every thread took the locks in.
+    _rv_store("lock_order.db")
+    saved_db = db.DB_PATH
+    db.reset_for_tests(os.path.join(tempfile.mkdtemp(), "lock_order_legacy.db"))
+    graph = {"edges": set(), "tls": threading.local()}
+    real = (engine._lock, db._lock, repo._due_lock)
+    W, T = "Lock" + "l" * 40, "Busy" + "z" * 36 + "pump"
+    now = int(time.time())
+    keep_cap = repo.LIVE_REBUILD_MAX_ROWS
+    try:
+        with db._lock, db.conn() as c:
+            c.executemany("INSERT INTO seen(sig, ts) VALUES(?,?)",
+                          [(f"o{i}", now - 10 * 86400) for i in range(4000)])
+        repo.LIVE_REBUILD_MAX_ROWS = 20
+        for i in range(30):
+            repo.ingest_trade(Trade(chain="solana", tx_hash=f"p{i}", wallet=W,
+                                    token=T, side="buy", qty=1.0, usd=1.0,
+                                    ts=now - 900 + i))
+        engine._lock = _HeldLock("engine", real[0], graph=graph)
+        db._lock = _HeldLock("db", real[1], graph=graph)
+        repo._due_lock = _HeldLock("due", real[2], graph=graph)
+
+        async def main():
+            passes = asyncio.gather(
+                offloop.run("lo_prune", db.prune, step=50),
+                offloop.run("lo_rebuild", repo.rebuild_due_positions),
+                offloop.run("lo_retention", retention.run_all),
+                offloop.run("lo_discovery", wallet_intel.refresh_all_discovery,
+                            limit=20),
+                offloop.run("lo_repair", repo.rebuild_position, "solana", W, T))
+            # The loop meanwhile: the webhook's dedup and legs.
+            for i in range(40):
+                db.mark_seen(f"live{i}")
+                repo.ingest_trade(Trade(chain="solana", tx_hash=f"q{i}", wallet=W,
+                                        token=T, side="buy", qty=1.0, usd=1.0,
+                                        ts=now - 60 + i))
+                await asyncio.sleep(0)
+            return await asyncio.wait_for(passes, 60)
+        asyncio.run(main())
+        edges = graph["edges"]
+        check("the engine's lock and db.py's are leaves: nothing is taken "
+              "while either is held",
+              sorted(e for e in edges if e[0] in ("engine", "db")), [])
+        check("and no two locks are ever taken in both orders",
+              sorted(e for e in edges if (e[1], e[0]) in edges), [])
+        check("the deferred rebuild takes its lock before the engine's",
+              ("due", "engine") in edges, True)
+    finally:
+        engine._lock, db._lock, repo._due_lock = real
+        repo.LIVE_REBUILD_MAX_ROWS = keep_cap
+        db.reset_for_tests(saved_db)
+
+
+def test_owner_the_main_stores_reclaim_frees_a_step_of_pages_per_hold():
+    """Retention runs in a thread now (`offloop`, 2026-10-21), and its last
+    step -- `incremental_reclaim`, 64 MB in ONE pragma under the store's one
+    lock -- was still the webhook's every store call waiting for all of it,
+    thread or not. It frees `RECLAIM_STEP_PAGES` per hold now, the lock let
+    go between steps, and still reports what it freed."""
+    from data import engine, retention
+    _rv_store("reclaim_steps.db")
+    engine.executemany(
+        "INSERT INTO api_usage(source,category,chain,entity,cache_hit,"
+        "latency_ms,ok,status,retries,rate_limited,est_cost,ts) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        [("s", "c", "solana", "e%d" % i + "x" * 200, 0, 5, 1, "ok", 0, 0, 0.0, 1)
+         for i in range(8000)])
+    engine.execute("DELETE FROM api_usage", write=True)
+    free = int(engine.scalar("PRAGMA freelist_count", default=0) or 0)
+    keep = (engine._lock, retention.RECLAIM_STEP_PAGES)
+    held = _HeldLock("engine", keep[0])
+    try:
+        retention.RECLAIM_STEP_PAGES = 8
+        engine._lock = held
+        freed = retention.incremental_reclaim(mb=1)
+    finally:
+        engine._lock, retention.RECLAIM_STEP_PAGES = keep
+    steps = -(-min(free, 1048576 // 4096) // 8)
+    check("the reclaim frees a step of pages per hold, and says what it freed",
+          (free > 16, freed > 0, held.holds >= steps), (True, True, True))
 
 
 if __name__ == "__main__":

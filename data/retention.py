@@ -532,6 +532,13 @@ def run_all() -> dict:
 #: than this store can dirty, while each individual pause stays short.
 RECLAIM_MB_PER_PASS = 64
 
+#: Pages one `incremental_vacuum` step frees under the store's lock (1 MB at
+#: 4 KB pages), and the pause between steps OUTSIDE it -- `threading.RLock`
+#: is not fair, and a thread that lets go and takes it straight back can
+#: keep the waiting event loop out for the whole pass (`db.STEP_PAUSE_S`).
+RECLAIM_STEP_PAGES = 256
+STEP_PAUSE_S = 0.002
+
 
 @safe(0.0)
 def incremental_reclaim(mb: int = RECLAIM_MB_PER_PASS) -> float:
@@ -561,16 +568,26 @@ def incremental_reclaim(mb: int = RECLAIM_MB_PER_PASS) -> float:
     if not size or not free:
         return 0.0
     pages = min(free, max(1, int(mb) * 1048576 // size))
-    # FETCHED, NOT JUST EXECUTED, and this is the whole trick. SQLite frees
-    # ONE page per step of this pragma, so `cur.execute` on its own returns
-    # a prepared statement nobody drove and the file does not move -- it
-    # looks like a working call that reclaims nothing. Measured: 1052 free
-    # pages, execute() alone left 1052, the same statement with fetchall()
-    # left 52.
-    with engine.cursor(write=True) as cur:
-        if cur is None:
-            return 0.0
-        cur.execute(f"PRAGMA incremental_vacuum({pages})").fetchall()
+    # A STEP of pages per hold of the store's lock (`RECLAIM_STEP_PAGES`),
+    # the lock let go between steps: this runs in a thread now (`offloop`,
+    # 2026-10-21), and 64 MB in one pragma under the one lock was the
+    # webhook's every store call waiting for all of it, thread or not.
+    left = pages
+    while left > 0:
+        n = min(left, RECLAIM_STEP_PAGES)
+        # FETCHED, NOT JUST EXECUTED, and this is the whole trick. SQLite
+        # frees ONE page per step of this pragma, so `cur.execute` on its
+        # own returns a prepared statement nobody drove and the file does
+        # not move -- it looks like a working call that reclaims nothing.
+        # Measured: 1052 free pages, execute() alone left 1052, the same
+        # statement with fetchall() left 52.
+        with engine.cursor(write=True) as cur:
+            if cur is None:
+                return 0.0
+            cur.execute(f"PRAGMA incremental_vacuum({n})").fetchall()
+        left -= n
+        if left:
+            time.sleep(STEP_PAUSE_S)
     # NOT `scalar(...) or free`. A fully drained freelist reads as 0, and
     # `0 or free` is `free` -- so the one pass that reclaimed EVERYTHING
     # reported reclaiming nothing. Measured: 1052 pages freed, 0.0 MB

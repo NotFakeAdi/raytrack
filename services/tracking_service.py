@@ -729,20 +729,32 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
     out = []
     for wallet, w in by_wallet.items():
         pos = datastore.engine.one(
-            "SELECT qty, buys, closed_ts FROM positions WHERE chain=? AND "
-            "wallet=? AND token=?", (sub["chain"], wallet, sub["token"])) or {}
+            "SELECT qty, buys, closed_ts, rebuild_due FROM positions WHERE "
+            "chain=? AND wallet=? AND token=?",
+            (sub["chain"], wallet, sub["token"])) or {}
+        # A busy pair's row the worker has yet to rebuild (`rebuild_due`,
+        # `repo.LIVE_REBUILD_MAX_ROWS`) may not hold the trades this window
+        # read: its bag, its exit and its share are unknown this check --
+        # never read off a row that is behind (the worker rebuilds marked
+        # rows just before this pass, so only legs since then are left).
+        behind = pos.get("rebuild_due") is not None
+        if behind:
+            pos = {}
         closed = bool(pos.get("closed_ts"))
         # What each event needs to stand on its own (Part 6 of the hardening
         # brief): the position before and after, in tokens and at the last
         # trade's price, and the cap that price implies. "Whale buy $2.5k"
         # over a bare address left the reader to guess what $2.5k was.
-        after = max(0.0, float(pos.get("qty") or 0))
-        before = max(0.0, after - w["bought_qty"] + w["sold_qty"])
+        after = None if behind else max(0.0, float(pos.get("qty") or 0))
+        before = (None if behind
+                  else max(0.0, after - w["bought_qty"] + w["sold_qty"]))
         only = lambda sigs: next(iter(sigs)) if len(sigs) == 1 else None
         buy_sig, sell_sig = only(w["buy_sigs"]), only(w["sell_sigs"])
         ctx = {"qty_before": before, "qty_after": after,
-               "value_before": before * w["price"] if w["price"] else None,
-               "value_after": after * w["price"] if w["price"] else None,
+               "value_before": (before * w["price"]
+                                if w["price"] and before is not None else None),
+               "value_after": (after * w["price"]
+                               if w["price"] and after is not None else None),
                "mcap": (w["price"] * supply) if (w["price"] and supply) else None,
                "mcap_derived": True}
 
@@ -777,7 +789,8 @@ def _trade_events(sub: dict, since: int) -> list[dict]:
                 # what went out. Proceeds over cost is a return, not a share --
                 # it once printed "sold 240% of what it put in".
                 held = float(pos.get("qty") or 0) + w["sold_qty"]
-                share = (100.0 * w["sold_qty"] / held) if held else None
+                share = ((100.0 * w["sold_qty"] / held)
+                         if held and not behind else None)
                 if "sell" in wanted:
                     out.append({"event": "sell", "wallet": wallet, "side": "sell",
                                 **sell_money, "share": share,
@@ -929,9 +942,14 @@ def _position_cross(sub: dict, market: dict | None) -> list[dict]:
         return []
     limit = float((sub.get("thresholds") or {}).get("position_usd")
                   or THRESHOLDS["position_usd"]["default"])
+    # Not a row marked `rebuild_due`: a busy pair's position the worker has
+    # yet to rebuild (`repo.LIVE_REBUILD_MAX_ROWS`) does not hold its newest
+    # legs, so its value is not what the wallet holds. It crosses on the
+    # pass after the rebuild, never on a stale quantity.
     rows = datastore.engine.query(
         "SELECT wallet, qty FROM positions WHERE chain=? AND token=? "
-        "AND qty>0 ORDER BY qty DESC LIMIT 25", (sub["chain"], sub["token"]))
+        "AND qty>0 AND rebuild_due IS NULL ORDER BY qty DESC LIMIT 25",
+        (sub["chain"], sub["token"]))
     seen = set((sub.get("baseline") or {}).get("crossed") or [])
     out = []
     for r in rows:

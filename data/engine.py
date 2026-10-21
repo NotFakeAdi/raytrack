@@ -776,7 +776,12 @@ def checkpoint() -> dict:
         c = connect()
         if c is None:
             return {"error": "store unavailable"}
-        row = c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        # Under the lock: retention runs in a thread (boot's reclaim and
+        # the worker's hourly pass, `offloop`), and the one shared
+        # connection must not take this pragma between another thread's
+        # statements. `_lock` is a leaf: nothing is acquired under it.
+        with _lock:
+            row = c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         after = 0
         try:
             after = os.path.getsize(SQLITE_PATH + "-wal")

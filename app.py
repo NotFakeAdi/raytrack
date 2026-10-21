@@ -25,6 +25,7 @@ import config, db, alerts, enrich, store, commands
 import personal
 import trackprefs
 import flows
+import offloop
 
 # Before anything can log: every secret in the environment is masked out of
 # stdout and stderr (see audit/redact.install_log_redaction).
@@ -799,10 +800,17 @@ async def _confluence(leg: dict) -> set:
 
 def _ledger_position(leg: dict) -> dict | None:
     """The ledger's `positions` row for this leg's wallet and token, or None
-    when the store cannot answer. One primary-key read, wrapped."""
+    when the store cannot answer. One primary-key read, wrapped.
+
+    None too for a row marked `rebuild_due`: a busy pair's position is
+    rebuilt by the worker, not on this leg (`repo.LIVE_REBUILD_MAX_ROWS`),
+    so the row does not hold the leg just recorded -- read as the bag
+    AFTER it, a buy card's cost and average entry would leave this buy out.
+    Unknown, never a figure that is one leg behind."""
     try:
         from data import repo as _repo
-        return _repo.get_position("solana", leg["wallet"], leg["mint"])
+        row = _repo.get_position("solana", leg["wallet"], leg["mint"])
+        return None if (row or {}).get("rebuild_due") is not None else row
     except Exception:                                        # noqa: BLE001
         return None
 
@@ -1761,7 +1769,17 @@ async def refresh_watch_markets(client, market_for, *, now: float | None = None,
             if (w.get("seconds_left") or 0) > 0 or (w.get("until") or 0) > now]
     if not rows:
         return {"due": 0, "stored": 0, "failed": 0}
-    snaps = _repo.latest_snapshots([(w["chain"], w["mint"]) for w in rows]) or {}
+    # In a thread (`offloop`): every running watch's newest reading, a read
+    # per group over the snapshot table, every few minutes on the loop until
+    # 2026-10-21. A read that is still running (a `wait_for` gave up on it)
+    # leaves this pass with nothing due -- never every watch "never read",
+    # which would re-read the whole board.
+    snaps = await offloop.run(
+        "watch_market_snapshots", _repo.latest_snapshots,
+        [(w["chain"], w["mint"]) for w in rows], busy=None)
+    if snaps is None:
+        return {"due": 0, "stored": 0, "failed": 0, "busy": True}
+    snaps = snaps or {}
     from data.models import norm_address as _norm
 
     def last(w):
@@ -2125,6 +2143,67 @@ async def _daily_reports() -> None:
             print("[daily-report]", chat_id, type(e).__name__, e)
 
 
+async def _legacy_upkeep() -> None:
+    """db.py's prune every pass and its reclaim hourly, IN A THREAD.
+
+    The loop watchdog (2026-10-21) caught `db.prune`'s DELETEs holding the
+    event loop 11-13 s after every boot. A thread alone is not the fix:
+    every webhook event takes `db._lock` on the loop, so a long hold in a
+    thread stalls it just the same. Both walk in short steps, the lock
+    held per step (`db.PRUNE_STEP_ROWS`, `db.RECLAIM_STEP_PAGES`).
+    `db._lock` is a leaf -- db.py calls nothing that takes another lock --
+    so a thread holding it cannot wait on anything the loop holds.
+    """
+    try:
+        await offloop.run("legacy_prune", db.prune)
+    except Exception as e:                                   # noqa: BLE001
+        print("[db] legacy prune failed", type(e).__name__, str(e)[:90])
+    # AND GIVE THE SPACE BACK. `prune` empties a week of pages every pass
+    # and the legacy file never returned one: 158MB on production with no
+    # way to tell live rows from emptied pages. Hourly, bounded, and a
+    # one-time rebuild into incremental mode only when enough is free to be
+    # worth the pause.
+    if time.time() - _legacy_reclaimed[0] > 3600:
+        _legacy_reclaimed[0] = time.time()
+        try:
+            got = await offloop.run("legacy_reclaim", db.reclaim, busy={})
+            if got.get("freed_mb") or got.get("error"):
+                print("[db] legacy reclaim", got)
+        except Exception as e:                               # noqa: BLE001
+            print("[db] legacy reclaim failed", type(e).__name__,
+                  str(e)[:90])
+
+
+async def _rebuild_due_positions() -> dict:
+    """The worker's half of `repo.LIVE_REBUILD_MAX_ROWS`, IN A THREAD.
+
+    One worker, awaited, on `offloop`'s bounded pool, so one rebuild runs at
+    a time: no burst of webhook legs can turn into a burst of threads (a leg
+    only MARKS its pair). It takes `repo._due_lock`, then the store's lock
+    page by page (`repo.REBUILD_PAGE_ROWS`)."""
+    try:
+        from data import repo as _repo
+        got = await offloop.run("positions_rebuild",
+                                _repo.rebuild_due_positions,
+                                busy={"busy": True}) or {}
+        if got.get("rebuilt") or got.get("failed"):
+            print("[positions] deferred rebuilds", got)
+        return got
+    except Exception as e:                                   # noqa: BLE001
+        print("[positions] deferred rebuilds failed", type(e).__name__,
+              str(e)[:90])
+        return {"error": type(e).__name__}
+
+
+def _followup_sweep_due() -> list:
+    """`data.followup`'s sweep, then the steps due to send: the worker runs
+    this in a thread (`offloop`) and sends on the loop. Both read and write
+    the store only -- a checkpoint per alert horizon, on the event loop
+    every minute until 2026-10-21 (the loop watchdog)."""
+    datafollowup.sweep()
+    return datafollowup.due() or []
+
+
 async def followup_worker() -> None:
     """Re-price alerted tokens once their follow-up falls due."""
     await asyncio.sleep(10)
@@ -2219,21 +2298,7 @@ async def followup_worker() -> None:
                     print(f"[followup] id={fid} mint={f['mint'][:10]} "
                           f"chat={f['chat_id']} attempt={attempts} {state}: "
                           f"{type(e).__name__} {str(e)[:120]}")
-            db.prune()
-            # AND GIVE THE SPACE BACK. `prune` empties a week of pages every
-            # pass and the legacy file never returned one: 158MB on
-            # production with no way to tell live rows from emptied pages.
-            # Hourly, bounded, and a one-time rebuild into incremental mode
-            # only when enough is free to be worth the pause.
-            if time.time() - _legacy_reclaimed[0] > 3600:
-                _legacy_reclaimed[0] = time.time()
-                try:
-                    got = db.reclaim()
-                    if got.get("freed_mb") or got.get("error"):
-                        print("[db] legacy reclaim", got)
-                except Exception as e:                       # noqa: BLE001
-                    print("[db] legacy reclaim failed", type(e).__name__,
-                          str(e)[:90])
+            await _legacy_upkeep()
             # The OTHER prune. `db.prune` above is db.py's, over
             # follow-ups; this one is the retention policy on
             # `api_usage`, which nothing called for the table's
@@ -2247,15 +2312,26 @@ async def followup_worker() -> None:
                     # would be a silent swap of one writer for another.
                     from data import retention as dataretention
                     from data import store as _ds
-                    done = dataretention.run_all()
-                    if any(done.values()):
-                        print("[worker] retention", done)
-                    # ONTO /health, not only into a log. "Is retention
-                    # running" was unanswerable from outside, and guessing
-                    # at it cost a wrong hypothesis about query speed --
-                    # the query is fast; what was missing was the report.
-                    _ds.note_reclaim({"retention_last": done,
-                                      "retention_at": int(time.time())})
+                    # IN A THREAD (`offloop`), as boot's reclaim already
+                    # runs it: a DELETE per policy over the store's biggest
+                    # tables, then the file trim, all on the event loop
+                    # every hour until 2026-10-21 (the loop watchdog).
+                    done = await offloop.run("retention", dataretention.run_all,
+                                             busy=None)
+                    if done is None:
+                        # The last pass's thread is still going: neither a
+                        # failure nor a result, so /health keeps the last.
+                        print("[worker] retention: the last pass is still running")
+                    else:
+                        if any(done.values()):
+                            print("[worker] retention", done)
+                        # ONTO /health, not only into a log. "Is retention
+                        # running" was unanswerable from outside, and
+                        # guessing at it cost a wrong hypothesis about query
+                        # speed -- the query is fast; what was missing was
+                        # the report.
+                        _ds.note_reclaim({"retention_last": done,
+                                          "retention_at": int(time.time())})
                     # THE STORAGE AUDIT, DAILY. It ran only at boot, so on
                     # a bot that stays up a week the biggest-table ranking
                     # and the duplicate-key count described the volume as
@@ -2281,6 +2357,13 @@ async def followup_worker() -> None:
                     dataperf.measure_due(client, audit_market.market_for), 45)
             except Exception as e:
                 print("[perf]", type(e).__name__, str(e)[:90])
+
+            # The busy pairs' positions the webhook left to us (a wallet with
+            # more than `repo.LIVE_REBUILD_MAX_ROWS` trades in the token is
+            # not rebuilt per leg on the loop), rebuilt in a thread -- BEFORE
+            # the tracking checks below, which compare the stored bag with
+            # the trades since their last check.
+            await _rebuild_due_positions()
 
             # Tracking: the only recurring PAID work left in the bot, and it
             # only happens for tokens somebody explicitly asked about. A pass
@@ -2374,8 +2457,16 @@ async def followup_worker() -> None:
             # feature exists, is tested, and never runs. Bounded and
             # staleness-filtered so it cannot grow into the most expensive
             # thing the bot does; it reads stored rows only.
+            #
+            # These three IN A THREAD (`offloop`): a hundred and fifty
+            # rescores, the co-trading pair join and the funding slice are
+            # hundreds of store statements a minute, all of them on the
+            # event loop until 2026-10-21 (the loop watchdog). Each is made
+            # of short statements, so the loop runs between them.
             try:
-                if (n := wallet_intel.refresh_all_discovery(limit=150)):
+                if (n := await offloop.run(
+                        "discovery_rescore", wallet_intel.refresh_all_discovery,
+                        limit=150, busy=0)):
                     print(f"[discovery] rescored {n} wallet(s)")
             except Exception as e:
                 print("[discovery]", type(e).__name__, str(e)[:90])
@@ -2384,7 +2475,8 @@ async def followup_worker() -> None:
             # against relating everyone to everyone -- see derive_cotrading
             # for the three thresholds.
             try:
-                if (n := wallet_intel.derive_cotrading()):
+                if (n := await offloop.run(
+                        "cotrading", wallet_intel.derive_cotrading, busy=0)):
                     print(f"[relations] {n} co-trading pair(s)")
             except Exception as e:
                 print("[relations]", type(e).__name__, str(e)[:90])
@@ -2395,7 +2487,9 @@ async def followup_worker() -> None:
             # edge excluded from the relationship graph. Bounded, resumable,
             # and it stops once it has caught up.
             try:
-                got = wallet_intel.reconcile_funding_pass()
+                got = await offloop.run("funding_reconcile",
+                                        wallet_intel.reconcile_funding_pass,
+                                        busy={}) or {}
                 if got.get("changed"):
                     print(f"[funding] reconciled {got['changed']} flag(s), "
                           f"{got.get('cleared', 0)} edge(s) released")
@@ -2452,8 +2546,8 @@ async def followup_worker() -> None:
             # and the dashboard timeline are unaffected; `due` now returns only
             # the rooms that turned tracking on, so nothing is sent unasked.
             try:
-                datafollowup.sweep()
-                for step in datafollowup.due():
+                for step in await offloop.run("followup_sweep",
+                                              _followup_sweep_due, busy=[]):
                     try:
                         step["detail"] = datastore.engine.decode(step.get("detail"))
                         step["dashboardUrl"] = audit_render.dashboard_wallet_url(

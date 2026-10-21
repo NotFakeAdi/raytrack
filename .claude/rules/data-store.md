@@ -140,6 +140,25 @@ Three rules the schema enforces, each of which was a bug once:
   pattern layer is: `data/cursors.py` keeps the live `relations:funding`
   and `funding:flags` cursors in it, and dropping it rebuilds the
   relationship graph from zero.
+- **Store passes run OFF the event loop, in short holds** (the loop
+  watchdog, 2026-10-21: the site stopped answering). `offloop.run(name,
+  fn)` is the one hand-off for a worker's store pass: one copy per name
+  (a pass a `wait_for` orphaned answers `busy`), `MAX_THREADS` (4) of its
+  own threads, never the default executor's; /health `state.loop.offloop`.
+  A thread does not shorten a statement: the store has ONE connection under
+  ONE lock, and the loop waits for it whoever holds it -- so a moved pass
+  is made of short statements or STEPPED: `db.prune` walks each table a
+  rowid range at a time (`PRUNE_STEP_ROWS` 250, `PRUNE_MAX_STEPS` a pass,
+  a pause outside the lock -- `threading.Lock` is not fair), `db.reclaim`
+  and `retention.incremental_reclaim` free `RECLAIM_STEP_PAGES` per hold.
+  Measured on a seeded 1 GB legacy file: the old prune held the lock 3.5 s
+  (318 ms with nothing to delete: a scan); stepped, max hold 89 ms, 0.1 ms
+  steady. LOCK ORDER: `engine._lock` and `db._lock` are LEAVES -- nothing
+  is acquired while either is held (`engine.checkpoint` takes `_lock` too)
+  -- `repo._due_lock` before `engine._lock`, and no threading lock is held
+  across an `await` (`test_owner_the_store_locks_never_wait_on_each_other`
+  measures the order). A pass that WRITES the same rows as the loop needs
+  its own rule before it moves (`_due_lock`, the deferred rebuilds).
 - **/health reports the disk** -- room left, the db and its `-wal` sized
   separately, the biggest tables, and what the last reclaim managed. None of
   it existed while a full volume spent a day presenting as a tracking bug. A

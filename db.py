@@ -114,15 +114,21 @@ def conn():
 
 
 def close() -> None:
-    """Let go of the file on the way down."""
+    """Let go of the file on the way down.
+
+    Under the lock: `prune` and `reclaim` run in a thread the shutdown does
+    not wait for, and closing the shared connection under a step in flight
+    would pull it from under that thread. A step is short; this waits it out.
+    """
     global _shared
-    if _shared is not None:
-        try:
-            _shared.commit()
-            _shared.close()
-        except sqlite3.Error:
-            pass
-        _shared = None
+    with _lock:
+        if _shared is not None:
+            try:
+                _shared.commit()
+                _shared.close()
+            except sqlite3.Error:
+                pass
+            _shared = None
 
 
 def reset_for_tests(path: str):
@@ -448,19 +454,86 @@ def followup_health() -> dict:
             "oldest_due_ts": oldest}
 
 
-def prune(days: int = 7):
+#: Rows one prune STEP may look at while it holds `_lock`. That lock is
+#: taken by every webhook event (`mark_seen`, `record`), and the old prune
+#: was one DELETE per table under it: `events` and `seen` have no index on
+#: `ts`, so each was a scan of the whole table -- 11-13 s holding the event
+#: loop after every boot on production (a 489 MB file read cold; the loop
+#: watchdog, 2026-10-21). A step is a rowid RANGE: an index seek of at most
+#: this many rows, whatever the table's size. Measured on a seeded 652 MB
+#: file: the old prune held the lock 12.5-19.9 s (46 s from a thread, with
+#: the loop's `mark_seen` waiting all of it); 500-row steps held it 8 ms
+#: median, 128 ms p95 -- each deleted row touches three random-keyed
+#: indexes -- so 250.
+PRUNE_STEP_ROWS = 250
+
+#: Steps per table per pass. A backlog (a long downtime) is cleared over
+#: several passes, never in one sitting.
+PRUNE_MAX_STEPS = 400
+
+#: Between two steps, OUTSIDE the lock. `threading.Lock` is not fair: a
+#: thread that lets go and takes it straight back can keep a waiting event
+#: loop out for the whole pass, which would be the old stall in a thread.
+STEP_PAUSE_S = 0.002
+
+#: (table, its time column, the rest of the DELETE's condition).
+_PRUNED = (("events", "ts", ""), ("seen", "ts", ""), ("alerts", "ts", ""),
+           ("followups", "created_ts", "done=1 AND "))
+
+
+def prune(days: int = 7, *, step: int = PRUNE_STEP_ROWS,
+          max_steps: int = PRUNE_MAX_STEPS) -> dict:
+    """Delete what is older than `days`, a rowid step at a time, `_lock`
+    held per step only. Returns the rows removed per table.
+
+    Each table is walked from its OLDEST rowid and the walk stops at the
+    first step whose rows are all newer than the cutoff: rows arrive in time
+    order, so everything after it is newer still -- a pass with nothing to
+    delete is one step per table, not a scan. A late row carrying an old
+    time (a redelivered webhook) goes once the walk reaches it, at most one
+    retention period late, never early. The worker runs this in a thread.
+    """
     cutoff = int(time.time()) - days * 86400
+    return {table: _prune_table(table, col, extra, cutoff, max(1, int(step)),
+                                int(max_steps))
+            for table, col, extra in _PRUNED}
+
+
+def _prune_table(table: str, col: str, extra: str, cutoff: int, step: int,
+                 max_steps: int) -> int:
+    removed = steps = 0
     with _lock, conn() as c:
-        c.execute("DELETE FROM events WHERE ts<?", (cutoff,))
-        c.execute("DELETE FROM seen   WHERE ts<?", (cutoff,))
-        c.execute("DELETE FROM alerts WHERE ts<?", (cutoff,))
-        c.execute("DELETE FROM followups WHERE done=1 AND created_ts<?", (cutoff,))
+        lo = c.execute(f"SELECT MIN(rowid) FROM {table}").fetchone()[0]
+    while lo is not None and steps < max_steps:
+        if steps:
+            time.sleep(STEP_PAUSE_S)
+        steps += 1
+        hi = lo + step
+        with _lock, conn() as c:
+            # The step's oldest time BEFORE the delete: after it, every row
+            # left is new by construction and would end the walk early.
+            oldest = c.execute(f"SELECT MIN({col}) FROM {table} "
+                               f"WHERE rowid>=? AND rowid<?", (lo, hi)).fetchone()[0]
+            if oldest is not None and oldest >= cutoff:
+                break
+            if oldest is not None:
+                n = c.execute(f"DELETE FROM {table} WHERE rowid>=? AND rowid<? "
+                              f"AND {extra}{col}<?", (lo, hi, cutoff)).rowcount
+                removed += max(0, n or 0)
+            lo = c.execute(f"SELECT MIN(rowid) FROM {table} WHERE rowid>=?",
+                           (hi,)).fetchone()[0]
+    return removed
 
 
 #: MB handed back per `reclaim()` pass. Bounded for the same reason as
 #: data/retention.RECLAIM_MB_PER_PASS: the pragma holds this module's ONE
 #: lock while it runs, and every webhook event takes that lock for dedup.
 RECLAIM_MB_PER_PASS = 32
+
+#: Pages one incremental step frees while it holds `_lock` (1 MB at 4 KB
+#: pages). The pass's 32 MB was one pragma under one lock: in a thread
+#: that is still the webhook's dedup waiting for all of it.
+RECLAIM_STEP_PAGES = 256
 
 #: Free space that justifies the one-time rebuild into INCREMENTAL mode.
 #: Below it a VACUUM costs more pause than it saves bytes.
@@ -507,6 +580,9 @@ def reclaim(mb: int = RECLAIM_MB_PER_PASS) -> dict:
             mode = int(c.execute("PRAGMA auto_vacuum").fetchone()[0] or 0)
             if not size or not free:
                 return {"freed_mb": 0.0, "mode": mode}
+            # The ONE long hold left here, once per file: a rebuild cannot
+            # be cut into steps. Production's file is INCREMENTAL already
+            # (/health `legacy_db`, 2026-10-21), so it never comes back.
             if mode != 2:
                 if free * size < REBUILD_MIN_FREE_MB * 1048576:
                     return {"freed_mb": 0.0, "mode": mode,
@@ -526,17 +602,25 @@ def reclaim(mb: int = RECLAIM_MB_PER_PASS) -> dict:
                 return {"freed_mb": round(max(0, free - after) * size / 1048576, 1),
                         "mode": int(c.execute("PRAGMA auto_vacuum").fetchone()[0] or 0),
                         "rebuilt": True}
-            pages = min(free, max(1, int(mb) * 1048576 // size))
-            # FETCHED, not just executed: SQLite frees one page per STEP of
-            # this pragma, and an undriven statement frees nothing. The main
-            # store measured 1052 pages left by execute() alone, 52 with
-            # fetchall().
-            c.execute(f"PRAGMA incremental_vacuum({pages})").fetchall()
+        pages = min(free, max(1, int(mb) * 1048576 // size))
+        left = pages
+        while left > 0:
+            n = min(left, RECLAIM_STEP_PAGES)
+            with _lock, conn() as c:
+                # FETCHED, not just executed: SQLite frees one page per STEP
+                # of this pragma, and an undriven statement frees nothing.
+                # The main store measured 1052 pages left by execute()
+                # alone, 52 with fetchall().
+                c.execute(f"PRAGMA incremental_vacuum({n})").fetchall()
+            left -= n
+            if left:
+                time.sleep(STEP_PAUSE_S)
+        with _lock, conn() as c:
             # `is None`, not `or`: a fully drained freelist is a real 0.
             row = c.execute("PRAGMA freelist_count").fetchone()
-            after = free if row is None else int(row[0])
-            return {"freed_mb": round(max(0, free - after) * size / 1048576, 1),
-                    "mode": 2}
+        after = free if row is None else int(row[0])
+        return {"freed_mb": round(max(0, free - after) * size / 1048576, 1),
+                "mode": 2}
     except sqlite3.Error as e:
         return {"freed_mb": 0.0, "error": f"{type(e).__name__}: {e}"}
 

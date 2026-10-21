@@ -3605,9 +3605,16 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
     # -- forty-one re-scanned contracts must not refill the scan line.
     oc = SO.of_holders(len(holders or []), partial_why=partial_why)
     try:
-        out = analyse(ch.key, token, holders, run_id=run_id, symbol=sym,
-                      token_context=context, scan=(source == "DASHBOARD"),
-                      extra_stages={"scan_mode": mode, "outcome": oc})
+        # IN A THREAD, as the Telegram /scan's `record_scan` already runs
+        # this same function: every Discovery press, Rescan-all row and
+        # bulk re-scan ran its hundreds of store statements on the event
+        # loop (2026-10-21, the loop watchdog). The default executor's
+        # bound is the bound: the queue worker runs one contract at a
+        # time, and the dashboard's run is one person's press.
+        out = await asyncio.to_thread(
+            analyse, ch.key, token, holders, run_id=run_id, symbol=sym,
+            token_context=context, scan=(source == "DASHBOARD"),
+            extra_stages={"scan_mode": mode, "outcome": oc})
     except Exception as e:                                   # noqa: BLE001
         # The holders WERE read; what they showed was not kept. Never left
         # RUNNING, never called a provider failure.

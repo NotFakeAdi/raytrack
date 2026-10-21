@@ -72,6 +72,18 @@ Do not "fix" a blank column by defaulting it. Check the Coverage page first.
 - `services/wallet_ledger.py` is the ONLY place trades become money;
   `repo.apply_trade_to_position` rebuilds through `intel.positions.build`
   so the stored row and the page are one arithmetic.
+- **A busy pair is rebuilt by the worker, never per leg** (the loop
+  watchdog, 2026-10-21: ~2 s a leg on the event loop). Past
+  `repo.LIVE_REBUILD_MAX_ROWS` (1000, = `wallet_ledger.LIVE_BAG_MAX_ROWS`)
+  `ingest_trade` MARKS the row (`positions.rebuild_due`, one statement with
+  the cap probe) and `repo.rebuild_due_positions` rebuilds it in a thread
+  (`offloop`, before the tracking checks), paged (`_pair_trades`, keyset on
+  (ts, id)), by the same `build`. A mark made after a rebuild STARTED
+  survives it; a marked row stays the worker's even back under the cap
+  (`_due_lock` around every full rebuild off the loop). A marked row is
+  UNKNOWN to every live reader -- `app._ledger_position`, confluence
+  `_positions`, tracking `_trade_events` / `_position_cross` -- never a
+  figure one leg behind. A pair with no row yet is built inline, once.
 - 30D and 60D are both shown and never substituted. A horizon longer
   than RayTrack's view of the wallet (`observed_from`) is refused with
   the days it covers, never answered from a shorter one.

@@ -2006,13 +2006,19 @@ def write(chain: str, wallet: str, read: dict, *, source: str,
 
 
 def rebuild_positions(chain: str, wallet: str, tokens) -> int:
-    """Rebuild each touched position once, through the one accounting path."""
+    """Rebuild each touched position once, through the one accounting path.
+
+    Capped like the webhook's (`repo.LIVE_REBUILD_MAX_ROWS`): `run` calls
+    this on the event loop, and a busy wallet's backfill touches exactly
+    the pairs too big to rebuild there -- those are marked due and the
+    worker rebuilds them in a thread."""
     from data import repo
     n = 0
     for token in tokens or ():
         repo.apply_trade_to_position(Trade(chain=chain, tx_hash="rebuild",
                                            wallet=wallet, token=token,
-                                           side="buy", qty=1.0))
+                                           side="buy", qty=1.0),
+                                     max_rows=repo.LIVE_REBUILD_MAX_ROWS)
         n += 1
     return n
 

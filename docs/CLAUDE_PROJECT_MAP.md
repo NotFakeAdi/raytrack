@@ -14,7 +14,8 @@ backticks exists.
 | `config.py` | Environment and thresholds. Never hardcode secrets |
 | `flows.py` | One webhook transaction becomes trades, transfers and funding. Pure: no clock, no price, no DB |
 | `store.py` | The system registry of records (`wallets.json`, 84 rows): /list, /top and the /health counts. NOT the webhook set — `personal.py` is (`.154`) |
-| `db.py` | Legacy SQLite: dedup, cooldowns, follow-ups, events (pruned after 7 days) |
+| `db.py` | Legacy SQLite: dedup, cooldowns, follow-ups, events (pruned after 7 days, a rowid step per hold of its lock) |
+| `offloop.py`, `loop_watch.py` | A worker's store pass in a thread (`offloop.run`: one copy per pass, a bounded pool); the event-loop stall watchdog (/health `state.loop`) |
 | `repairs.py` | Failed reads remembered and retried |
 | `usage.py`, `quota.py` | Helius spend, daily ceilings on paid commands |
 

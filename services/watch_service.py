@@ -369,17 +369,27 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
     if need:
         try:
             from data import engine as _e
+            from data import repo as _repo
+            from data.models import norm_address as _norm
             marks = ",".join("(?,?)" for _ in need)
             flat: list = []
             for r in need:
                 flat += [r.get("chain"), r.get("mint")]
+            # The NEWEST reading per token (`repo.latest_snapshots`, the
+            # (chain, token, ts) index per group), never every snapshot
+            # each token ever had, oldest first, kept last in Python: on
+            # the 10 s watch poll and from every `token_labels` call that
+            # one statement held the store's lock while the site stopped
+            # answering (2026-10-21). Keyed as that read keys it (an EVM
+            # address lower-cased), so a checksummed mint still finds it.
+            got = _repo.latest_snapshots(
+                [(r.get("chain"), r.get("mint")) for r in need]) or {}
             snap: dict = {}
-            for m in (_e.query(
-                    f"SELECT chain, token, mcap_usd, liquidity_usd, ts "
-                    f"FROM token_performance_snapshots "
-                    f"WHERE (chain, token) IN ({marks}) ORDER BY ts ASC",
-                    tuple(flat)) or []):
-                snap[(m["chain"], m["token"])] = m
+            for r in need:
+                c, m = r.get("chain"), r.get("mint")
+                hit = got.get((c, _norm(c, m))) if c and m else None
+                if hit is not None:
+                    snap[(c, m)] = hit
             held: dict = {}
             for t in (_e.query(
                     f"SELECT chain, address, holder_count FROM tokens "

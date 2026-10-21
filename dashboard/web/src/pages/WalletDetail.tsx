@@ -57,6 +57,7 @@ import {
   CheckupButton, CheckupPanel, checkupPath, type CheckupStatus,
 } from "../components/RecentCheckup";
 import { RosterButton } from "../components/RosterAction";
+import { WalletReplay } from "../components/WalletReplay";
 import type { OperatorGroup } from "../lib/operators";
 import { PinButton } from "../components/Workspace";
 import { Meter } from "../lib/charts";
@@ -744,6 +745,15 @@ export default function WalletDetail() {
                 main first, when the content column is narrow. */}
             <div className="page-grid with-side wd-layout">
               <div className="wd-main">
+                {/* THE REPLAY (the next-level brief, 2026-10-21): the
+                    wallet's trades on each token's stored chart and the
+                    follow simulator, the main column's lead card. Its own
+                    read (built off the loop, cached); left out when the
+                    wallet has no recorded trade. */}
+                <section id="replay">
+                  <WalletReplay chain={w.chain} address={w.address} />
+                </section>
+
                 <section id="windows">
                   <WalletWindows p={w.performance} />
                 </section>

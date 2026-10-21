@@ -46320,6 +46320,300 @@ def test_the_concise_wallet_page_claims_only_what_it_measured():
           (False, False))
 
 
+def _replay_seed(now):
+    """One wallet, three tokens through the real writers: A with stored
+    candles at the step `token_candles.plan` decides for it (and a stored
+    price), B with nothing stored, C whose index lists no pool."""
+    from data import candles as DC
+    from data import repo
+    from data.models import Trade
+    from services import token_candles as TC
+    W = "RpW" + "w" * 41
+    A, B, C = "RpA" + "a" * 41, "RpB" + "b" * 41, "RpC" + "c" * 41
+    for t, sym in ((A, "AAA"), (B, "BBB"), (C, "CCC")):
+        repo.upsert_token("solana", t, symbol=sym, supply=1_000_000.0)
+    D = 86400
+    a0 = now - 10 * D
+    for tx, tok, side, qty, usd, ts in (
+            ("rpa1", A, "buy", 1000.0, 1000.0, a0),
+            ("rpa2", A, "buy", 500.0, 1000.0, a0 + D),
+            ("rpa3", A, "sell", 750.0, 3000.0, a0 + 2 * D),
+            ("rpa4", A, "buy", 100.0, None, a0 + 3 * D),
+            ("rpb1", B, "buy", 300.0, 900.0, now - 3 * D),
+            ("rpc1", C, "buy", 50.0, 100.0, now - 2 * D)):
+        repo.ingest_trade(Trade(chain="solana", tx_hash=tx, wallet=W, token=tok,
+                                side=side, qty=qty, usd=usd, ts=ts, source="t"))
+    p = TC.plan(a0, now, True, now)
+    lo, hi = TC._span(*p["req"], now, TC._retention())
+    step = int(p["step"])
+    tf = DC.tf_label(TC.main_step(max(1, hi - lo)))
+    DC.put("solana", A, "PoolA", tf,
+           [(t, 1.0, 1.2, 0.9, 1.1, 10.0) for t in range((lo // step) * step, hi + 1, step)])
+    DC.put_state("solana", A, DC.OK, pool="PoolA", now=now,
+                 add_ranges=[{"tf": tf, "from": lo, "to": hi}])
+    DC.put_state("solana", C, DC.NO_POOL, why="the index lists no pool for it", now=now)
+    repo.snapshot_token("solana", A, price_usd=2.0)
+    return W, A, B, C, tf
+
+
+@_restores_admin_env
+def test_owner_next_level_wallet_replay_draws_trades_on_stored_candles_off_the_loop():
+    """The owner, 2026-10-21 ("WALLET REPLAY: the wallet's buys/sells as
+    markers on the token's price chart"). GET .../replay: the picker of the
+    wallet's traded tokens (the most money first), one token's STORED
+    candles over the window `token_candles.plan` decides, and every trade
+    as a marker at its own fill (USD, quantity, a derived MC that says it
+    is derived; an unpriced trade has no price and is counted, never placed
+    at one). A window the store has not got is put on the candle worker's
+    want-list and says "fetching"; a token the index has no pool for says
+    so. Built in the service's own pool, cached, and never a provider call
+    or a token in the URL."""
+    import inspect
+    import threading
+    import time
+    from audit import chart as _chart
+    from audit import prices as _prices
+    from dashboard import routes_replay
+    from services import token_candles as TC
+    from services import wallet_replay as WR
+    client, h = _admin_client("replay.db")
+    WR.reset_for_tests()
+    TC._want.clear()
+    TC._busy.clear()
+    now = int(time.time())
+    W, A, B, C, tf = _replay_seed(now)
+    url = f"/admin/api/wallets/solana/{W}/replay"
+    called = {"provider": 0, "threads": set()}
+    real_candles, real_pools, real_build = _prices._candles, _chart.pools, WR.build
+
+    def boom(*a, **k):
+        called["provider"] += 1
+        raise AssertionError("a dashboard GET called a provider")
+
+    def watched(*a, **k):
+        called["threads"].add(threading.current_thread().name)
+        return real_build(*a, **k)
+    _prices._candles, _chart.pools, WR.build = boom, boom, watched
+    try:
+        d = client.get(f"{url}?token={A}", headers=h).json()
+        c = d["chart"]
+        check("the card's read answers with the picker, most money first",
+              (d["state"], [t["symbol"] for t in d["tokens"]], d["token"],
+               d["tokens"][0]["realised_usd"]),
+              ("ready", ["AAA", "BBB", "CCC"], A, 2000.0))
+        check("a covered window is drawn from the STORED candles at its own step",
+              (c["state"], c["coverage"], c["tf"], len(c["candles"]) > 100,
+               all(c["window"][0] <= k[0] <= c["window"][1] for k in c["candles"])),
+              ("ok", "whole", tf, True, True))
+        check("every trade is a marker at its own fill; the unpriced one has no "
+              "price to be placed at and is counted",
+              ([(m["side"], m["price_usd"]) for m in c["markers"]], c["unpriced"]),
+              ([("buy", 1.0), ("buy", 2.0), ("sell", 4.0), ("buy", None)], 1))
+        sell = c["markers"][2]
+        check("hover carries quantity, USD, the share of the bag sold and an MC "
+              "that says it is derived",
+              (sell["qty"], sell["usd"], sell["share_sold"], c["markers"][0]["mcap_usd"],
+               c["markers"][0]["mcap_kind"]),
+              (750.0, 3000.0, 0.5, 1_000_000.0, "derived"))
+        check("the levels and the newest stored price ride along",
+              (round(c["avg_entry_usd"], 4), c["price_now"]["usd"], c["price_now"]["usable"]),
+              (1.3333, 2.0, True))
+        b = client.get(f"{url}?token={B}", headers=h).json()["chart"]
+        check("a window the store has not got is QUEUED and says fetching -- the "
+              "want-list really holds it",
+              (b["state"], b["candles"], TC.queued("solana", B)), ("fetching", [], True))
+        cc = client.get(f"{url}?token={C}", headers=h).json()["chart"]
+        check("a token the index lists no pool for says so, in its words",
+              (cc["state"], cc["why"]), ("unavailable", "the index lists no pool for it"))
+        with _pulse_counting() as again:
+            client.get(f"{url}?token={A}", headers=h)
+        check("the same view again inside its TTL costs no store read", again["n"], 0)
+        WR._VIEW.pop(("solana", W, B), None)
+        with _pulse_counting() as other:
+            client.get(f"{url}?token={B}", headers=h)
+        check("another token over the cached replay costs only its candle reads",
+              other["n"] <= 6, True)
+    finally:
+        _prices._candles, _chart.pools, WR.build = real_candles, real_pools, real_build
+    check("no GET called a provider", called["provider"], 0)
+    check("the build ran in the replay pool, never on the event loop's thread",
+          bool(called["threads"]) and all(n.startswith("wallet-replay")
+                                          for n in called["threads"]), True)
+    src = inspect.getsource(routes_replay.wallet_replay)
+    check("the route waits for the pool's future, bounded, and says computing",
+          ("WR.submit(" in src, "asyncio.wait_for(" in src, "WR.computing(" in src),
+          (True, True, True))
+    # A slow build: the GET answers "computing" and the build finishes into
+    # the caches, so the page's next ask is ready.
+    WR.reset_for_tests()
+    real_wait = WR.WAIT_S
+
+    def slow(*a, **k):
+        time.sleep(0.4)
+        return real_build(*a, **k)
+    WR.WAIT_S, WR.build = 0.05, slow
+    try:
+        first = client.get(f"{url}?token={A}&stake=250", headers=h).json()
+        time.sleep(0.8)
+        WR.build = real_build
+        second = client.get(f"{url}?token={A}&stake=250", headers=h).json()
+    finally:
+        WR.WAIT_S, WR.build = real_wait, real_build
+    check("a build slower than the wait is 'computing', then ready from the cache",
+          (first["state"], second["state"], second["sim"]["stake"]),
+          ("computing", "ready", 250.0))
+    check("the Bearer header is the only way in",
+          (client.get(url).status_code,
+           client.get(f"{url}?token=finalize-token").status_code), (401, 401))
+    check("an unknown chain is refused, not guessed",
+          client.get(f"/admin/api/wallets/tron/{W}/replay", headers=h).status_code, 400)
+    TC._want.clear()
+    WR.reset_for_tests()
+
+
+def test_owner_next_level_follow_simulator_copies_priced_trades_and_says_its_gaps():
+    """The owner, 2026-10-21 ("a FOLLOW SIMULATOR ('if you had copied this
+    wallet with $100 per buy' -> an equity curve)"). A fixed stake on every
+    PRICED buy at the wallet's own fill, the same SHARE of the bag sold at
+    each priced sell, what is still held marked at the newest stored price
+    under 24h. What it cannot follow is counted and said, never zeroed: an
+    unpriced buy is not copied, an unpriced sell is not followed (that
+    share stays in the bag), a transfer out is not a sale, and a token
+    still held with no stored price is left out WHOLE with its stake. The
+    ledger's replay is folded with snapshots=False."""
+    import time
+    from data import repo
+    from data.models import Trade
+    from intel import positions as P
+    from services import wallet_replay as WR
+    _fresh_store()
+    WR.reset_for_tests()
+    now = int(time.time())
+    D = 86400
+    t0 = now - 20 * D
+    W = "SimW" + "w" * 40
+    X, Y, Z, U = ("SimX" + "x" * 40, "SimY" + "y" * 40, "SimZ" + "z" * 40,
+                  "SimU" + "u" * 40)
+    for t, sym in ((X, "XXX"), (Y, "YYY"), (Z, "ZZZ"), (U, "UUU")):
+        repo.upsert_token("solana", t, symbol=sym)
+    for tx, tok, side, qty, usd, ts in (
+            ("sx1", X, "buy", 1000.0, 1000.0, t0),           # @ $1
+            ("sx2", X, "buy", 500.0, 1000.0, t0 + D),         # @ $2
+            ("sx3", X, "sell", 750.0, 3000.0, t0 + 2 * D),    # half the bag @ $4
+            ("sy1", Y, "buy", 500.0, 500.0, t0 + 3 * D),      # @ $1
+            ("sz1", Z, "buy", 100.0, 100.0, t0 + 3 * D + 3600),
+            ("su1", U, "buy", 100.0, None, t0 + 2 * D),       # unpriced
+            ("sy2", Y, "sell", 200.0, None, t0 + 4 * D),      # unpriced
+            ("sx4", X, "sell", 750.0, 2250.0, t0 + 5 * D)):   # the rest @ $3
+        repo.ingest_trade(Trade(chain="solana", tx_hash=tx, wallet=W, token=tok,
+                                side=side, qty=qty, usd=usd, ts=ts, source="t"))
+    repo.snapshot_token("solana", Y, price_usd=0.5)
+    seen = []
+    real = P.replay
+
+    def spy(*a, **k):
+        seen.append(k.get("snapshots", True))
+        return real(*a, **k)
+    P.replay = spy
+    try:
+        s = WR.build("solana", W, None, 100)["sim"]
+    finally:
+        P.replay = real
+    check("the ledger's one replay, folded with snapshots=False", set(seen), {False})
+    # X: 100 + 50 tokens for $200; half sold @ $4 (+$200), the rest @ $3
+    # (+$125): +$325, a closed winning round trip. Y: 100 tokens for $100,
+    # the unpriced sell not followed, marked at the stored $0.50: -$50, open.
+    check("the money: staked, P&L, return, worth",
+          (s["staked_usd"], s["pnl_usd"], round(s["return_pct"], 2), s["value_usd"]),
+          (300.0, 275.0, 91.67, 575.0))
+    check("the curve: open bags marked at the last fill, the end at the stored "
+          "price; drawdown peak to trough",
+          ([p["pnl"] for p in s["curve"]], s["max_drawdown_usd"],
+           round(s["max_drawdown_pct"], 2)),
+          ([0.0, 100.0, 400.0, 400.0, 325.0, 275.0], 125.0, 41.67))
+    check("the win rate is over CLOSED copied round trips only, with its count",
+          (s["win_rate"], s["wins"], s["closed"], s["open_marked"]), (100.0, 1, 1, 1))
+    check("a token still held with no stored price is left out whole, with its stake",
+          [(x["symbol"], x["staked"]) for x in s["left_out"]], [("ZZZ", 100.0)])
+    check("what it could not follow is counted",
+          (s["gaps"], s["never_entered"]),
+          ({"unpriced_buys": 1, "unpriced_sells": 1, "transfers_out": 0,
+            "sells_nothing_held": 0}, 1))
+    words = " · ".join(s["lines"]["left_out"])
+    check("and SAID: the basis and every gap, in the service's words",
+          ("the same share of the bag sold" in s["lines"]["basis"],
+           "No fees, slippage or delay" in s["lines"]["basis"],
+           "1 unpriced buy not copied" in words, "1 unpriced sell not followed" in words,
+           "1 token left out whole ($100 staked)" in words,
+           "1 token never entered" in words), (True,) * 6)
+    WR.reset_for_tests()
+    s2 = WR.build("solana", W, None, 200)["sim"]
+    check("the stake scales the follower, not the wallet", (s2["staked_usd"], s2["pnl_usd"]),
+          (600.0, 550.0))
+    nothing = WR.simulate({"books": {}, "market": {}, "symbols": {}, "trades": 0}, 100)
+    check("nothing followable is a state with its why, never $0",
+          (nothing["state"], "pnl_usd" in nothing, bool(nothing["why"])), ("none", False, True))
+    # A transfer out is not a sale: the follower keeps its share, and leaves
+    # when the wallet's next sell empties what the wallet still held.
+    ev = P.replay([{"tx_hash": "t1", "ts": 1, "side": "buy", "qty": 100.0, "usd": 100.0},
+                   {"tx_hash": "t2", "ts": 2, "side": "transfer_out", "qty": 50.0, "usd": None},
+                   {"tx_hash": "t3", "ts": 3, "side": "sell", "qty": 50.0, "usd": 100.0}],
+                  snapshots=False)
+    f = WR._follow(ev, 100.0)
+    check("a transfer is not followed; the wallet's exit still empties the follower",
+          (f["gaps"]["transfers_out"], f["qty"], f["trips"], round(f["realised"], 2)),
+          (1, 0.0, [100.0], 100.0))
+    WR.reset_for_tests()
+
+
+def test_owner_next_level_wallet_replay_is_the_main_columns_lead_card():
+    """The replay card leads the wallet page's MAIN column (dashboard.md,
+    "The wallet page is one concise screen": a card in the main column, not
+    scattered). One read through the one live store -- asked again only
+    while the build runs or candles are being fetched -- and a stake typed
+    into the simulator reaches it after a pause. Markers are green buys and
+    red sells sized by USD; an unpriced trade sits on the time rail; the
+    simulator prints the service's basis and gaps; figures tick; a wallet
+    with no recorded trade has no card at all."""
+    page = _tsx_code("dashboard/web/src/pages/WalletDetail.tsx")
+    card = _tsx_code("dashboard/web/src/components/WalletReplay.tsx")
+    css = _css_code()
+    main = page[page.index('<div className="wd-main">'):page.index('<aside className="wd-side"')]
+    check("the card is the main column's first section, before the windows",
+          ('<section id="replay">' in main,
+           main.index('<section id="replay">') < main.index('<section id="windows">'),
+           "<WalletReplay chain={w.chain} address={w.address} />" in main), (True, True, True))
+    check("ONE read of the replay route through the live store, no EventSource, "
+          "no token in a URL",
+          ("useLive<Replay>(path, { interval: 0 })" in card,
+           "`/wallets/${chain}/${address}/replay?stake=${stake}`" in card,
+           # The admin token is api.ts's Bearer header; the card never sees it.
+           "EventSource" in card, "sessionStorage" in card),
+          (True, True, False, False))
+    check("asked again only while computing or fetching",
+          ("{ interval: 2, skip: !computing }" in card, "{ interval: 20, skip: !waiting }" in card),
+          (True, True))
+    check("the stake reaches the read after a pause",
+          "window.setTimeout(() => setStake(" in card, True)
+    check("markers: buys green, sells red, sized by USD; the unpriced on the rail",
+          ("Math.sqrt(m.usd / maxUsd)" in card, "unpriced on the time rail" in card,
+           ".wr-mark.wr-buy { fill: var(--up);" in css, ".wr-mark.wr-sell { fill: var(--down);" in css),
+          (True, True, True, True))
+    check("the simulator says the service's basis and gaps, and its figures tick",
+          ("{s.lines.basis}" in card, 's.lines.left_out.join(" · ")' in card,
+           "<Ticker" in card, "?? 0" in card), (True, True, True, False))
+    check("a fetching window says so instead of drawing a guess",
+          ('c.state === "fetching"' in card, "being fetched in the background" in card),
+          (True, True))
+    check("a wallet with no recorded trade has no card",
+          "if (!r.tokens.length || !r.chart || !r.sim) return null;" in card, True)
+    # Its motion is CSS only (the global reduced-motion guard finishes it);
+    # no script loop of its own.
+    check("the replay moves in CSS only, under the one reduced-motion guard",
+          ("requestAnimationFrame" in card, "@keyframes wr-pop" in css,
+           "animation-duration: 0.01ms !important;" in css), (False, True, True))
+
+
 def test_the_wallet_page_is_one_concise_screen():
     """The owner, 2026-10-14, with screenshots of one wallet's page: "it's
     tooo big, it's exactly what I need but it's too scattered ... empty

@@ -1323,6 +1323,37 @@ any, or it took profits, or transferred".
   from it -- pre-filled from the raw `alerts_on`, saving an old list for a
   rename turned its follow-ups off.
 
+### The trade replay and follow simulator (`services/wallet_replay.py`, 2026-10-21)
+
+GET `/admin/api/wallets/{chain}/{address}/replay?token=&stake=`
+(`dashboard/routes_replay.py`) -- the wallet page's lead card.
+- **Off the loop, cached, no provider.** `submit` runs `build` in the
+  module's own pool (`WORKERS`); the route waits `WAIT_S` and otherwise
+  answers `computing` while the build finishes into the caches (the base
+  per wallet `BASE_TTL`, one build per wallet at a time; a chart per token,
+  short-lived while its candles are being fetched; the simulation per
+  stake). The trades are the ledger's own `load` + `transfers_out` +
+  `_transfer_rows`, folded by `intel.positions.replay(snapshots=False)`.
+- **The chart reads STORED candles only** (`data.candles.series`, one
+  LIMITed read on the table's key) over `token_candles.plan`'s window. Its
+  state is `token_candles.read(need=)`: an uncovered window is put on the
+  want-list and says `fetching` only when the list took it; a covered
+  holding window is `ok` even while the opening day's 1h candles (the
+  outcome cells') are still queued. Uncovered, the stored range overlapping
+  most of the window is drawn and said `part`.
+- **The simulator follows only what has a price.** A stake per PRICED buy
+  at the wallet's fill; at each PRICED sell the same share of the bag
+  (`qty_before`/`qty_after`; under `EXIT_DUST` left = a full exit); open
+  bags marked on the curve at the last fill, at the end at the newest
+  stored price under 24h (the ledger's unrealised rule). Not followed, and
+  COUNTED: unpriced buys, unpriced sells (that share stays), transfers out
+  (not a sale -- the next sell's share is of the smaller bag, so the
+  follower still leaves when the wallet does), sells with nothing to
+  mirror; a token still held with no usable stored price is left out WHOLE
+  with its stake. Win rate over closed copied round trips only (None with
+  none); drawdown peak to trough of the P&L line, also as a share of all
+  staked. `_lines` is the one place the basis and gaps are worded.
+
 ### The Pulse: the dashboard's live feed (`services/pulse.py`, 2026-10-21)
 
 An in-memory ring (`RING_MAX` 500, a `deque`) of what the bot ALREADY did,

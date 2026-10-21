@@ -4477,3 +4477,8 @@ try:
     router.include_router(_pulse_router)
 except Exception as _e:                                      # noqa: BLE001
     print("[admin] pulse routes unavailable:", type(_e).__name__, str(_e)[:120])
+try:
+    from dashboard.routes_replay import router as _replay_router  # noqa: E402
+    router.include_router(_replay_router)
+except Exception as _e:                                      # noqa: BLE001
+    print("[admin] replay routes unavailable:", type(_e).__name__, str(_e)[:120])

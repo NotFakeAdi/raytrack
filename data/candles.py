@@ -188,6 +188,34 @@ def covering(st: dict | None, lo: int, hi: int, *,
     return best
 
 
+#: The most candles one `series` read returns.
+SERIES_MAX = 2000
+
+
+@safe(list)
+def series(chain: str, token: str, tf: str, lo: int, hi: int, *,
+           limit: int = SERIES_MAX) -> list:
+    """Stored candles of ONE token at ONE timeframe starting inside [lo, hi],
+    oldest first, as (ts, o, h, l, c) -- the wallet replay's price chart.
+    One read on the table's unique key (chain, token, tf, ts), LIMITed;
+    nothing here fetches."""
+    if tf not in TF_SEC or not token:
+        return []
+    lim = max(1, min(int(limit), SERIES_MAX))
+    rows = engine.query(
+        "SELECT ts, o, h, l, c FROM token_candles WHERE chain=? AND token=? "
+        "AND tf=? AND ts>=? AND ts<=? ORDER BY ts ASC LIMIT ?",
+        (chain, norm_address(chain, token), tf, int(lo), int(hi), lim)) or []
+    out = []
+    for r in rows:
+        try:
+            out.append((int(r["ts"]), float(r["o"]), float(r["h"]),
+                        float(r["l"]), float(r["c"])))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
 @safe(list)
 def aggregate(chain: str, asks: list) -> list:
     """One aggregate per ask -- {token, tf, lo, hi} -> {hi, lo, n} (the

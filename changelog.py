@@ -16,6 +16,36 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.495",
+        "headline": "The watchlist alerts again, fake market caps are gone, and delivered-swap buys count",
+        "fixed": [
+            "Watched tokens now hear every buy. The watchlist feed only asked Helius for transactions it labels as swaps, which missed about half of pump.fun buys; it now takes unlabelled ones too.",
+            "A watch started or stopped from the dashboard now updates the Helius feed straight away; before, it heard nothing until something unrelated updated it. A failed update is retried, and an update that changes nothing costs no Helius credits.",
+            "A buy is never sized at $0 because a SOL price read failed. An error while checking a wallet no longer silences it on that token. A genuine first buy is no longer missed when checked within seconds. A wallet that goes quiet and comes back is checked again. Extending a watch never shortens it.",
+            "Market caps on watch cards come from the right token. $Dacity showed a child token's cap ($2.8k-$3.5k for a ~$14M token) because a backup lookup took the first search result without checking it. That lookup is gone, an implausible cap is re-read from the other indexes or shown as unavailable, and multiples, win rates and wallet hits are never measured from such a reading. Bad readings already stored are cleaned up at start-up.",
+            "A buy paid by one wallet and delivered to another (the $FTR case) is now credited to the wallet that paid, and the card says where the tokens were sent.",
+            "The dashboard says what each watch can do. Tokens the engine watches after a tracked wallet buys are labelled \"engine · measures outcomes, no buyer alerts\" instead of looking like alerting watches. The top bar shows one honest alerting count, expired watches stop showing as active, and the Watches page shows the real tracking state.",
+        ],
+    },
+    {
+        "version": "2026.09.25.494",
+        "headline": "Removing a tracked wallet removes it",
+        "fixed": [
+            "Removing a wallet from tracking on the dashboard now takes it off that room's list, so it disappears from Tracked Wallets and Tracked performance straight away. Before, it only switched tracking off and the wallet stayed listed as \"tracking off\". Wallets already removed that way are no longer listed either.",
+            "Everything recorded about a removed wallet is kept. Good wallets still judges it on its record and now shows it as not tracked.",
+        ],
+    },
+    {
+        "version": "2026.09.25.493",
+        "headline": "Tracked wallet alerts follow your ticks exactly, and fake multiples are blocked",
+        "fixed": [
+            "In a wallet's Track settings, a ticked box with an empty field now alerts at every size, a typed number becomes that wallet's minimum, and an unticked box never alerts. No room bar or default sits in between. Wallets tracked with blank boxes will now alert on every buy, sell and exit of 0.1 SOL or more, so type a number in any box where that is too much. Wallets added with /add (boxes never shown) keep their old bars until the settings are saved.",
+            "The 45-minute buy cooldown on a token now applies per room, and a buy at least 3x bigger than the card that started it goes through. A small card in one room can no longer silence a big buy in another.",
+            "Airdrops worth under $10 never alert, even with the box ticked and empty.",
+            "A follow-up card no longer prints a market cap that is smaller than the buy itself, or a multiple measured from it. The \"$5.0k at $3.5k MC ... 3,919x since the alert\" kind of figure now reads \"not measured\".",
+        ],
+    },
+    {
         "version": "2026.09.25.492",
         "headline": "Several keys per provider: when one is refused, the next takes over",
     },

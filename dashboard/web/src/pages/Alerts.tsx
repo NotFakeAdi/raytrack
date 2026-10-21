@@ -429,10 +429,16 @@ export default function Alerts() {
                     : range === "all" ? "No wallet alert recorded yet."
                     : `No wallet alert in the last ${range}.`}
                   checked={`every stored wallet alert${range === "all" ? "" : ` in the last ${range}`}${filtered ? ", with the filters above" : ""}`}
+                  // WHAT WAS READ, AND NO REASSURANCE. "A quiet watchlist,
+                  // not a failure" claimed what this read cannot know: it
+                  // holds only cards Telegram ACCEPTED, so a buy the
+                  // judges passed over, or a card refused on send, leaves
+                  // no row here (owner, 2026-10-21: "it feels like the
+                  // watchlist is rigged").
                   why={filtered ? "The alerts were read; clear a filter above to widen the list."
                     : range === "all"
                       ? "An alert is stored when a judge flags a dormant, fresh or whale buy on a watched token and Telegram accepts the card."
-                      : "The alerts were read: a quiet watchlist, not a failure."}
+                      : `No watch card was delivered in the last ${range}. This list holds the cards Telegram accepted; buys the judges passed over are not recorded here, so it cannot say whether the watched tokens saw a buyer.`}
                   action={!filtered && range !== "all"
                     ? <button className="ghost tiny" onClick={() => setRange("all")}>Show all time</button>
                     : undefined}

@@ -140,7 +140,8 @@ function RemoveDialog({ w, onClose, onDone }: {
   const remove = async (room: string, label: string) => {
     setBusy(room);
     try {
-      await api.post(path, { tracking: false, room });
+      // Remove = gone from the list (owner, 2026-10-21), its record kept.
+      await api.post(path, { remove: true, room });
       toast.ok(`Removed ${w.name ?? "the wallet"} from ${label}`);
       onDone();
     } catch (e) {
@@ -159,8 +160,9 @@ function RemoveDialog({ w, onClose, onDone }: {
            onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
         <h3>Remove {w.name ?? "this wallet"} from tracking</h3>
         <p className="muted small">
-          Pick where to stop tracking it. Its alerts stop there; the buys already
-          on this page stay.
+          Pick where to remove it from. It leaves that list and its alerts stop
+          there; everything RayTrack recorded about it is kept, and Good wallets
+          still judges it on that record.
         </p>
         {!state.data && !state.error ? <p className="muted small">Reading where it is tracked…</p>
           : state.error ? <p className="bad small">Could not read where it is tracked: {state.error}</p>

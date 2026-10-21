@@ -218,15 +218,16 @@ def vocabulary() -> dict:
             elif row["key"] == "mints":
                 row["how"] = ("tokens minted to this wallet (Helius types "
                               "the transaction as a mint), in "
-                              "token_transfers; alerted only when worth the "
-                              "mint bar at RayTrack's last stored price under "
-                              "24h old -- never a trade")
+                              "token_transfers; alerted only when worth its "
+                              "number ($10 and up when blank) at RayTrack's "
+                              "last stored price under 24h old -- never a trade")
             else:
                 row["how"] = (f"one transaction handing a token to {n}+ "
                               "wallets (likely an airdrop), in "
-                              "token_transfers; alerted only when worth the "
-                              "airdrop bar at RayTrack's last stored price "
-                              "under 24h old -- never trading profit")
+                              "token_transfers; alerted only when worth its "
+                              "number ($10 and up when blank) at RayTrack's "
+                              "last stored price under 24h old -- never "
+                              "trading profit")
         elif kind:
             row["alert"] = None
             row["why"] = waiting
@@ -247,8 +248,21 @@ def vocabulary() -> dict:
         "rules": {"dca_min_buys": trackprefs.DCA_MIN_BUYS,
                   "dca_window_days": trackprefs.DCA_WINDOW_DAYS,
                   "large_change_pct": trackprefs.LARGE_CHANGE_PCT,
-                  "unpriced": "an unpriced trade is measured against the "
-                              "SOL bar on the SOL it moved, never as $0",
+                  "unpriced": "With a number typed, an unpriced trade is "
+                              "measured against this room's SOL bar "
+                              "(/settings) on the SOL it moved, never as $0",
+                  # A ticked box with no number alerts on every size
+                  # (2026-10-21). What still holds a card back, said once,
+                  # in the server's own numbers (the review: the modal
+                  # claimed dust was the only thing).
+                  "dust": (f"Under {trackprefs.alert_floor():g} SOL and under "
+                           f"${trackprefs.MIN_LEG_USD:g} in stablecoins is dust "
+                           "and never sent (a sell taking "
+                           f"${trackprefs.MIN_LEG_USD:g}+ of cost out still is). "
+                           f"Cooldowns still apply: one buy card per token per "
+                           f"room per {config.TOKEN_COOLDOWN_MIN} min (a buy "
+                           "3x bigger breaks through), one sell card per wallet "
+                           f"and token per {trackprefs.SELL_COOLDOWN_MIN} min."),
                   "inbound_price": INBOUND_PRICE,
                   "airdrop_recipients": n},
     }
@@ -301,7 +315,8 @@ def clean_alerts_on(raw, family: str = "solana") -> list[str]:
 
 
 def clean_thresholds(raw) -> dict:
-    """{usd_key: dollars} for the keys that exist; blank means "the room's".
+    """{usd_key: dollars} for the keys that exist; blank means no bar for a
+    ticked category (`trackprefs.clears(custom=)`, 2026-10-21).
     A negative or unreadable value is dropped rather than guessed."""
     out = {}
     for k, v in (raw or {}).items():
@@ -460,6 +475,22 @@ def untrack(address: str, *, scope, user_id) -> dict:
         return {"ok": False, "outcome": "not in this list"}
     return {"ok": True, "outcome": "stopped", "address": addr,
             "scope": scope, "entry": entry,
+            "webhook_changed": personal.tracked_addresses("solana") != before}
+
+
+def remove(address: str, *, scope, user_id) -> dict:
+    """REMOVE from this room's list (owner, 2026-10-21: "if tracked wallet is
+    removed, then it should be removed from the category as well"): the
+    entry goes, so the Tracked pages stop listing it and Good wallets reads
+    it as not tracked. Everything RayTrack recorded about the wallet --
+    trades, verdicts, roster membership -- is kept; only the list entry goes.
+    `untrack` (stop streaming, keep the entry) stays for the Telegram list."""
+    addr = personal.norm(address)
+    before = personal.tracked_addresses("solana")
+    if not personal.remove(scope, user_id, addr):
+        return {"ok": False, "outcome": "not in this list"}
+    return {"ok": True, "outcome": "removed", "address": addr,
+            "scope": scope, "entry": None,
             "webhook_changed": personal.tracked_addresses("solana") != before}
 
 
@@ -710,6 +741,12 @@ def _build(chain: str | None, who: str, now: int) -> dict:
         if not mine and not e.get("tracking"):
             continue
         fam = e.get("chain") or personal.chain_of(e["address"]) or "solana"
+        # A STOPPED Solana wallet is not tracked, and the Tracked page is the
+        # tracked ones (owner, 2026-10-21: removed, "it still shows me
+        # there"). EVM wallets are saved with tracking off by design (nothing
+        # streams them), so they stay listed.
+        if fam == "solana" and not e.get("tracking"):
+            continue
         if chain and (("solana" if chain == "solana" else "evm") != fam):
             continue
         row = by_addr.setdefault(e["address"], {

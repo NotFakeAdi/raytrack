@@ -2815,8 +2815,14 @@ def _engine_watches(engine, already: set) -> str | None:
     buttons underneath only apply to the first -- a merged list would
     offer an Unwatch that does nothing to half of it.
     """
-    rows = [r for r in (engine or [])
-            if str(r.get("token") or "") not in already]
+    # Folded like the service folds a seat key: a checksummed /watch here
+    # and the engine's lower-cased row are one token.
+    def _key(a) -> str:
+        a = str(a or "")
+        return a.lower() if a[:2].lower() == "0x" else a
+
+    mine = {_key(a) for a in already}
+    rows = [r for r in (engine or []) if _key(r.get("token")) not in mine]
     if not rows:
         return None
     out = []
@@ -2829,12 +2835,37 @@ def _engine_watches(engine, already: set) -> str | None:
         if why in _WATCH_REASON_WORDS or not why:
             why = _WATCH_REASON_WORDS.get(
                 why or str(r.get("reason") or ""), "")
-        out.append(f"{sym} · <i>{esc(why[:44])}</i>" if why else sym)
+        line = f"{sym} · <i>{esc(why[:44])}</i>" if why else sym
+        # A row another room holds a live, alerting seat on IS sending
+        # buyer alerts -- there. Said on the row, so the note below is
+        # never false about it (the watchlist review, 2026-10-21).
+        if r.get("alerting_elsewhere"):
+            line += f" · <i>{ENGINE_ALERTING_ELSEWHERE}</i>"
+        out.append(line)
     if len(rows) > 6:
         out.append(f"<i>and {len(rows) - 6} more on the dashboard "
                    f"watchlist</i>")
-    out.append("<i>These are watched by the engine, not by this room.</i>")
+    # WHAT THEY DO, not only whose they are (the owner, 2026-10-21: "it
+    # feels like the watchlist is rigged"). "Watched by the engine, not by
+    # this room" read as a watch that alerts somewhere else; these are never
+    # on the webhook and never judged. The words are
+    # `services.watch_service.ENGINE_NOTE`'s (render imports no services; a
+    # test holds the two equal). Scoped when some row alerts in another
+    # room, hidden past the six or not: the note is about the REST.
+    if any(r.get("alerting_elsewhere") for r in rows):
+        out.append(f"<i>{ENGINE_WATCH_NOTE}, except where "
+                   f"{ENGINE_ALERTING_ELSEWHERE}</i>")
+    else:
+        out.append(f"<i>{ENGINE_WATCH_NOTE}</i>")
     return _kit_section("Watched by the engine", out)
+
+
+#: `services.watch_service.ENGINE_NOTE`, the one sentence every surface says
+#: about an engine watch.
+ENGINE_WATCH_NOTE = "engine · measures outcomes, no buyer alerts"
+#: An engine row whose token holds a live seat that can alert in a room
+#: other than this one (`watch_service.seat_keys(alerting_only=True)`).
+ENGINE_ALERTING_ELSEWHERE = "alerting in another room"
 
 
 # One button per watched token. Tracks audit/watch.MAX_PER_CHAT (10) rather
@@ -3239,6 +3270,13 @@ def _dormant_position(r: dict) -> str:
     left out rather than printed as a zero -- a wallet whose position has not
     been read yet has no P&L, and "$0" is a claim.
     """
+    if (to := r.get("sentTo")):
+        # The alerted buy was delivered to ANOTHER wallet: this wallet's
+        # own token account never held it, so it has no bag here to price
+        # (the release review: the real $FTR route's pass-through read as
+        # a $3.9k bag). Where the tokens went, said once, never a money line.
+        return (f"▸ {esc(SENT_TO)} {cardkit.wallet_link(chains.chain_for(to), to)}"
+                " <i>· not this wallet's bag</i>")
     if not r.get("posAt"):
         return ""
     # A walk that came back with nothing in it is not a round trip.
@@ -3364,6 +3402,43 @@ def _got_row(hit: dict) -> str | None:
     return cardkit.row("Got", missing="unpriced")
 
 
+#: A buy whose tokens were delivered to ANOTHER wallet (owner's report,
+#: 2026-10-20, $FTR: DFlow `Swap2WithDestination`; `flows.destination_buy`
+#: decides it). The buyer is the wallet that paid; the card must also say
+#: where the tokens went, or it reads as the buyer holding them -- and its
+#: balance will never show this buy. ONE phrase for the watch card's row and
+#: the tracked trade card's line, so the two cannot word it apart.
+SENT_TO = "Sent to"
+
+
+def _sent_row(hit: dict) -> str | None:
+    """`Sent to LWP6oA…k9Qz · new holder`: the recipient's short address,
+    linked, and what its token account showed before this buy -- "new
+    holder" when it had no earlier transaction, a floor ("3+ earlier txs",
+    a first page of signatures) when it had some, nothing when unread.
+    None for an ordinary buy."""
+    to = hit.get("recipient")
+    if not to:
+        return None
+    chain = chains.chain_for(hit.get("mint") or to, hit.get("chain"))
+    n = hit.get("recipientPriorTxs")
+    tail = "new holder" if n == 0 else (f"{n}+ earlier txs" if n else None)
+    return cardkit.row(SENT_TO, cardkit.wallet_link(chain, to), tail)
+
+
+def sent_to_line(chain, recipient, held_html: str | None = None) -> str | None:
+    """The tracked trade card's ✊ line for a buy delivered elsewhere:
+    `✊ Sent to LWP6oA…k9Qz`, with what the BUYER itself holds as a tail
+    only when its balance was read above zero (`held_html`) -- the bag this
+    buy made is the recipient's, so "Holds" alone would be about the wrong
+    wallet. None for an ordinary buy."""
+    if not recipient:
+        return None
+    line = f"✊ {esc(SENT_TO)} {cardkit.wallet_link(chain, recipient)}"
+    return cardkit.with_tails(line, f"buyer holds {held_html}"
+                              if held_html else None)
+
+
 def _market_rows(hit: dict) -> list:
     """The market as one row -- `MC $4.9M · Liq $332k · 24h ▲ 45%` -- or two
     when THIS room has a "since you watched" move of 5% or more.
@@ -3374,11 +3449,26 @@ def _market_rows(hit: dict) -> list:
     never has one, and a move under 5% is not news."""
     t = hit.get("token") or {}
     mc, liq = hit.get("mcap"), t.get("liquidity")
+    # A reading whose cap cannot be this token's at this buy is not shown
+    # at all -- not its cap, not the liquidity or the 24h move off the same
+    # row, and no "since you watched" from it ($Dacity, 2026-10-21: "BUY
+    # $1.6k · MC $2.8k · ▼ 100% since you watched · Liq $706k" was a child
+    # token's cap). The judge drops such a reading (`marketMisread`); the
+    # check here holds any hit that reaches a card without that judge.
+    # Worded as what the data shows -- the cap and the buy DISAGREE -- never
+    # which side is wrong: the buy can be the mis-sized one (the review). A
+    # cap under the floor is said as that, not as a misfit with the buy.
+    bad = hit.get("marketMisread") or {}
+    if bad or not cardkit.cap_fits(mc, hit.get("buyUsd")):
+        cap = bad.get("cap") if isinstance(bad, dict) and bad else mc
+        return [cardkit.row("MC", missing=(
+            "not shown · does not fit the buy" if cardkit.cap_fits(cap)
+            else f"under {money(cardkit.MIN_CREDIBLE_CAP_USD)}, not shown"))]
     day = (f"24h {cardkit.move(t['change24h'])}"
            if t.get("change24h") is not None else None)
     since = None
     started = hit.get("mcapAtWatch")
-    if started and mc:
+    if started and mc and cardkit.cap_fits(started):
         delta = (mc / started - 1) * 100
         if abs(delta) >= 5:
             since = f"{cardkit.move(delta)} since you watched"
@@ -3635,7 +3725,8 @@ def watch_alert(hit: dict) -> str:
     rows = _trim_rows(
         [*(("mc" if i == 0 else "liq", r)
            for i, r in enumerate(_market_rows(hit))),
-         ("got", _got_row(hit)), ("worth", _worth_row(hit, read)),
+         ("got", _got_row(hit)), ("sent", _sent_row(hit)),
+         ("worth", _worth_row(hit, read)),
          ("record", _record_row(verdict))],
         ("liq", "record"))
     return cardkit.card(
@@ -3742,7 +3833,7 @@ def watch_dca(hit: dict) -> str:
     rows = _trim_rows(
         [*(("mc" if i == 0 else "liq", r)
            for i, r in enumerate(_market_rows(hit))),
-         ("got", _got_row(hit)), ("holds", holds),
+         ("got", _got_row(hit)), ("sent", _sent_row(hit)), ("holds", holds),
          ("buys", _buys_row(hit, intel)), ("record", _record_row(verdict))],
         ("liq", "record", "buys"))
     return cardkit.card(
@@ -4676,6 +4767,12 @@ def followup(step: dict) -> str:
     # "ADDED $25.8k" means nothing without the buy it is measured from. The
     # alert's own buy and its cap, both stored on the alert.
     entry, trig = step.get("entry_usd"), step.get("trigger_mcap")
+    # A cap that cannot hold its own buy is a bad reading, and every figure
+    # measured from it (the "since the alert" multiple) is fiction: neither
+    # is printed ($Dacity, 2026-10-21: "$5.0k at $3.5k MC ... ▲ 3,919x").
+    bad_cap = bool(trig) and not cardkit.cap_fits(trig, entry)
+    if bad_cap:
+        trig = None
     if entry:
         rows.append(cardkit.row("Entry", money(entry),
                                 f"at {money(trig)} MC" if trig else None))
@@ -4712,7 +4809,10 @@ def followup(step: dict) -> str:
     # never printed flat. The cap now is the alert's cap moved by the same
     # measured move -- never invented when either is missing.
     mp = step.get("market_pct")
-    if mp is not None and trig:
+    if bad_cap:
+        rows.append(cardkit.row("Token", missing="not measured · the alert's cap "
+                                "misread"))
+    elif mp is not None and trig:
         rows.append(cardkit.row("MC", money(float(trig) * (1 + float(mp) / 100)),
                                 f"{cardkit.move(mp)} since the alert"))
     else:

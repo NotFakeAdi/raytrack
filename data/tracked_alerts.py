@@ -329,6 +329,27 @@ def counts(*, chain: str | None = None, wallet: str | None = None,
 
 
 @safe(None)
+def recent_entry_rooms(chain: str, token: str, since: int) -> dict | None:
+    """{chat_id: the largest usd of a BUY-family card SENT there for this
+    token since `since` (None when no sent card had a size)} -- the token
+    buy cooldown, PER ROOM (2026-10-21: one global cooldown let a $25 card
+    in one room silence a $50k buy in another). One indexed read
+    (ix_tralert_token). None when the read FAILED: the caller then cools
+    nobody, never everybody."""
+    chain = (chain or "solana").lower()
+    with engine.cursor() as cur:
+        if cur is None:
+            return None
+        cur.execute(engine._q(
+            "SELECT chat_id, MAX(usd) AS usd FROM tracked_alerts WHERE chain=? "
+            "AND token=? AND created_at>=? AND state=? AND kind IN "
+            f"({','.join('?' for _ in ENTRY_KINDS)}) GROUP BY chat_id"),
+            (chain, token, int(since), SENT, *ENTRY_KINDS))
+        return {int(r["chat_id"]): (float(r["usd"]) if r.get("usd") is not None
+                                    else None)
+                for r in engine._rows(cur)}
+
+
 def handled(chain: str, event_ids) -> set | None:
     """The event ids among `event_ids` that have a row in ANY room --
     sent, suppressed, failed or in flight. None when the read FAILED: the

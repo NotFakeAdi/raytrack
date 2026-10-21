@@ -15,6 +15,7 @@ down costs the bot nothing but the rows.
 """
 from __future__ import annotations
 
+from audit.cardkit import cap_fits
 from audit.chains import chain_for
 
 from . import engine, repo
@@ -207,11 +208,30 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     # one key away.
     price = hit.get("priceUsd") or snap.get("price")
     liq = hit.get("liquidityUsd") or snap.get("liquidity")
+    # A cap that cannot be this token's at this buy is not a baseline, and
+    # the price and liquidity beside it came off the same row: none of the
+    # three is stored ($Dacity, 2026-10-21: a child token's $3.5k cap under
+    # a $5.0k buy measured "+391,800%"). The judge drops such a reading at
+    # the source (`watch._market_reading`); this holds any hit that did not
+    # pass through it. The rejected reading is kept as EVIDENCE only.
+    misread = hit.get("marketMisread")
+    if mcap and not cap_fits(mcap, hit.get("buyUsd")):
+        misread = misread or {"source": snap.get("source") or "market index",
+                              "cap": mcap,
+                              "pairAddress": snap.get("pairAddress"),
+                              "quoteSide": snap.get("quoteSide"),
+                              "buyUsd": hit.get("buyUsd")}
+        mcap = price = liq = None
 
+    # `sent_to`: a buy delivered to ANOTHER wallet (`flows.destination_buy`,
+    # the $FTR report) is the payer's, and the event keeps where the tokens
+    # went -- the payer's own balance will never show them.
     event_id = repo.record_watch_event(
         chain, token, wallet, kind, labels=labels,
         buy_usd=hit.get("buyUsd"), tx_hash=hit.get("sig"),
-        payload={"reasons": (hit.get("reasons") or [])[:4]})
+        payload={"reasons": (hit.get("reasons") or [])[:4],
+                 **({"sent_to": hit["recipient"]}
+                    if hit.get("recipient") else {})})
 
     # The wallet as the card understands it, so the alert row can be read back
     # without re-deriving anything. worth_kind carries the honesty: 'floor' and
@@ -226,7 +246,7 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
             "floor" if hit.get("solOnlyUsd") or hit.get("pricedTokensUsd")
             else "unknown"),
         "event_type": "ADD" if hit.get("kind") == "dca" else "BUY",
-        "evidence": _buy_evidence(hit, price, mcap, liq),
+        "evidence": _buy_evidence(hit, price, mcap, liq, misread),
     }] if wallet else []
 
     alert_id = repo.record_alert(
@@ -271,6 +291,11 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
         # not, while a floor's usd leaves the unpriced clips out: usd / qty
         # would store a price, and a cost per token, below what was paid.
         qty = None if hit.get("buyUsdIsFloor") else hit.get("qty")
+        # Nor beside clips that went to DIFFERENT places (`recipientMixed`:
+        # some delivered to another wallet, some not): how much of the sum
+        # this wallet kept is unknown, and a quantity would claim it all.
+        if hit.get("recipientMixed"):
+            qty = None
         repo.ingest_trade(Trade(
             chain=chain, tx_hash=hit["sig"], wallet=wallet, token=token,
             side="buy", qty=qty, usd=hit.get("buyUsd"),
@@ -280,7 +305,11 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
             mcap_usd=mcap, liq_usd=liq,
             market_ts=hit.get("ts") or repo._now(),
             market_basis="read_at_detection",
-            usd_basis="alert_card")
+            usd_basis="alert_card",
+            # Delivered to another wallet (`flows.destination_buy`): the
+            # ledger's replay takes it straight back out of the payer's
+            # bag -- it never held these tokens.
+            recipient=hit.get("recipient"))
     # The notification layer, last and best-effort. It must not be able to
     # cost the row that was just written, and it never decides anything:
     # `ops/producers.py` translates this exact hit into one signal and the
@@ -306,7 +335,7 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
 PORTFOLIO_KEPT = 10
 
 
-def _buy_evidence(hit: dict, price, mcap, liq) -> dict:
+def _buy_evidence(hit: dict, price, mcap, liq, misread=None) -> dict:
     """What the judge actually saw, frozen beside the sighting.
 
     Immutable like the observation it rides on: this is the evidence the alert
@@ -317,6 +346,11 @@ def _buy_evidence(hit: dict, price, mcap, liq) -> dict:
     qty = hit.get("qty")
     buy_usd = hit.get("buyUsd")
     priced = bool(hit.get("usdKnown"))
+    # WHICH index and pair the reading came from, only beside a reading
+    # that was kept. Without them the $Dacity misread (owner, 2026-10-21)
+    # could not be traced from the stored alert. A dropped reading is
+    # `market_misread`: what was rejected, never a figure that was used.
+    kept = (hit.get("token") or {}) if (mcap or price) else {}
     holdings = [{"symbol": p.get("symbol"), "usd": p.get("usd"),
                  "token": p.get("mint") or p.get("address")}
                 for p in (hit.get("positions") or [])[:PORTFOLIO_KEPT]
@@ -332,6 +366,12 @@ def _buy_evidence(hit: dict, price, mcap, liq) -> dict:
         "mcap_at_detection": mcap,
         "liquidity_at_detection": liq,
         "price_at_detection": price,
+        "market_source": kept.get("source"),
+        "market_pair": kept.get("pairAddress"),
+        "market_quote_side": kept.get("quoteSide"),
+        "cap_is_fdv": kept.get("capIsFdv") if mcap else None,
+        "market_replaced": kept.get("replaced"),
+        "market_misread": misread or None,
         "mcap_at_watch": hit.get("mcapAtWatch"),
         "venue": hit.get("venue"),
         "kind": hit.get("kind"),
@@ -398,5 +438,7 @@ def watch_opened(mint: str, chat_id, *, chain=None, user_id=None,
 
 
 @safe()
-def watch_closed(mint: str, chat_id, *, chain=None) -> None:
-    repo.close_watch(chain_for(mint, chain), mint, chat_id)
+def watch_closed(mint: str, chat_id, *, chain=None, ended_ts=None) -> None:
+    # `ended_ts`: an EXPIRED seat ends at its own `until`, not when the
+    # worker got round to recording it (`watch_service.close_expired`).
+    repo.close_watch(chain_for(mint, chain), mint, chat_id, ended_ts=ended_ts)

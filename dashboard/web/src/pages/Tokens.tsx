@@ -38,6 +38,7 @@ import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
+import { ENGINE_NOTE } from "../components/WatchKind";
 
 interface T {
   chain: string; token: string; symbol: string | null; name: string | null;
@@ -46,7 +47,11 @@ interface T {
   /** Alerts on this token in the last 24h, over the same grouping as
    *  `alerts`; absent from an older server. */
   alerts_24h?: number | null;
-  drawdown: number | null; best_mcap: number | null; watching: boolean;
+  /** Null when the watch read failed: unknown, never "not watching". */
+  drawdown: number | null; best_mcap: number | null; watching: boolean | null;
+  /** Which kind of watch (`watch_service`): an engine watch sends no buyer
+   *  alert, a seat on BNB / Robinhood cannot alert. */
+  watch_kind?: "alerting" | "cannot_alert" | "engine" | null;
   /** True when some of this row's alerts are still filed under a chain the
    *  token cannot be on (an 0x token "on Solana" the chain repair could not
    *  place) and the chain shown is the EVM default, not a reading. */
@@ -73,7 +78,11 @@ interface T {
 }
 interface Summary {
   total: number | null; active_24h: number | null;
+  /** The ALERTING watches only. The engine's (no buyer alerts) and seats on
+   *  chains nothing sweeps are counted apart; null = the read failed. */
   watching: number | null; alerts_24h: number | null;
+  watching_engine?: number | null; watching_cannot_alert?: number | null;
+  engine_note?: string;
 }
 
 const FILTER_KEYS = ["chain", "watch", "activity", "min_alerts", "q"] as const;
@@ -200,6 +209,18 @@ function Change({ t }: { t: T }) {
 
 /** Monitoring, active or not: ONE pill. */
 function Monitoring({ t }: { t: T }) {
+  // Unknown is not "not watching": the watch read failed.
+  if (t.watching == null) {
+    return <span className="chip tok-watch muted" title="The live watches could not be read">—</span>;
+  }
+  // An ENGINE watch is not the alerting kind (owner, 2026-10-21): it
+  // measures what a tracked wallet's buy did next and sends no buyer alert.
+  if (t.watching && t.watch_kind === "engine") {
+    return <span className="chip tok-watch" title={`${ENGINE_NOTE}: opened when a tracked wallet bought; never on the webhook, never judged`}>Engine</span>;
+  }
+  if (t.watching && t.watch_kind === "cannot_alert") {
+    return <span className="badge warn tok-watch" title="Watched on a chain nothing sweeps for buys: it tracks price but cannot alert">Watching · no alerts</span>;
+  }
   return t.watching
     ? <span className="badge ok tok-watch" title="A live watch is running on this token">Watching</span>
     : <span className="chip tok-watch" title="No live watch on this token">Not watching</span>;
@@ -487,11 +508,18 @@ export default function Tokens() {
           page is built FROM `alerts`, so a token being watched that has
           never alerted cannot appear in it at all. */}
       <SummaryRow label="Tokens at a glance" min={150}>
+        {/* ALERTING ONLY, the rest said apart (owner, 2026-10-21: "it
+            feels like the watchlist is rigged"): the engine's watches were
+            counted here as watching, and they never send a buyer alert. */}
         <SummaryTile label="Watching now" loading={waiting}
                      href={`/admin/live${chain ? `?chain=${chain}` : ""}`}
                      value={<Metric value={sm?.watching} />}
-                     basis="live watches · opens the Watchboard"
-                     term="Live watches the bot is running now, whether or not the token ever alerted -- so this can count tokens the list below cannot show." />
+                     basis={[
+                       "alerting",
+                       sm?.watching_engine ? `+${num(sm.watching_engine)} ${sm.engine_note || ENGINE_NOTE}` : "",
+                       sm?.watching_cannot_alert ? `+${num(sm.watching_cannot_alert)} placed where nothing can alert` : "",
+                     ].filter(Boolean).join(" · ")}
+                     term="Live /watch seats that can send a buyer alert, whether or not the token ever alerted -- so this can count tokens the list below cannot show. Engine watches (a tracked wallet bought; the engine measures what happened next) are counted apart: they send no buyer alerts." />
         <SummaryTile label="Alerting in 24h" loading={waiting}
                      href={`/admin/tokens?activity=active${chain ? `&chain=${chain}` : ""}`}
                      value={<Metric value={sm?.active_24h} />}

@@ -78,7 +78,11 @@ async def measure_due(client, market_for, limit: int = BATCH) -> dict:
             price_usd=price, mcap_usd=mcap,
             liquidity_usd=m.get("liquidityUsd"),
             trigger_price=row.get("trigger_price"),
-            trigger_mcap=row.get("trigger_mcap"))
+            trigger_mcap=row.get("trigger_mcap"),
+            # The trigger cap is held to the alert's own buy: a cap that
+            # could not hold it is a misread baseline (`bad_baseline`),
+            # never a multiple ($Dacity, owner 2026-10-21).
+            buy_usd=row.get("buy_usd"))
         if price is None and mcap is None:
             out["unreadable"] += 1
         else:
@@ -139,4 +143,10 @@ def summary() -> dict:
         "unreadable": engine.scalar(
             "SELECT COUNT(*) AS n FROM alert_performance WHERE status='unreadable'",
             default=0),
+        # Read, but against a trigger cap that could not hold the alert's
+        # buy ($Dacity, 2026-10-21): no multiple. Counted apart so the
+        # denominator still adds up.
+        "bad_baseline": engine.scalar(
+            "SELECT COUNT(*) AS n FROM alert_performance "
+            "WHERE status='bad_baseline'", default=0),
     }

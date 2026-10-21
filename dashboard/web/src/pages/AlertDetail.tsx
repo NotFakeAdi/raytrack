@@ -149,7 +149,26 @@ function readingOf(a: Alert, h: string): { h: string; v: number | null; word: st
   const row = (a.performance ?? []).find((p) => p.horizon === h);
   const ok = row?.status === "ok" && row.pct_change != null;
   return { h, v: ok ? row!.pct_change : null,
-           word: row ? (row.status === "pending" ? "pending" : "unreadable") : "no reading yet" };
+           word: row ? statusWord(row.status) : "no reading yet" };
+}
+
+/** Why a stored horizon has no move -- ONE word set for the chips, the chart
+ *  and the horizon table. 'bad_baseline' (`repo.record_performance`) is a
+ *  market that WAS read, measured from nothing because the alert's own cap
+ *  could not hold its buy ($Dacity, 2026-10-21): "no baseline", never
+ *  "unreadable" -- that would turn a read that worked into a failed one. */
+const NO_BASELINE = "no baseline";
+const NO_BASELINE_WHY =
+  "Not measured: the market cap stored at the alert could not hold the alert's own buy, so no move is measured from it. The readings themselves were taken.";
+
+function statusWord(status: string | null | undefined): string {
+  return status === "pending" ? "pending" : status === "bad_baseline" ? NO_BASELINE : "unreadable";
+}
+
+/** The alert's baseline was refused: every horizon read after it is
+ *  'bad_baseline' (the rule is per alert -- its cap against its buy). */
+function baselineRefused(a: Alert): boolean {
+  return (a.performance ?? []).some((p) => p.status === "bad_baseline");
 }
 
 /** THE HERO (the redesign, 2026-10-15, modelled on the owner's reference
@@ -240,6 +259,11 @@ function AlertSummary({ a, shown }: { a: Alert; shown: string[] }) {
               {verdict && verdictBasis(a.postmortem!) ? ` · ${verdictBasis(a.postmortem!)}` : ""}
             </span>
           </>
+        ) : baselineRefused(a) ? (
+          <>
+            <span className="ad-result-v muted">Not measured</span>
+            <span className="ad-result-sub">{NO_BASELINE}: the alert's cap could not hold its buy</span>
+          </>
         ) : (
           <span className="ad-result-v muted">Not measured yet</span>
         )}
@@ -260,7 +284,7 @@ function AlertSummary({ a, shown }: { a: Alert; shown: string[] }) {
             {a.peak_roi_pct != null && <div><span>Peak sampled</span><b>{pct(a.peak_roi_pct)}</b></div>}
             {a.max_drawdown_pct != null && <div><span>Max drawdown sampled</span><b>{pct(a.max_drawdown_pct)}</b></div>}
           </div>
-        ) : !measured ? (
+        ) : !measured && !baselineRefused(a) ? (
           <span className="ad-result-sub">No peak sampled yet</span>
         ) : null}
       </div>
@@ -470,7 +494,11 @@ export default function AlertDetail() {
                        note={scheduled
                          ? `Extremes at the sampled horizons, not continuous highs. Only ${scheduled.join(" and ")} are sampled.`
                          : "Extremes of the sampled horizons, not continuous highs."}>
-                  {!measured && <p className="pm-verdict">Not measured yet: no horizon has a reading.</p>}
+                  {!measured && (
+                    <p className="pm-verdict">
+                      {baselineRefused(a) ? NO_BASELINE_WHY : "Not measured yet: no horizon has a reading."}
+                    </p>
+                  )}
                   <MoveChart points={shown.map((h) => readingOf(a, h))} />
                   <Table
                     dense
@@ -489,7 +517,7 @@ export default function AlertDetail() {
                           </span>
                         ) : (
                           <span className="muted">
-                            {row ? (row.status === "pending" ? "pending" : "unreadable") : "—"}
+                            {row ? statusWord(row.status) : "—"}
                           </span>
                         ),
                         row?.measured_at ? clock(row.measured_at) : "—",

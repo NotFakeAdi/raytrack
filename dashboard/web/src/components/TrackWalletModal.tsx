@@ -31,7 +31,7 @@ import {
   type TrackBody, type TrackResult, type TrackRoom, type TrackState,
   type TrackVocab,
 } from "../lib/tracked";
-import { Loading, Skeleton, short, usd } from "../lib/ui";
+import { Loading, Skeleton, short } from "../lib/ui";
 
 const FOCUSABLE =
   'button:not([disabled]), input:not([disabled]), select:not([disabled]), ' +
@@ -150,7 +150,6 @@ export function TrackWalletModal({
     };
   }, []);
 
-  const roomBars = roomList.find((r) => r.id === room)?.thresholds ?? {};
   const ticked = alertsOn ?? [];
   const toggle = (k: string) =>
     setAlertsOn(ticked.includes(k) ? ticked.filter((x) => x !== k) : [...ticked, k]);
@@ -167,8 +166,9 @@ export function TrackWalletModal({
       if (Number.isFinite(n) && n >= 0) thresholds[k] = n;
     }
     const named = !stop && !!nickname.trim();
+    // Remove = gone from the list (owner, 2026-10-21); its record is kept.
     const body: TrackBody = stop
-      ? { room, tracking: false }
+      ? { room, remove: true }
       : { room, nickname: nickname.trim() || undefined,
           alerts_on: evm ? [] : ticked, thresholds };
     try {
@@ -310,7 +310,6 @@ export function TrackWalletModal({
                 <legend>Alerts</legend>
                 {v.alerts.map((a) => {
                   const key = a.usd_key;
-                  const bar = key ? v.thresholds.find((t) => t.key === key) : undefined;
                   const on = ticked.includes(a.key);
                   return (
                     <div key={a.key} className="tw-alert">
@@ -328,7 +327,7 @@ export function TrackWalletModal({
                           <input type="number" min={0} step="any" inputMode="decimal"
                                  disabled={!on}
                                  aria-label={`${a.label} bar in USD`}
-                                 placeholder={String(roomBars[key] ?? bar?.default ?? "")}
+                                 placeholder="any"
                                  value={bars[key] ?? ""}
                                  onChange={(e) => setBars({ ...bars, [key]: e.target.value })} />
                         </label>
@@ -339,9 +338,9 @@ export function TrackWalletModal({
                   );
                 })}
                 <p className="muted small tw-why">
-                  Blank bars use the room's ({Object.keys(roomBars).length
-                    ? `buys over ${usd(roomBars.min_buy_usd ?? null)}`
-                    : "defaults"}). {v.rules.unpriced}.
+                  A ticked box alerts on every size unless you type a number:
+                  then only at or over it. Unticked never alerts.
+                  {v.rules.dust ? ` ${v.rules.dust}` : ""} {v.rules.unpriced}.
                   {v.alerts.some((a) => a.key === "airdrop" || a.key === "mint") && v.rules.inbound_price
                     ? ` ${v.rules.inbound_price[0].toUpperCase()}${v.rules.inbound_price.slice(1)}.` : ""}
                   {" "}{v.not_alerted_why}
@@ -364,11 +363,11 @@ export function TrackWalletModal({
                 armStop ? (
                   <button type="button" className="danger" disabled={busy}
                           onClick={() => void go(true)}>
-                    Stop streaming it in {existing.room_label}
+                    Remove it from {existing.room_label}
                   </button>
                 ) : (
                   <button type="button" className="ghost" onClick={() => setArmStop(true)}>
-                    Stop tracking…
+                    Remove from tracking…
                   </button>
                 )
               )}

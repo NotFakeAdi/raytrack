@@ -52,6 +52,8 @@ export interface TrackVocab {
     dca_window_days: number;
     large_change_pct: number;
     unpriced: string;
+    /** The dust floor no ticked box goes under (the server's words). */
+    dust?: string;
     /** How an airdrop or a mint is valued (a stored price, not proceeds). */
     inbound_price?: string;
     airdrop_recipients?: number;
@@ -116,6 +118,8 @@ export interface TrackBody {
   alerts_on?: string[];
   thresholds?: Record<string, number>;
   tracking?: boolean;
+  /** Remove from this room's list (its record is kept). */
+  remove?: boolean;
 }
 
 /** The family a chain belongs to: Solana is streamed, the rest are EVM. */

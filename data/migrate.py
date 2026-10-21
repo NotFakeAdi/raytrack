@@ -173,6 +173,12 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # How `usd` was arrived at: the stablecoin it was paid in, a SOL price
     # under half an hour old, the card's own figure, or nothing at all.
     ("trades", "ADD COLUMN usd_basis TEXT_"),
+    # The wallet a BUY's tokens were delivered to, when it is not the buyer
+    # (`flows.destination_buy`, the $FTR report: paid by one wallet, the
+    # tokens sent to another). NULL for every ordinary trade. The replay
+    # (`intel.positions`) takes such a buy back out of the payer's bag at
+    # once -- it never held those tokens.
+    ("trades", "ADD COLUMN recipient TEXT_"),
     # v22: the pinned notification message. A daily report pins itself so
     # every member is notified -- Telegram has no API to list non-admin
     # members, so a pin is the only mechanism that reaches all of them --

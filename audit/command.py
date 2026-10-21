@@ -1243,8 +1243,11 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         # because nothing there ever sets it -- and a failed read is recorded
         # under posFailedAt now, so both have to count toward the TTL or the
         # same unreadable wallet is retried forever.
+        # A delivered buy (`sentTo`) is never walked (`backfill_positions`),
+        # so it must not ask for a fill either, or every open queues one.
         pos_stale = watch.positions_readable(target) and any(
-            max(r.get("posAt") or 0, r.get("posFailedAt") or 0) < stale
+            not r.get("sentTo")
+            and max(r.get("posAt") or 0, r.get("posFailedAt") or 0) < stale
             for r in rows[:watch.POSITION_ROWS])
         if pos_stale or any(not r["gapSec"] and not r.get("checked")
                             for r in rows[:watch.POSITION_ROWS]):

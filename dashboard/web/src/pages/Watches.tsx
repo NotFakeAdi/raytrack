@@ -7,17 +7,25 @@ import {
   Tabs, ago, num, stamp, usd,
 } from "../lib/ui";
 import { HeadCount, PageHeader } from "../components/PageHeader";
+import { AlertsCell, WatchKindTag, kindOf, type WatchKind } from "../components/WatchKind";
 
 interface W {
   mint: string; symbol: string | null; chain: string; until: number;
-  seconds_left: number; alerts: number; rooms: number | null;
+  /** Null on an engine watch (it cannot alert): n/a, never 0. */
+  seconds_left: number; alerts: number | null; rooms: number | null;
   chats: number[] | null; mcap_at_watch: number | null;
   missing_signals: string[];
+  /** What it can do, the server's word (`watch_service`). */
+  kind?: WatchKind; source?: string; note?: string; stoppable?: boolean;
 }
 interface Hist {
   chain: string; token: string; symbol: string | null; chat_id: number;
   started_ts: number; ends_ts: number | null; ended_ts: number | null;
   active: number;
+  /** Whether the registry holds this room's seat NOW. `active` is what was
+   *  written, and seats that expired before their end was recorded still
+   *  say 1 there. Absent from an older server. */
+  live?: boolean;
 }
 
 interface Sub {
@@ -57,8 +65,12 @@ export default function Watches() {
       interval: scope === "active" ? REFRESH.live : REFRESH.slow,
       isEmpty: (d) => !(d as { watches: unknown[] }).watches?.length,
     });
+  // RUNNING NOW READS IT TOO: its Tracking column is drawn from these rows.
+  // Skipped there, `subs.data` was always null and every watch said
+  // "off" -- a claim made from a read nobody took. History draws no
+  // subscription, so it alone skips.
   const subs = useLive<{ tracking: Sub[] }>("/tracking", {
-    skip: scope !== "tracking",
+    skip: scope === "history",
     interval: 60,
     isEmpty: (d) => !(d as { tracking: unknown[] }).tracking?.length,
   });
@@ -66,8 +78,12 @@ export default function Watches() {
   // The ONE live pill names the read the open tab shows: on Tracking it
   // reported the watch list, a read that tab skips.
   const shown = scope === "tracking" ? subs : live;
+  const running = scope === "active" ? (live.data?.watches as W[] | undefined) : undefined;
+  // The engine's watches send no buyer alert: counted apart from what is
+  // running, never summed into it.
   const count = scope === "tracking" ? subs.data?.tracking?.length
-    : scope === "active" ? live.data?.watches?.length : undefined;
+    : running ? running.filter((w) => kindOf(w) !== "engine").length : undefined;
+  const engineCount = running ? running.filter((w) => kindOf(w) === "engine").length : undefined;
 
   return (
     <>
@@ -77,6 +93,7 @@ export default function Watches() {
         note="Buttons here call the same service functions the Telegram commands do. Watching says when a wallet trips a signal on a token; tracking keeps checking it and reports what happens after."
         meta={<>
           <HeadCount n={count} label={scope === "tracking" ? "subscriptions" : "running"} />
+          {!!engineCount && <HeadCount n={engineCount} label="engine · no buyer alerts" />}
           <Freshly state={shown.state} updatedAt={shown.updatedAt} error={shown.error}
                    cause={shown.cause} />
         </>}
@@ -147,37 +164,52 @@ export default function Watches() {
           {(d) =>
             scope === "active" ? (
               <Table
-                head={["Token", "Chain", "Rooms", "Alerts", "MC at watch",
+                head={["Token", "Chain", "Kind", "Rooms", "Alerts", "MC at watch",
                        "Ends in", "Tracking", "Cannot look for", ""]}
-                rows={(d.watches as W[]).map((w) => [
+                rows={(d.watches as W[]).map((w) => {
+                  const kind = kindOf(w);
+                  return [
                   <TokenLink chain={w.chain} token={w.mint} symbol={w.symbol} />,
                   <Chain chain={w.chain} />,
-                  num(w.rooms),
-                  w.alerts ? <b>{num(w.alerts)}</b> : "0",
+                  // What it does, said: the engine's rows read as alerting
+                  // watches with "0 alerts" (owner, 2026-10-21).
+                  <WatchKindTag kind={kind} chain={w.chain} note={w.note} />,
+                  kind === "engine" ? <span className="muted" title="An engine watch is sent to no room.">—</span>
+                    : num(w.rooms),
+                  <AlertsCell kind={kind} alerts={w.alerts} />,
                   usd(w.mcap_at_watch),
                   <Countdown until={w.until} />,
                   // Absent means off, and says so. A blank cell would read as
                   // "not applicable" where this has to read as "not happening".
-                  (subs.data?.tracking ?? []).some(
-                    (t) => t.live && t.token === w.mint && t.chain === w.chain)
-                    ? <span className="ok">on</span>
-                    : <span className="muted">off</span>,
+                  // UNTIL THE READ ANSWERS, NEITHER: "off" before the
+                  // subscriptions were read is a claim nobody checked.
+                  subs.data == null
+                    ? <span className="muted" title={subs.error ? "the tracking subscriptions could not be read" : "reading the tracking subscriptions"}>—</span>
+                    : (subs.data.tracking ?? []).some(
+                        (t) => t.live && t.token === w.mint && t.chain === w.chain)
+                      ? <span className="ok">on</span>
+                      : <span className="muted">off</span>,
                   <Missing signals={w.missing_signals} />,
                   <span style={{ display: "flex", gap: 6 }}>
                     <button onClick={(e) => {
                       e.stopPropagation();
                       nav(`/admin/tokens/${w.chain}/${w.mint}`);
                     }}>Open</button>
-                    <Action
-                      label="Stop"
-                      danger
-                      path="/watches/stop"
-                      body={{ mint: w.mint, scope: "all", confirm: true }}
-                      confirm={`This ends the watch in ${w.rooms ?? "all"} room${w.rooms === 1 ? "" : "s"}, including rooms you are not in.`}
-                      onDone={live.reload}
-                    />
+                    {/* No Stop where it cannot act: an engine row holds no
+                        seat, and stopping it was "nothing is watching that". */}
+                    {w.stoppable !== false && kind !== "engine" && (
+                      <Action
+                        label="Stop"
+                        danger
+                        path="/watches/stop"
+                        body={{ mint: w.mint, scope: "all", confirm: true }}
+                        confirm={`This ends the watch in ${w.rooms ?? "all"} room${w.rooms === 1 ? "" : "s"}, including rooms you are not in.`}
+                        onDone={live.reload}
+                      />
+                    )}
                   </span>,
-                ])}
+                  ];
+                })}
               />
             ) : (
               <Table
@@ -189,8 +221,12 @@ export default function Watches() {
                   stamp(h.started_ts),
                   h.ended_ts ? stamp(h.ended_ts)
                     : <span className="muted">{h.ends_ts ? `due ${ago(h.ends_ts)}` : "—"}</span>,
-                  h.active ? <span className="ok">active</span>
-                    : <span className="muted">ended</span>,
+                  // `active=1` with no live seat is a watch that ended
+                  // before its end was recorded: ended, said so.
+                  !h.active ? <span className="muted">ended</span>
+                    : h.live === false
+                      ? <span className="muted" title="Its time ran out before this bot recorded watch ends; the room's seat is gone.">ended · end not recorded</span>
+                      : <span className="ok">active</span>,
                 ])}
               />
             )

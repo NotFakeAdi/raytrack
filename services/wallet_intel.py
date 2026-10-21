@@ -2277,11 +2277,20 @@ def outcome_health(since: int) -> dict:
         "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
         "ON a.id=p.alert_id WHERE a.triggered_at>=? AND p.status=?",
         (since, "pending"))
+    # Read, but measured from nothing: the alert's cap could not hold its
+    # own buy (`repo.record_performance`, $Dacity 2026-10-21). Its own
+    # count, or the four parts stop adding up to `scheduled` -- and it is
+    # neither unreadable (the read worked) nor mature (no move).
+    bad_baseline = _f_total(
+        "SELECT COUNT(*) AS n FROM alert_performance p JOIN alerts a "
+        "ON a.id=p.alert_id WHERE a.triggered_at>=? AND p.status=?",
+        (since, "bad_baseline"))
     return {
         "horizons_scheduled": scheduled,
         "mature": mature,
         "unreadable": unreadable,
         "not_measured_yet": pending,
+        "bad_baseline": bad_baseline,
         "horizons": [h[0] for h in (repo.perf_horizons() or [])],
         "why": ("a horizon that has not elapsed has no result -- not a flat "
                 "one and not a failed one -- and a token nothing would quote "

@@ -328,14 +328,70 @@ def main_webhook_addresses() -> list[str]:
     return sorted(personal.tracked_addresses("solana") | pools)
 
 
+def _main_fp(addrs: list[str]) -> str:
+    """What the main webhook is told, as one fingerprint: the sorted
+    addresses, its types and status filter, and a hash of the secret (a
+    rotated one is pushed) -- the transfers webhook's recipe, so a sync that
+    changes nothing costs no 100-credit edit (the 2026-10-21 watchlist
+    audit: every sync PUT, a second room joining a token included)."""
+    import hashlib
+    import transfer_feed as TF
+    secret = config.WEBHOOK_SECRET or ""
+    return hashlib.sha256((
+        "\n".join(sorted(addrs)) + "|"
+        + hashlib.sha256(secret.encode()).hexdigest() + "|"
+        + ",".join(TF.main_types()) + "|" + TF.TXN_STATUS).encode()
+    ).hexdigest()[:24]
+
+
+def main_webhook_expected() -> dict:
+    """What the main webhook SHOULD carry now, for /health beside what it
+    was last told: `expected` (the count) and `in_step` (True / False, or
+    None when nothing has been pushed in this process). In memory -- the
+    watch registry and the tracked lists; no store, no Helius call."""
+    import transfer_feed as TF
+    addrs = main_webhook_addresses()
+    pushed = TF.main_fingerprint()
+    return {"expected": len(addrs),
+            "in_step": (None if pushed is None
+                        else pushed == _main_fp(addrs))}
+
+
+def main_webhook_drift() -> bool:
+    """Did the main webhook's last successful push carry a different list
+    from the one it should carry now? The retry's in-memory check: a watch
+    started (or stopped) somewhere that did not sync is put right within a
+    retry window instead of at the next deploy. False when nothing was
+    pushed in this process, or there is nothing to stream (Helius is never
+    sent an empty list)."""
+    try:
+        import transfer_feed as TF
+        pushed = TF.main_fingerprint()
+        if pushed is None:
+            return False
+        addrs = main_webhook_addresses()
+        return bool(addrs) and pushed != _main_fp(addrs)
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
 async def sync_webhook(client: httpx.AsyncClient) -> str:
     """Push the current address lists to Helius so new wallets actually
     stream: the tracked wallets' own webhook (every type) FIRST, then the
-    main SWAP one, whose set depends on whether the first is live
-    (`main_webhook_addresses`). One webhook-list read serves both."""
+    main one (SWAP and UNKNOWN by default, `transfer_feed.main_types`), whose set
+    depends on whether the first is live (`main_webhook_addresses`). One
+    webhook-list read serves both.
+
+    The main one is EDITED only when its fingerprint changed (`_main_fp`):
+    against the in-memory one, or after a restart the durable copy (read
+    and written off the event loop) -- and only while Helius still lists
+    the webhook, so one deleted out of band is created again."""
+    import transfer_feed as TF
     if not (config.HELIUS_KEY and config.PUBLIC_URL):
         # No network either way: the transfer feed only records that it is
         # OFF, so /health says so rather than UNKNOWN.
+        TF.note_main(0, with_tracked=False, ok=None,
+                     why="HELIUS_API_KEY or PUBLIC_URL unset")
         return ("webhook not synced (PUBLIC_URL unset); tracked feed "
                 + await sync_transfers_webhook(client))
     url = f"{config.PUBLIC_URL}/helius"
@@ -343,6 +399,8 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
     # them, and every one of their swaps was a Helius delivery that no alert
     # used. What streams is what somebody is tracking, plus watched pools.
     if not (personal.tracked_addresses("solana") or watch.pools()):
+        TF.note_main(0, with_tracked=False, ok=None,
+                     why="nothing tracked or watched")
         return ("webhook not synced (nothing tracked or watched); tracked feed "
                 + await sync_transfers_webhook(client))
     base = f"https://api.helius.xyz/v0/webhooks?api-key={config.HELIUS_KEY}"
@@ -354,28 +412,50 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
     addrs = main_webhook_addresses()
     tracked = personal.tracked_addresses("solana")
     with_tracked = bool(tracked) and bool(set(tracked) & set(addrs))
+    fp = _main_fp(addrs)
+    edited = None
     try:
-        if cur is None:
+        held = TF.main_fingerprint() == fp
+        if cur is None and not held:
             # An error body is not "no webhooks": creating one here would
             # be a duplicate (release review, the transfers webhook).
             raise RuntimeError(f"webhook list {why}")
-        mine = next((w for w in cur if w.get("webhookURL") == url), None)
-        body = {"webhookURL": url, "transactionTypes": ["SWAP"],
-                "accountAddresses": addrs, "webhookType": "enhanced"}
-        if config.WEBHOOK_SECRET:
-            body["authHeader"] = config.WEBHOOK_SECRET
-        if mine:
-            r = await client.put(
-                f"https://api.helius.xyz/v0/webhooks/{mine['webhookID']}"
-                f"?api-key={config.HELIUS_KEY}", json=body, timeout=40)
+        mine = (None if cur is None
+                else next((w for w in cur if w.get("webhookURL") == url), None))
+        # Unchanged: nothing new since a push that landed (an unreadable
+        # list is then no reason to call the webhook broken -- the
+        # transfers webhook reads it the same way), or Helius lists it and
+        # the durable fingerprint says it already carries this set.
+        unchanged = (held if cur is None else bool(mine) and (
+            held or await asyncio.to_thread(TF.stored_main) == fp))
+        if unchanged:
+            ok, edited = True, False
+            out = (f"webhook unchanged ({len(addrs)} addresses"
+                   + ("" if with_tracked
+                      else ", tracked wallets on their own feed") + ")")
         else:
-            r = await client.post(base, json=body, timeout=40)
-        ok = r.status_code < 300
-        out = (f"webhook synced ({len(addrs)} addresses"
-               + ("" if with_tracked else ", tracked wallets on their own feed")
-               + ")" if ok else
-               f"webhook sync failed: {r.status_code}"
-               + (" (Helius quota exhausted)" if _quota_refused(r) else ""))
+            body = {"webhookURL": url,
+                    "transactionTypes": list(TF.main_types()),
+                    "accountAddresses": addrs, "webhookType": "enhanced",
+                    "txnStatus": TF.TXN_STATUS}
+            if config.WEBHOOK_SECRET:
+                body["authHeader"] = config.WEBHOOK_SECRET
+            if mine:
+                r = await client.put(
+                    f"https://api.helius.xyz/v0/webhooks/{mine['webhookID']}"
+                    f"?api-key={config.HELIUS_KEY}", json=body, timeout=40)
+            else:
+                r = await client.post(base, json=body, timeout=40)
+            ok = r.status_code < 300
+            edited = ok
+            if ok:
+                # Durable, off the loop: the next boot compares against it.
+                await asyncio.to_thread(TF.store_main, fp)
+            out = (f"webhook synced ({len(addrs)} addresses"
+                   + ("" if with_tracked else ", tracked wallets on their own feed")
+                   + ")" if ok else
+                   f"webhook sync failed: {r.status_code}"
+                   + (" (Helius quota exhausted)" if _quota_refused(r) else ""))
     except Exception as e:
         ok = False
         # A list unread because the allowance is used up says so, not
@@ -384,8 +464,8 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
                and str(why).startswith(_quota_reason_prefix())
                else f"webhook sync error: {type(e).__name__}")
     try:
-        import transfer_feed as TF
-        TF.note_main(len(addrs), with_tracked=with_tracked, ok=ok)
+        TF.note_main(len(addrs), with_tracked=with_tracked, ok=ok,
+                     why=None if ok else out, fingerprint=fp, edited=edited)
     except Exception:                                        # noqa: BLE001
         pass
     return f"{out}; tracked feed {got}"
@@ -1987,13 +2067,26 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         if not config.CHAT_IDS or chat_id in config.CHAT_IDS:
             try:
                 from data import universe as _U
+                from services import watch_service as _ws_list
+                # A hand-added watch whose room watch is over is ENDED here
+                # as on the dashboard (`watch_service.manual_ended`): it
+                # stayed on this list ~12h as "added by hand".
+                _seats = _ws_list.seat_keys()
+                # Seats that can ALERT, in any room: an engine row holding
+                # one is sending buyer alerts to that room, and the box's
+                # "no buyer alerts" would be false about it (the watchlist
+                # review, 2026-10-21). This room's own are already left out
+                # of the box (`render._engine_watches`' `already`).
+                _alerting = _ws_list.seat_keys(alerting_only=True)
                 engine_rows = [
                     {"symbol": w.get("symbol"), "token": w.get("token"),
                      # THE ENUM STAYS AN ENUM HERE. `audit/render.py`
                      # owns the words; folding `reason` into `why` meant
                      # a watch with no note yet printed RADAR_DISCOVERY.
                      "reason": w.get("reason"),
-                     "why": w.get("last_note") or ""}
+                     "why": w.get("last_note") or "",
+                     "alerting_elsewhere": _ws_list.seated(w.get("token"),
+                                                           _alerting)}
                     for w in (_U.watches(status="open", limit=40) or [])
                     # MANUAL_WATCH BELONGS HERE TOO: a contract added by
                     # hand is recorded as one. Without it this list would
@@ -2003,7 +2096,8 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                     # is not a blank one, and a stored row must still render.
                     if w.get("reason") in (_U.RADAR_DISCOVERY,
                                            _U.TRACKED_WALLET_BUY,
-                                           _U.MANUAL_WATCH)]
+                                           _U.MANUAL_WATCH)
+                    and not _ws_list.manual_ended(w, _seats)]
             except Exception as e:                           # noqa: BLE001
                 # A card that cannot read the engine says nothing about it.
                 # "Nothing found" would be a claim made from our own failure.
@@ -3600,7 +3694,6 @@ SETTING_HELP = {
 SETTING_GROUPS = [
     ("When one wallet alerts on its own", ["min_buy_usd", "min_sell_usd", "min_new_usd",
                                            "min_dca_usd", "min_change_usd", "min_exit_usd",
-                                           "min_airdrop_usd", "min_mint_usd",
                                            "min_buy_sol", "min_sell_sol", "alert_a_sells"]),
     ("When several wallets together alert",
      ["cluster_min_wallets", "cluster_min_usd", "confluence_window_min",
@@ -3664,7 +3757,12 @@ def _settings_card(chat_id, advanced: bool = False) -> str:
         if heading == "When one wallet alerts on its own" and Q:
             # `trackprefs.clears` reads a wallet's own `thresholds` before
             # any value here, and nothing on this screen said so.
-            Q.append("<i>A wallet tracked with its own bars uses those first.</i>")
+            # 2026-10-21: a box TICKED in a wallet's Track answers to that
+            # wallet's own number only (blank = every size); these bars hold
+            # lists saved before categories and an /add's unseen defaults.
+            Q.append("<i>A box ticked in a wallet's Track uses only that "
+                     "wallet's number (blank = every size). These bars apply to "
+                     "lists saved before categories and to /add defaults.</i>")
         sections.append(audit_render._kit_section(
             titles.get(heading, heading), Q))
 

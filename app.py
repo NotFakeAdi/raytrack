@@ -80,6 +80,24 @@ _backfill_worker: asyncio.Task | None = None
 _candle_worker: asyncio.Task | None = None
 
 
+async def _sync_after_watch_change() -> str | None:
+    """`watch_service`'s webhook hook: every start / stop through it (the
+    dashboard's buttons) pushes the watched set to Helius, on the bot's own
+    client. None before the client exists (a test, a script): nothing is
+    synced and nothing is claimed. 2026-10-21 watchlist audit: the dashboard
+    never synced, so a watch started there could stay off Helius for hours."""
+    if client is None:
+        return None
+    return await commands.sync_webhook(client)
+
+
+try:
+    from services import watch_service as _watch_service
+    _watch_service.set_webhook_sync(_sync_after_watch_change)
+except Exception as _e:                                      # noqa: BLE001
+    print("[boot] watch webhook hook not set:", type(_e).__name__)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     global client, _worker, _nansen_worker
@@ -158,6 +176,10 @@ async def lifespan(_: FastAPI):
     # Tokens page, 2026-10-15), re-filed from stored evidence. Once: a
     # schema_meta marker, bounded, in a thread; counts on /health.
     asyncio.create_task(_repair_chains_on_boot())
+    # Rows stored from a misread market cap ($Dacity, 2026-10-21: a child
+    # token's cap measured "3,919x"), re-marked from stored rows. Once:
+    # a schema_meta marker, paged and bounded, in a thread; counts on /health.
+    asyncio.create_task(_repair_misreads_on_boot())
     _alpha_worker = asyncio.create_task(wallet_alpha_worker())
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())
@@ -469,7 +491,13 @@ def _record_leg(leg: dict) -> None:
             venue=leg.get("venue"), source="helius_webhook"),
             mcap_usd=market.get("mcap"), liq_usd=market.get("liq"),
             market_ts=market.get("ts"), market_basis=market.get("basis"),
-            slot=leg.get("slot"), usd_basis=basis)
+            slot=leg.get("slot"), usd_basis=basis,
+            # A buy this wallet paid for and had DELIVERED to another
+            # (`flows.destination_buy`): stored on the row the webhook was
+            # already writing -- no second write on the loop -- so the
+            # ledger's replay takes the tokens straight back out of this
+            # wallet's bag (`intel.positions._with_deliveries`).
+            recipient=leg.get("recipient"))
     except Exception as e:                                   # noqa: BLE001
         print("[trade record]", type(e).__name__)
 
@@ -520,9 +548,40 @@ def parse(tx: dict) -> list[dict]:
     return flows.legs(tx, personal.tracked_addresses("solana"))
 
 
-def cooling(mint: str) -> bool:
-    la = db.last_alert(mint)
-    return bool(la and time.time() - la["ts"] < config.TOKEN_COOLDOWN_MIN * 60)
+#: A buy at least this many times the card that started a room's cooldown
+#: is news again in that room (a 0.15 SOL test buy must not swallow the
+#: 30 SOL entry that follows it).
+COOLDOWN_BREAKTHROUGH_X = 3.0
+
+
+def cooling(mint: str, recips: list, size_usd: float | None) -> list:
+    """The recipients whose ROOM got a buy card for this token inside
+    TOKEN_COOLDOWN_MIN and for whom this buy is not news. Per room (owner,
+    2026-10-21: a ticked box with no number alerts on every size, and the
+    one GLOBAL cooldown let a small card in one room silence a $50k buy in
+    another); a buy COOLDOWN_BREAKTHROUGH_X times the size of the room's
+    card goes through. A failed read cools nobody."""
+    from data import tracked_alerts as _TA
+    if config.TOKEN_COOLDOWN_MIN <= 0:          # switched off: nothing cools
+        return []
+    hot = _TA.recent_entry_rooms(
+        "solana", mint, int(time.time()) - config.TOKEN_COOLDOWN_MIN * 60)
+    if not hot:
+        return []
+    out = []
+    for r in recips:
+        try:
+            room = int(r["deliver_to"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if room not in hot:
+            continue
+        prev = hot[room]
+        if (size_usd is not None and prev is not None
+                and size_usd >= COOLDOWN_BREAKTHROUGH_X * prev):
+            continue
+        out.append(r)
+    return out
 
 
 def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None):
@@ -882,7 +941,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # the rows of rooms dropped before anything is priced.
     early = trackprefs.position_change(
         side, qty=qty, usd=None, before=leg.get("pos_before"),
-        after=leg.get("pos_after"))
+        after=leg.get("pos_after"), recipient=leg.get("recipient"))
     drop = dict(event_id=event_id, kind=side, mint=mint, wallet=wallet,
                 card_kind=trackprefs.card_kind(side, early, ()),
                 record={"tx_hash": leg.get("sig"), "qty": qty or None})
@@ -912,11 +971,16 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # reported, every tracked sell of a token in the 45 minutes after its
     # buy card was dropped -- the take-profit the owner asked about among
     # them -- and the drop was silent.
-    if side == "buy" and cooling(mint):
-        alerts.suppress(recips, why=f"token cooldown "
-                                    f"({config.TOKEN_COOLDOWN_MIN} min)",
-                        **drop)
-        return
+    if side == "buy":
+        size0 = flows.value_leg(leg, await enrich.sol_price(client))[0]
+        cool = cooling(mint, recips, size0)
+        if cool:
+            alerts.suppress(cool, why=f"token cooldown "
+                                      f"({config.TOKEN_COOLDOWN_MIN} min)",
+                            **drop)
+            recips = [r for r in recips if r not in cool]
+            if not recips:
+                return
 
     tok = await enrich.token(client, mint)
     # The pool's liquidity the bot already read: the index reading's own
@@ -932,8 +996,14 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # The balance AFTER this transaction (its slot), or None when it could
     # not be read -- unknown, which only `position_change` tells apart from
     # none; every reader below takes 0.0 as "unread".
-    balance = await enrich.holdings(client, wallet, mint,
-                                    slot=leg.get("slot"))
+    #
+    # Not read for a buy DELIVERED to another wallet (`flows.destination_buy`,
+    # the $FTR report): the buyer's balance does not hold this buy, so as the
+    # "after" of it every reader below would see a bag that never grew.
+    # Unread is the honest input; the card says where the tokens went.
+    balance = (None if leg.get("recipient") else
+               await enrich.holdings(client, wallet, mint,
+                                     slot=leg.get("slot")))
     held = balance or 0.0
     pos = db.position(wallet, mint)
     vname = enrich.venue(leg.get("venue"))
@@ -951,7 +1021,9 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
         after=leg.get("pos_after"), at=ts,
         ledger_unread=bool(leg.get("ledger_unread")),
-        ledger_busy=leg.get("ledger_busy"))
+        ledger_busy=leg.get("ledger_busy"),
+        # Delivered elsewhere: a BUY, never an add to the payer's own bag.
+        recipient=leg.get("recipient"))
     if side == "sell" and change.get("kind") != "exit":
         recips = alerts.sell_cooldown(recips, wallet, mint, change, drop)
         if not recips:
@@ -977,7 +1049,8 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         # Why a buy alerted when BUY MORE cannot say it ("Heavy DCA · 3rd
         # buy in 7d"): the category note, one line, the same in every room.
         text = alerts.buy_card(wallet, tok, sol, usd, qty, vname, pos, held,
-                               None, px, note=alerts.trade_note(sigs), **paid)
+                               None, px, note=alerts.trade_note(sigs),
+                               recipient=leg.get("recipient"), **paid)
     record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
                                  held, change)
     landed = await alerts.deliver(
@@ -1074,7 +1147,10 @@ async def _received(row: dict) -> None:
     price = alerts.inbound_price(mint)
     p = (price or {}).get("price_usd")
     value = float(p) * qty if p else None
-    if value is None:
+    # Dust is never an alert, here too (review, 2026-10-21): a ticked
+    # Airdrops box with no number is every size, and scam airdrops worth
+    # cents arrive all day -- the same $ floor a stable-paid leg has.
+    if value is None or value < trackprefs.MIN_LEG_USD:
         return
     sigs = {kind: {"usd": value, "sol": 0.0}}
     if not any(trackprefs.significant(
@@ -1516,6 +1592,19 @@ async def _repair_chains_on_boot(delay: float = 5.0) -> None:
         print("[boot] chain repair failed", type(e).__name__, redact(e)[:120])
 
 
+async def _repair_misreads_on_boot(delay: float = 20.0) -> None:
+    """`data/misread_repair.run`, once per store, after the boot settles
+    (and after the chain repair has had its start). A thread: it pages the
+    alerts and trades by id and releases the store between pages; nothing
+    waits on it, and a failure costs the repair, never the boot."""
+    await asyncio.sleep(delay)
+    try:
+        from data import misread_repair
+        await asyncio.to_thread(misread_repair.run)
+    except Exception as e:                                   # noqa: BLE001
+        print("[boot] misread repair failed", type(e).__name__)
+
+
 async def _reclaim_store_space() -> None:
     """Give the store its disk back, before anything else needs to write.
 
@@ -1664,12 +1753,24 @@ _webhook_retry_at = [0.0]
 
 async def _retry_failed_webhook_sync(now: float | None = None) -> bool:
     """Sync the webhooks again when the last sync failed and WEBHOOK_RETRY_S
-    has passed. True when a sync was attempted. Never raises."""
+    has passed. True when a sync was attempted. Never raises.
+
+    "Failed" covers the MAIN webhook too (the 2026-10-21 watchlist audit):
+    the gate read only the tracked feed, so a main push that failed -- a
+    list Helius would not return leaves the tracked feed "unchanged" and
+    SYNCED while the main one records ok=False -- was never retried, and a
+    new watch stayed off Helius until the next deploy. And it covers DRIFT:
+    the main webhook's last push succeeded but the list it should carry now
+    differs (`commands.main_webhook_drift`, an in-memory walk), e.g. a watch
+    started somewhere that did not sync."""
     try:
         import transfer_feed
         t = now if now is not None else time.time()
-        st = (transfer_feed.state() or {}).get("state")
-        if st not in (transfer_feed.ERROR, transfer_feed.UNKNOWN):
+        tf = transfer_feed.state() or {}
+        st = tf.get("state")
+        main_failed = (tf.get("main_webhook") or {}).get("ok") is False
+        if (st not in (transfer_feed.ERROR, transfer_feed.UNKNOWN)
+                and not main_failed and not commands.main_webhook_drift()):
             return False
         if t - _webhook_retry_at[0] < WEBHOOK_RETRY_S:
             return False
@@ -2592,8 +2693,26 @@ async def followup_worker() -> None:
             # Watches end by themselves. Dropping the pool from the webhook is
             # the point: an expired watch that keeps streaming is a watch that
             # never really stopped.
-            if watch.expire():
+            gone, ended_seats = watch.expire_seats()
+            # THE WEBHOOK FIRST. The record below waits on the store's one
+            # lock; awaited ahead of the resync, a slow or locked store kept
+            # a fully expired token streaming (and billing) at Helius for
+            # as long as the lock was held (the watchlist review,
+            # 2026-10-21).
+            if gone:
                 await commands.sync_webhook(client)
+            # AND THE RECORD ENDS TOO: every dropped seat's `watch_targets`
+            # row stayed active=1 for ever, so the history said "active"
+            # about watches long over. A store write, so in a thread -- the
+            # 2026-10-21 outage was store work on this loop. No message to
+            # the room: anything sent unasked goes through the approval gate.
+            if ended_seats:
+                try:
+                    from services import watch_service as _ws_exp
+                    await asyncio.to_thread(_ws_exp.close_expired, ended_seats)
+                except Exception as e:                       # noqa: BLE001
+                    print("[watch expire] record not closed",
+                          type(e).__name__, str(e)[:90])
             # A webhook sync that FAILED is retried on a clock. The sync ran
             # only at boot and when a watch or pool changed, so a boot sync
             # refused while the Helius quota was still marked exhausted left
@@ -2784,26 +2903,12 @@ async def followup_worker() -> None:
                 # stopped, so it was the half most likely to be seen.
                 extra = _enrich(note)
                 for chat_id in watch.chats_for(note["mint"]):
-                    # One place decides which card a hit gets, so the sweep and
-                    # the live path cannot disagree about the same note.
-                    text = _watch_card(note, chat_id, extra)
-                    try:
-                        # The same buttons and thread as the live path: a
-                        # top-up from the quiet window is the same event.
-                        sent = await commands.tg(
-                            client, "sendMessage", chat_id=chat_id, text=text,
-                            parse_mode="HTML", disable_web_page_preview=True,
-                            **_alert_send_kw(note, chat_id))
-                        # Recorded like every other alert, and only when
-                        # Telegram accepted it -- a top-up is a position event
-                        # and belongs in the history the dashboard reads.
-                        if (sent or {}).get("ok"):
-                            datarecord.watch_alert(
-                                note, chat_id=chat_id,
-                                message_id=(sent.get("result") or {}).get("message_id"),
-                                intel=extra)
-                    except Exception as e:
-                        print("[watch note]", type(e).__name__, e)
+                    # One place decides which card a hit gets and how it is
+                    # sent, recorded and counted, so the sweep and the live
+                    # path cannot disagree about the same note -- and a card
+                    # that will not render costs its own room, not the pass
+                    # (`_note` has already cleared what it carries).
+                    await _send_watch_card(note, chat_id, extra, "watch note")
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -2890,6 +2995,11 @@ async def hook(req: Request):
         sig = tx.get("signature")
         if not sig:
             continue
+        # Per feed and per Helius type, IN MEMORY (/health `lookups.funnel.
+        # deliveries`): whether the main webhook delivers UNKNOWN-typed buys
+        # at all was unanswerable (the 2026-10-21 watchlist audit). A dict
+        # bump -- no store, no await, on the webhook's own loop.
+        watch.note_delivery(feed or "main", tx.get("type"))
         # TWO webhooks can now deliver one transaction: a tracked wallet's
         # swap in a watched pool is on the tracked feed (the wallet) AND the
         # main one (the pool). The trade is read, recorded and alerted ONCE
@@ -2906,14 +3016,25 @@ async def hook(req: Request):
                 except Exception as e:
                     print("[watch]", type(e).__name__, e)
             continue
-        _record_tx(tx)
+        tracked = personal.tracked_addresses("solana")
+        # The main webhook asks for UNKNOWN too since 2026-10-21, and every
+        # one of those (arbitrage and MEV on a busy watched pool included)
+        # would add a synchronous `transactions` write here, on the loop, on
+        # the day store work on the loop took production down (the review).
+        # Recorded as before for SWAP and the tracked feed; a main-feed
+        # UNKNOWN only when a tracked wallet signed it -- the wallets whose
+        # samples this record exists for.
+        if (feed == "transfers"
+                or str(tx.get("type") or "").upper() in ("SWAP", "")
+                or tx.get("feePayer") in tracked):
+            _record_tx(tx)
         # One read of the payload, three kinds of fact out of it. The legs are
         # what the tracked-wallet alerts have always run on; the transfers and
         # funding are what used to be dropped, which is why two tables in the
         # schema had no writer and an airdrop was invisible.
         # Only wallets somebody is tracking. The old registry of eighty-nine
         # is kept as records but no longer read here -- nobody chose it.
-        read = flows.read(tx, personal.tracked_addresses("solana"))
+        read = flows.read(tx, tracked)
         legs = read["legs"]
         if feed == "transfers":
             import transfer_feed
@@ -3083,6 +3204,55 @@ async def _quote_prices() -> dict:
     return _quote_px
 
 
+async def _send_watch_card(hit: dict, chat_id, extra, tag: str) -> bool:
+    """One watch card to one room: written, sent, recorded and counted.
+    The ONE place all three watch paths -- the Solana webhook, the top-up
+    sweep and the EVM sweep -- deliver a card (the 2026-10-21 review: the
+    sweeps rendered outside each room's try, so one card that would not
+    render ended the whole pass and the notes `_note` had already cleared
+    were lost, and only the webhook path counted what it delivered).
+
+    Never raises. Each outcome is its own stage, because they are different
+    claims: `render_error` is our card, `send_error` is the road to
+    Telegram (`tg` turns a network failure into ok:false with kind
+    TG_NETWORK), and only `refused_send` is Telegram saying no."""
+    mint = hit.get("mint")
+    try:
+        text = _watch_card(hit, chat_id, extra)
+        kw = _alert_send_kw(hit, chat_id)
+    except Exception as e:                                   # noqa: BLE001
+        watch.funnel("render_error", mint)
+        print(f"[{tag}] card not written:", type(e).__name__, str(e)[:100])
+        return False
+    try:
+        sent = await commands.tg(
+            client, "sendMessage", chat_id=chat_id, text=text,
+            parse_mode="HTML", disable_web_page_preview=True, **kw)
+    except Exception as e:                                   # noqa: BLE001
+        watch.funnel("send_error", mint)
+        print(f"[{tag}]", type(e).__name__, str(e)[:100])
+        return False
+    sent = sent or {}
+    # Recorded after the send and only when Telegram ACCEPTED it, so the
+    # alerts table is what a room was actually told rather than what was
+    # composed. tg() returns {"ok": False} instead of raising -- checking
+    # the flag is the only thing that keeps a rejected card out of the
+    # performance tables, where it would be graded as a call nobody saw.
+    if not sent.get("ok"):
+        watch.funnel("send_error" if sent.get("kind") == commands.TG_NETWORK
+                     else "refused_send", mint)
+        return False
+    watch.funnel("delivered", mint)
+    try:
+        datarecord.watch_alert(
+            hit, chat_id=chat_id,
+            message_id=(sent.get("result") or {}).get("message_id"),
+            intel=extra)
+    except Exception as e:                                   # noqa: BLE001
+        print(f"[{tag}] delivered, not recorded:", type(e).__name__)
+    return True
+
+
 async def base_sweep() -> None:
     """One pass over every EVM chain's pools, and a card for what earns one.
 
@@ -3125,34 +3295,53 @@ async def base_sweep() -> None:
             continue
         extra = _enrich(hit)
         for chat_id in watch.chats_for(leg["mint"]):
-            text = _watch_card(hit, chat_id, extra)
-            try:
-                sent = await commands.tg(
-                    client, "sendMessage", chat_id=chat_id, text=text,
-                    parse_mode="HTML", disable_web_page_preview=True,
-                    **_alert_send_kw(hit, chat_id))
-                if (sent or {}).get("ok"):
-                    datarecord.watch_alert(
-                        hit, chat_id=chat_id,
-                        message_id=(sent.get("result") or {}).get("message_id"),
-                        intel=extra)
-            except Exception as e:
-                print("[base send]", type(e).__name__, e)
+            # Per room, never raising: a render failure here used to drop
+            # every later hit and room, their wallets already marked alerted.
+            await _send_watch_card(hit, chat_id, extra, "base send")
 
 
 async def watch_buys(tx: dict) -> None:
     """Sift one transaction for buyers of a watched token, and alert on the
     few that qualify. Everything expensive happens inside judge(), and only
-    after the buy has cleared a dollar floor that costs nothing to check."""
+    after the buy has cleared a dollar floor that costs nothing to check.
+
+    Every way a buy stops here is counted IN MEMORY (`watch.funnel`, on
+    /health as `lookups.funnel`; the 2026-10-21 watchlist audit) -- never a
+    store write: this runs on the webhook's event loop."""
+    import transfer_feed
     watched = watch.mints()
     if not watched:
+        return
+    # Only trade-typed transactions reach the judge. The main webhook asks
+    # for SWAP and UNKNOWN now (a pump.fun buy arrives as UNKNOWN about as
+    # often as SWAP); anything else with the shape of a buy -- an NFT sale,
+    # an LP mint -- never alerted before and must not start now.
+    if str(tx.get("type") or "").upper() not in transfer_feed.LIVE_TRADE_TYPES:
+        watch.funnel("not_trade_type")
         return
     legs = watch.buys(tx, watched)
     if not legs:
         return
     px = await enrich.sol_price(client)
     for leg in legs:
-        hit = await watch.judge(client, leg, px)
+        # No room left to tell (every seat lapsed, `expire()` not run yet):
+        # judging would spend lookups and write memos for a card nobody can
+        # receive.
+        if not watch.chats_for(leg["mint"]):
+            watch.funnel("no_live_room", leg["mint"])
+            continue
+        # The buy's slot, so the first-buy history check reads no older
+        # than the transaction it is judging (`token_history`'s
+        # minContextSlot). Set here, not in `buys()`.
+        if tx.get("slot") and not leg.get("slot"):
+            leg["slot"] = tx.get("slot")
+        # One leg's failure is that leg's: a raise used to abort every other
+        # buyer in the same transaction.
+        try:
+            hit = await watch.judge(client, leg, px)
+        except Exception as e:                               # noqa: BLE001
+            print("[watch judge]", type(e).__name__, str(e)[:100])
+            continue
         if not hit:
             continue
         # Rendered per chat rather than once: "up 340% since you started
@@ -3163,26 +3352,11 @@ async def watch_buys(tx: dict) -> None:
         # below it can stop the card going out.
         extra = _enrich(hit)
         for chat_id in watch.chats_for(leg["mint"]):
-            text = _watch_card(hit, chat_id, extra)
-            try:
-                sent = await commands.tg(
-                    client, "sendMessage", chat_id=chat_id, text=text,
-                    parse_mode="HTML", disable_web_page_preview=True,
-                    **_alert_send_kw(hit, chat_id))
-                # Recorded after the send and only when Telegram ACCEPTED it,
-                # so the alerts table is what a room was actually told rather
-                # than what was composed. tg() returns {"ok": False} instead of
-                # raising, so the except below never sees a refusal -- checking
-                # the flag is the only thing that keeps a rejected card out of
-                # the performance tables, where it would be graded as a call
-                # nobody ever saw.
-                if (sent or {}).get("ok"):
-                    datarecord.watch_alert(
-                        hit, chat_id=chat_id,
-                        message_id=(sent.get("result") or {}).get("message_id"),
-                        intel=extra)
-            except Exception as e:
-                print("[watch send]", type(e).__name__, e)
+            # Per room: a card that will not render for one room used to
+            # skip every room after it. Decided and not delivered is counted
+            # apart from delivered, so "judged" and "sent" can disagree
+            # visibly -- and by WHY it was not delivered.
+            await _send_watch_card(hit, chat_id, extra, "watch send")
 
 
 # Update ids already handled. Telegram redelivers an update whose webhook did
@@ -4234,6 +4408,11 @@ def _health_doc():
         # stored evidence, and what any writer re-filed since boot (which
         # should stay empty). Counts only -- never an address or a key.
         "chain_repair": _timed(_t, "chain_repair", _chain_repair),
+        # ROWS STORED FROM A MISREAD MARKET CAP ($Dacity, 2026-10-21: a
+        # pump.fun child's cap stored as the token's, "3,919x"). What the
+        # one-off boot repair re-marked per table. This process's counts
+        # only -- no store read, never an address.
+        "misread_repair": _timed(_t, "misread_repair", _misread_repair),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -4378,9 +4557,21 @@ def _health_doc():
 def _transfers_health() -> dict:
     try:
         import transfer_feed
-        return transfer_feed.state()
+        out = transfer_feed.state()
     except Exception as e:                                   # noqa: BLE001
         return {"state": "ERROR", "why": type(e).__name__}
+    # What the main webhook SHOULD carry now beside what it was last told
+    # (`addresses`): a watch started without a sync showed only as silence
+    # (the 2026-10-21 watchlist audit). In memory -- the registry and the
+    # tracked lists, no store read, no Helius call. Its own guard: a failure
+    # here says so in its own key and leaves the feed's state readable.
+    try:
+        out["main_webhook"] = {**(out.get("main_webhook") or {}),
+                               **commands.main_webhook_expected()}
+    except Exception as e:                                   # noqa: BLE001
+        out["main_webhook"] = {**(out.get("main_webhook") or {}),
+                               "expected_error": type(e).__name__}
+    return out
 
 
 def _alerts_home() -> dict:
@@ -4456,6 +4647,16 @@ def _chain_repair() -> dict:
     try:
         from data import chain_repair as _cr
         return _cr.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
+def _misread_repair() -> dict:
+    """The boot-time misread repair for /health (`data/misread_repair.
+    health`): rows re-marked per table, from memory only."""
+    try:
+        from data import misread_repair as _mr
+        return _mr.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

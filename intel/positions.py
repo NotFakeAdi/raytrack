@@ -68,6 +68,23 @@ class Position:
         return self.qty > max(1e-9, self.bought_qty * 1e-9)
 
     @property
+    def closed_ts(self) -> int | None:
+        """When the bag closed, or None while it is open -- the stored
+        `positions.closed_ts`, decided here once for both writers
+        (`repo._rebuild_position`, `incremental.apply_trade`).
+
+        The later of the last sale and the last transfer out. The release
+        review: a buy delivered to another wallet (`_with_deliveries`) empties
+        the bag by a TRANSFER, not a sale, and with only `last_exit_ts` read
+        the row was qty 0 with closed_ts NULL -- every reader counting open
+        positions by `closed_ts IS NULL` counted it, and the alert follow-up
+        recorded the payer as 'holding' a bag it never had."""
+        if self.is_open:
+            return None
+        done = [t for t in (self.last_exit_ts, self.last_transfer_ts) if t]
+        return max(done) if done else None
+
+    @property
     def avg_entry_usd(self) -> float | None:
         """Average price of the buys that HAD a price. None if none did."""
         if not self.priced_buys or self.bought_qty_priced <= 0:
@@ -161,6 +178,38 @@ def build(trades: list, *, chain: str = "", wallet: str = "",
         wallet=wallet, token=token)
 
 
+def _with_deliveries(trades: list) -> list:
+    """The rows, plus a `transfer_out` right after every BUY that carries a
+    `recipient` -- a swap this wallet paid for that delivered the tokens to
+    another wallet (`flows.destination_buy`, the $FTR report).
+
+    The release review: the payer's ledger bag never closed. It was handed
+    a buy of tokens it never held, and nothing took them out again, so the
+    wallet page, the top-traders walk and every unrealised figure valued a
+    bag the chain does not show. Decided HERE, inside the one replay, so
+    every reader (the ledger, the live bag, the stored position, the walk)
+    gets the same answer from the trade row alone -- and the webhook writes
+    nothing more than the trade it already wrote (no second row, no second
+    store write on the event loop). Like any transfer out, it takes its
+    share of the cost with it and realises nothing: what the tokens did next
+    is the recipient's story. `delivered_to` names where they went."""
+    out = []
+    for t in trades:
+        out.append(t)
+        to = _get(t, "recipient")
+        if to and _get(t, "side") == "buy":
+            out.append({"tx_hash": _get(t, "tx_hash"), "ts": _get(t, "ts"),
+                        "token": _get(t, "token"), "side": "transfer_out",
+                        "qty": _get(t, "qty"), "usd": None,
+                        "price_usd": None, "counterparty": to,
+                        "delivered_to": to, "internal": False,
+                        # Its own cost leaves with it, exactly (None: the
+                        # buy was unpriced, so no priced share leaves).
+                        "delivered_cost_usd": _num(_get(t, "usd")),
+                        "source": "delivered"})
+    return out
+
+
 def replay(trades: list, *, chain: str = "", wallet: str = "",
            token: str = "", snapshots: bool = True) -> list[dict]:
     """Every trade in order, with the position AS IT WAS after each one.
@@ -189,7 +238,9 @@ def replay(trades: list, *, chain: str = "", wallet: str = "",
     A row with `side="transfer_out"` (the ledger passes these from
     `token_transfers`; trades never carry it) is a third kind of event: it
     reduces the bag and its cost pro rata and realises nothing -- see that
-    branch below. A caller passing only trades gets exactly the old replay.
+    branch below. A caller passing only trades gets exactly the old replay --
+    except that a buy carrying a `recipient` (delivered to another wallet)
+    is followed by its own transfer out (`_with_deliveries`).
 
     `snapshots=False` leaves `position` None on every event but the last
     (which is the live position either way): a caller that reads only the
@@ -197,7 +248,9 @@ def replay(trades: list, *, chain: str = "", wallet: str = "",
     every webhook leg -- paid a copy per row, seconds on a busy wallet's
     history, on the event loop (2026-10-21: the site stopped answering).
     """
-    rows = sorted(trades, key=lambda t: (_ts(t) or 0, _get(t, "tx_hash") or ""))
+    rows = sorted(_with_deliveries(trades),
+                  key=lambda t: (_ts(t) or 0, _get(t, "tx_hash") or "",
+                                 _get(t, "side") == "transfer_out"))
     # Spelled out rather than as a conditional expression: `a or b if c else d`
     # parses as `(a or b) if c else d`, which is what was meant here but is not
     # what it looks like, and the next person to change it would be reading a
@@ -287,11 +340,23 @@ def replay(trades: list, *, chain: str = "", wallet: str = "",
                 p.evidence["unbacked_transfers"] += 1
                 continue
             share = moved / p.qty
-            cost_out = p.cost_basis_usd * share
+            if _get(t, "delivered_to"):
+                # A buy delivered elsewhere (`_with_deliveries`) leaves with
+                # EXACTLY what it brought -- its own quantity and its own
+                # cost -- never a pro-rata slice of a bag the wallet already
+                # held: averaged, a $3 delivery out of a $1 bag left the
+                # wallet's own tokens costed at $2.
+                cost_out = min(p.cost_basis_usd,
+                               _num(_get(t, "delivered_cost_usd")) or 0.0)
+                priced_out = min(p.priced_qty, moved) if (
+                    _get(t, "delivered_cost_usd") is not None) else 0.0
+            else:
+                cost_out = p.cost_basis_usd * share
+                priced_out = p.priced_qty * share
             p.transfers_out += 1
             p.transferred_out_qty += moved
             p.transferred_cost_usd += cost_out
-            p.priced_qty = max(0.0, p.priced_qty - p.priced_qty * share)
+            p.priced_qty = max(0.0, p.priced_qty - priced_out)
             p.cost_basis_usd = max(0.0, p.cost_basis_usd - cost_out)
             p.qty = max(0.0, p.qty - moved)
             if ts and (p.last_transfer_ts is None or ts > p.last_transfer_ts):

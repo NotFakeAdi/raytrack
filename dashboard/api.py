@@ -239,7 +239,28 @@ def _pipeline_state(worker_state, providers=None) -> dict:
             pass
     if providers is not None:
         state["api"] = providers
+    # The watch pipeline (the 2026-10-21 watchlist audit: no surface could
+    # show a deaf watch). IN MEMORY only: the main webhook's last push, what
+    # it should carry now, and the watch funnel's counters -- no store read.
+    try:
+        state["watch_alerts"] = _watch_alerts_state()
+    except Exception:                                        # noqa: BLE001
+        pass
     return state
+
+
+def _watch_alerts_state() -> dict:
+    """`coverage.pipelines`' input for its "Watch alerts" row: the main
+    webhook block /health carries (`transfer_feed.state()["main_webhook"]`
+    plus `commands.main_webhook_expected()`) and the watch funnel
+    (`watch.funnel_health()`). Memory only."""
+    import commands as _cmd
+    import transfer_feed as _tf
+    from audit import watch as _watch
+    main = {**((_tf.state() or {}).get("main_webhook") or {}),
+            **_cmd.main_webhook_expected()}
+    return {"main_webhook": main, "funnel": _watch.funnel_health(),
+            "watched": len(_watch.mints())}
 
 
 @router.get("/command")
@@ -1410,6 +1431,9 @@ async def start_watch(request: Request,
     if not mint or chat_id is None:
         raise HTTPException(400, "mint and chat_id are required")
     from app import client as http_client
+    # The webhook sync after a new Solana watch is `watch_service`'s own (its
+    # registered hook, every caller): one place decides it -- a second copy
+    # here (the 2026-10-21 lanes) PUT twice and overwrote the answer.
     return await watch_service.start(http_client, mint, chat_id,
                                      user_id=body.get("user_id"),
                                      seconds=body.get("seconds"))
@@ -1989,7 +2013,12 @@ async def wallet_track(chain: str, address: str, request: Request,
         raise HTTPException(400, f"not a {chain} wallet address")
     body = await _track_body(request)
     scope, owner = _track_room_or_400(body)
-    if body.get("tracking") is False:
+    if body.get("remove") is True:
+        # Remove = gone from the list (2026-10-21), its record kept.
+        got = _tw.remove(address, scope=scope, user_id=owner)
+        if not got.get("ok"):
+            raise HTTPException(404, "this wallet is not in that room's list")
+    elif body.get("tracking") is False:
         got = _tw.untrack(address, scope=scope, user_id=owner)
         if not got.get("ok"):
             raise HTTPException(404, "this wallet is not tracked in that room")
@@ -2004,6 +2033,18 @@ async def wallet_track(chain: str, address: str, request: Request,
     webhook = (await _resync_webhook() if got.get("webhook_changed")
                else "unchanged")
     _tw.forget_cache()
+    # Every cached page naming the wallet re-reads whether it is tracked
+    # (the wallet page, Good wallets' row, All wallets' list) -- owner,
+    # 2026-10-21: a removed wallet must read "not tracked" everywhere.
+    names = {a.lower() for a in (address, got.get("address")) if a}
+    for k in [k for k in list(_RESPONSE_CACHE)
+              if any(a in str(k).lower() for a in names)]:
+        _RESPONSE_CACHE.pop(k, None)
+    try:
+        from services import wallet_discovery as _wd
+        _wd._DISCOVERED_CACHE.clear()
+    except Exception:                                        # noqa: BLE001
+        pass
     labels = {r["id"]: r["label"] for r in _personal.tracking_rooms()}
     # The canonical nickname as STORED after this Track (trimmed, capped), so
     # the modal can say what every wallet row now shows. None when the store

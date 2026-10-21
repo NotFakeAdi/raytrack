@@ -381,9 +381,25 @@ def _payload() -> dict:
     rows = _STATE.get("rows")
     built = _STATE.get("built_at")
     tracked = _STATE.get("tracked")
+    wallets = _STATE.get("wallets")
+    # A wallet removed since the build leaves the page NOW, not at the next
+    # 4-hourly rebuild (owner, 2026-10-21). `_tracked` is the in-memory
+    # tracking lists -- no store read, safe on the loop.
+    try:
+        now_tracked = _tracked()
+    except Exception:                                        # noqa: BLE001
+        now_tracked = None          # unreadable: show the build as it was
+    if now_tracked is not None and tracked is not None:
+        gone = set(tracked) - set(now_tracked)
+        if gone:
+            tracked = [a for a in tracked if a not in gone]
+            if rows is not None:
+                rows = [r for r in rows if r.get("wallet") not in gone]
+            if wallets is not None:
+                wallets = [w for w in wallets if w.get("wallet") not in gone]
     loading = rows is None and _FIRST.locked()
     return {"rows": rows,
-            "wallets": _STATE.get("wallets") if rows is not None else None,
+            "wallets": wallets if rows is not None else None,
             "tracked": None if tracked is None else len(tracked),
             "built_at": built,
             "next_at": (built + REFRESH_S) if built else None,

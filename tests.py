@@ -92734,6 +92734,29 @@ def test_owner_gecko_rate_limit_falls_back_to_coingecko_keys():
                    gecko.health()["public"]["routed_past"]),
                   ("coingecko onchain", 1, True, 1))
 
+            # A burst meeting ONE 429 window is one strike, not a doubling
+            # per call -- or the free host parks at its cap and the keys'
+            # monthly allowance carries traffic it would have taken.
+            class Slow(Client):
+                async def get(self, url, **kw):
+                    await asyncio.sleep(0)
+                    return await Client.get(self, url, **kw)
+
+            async def burst(cl):
+                return await asyncio.gather(
+                    *(gecko.get(cl, P, **KW) for _ in range(4)))
+
+            gecko._reset()
+            c = Slow(by_key({"public": 429, K1: 429, K2: 200}))
+            got = asyncio.run(burst(c))
+            check("four concurrent calls in one 429 window: one strike for "
+                  "the public host and for key 1, all answered by key 2",
+                  ([s for _, s in got], gecko._public["strikes"],
+                   gecko._ks(K1)["strikes"],
+                   gecko.health()["public"]["rate_limited"],
+                   gecko.health()["public"]["cooling_for"] <= 60),
+                  (["coingecko onchain"] * 4, 1, 1, 4, True))
+
             # 3. Every key refused: the caller sees the refusal, and the
             #    next call asks the public host again -- never stops.
             gecko._reset()

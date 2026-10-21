@@ -159,11 +159,19 @@ def _retry_after(r) -> float | None:
         return None
 
 
-def _cool(st: dict, base: float, cap: float, asked: float | None) -> float:
+def _cool(st: dict, base: float, cap: float,
+          asked: float | None) -> tuple[float, bool]:
+    """(seconds left, whether this 429 STARTED a cooldown). One strike per
+    cooldown: five concurrent calls meeting one 429 window are one refusal,
+    not five doublings -- or a burst would park the free host at its cap
+    and spend the keys' monthly allowance on traffic it would have taken."""
+    now = time.time()
+    if st["until"] > now:
+        return st["until"] - now, False
     st["strikes"] += 1
     wait = min(cap, max(base, asked or 0) * 2 ** (st["strikes"] - 1))
-    st["until"] = time.time() + wait
-    return wait
+    st["until"] = now + wait
+    return wait, True
 
 
 def _note(attempts, what) -> None:
@@ -205,13 +213,14 @@ async def get(client, path: str, *, attempts: list | None = None, **kw):
                 _public["strikes"] = 0
             return public, SOURCE
         COUNTS["public_429"] += 1
-        wait = _cool(_public, PUBLIC_COOLDOWN, PUBLIC_COOLDOWN_MAX,
-                     _retry_after(public))
+        wait, began = _cool(_public, PUBLIC_COOLDOWN, PUBLIC_COOLDOWN_MAX,
+                            _retry_after(public))
         usable = _usable(time.time())
         if not (usable and route):
             return public, SOURCE
-        print(f"[gecko] GeckoTerminal 429: CoinGecko onchain answers for "
-              f"{wait:.0f}s ({len(usable)} key(s) usable)")
+        if began:
+            print(f"[gecko] GeckoTerminal 429: CoinGecko onchain answers "
+                  f"for {wait:.0f}s ({len(usable)} key(s) usable)")
 
     base, header = (PRO, "x-cg-pro-api-key") if _pro() \
         else (DEMO, "x-cg-demo-api-key")
@@ -249,15 +258,16 @@ async def get(client, path: str, *, attempts: list | None = None, **kw):
             if r.status_code == 429:
                 st["rate_limited"] += 1
                 COUNTS["fallback_429"] += 1
-                wait = _cool(st, KEY_COOLDOWN, KEY_COOLDOWN_MAX,
-                             _retry_after(r))
+                wait, began = _cool(st, KEY_COOLDOWN, KEY_COOLDOWN_MAX,
+                                    _retry_after(r))
             else:
                 st["refused"] += 1
                 st["strikes"] += 1
-                wait = KEY_COOLDOWN_MAX
+                wait, began = KEY_COOLDOWN_MAX, True
                 st["until"] = time.time() + wait
-            print(f"[gecko] CoinGecko key {slot} answered {r.status_code}: "
-                  f"cooling {wait:.0f}s, next key")
+            if began:
+                print(f"[gecko] CoinGecko key {slot} answered "
+                      f"{r.status_code}: cooling {wait:.0f}s, next key")
             last = r
             continue
         if r.status_code == 200:

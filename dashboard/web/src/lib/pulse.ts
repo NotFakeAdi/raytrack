@@ -17,6 +17,7 @@
 import { useEffect, useRef, useState } from "react";
 import { getToken } from "./api";
 import type { LiveState } from "../components/Live";
+import { pulseKey } from "./pulsefeed";
 
 export interface PulseOutcome {
   /** Newest stored price over the event's own price. Null = not measured. */
@@ -30,7 +31,15 @@ export interface PulseOutcome {
 }
 
 export interface PulseEvent {
+  /** The PROCESS's counter: it restarts at 1 with every server boot, so an
+   *  id names an event only together with `boot` (`pulseKey`). */
   id: number;
+  /** The server boot this copy came from (stamped by the page, from the
+   *  stream's `hello` or the read's `ring.boot`). */
+  boot?: number | null;
+  /** How many times the server folded a later card into this event; the
+   *  higher copy is the newer one, kept whole. */
+  rev?: number;
   ts: number;
   kind: "watch" | "trade" | "crowd" | "multiple";
   /** "record": replayed from the store at startup; "live": seen since. */
@@ -46,14 +55,24 @@ export interface PulseEvent {
   ref_basis?: "alert" | "entry";
   mcap?: number;
   labels?: string[];
+  /** The card's own WHO badges (`render.hit_tiers`), never the raw labels. */
+  badges?: string[];
+  /** A top-up note: the same wallet adding, never a second wake. */
+  topup?: boolean;
   reasons?: string[];
   side?: string;
   change?: string;
   multiple?: number;
   rung?: number;
   peak?: number;
+  /** The first few members; `members_n` is how many in all. */
   members?: string[];
+  members_n?: number;
+  /** The member count is a floor ("at least"). */
+  members_floor?: boolean;
   independent?: number;
+  /** The wallets the card behind `independent` was over. */
+  card_n?: number;
   venue?: string;
   cat: "dormant" | "good" | "confluence" | "win" | "other";
   tier: "top" | "high" | "normal";
@@ -65,7 +84,8 @@ export interface PulseEvent {
   outcome?: PulseOutcome;
 }
 
-export interface PulseCat { key: string; label: string; n: number }
+/** `n` null = not known (the roster could not be read): no count drawn. */
+export interface PulseCat { key: string; label: string; n: number | null }
 
 export interface PulsePage {
   ok: boolean;
@@ -76,34 +96,40 @@ export interface PulsePage {
   today: { from: number; complete: boolean; events: number; wins: number; top: number };
   ring: { size: number; max: number; boot: number };
   warm: { ok: boolean | null; why: string | null; events: number; truncated: boolean;
-          covered_from: number | null };
+          covered_from: number | null; retry_at?: number | null };
   good_known: boolean;
   good_error: string | null;
   outcome_error: string | null;
   generated_at: number;
 }
 
-/** Does an event belong in a segment? The server's own rule (`_in_cat`). */
-export function inCat(e: PulseEvent, cat: string): boolean {
-  if (!cat || cat === "all") return true;
-  if (cat === "good") return !!e.good || !!e.good_n;
-  return e.cat === cat;
-}
+// An event's identity is (boot, id), and the page's merge of the read with
+// the stream is pure: both live in `pulsefeed.ts` (a test runs it).
+export { feed, forgetOtherBoots, inCat, pulseKey, remember } from "./pulsefeed";
 
 const QUIET_FOR_MS = 3 * 15_000 + 5_000;   // three missed beats
 
 /**
- * Open the live stream and hand each event to `onEvent`. `fresh` is true
- * for an event published after this page opened -- the backlog a connect
- * replays is not news, so it never chimes.
+ * Open the live stream and hand each event to `onEvent`, stamped with the
+ * server boot it came from. `fresh` is true for an event published after
+ * this page opened -- the backlog a connect replays is not news, so it
+ * never chimes. `onBoot` is called when the server answering is a NEW
+ * process (a deploy restarted it): its ids start again at 1, so the page
+ * forgets every id it holds from the old one, and `after` is dropped (the
+ * request also names its boot, so the server ignores an `after` from
+ * another process).
  */
 export function usePulseStream(
   onEvent: (e: PulseEvent, fresh: boolean) => void,
-): { state: LiveState; heardAt: number | null } {
+  onBoot?: (boot: number) => void,
+): { state: LiveState; heardAt: number | null; boot: number | null } {
   const [state, setState] = useState<LiveState>("connecting");
   const [heardAt, setHeardAt] = useState<number | null>(null);
+  const [bootSeen, setBootSeen] = useState<number | null>(null);
   const handler = useRef(onEvent);
   handler.current = onEvent;
+  const booted = useRef(onBoot);
+  booted.current = onBoot;
 
   useEffect(() => {
     let stopped = false;
@@ -111,6 +137,7 @@ export function usePulseStream(
     let timer = 0;
     let tries = 0;
     let after: number | null = null;
+    let boot: number | null = null;
     let heard = Date.now();
     const opened = Date.now();
 
@@ -124,8 +151,12 @@ export function usePulseStream(
       ctrl = new AbortController();
       setState(tries ? "retrying" : "connecting");
       try {
+        const q = new URLSearchParams();
+        if (after !== null) q.set("after", String(after));
+        if (after !== null && boot !== null) q.set("boot", String(boot));
+        const qs = q.toString();
         const res = await fetch(
-          `/admin/api/pulse/stream${after !== null ? `?after=${after}` : ""}`,
+          `/admin/api/pulse/stream${qs ? `?${qs}` : ""}`,
           { headers: { Authorization: `Bearer ${getToken()}` },
             signal: ctrl.signal, cache: "no-store" });
         if (res.status === 429) {          // every stream slot is taken
@@ -153,7 +184,7 @@ export function usePulseStream(
             buf = buf.slice(nl + 1);
             nl = buf.indexOf("\n");
             if (!line) continue;
-            let msg: { type?: string; seq?: number; event?: PulseEvent };
+            let msg: { type?: string; seq?: number; boot?: number; event?: PulseEvent };
             try {
               msg = JSON.parse(line);
             } catch {
@@ -164,9 +195,20 @@ export function usePulseStream(
             if (msg.type === "hello") {
               tries = 0;
               setState("live");
+              const b = typeof msg.boot === "number" ? msg.boot : null;
+              if (b !== null && boot !== null && b !== boot) {
+                // A new process: every id this page holds names a different
+                // event there, and the old `after` would hide its first ones.
+                after = null;
+                booted.current?.(b);
+              }
+              if (b !== null) {
+                boot = b;
+                setBootSeen(b);
+              }
               if (after === null && typeof msg.seq === "number") after = msg.seq;
             } else if (msg.type === "event" && msg.event) {
-              const e = msg.event;
+              const e: PulseEvent = { ...msg.event, boot };
               if (e.id > 0) after = Math.max(after ?? 0, e.id);
               handler.current(e, e.ts * 1000 >= opened - 10_000);
             }
@@ -200,7 +242,7 @@ export function usePulseStream(
     };
   }, []);
 
-  return { state, heardAt };
+  return { state, heardAt, boot: bootSeen };
 }
 
 // ------------------------------------------------- the opt-in alerts ------
@@ -283,7 +325,8 @@ export function notifyAllowed(): boolean {
 export function desktop(e: PulseEvent, body: string): void {
   try {
     if (!notifyAllowed()) return;
-    const n = new Notification(e.title, { body, tag: `raytrack-pulse-${e.id}`, silent: true });
+    const n = new Notification(e.title, {
+      body, tag: `raytrack-pulse-${pulseKey(e)}`, silent: true });
     n.onclick = () => {
       window.focus();
       n.close();

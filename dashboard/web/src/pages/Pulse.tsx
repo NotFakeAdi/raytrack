@@ -38,8 +38,8 @@ import { useUrlState } from "../lib/urlstate";
 import { useArrivals } from "../lib/motion";
 import { useSecondTick } from "../lib/ticker";
 import {
-  NOTIFY_KEY, SOUND_KEY, askNotify, chime, desktop, inCat, usePref,
-  usePulseStream, type PulseEvent, type PulsePage,
+  NOTIFY_KEY, SOUND_KEY, askNotify, chime, desktop, feed, forgetOtherBoots, inCat,
+  pulseKey, remember, usePref, usePulseStream, type PulseEvent, type PulsePage,
 } from "../lib/pulse";
 
 /** The segments before the first answer only; the server's `cats` (the ONE
@@ -127,11 +127,15 @@ function Outcome({ e }: { e: PulseEvent }) {
 function Who({ e }: { e: PulseEvent }) {
   const chain = e.chain ?? "solana";
   if (e.kind === "crowd" && e.members?.length) {
-    const more = e.members.length - 1;
+    // `members` is the first few; `members_n` is how many in all (a floor
+    // when `members_floor`), never the length of the list carried.
+    const more = (e.members_n ?? e.members.length) - 1;
     return (
       <span className="pe-who">
         <WalletLink chain={chain} address={e.members[0]} edit={false} />
-        {more > 0 && <span className="muted"> +{more}</span>}
+        {more > 0 && (
+          <span className="muted"> +{more}{e.members_floor ? " or more" : ""}</span>
+        )}
       </span>
     );
   }
@@ -234,7 +238,7 @@ function Leaders({ rows }: { rows: PulseEvent[] }) {
       {best.length ? (
         <ol className="pl-list">
           {best.map((e) => (
-            <li key={e.id}>
+            <li key={pulseKey(e)}>
               <Link to={`/admin/tokens/${e.chain}/${e.token}`} className="pl-sym">
                 {e.symbol ? `$${e.symbol}` : "token"}
               </Link>
@@ -305,20 +309,18 @@ export default function Pulse() {
   const notifyRef = useRef(notify);
   soundRef.current = sound;
   notifyRef.current = notify;
-  const told = useRef<Set<number>>(new Set());
+  // Keyed (boot, id) like every event here (`pulseKey`): ids restart with
+  // every server process.
+  const told = useRef<Set<string>>(new Set());
 
-  // What the stream delivered since the page's read; the read wins on merge
-  // (it carries the outcome).
-  const [streamed, setStreamed] = useState<Map<number, PulseEvent>>(() => new Map());
+  // What the stream delivered since the page's read, keyed (boot, id); the
+  // server's copy replaces a held one whole (`lib/pulsefeed.ts`).
+  const [streamed, setStreamed] = useState<Map<string, PulseEvent>>(() => new Map());
   const onEvent = useCallback((e: PulseEvent, fresh: boolean) => {
-    setStreamed((m) => {
-      const next = new Map(m);
-      next.set(e.id, { ...(m.get(e.id) ?? {}), ...e });
-      if (next.size > 300) next.delete(next.keys().next().value as number);
-      return next;
-    });
-    if (fresh && e.tier === "top" && e.source === "live" && !told.current.has(e.id)) {
-      told.current.add(e.id);
+    setStreamed((m) => remember(m, e));
+    const k = pulseKey(e);
+    if (fresh && e.tier === "top" && e.source === "live" && !told.current.has(k)) {
+      told.current.add(k);
       if (soundRef.current) chime();
       if (notifyRef.current) {
         desktop(e, [e.subtitle, e.symbol ? `$${e.symbol}` : null, e.chain]
@@ -326,21 +328,18 @@ export default function Pulse() {
       }
     }
   }, []);
-  const stream = usePulseStream(onEvent);
+  // A restart (every push): the old process's ids name other events now.
+  const onBoot = useCallback((boot: number) => {
+    setStreamed((m) => forgetOtherBoots(m, boot));
+    told.current = new Set();
+  }, []);
+  const stream = usePulseStream(onEvent, onBoot);
 
-  const seq = page?.seq ?? Number.POSITIVE_INFINITY;
-  // Live events newer than the read the counts were built from.
-  const extra = useMemo(() => [...streamed.values()].filter((e) => e.id > 0 && e.id > seq),
-                        [streamed, seq]);
-  const rows = useMemo(() => {
-    const byId = new Map<number, PulseEvent>();
-    for (const e of streamed.values()) if (inCat(e, cat)) byId.set(e.id, e);
-    for (const e of page?.events ?? []) byId.set(e.id, { ...(byId.get(e.id) ?? {}), ...e });
-    return [...byId.values()]
-      .sort((a, b) => b.ts - a.ts || b.id - a.id)
-      .slice(0, SHOWN_MAX);
-  }, [streamed, page, cat]);
-  const isNew = useArrivals(rows.map((e) => e.id), page !== null, cat);
+  // The feed, and the live events newer than the read the counts were built
+  // from (same process only).
+  const { rows, extra } = useMemo(() => feed(page, streamed, cat, SHOWN_MAX),
+                                  [page, streamed, cat]);
+  const isNew = useArrivals(rows.map(pulseKey), page !== null, cat);
 
   const today = useMemo(() => {
     if (!page) return null;
@@ -355,7 +354,9 @@ export default function Pulse() {
     };
   }, [page, extra]);
   const newest = useMemo(() => {
-    const all = [...(page?.events ?? []), ...streamed.values()];
+    const boot = page?.ring.boot ?? null;
+    const all = [...(page?.events ?? []),
+                 ...[...streamed.values()].filter((e) => boot === null || (e.boot ?? 0) >= boot)];
     return all.length ? Math.max(...all.map((e) => e.ts)) : null;
   }, [page, streamed]);
 
@@ -369,6 +370,20 @@ export default function Pulse() {
 
   const boot = page?.ring.boot ?? null;
   const warmFailed = page && page.warm && page.warm.ok === false;
+  // A failed read is said as one, never as a finding: an unread roster is
+  // not "Good wallets 0" (the server sends that count as null), and an
+  // unread price is not "no price since".
+  const rosterFailed = !!page && (!page.good_known || !!page.good_error);
+  const pricesFailed = !!page && !!page.outcome_error;
+  const failedReads = [
+    rosterFailed && (page?.good_known
+      ? "the good-wallet roster (its last good read is used)"
+      : "the good-wallet roster"),
+    pricesFailed && "the stored prices since each card",
+  ].filter((x): x is string => !!x);
+  const failedWhy = [page?.good_error && `roster: ${page.good_error}`,
+                     page?.outcome_error && `prices: ${page.outcome_error}`]
+    .filter((x): x is string => !!x).join(" · ") || null;
 
   return (
     <div className="page">
@@ -422,7 +437,19 @@ export default function Pulse() {
         <PartialBlock title="Only events since the last restart are shown"
                       read={[`events since ${boot ? hhmm(boot) : "the restart"}`]}
                       failed={["the record of the day before it"]}
+                      note={page?.warm.retry_at
+                        ? `The record is read again on the first refresh after ${hhmm(page.warm.retry_at)}.`
+                        : undefined}
                       details={page?.warm.why ?? null} onRetry={live.reload} />
+      )}
+      {failedReads.length > 0 && (
+        <PartialBlock title="Part of the feed could not be read"
+                      read={["the events themselves"]}
+                      failed={failedReads}
+                      note={page && !page.good_known
+                        ? "Until the roster reads, no event is called a good wallet's and Good wallets shows no count."
+                        : undefined}
+                      details={failedWhy} onRetry={live.reload} />
       )}
 
       <div className="page-grid with-side pulse-grid">
@@ -430,7 +457,9 @@ export default function Pulse() {
           <Body live={live} what="the feed" rows={8}>
             {() => rows.length ? (
               <ol className="pulse-feed" aria-live="polite" aria-relevant="additions">
-                {rows.map((e) => <PulseCard key={e.id} e={e} fresh={isNew(e.id)} />)}
+                {rows.map((e) => (
+                  <PulseCard key={pulseKey(e)} e={e} fresh={isNew(pulseKey(e))} />
+                ))}
               </ol>
             ) : (
               <EmptyBlock

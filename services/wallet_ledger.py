@@ -247,9 +247,12 @@ def derived_mcap(price: float | None, supply: float | None):
 
 # ---------------------------------------------------------------- the ledger --
 
+# `recipient`: a buy this wallet paid for that delivered the tokens to
+# another wallet (`flows.destination_buy`). `intel.positions.replay` takes
+# them back out at once, so every reader of these columns closes that bag.
 _TRADE_COLS = ("id, tx_hash, token, side, qty, usd, price_usd, quote_symbol, "
                "ts, venue, source, mcap_usd, liq_usd, market_ts, "
-               "market_basis, slot, usd_basis")
+               "market_basis, slot, usd_basis, recipient")
 
 
 @safe({"trades": [], "truncated": False, "truncated_after_ts": None})
@@ -496,7 +499,8 @@ def ledgers(chain: str, wallets: list, *, held: dict | None = None) -> dict:
         for r in engine.query(
                 f"SELECT wallet, id, tx_hash, token, side, qty, usd, "
                 f"price_usd, quote_symbol, ts, venue, source, mcap_usd, "
-                f"liq_usd, market_ts, market_basis, slot, usd_basis "
+                f"liq_usd, market_ts, market_basis, slot, usd_basis, "
+                f"recipient "
                 f"FROM trades WHERE chain=? AND wallet IN ({marks}) "
                 f"ORDER BY wallet ASC, ts ASC, id ASC",
                 (chain, *chunk)) or []:
@@ -739,10 +743,10 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
         return None
     rows = engine.query(
         "SELECT 'trade' AS src, tx_hash, token, side, qty, usd, price_usd,"
-        " ts, NULL AS amount_ui, NULL AS to_address FROM trades"
+        " ts, NULL AS amount_ui, NULL AS to_address, recipient FROM trades"
         " WHERE chain=? AND wallet=? AND token=?"
         " UNION ALL SELECT 'transfer' AS src, tx_hash, token, NULL, NULL,"
-        " NULL, NULL, ts, amount_ui, to_address FROM token_transfers"
+        " NULL, NULL, ts, amount_ui, to_address, NULL FROM token_transfers"
         " WHERE chain=? AND from_address=? AND token=?"
         " AND kind='transfer_out' AND amount_ui > 0",
         (chain, w, t, chain, w, t)) or []
@@ -774,6 +778,10 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
         peak = max(qty, float(prev.get("qty") or 0.0), 1e-12)
         for r in sorted((r for r in others if key(r) > at), key=key):
             moved = float(r.get("qty") or r.get("amount_ui") or 0.0)
+            if r.get("recipient"):
+                # Delivered to another wallet: in and straight out again
+                # (`intel.positions._with_deliveries`). It opens no bag here.
+                continue
             if r.get("side") == "buy":
                 if qty <= peak * _EXIT_DUST:
                     next_ts = int(r.get("ts") or 0)
@@ -2653,7 +2661,13 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
 # reads as a gap in evidence where there is none to have. Symbols as well as
 # mints, because EVM stables differ per chain; a spoofed "USDC" is worth ~0
 # and costs nothing to label this way.
-CASH_MINTS = {"So11111111111111111111111111111111111111112": "wrapped SOL"}
+CASH_MINTS = {"So11111111111111111111111111111111111111112": "wrapped SOL",
+              # Phantom's CASH (the $FTR report: the buy was paid in it). By
+              # MINT, never by its ticker: "CASH" is a common memecoin name,
+              # and a symbol match would call a real token's cost "not
+              # applicable". `audit.watch.STABLE_MINTS` prices it at $1.
+              "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH":
+                  "a dollar stablecoin"}
 CASH_SYMBOLS = {"USDC", "USDT", "DAI", "USDE", "PYUSD", "FDUSD", "USDS",
                 "USD1", "BUSD", "USDC.E", "USDBC", "WSOL", "WETH", "WBNB"}
 

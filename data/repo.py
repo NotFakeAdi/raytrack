@@ -19,6 +19,7 @@ import functools
 import os
 import time
 
+from audit.cardkit import cap_fits
 from audit.chains import chain_for, family as _family
 
 from . import engine
@@ -207,7 +208,7 @@ def get_token(chain: str, address: str) -> dict | None:
 # nobody could price a market for is a trade with no market cap, never one
 # with a market cap of zero.
 TRADE_EXTRAS = ("mcap_usd", "liq_usd", "market_ts", "market_basis", "slot",
-                "usd_basis")
+                "usd_basis", "recipient")
 
 
 @safe(0)
@@ -241,6 +242,32 @@ def record_trade(trade, **extra) -> int:
          trade.qty, trade.usd, trade.price_usd, trade.quote_symbol,
          trade.ts, trade.venue, trade.source, _now(),
          *[extra[c] for c in cols]))
+
+
+@safe(0)
+def attach_recipient(trade, recipient: str | None) -> int:
+    """Name where an ALREADY STORED buy's tokens went, when it was stored
+    without saying (1 when a row changed, else 0).
+
+    The release review: `record_trade` keeps whichever row is written
+    first, so a buy a reader stored with no `recipient` (Solscan's
+    aggregated swap, Zerion's history -- neither knows the destination
+    rule) kept the payer's bag open for good, and the Helius read that did
+    know was dropped as a duplicate. Only fills a NULL: a named recipient
+    is never moved, and a sell is never one. The caller rebuilds the
+    position (the backfill does, once per touched token). Called by the
+    history backfill only -- `app._record_leg` stays one INSERT (no new
+    store work on the webhook path, the 2026-10-21 outage), so a webhook
+    copy arriving after a recipient-less row keeps the LIMITATION in
+    wallet-ledger.md."""
+    if not recipient or getattr(trade, "side", None) != "buy":
+        return 0
+    # The Trade `record_trade` just filed (in place), so its chain is the
+    # stored row's.
+    return engine.affected(
+        "UPDATE trades SET recipient=? WHERE chain=? AND tx_hash=? AND "
+        "wallet=? AND token=? AND side='buy' AND recipient IS NULL",
+        (recipient, trade.chain, trade.tx_hash, trade.wallet, trade.token))
 
 
 @safe(0)
@@ -448,7 +475,7 @@ def _hook_market(extra: dict, trade=None) -> dict | None:
     against the clock alone. The same 15 minutes the entry context
     (`forward_returns.entry_context`) allows between a fill and its cap."""
     if extra.get("market") is not None:
-        return extra["market"]
+        return _plausible_market(extra["market"], trade)
     mc, liq, ts = extra.get("mcap_usd"), extra.get("liq_usd"), \
         extra.get("market_ts")
     if (mc is None and liq is None) or ts is None:
@@ -458,8 +485,34 @@ def _hook_market(extra: dict, trade=None) -> dict | None:
     at = getattr(trade, "ts", None)
     if at and abs(int(at) - int(ts)) > HOOK_MARKET_MAX_AGE:
         return None
-    return {k: v for k, v in (("mcap", mc), ("liquidity", liq))
-            if v is not None}
+    return _plausible_market({k: v for k, v in (("mcap", mc),
+                                                ("liquidity", liq))
+                              if v is not None}, trade)
+
+
+def _plausible_market(m: dict | None, trade=None) -> dict | None:
+    """The reading, or None when its cap cannot be the token's cap at this
+    BUY (`cardkit.cap_fits`, the one rule: held to its own size and the
+    floor). The hook stores a buy's reading as its baseline (`first_buy_mc`,
+    `first_mc`), and a misread one became the $Dacity "3,919x" winner the
+    evaluator credited (owner, 2026-10-21). The WHOLE reading goes -- its
+    liquidity came off the same row -- so the baseline stays unknown, never
+    a child token's cap.
+
+    A SELL's reading is never a baseline (a sell opens no watch and writes
+    no first buy), so it passes whole: the floor dropped a real sub-$1k cap
+    on a tracked wallet's exit from a rugged token, and the watch's
+    `latest_mc` stopped following exits (the review)."""
+    if not m:
+        return m
+    # No side reads as a buy, as `wallet_alpha.observe_trade` reads it (it
+    # would open a watch on it): held to the rule, never waved through.
+    side = (getattr(trade, "side", None) or "buy").lower()
+    if side != "buy":
+        return m
+    if not cap_fits(m.get("mcap"), getattr(trade, "usd", None)):
+        return None
+    return m
 
 
 #: Called with each NEW trade, once, by `ingest_trade`.
@@ -509,8 +562,8 @@ def _rebuild_position(chain, wallet, token, now=None) -> None:
     fold a trade it did not see)."""
     from intel import positions as _positions
     rows = engine.query(
-        "SELECT tx_hash, token, side, qty, usd, price_usd, ts FROM trades "
-        "WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
+        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, recipient "
+        "FROM trades WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
         (chain, wallet, token)) or []
     p = _positions.build(rows, chain=chain, wallet=wallet, token=token)
     engine.execute(
@@ -522,9 +575,12 @@ def _rebuild_position(chain, wallet, token, now=None) -> None:
         "buys=excluded.buys, sells=excluded.sells, "
         "opened_ts=COALESCE(excluded.opened_ts, positions.opened_ts), "
         "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts",
+        # `closed_ts`: the replay's one answer (`Position.closed_ts`), which
+        # counts a bag emptied by a delivery as closed -- `last_exit_ts`
+        # alone left it qty 0 and "open" (the release review).
         (chain, wallet, token, p.qty, p.cost_basis_usd,
          p.realised_usd, p.buys, p.sells, p.first_entry_ts,
-         None if p.is_open else p.last_exit_ts, now or _now()), write=True)
+         p.closed_ts, now or _now()), write=True)
 
 
 @safe(False)
@@ -696,12 +752,25 @@ def open_watch(chain, token, chat_id, user_id=None, symbol=None, pool=None,
 
 
 @safe()
-def close_watch(chain, token, chat_id) -> None:
+def close_watch(chain, token, chat_id, ended_ts=None) -> None:
     chain = filed(chain, token, "close_watch")
+    if not ended_ts:
+        engine.execute(
+            "UPDATE watch_targets SET active=0, ended_ts=? WHERE chain=? AND "
+            "token=? AND chat_id=? AND active=1",
+            (_now(), chain, norm_address(chain, token), chat_id), write=True)
+        return
+    # AN EXPIRED SEAT CLOSES ONLY WHAT IT OPENED. The worker closes a seat
+    # in a thread after `expire_seats` dropped it on the loop; a room that
+    # watched the token again in that gap opened a fresh row, and closing
+    # "every active row" ended the NEW watch at the OLD seat's time (the
+    # watchlist review, 2026-10-21). A row that started at or after the
+    # seat's end is not the seat's.
     engine.execute(
         "UPDATE watch_targets SET active=0, ended_ts=? WHERE chain=? AND "
-        "token=? AND chat_id=? AND active=1",
-        (_now(), chain, norm_address(chain, token), chat_id), write=True)
+        "token=? AND chat_id=? AND active=1 AND started_ts < ?",
+        (int(ended_ts), chain, norm_address(chain, token), chat_id,
+         int(ended_ts)), write=True)
 
 
 @safe()
@@ -920,10 +989,17 @@ def schedule_horizons(alert_id: int, horizons) -> int:
 
 @safe([])
 def due_performance(limit: int = 30) -> list[dict]:
-    """Alert horizons that have come due and not been measured."""
+    """Alert horizons that have come due and not been measured.
+
+    With the alert's largest buy (`buy_usd`): `record_performance` holds
+    the trigger cap to it ($Dacity, owner 2026-10-21 -- a child token's
+    $3.5k cap under a $5.0k buy measured "+391,800%")."""
     return engine.query(
         "SELECT p.alert_id, p.horizon, p.due_ts, a.chain, a.token, a.symbol, "
-        "a.trigger_price, a.trigger_mcap FROM alert_performance p "
+        "a.trigger_price, a.trigger_mcap, "
+        "(SELECT MAX(w.buy_usd) FROM alert_wallets w "
+        " WHERE w.alert_id = p.alert_id) AS buy_usd "
+        "FROM alert_performance p "
         "JOIN alerts a ON a.id = p.alert_id "
         "WHERE p.status='pending' AND p.due_ts<=? ORDER BY p.due_ts LIMIT ?",
         (_now(), limit))
@@ -956,20 +1032,33 @@ def measured_sql(alias: str = "") -> str:
 @safe()
 def record_performance(alert_id: int, horizon: str, *, price_usd=None,
                        mcap_usd=None, liquidity_usd=None,
-                       trigger_price=None, trigger_mcap=None) -> None:
+                       trigger_price=None, trigger_mcap=None,
+                       buy_usd=None) -> None:
     """One measurement, and the running extremes it moves.
 
     pct_change prefers price and falls back to market cap, and is left NULL
     when neither the trigger nor the reading is available -- "we could not
     measure it" is a status, and `status` says which: 'ok' or 'unreadable'.
+
+    And 'bad_baseline' (outside `measured_sql`, pct NULL, no extremes) when
+    the trigger cap could not be the token's cap at the alert's buy
+    (`cardkit.cap_fits`, the one rule): the $Dacity alert (owner,
+    2026-10-21) was stored at a pump.fun child's $3.5k cap under a $5.0k
+    buy and measured "+391,800%" into every win rate. The reading itself
+    is real and is kept; only the multiple from that baseline is refused.
     """
+    bad = bool(trigger_mcap) and not cap_fits(trigger_mcap, buy_usd)
     pct = None
-    if price_usd is not None and trigger_price:
+    if bad:
+        pass
+    elif price_usd is not None and trigger_price:
         pct = (price_usd / trigger_price - 1) * 100
     elif mcap_usd is not None and trigger_mcap:
         pct = (mcap_usd / trigger_mcap - 1) * 100
 
-    status = "ok" if (price_usd is not None or mcap_usd is not None) else "unreadable"
+    status = ("bad_baseline" if bad else
+              "ok" if (price_usd is not None or mcap_usd is not None)
+              else "unreadable")
     engine.execute(
         "INSERT INTO alert_performance(alert_id,horizon,due_ts,measured_at,"
         "price_usd,mcap_usd,liquidity_usd,pct_change,status) "
@@ -980,7 +1069,7 @@ def record_performance(alert_id: int, horizon: str, *, price_usd=None,
         "status=excluded.status",
         (alert_id, horizon, _now(), _now(), price_usd, mcap_usd,
          liquidity_usd, pct, status), write=True)
-    if price_usd is not None:
+    if price_usd is not None and not bad:
         _update_extremes(alert_id, price_usd, pct)
 
 

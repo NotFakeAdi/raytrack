@@ -37,6 +37,8 @@ def watch_alert_hit(dashboard_url: str | None = None,
     return {
         "kind": "major", "chain": "solana", "heldBefore": None,
         "priorTxs": 0,
+        # An ordinary buy: the tokens are the buyer's own (no "Sent to").
+        "recipient": None, "recipientPriorTxs": None,
         "labels": ["dormant_10d", "whale"],
         "reasons": [
             "silent for 41 days before this — last active "
@@ -48,6 +50,8 @@ def watch_alert_hit(dashboard_url: str | None = None,
                   "liquidity": 186_000.0, "volume24h": 1_240_000.0,
                   "change24h": 38.0, "pairCreatedAt": None},
         "position": None,
+        # No index row was rejected for this reading (watch._market_reading).
+        "marketMisread": None,
         "mcapAtWatch": 1_980_000.0, "gmgn": None,
         "owner": OWNER,
         "usdKnown": True, "usdTotal": WORTH_USD, "positionCount": 23,

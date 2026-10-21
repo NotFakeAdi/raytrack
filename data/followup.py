@@ -158,6 +158,17 @@ def _classify(pos, buys, sells, chain: str) -> tuple[str, str]:
         return "reduced", observed
     if buys:
         return "added", observed
+    qty = (pos or {}).get("qty")
+    if pos and (pos.get("closed_ts") or (qty is not None and qty <= 0)):
+        # No sell, and the position on record holds none: the bought tokens
+        # left without a sale -- delivered to another wallet by the swap
+        # itself (`intel.positions._with_deliveries`) or moved out. The
+        # release review: this said 'holding' beside position_qty 0 on
+        # every follow-up of a delivered buy. Not held is not 'holding',
+        # and with no sale it is not 'exited' either.
+        return "unknown", ("the position on record holds none of it and no "
+                           "sell was seen: the tokens left without a sale "
+                           "(delivered to another wallet, or moved out)")
     if chain == "solana":
         # The Solana path reads the token account's history, so no recorded
         # sell is real evidence of no sell.
@@ -181,7 +192,11 @@ def significant(state: str, added, sold, entry, share=None) -> bool:
 
 
 def _market_move(alert_id: int, horizon: str) -> float | None:
-    """The measured market move at this horizon, or None. Never 0 for absent."""
+    """The measured market move at this horizon, or None. Never 0 for absent.
+
+    'ok' only: a `bad_baseline` row (the trigger cap could not hold the
+    alert's buy -- $Dacity's "▲ 3,919x since the alert", owner 2026-10-21)
+    has no move, and neither has an unreadable one."""
     row = engine.one(
         "SELECT pct_change, status FROM alert_performance WHERE alert_id=? "
         "AND horizon=?", (alert_id, horizon))

@@ -239,7 +239,28 @@ def _pipeline_state(worker_state, providers=None) -> dict:
             pass
     if providers is not None:
         state["api"] = providers
+    # The watch pipeline (the 2026-10-21 watchlist audit: no surface could
+    # show a deaf watch). IN MEMORY only: the main webhook's last push, what
+    # it should carry now, and the watch funnel's counters -- no store read.
+    try:
+        state["watch_alerts"] = _watch_alerts_state()
+    except Exception:                                        # noqa: BLE001
+        pass
     return state
+
+
+def _watch_alerts_state() -> dict:
+    """`coverage.pipelines`' input for its "Watch alerts" row: the main
+    webhook block /health carries (`transfer_feed.state()["main_webhook"]`
+    plus `commands.main_webhook_expected()`) and the watch funnel
+    (`watch.funnel_health()`). Memory only."""
+    import commands as _cmd
+    import transfer_feed as _tf
+    from audit import watch as _watch
+    main = {**((_tf.state() or {}).get("main_webhook") or {}),
+            **_cmd.main_webhook_expected()}
+    return {"main_webhook": main, "funnel": _watch.funnel_health(),
+            "watched": len(_watch.mints())}
 
 
 @router.get("/command")
@@ -1410,9 +1431,20 @@ async def start_watch(request: Request,
     if not mint or chat_id is None:
         raise HTTPException(400, "mint and chat_id are required")
     from app import client as http_client
-    return await watch_service.start(http_client, mint, chat_id,
-                                     user_id=body.get("user_id"),
-                                     seconds=body.get("seconds"))
+    got = await watch_service.start(http_client, mint, chat_id,
+                                    user_id=body.get("user_id"),
+                                    seconds=body.get("seconds"))
+    # A NEW SOLANA WATCH REACHES HELIUS, as Telegram's /watch does
+    # (`audit.command.start_watch` syncs after `watch.add`). This route never
+    # did: the mint sat off the webhook -- hearing no buy -- while the card,
+    # the Watchboard and the top bar called it "alerting" (the watchlist
+    # review, 2026-10-21). Solana only: Ethereum and Base are polled, and a
+    # sync for them would be a Helius list read and an edit for nothing. An
+    # extension added no mint. The result rides the answer.
+    if (isinstance(got, dict) and got.get("ok") and not got.get("extended")
+            and got.get("chain") == "solana"):
+        got["webhook"] = await _resync_webhook()
+    return got
 
 
 @router.post("/watches/stop")

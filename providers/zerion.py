@@ -46,6 +46,10 @@ NATIVE = {"solana": "SOL", "ethereum": "ETH", "base": "ETH", "bnb": "BNB",
 WRAPPED = {"WSOL", "SOL", "WETH", "ETH", "WBNB", "BNB"}
 STABLES = {"USDC", "USDT", "DAI", "USDE", "PYUSD", "FDUSD", "USDS", "USDC.E",
            "USDBC", "USD1", "BUSD"}
+# And by ADDRESS where the ticker is not reserved: Phantom's CASH on Solana
+# (the $FTR report paid in it). "CASH" is a common memecoin name, so never
+# by its symbol. The mint `audit.watch.STABLE_MINTS` prices at $1.
+STABLE_ADDRESSES = {"solana": {"CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH"}}
 
 
 def _headers() -> dict:
@@ -192,7 +196,7 @@ def _side_of(chain: str, t: dict) -> str:
         return "native"
     if sym in WRAPPED:
         return "native"
-    if sym in STABLES:
+    if sym in STABLES or _impl(fi, chain) in STABLE_ADDRESSES.get(chain, ()):
         return "stable"
     return "token"
 

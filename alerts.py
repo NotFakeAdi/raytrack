@@ -881,7 +881,7 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
              verdict: dict | None | bool = False, *,
              change: dict | None = None, sig: str | None = None,
              stable: float = 0.0, stable_sym: str | None = None,
-             note: str | None = None) -> str:
+             note: str | None = None, recipient: str | None = None) -> str:
     """A tracked wallet's buy, as the owner's reference reads (2026-10-14):
 
         🟢 BUY $Tailing on PumpSwap          (BUY MORE onto a held bag)
@@ -928,27 +928,39 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         if sup:
             tok["supply"] = sup
     v = stored_verdict(wallet) if verdict is False else verdict
-    before = _held_before(held, qty, ch)
+    # `recipient`: the wallet the tokens were DELIVERED to (`flows.
+    # destination_buy`, the $FTR report). The buyer's own balance does not
+    # include this buy, so "after minus this buy" would invent a bag -- and
+    # nor is it a BUY MORE onto the ledger's bag (the release review): that
+    # bag is the same before and after it, so a delivered buy is a BUY.
+    before = None if recipient else _held_before(held, qty, ch)
     got = kit.qty(qty, sym) if qty else "an unknown amount"
     sentence = _sentence(_trade_name(wallet), "swapped",
                          _money_words(sol, stable, stable_sym, usd),
                          f"for {got}", optional=_price_words(price))
-    if held > 0:
+    if recipient:
+        holds = _render.sent_to_line(
+            "solana", recipient, kit.qty(held, sym) if held > 0 else None)
+    elif held > 0:
         share = _supply_share(held, tok)
         holds = f"✊ Holds {kit.qty(held, sym)}" + (f" ({share})" if share
                                                     else "")
     else:
         holds = "✊ Holds <i>balance unread</i>"
-    holds = kit.with_tails(
-        holds, f"was {kit.amount(before)} before" if before else None,
-        _upnl_words(ch, tok))
+    if not recipient:
+        # Not beside "Sent to": "was 30M before" there reads as the
+        # RECIPIENT's earlier bag, and these are the buyer's ledger figures.
+        holds = kit.with_tails(
+            holds, f"was {kit.amount(before)} before" if before else None,
+            _upnl_words(ch, tok))
     return kit.trade_card(
         kit.trade_head("buy", "BUY MORE" if before else "BUY", chain="solana",
                        mint=mint, symbol=sym, venue=venue),
         _trade_who(wallet, v),
         # `note` (`trade_note`): why a BUY MORE fired -- "Heavy DCA · 3rd
         # buy in 7d" is not something BUY MORE says on its own.
-        [sentence, holds, _buy_market(tok, price, ch),
+        # No bag average entry beside "Sent to": it is the payer's own bag.
+        [sentence, holds, _buy_market(tok, price, {} if recipient else ch),
          f"💡 {kit.esc(note)}" if note else None],
         links_html=kit.trade_links("solana", mint, sym, sig,
                                    dashboard=dashboard_url(wallet=wallet)),

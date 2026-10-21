@@ -770,7 +770,11 @@ async def price_legs(legs: list) -> list:
         out.append({"wallet": leg["wallet"], "side": leg["side"],
                     "qty": float(leg.get("qty") or 0), "usd": usd,
                     "usd_basis": basis, "ts": int(leg.get("ts") or 0),
-                    "tx_hash": leg.get("sig")})
+                    "tx_hash": leg.get("sig"),
+                    # A buy delivered to another wallet leaves this one's
+                    # bag at once (`intel.positions._with_deliveries`): no
+                    # open bag marked at the walk's price that it never held.
+                    "recipient": leg.get("recipient")})
     return out
 
 

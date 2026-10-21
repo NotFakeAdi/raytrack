@@ -29,6 +29,7 @@ import statistics
 import threading
 import time
 
+from audit.cardkit import cap_fits
 from data import engine, universe as U
 
 #: Windows measured, and what each is for. `all` is the sample probation
@@ -95,6 +96,7 @@ def _measure(chain: str, address: str, cutoff: int) -> dict:
     rows = engine.query(
         "SELECT t.token AS token, t.side AS side, t.usd AS usd, t.ts AS ts, "
         "ww.first_buy_mc AS entry_mc, ww.first_buy_ts AS entry_ts, "
+        "ww.first_buy_usd AS entry_usd, w.reason AS watch_reason, "
         "CASE WHEN w.first_tracked_wallet=t.wallet THEN w.first_mc END "
         "AS opened_mc, "
         "CASE WHEN w.first_tracked_wallet=t.wallet THEN w.peak_mc END "
@@ -126,8 +128,26 @@ def _measure(chain: str, address: str, cutoff: int) -> dict:
         tok = r["token"]
         cur = per_token.setdefault(tok, {"first_mc": None, "peak_mc": None,
                                          "entry_mc": None, "ts": r.get("ts")})
-        base = r.get("entry_mc") if r.get("entry_mc") is not None \
-            else r.get("opened_mc")
+        # A first cap that could not be the token's cap at the wallet's own
+        # first buy (`cardkit.cap_fits`, the one rule) is no entry: the
+        # $Dacity watch opened at a pump.fun child's $3.5k cap and credited
+        # its buyer a 3,919x winner (owner, 2026-10-21). Unmeasured, the
+        # same as a token never watched -- not a loss, not a win.
+        if r.get("entry_mc") is not None:
+            # The wallet's own first buy: cap and size from ONE event.
+            base = r["entry_mc"]
+            fits = cap_fits(base, r.get("entry_usd"))
+        else:
+            # The watch's opening cap, held to this wallet's buy only when it
+            # was read AT that buy (`universe.baseline_fits`): a /watch's own
+            # cap and a later buy are two events (the review).
+            base = r.get("opened_mc")
+            fits = U.baseline_fits({"reason": r.get("watch_reason"),
+                                    "first_mc": base,
+                                    "opening_buy_mc": r.get("entry_mc"),
+                                    "opening_buy_usd": r.get("entry_usd")})
+        if base is not None and not fits:
+            base = None
         if base is not None:
             cur["first_mc"] = base
         for p in (r.get("opened_peak"), after.get(tok)):

@@ -724,4 +724,90 @@ def pipelines(state: dict) -> list[dict]:
     else:
         add("Wallet history", UNSUPPORTED_P, "no explorer configured")
 
+    # --- watch alerts ------------------------------------------------------
+    watch_row = _watch_alerts_row(state.get("watch_alerts"))
+    if watch_row:
+        add(*watch_row)
+
     return out
+
+
+def _watch_alerts_row(wa) -> tuple | None:
+    """(name, status, why, detail) for the watch pipeline, or None when the
+    state carries no block (an older caller): absent is unknown, never
+    HEALTHY.
+
+    The 2026-10-21 watchlist audit ("it feels like the watchlist is
+    rigged"): nothing on the dashboard read the main webhook or the watch
+    funnel, so a watch Helius was never told about, a push that failed and
+    cards Telegram refused all looked like a quiet market. Every input is
+    the in-memory block `dashboard.api._watch_alerts_state` builds -- the
+    last push, what the webhook should carry now, the funnel's counters --
+    so this row costs no store read."""
+    if not isinstance(wa, dict):
+        return None
+    main = wa.get("main_webhook") if isinstance(wa.get("main_webhook"),
+                                                dict) else {}
+    funnel = wa.get("funnel") if isinstance(wa.get("funnel"), dict) else {}
+    stages = funnel.get("stages") if isinstance(funnel.get("stages"),
+                                                dict) else {}
+
+    def hour(stage):
+        v = stages.get(stage)
+        return int((v or {}).get("last_hour") or 0) if isinstance(v, dict) else 0
+
+    # Every watch card is counted here -- the Solana webhook, the top-up
+    # sweep and the EVM sweep all send through `app._send_watch_card` (the
+    # 2026-10-21 review: only the webhook path counted, and this row read
+    # its count as all watch cards). And by WHY one was not delivered:
+    # "Telegram refused" was printed over our own render errors and over a
+    # network failure that never reached Telegram.
+    refused, delivered = hour("refused_send"), hour("delivered")
+    unwritten, unsent = hour("render_error"), hour("send_error")
+    skipped = hour("budget_skipped")
+    tail, failed = [], []
+    if refused:
+        failed.append(f"Telegram refused {refused:,}")
+    if unsent:
+        failed.append(f"{unsent:,} could not reach Telegram (network or "
+                      "timeout)")
+    if unwritten:
+        failed.append(f"{unwritten:,} could not be written (a card error)")
+    if delivered or failed:
+        tail.append(f"{delivered:,} watch card(s) delivered in the last hour"
+                    + (" -- " + ", ".join(failed) if failed else ""))
+    if skipped:
+        tail.append(f"{skipped:,} first-time buyer(s) skipped by the lookup "
+                    "budget in the last hour")
+    more = ("; " + "; ".join(tail)) if tail else ""
+    detail = {"main_webhook": main, "funnel": funnel}
+    expected, pushed = main.get("expected"), main.get("addresses")
+    ok = main.get("ok")
+    if ok is False:
+        return ("Watch alerts", DEGRADED,
+                "the last push of the watch list to Helius failed ("
+                + str(main.get("why") or "no reason recorded")[:120]
+                + "); it is retried every 10 minutes" + more, detail)
+    if ok is None:
+        why = main.get("why")
+        if why == "nothing tracked or watched":
+            return ("Watch alerts", HEALTHY,
+                    "nothing is watched or tracked, so nothing streams" + more,
+                    detail)
+        return ("Watch alerts", DEGRADED,
+                ("the watch list was not pushed to Helius: " + str(why)[:120])
+                if why else
+                "the watch list has not been pushed to Helius since the "
+                "restart", detail)
+    if main.get("in_step") is False:
+        return ("Watch alerts", DEGRADED,
+                f"Helius was last told {pushed} address(es); the watch list "
+                f"now needs {expected} -- a resync is due" + more, detail)
+    if failed:
+        return ("Watch alerts", DEGRADED,
+                "watch cards not delivered in the last hour: "
+                + ", ".join(failed) + f" ({delivered:,} delivered)"
+                + ("; " + "; ".join(tail[1:]) if tail[1:] else ""), detail)
+    return ("Watch alerts", HEALTHY,
+            f"Helius carries all {expected} address(es) the main webhook "
+            "needs" + more, detail)

@@ -40,9 +40,13 @@ def build(chain: str, wallet: str, *, now: int | None = None,
     now = int(now or time.time())
     w = (wallet or "").lower() if (wallet or "").startswith("0x") else wallet
 
+    # `recipient` closes a buy delivered to another wallet in the replay
+    # (`intel.positions._with_deliveries`): no profile position of tokens
+    # the wallet paid for and never held.
     trades = _rows(
-        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, venue, source "
-        "FROM trades WHERE chain=? AND wallet=? ORDER BY ts", (chain, w))
+        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, venue, source, "
+        "recipient FROM trades WHERE chain=? AND wallet=? ORDER BY ts",
+        (chain, w))
     txs = _rows(
         "SELECT tx_hash, ts, block_number AS block, signer FROM transactions "
         "WHERE chain=? AND signer=? ORDER BY ts", (chain, w))

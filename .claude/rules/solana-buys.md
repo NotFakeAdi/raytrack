@@ -98,3 +98,24 @@ saying so. `flows.py` owns the reading now and both paths use the same rule --
 UNPRICED rather than as zero.** The lesson is the one `backfill_positions`
 already carries: when a sizing bug is fixed, grep for the sibling that does the
 same thing to the same data.
+
+**A buy can be paid by one wallet and delivered to another** (owner, $FTR,
+2026-10-20/21; the real transaction is `tests._ftr_real`, a Jupiter RouteV2
+for Phantom: AuHRS... paid 3,901 CASH, the FTR passed through its own new
+account to LWP6oA...'s). `flows.destination_buy` is the ONE decision
+(`buys()` and `flows.read` both read it), and three review traps sit in it:
+the payer's SOL counts only past the fee, rent into token accounts, lamports
+to accounts no token moved through (tips, protocol fees) and anything handed
+to the recipient (`_destination_payment`) -- fee + the recipient's ATA rent +
+a tip passes 0.003 SOL; somebody must have SOLD the token (the accounts that
+gave it up were paid or are program-owned, >= `DEST_SELLER_SHARE` of what
+arrived) -- a relayed transfer's sender was paid nothing; and fee accounts or
+route dust may keep up to `DEST_DUST_SHARE` of the token without making it
+"two recipients". A route through the payer's own account nets to float
+residue (~1e-10): both readers compare a net against what passed through,
+never against zero. The trade row carries `recipient`; `intel.positions`
+takes such a buy straight back out of the payer's bag at its own cost.
+UNVERIFIED delivery: in that real buy the FTR mint and the pool were loaded
+from address lookup tables (only payer and recipient were static keys), so
+"the mint is always in the static keys" did not hold for it, and whether the
+main webhook matched it is not established.

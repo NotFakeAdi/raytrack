@@ -69,6 +69,9 @@ interface Outcomes {
   mature: number | null;
   unreadable: number | null;
   not_measured_yet: number | null;
+  /** Read, but no move: the alert's cap could not hold its own buy. Absent
+   *  from an older server (then no tile), null when it could not be read. */
+  bad_baseline?: number | null;
   horizons: string[];
   why: string;
 }
@@ -315,6 +318,13 @@ function OutcomePanel({ o }: { o: Outcomes | null }) {
           value={<WithShare n={o.unreadable} of={o.horizons_scheduled} />}
           basis="unavailable, which is not zero"
         />
+        {o.bad_baseline !== undefined && (
+          <SummaryTile
+            label="No baseline"
+            value={<WithShare n={o.bad_baseline} of={o.horizons_scheduled} />}
+            basis="read, but the alert's cap could not hold its buy"
+          />
+        )}
       </SummaryRow>
       <p className="col-note">
         Horizons a new alert schedules: {(o.horizons ?? []).join(", ") || "—"}.

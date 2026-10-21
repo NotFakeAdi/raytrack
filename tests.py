@@ -92594,6 +92594,354 @@ def test_review_tiered_the_docstrings_claim_only_what_is_wired():
            hasattr(ck, "_size_bars")), (["usd", "floor", "dormant"], False))
 
 
+def test_owner_gecko_rate_limit_falls_back_to_coingecko_keys():
+    """Owner, 2026-10-21: the Providers page showed geckoterminal "Rate
+    limited" (103 calls in the hour, 11 failed, 9 refused), and he holds
+    three CoinGecko keys -- "the backup keys used when the main one
+    finishes and the process never stops". Every GeckoTerminal GET goes
+    through `audit/gecko.get`: the public host first, and on its 429 the
+    SAME path on CoinGecko onchain with COINGECKO_API_KEY, then each of
+    COINGECKO_API_KEYS, each key cooling on its own 429. No key configured
+    is today's behaviour exactly, and a key is never in any string."""
+    import asyncio
+    import contextlib
+    import inspect
+    import io
+    import json
+    from audit import chains, chart, gecko, market, prices, redact
+    from data import candles as DC
+    from services import token_candles as tc
+
+    # Test values only, built here: never a real key.
+    K1, K2, K3 = ("cgtest" + c * 20 for c in "abc")
+    names = ("COINGECKO_API_KEY", "COINGECKO_API_KEYS", "COINGECKO_PRO")
+    saved = {n: os.environ.get(n) for n in names}
+    A = "GeckoA" + "a" * 38
+
+    class R:
+        def __init__(self, code, body=None):
+            self.status_code, self._b, self.headers = code, body or {}, {}
+
+        def json(self):
+            return self._b
+
+    class Client:
+        def __init__(self, answer):
+            self.answer, self.calls = answer, []
+
+        async def get(self, url, **kw):
+            self.calls.append((url, kw))
+            got = self.answer(url, kw)
+            if isinstance(got, Exception):
+                raise got
+            return got if isinstance(got, R) else R(got)
+
+    def key_of(kw):
+        h = kw.get("headers") or {}
+        return h.get("x-cg-demo-api-key") or h.get("x-cg-pro-api-key")
+
+    def by_key(codes):
+        def answer(url, kw):
+            if url.startswith(gecko.PUBLIC):
+                return codes["public"]
+            return codes.get(key_of(kw), 500)
+        return answer
+
+    def bodies(url, kw):
+        """Public: 429 always. CoinGecko onchain: the documented shapes."""
+        if url.startswith(gecko.PUBLIC):
+            return 429
+        if "/ohlcv/" in url:
+            p = kw.get("params") or {}
+            step = {"minute": 60, "hour": 3600, "day": 86400}[
+                url.rsplit("/", 1)[1]] * int(p.get("aggregate") or 1)
+            top = int(p.get("before_timestamp") or time.time()) \
+                // step * step - step
+            return R(200, {"data": {"attributes": {"ohlcv_list": [
+                [top - i * step, 1, 1.1, 0.9, 1, 5]
+                for i in range(min(int(p.get("limit") or 2), 50))]}}})
+        if "/tokens/multi/" in url:
+            return R(200, {"data": [{"attributes": {
+                "address": A, "market_cap_usd": "1000", "fdv_usd": "2000",
+                "total_reserve_in_usd": "500", "price_usd": "0.1",
+                "volume_usd": {"h24": "9"}}}]})
+        if url.endswith("/pools"):
+            tok = url.split("/tokens/")[1].split("/")[0]
+            return R(200, {"data": [{"attributes": {
+                "address": "POOL1", "name": "TOK / SOL",
+                "reserve_in_usd": "90000", "base_token_price_usd": "0.1",
+                "market_cap_usd": "1000", "fdv_usd": "2000",
+                "volume_usd": {"h24": "9"},
+                "pool_created_at": "2020-01-01T00:00:00Z"},
+                "relationships": {
+                    "base_token": {"data": {"id": f"solana_{tok}"}},
+                    "quote_token": {"data": {"id": "solana_So1"}},
+                    "dex": {"data": {"id": "raydium"}}}}]})
+        return 404
+
+    P = "/networks/solana/pools/POOL1/ohlcv/hour"
+    KW = {"params": {"aggregate": 1, "limit": 5},
+          "headers": {"accept": "application/json"}, "timeout": 10.0}
+    out = io.StringIO()
+    try:
+        os.environ.pop("COINGECKO_PRO", None)
+        os.environ["COINGECKO_API_KEY"] = K1
+        os.environ["COINGECKO_API_KEYS"] = f"{K2}, {K3}"
+        with contextlib.redirect_stdout(out):
+            # 1. A public 429 is retried on the FIRST key, same path.
+            gecko._reset()
+            c = Client(by_key({"public": 429, K1: 200}))
+            tries: list = []
+            r, src = asyncio.run(gecko.get(c, P, attempts=tries, **KW))
+            check("a public 429 is answered by the first key, both calls "
+                  "counted",
+                  (r.status_code, src, tries), (200, "coingecko onchain",
+                                                [429, 200]))
+            check("the same path on CoinGecko onchain (demo host)",
+                  [u for u, _ in c.calls],
+                  ["https://api.geckoterminal.com/api/v2" + P,
+                   "https://api.coingecko.com/api/v3/onchain" + P])
+            check("the public call gets the caller's arguments untouched; "
+                  "the fallback adds only the key header",
+                  (c.calls[0][1] == KW, key_of(c.calls[1][1]) == K1,
+                   c.calls[1][1]["params"] == KW["params"],
+                   c.calls[1][1]["timeout"]), (True, True, True, 10.0))
+
+            # 2. That key's 429 moves to the second; the next call skips
+            #    the cooling public host AND the cooling key.
+            gecko._reset()
+            c = Client(by_key({"public": 429, K1: 429, K2: 200}))
+            r, src = asyncio.run(gecko.get(c, P, **KW))
+            h = gecko.health()
+            check("key 1's 429 moves the call to key 2",
+                  (r.status_code, src,
+                   [key_of(kw) for _, kw in c.calls] == [None, K1, K2]),
+                  (200, "coingecko onchain", True))
+            check("counted per SLOT: key 1 rate limited and cooling, key 2 "
+                  "answered",
+                  (h["fallback"]["keys"], h["fallback"]["calls"],
+                   h["fallback"]["rate_limited"],
+                   h["fallback"]["slots"][0]["rate_limited"],
+                   h["fallback"]["slots"][0]["cooling_for"] > 0,
+                   h["fallback"]["slots"][1]["answered"],
+                   h["public"]["rate_limited"],
+                   h["public"]["cooling_for"] > 0),
+                  (3, 2, 1, 1, True, 1, 1, True))
+            n = len(c.calls)
+            r, src = asyncio.run(gecko.get(c, P, **KW))
+            check("while both cool, the next call goes straight to key 2",
+                  (src, len(c.calls) - n, key_of(c.calls[-1][1]) == K2,
+                   gecko.health()["public"]["routed_past"]),
+                  ("coingecko onchain", 1, True, 1))
+
+            # 3. Every key refused: the caller sees the refusal, and the
+            #    next call asks the public host again -- never stops.
+            gecko._reset()
+            c = Client(by_key({"public": 429, K1: 429, K2: 429, K3: 401}))
+            r, src = asyncio.run(gecko.get(c, P, **KW))
+            h = gecko.health()["fallback"]["slots"]
+            check("every key refused: the public 429 comes back (a "
+                  "refusal), a 401 key cools for the hour",
+                  (r.status_code, src, len(c.calls), h[2]["refused"],
+                   h[2]["cooling_for"] > 3000),
+                  (429, "geckoterminal", 4, 1, True))
+            n = len(c.calls)
+            asyncio.run(gecko.get(c, P, **KW))
+            check("with every key cooling the public host is asked again",
+                  [u for u, _ in c.calls[n:]],
+                  ["https://api.geckoterminal.com/api/v2" + P])
+
+            # 4. A transport error on a keyed call never quotes the key.
+            gecko._reset()
+            gecko._public["until"] = time.time() + 60
+            c = Client(lambda u, kw: ConnectionError(f"failed with {K1}"))
+            try:
+                asyncio.run(gecko.get(c, P, **KW))
+                said = "no raise"
+            except ConnectionError as e:
+                said = str(e)
+            check("a fallback transport error raises without the key",
+                  (K1 in said, said), (False, "CoinGecko onchain did not "
+                                              "answer"))
+
+            # 5. Pro keys: the pro host and header.
+            gecko._reset()
+            os.environ["COINGECKO_PRO"] = "1"
+            c = Client(by_key({"public": 429, K1: 200}))
+            asyncio.run(gecko.get(c, P, **KW))
+            check("COINGECKO_PRO=1: pro-api host, x-cg-pro-api-key",
+                  (c.calls[1][0], "x-cg-pro-api-key" in c.calls[1][1]["headers"]),
+                  ("https://pro-api.coingecko.com/api/v3/onchain" + P, True))
+            os.environ.pop("COINGECKO_PRO", None)
+
+            # 6. Only the documented paths are routed.
+            check("the three documented paths route; others never do",
+                  [gecko.routed(p) for p in (
+                      "/networks/eth/tokens/multi/0xa,0xb",
+                      "/networks/base/tokens/0xa/pools",
+                      "/networks/solana/pools/X/ohlcv/minute",
+                      "/networks/solana/pools/X/ohlcv/second",
+                      "/networks/solana/trending_pools")],
+                  [True, True, True, False, False])
+            gecko._reset()
+            c = Client(by_key({"public": 429, K1: 200}))
+            r, src = asyncio.run(gecko.get(
+                c, "/networks/solana/trending_pools", **KW))
+            check("an unrouted path keeps the public 429, one call",
+                  (r.status_code, src, len(c.calls)),
+                  (429, "geckoterminal", 1))
+
+            # 7. Every caller goes through the helper: public 429, and the
+            #    same path answered on CoinGecko onchain.
+            sol = chains.get("solana")
+            seen = {}
+            for name, run in (
+                    ("gecko_market", lambda cl: market.gecko_market(
+                        cl, A, chain=sol)),
+                    ("gecko_batch", lambda cl: market.gecko_batch(
+                        cl, [A], {A: "solana"})),
+                    ("candles", lambda cl: prices._candles(
+                        cl, "POOL1", ("hour", 1, 3600), int(time.time()),
+                        net="solana", token=A, full=True,
+                        attempts=seen.setdefault("candle_tries", []))),
+                    ("chart", lambda cl: chart.candles(
+                        cl, "POOL1", 3 * 86400, "base")),
+                    ("pools", lambda cl: chart.pools(
+                        cl, A, "solana",
+                        attempts=seen.setdefault("pool_tries", [])))):
+                gecko._reset()
+                c = Client(bodies)
+                seen[name] = (asyncio.run(run(c)),
+                              [u.split("/networks/")[0] for u, _ in c.calls],
+                              len({u.split("/networks/")[1]
+                                   for u, _ in c.calls}))
+            both = ["https://api.geckoterminal.com/api/v2",
+                    "https://api.coingecko.com/api/v3/onchain"]
+            check("each caller: public first, then the SAME path on "
+                  "CoinGecko onchain",
+                  {k: v[1:] for k, v in seen.items() if k in (
+                      "gecko_market", "gecko_batch", "candles", "chart",
+                      "pools")},
+                  {k: (both, 1) for k in ("gecko_market", "gecko_batch",
+                                           "candles", "chart", "pools")})
+            check("a fallback market row says where it came from",
+                  (seen["gecko_market"][0]["source"],
+                   seen["gecko_market"][0]["pairAddress"],
+                   seen["gecko_batch"][0][A]["source"],
+                   seen["gecko_batch"][0][A]["marketCap"]),
+                  ("coingecko onchain", "POOL1", "coingecko onchain", 1000.0))
+            check("candles and pools answered, each request counted",
+                  (bool(seen["candles"][0]), seen["candle_tries"],
+                   bool(seen["chart"][0][0]),
+                   [p["address"] for p in seen["pools"][0]],
+                   seen["pool_tries"]),
+                  (True, [429, 200], True, ["POOL1"], [429, 200]))
+            check("one source of the index: coingecko onchain IS "
+                  "geckoterminal's index",
+                  (gecko.index_of("coingecko onchain"),
+                   gecko.index_of("dexscreener")),
+                  ("geckoterminal", "dexscreener"))
+
+            # 8. The stored-candle pass counts a fallback call as a call.
+            _fresh_store()
+            tc._want.clear()
+            tc._STATE["cool_until"] = 0
+            tc._STATE["last_sweep"] = 10 ** 12
+            now = int(time.time())
+            a = now - 5 * 86400
+            Z = "GeckoZ" + "z" * 38
+            tc.read("solana", {Z: {"first_buy_ts": a,
+                                   "last_event_ts": a + 86400,
+                                   "open": False}},
+                    need={Z: True}, now=now)
+            gecko._reset()
+            c = Client(bodies)
+            got = asyncio.run(tc.run_pass(c, budget=10, now=now))
+            check("pool lookup = public 429 + key (2 calls); the candle "
+                  "read skips the cooling public host (1)",
+                  (got["calls"],
+                   [u.startswith(gecko.DEMO) for u, _ in c.calls],
+                   DC.states("solana", [Z])[Z]["state"]),
+                  (3, [False, True, True], DC.OK))
+
+            # 9. No key configured: today's behaviour exactly.
+            os.environ.pop("COINGECKO_API_KEY", None)
+            os.environ.pop("COINGECKO_API_KEYS", None)
+            gecko._reset()
+            refusal = R(429)
+            c = Client(lambda u, kw: refusal)
+            r, src = asyncio.run(gecko.get(c, P, **KW))
+            r2, _ = asyncio.run(gecko.get(c, P, **KW))
+            check("no key: one public call each, the caller's own "
+                  "arguments, its response untouched, no cooldown steering",
+                  (r is refusal, r2 is refusal, src, c.calls,
+                   gecko.health()["fallback"]["calls"]),
+                  (True, True, "geckoterminal",
+                   [("https://api.geckoterminal.com/api/v2" + P, KW)] * 2, 0))
+            gecko._reset()
+            c = Client(bodies)
+            check("no key: gecko_market on a 429 is still None, public only",
+                  (asyncio.run(market.gecko_market(c, A, chain=sol)),
+                   [u.startswith(gecko.PUBLIC) for u, _ in c.calls]),
+                  (None, [True]))
+            os.environ["COINGECKO_API_KEY"] = K1
+            os.environ["COINGECKO_API_KEYS"] = f"{K2}, {K3}"
+            gecko._reset()
+            c = Client(by_key({"public": 429, K1: 429, K2: 429, K3: 429}))
+            asyncio.run(gecko.get(c, P, **KW))
+            health = json.dumps({"gecko": gecko.health(),
+                                 "market": market.dex_health()})
+
+        # 10. A key in no string: logs, /health, the redactor.
+        logs = out.getvalue()
+        sys.stdout.write(logs)          # the checks above printed into it
+        masked = redact.mask_secrets(f"a {K1} b {K2} c {K3}")
+        check("no key in the logs, /health or a redacted string",
+              [k in s for k in (K1, K2, K3) for s in (logs, health, masked)],
+              [False] * 9)
+        check("the logs and /health name SLOTS and env NAMES instead",
+              ("CoinGecko key 2 answered 429" in logs,
+               '"keys": 3' in health, "COINGECKO_API_KEYS" in health,
+               '"geckoterminal": {"public"' in health),
+              (True, True, True, True))
+        check("COINGECKO_API_KEY is a secret the log scrubber knows",
+              "COINGECKO_API_KEY" in redact.SECRET_ENV, True)
+    finally:
+        for n, v in saved.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
+        gecko._reset()
+
+    # 11. Nothing else builds a public GeckoTerminal URL (validate_chains.py
+    #     probes the public host itself, by design).
+    root = os.path.dirname(os.path.abspath(__file__))
+    found = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = [x for x in dirs if x not in (
+            ".git", ".claude", "node_modules", "dist", "__pycache__",
+            ".venv", "venv")]
+        for f in files:
+            if not f.endswith(".py"):
+                continue
+            rel = os.path.relpath(os.path.join(d, f), root).replace("\\", "/")
+            if rel in ("tests.py", "validate_chains.py", "audit/gecko.py"):
+                continue
+            with open(os.path.join(d, f), encoding="utf-8",
+                      errors="replace") as fh:
+                if "api.geckoterminal.com" in fh.read():
+                    found.append(rel)
+    check("no module outside audit/gecko.py builds a GeckoTerminal URL",
+          found, [])
+    check("the snapshot index check and the tracking basis read index_of",
+          ("_gecko.index_of(snap.get(\"source\"))" in inspect.getsource(
+              __import__("audit.watch", fromlist=["x"])),
+           "index_of(base.get(\"source\"))" in inspect.getsource(
+               __import__("services.tracking_service", fromlist=["x"]))),
+          (True, True))
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

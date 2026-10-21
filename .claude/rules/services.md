@@ -56,15 +56,23 @@ the same way for the same reason.
 
 **A follow-up never re-tells a buy (the $Dacity "ADDED" cards, 2026-10-21:
 "looks like it's not reading the right buys").** `observe` judges the add
-on the buys the room was NOT already told (`_told`): none when a LATER card
-about the same wallet on the same token reached the same room (every top-up
-is its own card; it and its follow-ups carry the story on), else only trades
-STORED (`observed_ts`) after this alert's last SENT checkpoint -- a 24h
-re-sent the 1h's "ADDED" for the same buys. The figure stays the whole
-since the alert (what the stored trades add up to); buys nobody priced make
-it "AT LEAST" with "N unpriced" on the Buys row (`unpriced_buys`). Sells are
-still judged on the whole (an EXITED is re-sent at 24h -- not yet fixed).
-`test_owner_dacity_added_*`.
+on the buys the room was NOT already told (`_told` / `_was_told`): the
+signatures an earlier checkpoint of THIS alert counted (`told_buys` in its
+detail; a checkpoint QUEUED, `significant=1`, counts -- a backlog observes
+1h and 24h in one sweep), and what a LATER card in the same room told --
+its own swaps (`told_sigs` on that alert) and buys after it once it has
+follow-ups of its own. EXACTLY those: "any later card silences the period"
+dropped a $20k add only the backfill stored because a $150 top-up came
+later. The figure stays the whole since the alert; when the room heard part
+of it, line 1 is the news ("ADDED $150 MORE") and the Buys row the whole.
+Buys nobody priced, or swaps a top-up stored no row for (`clips_unstored`
+on its alert), make it "AT LEAST". The share sold is over the alert's OWN
+buy (`buy_qty` frozen on the alert, never "the latest buy near the alert",
+which became one clip: "SOLD 168%" for 56%); over 100%, or over a bag with
+unstored swaps, it is "share unknown" -- and an unknown-share sale is still
+sent. The Alert detail page says "at least" from the same detail
+(`added_floor`). Sells are still judged on the whole (an EXITED is re-sent
+at 24h -- not yet fixed). `test_owner_dacity_added_*`.
 
 **And nothing is sent to a room that did not ask.** `due()` joins `tracking`;
 `observe()` does not. That split is the whole of the change made on

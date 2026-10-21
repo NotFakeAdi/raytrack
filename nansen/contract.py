@@ -197,7 +197,9 @@ WIRED = frozenset({
     "token_holders",            # nansen/enrich.py
     "token_flow",               # flows.py, nansen/enrich.py
     "smart_money_netflow",      # nansen/enrich.py
-    "historical_top_holders",   # nansen/enrich.py
+    # historical_top_holders is registered and NOT wired: its only caller,
+    # `nansen.enrich.historical_holders`, was deleted as dead code (281fbc54)
+    # and the page went on calling it "in use".
 })
 
 

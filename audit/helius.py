@@ -308,22 +308,40 @@ class Helius:
                 out[addr] = val
         return out
 
-    async def get_signatures(self, address: str, *, limit: int = 1000, before: str | None = None):
+    async def get_signatures(self, address: str, *, limit: int = 1000,
+                             before: str | None = None,
+                             commitment: str | None = None,
+                             min_slot: int | None = None):
         opts: dict = {"limit": limit}
         if before:
             opts["before"] = before
+        if commitment:
+            opts["commitment"] = commitment
+        if min_slot:
+            opts["minContextSlot"] = int(min_slot)
         return await self.rpc("getSignaturesForAddress", [address, opts]) or []
 
-    async def token_account(self, owner: str, mint: str) -> str | None:
+    async def token_account(self, owner: str, mint: str, *,
+                            commitment: str | None = None,
+                            min_slot: int | None = None) -> str | None:
         """The account holding one wallet's balance of one mint.
 
         Its signature history is that wallet's history WITH that token, and
         nothing else -- which is the only reliable way to tell a first buy from
         the tenth. Position value cannot: a wallet whose portfolio failed to
         price looks empty, and empty looks new.
+
+        `commitment`/`min_slot`: the first-buy check reads at `confirmed`, no
+        older than the buy's slot -- at the default `finalized` the account a
+        first buy just created is not there yet (2026-10-21 watchlist audit).
         """
+        cfg: dict = {"encoding": "jsonParsed"}
+        if commitment:
+            cfg["commitment"] = commitment
+        if min_slot:
+            cfg["minContextSlot"] = int(min_slot)
         res = await self.rpc("getTokenAccountsByOwner",
-                             [owner, {"mint": mint}, {"encoding": "jsonParsed"}])
+                             [owner, {"mint": mint}, cfg])
         vals = (res or {}).get("value") or []
         return vals[0].get("pubkey") if vals else None
 

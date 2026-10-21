@@ -13,6 +13,8 @@ the code that does it.
 from __future__ import annotations
 from audit.redact import redact
 
+import asyncio
+import os
 import time
 
 from audit import chains, watch
@@ -30,6 +32,73 @@ def _ok(**kw):
 
 def _no(reason: str, **kw):
     return {"ok": False, "reason": reason, **kw}
+
+
+#: How a change to the watch registry reaches Helius: `app` registers ONE
+#: coroutine function (its `commands.sync_webhook` on the bot's client) at
+#: import. Unset -- a test, a script, no bot client yet -- nothing is synced
+#: and the answer says nothing about the webhook rather than claiming it.
+_webhook_sync = None
+
+
+def set_webhook_sync(fn) -> None:
+    """Register the webhook sync every start / stop here runs after a
+    change. A hook, not an import: the bot's HTTP client lives in `app`,
+    and a service importing the Telegram router or the app would tie this
+    module to a running bot."""
+    global _webhook_sync
+    _webhook_sync = fn
+
+
+async def _sync_webhook(chain: str | None) -> str | None:
+    """Push the watched set to Helius after a change, and say how it went.
+
+    The dashboard's Start / Stop never synced (the 2026-10-21 watchlist
+    audit): only Telegram's /watch did, so a watch started from a button
+    could stay off Helius for hours and its buys were never delivered --
+    the owner's "watchlist is rigged". Every caller of start / stop gets it
+    here, once. An EVM watch is polled, never on Helius: nothing to push.
+    A sync that changes nothing costs no edit (`commands._main_fp`).
+    Never raises: the watch itself already changed."""
+    if chain and chain != "solana":
+        return None
+    hook = _webhook_sync
+    if hook is None:
+        return None
+    # Bounded (the 2026-10-21 review): a sync is a list GET, the tracked
+    # feed's sync and a PUT with a 40s timeout, nothing bounding the lot,
+    # and the dashboard's request waited for all of it -- past its own
+    # timeout, the operator saw a failure for a watch that WAS changed and
+    # pressed again. Past the wait the sync goes on in the background
+    # (shielded, so the answer's timeout does not cancel it) and the answer
+    # says so; /health's main_webhook and the drift retry carry the outcome.
+    try:
+        task = asyncio.ensure_future(hook())
+        _SYNCS.add(task)
+        task.add_done_callback(_sync_done)
+        return await asyncio.wait_for(asyncio.shield(task),
+                                      timeout=SYNC_WAIT_S)
+    except asyncio.TimeoutError:
+        return ("webhook sync still running -- /health main_webhook says "
+                "when it lands")
+    except Exception as e:                                   # noqa: BLE001
+        return f"webhook not synced: {type(e).__name__}"
+
+
+#: How long a start / stop waits for its webhook sync before answering.
+SYNC_WAIT_S = float(os.getenv("WATCH_SYNC_WAIT_S", "15"))
+#: Syncs still running after their answer went: held so the loop does not
+#: drop them, and so a failure is logged rather than "never retrieved".
+_SYNCS: set = set()
+
+
+def _sync_done(task) -> None:
+    _SYNCS.discard(task)
+    if task.cancelled():
+        return
+    e = task.exception()
+    if e is not None:
+        print("[watch sync]", type(e).__name__)
 
 
 async def start(client, mint: str, chat_id, user_id=None,
@@ -104,9 +173,15 @@ async def start(client, mint: str, chat_id, user_id=None,
         print("[watch_service] token watch not opened",
               type(e).__name__, str(e)[:120])
 
+    # A NEW seat can change what Helius must carry; an extension cannot.
+    webhook = await _sync_webhook(chain) if added else None
+    # The seat's own end: an extension never shortens a watch any more
+    # (`watch.add`), so `now + seconds` is not always the answer.
+    seat = ((entry.get("chats") or {}).get(str(chat_id)) or {})
     return _ok(mint=mint, extended=(why == "extended"), chain=chain,
                symbol=(token or {}).get("symbol") or entry.get("symbol"),
-               until=int(time.time()) + seconds,
+               until=int(seat.get("until") or (time.time() + seconds)),
+               webhook=webhook,
                # What the chain can and cannot look for, carried with the
                # answer so a caller can say so rather than leaving a reader to
                # read silence as a finding.
@@ -149,7 +224,7 @@ async def stop(mint: str, chat_id) -> dict:
     except Exception as e:                                   # noqa: BLE001
         print("[watch_service] token watch not closed",
               type(e).__name__, str(e)[:120])
-    return _ok(mint=mint)
+    return _ok(mint=mint, webhook=await _sync_webhook(chain))
 
 
 async def stop_everywhere(mint: str) -> dict:
@@ -188,7 +263,8 @@ async def stop_everywhere(mint: str) -> dict:
     # different sentence from "stopped", and a caller that cannot tell them
     # apart will print the second one.
     return _ok(mint=mint, chain=chain, rooms_stopped=len(stopped),
-               chats=stopped, failed=failed)
+               chats=stopped, failed=failed,
+               webhook=await _sync_webhook(chain))
 
 
 async def stop_all(chat_id) -> dict:
@@ -196,7 +272,8 @@ async def stop_all(chat_id) -> dict:
         stopped = await watch.remove_all(chat_id)
     except Exception as e:
         return _no(f"{type(e).__name__}: {redact(e)[:160]}")
-    return _ok(stopped=stopped, count=len(stopped))
+    return _ok(stopped=stopped, count=len(stopped),
+               webhook=(await _sync_webhook(None) if stopped else None))
 
 
 def listing(chat_id=None) -> dict:

@@ -892,7 +892,7 @@ def test_the_history_check_is_mandatory():
     after = after[:after.index("held_before")]
     check("an unreadable history stops the alert", "return None" in after, True)
     check("and releases the claim so the next buy is judged fresh",
-          "pop(leg[" in after, True)
+          '_release_claim(entry, leg["wallet"], cid)' in after, True)
 
     from audit import render
     hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
@@ -4040,10 +4040,15 @@ def test_a_failed_webhook_sync_is_retried_and_a_quota_recovery_resyncs():
         calls.append(1)
         return "synced"
     keep_sync, keep_state = commands.sync_webhook, dict(TF._state)
+    keep_main = dict(TF._main)
     keep_at = A._webhook_retry_at[0]
     try:
         commands.sync_webhook = fake_sync
         A._webhook_retry_at[0] = 0.0
+        # The main webhook unknown (no push in this process): this test is
+        # about the tracked feed's state alone -- a failed main push or a
+        # drifted list retries too (test_owner_watchlist_a_failed_main_...).
+        TF._main.update(ok=None, fingerprint=None)
         TF._state["state"] = TF.ERROR
         t = 1_800_000_000.0
         first = asyncio.run(A._retry_failed_webhook_sync(now=t))
@@ -4059,6 +4064,8 @@ def test_a_failed_webhook_sync_is_retried_and_a_quota_recovery_resyncs():
         commands.sync_webhook = keep_sync
         TF._state.clear()
         TF._state.update(keep_state)
+        TF._main.clear()
+        TF._main.update(keep_main)
         A._webhook_retry_at[0] = keep_at
     src = inspect.getsource(A)
     check("the loop calls the retry", "await _retry_failed_webhook_sync()" in src, True)
@@ -6433,6 +6440,12 @@ def test_the_webhook_keeps_the_transactions_it_already_receives():
     now = int(time.time())
     real_secret = app.WEBHOOK_SECRET
     app.WEBHOOK_SECRET = ""
+    # The signer is a TRACKED wallet, as the docstring says: a main-feed
+    # UNKNOWN from a wallet nobody tracks writes no row since the main
+    # webhook asks for UNKNOWN (the 2026-10-21 review; that half is
+    # test_owner_watchlist_review_main_webhook_types_...).
+    real_tracked = app.personal.tracked_addresses
+    app.personal.tracked_addresses = lambda chain="solana": {"WalA" + "1" * 40}
 
     def tx(sig, ts, slot, err=None, payer="WalA" + "1" * 40):
         return {"signature": sig, "timestamp": ts, "slot": slot,
@@ -6473,6 +6486,7 @@ def test_the_webhook_keeps_the_transactions_it_already_receives():
         check("automation now has real samples", auto["samples"], 3)
     finally:
         app.WEBHOOK_SECRET = real_secret
+        app.personal.tracked_addresses = real_tracked
 
 
 def test_privacy_mode_is_re_read_while_running():
@@ -8341,18 +8355,21 @@ def test_since_you_started_watching_means_this_chat():
     check("the card is built against the asking chat's own mark",
           'mcap_at_watch(hit["mint"], chat_id)' in card, True)
     src = inspect.getsource(app.watch_buys)
-    check("and it is built inside the per-chat loop",
-          "_watch_card(hit, chat_id, extra)" in src, True)
+    send = inspect.getsource(app._send_watch_card)
+    check("and it is built inside the per-chat loop, by the one sender",
+          ("_send_watch_card(hit, chat_id, extra" in src
+           and "_watch_card(hit, chat_id, extra)" in send), True)
     # The enrichment is computed ONCE, outside the loop, and handed to every
     # room's card. Inside it would score the same wallet once per chat.
     check("the enrichment is computed once for the wallet",
           src.index("extra = _enrich(hit)") < src.index("for chat_id in"), True)
     check("and the enrichment is the third argument, not a fourth call",
-          src.count("_watch_card(") == src.count("_watch_card(hit, chat_id, extra)"),
+          (send.count("_watch_card(") - send.count("_send_watch_card(")
+           == send.count("_watch_card(hit, chat_id, extra)") == 1),
           True)
     worker = inspect.getsource(app.followup_worker)
     check("the top-up note goes through the same place",
-          "_watch_card(note, chat_id, extra)" in worker, True)
+          "_send_watch_card(note, chat_id, extra" in worker, True)
     # And through the same ENRICHMENT. This site built its card with no
     # intelligence at all, so a top-up held back during a wallet's quiet
     # window came out as the old four-line notice while the identical event on
@@ -8362,9 +8379,9 @@ def test_since_you_started_watching_means_this_chat():
     check("the sweep enriches its notes like the live path does",
           "extra = _enrich(note)" in worker, True)
     check("and hands the enrichment to the card",
-          "_watch_card(note, chat_id, extra)" in worker, True)
-    check("and records the top-up as an alert",
-          "datarecord.watch_alert(" in worker, True)
+          "_send_watch_card(note, chat_id, extra" in worker, True)
+    check("and records the top-up as an alert (in the one sender)",
+          "datarecord.watch_alert(" in send, True)
     from audit import render as _rnd
     chooser = inspect.getsource(_rnd.alert_card)
     check("so the two paths cannot disagree about one note",
@@ -12908,8 +12925,10 @@ def test_a_wallet_passed_over_once_is_not_silenced_forever():
     asked = []
     was = (watch._relook, watch._db, watch._save, watch.flags.is_quiet)
     try:
-        watch._relook = lambda rec, usd, sized: (asked.append((usd, sized)),
-                                                 False)[1]
+        # `ts` since the 2026-10-21 watchlist audit (a buy past the dormant
+        # gap is re-judged): the judge hands the buy's time over too.
+        watch._relook = lambda rec, usd, sized, ts=None: (
+            asked.append((usd, sized)), False)[1]
         watch._db = {"tokens": {
             "M": {"chain": "solana", "symbol": "M", "chats": {}, "lookups": [],
                   "alerted": {"w": {"labels": [], "claimed": False,
@@ -30708,14 +30727,19 @@ def test_the_top_up_sweep_does_not_bypass_the_intelligence():
     import app
 
     worker = inspect.getsource(app.followup_worker)
+    # The sweep sends through the ONE watch-card sender the live path and
+    # the EVM sweep use (the 2026-10-21 review), so the card, the record
+    # and the ok-check are asserted there, and the sweep's call to it here.
+    send = inspect.getsource(app._send_watch_card)
     check("the sweep enriches its notes", "_enrich(note)" in worker, True)
     check("and hands the result to the card",
-          "_watch_card(note, chat_id, extra)" in worker, True)
+          ("_send_watch_card(note, chat_id, extra" in worker
+           and "_watch_card(hit, chat_id, extra)" in send), True)
     check("and records the top-up like any other alert",
-          "datarecord.watch_alert(" in worker, True)
+          "datarecord.watch_alert(" in send, True)
     check("only when Telegram accepted it",
-          worker.index('sent or {}).get("ok")') <
-          worker.index("datarecord.watch_alert("), True)
+          send.index('if not sent.get("ok")') <
+          send.index("datarecord.watch_alert("), True)
 
     # One card builder, both paths -- and the home room's copy (ops/cards).
     card = inspect.getsource(app._watch_card)
@@ -52070,11 +52094,13 @@ def test_a_repeat_buy_in_the_home_room_replies_to_the_first_card_and_copies():
     first = app._alert_send_kw({**base, "owner": W1, "mint": TOK}, -100222)
     check("a first buy starts no thread", "reply_to_message_id" in first,
           False)
-    check("every watch send goes through it",
-          _inspect.getsource(app.watch_buys).count(
-              "_alert_send_kw(hit, chat_id)"), 1)
+    check("every watch send goes through it, in the one sender",
+          (_inspect.getsource(app._send_watch_card).count(
+              "_alert_send_kw(hit, chat_id)"),
+           "_send_watch_card(hit, chat_id, extra"
+           in _inspect.getsource(app.watch_buys)), (1, True))
     check("the quiet-window sweep too",
-          "_alert_send_kw(note, chat_id)"
+          "_send_watch_card(note, chat_id, extra"
           in _inspect.getsource(app.followup_worker), True)
 
 
@@ -67325,7 +67351,9 @@ def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it
                hook("tracked").get("accountAddresses"),
                hook("main").get("transactionTypes"),
                hook("main").get("accountAddresses")),
-              (["ANY"], [W1], ["SWAP"], [POOL]))
+              (["ANY"], [W1], ["SWAP", "UNKNOWN"], [POOL]))
+        check("the main webhook asks for successful transactions only too",
+              hook("main").get("txnStatus"), "success")
         st = app._transfers_health()
         check("/health says which webhook carries them, and the types",
               (st["tracked_wallets_on"], st["types"],
@@ -67349,10 +67377,14 @@ def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it
         calls.clear()
         TF.reset_for_tests()                  # as after a restart
         run()
-        check("both webhooks from ONE list read: the tracked one needs no "
-              "edit, the main one is told the pools",
+        # CHANGED on purpose (the 2026-10-21 watchlist audit): the main
+        # webhook has a durable fingerprint like the tracked one, so a boot
+        # that changes nothing edits NEITHER -- it used to PUT the main one
+        # (100 credits) on every sync.
+        check("both webhooks from ONE list read, and neither needs an edit "
+              "after a restart -- the main one still carries the pools",
               (calls, hook("main").get("accountAddresses")),
-              (["GET", "PUT main"], [POOL]))
+              (["GET"], [POOL]))
         # Refused at Helius: UNSUPPORTED, and the tracked wallets ride the
         # main webhook again so their swaps never stop.
         hooks.clear()
@@ -67366,7 +67398,7 @@ def test_the_main_webhook_leaves_tracked_wallets_to_their_own_feed_only_while_it
               ("UNSUPPORTED", sorted([POOL, W1])))
         check("and /health says the main webhook carries them",
               app._transfers_health()["tracked_wallets_on"],
-              ["main webhook (SWAP only)"])
+              ["main webhook (SWAP and UNKNOWN)"])
         Client.refuse_tracked = False
         TF.reset_for_tests()
         run()
@@ -82802,6 +82834,1440 @@ def test_cube_twice_every_reader_lists_a_stray_once_and_never_as_solana():
         watch._db = saved
     check("the watch list shows CUBE once, under Base",
           [(w["chain"], w["source"]) for w in listed], [("base", "engine")])
+
+
+
+# ----------------------------------------------- the watchlist, 2026-10-21 --
+#
+# Owner, 2026-10-21: "it feels like the watchlist is rigged and not working
+# properly with alerts". Each test below is one CONFIRMED defect of the
+# backend watch pipeline, asserted through the path production runs.
+
+def _wl_sandbox():
+    """The watch registry and its file write, set aside: a test's watches
+    never reach watches.json, and the real registry comes back after."""
+    from audit import watch
+    saved = (watch._db, watch._save)
+    watch._db = {"tokens": {}}
+    watch._save = lambda force=True: None
+    return watch, saved
+
+
+def _wl_restore(saved):
+    from audit import watch
+    watch._db, watch._save = saved
+
+
+def _wl_funnel_reset():
+    from audit import watch
+    watch._FUNNEL.clear()
+    watch._FUNNEL_MIN.clear()
+    watch._FUNNEL_LAST.clear()
+    watch._DELIVERIES.clear()
+    watch._DELIVERIES_MIN.clear()
+
+
+def _wl_stage(stage, mint=None):
+    from audit import watch
+    by = watch._FUNNEL.get(stage) or {}
+    return by.get(mint, 0) if mint else sum(by.values())
+
+
+def test_owner_watchlist_main_webhook_asks_for_unknown_and_is_edited_only_on_a_change():
+    """The main webhook was SWAP-only: a pump.fun buy of a watched token
+    typed UNKNOWN (about half of them, flows.py) was never delivered. And it
+    was PUT -- 100 credits -- on every sync, a second room joining a token
+    included. Now SWAP + UNKNOWN with txnStatus success, behind a fingerprint
+    kept in memory and durably (read and written off the event loop), so a
+    sync that changes nothing edits nothing, a restart edits nothing, and a
+    rotated secret or a new pool is ONE edit."""
+    import asyncio
+    import inspect
+    import os
+    import app
+    import commands
+    import config
+    import transfer_feed as TF
+    personal, saved = _personal_sandbox()
+    _fresh_store().setup()
+    keep = (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
+            os.environ.get("TRACK_TRANSFERS"), commands.watch.pools)
+    POOL, POOL2 = "WlPool" + "p" * 38, "WlPoolB" + "q" * 37
+    hooks: list = []
+    calls: list = []
+    ids: list = []
+
+    class R:
+        text = ""
+
+        def __init__(self, code=200, body=None):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+
+    def which(u):
+        return "tracked" if "feed=transfers" in str(u) else "main"
+
+    class Client:
+        async def get(self, url, **kw):
+            calls.append("GET")
+            return R(200, [{k: v for k, v in h.items()
+                            if k not in ("accountAddresses", "authHeader")}
+                           for h in hooks])
+
+        async def delete(self, url, **kw):
+            calls.append("DELETE")
+            hooks[:] = [h for h in hooks if f"/{h['webhookID']}?" not in url]
+            return R(200, {})
+
+        async def post(self, url, json=None, **kw):
+            calls.append("POST " + which(json.get("webhookURL")))
+            ids.append(1)
+            hooks.append({**json, "webhookID": f"wl{len(ids)}"})
+            return R(200, {})
+
+        async def put(self, url, json=None, **kw):
+            calls.append("PUT " + which(json.get("webhookURL")))
+            for h in hooks:
+                if f"/{h['webhookID']}?" in url:
+                    h.update(json)
+            return R(200, {})
+
+    def main_hook():
+        return next((h for h in hooks if which(h["webhookURL"]) == "main"), {})
+
+    def edits():
+        return [c for c in calls if c.endswith(" main")]
+
+    pools = [POOL]
+    run = lambda: asyncio.run(commands.sync_webhook(Client()))
+    try:
+        config.HELIUS_KEY, config.PUBLIC_URL = "hk-wl-1", "https://rt.example"
+        config.WEBHOOK_SECRET = "wl-secret"
+        os.environ["TRACK_TRANSFERS"] = "0"
+        commands.watch.pools = lambda: list(pools)
+        TF.reset_for_tests()
+        run()
+        check("the main webhook asks Helius for SWAP AND UNKNOWN, "
+              "successful transactions only",
+              (main_hook().get("transactionTypes"), main_hook().get("txnStatus"),
+               main_hook().get("accountAddresses")),
+              (["SWAP", "UNKNOWN"], "success", [POOL]))
+        check("the push is remembered durably, as the fingerprint of the set",
+              TF.stored_main(), commands._main_fp([POOL]))
+        calls.clear()
+        run()
+        check("a sync that changes nothing edits nothing (no 100-credit PUT)",
+              edits(), [])
+        pools[:] = [POOL, POOL2]
+        calls.clear()
+        run()
+        check("a new pool is ONE edit of the same webhook",
+              (edits(), main_hook().get("accountAddresses")),
+              (["PUT main"], sorted([POOL, POOL2])))
+        TF.reset_for_tests()                         # as after a deploy
+        calls.clear()
+        run()
+        check("after a restart the durable fingerprint spares the edit",
+              (edits(), TF.state()["main_webhook"]["ok"]), ([], True))
+        config.WEBHOOK_SECRET = "wl-secret-rotated"
+        calls.clear()
+        run()
+        check("a rotated secret IS pushed", edits(), ["PUT main"])
+        hooks[:] = [h for h in hooks if which(h["webhookURL"]) != "main"]
+        calls.clear()
+        run()
+        check("a main webhook deleted out of band is created again",
+              (edits(), main_hook().get("accountAddresses")),
+              (["POST main"], sorted([POOL, POOL2])))
+        mw = app._transfers_health()["main_webhook"]
+        check("/health shows what it should carry beside what it was told",
+              (mw.get("addresses"), mw.get("expected"), mw.get("in_step"),
+               mw.get("types")), (2, 2, True, ["SWAP", "UNKNOWN"]))
+        check("/health carries no fingerprint", "fingerprint" in mw, False)
+        src = inspect.getsource(commands.sync_webhook)
+        check("the durable fingerprint is read and written OFF the loop",
+              ("asyncio.to_thread(TF.stored_main)" in src
+               and "asyncio.to_thread(TF.store_main" in src), True)
+    finally:
+        (config.HELIUS_KEY, config.PUBLIC_URL, config.WEBHOOK_SECRET,
+         env, commands.watch.pools) = keep
+        if env is None:
+            os.environ.pop("TRACK_TRANSFERS", None)
+        else:
+            os.environ["TRACK_TRANSFERS"] = env
+        TF.reset_for_tests()
+        _personal_restore(saved)
+
+
+@_restores_admin_env
+def test_owner_watchlist_dashboard_start_and_stop_resync_the_webhook():
+    """POST /watches/start, /stop (one room and every room) and /stop-all
+    never synced the webhook -- only Telegram's /watch did -- so a watch
+    started from a dashboard button stayed off Helius for hours and its buys
+    were never delivered. Every start / stop through `watch_service` now
+    runs the hook `app` registers (its `commands.sync_webhook`), and the
+    answer carries the sync's sentence. An extension changes no address and
+    an EVM watch is never on Helius: neither syncs."""
+    import time as _t
+    import app
+    from audit import watch as W
+    from services import watch_service
+    check("app registers its sync as watch_service's hook",
+          watch_service._webhook_sync is app._sync_after_watch_change, True)
+    client, auth = _admin_client("wl_routes.db")
+    watch, saved = _wl_sandbox()
+    synced: list = []
+    keep_hook, keep_add = watch_service._webhook_sync, W.add
+    MINT, EVM = "WlStart" + "s" * 37, "0x" + "ab" * 20
+
+    async def hook():
+        synced.append(1)
+        return "webhook synced (1 addresses)"
+
+    async def fake_add(client, mint, chat_id, user_id, seconds=3600):
+        entry = watch._db["tokens"].get(mint)
+        if entry and str(chat_id) in entry["chats"]:
+            return False, "extended", entry
+        entry = entry or {"chain": "base" if mint.startswith("0x")
+                          else "solana", "symbol": "WL", "pool": "P" * 44,
+                          "pools": ["P" * 44], "chats": {}, "alerted": {},
+                          "lookups": []}
+        entry["chats"][str(chat_id)] = {"at": 1, "until": _t.time() + seconds}
+        watch._db["tokens"][mint] = entry
+        return True, "ok", entry
+    try:
+        watch_service.set_webhook_sync(hook)
+        W.add = fake_add
+        r = client.post("/admin/api/watches/start", headers=auth,
+                        json={"mint": MINT, "chat_id": -100777,
+                              "seconds": 3600}).json()
+        check("a dashboard start syncs the webhook and says how it went",
+              (r.get("ok"), r.get("webhook"), len(synced)),
+              (True, "webhook synced (1 addresses)", 1))
+        r = client.post("/admin/api/watches/start", headers=auth,
+                        json={"mint": MINT, "chat_id": -100777}).json()
+        check("an extension changes no address: no sync",
+              (r.get("extended"), r.get("webhook"), len(synced)),
+              (True, None, 1))
+        r = client.post("/admin/api/watches/start", headers=auth,
+                        json={"mint": EVM, "chat_id": -100777}).json()
+        check("an EVM watch is polled, never on Helius: no sync",
+              (r.get("ok"), len(synced)), (True, 1))
+        r = client.post("/admin/api/watches/stop", headers=auth,
+                        json={"mint": MINT, "chat_id": -100777}).json()
+        check("stopping one room syncs", (r.get("ok"), len(synced)), (True, 2))
+        import asyncio
+        asyncio.run(fake_add(None, MINT, -1, 0))
+        asyncio.run(fake_add(None, MINT, -2, 0))
+        r = client.post("/admin/api/watches/stop", headers=auth,
+                        json={"mint": MINT, "scope": "all",
+                              "confirm": True}).json()
+        check("stopping every room syncs once",
+              (r.get("ok"), r.get("rooms_stopped"), len(synced)), (True, 2, 3))
+        asyncio.run(fake_add(None, MINT, -3, 0))
+        r = client.post("/admin/api/watches/stop-all", headers=auth,
+                        json={"chat_id": -3, "confirm": True}).json()
+        check("clearing a room syncs",
+              (r.get("ok"), r.get("webhook"), len(synced)),
+              (True, "webhook synced (1 addresses)", 4))
+        watch_service.set_webhook_sync(None)
+        asyncio.run(fake_add(None, MINT, -4, 0))
+        r = asyncio.run(watch_service.stop(MINT, -4))
+        check("no hook registered (no bot client): nothing synced, nothing "
+              "claimed", (r.get("ok"), r.get("webhook")), (True, None))
+        check("the bot's hook claims nothing before its client exists",
+              asyncio.run(app._sync_after_watch_change())
+              if app.client is None else None, None)
+    finally:
+        watch_service.set_webhook_sync(keep_hook)
+        W.add = keep_add
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_a_failed_main_push_is_retried_and_health_shows_expected():
+    """The retry read only the tracked feed's state: a main push that failed
+    (ok=False -- a list Helius would not return leaves the tracked feed
+    "unchanged" and SYNCED) was never retried, and a new watch stayed off
+    Helius until the next deploy. It retries on a failed main push and on
+    DRIFT (the last push carried a different list from the one needed now),
+    and /health says expected beside pushed -- all from memory: no store."""
+    import asyncio
+    import app as A
+    import commands
+    import transfer_feed as TF
+    from data import engine
+    calls: list = []
+
+    async def fake_sync(client):
+        calls.append(1)
+        return "synced"
+
+    def refuse(*a, **k):
+        raise AssertionError("a store read on the /health path")
+    keep = (commands.sync_webhook, dict(TF._state), dict(TF._main),
+            A._webhook_retry_at[0], commands.watch.pools,
+            engine.scalar, engine.query, engine.one)
+    POOL = "WlRetry" + "r" * 37
+    personal, saved = _personal_sandbox()
+    try:
+        commands.sync_webhook = fake_sync
+        commands.watch.pools = lambda: [POOL]
+        TF.reset_for_tests(TF.SYNCED)
+        t = 1_900_000_000.0
+        A._webhook_retry_at[0] = 0.0
+        TF.note_main(1, with_tracked=False, ok=True,
+                     fingerprint=commands._main_fp(
+                         commands.main_webhook_addresses()))
+        check("a tracked feed SYNCED and a main push in step: no retry",
+              asyncio.run(A._retry_failed_webhook_sync(now=t)), False)
+        TF.note_main(1, with_tracked=False, ok=False,
+                     why="webhook sync error: RuntimeError")
+        check("a FAILED main push is retried although the tracked feed is "
+              "SYNCED", asyncio.run(A._retry_failed_webhook_sync(now=t)), True)
+        check("and not again inside the retry window",
+              asyncio.run(A._retry_failed_webhook_sync(now=t + 60)), False)
+        TF.note_main(1, with_tracked=False, ok=True, fingerprint="stale-set")
+        check("drift -- the last push carried another list -- is retried",
+              asyncio.run(A._retry_failed_webhook_sync(
+                  now=t + A.WEBHOOK_RETRY_S + 1)), True)
+        check("two syncs attempted", len(calls), 2)
+        engine.scalar = engine.query = engine.one = refuse
+        mw = A._transfers_health()["main_webhook"]
+        check("/health: expected beside pushed, in step said, from memory",
+              (mw.get("addresses"), mw.get("expected"), mw.get("in_step")),
+              (1, len(commands.main_webhook_addresses()), False))
+    finally:
+        (commands.sync_webhook, st, mn, A._webhook_retry_at[0],
+         commands.watch.pools, engine.scalar, engine.query, engine.one) = keep
+        TF._state.clear()
+        TF._state.update(st)
+        TF._main.clear()
+        TF._main.update(mn)
+        _personal_restore(saved)
+
+
+def test_owner_watchlist_an_unread_sol_price_is_unsized_never_zero():
+    """enrich.sol_price swallowed every failure -- a used-up Helius
+    allowance included -- and CACHED 0.0 over a good price for two minutes;
+    _leg_usd then valued a SOL-paid buy at sol * 0 = $0, KNOWN, and judge
+    dropped it under the floor without a trace. Now a failed read never
+    overwrites a good one (a recent good price answers, else None, with a
+    short negative cache), and a SOL-paid leg at an unread price is UNSIZED:
+    valued from the token side when it can be, otherwise let through to the
+    budget -- never a known $0."""
+    import asyncio
+    import time as _t
+    import app
+    import enrich
+    watch, saved = _wl_sandbox()
+    _wl_funnel_reset()
+    rpc_calls: list = []
+    keep = (enrich._rpc, enrich._cache.get("__sol__"),
+            enrich._cache.get("__sol_fail__"), watch._token_snapshot,
+            watch._may_look_up, watch.flags.is_quiet, enrich.sol_price)
+
+    async def good(client, method, params):
+        rpc_calls.append("ok")
+        return {"result": {"token_info": {"price_info": {
+            "price_per_token": 150.0}}}}
+
+    async def refused(client, method, params):
+        rpc_calls.append("refused")
+        raise RuntimeError("max usage reached")
+    try:
+        enrich._cache.pop("__sol__", None)
+        enrich._cache.pop("__sol_fail__", None)
+        enrich._rpc = good
+        check("a read price is returned and cached",
+              asyncio.run(enrich.sol_price(None)), 150.0)
+        enrich._cache["__sol__"] = (_t.time() - enrich.TTL - 1, {"p": 150.0})
+        enrich._rpc = refused
+        check("a failed read answers the last GOOD price while it is recent",
+              asyncio.run(enrich.sol_price(None)), 150.0)
+        check("and never caches 0.0 over it",
+              enrich._cache["__sol__"][1]["p"], 150.0)
+        n = len(rpc_calls)
+        asyncio.run(enrich.sol_price(None))
+        check("a failure is not asked again inside the negative cache",
+              len(rpc_calls), n)
+        enrich._cache["__sol__"] = (_t.time() - enrich.SOL_STALE_OK - 5,
+                                    {"p": 150.0})
+        enrich._cache.pop("__sol_fail__", None)
+        check("past the stale bound a failure is None (unknown), never 0",
+              asyncio.run(enrich.sol_price(None)), None)
+
+        async def no_price(client, mint):
+            return {}
+
+        async def priced(client, mint):
+            return {"price": 0.002}
+        watch._token_snapshot = no_price
+        leg = {"wallet": "W" * 44, "mint": "WlSol" + "m" * 39, "sol": 5.0,
+               "usd": 0.0, "qty": 400_000.0, "unpriced": False,
+               "sig": "s1", "ts": int(_t.time())}
+        check("SOL paid at an unread price, token unpriced: unsized, not $0",
+              asyncio.run(watch._leg_usd(None, leg, None)), (0.0, False))
+        watch._token_snapshot = priced
+        check("valued from the token side when it prices",
+              asyncio.run(watch._leg_usd(None, leg, 0)), (800.0, True))
+        check("each unread price is counted per mint",
+              _wl_stage("sol_price_unread", leg["mint"]), 2)
+
+        # THE CALL: the webhook's watch pass, SOL price unread. The buy
+        # reaches the lookup budget (unsized) instead of dying under the
+        # floor as a $0 buy.
+        watch._token_snapshot = no_price
+        MINT = leg["mint"]
+        watch._db["tokens"][MINT] = {
+            "chain": "solana", "symbol": "WLS", "pool": "P" * 44,
+            "chats": {"7": {"at": 1, "until": _t.time() + 3600}},
+            "alerted": {}, "lookups": []}
+        asked: list = []
+
+        def budget(entry, usd=0.0, mint=None):
+            asked.append((usd, mint))
+            return False
+        watch._may_look_up = budget
+        watch.flags.is_quiet = lambda w: False
+
+        async def unread(client):
+            return None
+        enrich.sol_price = unread
+        BUYER = "WlBuyer" + "b" * 37
+        tx = {"signature": "wlsol1", "type": "SWAP", "feePayer": BUYER,
+              "timestamp": int(_t.time()),
+              "accountData": [{"account": BUYER,
+                               "nativeBalanceChange": -5_000_000_000}],
+              "tokenTransfers": [{"mint": MINT, "tokenAmount": 400_000.0,
+                                  "toUserAccount": BUYER,
+                                  "fromUserAccount": "Pool" + "x" * 40}]}
+        asyncio.run(app.watch_buys(tx))
+        check("the unread-price buy reached the budget unsized, not the floor",
+              (asked, _wl_stage("under_floor")), ([(0.0, MINT)], 0))
+    finally:
+        (enrich._rpc, sol, fail, watch._token_snapshot, watch._may_look_up,
+         watch.flags.is_quiet, enrich.sol_price) = keep
+        for k, v in (("__sol__", sol), ("__sol_fail__", fail)):
+            if v is None:
+                enrich._cache.pop(k, None)
+            else:
+                enrich._cache[k] = v
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_a_judge_that_raises_releases_its_claim():
+    """judge claimed the wallet, then `sol.enrich` raised (HeliusError, a
+    quota refusal) and nothing released the claim: every later buy from the
+    wallet was HELD behind a judgement that would never land, and the sweep
+    sent them as a top-up card with NO label -- "NOTABLE" by the renderer's
+    fallback -- for a wallet nobody judged. Any raise from the claim to the
+    record now releases it; the evidence check's decline zeroes the held
+    buys like the no-label path; and _note / due_notes refuse a record with
+    no labels."""
+    import asyncio
+    import time as _t
+    watch, saved = _wl_sandbox()
+    _wl_funnel_reset()
+    keep = (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
+            watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
+            watch._mcap, watch.store.get_gmgn, watch.token_history,
+            watch._supported)
+    MINT, WAL = "WlJudge" + "j" * 37, "WlWal" + "w" * 39
+    now = int(_t.time())
+
+    class FakeHelius:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    class Raising:
+        def __init__(self, h):
+            pass
+
+        async def enrich(self, wallet):
+            raise RuntimeError("Helius: max usage reached")
+    try:
+        watch.Helius, watch.SolanaAdapter = FakeHelius, Raising
+        watch.store.get_wallet = lambda *a, **k: None
+        watch.flags.is_quiet = lambda w: False
+        watch._db["tokens"][MINT] = {
+            "chain": "solana", "symbol": "WLJ", "pool": "P" * 44,
+            "chats": {"7": {"at": 1, "until": now + 3600}},
+            "alerted": {}, "lookups": []}
+        leg = {"wallet": WAL, "mint": MINT, "sol": 10.0, "usd": 0.0,
+               "qty": 1_000.0, "unpriced": False, "sig": "j1", "ts": now}
+        got = asyncio.run(watch.judge(None, leg, 150.0))
+        entry = watch._db["tokens"][MINT]
+        check("a judge that raises says no card and releases its claim",
+              (got, WAL in entry["alerted"], _wl_stage("judge_error", MINT)),
+              (None, False, 1))
+        # The NEXT buy is judged from scratch -- not held behind a claim
+        # that will never land.
+        got = asyncio.run(watch.judge(None, {**leg, "sig": "j2"}, 150.0))
+        check("so the next buy is judged again, never held",
+              (got, WAL in entry["alerted"], _wl_stage("judge_error", MINT)),
+              (None, False, 2))
+
+        # A record with no labels and held buys is never swept into a card.
+        # A LIVE claim (inside CLAIM_TTL): this asserts the label gate, not
+        # the expiry (test_owner_watchlist_review_a_claim_no_judgement_...).
+        entry["alerted"][WAL] = {"at": now, "labels": [], "claimed": True,
+                                 "buys": 3, "lastNote": 0, "pendingUsd": 900.0,
+                                 "pendingBuys": 2}
+        check("due_notes skips a record with no labels",
+              (MINT, WAL) in watch.due_notes(), False)
+        check("and _note refuses it",
+              asyncio.run(watch._note(None, MINT, WAL)), None)
+
+        # The evidence check declining a wallet zeroes the buys held while
+        # it was judged, like the no-label path.
+        del entry["alerted"][WAL]
+
+        class Wallet:
+            def __init__(self, h):
+                pass
+        watch.SolanaAdapter = Wallet
+        watch.store.get_wallet = lambda *a, **k: {
+            "address": WAL, "usdKnown": True, "usdTotal": 1_000.0,
+            "recentTs": [now - 40 * 86400], "txCount": 50,
+            "firstTxTs": now - 400 * 86400}
+        watch.flags.get = lambda w: None
+
+        async def snap(client, mint):
+            return {}
+
+        async def mcap(client, mint):
+            return None
+
+        async def history(owner, mint, ts, slot=None):
+            # A second buy lands while the wallet is being judged: held.
+            watch._hold(watch._db["tokens"][MINT]["alerted"][WAL], 400.0,
+                        {"sig": "j3", "ts": now + 1, "qty": 10.0})
+            return 0
+        watch._token_snapshot, watch._mcap = snap, mcap
+        watch.store.get_gmgn = lambda *a, **k: {}
+        watch.token_history = history
+        watch._supported = lambda w, record, labels, reasons, pos=None: ([], [])
+        got = asyncio.run(watch.judge(None, {**leg, "sig": "j4"}, 150.0))
+        rec = entry["alerted"].get(WAL) or {}
+        check("the evidence check's decline zeroes the held buys",
+              (got, rec.get("labels"), rec.get("claimed"),
+               rec.get("pendingBuys"), rec.get("pendingUsd"),
+               _wl_stage("evidence_removed_label", MINT)),
+              (None, [], False, 0, 0.0, 1))
+        check("so the sweep has nothing to send for it",
+              (MINT, WAL) in watch.due_notes(), False)
+    finally:
+        (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
+         watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
+         watch._mcap, watch.store.get_gmgn, watch.token_history,
+         watch._supported) = keep
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_watch_buys_skips_roomless_tokens_and_counts_refused_sends():
+    """watch_buys judged before asking who would hear it (a token whose
+    seats had all lapsed still spent lookups and memos), rendered each
+    room's card OUTSIDE the room's try (one failed render skipped every
+    room after it), and a card Telegram refused left no trace. And the main
+    webhook now delivers UNKNOWN too, so the watch pass takes only trade
+    types. All counted in memory, by mint."""
+    import asyncio
+    import time as _t
+    import app
+    import commands
+    watch, saved = _wl_sandbox()
+    _wl_funnel_reset()
+    keep = (watch.judge, app._watch_card, commands.tg, app._enrich,
+            watch.buys, app.enrich.sol_price)
+    LAPSED, LIVE = "WlLapsed" + "l" * 36, "WlLive" + "v" * 38
+    now = _t.time()
+    judged, sends = [], []
+    try:
+        watch._db["tokens"][LAPSED] = {"chain": "solana", "symbol": "OLD",
+                                       "chats": {"7": {"until": now - 5}},
+                                       "alerted": {}, "lookups": []}
+        watch._db["tokens"][LIVE] = {"chain": "solana", "symbol": "NEW",
+                                     "chats": {"-1": {"until": now + 600},
+                                               "-2": {"until": now + 600}},
+                                     "alerted": {}, "lookups": []}
+
+        async def px(client):
+            return 150.0
+
+        async def judge(client, leg, sol_price):
+            judged.append((leg["mint"], leg.get("slot")))
+            return {"kind": "major", "mint": leg["mint"], "owner": leg["wallet"],
+                    "labels": ["whale"]}
+
+        def card(hit, chat_id, extra=None):
+            if chat_id == -1:
+                raise ValueError("render failed")
+            return "card"
+
+        async def tg(client, method, **kw):
+            sends.append(kw.get("chat_id"))
+            return {"ok": False, "description": "Forbidden"}
+
+        def legs(tx, watched):
+            return [{"wallet": "W" * 44, "mint": m, "sol": 9.0, "usd": 0.0,
+                     "qty": 1.0, "unpriced": False, "sig": tx["signature"],
+                     "ts": int(now)} for m in (LAPSED, LIVE)]
+        app.enrich.sol_price = px
+        watch.judge, app._watch_card, commands.tg = judge, card, tg
+        app._enrich = lambda hit: None
+        watch.buys = legs
+        asyncio.run(app.watch_buys({"signature": "wlr1", "type": "SWAP",
+                                    "slot": 4242}))
+        check("a token with no live room is not judged; the other is, with "
+              "the buy's slot", judged, [(LIVE, 4242)])
+        check("a failed render costs its own room only: the next room is "
+              "still sent", sends, [-2])
+        check("the lapsed token and both undelivered rooms are counted, "
+              "each by why: our render apart from Telegram's refusal",
+              (_wl_stage("no_live_room", LAPSED),
+               _wl_stage("render_error", LIVE),
+               _wl_stage("refused_send", LIVE), _wl_stage("delivered")),
+              (1, 1, 1, 0))
+        judged.clear()
+        asyncio.run(app.watch_buys({"signature": "wlr2", "type": "NFT_SALE"}))
+        check("a type that is never a buy does not reach the judge",
+              (judged, _wl_stage("not_trade_type")), ([], 1))
+    finally:
+        (watch.judge, app._watch_card, commands.tg, app._enrich, watch.buys,
+         app.enrich.sol_price) = keep
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_funnel_counts_by_mint_on_health_without_the_store():
+    """Every way a watched buy stopped was a bare return: nothing told "no
+    buyer" from "dropped". The funnel counts each stage IN MEMORY (the
+    2026-10-21 outage was store work on the loop), by MINT -- SKIPPED was
+    keyed by `entry.get("mint")`, which add() never stores, so it was the
+    ticker -- with the boot time and a trailing hour; deliveries per feed
+    and type from the webhook route itself; and a "Watch alerts" row on the
+    health verdict built from that memory alone."""
+    import asyncio
+    import time as _t
+    import app
+    from audit import watch
+    from dashboard import api as dapi
+    from data import engine
+    from services import coverage
+    _wl_funnel_reset()
+    keep_skipped = dict(watch.SKIPPED)
+    MINT = "WlFunnel" + "f" * 36
+    personal, saved = _personal_sandbox()
+    try:
+        watch.SKIPPED.clear()
+        entry = {"symbol": "SAME", "lookups": [_t.time()] * watch.HOURLY_LOOKUPS}
+        watch._may_look_up(entry, 5000.0, MINT)
+        check("a budget skip is keyed by the MINT, never the ticker",
+              (list(watch.SKIPPED), _wl_stage("budget_skipped", MINT)),
+              ([MINT], 1))
+        # received without paying: the receiver paid nothing.
+        tx = {"signature": "wlf1", "feePayer": "Payer" + "p" * 39,
+              "accountData": [], "tokenTransfers": [
+                  {"mint": MINT, "tokenAmount": 50.0,
+                   "toUserAccount": "Dest" + "d" * 40,
+                   "fromUserAccount": "Pool" + "o" * 40}]}
+        check("a receiver that paid nothing is no buyer",
+              watch.buys(tx, {MINT}), [])
+        check("and is counted, by mint",
+              _wl_stage("received_without_paying", MINT), 1)
+        t = _t.time()
+        h = watch.funnel_health(now=t)
+        st = h["stages"]["budget_skipped"]
+        check("since-boot and last-hour figures, with the boot time",
+              (st["since_boot"], st["last_hour"], h["since"] <= t,
+               st["by_token"]), (1, 1, True, {MINT: 1}))
+        later = watch.funnel_health(now=t + 3700)["stages"]["budget_skipped"]
+        check("the hourly window empties, the since-boot total stays",
+              (later["since_boot"], later["last_hour"]), (1, 0))
+        # Deliveries, counted by the webhook route itself.
+        keep = (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+                app.db.mark_seen, app.watch_buys, app.WEBHOOK_SECRET)
+
+        async def nothing(*a, **k):
+            return None
+
+        class Req:
+            query_params = {}
+            headers = {}
+
+            async def json(self):
+                return [{"signature": "wld1", "type": "UNKNOWN"},
+                        {"signature": "wld2", "type": "SWAP"}]
+        try:
+            app._on_leg, app.watch_buys = nothing, nothing
+            app._record_flows = app._record_tx = lambda *a, **k: None
+            app.db.mark_seen = lambda sig: True
+            app.flows.read = lambda tx, tracked: {"legs": [], "transfers": [],
+                                                  "funding": []}
+            app.WEBHOOK_SECRET = ""
+            asyncio.run(app.hook(Req()))
+        finally:
+            (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+             app.db.mark_seen, app.watch_buys, app.WEBHOOK_SECRET) = keep
+        d = watch.lookup_health()["funnel"]["deliveries"]["main"]
+        check("the main feed's deliveries, per Helius type",
+              (d["since_boot"], d["by_type"]), (2, {"UNKNOWN": 1, "SWAP": 1}))
+        # The health verdict's row, from memory only.
+        refuse = lambda *a, **k: (_ for _ in ()).throw(
+            AssertionError("a store read"))
+        keep_e = (engine.scalar, engine.query, engine.one)
+        try:
+            engine.scalar = engine.query = engine.one = refuse
+            wa = dapi._watch_alerts_state()
+            lk = watch.lookup_health()
+        finally:
+            engine.scalar, engine.query, engine.one = keep_e
+        check("the watch block and lookup_health read no store",
+              ("main_webhook" in wa and "funnel" in wa, "registry_save" in lk),
+              (True, True))
+        rows = lambda wa: {p["name"]: p for p in coverage.pipelines(
+            {"store": {"connected": True}, "watch_alerts": wa})}
+        bad = rows({"main_webhook": {"ok": False, "why": "webhook sync "
+                                     "failed: 500", "addresses": 3,
+                                     "expected": 3, "in_step": True},
+                    "funnel": {}})["Watch alerts"]
+        check("a failed main push is DEGRADED, saying why",
+              (bad["status"], "failed" in bad["why"]), ("DEGRADED", True))
+        drift = rows({"main_webhook": {"ok": True, "addresses": 2,
+                                       "expected": 3, "in_step": False},
+                      "funnel": {}})["Watch alerts"]
+        check("a list Helius was not told is DEGRADED, with both counts",
+              (drift["status"], "2" in drift["why"] and "3" in drift["why"]),
+              ("DEGRADED", True))
+        refused = rows({"main_webhook": {"ok": True, "addresses": 3,
+                                         "expected": 3, "in_step": True},
+                        "funnel": {"stages": {"refused_send": {
+                            "last_hour": 4}}}})["Watch alerts"]
+        check("refused cards are DEGRADED",
+              (refused["status"], "4" in refused["why"]), ("DEGRADED", True))
+        good = rows({"main_webhook": {"ok": True, "addresses": 3,
+                                      "expected": 3, "in_step": True},
+                     "funnel": {}})["Watch alerts"]
+        check("in step and nothing refused is HEALTHY", good["status"],
+              "HEALTHY")
+        check("no block, no row (unknown is never HEALTHY)",
+              "Watch alerts" in {p["name"] for p in coverage.pipelines(
+                  {"store": {"connected": True}})}, False)
+        check("the dashboard's pipeline state carries the block",
+              "watch_alerts" in dapi._pipeline_state({}), True)
+    finally:
+        watch.SKIPPED.clear()
+        watch.SKIPPED.update(keep_skipped)
+        _personal_restore(saved)
+
+
+def test_owner_watchlist_first_buy_history_reads_confirmed_and_retries_a_missing_account():
+    """token_account called getTokenAccountsByOwner with no commitment --
+    `finalized`, ~13s behind -- and a genuine FIRST buy creates that very
+    account in the transaction being judged, so a quick judge found no
+    account, returned None, and declined to alert on exactly the buy a
+    watch is for. The history check reads at `confirmed`, no older than the
+    buy's slot, and asks once more after ~2s before a missing account
+    counts."""
+    import asyncio
+    from audit import watch
+    from audit.helius import Helius
+    asked: list = []
+    keep = (watch.Helius, watch.asyncio.sleep)
+    slept: list = []
+    script = {"accounts": [None, "ACCT"]}
+
+    class FakeHelius:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def token_account(self, owner, mint, **kw):
+            asked.append(("account", kw))
+            return script["accounts"].pop(0) if script["accounts"] else None
+
+        async def get_signatures(self, acct, **kw):
+            asked.append(("sigs", kw))
+            return [{"blockTime": 10}, {"blockTime": 20}, {"blockTime": 99}]
+
+    async def no_sleep(s):
+        slept.append(s)
+    try:
+        watch.Helius = FakeHelius
+        watch.asyncio.sleep = no_sleep
+        got = asyncio.run(watch.token_history("W" * 44, "M" * 44, 50,
+                                              slot=777))
+        check("a missing account is asked once more, then the count is read",
+              (got, [k for k, _ in asked], slept), (2, ["account", "account",
+                                                        "sigs"], [2.0]))
+        check("every read at confirmed, no older than the buy's slot",
+              all(kw.get("commitment") == "confirmed"
+                  and kw.get("min_slot") == 777 for _, kw in asked), True)
+        asked.clear()
+        script["accounts"] = [None, None]
+        check("missing twice: unknown (None), never a first buy",
+              asyncio.run(watch.token_history("W" * 44, "M" * 44, 50)), None)
+    finally:
+        watch.Helius, watch.asyncio.sleep = keep
+    # The client builds what the RPC is sent.
+    sent: list = []
+    h = Helius.__new__(Helius)
+
+    async def rpc(method, params):
+        sent.append((method, params))
+        return {"value": [{"pubkey": "ACCT"}]} if method.startswith(
+            "getTokenAccounts") else []
+    h.rpc = rpc
+    asyncio.run(h.token_account("O" * 44, "M" * 44, commitment="confirmed",
+                                min_slot=5))
+    asyncio.run(h.get_signatures("ACCT", limit=100, commitment="confirmed",
+                                 min_slot=5))
+    check("getTokenAccountsByOwner carries commitment and minContextSlot",
+          sent[0][1][2], {"encoding": "jsonParsed", "commitment": "confirmed",
+                          "minContextSlot": 5})
+    check("getSignaturesForAddress too",
+          sent[1][1][1], {"limit": 100, "commitment": "confirmed",
+                          "minContextSlot": 5})
+
+
+def test_owner_watchlist_relook_reopens_a_wallet_that_slept_past_the_dormant_gap():
+    """The memo "looked at, nothing to say" re-opened only on an unpriced
+    verdict or a big buy after six hours: a wallet passed over that then
+    slept a week and woke up into the SAME watched token was dismissed for
+    free -- dormancy being the one thing a watch is for. A buy at least the
+    dormant gap after the verdict is judged again, still through the floor
+    and the hourly budget."""
+    import asyncio
+    import time as _t
+    from audit.classify import DEFAULTS
+    watch, saved = _wl_sandbox()
+    _wl_funnel_reset()
+    keep = (watch._may_look_up, watch.flags.is_quiet)
+    gap = DEFAULTS["dormantShortDays"] * 86400
+    T = int(_t.time()) - 2 * gap
+    MINT, WAL = "WlRelook" + "r" * 36, "WlSleep" + "s" * 37
+    try:
+        rec = {"labels": [], "passAt": T, "at": T}
+        check("a buy past the dormant gap after the verdict is re-judged",
+              watch._relook(rec, 300.0, True, ts=T + gap + 60), True)
+        check("a buy inside it is not",
+              watch._relook(rec, 300.0, True, ts=T + 3600), False)
+        asked: list = []
+
+        def budget(entry, usd=0.0, mint=None):
+            asked.append(mint)
+            return False
+        watch._may_look_up = budget
+        watch.flags.is_quiet = lambda w: False
+        watch._db["tokens"][MINT] = {
+            "chain": "solana", "symbol": "WLR", "pool": "P" * 44,
+            "chats": {"7": {"at": 1, "until": _t.time() + 3600}},
+            "alerted": {WAL: dict(rec)}, "lookups": []}
+        leg = {"wallet": WAL, "mint": MINT, "sol": 4.0, "usd": 0.0, "qty": 1.0,
+               "unpriced": False, "sig": "r1", "ts": T + 3600}
+        asyncio.run(watch.judge(None, leg, 150.0))
+        check("through judge: inside the gap the memo dismisses it, counted",
+              (asked, _wl_stage("memo_dismissed", MINT)), ([], 1))
+        asyncio.run(watch.judge(None, {**leg, "sig": "r2",
+                                       "ts": T + gap + 60}, 150.0))
+        check("past the gap it goes back to the budget (rationed)",
+              asked, [MINT])
+    finally:
+        watch._may_look_up, watch.flags.is_quiet = keep
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_extending_a_watch_never_shortens_it():
+    """The extended branch set `until = now + seconds`: the dashboard's
+    Watch button sends 24h, so "extending" a 3-day watch made it end in 24h
+    (Telegram's +time buttons add, the engine row keeps GREATEST). It is
+    max(current end, now + seconds) now, and the answer says the seat's
+    real end."""
+    import asyncio
+    import time as _t
+    from services import watch_service
+    _fresh_store().setup()
+    watch, saved = _wl_sandbox()
+    MINT = "WlExtend" + "e" * 36
+    three_days = int(_t.time()) + 3 * 86400
+    try:
+        watch._db["tokens"][MINT] = {
+            "chain": "solana", "symbol": "WLE", "pool": "P" * 44,
+            "chats": {"7": {"at": 1, "until": three_days}}, "alerted": {},
+            "lookups": []}
+        added, why, entry = asyncio.run(watch.add(None, MINT, 7, 1, 86400))
+        check("a 24h extension of a 3-day watch keeps the 3 days",
+              (added, why, entry["chats"]["7"]["until"]),
+              (False, "extended", three_days))
+        r = asyncio.run(watch_service.start(None, MINT, 7, seconds=86400))
+        check("and the service answers the seat's real end",
+              (r.get("extended"), r.get("until")), (True, three_days))
+        asyncio.run(watch.add(None, MINT, 7, 1, 7 * 86400))
+        check("a longer one does extend it",
+              entry["chats"]["7"]["until"] >= int(_t.time()) + 7 * 86400 - 5,
+              True)
+    finally:
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_a_failed_registry_save_is_logged_and_on_health():
+    """`except Exception: pass` -- a watch that could not be written still
+    worked until the next deploy and then vanished, with nothing saying it
+    never reached the volume. The failure is printed and kept in memory for
+    /health (`lookups.registry_save`), the exception's name only."""
+    import pathlib
+    import tempfile
+    from audit import watch
+    keep = (watch.FILE, dict(watch.SAVE_STATE))
+    try:
+        watch.FILE = pathlib.Path(tempfile.mkdtemp()) / "missing" / "w.json"
+        watch._save(force=True)
+        rs = watch.lookup_health()["registry_save"]
+        check("a failed save is on /health by name, with when",
+              (rs["last_error"], bool(rs["at"]), rs["failures"] >= 1),
+              ("FileNotFoundError", True, True))
+        check("never the path", str(watch.FILE) in str(rs), False)
+    finally:
+        watch.FILE = keep[0]
+        watch.SAVE_STATE.clear()
+        watch.SAVE_STATE.update(keep[1])
+
+
+
+# ------------------------------- the watchlist review, 2026-10-21 (round 2) --
+#
+# The adversarial review of the watchlist branch: each test below is one
+# finding, asserted through the path production runs.
+
+class _WlFakeHelius:
+    def __init__(self, *a, **k):
+        pass
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *a):
+        return False
+
+
+def test_owner_watchlist_review_a_claim_no_judgement_finishes_ages_out_counted():
+    """Releasing the claim on a raise was half the fix. A claim that does
+    not end inside a raise in the same process -- a deploy mid-judgement
+    (the claim is in watches.json), a cancellation (a BaseException, which
+    `except Exception` never saw), a hang -- held every later buy behind it:
+    the review's probe was a restart's claim, then 3 buys of 200 SOL, and
+    judge returned None 3 times, $90,000 pending, the funnel empty,
+    `due_notes()` empty. Now a claim in the file at load is dropped and
+    counted, a claim older than CLAIM_TTL is released and the buy judged
+    from scratch, `due_notes` drops one too, a cancellation releases and
+    re-raises, the hold path is a funnel stage, and a judgement that outlives
+    its claim never writes over its successor's."""
+    import asyncio
+    import json as _json
+    import pathlib
+    import tempfile
+    import time as _t
+    watch, saved = _wl_sandbox()
+    _wl_funnel_reset()
+    keep = (watch._may_look_up, watch.flags.is_quiet, watch.Helius,
+            watch.SolanaAdapter, watch.store.get_wallet, watch.store.put_wallet,
+            watch.FILE, dict(watch.BOOT_CLAIMS))
+    MINT, WAL, W2 = "WlClaim" + "c" * 37, "WlStuck" + "s" * 37, "WlDone" + "d" * 38
+    now = int(_t.time())
+    asked: list = []
+    try:
+        # 1. A restart: the claim is in the file, and the load drops it.
+        d = pathlib.Path(tempfile.mkdtemp())
+        f = d / "watches.json"
+        f.write_text(_json.dumps({"tokens": {MINT: {"alerted": {
+            WAL: {"at": now - 30, "labels": [], "claimed": True,
+                  "claimId": 7, "buys": 3, "pendingUsd": 60000.0,
+                  "pendingBuys": 2},
+            W2: {"at": now - 30, "labels": ["whale"], "claimed": False}}}}}),
+            encoding="utf-8")
+        watch.FILE = f
+        watch.BOOT_CLAIMS.update(claims=0, held_buys=0)
+        loaded = watch._load()["tokens"][MINT]["alerted"]
+        check("a claim a previous process left is dropped at load; a finished "
+              "record is kept", (WAL in loaded, W2 in loaded), (False, True))
+        check("and counted for /health, with the buys held behind it",
+              (watch.BOOT_CLAIMS,
+               watch.funnel_health()["claims_released_at_boot"]),
+              ({"claims": 1, "held_buys": 2}, {"claims": 1, "held_buys": 2}))
+
+        # 2. The review's probe, through judge: a claim older than the limit
+        # (as a cancellation or a hang leaves it), then 3 buys of 200 SOL.
+        def budget(entry, usd=0.0, mint=None):
+            asked.append(mint)
+            return False
+        watch._may_look_up = budget
+        watch.flags.is_quiet = lambda w: False
+        watch._db["tokens"][MINT] = {
+            "chain": "solana", "symbol": "WLC", "pool": "P" * 44,
+            "chats": {"7": {"at": 1, "until": now + 3600}}, "lookups": [],
+            "alerted": {WAL: {"at": now - watch.CLAIM_TTL - 5, "labels": [],
+                              "claimed": True, "claimId": 1, "buys": 1,
+                              "lastNote": 0, "pendingUsd": 0.0,
+                              "pendingBuys": 0}}}
+        leg = {"wallet": WAL, "mint": MINT, "sol": 200.0, "usd": 0.0,
+               "qty": 1.0, "unpriced": False, "sig": "c1", "ts": now}
+        for i in range(3):
+            asyncio.run(watch.judge(None, {**leg, "sig": f"c{i}"}, 150.0))
+        entry = watch._db["tokens"][MINT]
+        check("an expired claim no longer holds the wallet: every buy is "
+              "judged from scratch (reaches the budget)", asked, [MINT] * 3)
+        check("the expiry is counted, never silent",
+              (_wl_stage("claim_expired", MINT),
+               _wl_stage("held_behind_claim", MINT)), (1, 0))
+
+        # 3. A claim inside the limit still holds -- now counted.
+        entry["alerted"][WAL] = {"at": now, "labels": [], "claimed": True,
+                                 "claimId": 2, "buys": 1, "lastNote": 0,
+                                 "pendingUsd": 0.0, "pendingBuys": 0}
+        got = asyncio.run(watch.judge(None, {**leg, "sig": "c9"}, 150.0))
+        check("a live claim holds the buy, and the hold is a funnel stage",
+              (got, entry["alerted"][WAL]["pendingBuys"],
+               _wl_stage("held_behind_claim", MINT)), (None, 1, 1))
+
+        # 4. The sweep drops an expired claim and its held buys, counted.
+        entry["alerted"][WAL].update(at=now - watch.CLAIM_TTL - 5,
+                                     pendingUsd=30000.0, pendingBuys=2)
+        check("due_notes releases an expired claim, never sends it",
+              ((MINT, WAL) in watch.due_notes(), WAL in entry["alerted"]),
+              (False, False))
+        check("its held buys counted as dropped",
+              (_wl_stage("claim_expired", MINT),
+               _wl_stage("held_buys_dropped", MINT)), (2, 2))
+
+        # 5. A cancellation releases the claim and goes on.
+        watch._may_look_up = lambda entry, usd=0.0, mint=None: True
+        watch.Helius = _WlFakeHelius
+        watch.store.get_wallet = lambda *a, **k: None
+        watch.store.put_wallet = lambda *a, **k: None
+
+        class Cancelled:
+            def __init__(self, h):
+                pass
+
+            async def enrich(self, wallet):
+                raise asyncio.CancelledError()
+        watch.SolanaAdapter = Cancelled
+        try:
+            asyncio.run(watch.judge(None, {**leg, "sig": "c10"}, 150.0))
+            raised = None
+        except asyncio.CancelledError:
+            raised = "CancelledError"
+        check("a cancelled judgement releases its claim and re-raises",
+              (raised, WAL in entry["alerted"],
+               _wl_stage("judge_cancelled", MINT)),
+              ("CancelledError", False, 1))
+
+        # 6. A judgement that outlived its claim writes nothing over the
+        # claim that replaced it.
+        class Replaced:
+            def __init__(self, h):
+                pass
+
+            async def enrich(self, wallet):
+                entry["alerted"][WAL] = {"at": now, "labels": [],
+                                         "claimed": True, "claimId": -1,
+                                         "buys": 1, "lastNote": 0,
+                                         "pendingUsd": 0.0, "pendingBuys": 0}
+                return {"address": WAL, "usdKnown": True, "usdTotal": 10.0,
+                        "recentTs": [], "txCount": 5}
+        watch.SolanaAdapter = Replaced
+        got = asyncio.run(watch.judge(None, {**leg, "sig": "c11"}, 150.0))
+        check("judging that outlived its claim says no card and leaves the "
+              "successor's claim alone",
+              (got, entry["alerted"][WAL]["claimId"],
+               entry["alerted"][WAL]["claimed"],
+               _wl_stage("claim_lost", MINT)), (None, -1, True, 1))
+    finally:
+        (watch._may_look_up, watch.flags.is_quiet, watch.Helius,
+         watch.SolanaAdapter, watch.store.get_wallet, watch.store.put_wallet,
+         watch.FILE, boot) = keep
+        watch.BOOT_CLAIMS.clear()
+        watch.BOOT_CLAIMS.update(boot)
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_review_the_evm_judge_releases_its_claim_too():
+    """`judge_base` claimed the wallet and never released it. A raise
+    (caught by `base_sweep.judged()`) or the sweep's 90s batch timeout
+    cancelling it part-way left the claim -- and a claimed EVM wallet with
+    no labels is dismissed, so it was never judged again on that token.
+    The same guard as `judge`: released on a raise and on a cancellation,
+    an expired claim judged afresh, the in-flight case counted."""
+    import asyncio
+    import time as _t
+    watch, saved = _wl_sandbox()
+    _wl_funnel_reset()
+    keep = (watch._may_look_up, watch.store.get_wallet)
+    MINT, WAL = "0x" + "ce" * 20, "0x" + "a1" * 20
+    now = int(_t.time())
+    try:
+        entry = {"chain": "base", "symbol": "WLB", "chats": {}, "alerted": {},
+                 "lookups": []}
+        watch._db["tokens"][MINT] = entry
+        leg = {"wallet": WAL, "mint": MINT, "chain": "base",
+               "usd": watch.MIN_BUY_USD + 500, "qty": 1.0, "sig": "e1",
+               "ts": now}
+        watch._may_look_up = lambda e, usd=0.0, mint=None: True
+
+        def boom(*a, **k):
+            raise RuntimeError("explorer down")
+        watch.store.get_wallet = boom
+        got = asyncio.run(watch.judge_base(None, leg, entry))
+        check("a raise after the claim releases it and is counted",
+              (got, WAL in entry["alerted"], _wl_stage("judge_error", MINT)),
+              (None, False, 1))
+
+        def cancel(*a, **k):
+            raise asyncio.CancelledError()
+        watch.store.get_wallet = cancel
+        try:
+            asyncio.run(watch.judge_base(None, {**leg, "sig": "e2"}, entry))
+            raised = None
+        except asyncio.CancelledError:
+            raised = "CancelledError"
+        check("a cancellation (the batch timeout) releases it and re-raises",
+              (raised, WAL in entry["alerted"],
+               _wl_stage("judge_cancelled", MINT)),
+              ("CancelledError", False, 1))
+
+        watch.store.get_wallet = boom
+        entry["alerted"][WAL] = {"at": now, "labels": [], "claimed": True,
+                                 "claimId": 5, "buys": 1, "lastNote": 0,
+                                 "pendingUsd": 0.0, "pendingBuys": 0}
+        got = asyncio.run(watch.judge_base(None, {**leg, "sig": "e3"}, entry))
+        check("a live claim: no second judgement, counted",
+              (got, entry["alerted"][WAL]["claimId"],
+               _wl_stage("claim_in_flight", MINT)), (None, 5, 1))
+        entry["alerted"][WAL]["at"] = now - watch.CLAIM_TTL - 5
+        asyncio.run(watch.judge_base(None, {**leg, "sig": "e4"}, entry))
+        check("an expired claim is released and the buy judged afresh",
+              (_wl_stage("claim_expired", MINT),
+               _wl_stage("judge_error", MINT)), (1, 2))
+    finally:
+        watch._may_look_up, watch.store.get_wallet = keep
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_review_judge_hands_the_buys_slot_to_the_history_reads():
+    """The first-buy fix reads the token account at `confirmed`, no older
+    than the buy's slot -- but only `token_history` was tested with a slot,
+    and nothing asserted that `judge` passes `slot=leg.get("slot")` on:
+    dropping the argument in judge passed every test. Asserted through
+    judge: both reads receive the leg's own slot."""
+    import asyncio
+    import time as _t
+    watch, saved = _wl_sandbox()
+    _wl_funnel_reset()
+    keep = (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
+            watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
+            watch._mcap, watch.store.get_gmgn, watch.token_history,
+            watch.token_position, watch._supported, watch._may_look_up)
+    MINT, WAL = "WlSlot" + "t" * 38, "WlSlotW" + "w" * 37
+    now = int(_t.time())
+    seen: list = []
+
+    class Wallet:
+        def __init__(self, h):
+            pass
+    try:
+        watch.Helius, watch.SolanaAdapter = _WlFakeHelius, Wallet
+        watch.store.get_wallet = lambda *a, **k: {
+            "address": WAL, "usdKnown": True, "usdTotal": 1_000.0,
+            "recentTs": [now - 40 * 86400], "txCount": 50,
+            "firstTxTs": now - 400 * 86400}
+        watch.flags.is_quiet = lambda w: False
+        watch.flags.get = lambda w: None
+        watch._may_look_up = lambda e, usd=0.0, mint=None: True
+
+        async def snap(client, mint):
+            return {"price": 0.01}
+
+        async def mcap(client, mint):
+            return None
+
+        async def history(owner, mint, ts, slot=None):
+            seen.append(("history", slot))
+            return 2
+
+        async def position(owner, mint, sol_price, price, slot=None):
+            seen.append(("position", slot))
+            return None
+        watch._token_snapshot, watch._mcap = snap, mcap
+        watch.store.get_gmgn = lambda *a, **k: {}
+        watch.token_history, watch.token_position = history, position
+        watch._supported = lambda w, record, labels, reasons, pos=None: (
+            labels, reasons)
+        watch._db["tokens"][MINT] = {
+            "chain": "solana", "symbol": "WLT", "pool": "P" * 44,
+            "chats": {"7": {"at": 1, "until": now + 3600}}, "alerted": {},
+            "lookups": []}
+        leg = {"wallet": WAL, "mint": MINT, "sol": 10.0, "usd": 0.0,
+               "qty": 1.0, "unpriced": False, "sig": "t1", "ts": now,
+               "slot": 4321}
+        hit = asyncio.run(watch.judge(None, leg, 150.0))
+        check("judge passes the buy's slot to the history and position reads",
+              (bool(hit), (hit or {}).get("priorTxs"), seen),
+              (True, 2, [("history", 4321), ("position", 4321)]))
+    finally:
+        (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
+         watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
+         watch._mcap, watch.store.get_gmgn, watch.token_history,
+         watch.token_position, watch._supported, watch._may_look_up) = keep
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_review_every_watch_path_sends_per_room_and_counts_why():
+    """The top-up sweep and `base_sweep` rendered each room's card OUTSIDE
+    its try: one card that would not render ended the whole pass (the
+    sweep's notes already cleared, base_sweep's later hits and rooms lost,
+    their wallets marked alerted). Neither counted delivered or refused, yet
+    the coverage row printed the webhook path's count as all watch cards.
+    And "Telegram refused" counted our own render errors and a network
+    failure that never reached Telegram. One sender now, per room, never
+    raising, each outcome its own stage -- and the row names each."""
+    import asyncio
+    import app
+    import commands
+    from services import coverage
+    watch, saved = _wl_sandbox()
+    _wl_funnel_reset()
+    keep = (app._watch_card, commands.tg, app._enrich, app._quote_prices,
+            watch.evm_mints, watch.poll_all_evm, watch.judge_base,
+            watch.chats_for, watch.entry, app.datarecord.watch_alert,
+            app._alert_send_kw)
+    MINT = "0x" + "be" * 20
+    sends: list = []
+    answers: dict = {}
+    try:
+        def card(hit, chat_id, extra=None):
+            if chat_id == -1:
+                raise ValueError("render failed")
+            return "card"
+
+        async def tg(client, method, **kw):
+            sends.append(kw.get("chat_id"))
+            return answers.get(kw.get("chat_id"), {"ok": True, "result": {
+                "message_id": 9}})
+        app._watch_card, commands.tg = card, tg
+        app._alert_send_kw = lambda hit, chat_id: {}
+        app.datarecord.watch_alert = lambda *a, **k: None
+        app._enrich = lambda hit: None
+        hit = {"kind": "major", "mint": MINT, "owner": "0x" + "1" * 40,
+               "labels": ["whale"]}
+        answers[-3] = {"ok": False, "kind": commands.TG_NETWORK,
+                       "description": "ConnectError"}
+        answers[-4] = {"ok": False, "kind": "blocked",
+                       "description": "Forbidden"}
+        got = [asyncio.run(app._send_watch_card(hit, c, None, "t"))
+               for c in (-1, -2, -3, -4)]
+        check("one sender: written, sent and counted by why, never raising",
+              (got, _wl_stage("render_error", MINT),
+               _wl_stage("delivered", MINT), _wl_stage("send_error", MINT),
+               _wl_stage("refused_send", MINT)),
+              ([False, True, False, False], 1, 1, 1, 1))
+
+        # base_sweep: the first room's render fails, the second still gets
+        # its card, and both are counted.
+        _wl_funnel_reset()
+        sends.clear()
+
+        async def quotes():
+            return {}
+
+        async def poll(client, px):
+            return [{"wallet": "0x" + "2" * 40, "mint": MINT, "usd": 9000,
+                     "chain": "base", "sig": "b1", "ts": 1}]
+
+        async def judge_base(client, leg, entry):
+            return dict(hit)
+        app._quote_prices = quotes
+        watch.evm_mints = lambda chain=None: [MINT]
+        watch.poll_all_evm, watch.judge_base = poll, judge_base
+        watch.chats_for = lambda mint: [-1, -2]
+        watch.entry = lambda mint: {}
+        asyncio.run(app.base_sweep())
+        check("base_sweep: a failed render costs its own room only",
+              (sends, _wl_stage("render_error", MINT),
+               _wl_stage("delivered", MINT)), ([-2], 1, 1))
+
+        rows = lambda wa: {p["name"]: p for p in coverage.pipelines(
+            {"store": {"connected": True}, "watch_alerts": wa})}
+        main = {"ok": True, "addresses": 3, "expected": 3, "in_step": True}
+        row = rows({"main_webhook": main, "funnel": {"stages": {
+            "render_error": {"last_hour": 2}, "send_error": {"last_hour": 3},
+            "delivered": {"last_hour": 7}}}})["Watch alerts"]
+        check("the row names our card errors and the network apart, and "
+              "never calls them Telegram's refusal",
+              (row["status"], "could not be written" in row["why"],
+               "could not reach Telegram" in row["why"],
+               "refused" in row["why"], "7 delivered" in row["why"]),
+              ("DEGRADED", True, True, False, True))
+    finally:
+        (app._watch_card, commands.tg, app._enrich, app._quote_prices,
+         watch.evm_mints, watch.poll_all_evm, watch.judge_base,
+         watch.chats_for, watch.entry, app.datarecord.watch_alert,
+         app._alert_send_kw) = keep
+        _wl_restore(saved)
+
+
+def test_owner_watchlist_review_main_webhook_types_are_one_env_var_to_take_back():
+    """MAIN_TYPES ('SWAP', 'UNKNOWN') was a hard-coded constant: every
+    UNKNOWN transaction on a watched pool is a billed delivery with
+    synchronous store writes on the loop, shipped with no way to turn it
+    off. `HELIUS_MAIN_TYPES` decides now (SWAP always kept, a typo never
+    switches the watch list off), the fingerprint follows it (one edit),
+    and a main-feed UNKNOWN adds no `transactions` write unless a tracked
+    wallet signed it."""
+    import asyncio
+    import os
+    import app
+    import commands
+    import transfer_feed as TF
+    keep_env = os.environ.get(TF.MAIN_TYPES_ENV)
+    POOL = "WlTypes" + "y" * 37
+    try:
+        os.environ.pop(TF.MAIN_TYPES_ENV, None)
+        check("default: SWAP and UNKNOWN", TF.main_types(), ("SWAP", "UNKNOWN"))
+        before = commands._main_fp([POOL])
+        os.environ[TF.MAIN_TYPES_ENV] = "SWAP"
+        check("HELIUS_MAIN_TYPES=SWAP takes UNKNOWN back", TF.main_types(),
+              ("SWAP",))
+        check("and the fingerprint changes, so the next sync is one edit",
+              commands._main_fp([POOL]) != before, True)
+        os.environ[TF.MAIN_TYPES_ENV] = "unknown"
+        check("SWAP is always kept", TF.main_types(), ("SWAP", "UNKNOWN"))
+        os.environ[TF.MAIN_TYPES_ENV] = "sw@p!, "
+        check("a value no Helius type could be falls back to the default",
+              TF.main_types(), ("SWAP", "UNKNOWN"))
+    finally:
+        if keep_env is None:
+            os.environ.pop(TF.MAIN_TYPES_ENV, None)
+        else:
+            os.environ[TF.MAIN_TYPES_ENV] = keep_env
+
+    # The webhook route: which deliveries write a `transactions` row.
+    TRACKED, OTHER = "WlTracked" + "t" * 35, "WlOther" + "o" * 37
+    recorded: list = []
+    keep = (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+            app.db.mark_seen, app.watch_buys, app.WEBHOOK_SECRET,
+            app.personal.tracked_addresses)
+
+    async def nothing(*a, **k):
+        return None
+
+    class Req:
+        query_params = {}
+        headers = {}
+
+        async def json(self):
+            return [{"signature": "ty1", "type": "UNKNOWN", "feePayer": OTHER},
+                    {"signature": "ty2", "type": "SWAP", "feePayer": OTHER},
+                    {"signature": "ty3", "type": "UNKNOWN",
+                     "feePayer": TRACKED}]
+    try:
+        app._on_leg, app.watch_buys = nothing, nothing
+        app._record_flows = lambda *a, **k: None
+        app._record_tx = lambda tx: recorded.append(tx["signature"])
+        app.db.mark_seen = lambda sig: True
+        app.personal.tracked_addresses = lambda chain="solana": {TRACKED}
+        app.flows.read = lambda tx, tracked: {"legs": [], "transfers": [],
+                                              "funding": []}
+        app.WEBHOOK_SECRET = ""
+        asyncio.run(app.hook(Req()))
+    finally:
+        (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+         app.db.mark_seen, app.watch_buys, app.WEBHOOK_SECRET,
+         app.personal.tracked_addresses) = keep
+    check("a main-feed UNKNOWN by an untracked signer writes no transactions "
+          "row; a SWAP and a tracked signer's UNKNOWN still do",
+          recorded, ["ty2", "ty3"])
+
+
+def test_owner_watchlist_review_a_dashboard_sync_is_bounded():
+    """Start, stop, stop-everywhere and stop-all waited inline for the whole
+    `commands.sync_webhook` -- a list GET, the tracked feed's sync and a PUT
+    with a 40s timeout, nothing bounding the lot -- so a slow Helius hung
+    the dashboard past its own timeout and the operator saw a failure for a
+    watch that WAS changed. The answer waits `SYNC_WAIT_S`, then says the
+    sync is still running; the sync itself is not cancelled."""
+    import asyncio
+    from services import watch_service
+    keep = (watch_service._webhook_sync, watch_service.SYNC_WAIT_S)
+    finished: list = []
+
+    async def slow():
+        await asyncio.sleep(0.3)
+        finished.append(1)
+        return "webhook synced (1 addresses)"
+
+    async def run():
+        said = await watch_service._sync_webhook("solana")
+        pending = len(watch_service._SYNCS)
+        await asyncio.sleep(0.5)
+        return said, pending, len(watch_service._SYNCS), len(finished)
+    try:
+        watch_service.set_webhook_sync(slow)
+        watch_service.SYNC_WAIT_S = 0.05
+        said, pending, after, done = asyncio.run(run())
+        check("past the wait the answer says the sync is still running",
+              said.startswith("webhook sync still running"), True)
+        check("and the sync goes on to land, not cancelled",
+              (pending, after, done), (1, 0, 1))
+    finally:
+        watch_service._webhook_sync, watch_service.SYNC_WAIT_S = keep
+
+
+def test_owner_watchlist_review_funnel_health_copies_what_the_loop_mutates():
+    """`funnel_health` runs on /health's worker thread and iterated the live
+    dicts while the event loop added mints and minute buckets: a size change
+    mid-iteration raised, and the caller replaced the whole lookups block
+    (`skipped_total` included) with an error -- the trap `personal._lists`
+    documents. Each dict is copied (one C-level call) before it is walked:
+    a dict whose own iteration methods raise is never iterated."""
+    import time as _t
+    from audit import watch
+
+    class Mutating(dict):
+        def items(self):
+            raise RuntimeError("dictionary changed size during iteration")
+
+        def values(self):
+            raise RuntimeError("dictionary changed size during iteration")
+    _wl_funnel_reset()
+    keep_skipped = watch.SKIPPED
+    try:
+        now = _t.time()
+        watch._FUNNEL["alert"] = Mutating({"M": 2})
+        watch._FUNNEL_MIN["alert"] = Mutating({int(now // 60): 2})
+        watch._DELIVERIES["main"] = Mutating({"SWAP": 3})
+        watch._DELIVERIES_MIN["main"] = Mutating({int(now // 60): 3})
+        watch.SKIPPED = Mutating({"M": 1})
+        lk = watch.lookup_health()
+        st = lk["funnel"]["stages"]["alert"]
+        check("every live dict is copied before it is walked",
+              (st["since_boot"], st["last_hour"],
+               lk["funnel"]["deliveries"]["main"]["since_boot"],
+               lk["skipped_total"]), (2, 2, 3, 1))
+    finally:
+        watch.SKIPPED = keep_skipped
+        _wl_funnel_reset()
 
 
 if __name__ == "__main__":

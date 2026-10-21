@@ -2,9 +2,10 @@
 
 Reported with a tracked buy that went ~12x: "the bot didn't alert ... if
 wallet sold any, or it took profits, or transferred". The main Helius
-webhook is registered for SWAP transactions only, and it is shared with the
-watched pools and mints -- adding a type there would deliver it for every
-watched pool, at a credit each. So tracked wallets get a SECOND webhook
+webhook was registered for SWAP transactions only (SWAP and UNKNOWN since
+2026-10-21, `MAIN_TYPES`), and it is shared with the watched pools and mints
+-- adding every type there would deliver it for every watched pool, at a
+credit each. So tracked wallets get a SECOND webhook
 (`commands.sync_transfers_webhook`) carrying exactly
 `personal.tracked_addresses("solana")`.
 
@@ -61,6 +62,42 @@ TXN_STATUS = "success"
 #: before (review: a tracked wallet minting an LP position got a BUY card).
 LIVE_TRADE_TYPES = ("SWAP", "UNKNOWN", "")
 
+#: What the MAIN webhook (watched pools and mints, plus the tracked wallets
+#: while their own feed is not live) asks Helius for. It was SWAP alone, and
+#: a pump.fun buy arrives as UNKNOWN about as often as SWAP (`flows.
+#: NON_TRADE_TYPES`), so watched-token buys typed UNKNOWN were never
+#: delivered and nothing recorded it (the 2026-10-21 watchlist audit). The
+#: watch pass still takes only LIVE_TRADE_TYPES (`app.watch_buys`), and
+#: `txnStatus` success keeps failed attempts off the bill.
+#:
+#: The DEFAULT only: `main_types()` is what is sent. UNKNOWN is a measured
+#: miss but an unmeasured cost -- every UNKNOWN transaction touching a
+#: watched pool or mint is a billed delivery, arbitrage and MEV included,
+#: shipped a week after the Helius allowance ran out -- so it is one env
+#: var to take back (`HELIUS_MAIN_TYPES=SWAP`), no deploy (the 2026-10-21
+#: review). The fingerprint carries the types, so a change is one edit.
+MAIN_TYPES = ("SWAP", "UNKNOWN")
+MAIN_TYPES_ENV = "HELIUS_MAIN_TYPES"
+
+
+def main_types() -> tuple[str, ...]:
+    """The transaction types the main webhook asks Helius for:
+    `HELIUS_MAIN_TYPES` (comma-separated) when it is set to something a
+    Helius type could be, else `MAIN_TYPES`. SWAP is always kept: a main
+    webhook without it delivers no watched buy at all, and a typo in a
+    variable must not switch the watch list off. Read per call, in memory."""
+    raw = os.getenv(MAIN_TYPES_ENV, "")
+    picked = []
+    for t in raw.split(","):
+        t = t.strip().upper()
+        if t and t.replace("_", "").isalpha() and t not in picked:
+            picked.append(t)
+    if not picked:
+        return MAIN_TYPES
+    if "SWAP" not in picked:
+        picked.insert(0, "SWAP")
+    return tuple(picked)
+
 _lock = threading.Lock()
 _state: dict = {"state": UNKNOWN, "addresses": 0, "last_sync": None,
                 "why": None, "fingerprint": None}
@@ -68,7 +105,8 @@ _state: dict = {"state": UNKNOWN, "addresses": 0, "last_sync": None,
 #: What the last MAIN webhook push carried, for /health: how many addresses
 #: and whether the tracked wallets were among them. None until one is made.
 _main: dict = {"addresses": None, "with_tracked": None, "at": None,
-               "ok": None}
+               "ok": None, "why": None, "fingerprint": None,
+               "edited": None}
 
 
 def enabled() -> bool:
@@ -134,26 +172,79 @@ def store(value: str) -> None:
         pass
 
 
-def note_main(addresses: int, *, with_tracked: bool, ok: bool) -> None:
+def note_main(addresses: int, *, with_tracked: bool, ok: bool | None,
+              why: str | None = None, fingerprint: str | None = None,
+              edited: bool | None = None) -> None:
     """Record what the MAIN webhook was last told (`commands.sync_webhook`):
-    its address count and whether the tracked wallets rode it."""
+    its address count, whether the tracked wallets rode it, and -- for the
+    retry and /health -- the fingerprint of what Helius now holds (kept only
+    on a push that landed or needed none) and `why` when nothing was pushed.
+    `ok` None = no push was attempted (no key / URL, nothing to stream)."""
     with _lock:
         _main.update(addresses=int(addresses), with_tracked=bool(with_tracked),
-                     at=int(time.time()), ok=bool(ok))
+                     at=int(time.time()),
+                     ok=(None if ok is None else bool(ok)),
+                     why=(str(why)[:200] if why else None), edited=edited)
+        if ok:
+            _main["fingerprint"] = fingerprint
+            # What Helius holds now (the fingerprint carries the same), so
+            # /health says what was ASKED for, not what the code would ask.
+            _main["types"] = list(main_types())
+
+
+def main_fingerprint() -> str | None:
+    """The fingerprint of what the main webhook last held for sure (in
+    memory: None after a restart until a sync answers)."""
+    with _lock:
+        return _main.get("fingerprint") if _main.get("ok") else None
+
+
+#: `schema_meta` key of the MAIN webhook's last pushed fingerprint -- the
+#: transfers webhook's lesson (META_KEY): the in-memory one is gone after
+#: every deploy, and Helius' list view omits the address list, so without a
+#: durable copy every boot paid a 100-credit edit for a webhook that had not
+#: changed. Read and written OFF the event loop (`asyncio.to_thread` in
+#: `commands.sync_webhook`).
+MAIN_META_KEY = "main_webhook_fp"
+
+
+def stored_main() -> str | None:
+    """The main webhook's fingerprint last pushed to Helius, or None."""
+    try:
+        from data import engine
+        return engine.scalar("SELECT value FROM schema_meta WHERE key=?",
+                             (MAIN_META_KEY,), default=None)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
+def store_main(value: str) -> None:
+    """Remember the main webhook's pushed fingerprint. Best effort: a store
+    that will not write costs one edit at the next boot."""
+    try:
+        from data import engine
+        engine.execute(
+            "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (MAIN_META_KEY, str(value), int(time.time())), write=True)
+    except Exception:                                        # noqa: BLE001
+        pass
 
 
 def carriers() -> list[str]:
     """Which webhooks carry the tracked wallets right now, in words: their
-    own (every type) while it is SYNCED, the main one (SWAP only) when its
-    last push included them. Empty when neither is known to -- after a
-    restart, before the boot sync answers."""
+    own (every type) while it is SYNCED, the main one (SWAP and UNKNOWN)
+    when its last push included them. Empty when neither is known to --
+    after a restart, before the boot sync answers."""
     out = []
     if streaming():
         out.append("tracked webhook (every transaction type)")
     with _lock:
         main = dict(_main)
     if main.get("ok") and main.get("with_tracked"):
-        out.append("main webhook (SWAP only)")
+        out.append("main webhook (" + " and ".join(
+            main.get("types") or main_types()) + ")")
     return out
 
 
@@ -168,6 +259,10 @@ def state() -> dict:
     if not out["enabled"]:
         out["state"] = OFF
     out["types"] = list(TYPES)
+    main.pop("fingerprint", None)
+    # What the last push ASKED for (note_main keeps it); before one, what
+    # the next would ask for.
+    main["types"] = list(main.get("types") or main_types())
     out["main_webhook"] = main
     out["tracked_wallets_on"] = carriers()
     return out
@@ -188,4 +283,5 @@ def reset_for_tests(st: str = UNKNOWN) -> None:
     with _lock:
         _state.update(state=st, addresses=0, last_sync=None, why=None,
                       fingerprint=None)
-        _main.update(addresses=None, with_tracked=None, at=None, ok=None)
+        _main.update(addresses=None, with_tracked=None, at=None, ok=None,
+                     why=None, fingerprint=None, edited=None)

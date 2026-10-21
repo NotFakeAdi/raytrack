@@ -239,7 +239,28 @@ def _pipeline_state(worker_state, providers=None) -> dict:
             pass
     if providers is not None:
         state["api"] = providers
+    # The watch pipeline (the 2026-10-21 watchlist audit: no surface could
+    # show a deaf watch). IN MEMORY only: the main webhook's last push, what
+    # it should carry now, and the watch funnel's counters -- no store read.
+    try:
+        state["watch_alerts"] = _watch_alerts_state()
+    except Exception:                                        # noqa: BLE001
+        pass
     return state
+
+
+def _watch_alerts_state() -> dict:
+    """`coverage.pipelines`' input for its "Watch alerts" row: the main
+    webhook block /health carries (`transfer_feed.state()["main_webhook"]`
+    plus `commands.main_webhook_expected()`) and the watch funnel
+    (`watch.funnel_health()`). Memory only."""
+    import commands as _cmd
+    import transfer_feed as _tf
+    from audit import watch as _watch
+    main = {**((_tf.state() or {}).get("main_webhook") or {}),
+            **_cmd.main_webhook_expected()}
+    return {"main_webhook": main, "funnel": _watch.funnel_health(),
+            "watched": len(_watch.mints())}
 
 
 @router.get("/command")

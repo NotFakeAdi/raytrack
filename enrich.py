@@ -93,15 +93,25 @@ async def _external_price(client: httpx.AsyncClient, mint: str) -> dict:
     rather than as the gap it is.
 
     Jupiter first because it covers launchpad tokens best and answers with the
-    market cap already worked out. DexScreener second, and independently: when
-    one is rate-limiting the other usually is not.
+    market cap already worked out -- its row for THIS mint only, by id.
+    DexScreener second, and independently: when one is rate-limiting the
+    other usually is not -- pools where this mint is the BASE only.
     """
     try:
         r = await client.get("https://lite-api.jup.ag/tokens/v2/search",
                              params={"query": mint}, timeout=8)
         if r.status_code == 200:
             data = r.json()
-            t = (data[0] if isinstance(data, list) and data else data) or {}
+            # The row whose id IS this mint, never the first row: a search
+            # for a token that is the QUOTE of pump.fun children answers the
+            # children first, and $Dacity's tracked BUY took a child's price
+            # and cap as "MC at entry" and the follow-up's baseline (owner,
+            # 2026-10-21; `market._jupiter_token` makes the same check).
+            items = (data if isinstance(data, list) else
+                     (data.get("tokens") or [data]) if isinstance(data, dict)
+                     else [])
+            t = next((x for x in items
+                      if isinstance(x, dict) and x.get("id") == mint), None) or {}
             if px := t.get("usdPrice"):
                 return {"price_usd": float(px), "mcap": float(t.get("mcap") or 0),
                         "symbol": t.get("symbol") or ""}

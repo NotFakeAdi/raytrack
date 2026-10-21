@@ -3380,8 +3380,15 @@ def _market_rows(hit: dict) -> list:
     # $1.6k · MC $2.8k · ▼ 100% since you watched · Liq $706k" was a child
     # token's cap). The judge drops such a reading (`marketMisread`); the
     # check here holds any hit that reaches a card without that judge.
-    if hit.get("marketMisread") or not cardkit.cap_fits(mc, hit.get("buyUsd")):
-        return [cardkit.row("MC", missing="misread, not shown")]
+    # Worded as what the data shows -- the cap and the buy DISAGREE -- never
+    # which side is wrong: the buy can be the mis-sized one (the review). A
+    # cap under the floor is said as that, not as a misfit with the buy.
+    bad = hit.get("marketMisread") or {}
+    if bad or not cardkit.cap_fits(mc, hit.get("buyUsd")):
+        cap = bad.get("cap") if isinstance(bad, dict) and bad else mc
+        return [cardkit.row("MC", missing=(
+            "not shown · does not fit the buy" if cardkit.cap_fits(cap)
+            else f"under {money(cardkit.MIN_CREDIBLE_CAP_USD)}, not shown"))]
     day = (f"24h {cardkit.move(t['change24h'])}"
            if t.get("change24h") is not None else None)
     since = None

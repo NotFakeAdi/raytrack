@@ -19,20 +19,27 @@ stored is not re-read by any of them, so this re-marks it:
 - `trades.mcap_usd` stored `read_at_detection` that fails against the
   trade's own buy: NULL (unknown, never a child's cap).
 - `token_watch_wallets.first_buy_mc` failing against `first_buy_usd`, and
-  `token_watches.first_mc` failing against its opening buy: NULL. A
-  milestone on such a watch is withdrawn too -- PROVABLY derived from the
-  bad baseline: `universe.update_market` is the only writer of `milestone`,
-  it measures only against `first_mc`, and `first_mc` is written once and
-  travels with its milestone in every merge (`chain_repair.FOLD`). An
-  excavation that already ran is counted, not undone (its buyers are
-  evidence, never a verdict).
+  `token_watches.first_mc` failing `universe.baseline_fits` (against its
+  opening buy only when it was READ at that buy; a /watch's own cap is
+  held to the floor alone): NULL. A milestone on such a watch is withdrawn
+  too -- PROVABLY derived from the bad baseline: `universe.update_market`
+  is the only writer of `milestone`, it measures only against `first_mc`,
+  and `first_mc` is written once and travels with its milestone in every
+  merge (`chain_repair.FOLD`). A closed watch's WINNER / FADED outcome,
+  stamped from that milestone, becomes UNKNOWN. An excavation that already
+  ran is counted, not undone (its buyers are evidence, never a verdict).
 
 Only what `cap_fits` refuses is touched: the SQL below is a prefilter
 built from the same two constants, and the rule decides in Python.
-Bounded like `chain_repair`: in a thread, paged by id with the store's
-lock released between pages, a time budget, a cursor in `schema_meta` to
-resume from, and the `MARKER` stamped only when every step finished. /health
-reads `health()` -- this process's counts, never a store read.
+Bounded like `chain_repair`: in a thread; `alerts` and `trades` are paged
+by id with the store's lock released between pages and a cursor in
+`schema_meta` to resume from; the two watch tables are NOT paged -- ONE
+prefiltered read each, capped at `MAX_ROWS` (a cap reached is PARTIAL; a
+repaired row no longer matches the prefilter, so the next boot reads the
+rest). The time budget is checked between pages and inside each
+per-row write loop, and the `MARKER` is stamped only when every step
+finished. /health reads `health()` -- this process's counts, never a store
+read.
 """
 from __future__ import annotations
 
@@ -178,7 +185,8 @@ def _trades(run: _Run) -> None:
 
 
 def _watch_wallets(run: _Run) -> None:
-    """A wallet's first-buy cap that could not hold its first buy."""
+    """A wallet's first-buy cap that could not hold its first buy. Cap and
+    size are columns of ONE row, written at one event (`join_watch`)."""
     rows = engine.query(
         "SELECT chain, token, wallet, first_buy_mc AS cap, first_buy_usd AS buy "
         "FROM token_watch_wallets WHERE "
@@ -189,41 +197,69 @@ def _watch_wallets(run: _Run) -> None:
     bad = [(r["chain"], r["token"], r["wallet"]) for r in rows
            if not cap_fits(r["cap"], r["buy"])]
     for key in bad:
+        # The budget holds inside the step too: one keyed UPDATE per row,
+        # and a cut is PARTIAL (no marker), so the next boot finishes it.
+        if run.late():
+            break
         run.out["watch_wallet_entries_cleared"] += engine.affected(
             "UPDATE token_watch_wallets SET first_buy_mc=NULL "
             "WHERE chain=? AND token=? AND wallet=?", key)
 
 
+#: What a repaired watch's closed outcome becomes. WINNER / FADED were
+#: stamped from the withdrawn milestone (`watch_evaluator`); what it would
+#: have earned from a true baseline was never measured.
+_WITHDRAWN_OUTCOMES = ("WINNER", "FADED")
+_OUTCOME_UNMEASURED = "UNKNOWN"
+
+
 def _watches(run: _Run) -> None:
     """A watch's first MC that could not hold its opening buy, and the
-    milestone measured from it."""
+    milestone measured from it.
+
+    Held to the opening buy ONLY when `first_mc` was read AT that buy
+    (`universe.baseline_fits`, the rule `update_market` applies): a /watch
+    reads its own cap when it is sent, and the first tracked buy may come
+    hours later at another cap. The review measured the old cross-event
+    rule clearing a real /watch WINNER's baseline for good -- `first_mc`
+    is written once, so nothing could restore it. Runs BEFORE
+    `_watch_wallets`: "the same reading" is the opener's `first_buy_mc`,
+    which that step may clear."""
     from . import universe as U
     rows = engine.query(
-        "SELECT * FROM (SELECT w.id AS id, w.first_mc AS cap, "
-        "w.milestone AS milestone, w.status AS status, "
-        "w.excavation AS excavation, "
-        "(SELECT ww.first_buy_usd FROM token_watch_wallets ww "
-        " WHERE ww.chain=w.chain AND ww.token=w.token "
-        " AND ww.wallet=w.first_tracked_wallet) AS buy "
-        "FROM token_watches w WHERE w.first_mc > 0) x WHERE "
-        + _SUSPECT.format(c="x.cap", b="x.buy") + " LIMIT ?",
-        (*_SUSPECT_ARGS, MAX_ROWS)) or []
+        "SELECT * FROM (SELECT w.id AS id, w.first_mc AS first_mc, "
+        "w.reason AS reason, w.milestone AS milestone, w.status AS status, "
+        "w.outcome AS outcome, w.excavation AS excavation, "
+        + U.OPENING_COLS + ", "
+        # The prefilter's buy: the opening buy only where `first_mc` was read
+        # at it -- the SQL shape of `baseline_from_opening_buy`.
+        "CASE WHEN w.reason=? OR w.first_mc=ow.first_buy_mc "
+        "THEN ow.first_buy_usd END AS held_to "
+        "FROM token_watches w " + U.OPENING_JOIN + " WHERE w.first_mc > 0) x "
+        "WHERE " + _SUSPECT.format(c="x.first_mc", b="x.held_to") + " LIMIT ?",
+        (U.TRACKED_WALLET_BUY, *_SUSPECT_ARGS, MAX_ROWS)) or []
     if len(rows) >= MAX_ROWS:
         run.partial = True
     for r in rows:
-        if cap_fits(r["cap"], r["buy"]):
+        if U.baseline_fits(r):
             continue
+        if run.late():
+            break
         n = engine.affected(
             "UPDATE token_watches SET first_mc=NULL, milestone=NULL, "
             "milestone_at=NULL, status=CASE WHEN status IN (?,?) THEN ? "
-            "ELSE status END, updated_at=? WHERE id=? AND first_mc IS NOT NULL",
-            (*_WATCH_OPEN, U.ACTIVE, engine.now(), int(r["id"])))
+            "ELSE status END, outcome=CASE WHEN outcome IN (?,?) THEN ? "
+            "ELSE outcome END, updated_at=? WHERE id=? AND first_mc IS NOT NULL",
+            (*_WATCH_OPEN, U.ACTIVE, *_WITHDRAWN_OUTCOMES, _OUTCOME_UNMEASURED,
+             engine.now(), int(r["id"])))
         if not n:
             continue
         run.out["watch_baselines_cleared"] += 1
         if r.get("milestone"):
             run.out["milestones_withdrawn"] += 1
-            if r.get("status") == U.WINNER:
+            # An ARCHIVED winner too: its status moved on, its outcome did
+            # not, and `wallet_cleanup._strong_plays` reads the outcome.
+            if r.get("status") == U.WINNER or r.get("outcome") == "WINNER":
                 run.out["winners_withdrawn"] += 1
             if r.get("excavation"):
                 run.out["excavated_before_repair"] += 1
@@ -231,7 +267,9 @@ def _watches(run: _Run) -> None:
                      "first MC could not be this token's cap at its opening "
                      "buy (a misread reading); baseline cleared"
                      + (f", milestone {r['milestone']} withdrawn"
-                        if r.get("milestone") else ""))
+                        if r.get("milestone") else "")
+                     + (f", outcome {r['outcome']} now unmeasured"
+                        if r.get("outcome") in _WITHDRAWN_OUTCOMES else ""))
 
 
 def _summary(run: _Run, state: str) -> dict:
@@ -264,8 +302,10 @@ def run(*, force: bool = False, budget_s: float | None = None) -> dict:
                   and cur_row.get("value") else None)
         r = _Run(BUDGET_S if budget_s is None else budget_s,
                  resume if isinstance(resume, dict) else None)
+        # `_watches` before `_watch_wallets`: it reads the opener's
+        # `first_buy_mc` to tell a baseline read at the opening buy.
         for step, done in ((_alerts, "alerts_done"), (_trades, "trades_done"),
-                           (_watch_wallets, None), (_watches, None)):
+                           (_watches, None), (_watch_wallets, None)):
             if done and r.cursor.get(done):
                 continue
             if r.late():

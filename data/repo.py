@@ -466,17 +466,25 @@ def _hook_market(extra: dict, trade=None) -> dict | None:
 
 def _plausible_market(m: dict | None, trade=None) -> dict | None:
     """The reading, or None when its cap cannot be the token's cap at this
-    trade (`cardkit.cap_fits`, the one rule; a BUY is held to its own
-    size, any side to the floor). The hook stores the reading as the buy's
-    baseline (`first_buy_mc`, `first_mc`), and a misread one became the
-    $Dacity "3,919x" winner the evaluator credited (owner, 2026-10-21).
-    The WHOLE reading goes -- its liquidity came off the same row -- so
-    the baseline stays unknown, never a child token's cap."""
+    BUY (`cardkit.cap_fits`, the one rule: held to its own size and the
+    floor). The hook stores a buy's reading as its baseline (`first_buy_mc`,
+    `first_mc`), and a misread one became the $Dacity "3,919x" winner the
+    evaluator credited (owner, 2026-10-21). The WHOLE reading goes -- its
+    liquidity came off the same row -- so the baseline stays unknown, never
+    a child token's cap.
+
+    A SELL's reading is never a baseline (a sell opens no watch and writes
+    no first buy), so it passes whole: the floor dropped a real sub-$1k cap
+    on a tracked wallet's exit from a rugged token, and the watch's
+    `latest_mc` stopped following exits (the review)."""
     if not m:
         return m
-    side = (getattr(trade, "side", "") or "").lower()
-    usd = getattr(trade, "usd", None) if side == "buy" else None
-    if not cap_fits(m.get("mcap"), usd):
+    # No side reads as a buy, as `wallet_alpha.observe_trade` reads it (it
+    # would open a watch on it): held to the rule, never waved through.
+    side = (getattr(trade, "side", None) or "buy").lower()
+    if side != "buy":
+        return m
+    if not cap_fits(m.get("mcap"), getattr(trade, "usd", None)):
         return None
     return m
 

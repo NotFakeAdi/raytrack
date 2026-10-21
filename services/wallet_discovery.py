@@ -413,15 +413,28 @@ def _entries(chain: str, wallets: list) -> list:
     """
     if not wallets:
         return []
+    from audit.cardkit import cap_fits
     marks = ",".join("?" for _ in wallets)
-    return engine.query(
+    rows = engine.query(
         f"SELECT o.wallet, o.token, o.observed_at AS entry_ts, "
-        f"a.trigger_mcap AS entry_mcap, tk.first_seen AS token_first_ts "
+        f"a.trigger_mcap AS entry_mcap, tk.first_seen AS token_first_ts, "
+        f"(SELECT MAX(w.buy_usd) FROM alert_wallets w "
+        f" WHERE w.alert_id = o.alert_id) AS alert_buy_usd "
         f"FROM wallet_observations o "
         f"LEFT JOIN alerts a ON a.id = o.alert_id "
         f"LEFT JOIN tokens tk ON tk.chain=o.chain AND tk.address=o.token "
         f"WHERE o.chain=? AND o.wallet IN ({marks}) "
         f"ORDER BY o.observed_at LIMIT 2000", (chain, *wallets)) or []
+    # A trigger cap that could not hold the alert's own largest buy is no
+    # entry valuation (`cardkit.cap_fits`, the rule `record_performance`
+    # and the boot repair hold an alert to): the legacy $Dacity alert kept
+    # its child token's $3.5k cap, and `features.entry` / `early.score`
+    # read its buyer as a $3.5k-cap early entrant (the review). Unknown
+    # instead -- the row still travels for its timing.
+    for r in rows:
+        if not cap_fits(r.get("entry_mcap"), r.pop("alert_buy_usd", None)):
+            r["entry_mcap"] = None
+    return rows
 
 
 def _assemble(wallet: str, obs: dict, entries: list, scores: dict,

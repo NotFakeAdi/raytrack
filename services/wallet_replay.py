@@ -18,12 +18,15 @@ One read per wallet card, three parts, every one from the STORE:
     sim        the follow simulator: a fixed stake on every PRICED buy at the
                wallet's own fill, selling the same SHARE of the bag the wallet
                sold at its fill, what is still held marked at the newest
-               stored price under 24h (the ledger's rule for unrealised). The
-               curve marks open bags at the last fill known at each moment.
+               stored price under 24h (the ledger's rule for unrealised), and
+               a bag with none counted at $0 -- the headline is then a
+               FLOOR, said "at least" (never left out: that biased it
+               upward). The curve and its drawdown mark open bags at the
+               last fill known at each moment -- said on the card.
                Everything it could not follow is COUNTED and said: unpriced
                buys and sells, transfers out, sells with nothing to mirror,
-               and tokens still held with no stored price (left out whole,
-               with their stake). No fees, no slippage, no delay -- said.
+               the wallet's crumbs sold after the follower left. No fees, no
+               slippage, no delay -- said.
 
 Nothing here runs on the event loop: `submit` runs the build in a small pool
 (`WORKERS` threads) and the route waits at most `WAIT_S` before answering
@@ -50,8 +53,10 @@ TOKENS_SHOWN = 40
 #: Candles one chart draws: a stored window is planned at <= 500, and a finer
 #: range read for it is bucketed down to this (highs and lows kept).
 CHART_CANDLES = 360
-#: Markers one chart draws (the largest trades first when there are more).
+#: Markers one chart draws (the largest trades first when there are more),
+#: and transfers out (the largest first); the rest are counted.
 MARKERS_MAX = 300
+MOVES_MAX = 120
 #: Points on the equity curve (thinned, the last kept; the figures are
 #: computed over every point).
 CURVE_MAX = 300
@@ -73,6 +78,12 @@ WAIT_S = 4.0
 #: A sell that leaves the wallet less than this share of what it held is a
 #: full exit (the exit classifier's crumbs rule, `trackprefs.EXIT_DUST`).
 EXIT_DUST = 0.001
+#: Everything the simulator could not follow, each counted and worded for
+#: itself in `_lines`.
+GAP_KEYS = ("unpriced_buys", "unpriced_sells", "transfers_out",
+            "sells_nothing_held", "sells_after_exit")
+#: Bags with no stored price named on the card (the rest are counted).
+UNVALUED_SHOWN = 12
 
 _LOCK = threading.Lock()
 _BASE: "OrderedDict[tuple, tuple]" = OrderedDict()
@@ -195,10 +206,19 @@ def _build_base(chain: str, addr: str, key: tuple) -> dict:
                 books[token] = {"events": events,
                                 "position": events[-1]["position"]}
     tokens = list(books)
-    market = WL.market_map(chain, tokens) if tokens else {}
-    syms = WL.symbols(chain, tokens) if tokens else {}
+    # CHUNKED BY `WL.MAX_TOKENS`, as `wallet_ledger.ledgers` is: each read
+    # keeps only its first MAX_TOKENS. Tokens are in first-trade order, so a
+    # 405-token wallet lost the NEWEST ones -- the ones most likely still
+    # held -- and they read "no stored price", no symbol, "no supply on
+    # record" (the review, 2026-10-21). An absent price is not a zero price.
+    market: dict = {}
+    syms: dict = {}
+    for i in range(0, len(tokens), WL.MAX_TOKENS):
+        part = tokens[i:i + WL.MAX_TOKENS]
+        market.update(WL.market_map(chain, part) or {})
+        syms.update(WL.symbols(chain, part) or {})
     base = {"chain": chain, "wallet": addr, "built_at": _now(),
-            "books": books, "market": market or {}, "symbols": syms or {},
+            "books": books, "market": market, "symbols": syms,
             "trades": len(trades), "truncated": bool(got.get("truncated")),
             "truncated_after_ts": got.get("truncated_after_ts"),
             "first_ts": trades[0]["ts"] if trades else None,
@@ -275,7 +295,7 @@ def chart(chain: str, addr: str, base: dict, token: str,
     market = base["market"]
     facts = {"first_buy_ts": p.first_entry_ts, "open": p.is_open,
              "last_event_ts": _last_ts(events), "last_sell_ts": p.last_exit_ts}
-    markers, moves, unpriced = [], [], 0
+    markers, moves = [], []
     for e in events:
         side = e["side"]
         if side == "transfer_out":
@@ -288,8 +308,6 @@ def chart(chain: str, addr: str, base: dict, token: str,
         before = e.get("qty_before") or 0.0
         share = ((before - e["qty_after"]) / before
                  if side == "sell" and before > 0 else None)
-        if price is None:
-            unpriced += 1
         markers.append({"ts": e["ts"], "side": side, "qty": e["qty"],
                         "usd": e.get("usd"), "price_usd": price,
                         "mcap_usd": m.get("mcap_usd"), "mcap_kind": m.get("kind"),
@@ -297,15 +315,28 @@ def chart(chain: str, addr: str, base: dict, token: str,
                         "share_sold": (round(min(1.0, share), 4)
                                        if share is not None else None),
                         "tx": tr.get("tx_hash")})
+    # Counted over what is DRAWN (the review: the cut drops unpriced markers
+    # first -- no USD sorts as 0 -- and the legend said "N unpriced on the
+    # time rail" over none). What the cut left off is counted per kind.
+    unpriced_all = sum(1 for x in markers if x["price_usd"] is None)
     dropped = 0
     if len(markers) > MARKERS_MAX:
         keep = sorted(markers, key=lambda x: -(x.get("usd") or 0))[:MARKERS_MAX]
         dropped = len(markers) - len(keep)
         markers = sorted(keep, key=lambda x: x["ts"] or 0)
+    unpriced = sum(1 for x in markers if x["price_usd"] is None)
+    # Transfers out are capped the same way (a distributor wallet's token
+    # drew thousands of diamonds): the largest kept, the rest counted.
+    moves_total = len(moves)
+    if moves_total > MOVES_MAX:
+        moves = sorted(sorted(moves, key=lambda x: -(x.get("qty") or 0))[:MOVES_MAX],
+                       key=lambda x: x["ts"] or 0)
 
     out = {"token": token, "symbol": base["symbols"].get(token),
            "markers": markers, "moves": moves, "unpriced": unpriced,
+           "unpriced_dropped": unpriced_all - unpriced,
            "markers_dropped": dropped,
+           "moves_total": moves_total, "moves_dropped": moves_total - len(moves),
            "avg_entry_usd": p.avg_entry_usd, "avg_exit_usd": p.avg_exit_usd,
            "open": p.is_open, "candles": [], "tf": None, "window": None,
            "coverage": None}
@@ -383,9 +414,13 @@ def _follow(events: list, stake: float) -> dict:
     in_trip = False
     trips: list = []
     steps: list = []
-    gaps = {"unpriced_buys": 0, "unpriced_sells": 0, "transfers_out": 0,
-            "sells_nothing_held": 0}
+    gaps = dict.fromkeys(GAP_KEYS, 0)
     buys = sells = 0
+    # The follower sold out on the wallet's exit (EXIT_DUST) and nothing was
+    # bought since: a later sell is the wallet's crumbs, not a sell "with no
+    # priced buy before it" (the review: buy, sell 99.95%, sell the last 50
+    # tokens was worded as if no priced buy had come before it).
+    exited = False
     for e in events:
         side, q, usd = e["side"], e.get("qty") or 0.0, e.get("usd")
         px = (usd / q) if (usd is not None and q) else None
@@ -397,6 +432,9 @@ def _follow(events: list, stake: float) -> dict:
             gaps["transfers_out"] += 1
             continue
         if side == "buy":
+            # Either way the wallet holds a bag again: a sell after an
+            # UNPRICED re-entry has no priced buy before it in this bag.
+            exited = False
             if px is None or px <= 0:
                 gaps["unpriced_buys"] += 1
                 continue
@@ -410,7 +448,8 @@ def _follow(events: list, stake: float) -> dict:
         elif side == "sell":
             before = e.get("qty_before") or 0.0
             if before <= 0 or qty <= 0:
-                gaps["sells_nothing_held"] += 1
+                gaps["sells_after_exit" if (exited and before > 0)
+                     else "sells_nothing_held"] += 1
                 continue
             if px is None or px <= 0:
                 gaps["unpriced_sells"] += 1
@@ -429,6 +468,7 @@ def _follow(events: list, stake: float) -> dict:
             sells += 1
             if share >= 1.0:
                 qty = cost = 0.0
+                exited = True
                 if in_trip:
                     trips.append(trip_proc - trip_cost)
                 trip_cost = trip_proc = 0.0
@@ -463,9 +503,8 @@ def simulate(base: dict, stake: float, now: int | None = None) -> dict:
     t = int(now or _now())
     stake = stake_of(stake)
     market, syms = base["market"], base["symbols"]
-    gaps = {"unpriced_buys": 0, "unpriced_sells": 0, "transfers_out": 0,
-            "sells_nothing_held": 0}
-    left_out, never_entered, included = [], 0, {}
+    gaps = dict.fromkeys(GAP_KEYS, 0)
+    unvalued, never_entered, included = [], 0, {}
     for token, b in base["books"].items():
         f = _follow(b["events"], stake)
         for k in gaps:
@@ -473,28 +512,31 @@ def simulate(base: dict, stake: float, now: int | None = None) -> dict:
         if not f["buys"]:
             never_entered += 1
             continue
-        mark = None
+        f["mark"] = None
         if f["qty"] > 0:
             m = market.get(token) or {}
             if m.get("usable") and m.get("price_usd"):
-                mark = float(m["price_usd"])
+                f["mark"] = float(m["price_usd"])
             else:
-                left_out.append({"token": token, "symbol": syms.get(token),
-                                 "staked": f["staked"], "buys": f["buys"],
-                                 "why": ("still held in the simulation; "
-                                         + _age_words(m.get("age")))})
-                continue
-        f["mark"] = mark
+                # NEVER dropped whole (the review, 2026-10-21): the bags no
+                # stored price reaches are mostly dead bags and rugs nothing
+                # samples, plus moon bags, and leaving them out biased every
+                # headline figure UPWARD -- a wallet that sold 99% for
+                # $9,900 got no simulation at all. Its realised P&L and its
+                # stake stay in; the bag the follower would still hold counts
+                # at $0, so the headline is a FLOOR and says "at least".
+                unvalued.append({"token": token, "symbol": syms.get(token),
+                                 "cost": round(f["cost"], 2),
+                                 "staked": round(f["staked"], 2),
+                                 "why": _age_words(m.get("age"))})
         included[token] = f
+    floor_cost = sum(x["cost"] for x in unvalued)
     if not included:
         return {"ok": True, "stake": stake, "state": "none",
-                "why": ("no token could be followed: "
-                        + ("no buy carried a price" if not left_out else
-                           "every token is still held with no stored price "
-                           "under 24h")),
-                "left_out": left_out, "gaps": gaps,
-                "never_entered": never_entered, "curve": [],
-                "lines": _lines(stake, gaps, left_out, never_entered, base)}
+                "why": "no token could be followed: no buy carried a price",
+                "gaps": gaps, "never_entered": never_entered, "curve": [],
+                "lines": _lines(stake, gaps, unvalued, floor_cost,
+                                never_entered, base)}
 
     # The curve: every followed event of every token in time order; open
     # bags marked at the last fill known for that token at that moment.
@@ -514,32 +556,49 @@ def simulate(base: dict, stake: float, now: int | None = None) -> dict:
                        "staked": round(sum(staked_by.values()), 2)})
     final = {}
     for tok, f in included.items():
-        final[tok] = f["realised"] + ((f["qty"] * f["mark"] - f["cost"])
-                                      if f["qty"] > 0 and f["mark"] else 0.0)
+        if f["qty"] <= 0:
+            final[tok] = f["realised"]
+        elif f["mark"]:
+            final[tok] = f["realised"] + f["qty"] * f["mark"] - f["cost"]
+        else:
+            # The open bag at $0: the floor (its cost is all lost).
+            final[tok] = f["realised"] - f["cost"]
     pnl_final = sum(final.values())
     staked = sum(f["staked"] for f in included.values())
+    floor = bool(unvalued)
     points.append({"ts": t, "pnl": round(pnl_final, 2), "staked": round(staked, 2),
-                   "mark": True})
+                   "mark": True, "floor": floor})
+    # Over the curve's points: each copied trade (open bags at their last
+    # fill) and now. A fall while a bag was held between two trades is not
+    # seen -- `_lines` says so on the card, and the tile is "at trades".
     peak, dd = 0.0, 0.0
     for p in points:
         peak = max(peak, p["pnl"])
         dd = max(dd, peak - p["pnl"])
     trips = [x for f in included.values() for x in f["trips"]]
     wins = sum(1 for x in trips if x > 0)
-    open_marked = sum(1 for f in included.values() if f["qty"] > 0)
+    open_marked = sum(1 for f in included.values() if f["qty"] > 0 and f["mark"])
     by_token = sorted(
         ({"token": tok, "symbol": syms.get(tok), "staked": round(f["staked"], 2),
           "pnl": round(final[tok], 2),
           "return_pct": (100.0 * final[tok] / f["staked"]) if f["staked"] else None,
-          "open": f["qty"] > 0} for tok, f in included.items()),
+          "open": f["qty"] > 0,
+          # Its open bag counted at $0: this row is a floor too.
+          "floor": f["qty"] > 0 and not f["mark"]} for tok, f in included.items()),
         key=lambda r: -r["pnl"])
     shown = (by_token if len(by_token) <= BY_TOKEN_SHOWN else
              by_token[:BY_TOKEN_SHOWN // 2] + by_token[-(BY_TOKEN_SHOWN // 2):])
+    unvalued.sort(key=lambda x: -x["cost"])
     return {
         "ok": True, "state": "ok", "stake": stake,
         "staked_usd": round(staked, 2), "pnl_usd": round(pnl_final, 2),
         "value_usd": round(staked + pnl_final, 2),
         "return_pct": (100.0 * pnl_final / staked) if staked else None,
+        # True when a bag the follower would still hold has no stored price:
+        # P&L, Return and Worth are then FLOORS ("at least").
+        "floor": floor,
+        "open_floor": len(unvalued), "floor_cost_usd": round(floor_cost, 2),
+        "unvalued": unvalued[:UNVALUED_SHOWN],
         "buys_followed": sum(f["buys"] for f in included.values()),
         "sells_followed": sum(f["sells"] for f in included.values()),
         "tokens_followed": len(included),
@@ -551,8 +610,8 @@ def simulate(base: dict, stake: float, now: int | None = None) -> dict:
         "max_drawdown_pct": (100.0 * dd / staked) if staked else None,
         "curve": _thin(points, CURVE_MAX), "points": len(points),
         "by_token": shown, "by_token_total": len(by_token),
-        "left_out": left_out, "gaps": gaps, "never_entered": never_entered,
-        "lines": _lines(stake, gaps, left_out, never_entered, base),
+        "gaps": gaps, "never_entered": never_entered,
+        "lines": _lines(stake, gaps, unvalued, floor_cost, never_entered, base),
         "price_usable_h": WL.PRICE_USABLE // 3600,
     }
 
@@ -561,15 +620,35 @@ def _n(k: int, one: str, many: str | None = None) -> str:
     return f"{k:,} {one if k == 1 else (many or one + 's')}"
 
 
-def _lines(stake: float, gaps: dict, left_out: list, never_entered: int,
-           base: dict) -> dict:
+def _money(v: float) -> str:
+    return f"${v:,.0f}" if abs(v) >= 1 or v == 0 else f"${v:,.2f}"
+
+
+def _lines(stake: float, gaps: dict, unvalued: list, floor_cost: float,
+           never_entered: int, base: dict) -> dict:
     """What the simulation IS and what it left out, in words -- one place,
     so the page never invents a caveat or drops one."""
     s = f"${stake:,.0f}" if stake >= 1 and stake == int(stake) else f"${stake:,.2f}"
     basis = (f"{s} on every priced buy at the wallet's own fill, the same share "
-             f"of the bag sold at each priced sell; what is still held is marked "
-             f"at the newest stored price (under 24h). No fees, slippage or "
+             f"of the bag sold at each priced sell; what the follower would "
+             f"still hold is marked at the newest stored price (under 24h), "
+             f"or counted at $0 when there is none. No fees, slippage or "
              f"delay are modelled.")
+    # The drawdown's basis (the review: "Max drawdown $0 ... peak to trough"
+    # sat under a chart whose stored candles fell 90% while the bag was
+    # held). The curve is valued only at copied trades and now.
+    drawdown = ("Measured at each copied trade and now. Between trades an open "
+                "bag is valued at its last fill, so a fall while it was held "
+                "is not seen.")
+    floor = None
+    if unvalued:
+        k = len(unvalued)
+        floor = (f"{_n(k, 'bag')} the follower would still hold "
+                 f"{'has' if k == 1 else 'have'} no stored price under 24h. "
+                 f"{'It counts' if k == 1 else 'They count'} at $0 "
+                 f"({_money(floor_cost)} of cost), so P&L, Return and Worth "
+                 f"are floors: at least what is shown.")
+        drawdown += " Bags with no stored price count at $0 at the end."
     out = []
     if gaps["unpriced_buys"]:
         out.append(f"{_n(gaps['unpriced_buys'], 'unpriced buy')} not copied")
@@ -581,11 +660,10 @@ def _lines(stake: float, gaps: dict, left_out: list, never_entered: int,
                    f"(tokens sent, not sold)")
     if gaps["sells_nothing_held"]:
         out.append(f"{_n(gaps['sells_nothing_held'], 'sell')} with nothing to "
-                   f"mirror (no priced buy before it)")
-    if left_out:
-        st = sum(x["staked"] for x in left_out)
-        out.append(f"{_n(len(left_out), 'token')} left out whole "
-                   f"(${st:,.0f} staked): still held, no stored price under 24h")
+                   f"mirror (no priced buy before it in that bag)")
+    if gaps["sells_after_exit"]:
+        out.append(f"{_n(gaps['sells_after_exit'], 'sell')} of the wallet's last "
+                   f"crumbs after the follower had already sold out")
     if never_entered:
         out.append(f"{_n(never_entered, 'token')} never entered (no priced buy)")
     if not base.get("transfers_read", True):
@@ -593,7 +671,8 @@ def _lines(stake: float, gaps: dict, left_out: list, never_entered: int,
     hist = (f"Over the {base['trades']:,} trades RayTrack recorded"
             + (" (the newest past the read limit are not in it)"
                if base.get("truncated") else "") + ".")
-    return {"basis": basis, "left_out": out, "history": hist}
+    return {"basis": basis, "left_out": out, "history": hist,
+            "drawdown": drawdown, "floor": floor}
 
 
 # ------------------------------------------------------------- the view --

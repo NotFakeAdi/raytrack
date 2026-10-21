@@ -5704,6 +5704,13 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
   background: var(--raise); border: 1px solid var(--line); box-shadow: var(--shadow-pop);
   font-size: var(--fs-sm); color: var(--dim); }
 .wr-state[data-state="fetching"] { border-color: var(--info-line); }
+/* Beside drawn candles the note sits under the chart, never over it. */
+.wr-state.wr-state-under { position: static; transform: none; width: auto; max-width: none;
+  margin: var(--sp-2) 0 0; box-shadow: none; background: var(--panel-2); }
+/* The part of the window a clipped read did not draw: shaded and said. */
+.wr-clip > rect { fill: var(--well); fill-opacity: 0.7; }
+.wr-clip > line { stroke: var(--line-strong); stroke-width: 1; stroke-dasharray: 3 3; }
+.wr-clip > text { fill: var(--muted); font-size: var(--fs-xs); }
 .wr-spin { flex: none; width: 12px; height: 12px; border-radius: 50%; border: 2px solid var(--info);
   border-top-color: transparent; animation: wr-spin 0.9s linear infinite; }
 .wr-legend { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1) var(--sp-4);
@@ -5741,6 +5748,9 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
 .wr-v { font-size: var(--fs-num); font-weight: var(--fw-bold); color: var(--text); line-height: var(--lh-tight);
   font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); white-space: nowrap; }
 .wr-kpi-lead .wr-v { font-size: var(--fs-num-lg); }
+/* "at least": a floor (a bag with no stored price counted at $0). */
+.wr-vrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-1h); min-width: 0; }
+.wr-atl { font-size: var(--fs-label); font-weight: var(--fw-semibold); color: var(--warn); white-space: nowrap; }
 .wr-v.up { color: var(--up); }
 .wr-v.down { color: var(--down); }
 .wr-b { font-size: var(--fs-xs); color: var(--muted); line-height: 1.4; }
@@ -5778,6 +5788,8 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
 .wr-gaps { margin-top: var(--sp-4); font-size: var(--fs-xs); color: var(--muted); line-height: var(--lh-base); }
 .wr-gaps > p { margin: 0 0 var(--sp-1); }
 .wr-gaps b { color: var(--dim); font-weight: var(--fw-semibold); }
+.wr-gaps > .wr-gaps-floor { color: var(--dim); }
+.wr-gaps > .wr-gaps-floor > b { color: var(--warn); }
 @container wr (max-width: 640px) {
   .wr-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .wr-best { grid-template-columns: minmax(0, 1fr); }

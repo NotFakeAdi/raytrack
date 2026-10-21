@@ -61,8 +61,12 @@ interface ChartData {
   clipped_from?: number | null;
   markers: Marker[];
   moves: { ts: number; qty: number; internal: boolean }[];
+  /** Unpriced markers DRAWN (on the time rail), and those the cut left off. */
   unpriced: number;
+  unpriced_dropped?: number;
   markers_dropped: number;
+  moves_total?: number;
+  moves_dropped?: number;
   avg_entry_usd: number | null;
   avg_exit_usd: number | null;
   open: boolean;
@@ -80,6 +84,11 @@ interface SimData {
   pnl_usd?: number;
   value_usd?: number;
   return_pct?: number | null;
+  /** A bag the follower would still hold has no stored price and counts at
+   *  $0: P&L, Return and Worth are FLOORS, said "at least". */
+  floor?: boolean;
+  open_floor?: number;
+  floor_cost_usd?: number;
   buys_followed?: number;
   tokens_followed?: number;
   closed?: number;
@@ -88,11 +97,12 @@ interface SimData {
   open_marked?: number;
   max_drawdown_usd?: number;
   max_drawdown_pct?: number | null;
-  curve: { ts: number; pnl: number; staked: number; mark?: boolean }[];
+  curve: { ts: number; pnl: number; staked: number; mark?: boolean; floor?: boolean }[];
   by_token?: { token: string; symbol: string | null; staked: number; pnl: number;
-               return_pct: number | null; open: boolean }[];
+               return_pct: number | null; open: boolean; floor?: boolean }[];
   by_token_total?: number;
-  lines: { basis: string; left_out: string[]; history: string };
+  lines: { basis: string; left_out: string[]; history: string;
+           drawdown?: string; floor?: string | null };
 }
 
 interface Replay {
@@ -141,6 +151,19 @@ function whenWords(ts: number): string {
     month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+function dateWords(ts: number): string {
+  return new Date(ts * 1000).toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+/** While a chart's candles are being fetched the card asks again -- every
+ *  20s at first, slower each time the answer comes back unchanged, and not
+ *  at all after POLL_GIVE_UP unchanged answers (the review: a refused fetch
+ *  is retried for 30 minutes, and every answer past BASE_TTL rebuilt the
+ *  wallet's whole replay in the pool, every 90s, for as long as the tab
+ *  stayed open). */
+const POLL_BACKOFF_S = [20, 40, 80, 160, 300];
+const POLL_GIVE_UP = 10;
+
 function ticks(lo: number, hi: number, n: number): number[] {
   if (!(hi > lo)) return [lo];
   return Array.from({ length: n }, (_, i) => lo + ((hi - lo) * i) / (n - 1));
@@ -148,7 +171,7 @@ function ticks(lo: number, hi: number, n: number): number[] {
 
 // ----------------------------------------------------------- the chart --
 
-function PriceChart({ c, width }: { c: ChartData; width: number }) {
+function PriceChart({ c, width, stalled }: { c: ChartData; width: number; stalled: boolean }) {
   const [hover, setHover] = useState<{ x: number; y: number; m?: Marker; k?: number } | null>(null);
   const phone = width < 560;
   const W = Math.max(280, width);
@@ -244,6 +267,30 @@ function PriceChart({ c, width }: { c: ChartData; width: number }) {
     ? { when: whenWords(cd[0]), o: cd[1], h: cd[2], l: cd[3], cl: cd[4] }
     : null;
   const lastC = candles[candles.length - 1];
+  // A finer stored range holds more candles than one read draws, so the
+  // read starts late (`clipped_from`): the window before it is SHADED and
+  // said, never left as blank chart under the opening buys (the review).
+  const clipX = c.clipped_from != null && c.clipped_from > geo.x0
+    ? Math.min(W - pad.r, px(c.clipped_from)) : null;
+  // What the drawn candles span, for a note that says "part of the window".
+  const drawn = candles.length
+    ? `${dateWords(candles[0][0])} to ${dateWords(lastC[0] + step)}` : null;
+  const note = c.state === "ok" ? null
+    : c.state === "fetching"
+      ? (c.candles.length
+        ? "More candles for this window are being fetched in the background (GeckoTerminal)."
+        : "Candles for this window are being fetched in the background (GeckoTerminal); the trades sit at the wallet's own fill prices until they land.")
+        + (stalled ? " This card has stopped asking; open the page again to check." : "")
+      : c.state === "queue_full"
+        ? `Candles not queued: ${c.why ?? "the background list is full"}.`
+          + (c.candles.length ? " What is stored is drawn." : "")
+        : c.candles.length
+          // Candles ARE drawn: the note says how much of the window they
+          // cover, never "No candles" over a chart full of them.
+          ? `Stored candles cover only ${drawn} of this window${c.why ? ` (${c.why})` : ""}. `
+            + "Outside that the trades sit at their own fill prices."
+          : `No candles${c.why ? `: ${c.why}` : " are stored for this window"}. `
+            + "The trades sit at the wallet's own fill prices.";
 
   return (
     <div className="wr-chart" data-has-candles={c.candles.length ? "" : undefined}>
@@ -290,6 +337,15 @@ function PriceChart({ c, width }: { c: ChartData; width: number }) {
           </text>
         ))}
         <line className="wr-rail-line" x1={pad.l} x2={W - pad.r} y1={railY} y2={railY} />
+        {clipX != null && clipX > pad.l + 1 && (
+          <g className="wr-clip">
+            <rect x={pad.l} y={pad.t} width={clipX - pad.l} height={railY - 18 - pad.t} />
+            <line x1={clipX} x2={clipX} y1={pad.t} y2={railY - 18} />
+            {clipX - pad.l > 90 && (
+              <text x={pad.l + 6} y={pad.t + 14}>earlier candles not drawn</text>
+            )}
+          </g>
+        )}
         <g className="wr-candles" key={`k${c.token}`}>
           {candles.map((k, i) => {
             const up = k[4] >= k[1];
@@ -354,15 +410,12 @@ function PriceChart({ c, width }: { c: ChartData; width: number }) {
         </g>
       </svg>
       {hover?.m && <MarkerTip m={hover.m} x={hover.x} y={hover.y} W={W} H={H} />}
-      {c.state !== "ok" && (
-        <p className="wr-state" data-state={c.state}>
-          {c.state === "fetching"
-            ? <><span className="wr-spin" aria-hidden="true" />{c.candles.length
-                ? "More candles for this window are being fetched in the background (GeckoTerminal)."
-                : "Candles for this window are being fetched in the background (GeckoTerminal); the trades sit at the wallet's own fill prices until they land."}</>
-            : c.state === "queue_full"
-              ? <>Candles not queued: {c.why}</>
-              : <>No candles{c.why ? `: ${c.why}` : " are stored for this window"}. The trades sit at the wallet's own fill prices.</>}
+      {note && (
+        // Over an EMPTY chart the note floats in it; beside drawn candles it
+        // sits under the chart, so it never covers them.
+        <p className={`wr-state${c.candles.length ? " wr-state-under" : ""}`} data-state={c.state}>
+          {c.state === "fetching" && !stalled && <span className="wr-spin" aria-hidden="true" />}
+          {note}
         </p>
       )}
     </div>
@@ -447,9 +500,11 @@ function EquityCurve({ s, width }: { s: SimData; width: number }) {
         {p ? (
           <>
             <b>{whenWords(p.ts)}</b>
-            <span>P&amp;L <i className={p.pnl >= 0 ? "up" : "down"}>{usd(p.pnl)}</i></span>
+            <span>P&amp;L{p.floor ? " at least" : ""} <i className={p.pnl >= 0 ? "up" : "down"}>{usd(p.pnl)}</i></span>
             <span>staked <i>{usd(p.staked)}</i></span>
-            {p.mark && <span>marked at the newest stored prices</span>}
+            {p.mark && <span>{p.floor
+              ? "marked at the newest stored prices; bags with none at $0"
+              : "marked at the newest stored prices"}</span>}
           </>
         ) : (
           <><b>Follower P&amp;L over time</b><span>{num(pts.length)} points</span></>
@@ -499,6 +554,9 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
   const ret = s.return_pct ?? null;
   const best = s.by_token ?? [];
   const most = Math.max(1, ...best.map((b) => Math.abs(b.pnl)));
+  // A bag with no stored price counts at $0: the money tiles are floors.
+  const atLeast = s.floor ? <span className="wr-atl">at least</span> : null;
+  const stillOpen = (s.open_marked ?? 0) + (s.open_floor ?? 0);
   return (
     <div className="wr-sim">
       <div className="wr-sim-head">
@@ -523,13 +581,16 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
           <div className="wr-kpis">
             <div className="wr-kpi wr-kpi-lead">
               <span className="wr-k">Return</span>
-              <Ticker className={`wr-v ${ret == null ? "" : ret >= 0 ? "up" : "down"}`}
-                      value={ret} format={(v) => pct(v)} />
-              <span className="wr-b">{usd(s.pnl_usd)} on {usd(s.staked_usd)} staked</span>
+              <span className="wr-vrow">{atLeast}
+                <Ticker className={`wr-v ${ret == null ? "" : ret >= 0 ? "up" : "down"}`}
+                        value={ret} format={(v) => pct(v)} /></span>
+              <span className="wr-b">{usd(s.pnl_usd)} on {usd(s.staked_usd)} staked{s.open_floor
+                ? ` · ${num(s.open_floor)} bag${s.open_floor === 1 ? "" : "s"} with no price at $0` : ""}</span>
             </div>
             <div className="wr-kpi">
               <span className="wr-k">Worth now</span>
-              <Ticker className="wr-v" value={s.value_usd} format={(v) => usd(v)} />
+              <span className="wr-vrow">{atLeast}
+                <Ticker className="wr-v" value={s.value_usd} format={(v) => usd(v)} /></span>
               <span className="wr-b">{num(s.buys_followed)} buys copied · {num(s.tokens_followed)} tokens</span>
             </div>
             <div className="wr-kpi">
@@ -539,15 +600,16 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
                 : <span className="wr-v">—</span>}
               <span className="wr-b">{s.closed
                 ? `${num(s.wins)} of ${num(s.closed)} closed round trips`
-                : "no copied round trip has closed yet"}{s.open_marked ? ` · ${num(s.open_marked)} still open` : ""}</span>
+                : "no copied round trip has closed yet"}{stillOpen ? ` · ${num(stillOpen)} still open` : ""}</span>
             </div>
-            <div className="wr-kpi">
-              <span className="wr-k">Max drawdown</span>
+            <div className="wr-kpi" title={s.lines.drawdown}>
+              <span className="wr-k">Max drawdown at trades</span>
               <Ticker className={`wr-v${s.max_drawdown_usd != null && s.max_drawdown_usd > 0 ? " down" : ""}`}
                       value={s.max_drawdown_usd != null ? -s.max_drawdown_usd : null}
                       format={(v) => usd(v)} />
               <span className="wr-b">{s.max_drawdown_pct != null
-                ? `${s.max_drawdown_pct.toFixed(1)}% of all staked, peak to trough` : "peak to trough"}</span>
+                ? `${s.max_drawdown_pct.toFixed(1)}% of all staked; a fall between trades is not seen`
+                : "a fall between trades is not seen"}</span>
             </div>
           </div>
           <div className="wr-sim-body">
@@ -556,11 +618,15 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
               <ol className="wr-best" aria-label="What each token added">
                 {best.map((b) => (
                   <li key={b.token}>
-                    <span className="wr-best-sym">{symOf(b)}{b.open && <i title="still held: marked at the newest stored price">open</i>}</span>
+                    <span className="wr-best-sym">{symOf(b)}{b.floor
+                      ? <i title="the follower would still hold it; no stored price under 24h, so it counts at $0">no price</i>
+                      : b.open && <i title="still held: marked at the newest stored price">open</i>}</span>
                     <span className="wr-best-bar" data-side={b.pnl >= 0 ? "up" : "down"}>
                       <i style={{ transform: `scaleX(${Math.abs(b.pnl) / most})` }} />
                     </span>
-                    <b className={b.pnl >= 0 ? "up" : "down"}>{b.pnl >= 0 ? "+" : ""}{usd(b.pnl)}</b>
+                    <b className={b.pnl >= 0 ? "up" : "down"}
+                       title={b.floor ? "at least: its open bag counts at $0" : undefined}>
+                      {b.floor ? "≥ " : ""}{b.pnl >= 0 ? "+" : ""}{usd(b.pnl)}</b>
                   </li>
                 ))}
                 {s.by_token_total != null && s.by_token_total > best.length && (
@@ -572,7 +638,8 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
         </>
       )}
       <div className="wr-gaps">
-        <p>{s.lines.history}</p>
+        {s.lines.floor && <p className="wr-gaps-floor"><b>At least:</b> {s.lines.floor}</p>}
+        <p>{s.lines.history}{s.lines.drawdown && ok ? <> <b>Drawdown:</b> {s.lines.drawdown}</> : null}</p>
         {s.lines.left_out.length > 0 && (
           <p><b>Left out:</b> {s.lines.left_out.join(" · ")}.</p>
         )}
@@ -603,10 +670,23 @@ export function WalletReplay({ chain, address }: { chain: string; address: strin
   // the same read is asked again (a second reader of the same path speeds
   // the one clock; it is not a second request).
   useLive<unknown>(path, { interval: 2, skip: !computing });
-  const ch = live.data?.chart;
-  const waiting = !!ch && (ch.state === "fetching" || (ch.coverage !== "whole" && ch.state !== "unavailable"
-                                                       && ch.state !== "none"));
-  useLive<unknown>(path, { interval: 20, skip: !waiting });
+  const ch = live.data?.state === "ready" ? live.data.chart : null;
+  // Asked again ONLY while candles are on the want-list (fetching, or a
+  // full list that the next ask may get onto) -- never for "partial" /
+  // "unavailable" / "none", which no wait changes -- and backed off per
+  // unchanged answer, then stopped (POLL_BACKOFF_S).
+  const waiting = !!ch && (ch.state === "fetching" || ch.state === "queue_full");
+  const sig = ch ? `${path}#${live.data?.token}|${ch.state}|${ch.candles.length}|${ch.coverage}|${ch.tf}` : "";
+  const [same, setSame] = useState<{ sig: string; n: number }>({ sig: "", n: 0 });
+  // Each ANSWER counts once (`updatedAt` moves per fetch), not each render.
+  useEffect(() => {
+    if (!sig) return;
+    setSame((o) => (o.sig === sig ? { sig, n: o.n + 1 } : { sig, n: 0 }));
+  }, [live.updatedAt, sig]);
+  const unchanged = same.sig === sig ? same.n : 0;
+  const stalled = waiting && unchanged >= POLL_GIVE_UP;
+  const pollEvery = POLL_BACKOFF_S[Math.min(unchanged, POLL_BACKOFF_S.length - 1)];
+  useLive<unknown>(path, { interval: pollEvery, skip: !waiting || stalled });
   // A token or stake change keeps the last answer on screen until the new
   // one lands (it never drops to a skeleton between two answers).
   const last = useRef<Replay | null>(null);
@@ -675,15 +755,24 @@ export function WalletReplay({ chain, address }: { chain: string; address: strin
         )}
       </div>
       <div className="wr-box" ref={boxRef}>
-        {width > 0 && <PriceChart key={c.token} c={c} width={width} />}
+        {width > 0 && <PriceChart key={c.token} c={c} width={width} stalled={stalled} />}
       </div>
       <div className="wr-legend">
         <span><i className="wr-dot wr-buy" />Buy</span>
         <span><i className="wr-dot wr-sell" />Sell</span>
         <span>size = USD</span>
         {c.unpriced > 0 && <span>{num(c.unpriced)} unpriced on the time rail</span>}
-        {c.moves.length > 0 && <span><i className="wr-dot wr-moved" />{num(c.moves.length)} sent out</span>}
-        {c.markers_dropped > 0 && <span>the {num(c.markers.length)} largest trades drawn, {num(c.markers_dropped)} smaller left off</span>}
+        {c.moves.length > 0 && (
+          <span><i className="wr-dot wr-moved" />{num(c.moves_total ?? c.moves.length)} sent out{c.moves_dropped
+            ? ` (the ${num(c.moves.length)} largest drawn)` : ""}</span>
+        )}
+        {c.markers_dropped > 0 && (
+          <span>the {num(c.markers.length)} largest trades drawn, {num(c.markers_dropped)} smaller left off{c.unpriced_dropped
+            ? ` (${num(c.unpriced_dropped)} of them unpriced)` : ""}</span>
+        )}
+        {c.clipped_from != null && (
+          <span>candles from {dateWords(c.clipped_from)}: the earlier part of the window is not drawn</span>
+        )}
         {c.tf && <span className="wr-legend-src">{c.coverage === "part" ? "part of the window: " : ""}{c.tf} candles, GeckoTerminal, stored</span>}
       </div>
       <SimPanel s={r.sim} stakeText={stakeText} setStakeText={setStakeText} width={width} />

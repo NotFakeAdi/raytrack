@@ -875,19 +875,26 @@ def _market_context(tok: dict, at) -> list[str]:
     return out
 
 
-def _buy_market(tok: dict, price, ch: dict, *, context=()) -> str | None:
+def _buy_market(tok: dict, price, ch: dict, *, context=(),
+                floor: bool = False) -> str | None:
     """`📊 MC $109k · Liq $38.0k · avg entry MC $95k`: the cap at the buy's
     OWN price (price x supply) -- today's, said as "now", only for a buy
     with no price; the pool's liquidity when a reading carried it, never a
     default; and for BUY MORE the bag's average entry cap over its PRICED
     part (`avg_entry_after`). `context` (a full-tier card's token age and
     24h volume, `_market_context`) rides last, each tail only while the
-    line fits."""
+    line fits.
+
+    `floor` (`flows.usd_floor`): no average entry. The ledger costs a floor
+    leg at the stables alone, so the bag's cost -- and the entry cap made
+    from it -- is understated (review, 2026-10-21: the uPnL was already
+    left out for this reason, the avg entry beside it was not)."""
     mc = _mc_at(price, tok) if price else None
     now = tok.get("mcap") or None
     liq = f"Liq {_r_money(tok['liquidity'])}" if tok.get("liquidity") else None
     avg = (_mc_at(ch["avg_entry_after"], tok)
-           if ch.get("kind") == "add" and ch.get("avg_entry_after") else None)
+           if ch.get("kind") == "add" and ch.get("avg_entry_after")
+           and not floor else None)
     entry = f"avg entry MC {_r_money(avg)}" if avg else None
     if mc:
         return kit.with_tails(f"📊 MC {_r_money(mc)}", liq, entry,
@@ -918,9 +925,10 @@ def _buy_market(tok: dict, price, ch: dict, *, context=()) -> str | None:
 # `cardkit.size_tier` is the one decider (via `buy_tier`); the extra facts
 # are `services/alert_brief`'s stored, indexed, LIMITed reads, taken ONCE a
 # leg in one thread hop by `app.evaluate` before the per-room loop; the
-# judgement is `services/wallet_potential.potential` -- one verdict for
-# both alert paths, honest on thin history. A read that failed leaves its
-# row OUT: the card says less, never "none".
+# judgement is `services/wallet_potential.potential` -- the one verdict,
+# honest on thin history. Only THIS path (the tracked buy) is tiered: the
+# watch cards (`render.watch_alert`) do not grow yet. A read that failed
+# leaves its row OUT: the card says less, never "none".
 
 
 def verdict_dormant(v: dict | None) -> bool:
@@ -1046,11 +1054,38 @@ def _roster_row(v: dict | None) -> str | None:
     return None
 
 
-def _dormant_now(v: dict | None, brief: dict | None) -> bool:
-    """Is this buy a waking? The stored verdict says DORMANT, or the
-    wallet's recorded trades do (`dormancy.assess`, its own rhythm)."""
+def _waking(v: dict | None, brief: dict | None) -> bool:
+    """Is THIS buy a waking -- the box led by `Silent`, and `potential` told
+    the wallet is dormant? Only when the STORED verdict says DORMANT, and
+    the recorded trades do not show the wallet already awake.
+
+    Never from the brief alone (review, 2026-10-21): its gap is measured
+    over RayTrack's RECORDED trades (webhook legs, history reads), so a hole
+    in our coverage -- the Helius quota stop of 2026-10-14, a stretch before
+    tracking -- printed "Silent 3d · usually 6h · dormancy verified" on an
+    ACTIVE wallet. Unknown history is not zero history.
+
+    And never over a recorded trade that refutes it: a stored DORMANT
+    outlives the waking until the verdict clock refreshes, and "Silent 12m
+    · usually 3d" led the card of a wallet that traded 12 minutes earlier.
+    A recorded trade is evidence where a missing one is not, so the waking
+    needs the recorded silence to be one too: longer than
+    `wallet_quality.ACTIVE_DAYS` (the stored state's own ACTIVE window --
+    a wallet that traded inside it is ACTIVE whatever its label), and, on a
+    rhythm long enough to judge, dormant against it. Thin history has no
+    rhythm to refute anything: the stored word stands, "unverified"."""
+    if not verdict_dormant(v):
+        return False
     a = (brief or {}).get("activity") or {}
-    return verdict_dormant(v) or a.get("classification") == "dormant"
+    gap = a.get("gap_sec")
+    if gap is None:
+        # Trades not read, or none stored before this buy: nothing recorded
+        # refutes the stored verdict.
+        return True
+    from services import wallet_quality as WQ
+    if gap < WQ.ACTIVE_DAYS * WQ.DAY:
+        return False
+    return bool(a.get("thin")) or a.get("classification") == "dormant"
 
 
 def _activity_row(brief: dict | None, v: dict | None) -> str | None:
@@ -1058,14 +1093,17 @@ def _activity_row(brief: dict | None, v: dict | None) -> str | None:
     its RECORDED trades (`alert_brief.activity`; only what RayTrack stored,
     so "no trade during the gap" is never said from it).
 
-    A waking wallet (dormant care, owner 2026-10-21): `Silent 41d · usually
+    A waking (`_waking`: the STORED verdict says DORMANT and the recorded
+    silence agrees -- dormant care, owner 2026-10-21): `Silent 41d · usually
     6d · dormancy verified` (`· verified · woke 2x` when it has woken
     before) -- `dormancy.verdict_for`'s word, the ONE vocabulary; on THIN
     history (fewer than MIN_GAPS prior gaps, or under a week visible)
     "dormancy unverified · thin history, N prior gaps" -- missing evidence
     is low confidence, never "not dormant for it". Prior wake-ups only when
-    stored (watch EVENTS, never rooms). Any other wallet: `Activity last
-    recorded trade 5h before this buy`. Trades not read: no row."""
+    stored (watch EVENTS, never rooms), "at least" when the read of them
+    hit its LIMIT. Any other wallet -- the brief's own gap is never a
+    waking on its own: `Activity last recorded trade 5h before this buy`.
+    Trades not read: no row."""
     b = brief or {}
     a = b.get("activity")
     if not a:
@@ -1079,17 +1117,22 @@ def _activity_row(brief: dict | None, v: dict | None) -> str | None:
     gap_w = _gap_words(gap)
     if not gap_w:
         return None
-    if not _dormant_now(v, b):
+    if not _waking(v, b):
         # RECORDED trades only (a tracked wallet's webhook legs and any
-        # history read): said as what RayTrack recorded.
+        # history read): said as what RayTrack recorded, never "verified".
         return _drow("Activity",
                      f"last recorded trade {gap_w} before this buy")
     # A waking: the `Silent` row, every tail only while the row fits
     # (alternatives longest first) -- the confidence word before the
     # wake-ups, so a tight row keeps what qualifies the claim.
     wakes = int(b.get("wakeups") or 0)
-    woke = ((f"woke {wakes}x before", f"woke {wakes}x") if wakes > 0
-            else None)
+    # The wake-ups come from the newest INTEL_LIMIT stored rows: a read
+    # that hit the LIMIT counted a floor, said as one (review, 2026-10-21:
+    # "woke 3x" printed over a capped read).
+    woke = (None if wakes <= 0 else
+            (f"woke at least {wakes}x before", f"woke {wakes}x+")
+            if b.get("wakeups_capped") else
+            (f"woke {wakes}x before", f"woke {wakes}x"))
     if a.get("thin"):
         n = int(a.get("gaps") or 0)
         gaps = f"{n} prior gap{'' if n == 1 else 's'}"
@@ -1199,6 +1242,38 @@ def _potential(v: dict | None, read_ok: bool, brief: dict | None,
                         "dormant": dormant})
 
 
+def _unsaid(reason: str | None, rows) -> str | None:
+    """A boxed card's 🧭 reason less what the box above it already SHOWS
+    (`rows`, the rows the boxes print). Review, 2026-10-21: "Record +$42.6k
+    realised · 61% of 44 won" sat directly above "🧭 Good wallet — proven
+    · +$42.6k realised · 61% of 44 won" -- the 🧠 line was dropped from
+    these tiers for exactly that repetition.
+
+    A part goes when a shown row carries it word for word (case aside:
+    "early buyer in 2 winners" is the `Early` row); the tracked-buy count
+    ("5 of 9 tracked buys reached 2x") when a Calls row is shown, and
+    "recent form weak" when the Form row leads with "weak over 90d" -- the
+    same fact in the box's words. The word itself always stays: nothing
+    left is the word alone."""
+    seen = [kit.visible(r).lower() for r in rows if r]
+    if not reason or not seen:
+        return reason
+    calls = any(s.startswith("calls ") for s in seen)
+    keep = []
+    for part in str(reason).split(" · "):
+        p = part.strip().lower()
+        if not p or any(p in s for s in seen):
+            continue
+        if calls and p.endswith("reached 2x"):
+            continue
+        if p.startswith("recent form ") and any(
+                s.startswith(f"form {p[len('recent form '):]} over")
+                for s in seen):
+            continue
+        keep.append(part.strip())
+    return " · ".join(keep) or None
+
+
 def _brain_line(word: str, reason: str | None) -> str:
     """`🧠 Good wallet · proven dormant · +$42.6k realised`: a standard
     buy's one line of judgement, the reason's parts added in order only
@@ -1299,14 +1374,18 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         None if usd_floor else _upnl_words(ch, tok))
     context = (_market_context(tok, ch.get("at") or (brief or {}).get("at"))
                if tier == "full" else ())
-    body = [sentence, holds, _buy_market(tok, price, ch, context=context),
+    body = [sentence, holds, _buy_market(tok, price, ch, context=context,
+                                         floor=usd_floor),
             # `note` (`trade_note`): why a BUY MORE fired -- "Heavy DCA ·
             # 3rd buy in 7d" is not something BUY MORE says on its own.
             f"💡 {kit.esc(note)}" if note else None]
     sections, verdict_html = [], None
     if tier != "compact":
-        dormant = _dormant_now(v, brief)
-        word, reason = _potential(v, read_ok, brief, dormant)
+        # A waking only when the STORED verdict says so and the recorded
+        # silence agrees (`_waking`) -- never from RayTrack's own record of
+        # trades alone, which has holes.
+        waking = _waking(v, brief)
+        word, reason = _potential(v, read_ok, brief, waking)
         if not big:
             # Standard: the judgement as ONE body line from the row already
             # read -- no box, no new read. A failed verdict read is no line:
@@ -1316,19 +1395,21 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         else:
             # Detailed / full: the facts in a box, the judgement ONCE as the
             # 🧭 line (it IS standard's 🧠 line, with the calls and signals
-            # this card read -- said twice it is noise). A dormant wallet's
+            # this card read -- said twice it is noise). A waking wallet's
             # box LEADS with its silence (dormant care); otherwise the
             # record leads. At most SECTION_ROWS known rows, in this order.
             act = _activity_row(brief, v)
-            rows = ([act] if dormant else []) + [
+            rows = ([act] if waking else []) + [
                 _record_row(v), _form_row(v), _roster_row(v),
-                _calls_row(brief)] + ([] if dormant else [act]) + [
+                _calls_row(brief)] + ([] if waking else [act]) + [
                 _token_row(brief), _age_row(brief)]
-            sections.append(kit.detail_section("Wallet", *rows))
+            shown = [r for r in rows if r][:kit.SECTION_ROWS]
+            sections.append(kit.detail_section("Wallet", *shown))
             if tier == "full":
-                sections.append(kit.detail_section(
-                    "Signals", *_signal_rows(brief)[:4]))
-            verdict_html = kit.verdict_line(word, reason)
+                sig_rows = _signal_rows(brief)[:4][:kit.SECTION_ROWS]
+                shown += sig_rows
+                sections.append(kit.detail_section("Signals", *sig_rows))
+            verdict_html = kit.verdict_line(word, _unsaid(reason, shown))
     # Line 1 carries the buy's size once it earns a bigger card ("🟢 BUY
     # $1.1k · $BOCCA") -- a known total only: an unpriced buy or a floor is
     # never a figure there.
@@ -1821,7 +1902,10 @@ def received_card(wallet: str, tok: dict, qty: float, kind: str,
         top=[_tracked_who(wallet, v, entry=False),
              _inbound_why(kind, recipients)],
         panel_html=kit.panel(kit.row("Got", kit.qty(qty, sym)), worth, sender),
-        foot=[kit.ca(mint),
+        # The receiving wallet's full address, tap to copy, like every
+        # tracked trade card's foot (owner, 2026-10-21: "Cant even copy
+        # buyers address but only meme ca"; review: this card was missed).
+        foot=[kit.ca(mint), kit.wallet_line(wallet),
               kit.meta(chain="solana", tx=sig,
                        dashboard=dashboard_url(wallet=wallet),
                        bits=[_late_words(at, "received")])],

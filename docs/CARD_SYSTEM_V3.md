@@ -821,7 +821,7 @@ UncleWhale swapped 4.67 SOL ($700) for 10.1M $BOCCA @ $0.0000694
 ▌Form quiet over 90d · lifetime proven
 ▌Roster on Good wallets · proven dormant
 ▌Calls 6 tracked buys · 2 reached 2x
-🧭 Good wallet — proven dormant · +$18.2k realised · 58% of 31 won
+🧭 Good wallet
 
 💊 $BOCCA | DS | GMGN | PH | BE | Tx | Dashboard
 BoCCa7sW1pQm3n8FzD2yTqk9XvR4LcJhUe6GtYb5pump
@@ -833,8 +833,19 @@ the brief and leaves its row out); a failed verdict read is "🧭 Not judged",
 never "no record"; thin history is "Too early to judge" / "dormancy
 unverified · thin history", never weak, bad or refuted; the dormancy word is
 `intel.dormancy.verdict_for`'s; prior wake-ups count watch EVENTS, never
-rooms; "1st buy on record", never "first buy"; a floor is "at least $X", no
-figure on line 1, no uPnL. Contract `cardkit.TRADE_DETAIL` with
+rooms, "at least" when the read of them hit its LIMIT; "1st buy on
+record", never "first buy"; a floor is "at least $X", no figure on line
+1, no uPnL, no avg entry. The review's rules (2026-10-21): a waking (the
+`Silent` row leading, dormancy handed to the verdict) needs the STORED
+verdict DORMANT and a recorded silence that agrees (`alerts._waking`:
+longer than `ACTIVE_DAYS`, dormant against a rhythm long enough to
+judge) -- RayTrack's recorded trades alone have holes, and a stale
+DORMANT outlives the waking; the 🧭 reason leaves out what the box
+above shows (`alerts._unsaid`), so the example's line is the word
+alone; the Calls read is the newest 20, "last 20 tracked buys" when
+full; no verdict row is "not assessed yet", never "no record".
+Contract `cardkit.TRADE_DETAIL` (22 lines: the largest full BUY MORE is
+21) with
 `_trade_problems(detail=True)`; fixtures `5A Tracked wallets · size tiers`.
 Tests: `test_owner_tracked_buy_cards_grow_with_the_size_they_know`,
 `test_owner_tracked_buy_path_store_round_trips_per_tier`,

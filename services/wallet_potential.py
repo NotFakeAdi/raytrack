@@ -14,15 +14,17 @@ already read --
     ALERT_COLUMNS + `roster_label` + `roster_lapsed_at` /
     `roster_lapsed_why`), or None when the wallet was never assessed;
   * `calls`: the wallet's tracked buys, `tracked_performance.calls_summary`
-    -- {entries, priced, hit_2x, median_peak}; `tracked_performance.verdict`
-    is the ONE judgement over them;
+    -- {entries, priced, hit_2x, median_peak} plus `capped` when the read
+    stopped at its LIMIT (the newest N, a floor: "of its last 20");
+    `tracked_performance.verdict` is the ONE judgement over them;
   * `signals`: optional stored facts -- `early_winners` (an early buyer in N
     excavated winners, `winner_buyers`), `realised_usd` + `trades` (a
     realised figure the caller read elsewhere), `dormant` (dormancy evidence
     for THIS buy).
-Both alert paths reach it -- `alerts.py` (tracked) and `ai/enrich` (watch)
--- and `audit/` receives its output through the payload (audit imports no
-service).
+ONE caller today: the size-tiered tracked BUY card (`alerts.buy_card`, its
+🧠 / 🧭 line). The watch cards (`render.watch_alert`) are not tiered and do
+not read it (review, 2026-10-21: this said `ai/enrich` called it; nothing
+does). A watch card that grows reads it here, never a second verdict.
 
 THE ORDER (spec section 4), first match wins:
   1. On Good wallets and meeting the rule -> "Good wallet" + its roster
@@ -67,6 +69,10 @@ WATCH = "Worth watching"
 TOO_EARLY = "Too early to judge"
 #: Every word but step 5's, which is the record's own (`judge`'s label).
 WORDS = (GOOD, GOOD_LAPSED, POOR, NOT_A_TRADER, WATCH, TOO_EARLY)
+#: Why it is too early when no verdict row exists: the VERDICT is missing,
+#: not RayTrack's record of the wallet (the card beside it may show its
+#: recorded trades and tracked buys).
+NOT_ASSESSED = "not assessed yet"
 
 #: The evidence rungs a record must reach before it is judged at all -- the
 #: worth-watching floor (`wallet_roster.WATCH_FLOOR`), read from the ladder
@@ -166,8 +172,17 @@ def _calls_words(calls: dict | None) -> list[str]:
     if priced < 1:
         return []
     hits = int(c.get("hit_2x") or 0)
-    out = [f"{hits} of {priced} tracked buy{'' if priced == 1 else 's'} "
-           f"reached 2x"]
+    n = int(c.get("entries") or 0)
+    if c.get("capped") and n:
+        # Only the newest `n` were read: a floor, never "of 20" as if it
+        # were every tracked buy (review, 2026-10-21).
+        out = [f"{hits} of its last {n} tracked buys reached 2x"
+               if priced == n else
+               f"{hits} of {priced} priced in its last {n} tracked buys "
+               f"reached 2x"]
+    else:
+        out = [f"{hits} of {priced} tracked buy{'' if priced == 1 else 's'} "
+               f"reached 2x"]
     med = _num(c.get("median_peak"))
     word, _ = _tp.verdict(priced, hits, med)
     if word != "TOO_FEW" and med is not None:
@@ -179,12 +194,15 @@ def calls_line(calls: dict | None) -> str | None:
     """The card's Calls row text, "12 tracked buys · 5 reached 2x · median
     peak 1.8x", from `tracked_performance.calls_summary`. None with no
     tracked buy. The 2x count and the peak are over PRICED buys only (an
-    unpriced entry has no multiple, ever); a peak is "at least" (sampled)."""
+    unpriced entry has no multiple, ever); a peak is "at least" (sampled).
+    A read that stopped at its LIMIT (`capped`) is "last 20 tracked buys":
+    the newest 20, a floor, never the wallet's total."""
     c = calls or {}
     n = int(c.get("entries") or 0)
     if n < 1:
         return None
-    bits = [f"{n} tracked buy{'' if n == 1 else 's'}"]
+    bits = [f"last {n} tracked buys" if c.get("capped")
+            else f"{n} tracked buy{'' if n == 1 else 's'}"]
     priced = int(c.get("priced") or 0)
     if priced:
         bits.append(f"{int(c.get('hit_2x') or 0)} reached 2x")
@@ -284,10 +302,13 @@ def potential(verdict_row: dict | None, calls: dict | None = None,
                             + (f" on {n} trade{'' if n == 1 else 's'}"
                                if n else ""))
         # Last, why it is too early: how thin the record is (unless the
-        # realised clause already counted its trades) -- or that there is
-        # none. Tails drop it first when the line is full.
+        # realised clause already counted its trades) -- or that it was
+        # never assessed. NOT "no record in RayTrack yet" (review,
+        # 2026-10-21): the same card shows RayTrack's own records (its
+        # recorded trades, its tracked buys); what is missing is the
+        # verdict. Tails drop it first when the line is full.
         if not v:
-            lean.append("no record in RayTrack yet")
+            lean.append(NOT_ASSESSED)
         elif not mine:
             n = v.get("graded_positions")
             lean.append(f"{int(n)} closed trade{'' if int(n) == 1 else 's'} "
@@ -300,7 +321,7 @@ def potential(verdict_row: dict | None, calls: dict | None = None,
     word = _cap(_label(j.get("label")))
     if not word:
         # Measured, yet carrying neither quality: unknown is not bad.
-        return TOO_EARLY, _reason("not assessed yet")
+        return TOO_EARLY, _reason(NOT_ASSESSED)
     form = v.get("recent_form")
     # A record `judge` calls good with no roster row (between a rules change
     # and the next pass, or one the owner removed) wears its own label --

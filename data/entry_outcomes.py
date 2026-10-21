@@ -181,8 +181,9 @@ def newest(chain: str, wallet: str, limit: int = 20) -> list | None:
     `tracked_performance.calls_summary` counts -- the size-tiered buy card's
     Calls line (`services/alert_brief`, on the alert path). The index
     (ix_entryout_wallet: chain, wallet, entry_ts) answers the order and the
-    LIMIT stops it: never a whole busy wallet's rows. None when the read
-    failed, never [] (that is "no entries")."""
+    LIMIT stops it: never a whole busy wallet's rows -- so a full read is
+    the newest `limit`, a floor the card says as "last N". None when the
+    read failed, never [] (that is "no entries")."""
     chain = (chain or "solana").lower()
     return engine.query(
         "SELECT token, entry_ts, entry_mcap_usd, peak_multiple FROM "

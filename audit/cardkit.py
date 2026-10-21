@@ -129,11 +129,22 @@ TRADE = Budget("trade", 10, 900, 0, 0, True)
 #                 trade skeleton plus up to two titled sections (no emoji
 #                 inside, `Label value` rows) and ONE 🧭 verdict line before
 #                 the foot (`_trade_problems(detail=True)`);
-#   DETAIL        a watch card at detailed / full (or any dormant buy): TOP,
-#                 the PANEL, up to two titled sections, the 🧭 line, FOOT
-#                 (`_detail_problems`).
+#   DETAIL        the CONTRACT for a v3 (watch) card that grows the same
+#                 way: TOP, the PANEL, up to two titled sections, the 🧭
+#                 line, FOOT (`_detail_problems`). NO renderer builds one
+#                 yet -- the watch cards are untiered (review, 2026-10-21:
+#                 this said "a watch card at detailed / full", which no code
+#                 does); the tests hold the contract so the first that does
+#                 is measured from its first card.
 # Still no fold on an alert (the owner rejected folds, .185).
-TRADE_DETAIL = Budget("trade_detail", 20, 1500, 2, 0)
+#
+# TRADE_DETAIL's 22 lines are the largest card `buy_card` can build: a full
+# BUY MORE (head, 👤, sentence, ✊, 📊, 💡) + a 5-row Wallet box and a
+# 3-row Signals box, each with its title, + 🧭 + 💊, CA, Wallet, ⏱ late
+# = 21 (review, 2026-10-21: 20 logged "[card budget] buy_card: 21 lines >
+# 20" and raised under strict mode); one to spare, measured by the fixture
+# "tracked buy more tier · full, late, with its 💡 note".
+TRADE_DETAIL = Budget("trade_detail", 22, 1500, 2, 0)
 DETAIL = Budget("detail", 20, 1500, 3, 0)
 
 #: Every budget by its name -- the ONE map the fixtures' skeleton check and
@@ -159,42 +170,24 @@ SIZE_TIERS = ("compact", "standard", "detailed", "full")
 _SIZE_RANK = {t: i for i, t in enumerate(SIZE_TIERS)}
 
 
-def _size_bars(bars) -> tuple:
-    """(standard, detailed, full) from a caller's own three bars, or the
-    defaults when none are given or they are not three ascending positive
-    numbers -- a malformed setting never moves a card off its size."""
-    if bars is None:
-        return SIZE_STANDARD, SIZE_DETAILED, SIZE_FULL
-    try:
-        got = tuple(float(b) for b in bars)
-    except (TypeError, ValueError):
-        return SIZE_STANDARD, SIZE_DETAILED, SIZE_FULL
-    if (len(got) != 3 or any(not (b > 0 and b != float("inf")) for b in got)
-            or not got[0] <= got[1] <= got[2]):
-        return SIZE_STANDARD, SIZE_DETAILED, SIZE_FULL
-    return got
-
-
-def size_tier(usd, *, floor: bool = False, dormant: bool = False,
-              bars=None, enabled: bool = True) -> str:
+def size_tier(usd, *, floor: bool = False, dormant: bool = False) -> str:
     """How much card a buy earns: "compact" (under SIZE_STANDARD, today's
     card exactly), "standard" ($500-999), "detailed" ($1k-4,999) or "full"
     ($5k+).
 
     The size must be KNOWN to earn a tier: an unpriced buy (None, never $0)
-    and a FLOOR (`floor=True` -- `buyUsdIsFloor`, a stablecoin floor basis:
-    "at least $X" is not $X) are "compact". `dormant=True` (dormancy
-    evidence for THIS buy) lifts the tier to at least "detailed" -- the
-    owner's "I want my dormant wallets to be handled with care" -- and never
-    lowers one. `bars` is an optional (standard, detailed, full) of the
-    caller's own, so a room's custom bars use this same decider; and
-    `enabled=False` (the room left the bigger cards unticked -- owner,
-    2026-10-21: "If I tick the box it does as directed if I dont tick, it
-    just doesn't") is "compact" whatever the size or dormancy, so both
-    alert paths read the tick through this one function."""
-    if not enabled:
-        return "compact"
-    std, det, full = _size_bars(bars)
+    and a FLOOR (`floor=True` -- `flows.usd_floor`: the SOL side unpriced,
+    the stables summed alone; "at least $X" is not $X) are "compact".
+    `dormant=True` (the stored verdict says DORMANT, `alerts.buy_tier`)
+    lifts the tier to at least "detailed" -- the owner's "I want my dormant
+    wallets to be handled with care" -- and never lowers one.
+
+    ONE caller: the tracked buy card (`alerts.buy_tier`). No room setting
+    moves these bars or turns the bigger cards off -- the `bars=` /
+    `enabled=` parameters that claimed one were removed (review,
+    2026-10-21: nothing passed them; the "tick the box" quote they cited
+    is the Track modal's, .493). The watch cards are not tiered yet."""
+    std, det, full = SIZE_STANDARD, SIZE_DETAILED, SIZE_FULL
     tier = "compact"
     try:
         v = None if usd is None or isinstance(usd, bool) else float(usd)

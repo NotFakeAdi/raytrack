@@ -154,7 +154,16 @@ trade body icon: a BUY MORE's `trade_note` logged a budget breach until
 ONCE (`alerts.read_verdict`: a failed read is not "no row") and runs
 `services/alert_brief.gather` in ONE `asyncio.to_thread` hop for detailed /
 full only -- never per room, never on the loop; a fixture builds the brief
-through `alert_brief.brief_from` over production row shapes.
+through `alert_brief.brief_from` over production row shapes. The review's
+rules (2026-10-21, `test_review_tiered_*`): the brief's gap is RECORDED
+trades only, so it never makes a waking alone -- `alerts._waking` needs the
+STORED verdict DORMANT and a recorded silence that agrees (a stale DORMANT
+led "Silent 12m"); a LIMITed read is a floor ("last 20 tracked buys",
+"woke at least 3x"); no verdict row is "not assessed yet"; the 🧭 reason
+drops what the box shows (`_unsaid`); a floor has no avg entry either;
+`received_card` carries the Wallet `<code>` line too. Only the tracked BUY
+card is tiered: the watch cards are not (LIMITATION), and `DETAIL` is a
+contract no renderer builds yet.
 
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local

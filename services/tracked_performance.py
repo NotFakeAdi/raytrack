@@ -148,9 +148,10 @@ def _median(xs: list) -> float | None:
 def calls_summary(rows: list) -> dict:
     """{entries, priced, hit_2x, median_peak} over ONE wallet's tracked
     entries (`tracked_entry_outcomes` rows) -- the counts `verdict` judges,
-    for this page (`_wallets`) and for an alert card's Calls line and its
-    potential verdict (`services/wallet_potential`), so the two never count
-    differently. Priced = a sampled peak on a CREDIBLE fill
+    for this page (`_wallets`, every entry) and for an alert card's Calls
+    line and its potential verdict (`services/wallet_potential`, the newest
+    `alert_brief.ENTRIES_LIMIT`, said as "last N" when the read was full),
+    so the two never count by different rules. Priced = a sampled peak on a CREDIBLE fill
     (`tracked_outcomes.credible_entry`: a fill whose own cap is under the
     floor has fictional multiples); the peak is "at least" (sampled)."""
     from services import tracked_outcomes as TO

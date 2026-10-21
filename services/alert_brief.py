@@ -31,9 +31,11 @@ from __future__ import annotations
 
 import time
 
-#: The wallet's newest tracked entries the Calls line counts
-#: (`tracked_performance.calls_summary`, the ONE count the Tracked
-#: performance page shares).
+#: The wallet's newest tracked entries the Calls line counts, through
+#: `tracked_performance.calls_summary` -- the count function the Tracked
+#: performance page uses, over the page's every entry but only these here.
+#: A read that returned the whole LIMIT is a FLOOR (`calls.capped`), said as
+#: "last 20 tracked buys", never "20 tracked buys" (review, 2026-10-21).
 ENTRIES_LIMIT = 20
 #: The wallet's newest prior trade times -- its own rhythm, for the
 #: dormancy comparison (`intel.dormancy.assess`: episodes, median gap).
@@ -182,7 +184,11 @@ def derive(name: str, raw, at: int) -> dict:
     with production-shaped rows)."""
     if name == "entries":
         from services import tracked_performance as TP
-        return {"calls": TP.calls_summary(raw or [])}
+        rows = list(raw or [])
+        # The newest ENTRIES_LIMIT only: a full read is not the wallet's
+        # every tracked buy, and the card must not print it as a total.
+        return {"calls": {**TP.calls_summary(rows),
+                          "capped": len(rows) >= ENTRIES_LIMIT}}
     if name == "trades":
         return {"activity": activity(raw or [], at)}
     if name == "facts":

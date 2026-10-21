@@ -175,6 +175,10 @@ async def lifespan(_: FastAPI):
     # Tokens page, 2026-10-15), re-filed from stored evidence. Once: a
     # schema_meta marker, bounded, in a thread; counts on /health.
     asyncio.create_task(_repair_chains_on_boot())
+    # Rows stored from a misread market cap ($Dacity, 2026-10-21: a child
+    # token's cap measured "3,919x"), re-marked from stored rows. Once:
+    # a schema_meta marker, paged and bounded, in a thread; counts on /health.
+    asyncio.create_task(_repair_misreads_on_boot())
     _alpha_worker = asyncio.create_task(wallet_alpha_worker())
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())
@@ -1569,6 +1573,19 @@ async def _repair_chains_on_boot(delay: float = 5.0) -> None:
                                 registry=watch.registry_chains())
     except Exception as e:                                   # noqa: BLE001
         print("[boot] chain repair failed", type(e).__name__, redact(e)[:120])
+
+
+async def _repair_misreads_on_boot(delay: float = 20.0) -> None:
+    """`data/misread_repair.run`, once per store, after the boot settles
+    (and after the chain repair has had its start). A thread: it pages the
+    alerts and trades by id and releases the store between pages; nothing
+    waits on it, and a failure costs the repair, never the boot."""
+    await asyncio.sleep(delay)
+    try:
+        from data import misread_repair
+        await asyncio.to_thread(misread_repair.run)
+    except Exception as e:                                   # noqa: BLE001
+        print("[boot] misread repair failed", type(e).__name__)
 
 
 async def _reclaim_store_space() -> None:
@@ -4278,6 +4295,11 @@ def _health_doc():
         # stored evidence, and what any writer re-filed since boot (which
         # should stay empty). Counts only -- never an address or a key.
         "chain_repair": _timed(_t, "chain_repair", _chain_repair),
+        # ROWS STORED FROM A MISREAD MARKET CAP ($Dacity, 2026-10-21: a
+        # pump.fun child's cap stored as the token's, "3,919x"). What the
+        # one-off boot repair re-marked per table. This process's counts
+        # only -- no store read, never an address.
+        "misread_repair": _timed(_t, "misread_repair", _misread_repair),
         "claude":      _timed(_t, "claude", _claude_health),
         "api":         _timed(_t, "api", _api_health),
         # v35 providers and the backfill queue. Configured-or-not and states
@@ -4512,6 +4534,16 @@ def _chain_repair() -> dict:
     try:
         from data import chain_repair as _cr
         return _cr.health()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
+def _misread_repair() -> dict:
+    """The boot-time misread repair for /health (`data/misread_repair.
+    health`): rows re-marked per table, from memory only."""
+    try:
+        from data import misread_repair as _mr
+        return _mr.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

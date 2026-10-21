@@ -43,6 +43,7 @@ import asyncio
 import time
 
 import personal
+from audit.cardkit import MIN_CREDIBLE_CAP_USD, cap_fits as _cap_fits
 from data import cursors, engine, entry_outcomes as EO
 from data import tracked_alerts as TA
 
@@ -574,19 +575,21 @@ def _rung_of(key) -> int | None:
 BASE_BEFORE = 600
 BASE_AFTER = 120
 BASE_DISAGREE = 1.5
-#: A buy whose OWN price implies a market cap under this is not a credible
-#: fill (owner, 2026-10-20: "Best peak 213371x $SAPLING"): even a pump.fun
-#: launch curve starts at several thousand dollars, so a cap of a few
-#: dollars is a dust-priced or mis-sized leg, and every multiple counted
-#: from it is fiction. No multiple is claimed from such a fill.
-MIN_CREDIBLE_ENTRY_MC = 1000.0
+#: A buy whose OWN price implies a market cap under the floor is not a
+#: credible fill (owner, 2026-10-20: "Best peak 213371x $SAPLING"): a cap
+#: of a few dollars is a dust-priced or mis-sized leg, and every multiple
+#: counted from it is fiction. No multiple is claimed from such a fill.
+#: The floor is `cardkit.MIN_CREDIBLE_CAP_USD` and the rule `cap_fits` --
+#: ONE rule for every place a multiple is measured (owner, 2026-10-21,
+#: $Dacity), never a second constant here.
 
 
 def credible_entry(r: dict) -> bool:
-    """False when the entry's own cap is KNOWN and under the floor; an
-    unknown cap is not judged (unknown is not implausible)."""
+    """False when the entry's own cap is KNOWN and fails `cap_fits` (or is
+    a stored zero); an unknown cap is not judged (unknown is not
+    implausible)."""
     mc = _num(r.get("entry_mcap_usd"))
-    return mc is None or mc >= MIN_CREDIBLE_ENTRY_MC
+    return mc is None or (mc > 0 and _cap_fits(mc))
 
 
 def _base(r: dict, near: list) -> tuple:
@@ -605,7 +608,7 @@ def _base(r: dict, near: list) -> tuple:
 
 
 def _credible_base(r: dict, near: list) -> tuple:
-    """`_base`, except that a fill under MIN_CREDIBLE_ENTRY_MC with no market
+    """`_base`, except that a fill under MIN_CREDIBLE_CAP_USD with no market
     reading to count from gives NO base: no multiple, never one of 213,371x."""
     entry, off = _base(r, near)
     if off is None and not credible_entry(r):
@@ -671,7 +674,7 @@ def _fold(r: dict, new: list, near: list | None = None) -> dict:
         unknown.pop("multiple", None)
     elif _num(r.get("entry_price_usd")):
         unknown["multiple"] = ("the buy's own price implies a market cap under "
-                               f"${MIN_CREDIBLE_ENTRY_MC:,.0f} -- not a credible "
+                               f"${MIN_CREDIBLE_CAP_USD:,.0f} -- not a credible "
                                "fill, so no multiple is claimed")
     else:
         unknown["multiple"] = ("the entry was not priced, so no multiple is "

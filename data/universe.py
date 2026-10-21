@@ -23,6 +23,8 @@ preferences:
 """
 from __future__ import annotations
 
+from audit.cardkit import cap_fits
+
 from . import engine
 from data import repo as _repo
 from .repo import safe, _now
@@ -366,6 +368,10 @@ def open_watch(chain: str, token: str, *, reason: str, symbol=None,
     tok = norm_address(chain, token)
     if not tok or reason not in WATCH_REASONS:
         return None
+    # Under the one floor no reading is any token's cap (`cardkit.cap_fits`;
+    # $Dacity, owner 2026-10-21): it is never a baseline, unknown instead.
+    if not cap_fits(mc):
+        mc = None
     now = _now()
     engine.execute(
         "INSERT INTO token_watches(chain,token,symbol,reason,status,"
@@ -446,6 +452,11 @@ def join_watch(watch_id: int, chain: str, token: str, wallet: str, *,
         return
     t = int(ts or _now())
     buy = (side or "buy").lower() == "buy"
+    # A cap that could not be the token's at this buy (`cardkit.cap_fits`,
+    # the one rule) is never the wallet's entry: a misread `first_buy_mc`
+    # became a 3,919x for the evaluator ($Dacity, owner 2026-10-21).
+    if not cap_fits(mc, usd if buy else None):
+        mc = None
     engine.execute(
         "INSERT INTO token_watch_wallets(watch_id,chain,token,wallet,"
         "first_buy_ts,first_buy_usd,first_buy_mc,last_action_ts,last_action,"
@@ -511,6 +522,48 @@ def _refresh_watch_aggregate(watch_id: int, chain: str, token: str) -> None:
          int(watch_id)), write=True)
 
 
+#: The watch's OPENING tracked buy, joined (alias `w` = token_watches): ONE
+#: spelling for every reader that holds `first_mc` to it -- `update_market`
+#: and `misread_repair._watches`. (chain, token, wallet) is the table's key,
+#: so it joins at most one row.
+OPENING_JOIN = ("LEFT JOIN token_watch_wallets ow ON ow.chain=w.chain "
+                "AND ow.token=w.token AND ow.wallet=w.first_tracked_wallet")
+OPENING_COLS = ("ow.first_buy_usd AS opening_buy_usd, "
+                "ow.first_buy_mc AS opening_buy_mc")
+
+
+def baseline_from_opening_buy(w: dict) -> bool:
+    """Was this watch's `first_mc` read AT its opening tracked buy?
+
+    Yes for a watch a tracked buy OPENED (`open_watch` and `join_watch`
+    take that buy's one reading, and `first_tracked_wallet` is the opener),
+    and for any watch whose `first_mc` IS the opener's `first_buy_mc` --
+    the same reading (a /watch with no cap, filled by the first tracked
+    buy). NOT for a /watch or a scan that read its own cap: that cap is
+    from the moment the watch began, and the first tracked buy may come
+    hours later at another cap. The review: a /watch at $40k, a whale's
+    $25k buy at $800k, and the $40k baseline was refused against the $25k
+    buy -- a real 200x withdrawn. `w` carries `reason`, `first_mc` and
+    `opening_buy_mc` (`OPENING_COLS`)."""
+    if w.get("reason") == TRACKED_WALLET_BUY:
+        return True
+    base, own = w.get("first_mc"), w.get("opening_buy_mc")
+    if base is None or own is None:
+        return False
+    try:
+        return float(base) == float(own)
+    except (TypeError, ValueError):
+        return False
+
+
+def baseline_fits(w: dict) -> bool:
+    """`first_mc` held to the one rule (`cardkit.cap_fits`): against the
+    opening buy's size when it was read at that buy, otherwise the floor
+    alone. Unknown `first_mc` fits (nothing to contradict)."""
+    buy = w.get("opening_buy_usd") if baseline_from_opening_buy(w) else None
+    return cap_fits(w.get("first_mc"), buy)
+
+
 @safe(None)
 def update_market(watch_id: int, *, mc=None, liquidity=None, holders=None,
                   volume_24h=None) -> dict:
@@ -522,7 +575,11 @@ def update_market(watch_id: int, *, mc=None, liquidity=None, holders=None,
     against. A milestone announced from a fabricated baseline is the one
     mistake this whole table exists to avoid.
     """
-    w = engine.one("SELECT * FROM token_watches WHERE id=?", (int(watch_id),))
+    # With the opening buy's size and cap, from the same read (one keyed
+    # join): the baseline is held to it below -- when it was read there.
+    w = engine.one(
+        f"SELECT w.*, {OPENING_COLS} FROM token_watches w {OPENING_JOIN} "
+        "WHERE w.id=?", (int(watch_id),))
     if not w:
         return {}
     engine.execute(
@@ -535,6 +592,15 @@ def update_market(watch_id: int, *, mc=None, liquidity=None, holders=None,
         write=True)
     base, now_mc = w.get("first_mc"), (mc if mc is not None
                                        else w.get("latest_mc"))
+    # A baseline that could not be the token's cap at its opening buy
+    # (`cardkit.cap_fits`, the one rule) measures nothing: $Dacity's first
+    # MC was a pump.fun child's $3.5k, and the watch was stamped a 3,919x
+    # WINNER and excavated (owner, 2026-10-21). Unknown, never a milestone.
+    # Held to that buy ONLY when it was read at that buy (`baseline_fits`):
+    # a /watch at a $40k cap and a whale's $25k buy hours later at $800k are
+    # two events, and comparing them refused a real 200x (the review).
+    if base and not baseline_fits(w):
+        base = None
     multiple = (now_mc / base) if (base and now_mc and base > 0) else None
     reached = _milestone_for(multiple)
     out = {"multiple": multiple, "milestone": reached,

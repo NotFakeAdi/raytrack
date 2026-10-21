@@ -192,7 +192,11 @@ def significant(state: str, added, sold, entry, share=None) -> bool:
 
 
 def _market_move(alert_id: int, horizon: str) -> float | None:
-    """The measured market move at this horizon, or None. Never 0 for absent."""
+    """The measured market move at this horizon, or None. Never 0 for absent.
+
+    'ok' only: a `bad_baseline` row (the trigger cap could not hold the
+    alert's buy -- $Dacity's "▲ 3,919x since the alert", owner 2026-10-21)
+    has no move, and neither has an unreadable one."""
     row = engine.one(
         "SELECT pct_change, status FROM alert_performance WHERE alert_id=? "
         "AND horizon=?", (alert_id, horizon))

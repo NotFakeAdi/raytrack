@@ -365,17 +365,35 @@ def mult(m) -> str | None:
 #: (owner, 2026-10-21, $Dacity: "▲ 3,919x since the alert") was a reading
 #: off by thousands. One rule for every card that prints a cap beside a buy.
 CAP_MIN_BUY_MULTIPLE = 2.0
+#: And no reading under this is ANY token's market cap: even a pump.fun
+#: launch curve starts at several thousand dollars, so a cap of a few
+#: dollars is a dust-priced leg or another token's row (owner, 2026-10-20:
+#: "Best peak 213371x $SAPLING" -- this was `tracked_outcomes`'
+#: MIN_CREDIBLE_ENTRY_MC, absorbed here so there is ONE rule, not two).
+MIN_CREDIBLE_CAP_USD = 1000.0
 
 
-def cap_fits(cap, buy_usd) -> bool:
-    """Can `cap` be the token's market cap at a buy of `buy_usd`? Unknown
-    either side: True (nothing to contradict) -- a missing cap is handled
-    by its own caller as missing, never invented."""
+def cap_fits(cap, buy_usd=None) -> bool:
+    """Can `cap` be the token's market cap at a buy of `buy_usd`? A known
+    cap under MIN_CREDIBLE_CAP_USD never can; with a known buy, a cap under
+    CAP_MIN_BUY_MULTIPLE x the buy cannot either. Unknown cap (None, 0,
+    unreadable): True (nothing to contradict) -- a missing cap is handled
+    by its own caller as missing, never invented. Unknown buy: the floor
+    alone. Every place a multiple is measured from a stored cap asks this
+    ($Dacity, 2026-10-21: a child token's $3.5k cap became a 3,919x)."""
     try:
-        c, b = float(cap), float(buy_usd)
+        c = float(cap)
     except (TypeError, ValueError):
         return True
-    if c <= 0 or b <= 0:
+    if c <= 0:
+        return True
+    if c < MIN_CREDIBLE_CAP_USD:
+        return False
+    try:
+        b = float(buy_usd)
+    except (TypeError, ValueError):
+        return True
+    if b <= 0:
         return True
     return c >= CAP_MIN_BUY_MULTIPLE * b
 

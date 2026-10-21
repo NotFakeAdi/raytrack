@@ -3449,11 +3449,26 @@ def _market_rows(hit: dict) -> list:
     never has one, and a move under 5% is not news."""
     t = hit.get("token") or {}
     mc, liq = hit.get("mcap"), t.get("liquidity")
+    # A reading whose cap cannot be this token's at this buy is not shown
+    # at all -- not its cap, not the liquidity or the 24h move off the same
+    # row, and no "since you watched" from it ($Dacity, 2026-10-21: "BUY
+    # $1.6k · MC $2.8k · ▼ 100% since you watched · Liq $706k" was a child
+    # token's cap). The judge drops such a reading (`marketMisread`); the
+    # check here holds any hit that reaches a card without that judge.
+    # Worded as what the data shows -- the cap and the buy DISAGREE -- never
+    # which side is wrong: the buy can be the mis-sized one (the review). A
+    # cap under the floor is said as that, not as a misfit with the buy.
+    bad = hit.get("marketMisread") or {}
+    if bad or not cardkit.cap_fits(mc, hit.get("buyUsd")):
+        cap = bad.get("cap") if isinstance(bad, dict) and bad else mc
+        return [cardkit.row("MC", missing=(
+            "not shown · does not fit the buy" if cardkit.cap_fits(cap)
+            else f"under {money(cardkit.MIN_CREDIBLE_CAP_USD)}, not shown"))]
     day = (f"24h {cardkit.move(t['change24h'])}"
            if t.get("change24h") is not None else None)
     since = None
     started = hit.get("mcapAtWatch")
-    if started and mc:
+    if started and mc and cardkit.cap_fits(started):
         delta = (mc / started - 1) * 100
         if abs(delta) >= 5:
             since = f"{cardkit.move(delta)} since you watched"

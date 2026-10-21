@@ -5755,12 +5755,15 @@ def test_an_unnamed_token_is_never_printed_as_its_address():
         return C()
     try:
         blank = asyncio.run(enrich.token(client({}), M, fresh=True))
+        # Jupiter's rows carry their mint as `id` (the production payload);
+        # `_external_price` takes only the row for THIS mint ($Dacity).
         named = asyncio.run(enrich.token(
             client({"content": {"metadata": {"symbol": "REAL"}}},
-                   {"usdPrice": 0.5, "mcap": 5e8, "symbol": "OTHER"}),
+                   {"id": M, "usdPrice": 0.5, "mcap": 5e8, "symbol": "OTHER"}),
             M, fresh=True))
         indexed = asyncio.run(enrich.token(
-            client({}, {"usdPrice": 0.5, "mcap": 5e8, "symbol": "JUPI"}),
+            client({}, {"id": M, "usdPrice": 0.5, "mcap": 5e8,
+                        "symbol": "JUPI"}),
             M, fresh=True))
     finally:
         enrich._cache.pop(M, None)
@@ -40052,6 +40055,652 @@ def test_owner_a_cap_that_cannot_hold_its_own_buy_prints_no_multiple():
           "since the alert" in text), (True, True))
 
 
+# --- $Dacity (owner, 2026-10-21): a child token's cap read as the token's ---
+_DACITY = "nxPqZ4F7ux8Vph5NFu25rEP6Kx9Gr1U6Fmj36Rjpump"
+
+
+class _DacityResp:
+    def __init__(self, code, body):
+        self.status_code, self._body = code, body
+
+    def json(self):
+        return self._body
+
+
+class _DacityClient:
+    """An httpx-shaped client answering each index from a fixed body, so the
+    REAL market readers (`market_for`, `jupiter_market`, `gecko_market`) run
+    over production-shaped payloads. Anything unrouted is a 404."""
+
+    def __init__(self, routes):
+        self.routes, self.asked = routes, []
+
+    async def get(self, url, params=None, timeout=None, **_):
+        self.asked.append(url)
+        for key, (code, body) in self.routes.items():
+            if key in url:
+                return _DacityResp(code, body)
+        return _DacityResp(404, {})
+
+
+def _dacity_child_pair(i: int) -> dict:
+    """A pump.fun child launched AGAINST Dacity: Dacity is the QUOTE, and
+    the pair's priceUsd / marketCap are the child's (REI/Dacity pumpswap:
+    priceUsd 6.14e-6, marketCap $6,075 -- the report's numbers)."""
+    return {"chainId": "solana", "dexId": "pumpswap",
+            "pairAddress": f"ChildPair{i:02d}" + "p" * 30,
+            "baseToken": {"address": f"Child{i:02d}" + "c" * 33 + "pump",
+                          "symbol": "REI", "name": "REI"},
+            "quoteToken": {"address": _DACITY, "symbol": "Dacity",
+                           "name": "Dacity"},
+            "priceNative": "0.00043", "priceUsd": "0.00000614",
+            "liquidity": {"usd": 5200 - i}, "fdv": 6075, "marketCap": 6075,
+            "volume": {"h24": 900}, "priceChange": {"h24": -12.0}}
+
+
+_DACITY_JUP_CHILD = {"id": "Child00" + "c" * 33 + "pump", "symbol": "REI",
+                     "usdPrice": 0.00000614, "mcap": 6075.0, "fdv": 6075.0,
+                     "liquidity": 5200.0}
+_DACITY_JUP_SELF = {"id": _DACITY, "symbol": "Dacity", "usdPrice": 0.0142,
+                    "mcap": 14_200_000.0, "fdv": 14_200_000.0,
+                    "liquidity": 706_000.0}
+
+
+def _dacity_note(client, usd: float = 5000.0):
+    """`watch._note` for a $Dacity top-up over `client`: the market readers
+    are the real ones; only the Helius walk and the wallet cache are stubbed.
+    Returns the hit."""
+    import asyncio
+    from audit import market, watch
+    wallet = "AEtL29" + "w" * 34 + "U8Dk"
+    rec = {"at": 1, "labels": ["smart_money"], "claimed": False, "buys": 1,
+           "lastNote": 0, "pendingUsd": 0.0, "pendingBuys": 0}
+    watch._db["tokens"][_DACITY] = {"symbol": "Dacity", "chain": "solana",
+                                    "chats": {"7": {"at": 1, "until": 9e18}},
+                                    "alerted": {wallet: rec}}
+
+    async def _walk(*a, **k):
+        return None
+    saved = (watch.token_position, watch.store.get_wallet,
+             market._dex_cooldown_until)
+    watch.token_position = _walk
+    watch.store.get_wallet = lambda *a, **k: None
+    market._dex_cooldown_until = 0.0
+    market._cache.pop(_DACITY, None)
+    market._jup_tokens.pop(_DACITY, None)
+    try:
+        watch._hold(rec, usd, {"sig": "DacitySig1", "ts": 100,
+                               "qty": 350_000.0}, True)
+        return asyncio.run(watch._note(client, _DACITY, wallet))
+    finally:
+        (watch.token_position, watch.store.get_wallet,
+         market._dex_cooldown_until) = saved
+        watch._db["tokens"].pop(_DACITY, None)
+        market._cache.pop(_DACITY, None)
+        market._jup_tokens.pop(_DACITY, None)
+
+
+def test_owner_dacity_a_child_tokens_cap_never_reaches_the_watch_hit():
+    """Owner, 2026-10-21, $Dacity (a ~$14M token): "ADD $5.0k · Smart money"
+    then "Entry $5.0k · at $3.5k MC ... ▲ 3,919x since the alert", and "BUY
+    $1.6k · MC $2.8k · ▼ 100% since you watched · Liq $706k". Dacity is the
+    QUOTE of most of its pairs (pump.fun children launched against it), and
+    `_mcap`'s hand-written Jupiter fallback took the search's FIRST row with
+    no id check -- a child's cap. Now the watch path reads one index row
+    (`_market_reading`): a quote-side answer with no cap asks the other
+    indexes, Jupiter only by id; nothing plausible is "MC unavailable", never
+    the child's $6k; and a cap that cannot hold the buy drops the whole
+    reading and says "misread"."""
+    import inspect
+    import re
+    from audit import render, watch
+    check("the unguarded fallback is gone; all three judges read one helper",
+          (hasattr(watch, "_mcap"),
+           all("_market_reading(" in inspect.getsource(f)
+               for f in (watch._note, watch.judge, watch.judge_base))),
+          (False, True))
+
+    children = {"pairs": [_dacity_child_pair(i) for i in range(17)]}
+    client = _DacityClient({"dexscreener": (200, children),
+                            "jup.ag": (200, [_DACITY_JUP_CHILD,
+                                             _DACITY_JUP_SELF])})
+    hit = _dacity_note(client)
+    check("child pairs only: Jupiter answers by ID, so the hit is Dacity's own cap",
+          (hit["mcap"], hit["token"].get("source"), hit["marketMisread"]),
+          (14_200_000.0, "jupiter", None))
+    text = re.sub(r"<[^>]+>", "", render.watch_alert(hit))
+    check("and the card prints it, never a child's",
+          ("$14.2M" in text or "$14M" in text, "$6.1k" in text), (True, False))
+
+    client = _DacityClient({"dexscreener": (200, children),
+                            "jup.ag": (200, [_DACITY_JUP_CHILD])})
+    hit = _dacity_note(client)
+    check("a Jupiter search whose rows are all children gives NO cap "
+          "(the old fallback printed REI's $6,075)",
+          (hit["mcap"], hit["marketMisread"]), (None, None))
+    text = re.sub(r"<[^>]+>", "", render.watch_alert(hit))
+    check("and the card says the cap is unavailable",
+          ("MC unavailable" in text, "$6.1k" in text, "$6,075" in text),
+          (True, False, False))
+
+    wrong = dict(_dacity_child_pair(0), baseToken={"address": _DACITY,
+                                                   "symbol": "Dacity"},
+                 quoteToken={"address": "So11111111111111111111111111111111111111112",
+                             "symbol": "SOL"},
+                 marketCap=3500, fdv=3500, priceUsd="0.0000035",
+                 liquidity={"usd": 706_000})
+    client = _DacityClient({"dexscreener": (200, {"pairs": [wrong]}),
+                            "jup.ag": (200, [_DACITY_JUP_CHILD])})
+    hit = _dacity_note(client)
+    check("a cap that cannot hold a $5.0k buy, and no index with a plausible "
+          "one: the WHOLE reading is dropped and the rejection kept",
+          (hit["mcap"], hit["token"].get("liquidity"), hit["token"].get("price"),
+           (hit["marketMisread"] or {}).get("cap"),
+           (hit["marketMisread"] or {}).get("source")),
+          (None, None, None, 3500, "dexscreener"))
+    text = re.sub(r"<[^>]+>", "", render.watch_alert(hit))
+    # The review: worded as what the data shows -- the cap and the buy
+    # disagree -- never which side is wrong ("misread" blamed the cap).
+    check("the card says the cap does not fit the buy -- no $3.5k, no Liq "
+          "off that row",
+          ("MC not shown · does not fit the buy" in text, "misread" in text,
+           "$3.5k" in text, "$706k" in text),
+          (True, False, False, False))
+    floor = dict(hit, marketMisread={"source": "dexscreener", "cap": 600.0,
+                                     "buyUsd": None}, buyUsd=None)
+    text = re.sub(r"<[^>]+>", "", render.watch_alert(floor))
+    check("a cap under the floor is said as that, not as a misfit with a buy",
+          ("MC under $1.0k, not shown" in text, "fit the buy" in text),
+          (True, False))
+
+    _rv_store("dacity_misread_hit.db")
+    from data import engine, record
+    aid = record.watch_alert(hit, chat_id=-1, message_id=9)
+    row = engine.one("SELECT trigger_mcap, trigger_price, trigger_liquidity "
+                     "FROM alerts WHERE id=?", (aid,))
+    check("nothing from the misread row is stored as the alert's baseline",
+          (row["trigger_mcap"], row["trigger_price"], row["trigger_liquidity"]),
+          (None, None, None))
+    check("so no horizon is scheduled against it",
+          engine.scalar("SELECT COUNT(*) AS n FROM alert_performance "
+                        "WHERE alert_id=?", (aid,)), 0)
+    ev = engine.decode(engine.scalar(
+        "SELECT evidence FROM wallet_observations WHERE alert_id=?", (aid,)))
+    check("the rejected reading is EVIDENCE: its source and cap, traceable",
+          (ev.get("mcap_at_detection"), (ev.get("market_misread") or {}).get("cap"),
+           (ev.get("market_misread") or {}).get("source")),
+          (None, 3500, "dexscreener"))
+    check("and the trade carries no cap from it",
+          engine.scalar("SELECT mcap_usd FROM trades WHERE tx_hash=?",
+                        ("DacitySig1",), default="missing"), None)
+
+
+def test_review_dacity_the_judge_itself_drops_a_misread_and_stores_no_baseline():
+    """The review: that `judge` / `judge_base` call `_market_reading` was
+    held only by grepping their source, so nothing showed the judge handing
+    it the sized buy (`usd if sized else None`). Driven: the Solana `judge`
+    on a whale's FIRST buy of $Dacity, over the production-shaped payload
+    (the market readers are the real ones; only the wallet's reads are
+    stubbed). The hit carries `marketMisread` and no cap, price or
+    liquidity, and `record.watch_alert` stores no baseline from it."""
+    import asyncio
+    import time
+    from audit import market, watch
+    from data import engine, record
+    W = "JdgW" + "w" * 40
+    now = int(time.time())
+    wrong = dict(_dacity_child_pair(0), baseToken={"address": _DACITY,
+                                                   "symbol": "Dacity"},
+                 quoteToken={"address": "So11111111111111111111111111111111111111112",
+                             "symbol": "SOL"},
+                 marketCap=3500, fdv=3500, priceUsd="0.0000035",
+                 liquidity={"usd": 706_000})
+    client = _DacityClient({"dexscreener": (200, {"pairs": [wrong]}),
+                            "jup.ag": (200, [_DACITY_JUP_CHILD])})
+    asked = []
+    real_reading = watch._market_reading
+
+    async def reading(c, mint, buy_usd=None):
+        asked.append(buy_usd)
+        return await real_reading(c, mint, buy_usd)
+
+    class _Helius:                       # no key, no call: the wallet is cached
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+    async def first_buy(*a, **k):        # the token account: a first buy
+        return 0
+
+    whale = {"address": W, "usdKnown": True, "usdTotal": 900_000.0,
+             "positionCount": 3, "positions": [], "recentTs": [now - 3600],
+             "firstTxTs": now - 400 * 86400, "txCount": 900}
+    saved = (watch._market_reading, watch.Helius, watch.token_history,
+             watch.store.get_wallet, watch.store.get_gmgn, watch.store.put_wallet,
+             watch.flags.is_quiet, watch.flags.get, watch._save,
+             market._dex_cooldown_until)
+    watch._db["tokens"][_DACITY] = {"symbol": "Dacity", "chain": "solana",
+                                    "chats": {"7": {"at": 1, "until": 9e18}},
+                                    "lookups": [], "alerted": {}}
+    try:
+        watch._market_reading = reading
+        watch.Helius = _Helius
+        watch.token_history = first_buy
+        watch.store.get_wallet = lambda *a, **k: dict(whale)
+        watch.store.get_gmgn = lambda *a, **k: {}
+        watch.store.put_wallet = lambda *a, **k: None
+        watch.flags.is_quiet = lambda w: False
+        watch.flags.get = lambda w: None
+        watch._save = lambda force=True: None
+        market._dex_cooldown_until = 0.0
+        market._cache.pop(_DACITY, None)
+        market._jup_tokens.pop(_DACITY, None)
+        hit = asyncio.run(watch.judge(client, {
+            "wallet": W, "mint": _DACITY, "qty": 350_000.0, "sol": 25.0,
+            "usd": 0.0, "unpriced": False, "sig": "DacityJudge1", "ts": now},
+            200.0))
+    finally:
+        (watch._market_reading, watch.Helius, watch.token_history,
+         watch.store.get_wallet, watch.store.get_gmgn, watch.store.put_wallet,
+         watch.flags.is_quiet, watch.flags.get, watch._save,
+         market._dex_cooldown_until) = saved
+        watch._db["tokens"].pop(_DACITY, None)
+        market._cache.pop(_DACITY, None)
+        market._jup_tokens.pop(_DACITY, None)
+    check("the judge reached its card and asked the reading with its SIZED buy",
+          (hit is not None and hit.get("kind"), asked), ("major", [5000.0]))
+    check("the hit carries the rejection -- no cap, price or liquidity off it",
+          (hit["mcap"], hit["token"].get("price"), hit["token"].get("liquidity"),
+           (hit["marketMisread"] or {}).get("cap"), hit["buyUsd"]),
+          (None, None, None, 3500, 5000.0))
+    _rv_store("dacity_judge_hit.db")
+    aid = record.watch_alert(hit, chat_id=-1, message_id=9)
+    row = engine.one("SELECT trigger_mcap, trigger_price, trigger_liquidity "
+                     "FROM alerts WHERE id=?", (aid,))
+    check("and the alert it records stores no baseline from it",
+          (aid is not None, row["trigger_mcap"], row["trigger_price"],
+           row["trigger_liquidity"]), (True, None, None, None))
+
+
+def test_review_dacity_the_tracked_buy_price_reads_jupiter_by_id():
+    """The sibling the $Dacity fix left (the review): `enrich._external_price`
+    asked the same Jupiter search and took `data[0]` with no id check -- the
+    pattern deleted from `watch._mcap`. `enrich.token` falls back to it
+    whenever getAsset has no price (most new tokens), and its price and cap
+    are the tracked BUY card's "MC at entry" and the follow-up's stored
+    baseline. Through the call, over the production-shaped payload: the row
+    for THIS mint, or nothing -- never a child's."""
+    import asyncio
+    import enrich
+
+    async def rpc(client, method, params):          # getAsset: no price_info
+        return {"result": {"token_info": {"supply": 10 ** 15, "decimals": 6},
+                           "content": {}}}
+    children = {"pairs": [_dacity_child_pair(i) for i in range(17)]}
+    saved = enrich._rpc
+    enrich._rpc = rpc
+    try:
+        enrich._cache.pop(_DACITY, None)
+        got = asyncio.run(enrich.token(_DacityClient({
+            "jup.ag": (200, [_DACITY_JUP_CHILD, _DACITY_JUP_SELF]),
+            "dexscreener": (200, children)}), _DACITY, fresh=True))
+        check("the child row first, Dacity's second: Dacity's price and cap",
+              (got["price_usd"], got["mcap"]), (0.0142, 14_200_000.0))
+        enrich._cache.pop(_DACITY, None)
+        got = asyncio.run(enrich.token(_DacityClient({
+            "jup.ag": (200, [_DACITY_JUP_CHILD]),
+            "dexscreener": (200, children)}), _DACITY, fresh=True))
+        check("children only (Jupiter and DexScreener alike): no price, no "
+              "cap -- never REI's $6,075",
+              (got["price_usd"], got["mcap"], got.get("liquidity")),
+              (0.0, 0.0, None))
+    finally:
+        enrich._rpc = saved
+        enrich._cache.pop(_DACITY, None)
+
+
+def test_review_dacity_a_refused_baseline_is_said_as_one_and_feeds_no_score():
+    """The review, on 'bad_baseline': the alert page labelled every status
+    that is not ok / pending "unreadable" -- a read that WORKED shown as a
+    failed one; Data Foundation's coverage (scheduled = mature + unreadable
+    + pending) left the rows out; and the legacy alert's misread trigger
+    cap still fed scoring (`wallet_discovery._entries` -> `features.entry`
+    / `early.score`: the Dacity buyer a "$3.5k-cap early entrant")."""
+    import time
+    from data import registry, repo
+    from services import wallet_discovery as WD
+    from services import wallet_intel as WI
+    _rv_store("dacity_refused_baseline.db")
+    W = "AEtL29" + "w" * 34 + "U8Dk"
+    GOOD_TOK = "Good" + "g" * 36 + "pump"
+
+    def alert(token, cap):
+        aid = repo.record_alert(
+            "solana", token, "smart_money", symbol="T", trigger_mcap=cap,
+            wallets=[{"wallet": W, "labels": ["smart_money"], "buy_usd": 5000.0}])
+        registry.observe("solana", W, source="alert", token=token,
+                         alert_id=aid, buy_usd=5000.0)
+        return aid
+    h = repo.perf_horizons()[0][0]
+    for aid, cap in ((alert(_DACITY, 3500.0), 3500.0),
+                     (alert(GOOD_TOK, 350_000.0), 350_000.0)):
+        repo.record_performance(aid, h, mcap_usd=700_000.0, trigger_mcap=cap,
+                                buy_usd=5000.0)
+    o = WI.outcome_health(int(time.time()) - 3600)
+    check("Data Foundation counts the refused baseline on its own, and the "
+          "parts add up to what was scheduled",
+          (o["bad_baseline"], o["unreadable"], o["mature"],
+           o["mature"] + o["unreadable"] + o["not_measured_yet"]
+           + o["bad_baseline"] == o["horizons_scheduled"]),
+          (1, 0, 1, True))
+    entries = {e["token"]: e["entry_mcap"] for e in WD._entries("solana", [W])}
+    check("scoring takes no entry valuation from a cap that could not hold "
+          "the alert's buy; a plausible one is kept",
+          (entries[_DACITY], entries[GOOD_TOK]), (None, 350_000.0))
+    ad = _tsx_code("dashboard/web/src/pages/AlertDetail.tsx")
+    check("the alert page words it as one ('no baseline'), never 'unreadable', "
+          "in the chips, chart and table alike",
+          ('status === "bad_baseline" ? NO_BASELINE' in ad,
+           '"pending" ? "pending" : "unreadable"' in ad,
+           ad.count("statusWord(row.status)")),
+          (True, False, 2))
+    df = _tsx_code("dashboard/web/src/pages/DataFoundation.tsx")
+    check("and Data Foundation draws its tile", "o.bad_baseline" in df, True)
+
+
+def test_owner_dacity_one_cap_rule_with_the_floor():
+    """The $1,000 floor (`tracked_outcomes`' MIN_CREDIBLE_ENTRY_MC, owner
+    2026-10-20: "Best peak 213371x $SAPLING") is now part of
+    `cardkit.cap_fits` -- ONE rule -- and `credible_entry` calls it."""
+    from audit import cardkit
+    from services import tracked_outcomes as TO
+    check("a known cap under the floor never fits, buy or no buy",
+          (cardkit.cap_fits(500), cardkit.cap_fits(500, None),
+           cardkit.cap_fits(999.0, 100), cardkit.cap_fits(1000)),
+          (False, False, False, True))
+    check("unknown is not implausible",
+          (cardkit.cap_fits(None), cardkit.cap_fits(0), cardkit.cap_fits("x")),
+          (True, True, True))
+    check("a cap must still hold its own buy",
+          (cardkit.cap_fits(3500, 5000), cardkit.cap_fits(10_000, 5000)),
+          (False, True))
+    check("tracked outcomes has no second constant and reads the rule",
+          (hasattr(TO, "MIN_CREDIBLE_ENTRY_MC"),
+           TO.credible_entry({"entry_mcap_usd": 500.0}),
+           TO.credible_entry({"entry_mcap_usd": 1500.0}),
+           TO.credible_entry({"entry_mcap_usd": None})),
+          (False, False, True, True))
+
+
+def test_owner_dacity_a_bad_baseline_is_never_a_measured_multiple():
+    """The stored half: `alert_performance.pct_change` +391,800%, status ok,
+    counted by `measured_sql()` in every win rate, and the alert's
+    peak_roi_pct in wallet_perf's x2/x5/x10. Now `due_performance` carries
+    the alert's largest buy and `record_performance` writes 'bad_baseline'
+    (pct NULL, no extremes) when the trigger cap could not hold it; the
+    follow-up has no market move. The legacy row -- what the old writer
+    produced, buy unknown -- is re-marked once at boot by
+    `misread_repair`, which counts what it changed."""
+    import asyncio
+    import inspect
+    from data import engine, followup, misread_repair, performance, repo
+    from services import wallet_perf
+    _rv_store("dacity_bad_baseline.db")
+    W = "AEtL29" + "w" * 34 + "U8Dk"
+    GOOD_TOK = "Good" + "g" * 36 + "pump"
+
+    def alert(token, cap, buy):
+        return repo.record_alert(
+            "solana", token, "smart_money", symbol="T", trigger_mcap=cap,
+            wallets=[{"wallet": W, "labels": ["smart_money"], "buy_usd": buy}])
+    bad, good = alert(_DACITY, 3500.0, 5000.0), alert(GOOD_TOK, 350_000.0, 5000.0)
+    engine.execute("UPDATE alert_performance SET due_ts=0", write=True)
+
+    async def market_for(client, token):
+        return {"priceUsd": None, "marketCap": 14_000_000.0
+                if token == _DACITY else 700_000.0, "liquidityUsd": 706_000.0}
+    asyncio.run(performance.measure_due(None, market_for, limit=50))
+    rows = engine.query("SELECT alert_id, status, pct_change FROM "
+                        "alert_performance ORDER BY alert_id, horizon")
+    check("the misread baseline is 'bad_baseline' with no multiple; the "
+          "good alert is measured",
+          sorted({(r["alert_id"], r["status"], r["pct_change"]) for r in rows}),
+          sorted({(bad, "bad_baseline", None), (good, "ok", 100.0)}))
+    h = repo.perf_horizons()[0][0]
+    check("the follow-up has no market move from it",
+          (followup._market_move(bad, h), followup._market_move(good, h)),
+          (None, 100.0))
+    perf = wallet_perf.performance("solana", W, "all")
+    check("one graded outcome, the good one: the misread is in no win rate",
+          (perf["graded"], perf["best_roi"]), (1, 100.0))
+
+    # The LEGACY row, as the old writer produced it: no buy handed in, so
+    # the trigger was taken at face value -- 'ok', +399,900%, a peak.
+    legacy = alert(_DACITY, 3500.0, 5000.0)
+    repo.record_performance(legacy, h, price_usd=0.014, mcap_usd=14_000_000.0,
+                            trigger_price=0.0000035, trigger_mcap=3500.0)
+    legacy_row = engine.one("SELECT status, pct_change FROM alert_performance "
+                            "WHERE alert_id=? AND horizon=?", (legacy, h))
+    check("(the old writer, buy unknown, wrote the fiction the report found)",
+          (legacy_row["status"], round(legacy_row["pct_change"]) > 300_000,
+           engine.scalar("SELECT peak_roi_pct FROM alerts WHERE id=?",
+                         (legacy,)) is not None), ("ok", True, True))
+    check("and it counted", wallet_perf.performance("solana", W, "all")["graded"], 2)
+
+    got = misread_repair.run(force=True)
+    check("the boot repair re-marks it and says what it changed",
+          (got["state"], got["alerts_misread"],
+           got["performance_rows_remarked"], got["alert_extremes_cleared"]),
+          ("done", 2, 1, 1))
+    after = engine.one("SELECT status, pct_change FROM alert_performance "
+                       "WHERE alert_id=? AND horizon=?", (legacy, h))
+    perf = wallet_perf.performance("solana", W, "all")
+    check("the legacy row is not 'ok', has no peak, and no win rate or x2 "
+          "counts it",
+          (after["status"], after["pct_change"],
+           engine.scalar("SELECT peak_roi_pct FROM alerts WHERE id=?", (legacy,)),
+           perf["graded"], perf["peak_roi"]),
+          ("bad_baseline", None, None, 1, None))
+    check("measured_sql leaves it out",
+          engine.scalar("SELECT COUNT(*) AS n FROM alert_performance WHERE "
+                        + repo.measured_sql() + " AND alert_id=?", (legacy,)), 0)
+    check("once: the marker answers the next boot without touching a row",
+          misread_repair.run()["state"], "done earlier")
+    again = misread_repair.run(force=True)
+    check("and a forced second pass changes nothing",
+          (again["performance_rows_remarked"], again["alert_extremes_cleared"]),
+          (0, 0))
+    check("/health reads this process's counts, never the store",
+          ("engine" in inspect.getsource(misread_repair.health),
+           misread_repair.health()["state"]), (False, "done"))
+
+
+def test_owner_dacity_no_watch_baseline_or_winner_from_a_misread():
+    """The wallet-first loop: `repo._hook_market` handed the misread cap to
+    the watch code as the buy's baseline (`first_buy_mc`, `first_mc`),
+    `universe.update_market` stamped a 3,919x WINNER from it and
+    `wallet_evaluator._measure` credited the buyer. Now the hook drops a
+    reading whose cap cannot hold the trade's buy, the universe writers and
+    the milestone hold the baseline to the opening buy, the evaluator holds
+    each entry to the wallet's own first buy, and the boot repair clears the
+    stored ones and withdraws a milestone derived from them."""
+    import time
+    from data import engine, misread_repair, repo, universe as U
+    from data.models import Trade
+    from services import wallet_evaluator as WE
+    _rv_store("dacity_watch_baseline.db")
+    W = "AEtL29" + "w" * 34 + "U8Dk"
+    now = int(time.time())
+    seen = []
+    saved = repo.on_trade
+    repo.on_trade = lambda trade, market=None, tags=None: seen.append(market)
+    try:
+        repo.ingest_trade(Trade(chain="solana", tx_hash="DacityHook1", wallet=W,
+                                token=_DACITY, side="buy", usd=5000.0, qty=1.0,
+                                ts=now, source="watch"),
+                          mcap_usd=3500.0, liq_usd=706_000.0, market_ts=now,
+                          market_basis="read_at_detection")
+        repo.ingest_trade(Trade(chain="solana", tx_hash="DacityHook2", wallet=W,
+                                token=_DACITY, side="buy", usd=5000.0, qty=1.0,
+                                ts=now, source="watch"),
+                          mcap_usd=14_000_000.0, liq_usd=706_000.0,
+                          market_ts=now, market_basis="read_at_detection")
+    finally:
+        repo.on_trade = saved
+    check("the hook hands on no misread reading; a plausible one passes",
+          seen, [None, {"mcap": 14_000_000.0, "liquidity": 706_000.0}])
+
+    wid = U.open_watch("solana", _DACITY, reason=U.TRACKED_WALLET_BUY,
+                       first_wallet=W, mc=3500.0)
+    U.join_watch(wid, "solana", _DACITY, W, side="buy", usd=5000.0, mc=3500.0,
+                 ts=now)
+    check("a first buy never takes a cap that could not hold it",
+          engine.scalar("SELECT first_buy_mc FROM token_watch_wallets "
+                        "WHERE token=?", (_DACITY,), default="missing"), None)
+    moved = U.update_market(wid, mc=14_000_000.0)
+    w = U.get_watch("solana", _DACITY)
+    check("a $3.5k first MC under a $5.0k opening buy measures no milestone",
+          (moved["multiple"], moved.get("new_milestone"), w["milestone"],
+           w["status"] != U.WINNER), (None, None, None, True))
+
+    # The legacy rows the OLD writers left (they took the cap as handed):
+    engine.execute("UPDATE token_watch_wallets SET first_buy_mc=3500 "
+                   "WHERE token=?", (_DACITY,), write=True)
+    engine.execute("UPDATE token_watches SET milestone='20x', status=?, "
+                   "excavation='OK' WHERE id=?", (U.WINNER, wid), write=True)
+    m = WE._measure("solana", W, 0)
+    check("the evaluator credits no 3,919x winner from the misread entry",
+          (m["winning_tokens"], m["hits_2x"]), (0, 0))
+
+    got = misread_repair.run(force=True)
+    check("the repair clears each stored baseline and withdraws the milestone",
+          (got["state"], got["trades_cap_cleared"],
+           got["watch_wallet_entries_cleared"], got["watch_baselines_cleared"],
+           got["milestones_withdrawn"], got["winners_withdrawn"],
+           got["excavated_before_repair"]),
+          ("done", 1, 1, 1, 1, 1, 1))
+    w = U.get_watch("solana", _DACITY)
+    check("the watch is back on its feet with no invented baseline",
+          (w["first_mc"], w["milestone"], w["status"]), (None, None, U.ACTIVE))
+    check("the plausible trade keeps its cap; the misread one has none",
+          sorted((r["tx_hash"], r["mcap_usd"]) for r in engine.query(
+              "SELECT tx_hash, mcap_usd FROM trades WHERE token=?", (_DACITY,))),
+          [("DacityHook1", None), ("DacityHook2", 14_000_000.0)])
+    check("and the watch's history says why",
+          engine.scalar("SELECT COUNT(*) AS n FROM token_watch_events "
+                        "WHERE watch_id=? AND kind='repaired'", (wid,)), 1)
+
+
+def test_review_dacity_a_manual_watch_is_held_to_its_own_cap_not_a_later_buy():
+    """The adversarial review of the $Dacity fix: `update_market` and the
+    boot repair held `token_watches.first_mc` against the FIRST TRACKED
+    WALLET's first buy as if both were one event. For a /watch they are
+    not: `first_mc` is the cap when /watch was sent, and the whale's buy
+    may come hours later at another cap. A /watch at $40k, a $25k buy at
+    $800k, $8M now: the fix measured nothing (a real 200x withdrawn) and the
+    repair cleared the baseline, the 20x and the WINNER for good. Now a
+    baseline is held to the opening buy only when it was READ at that buy
+    (`universe.baseline_fits`); a closed misread WINNER's outcome is
+    withdrawn with its milestone and counted."""
+    import time
+    from data import engine, misread_repair, repo, universe as U
+    from data.models import Trade
+    from services import wallet_alpha, wallet_cleanup
+    from services import wallet_evaluator as WE
+    _rv_store("dacity_manual_watch.db")
+    now = int(time.time())
+    WHALE, TOK = "Whal" + "w" * 40, "Manu" + "t" * 36 + "pump"
+    U.upsert_wallet("solana", WHALE, status=U.TRACKING)
+    wid = wallet_alpha.watch_manually("solana", TOK, market={"mcap": 40_000.0})
+    was = repo.on_trade
+    try:
+        repo.on_trade = wallet_alpha.observe_trade
+        repo.ingest_trade(Trade(chain="solana", tx_hash="ManualWhale1",
+                                wallet=WHALE, token=TOK, side="buy", qty=1.0,
+                                usd=25_000.0, price_usd=25_000.0, ts=now),
+                          mcap_usd=800_000.0, market_ts=now,
+                          market_basis="read_at_detection")
+    finally:
+        repo.on_trade = was
+    w = U.get_watch("solana", TOK)
+    check("(the whale's buy joined the /watch: one watch, two events)",
+          (w["id"], w["reason"], w["first_mc"], w["first_tracked_wallet"]),
+          (wid, U.MANUAL_WATCH, 40_000.0, WHALE))
+    moved = U.update_market(wid, mc=8_000_000.0)
+    w = U.get_watch("solana", TOK)
+    check("a /watch's own $40k cap is never held to a later $25k buy: 200x, "
+          "a 20x WINNER",
+          (round(moved["multiple"]), moved["milestone"], w["milestone"],
+           w["status"]), (200, "20x", "20x", U.WINNER))
+    check("the rule says why: the baseline was not read at the opening buy",
+          (U.baseline_from_opening_buy(dict(w, opening_buy_mc=800_000.0)),
+           U.baseline_from_opening_buy({"reason": U.TRACKED_WALLET_BUY}),
+           U.baseline_from_opening_buy({"reason": U.MANUAL_WATCH,
+                                        "first_mc": 3500.0,
+                                        "opening_buy_mc": 3500.0})),
+          (False, True, True))
+    m = WE._measure("solana", WHALE, 0)
+    check("the evaluator measures the whale from its OWN $800k entry",
+          (m["hits_2x"], m["hits_10x"]), (1, 1))
+
+    # A legacy TRACKED-BUY watch from the old writers: misread $3.5k under a
+    # $5.0k opening buy, its 20x WINNER already closed (status ARCHIVED,
+    # outcome WINNER -- what `_strong_plays` credits).
+    BUYER, BAD = "Buyr" + "w" * 40, "Bad0" + "t" * 36 + "pump"
+    bad = U.open_watch("solana", BAD, reason=U.TRACKED_WALLET_BUY,
+                       first_wallet=BUYER, mc=3500.0)
+    U.join_watch(bad, "solana", BAD, BUYER, side="buy", usd=5000.0, mc=3500.0,
+                 ts=now)
+    engine.execute("UPDATE token_watch_wallets SET first_buy_mc=3500 "
+                   "WHERE token=?", (BAD,), write=True)
+    engine.execute("UPDATE token_watches SET milestone='20x', status=?, "
+                   "outcome='WINNER' WHERE id=?", (U.ARCHIVED, bad), write=True)
+    # And a legacy /watch with no cap of its own, whose first_mc was then
+    # FILLED from the first tracked buy's misread reading: the same reading
+    # as that buy's first_buy_mc, so it IS held to the buy.
+    FILL = "Fill" + "t" * 36 + "pump"
+    filled = wallet_alpha.watch_manually("solana", FILL, market={})
+    U.open_watch("solana", FILL, reason=U.TRACKED_WALLET_BUY,
+                 first_wallet=BUYER, mc=3500.0)
+    U.join_watch(filled, "solana", FILL, BUYER, side="buy", usd=5000.0,
+                 mc=3500.0, ts=now)
+    engine.execute("UPDATE token_watch_wallets SET first_buy_mc=3500 "
+                   "WHERE token=?", (FILL,), write=True)
+    check("(the filled /watch took the buy's reading)",
+          (U.get_watch("solana", FILL)["reason"],
+           U.get_watch("solana", FILL)["first_mc"]), (U.MANUAL_WATCH, 3500.0))
+    check("(and the closed misread winner is credited a strong play)",
+          BUYER in wallet_cleanup._strong_plays("solana", [BUYER]), True)
+
+    got = misread_repair.run(force=True)
+    w = U.get_watch("solana", TOK)
+    check("the repair leaves the /watch winner alone",
+          (w["first_mc"], w["milestone"], w["status"]),
+          (40_000.0, "20x", U.WINNER))
+    check("and withdraws both misreads, the ARCHIVED winner counted as one",
+          (got["state"], got["watch_baselines_cleared"],
+           got["milestones_withdrawn"], got["winners_withdrawn"]),
+          ("done", 2, 1, 1))
+    b = U.get_watch("solana", BAD)
+    check("the closed winner's outcome is unmeasured now, its status kept",
+          (b["first_mc"], b["milestone"], b["outcome"], b["status"]),
+          (None, None, "UNKNOWN", U.ARCHIVED))
+    check("so no strong play is credited from it",
+          BUYER in wallet_cleanup._strong_plays("solana", [BUYER]), False)
+    check("the filled /watch's baseline is cleared too (repair order: the "
+          "opener's first_buy_mc is read before it is cleared)",
+          U.get_watch("solana", FILL)["first_mc"], None)
+    again = misread_repair.run(force=True)
+    check("a second pass changes nothing",
+          (again["watch_baselines_cleared"], again["winners_withdrawn"],
+           U.get_watch("solana", TOK)["milestone"]), (0, 0, "20x"))
+
+
 def test_owner_tracked_performance_names_every_token_it_can():
     """Owner, 2026-10-20, on Tracked performance: a buy listed as
     "6k6mkc4U...pump" -- "it didn't give the name of token. Needs universal
@@ -55020,6 +55669,9 @@ def test_the_provider_numbers_describe_what_was_actually_asked():
         # `/.claude/` too: the main checkout holds other branches' worktrees
         # under .claude/worktrees, and an old copy of a deleted caller there
         # kept this passing in one checkout and failing in every other.
+        # `/.claude` too: it holds the session worktrees -- other checkouts,
+        # whose stale copies named an endpoint this one no longer calls (a
+        # PASS in a clean checkout was a FAIL in the main one, the review).
         if any(x in rp for x in ("node_modules", ".git", "/dist",
                                  "__pycache__", "/research", "/.claude")):
             continue
@@ -61271,11 +61923,26 @@ def test_a_webhook_trade_hands_its_market_to_the_watch_so_a_milestone_has_a_base
         buy(A, T, "m1", mcap_usd=338_000.0, liq_usd=40_000.0, market_ts=now,
             market_basis="cached_reading")
         buy(A, T, "m2", mcap_usd=338_000.0, market_ts=now - 3600)
-        buy(A, T, "m3", market={"mcap": 1.0})
+        # CHANGED (owner, 2026-10-21: $Dacity): an explicit `market=` still
+        # wins when it is plausible; a $1 cap is no token's cap at a BUY
+        # (`cardkit.cap_fits`' floor) and the hook hands on none -- both
+        # asserted, so the explicit branch is held to the rule too.
+        buy(A, T, "m3", market={"mcap": 250_000.0})
+        buy(A, T, "m3a", market={"mcap": 1.0})
         buy(A, T, "m4")
         check("the trade's own reading reaches the hook; a stale one does not",
               seen, [{"mcap": 338_000.0, "liquidity": 40_000.0}, None,
-                     {"mcap": 1.0}, None])
+                     {"mcap": 250_000.0}, None, None])
+        # A SELL's reading is never a baseline, so it passes whole -- a real
+        # post-rug $600 cap on an exit still moves the watch's latest cap
+        # (the review: the floor dropped it).
+        del seen[:]
+        repo.ingest_trade(Trade(chain="solana", tx_hash="m5", wallet=A, token=T,
+                                side="sell", qty=10.0, usd=1.0, price_usd=0.1,
+                                ts=now), market={"mcap": 600.0,
+                                                 "liquidity": 90.0})
+        check("a sell's sub-$1k reading reaches the hook whole",
+              seen, [{"mcap": 600.0, "liquidity": 90.0}])
         repo.on_trade = wallet_alpha.observe_trade
         W, TOK = "Bsln" + "w" * 40, "Bsln" + "t" * 40
         U.upsert_wallet("solana", W, status=U.TRACKING)

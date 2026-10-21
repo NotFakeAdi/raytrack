@@ -67,10 +67,13 @@ def _secret_values() -> list[str]:
             vals.append(v)
     # The Helius key POOL is a LIST: each key is a secret of its own, or a
     # URL quoting one key would pass a scrubber looking for the whole list.
+    # Every provider's pool too (`ALCHEMY_API_KEYS`, `ZERION_API_KEYS`, ...:
+    # `providers.core.Provider.pool_env`, owner 2026-10-21).
     import re as _re0
-    for v in _re0.split(r"[\s,;]+", os.getenv("HELIUS_API_KEYS") or ""):
-        if len(v.strip()) >= 8:
-            vals.append(v.strip())
+    for name in [n for n in os.environ if n.endswith("_API_KEYS")]:
+        for v in _re0.split(r"[\s,;]+", os.getenv(name) or ""):
+            if len(v.strip()) >= 8:
+                vals.append(v.strip())
     # A database URL's password, on its own, in case a driver prints it apart
     # from the URL.
     import re as _re

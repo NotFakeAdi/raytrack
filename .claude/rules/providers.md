@@ -17,6 +17,17 @@ puts the provider into a cooldown; neither is retried in a loop. Keys go
 in headers or URLs and are scrubbed from every error string.
 `registry.status()` and `/health` print env var NAMES only.
 
+**Every provider takes a key POOL** (owner, 2026-10-21): `NAME_API_KEYS`
+(comma-separated) beside each `NAME_API_KEY` (`Provider.pool_env`). `key()`
+is the first key not cooling and not spent today; a 429 strikes THAT key
+(doubling cooldown, `KEY_COOLDOWN_MAX`) and the same call is swapped onto
+the next (`_swap`: URL, params, body, headers, raw and Basic-auth forms);
+`day_budget` = per key x keys and `remaining()` sums each key's (one key's
+reported "0" never stops the others). /health says counts (`keys`,
+`keys_cooling`) and env NAMES only; `redact` masks every `*_API_KEYS` value.
+Keys under ONE provider account share its allowance -- a pool only helps
+with keys from separate accounts.
+
 **Measured 2026-09-18 with the supplied keys.** Re-measure before trusting
 this table.
 

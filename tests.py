@@ -38601,6 +38601,66 @@ def test_owner_a_busy_wallets_leg_is_folded_without_a_copy_per_row():
           "max_rows=LIVE_BAG_MAX_ROWS" in inspect.getsource(app._ledger_bag), True)
 
 
+def test_owner_every_provider_takes_a_key_pool_and_the_next_key_takes_over():
+    """Owner, 2026-10-21: "can I put multiple alchemy api keys" ... "can I do
+    the same for others too". Every Alchemy call that day was a 429 and
+    Zerion's 300 a day were nearly spent. Any provider whose key is
+    `NAME_API_KEY` also reads `NAME_API_KEYS` (comma-separated); a 429 cools
+    THAT key and the same call goes on the next (the key swapped in the URL
+    and the Basic-auth header), a day budget counts per key, and nothing
+    served names a value."""
+    import asyncio
+    import base64
+    import json as _json
+    import os
+    import httpx
+    from audit import redact
+    from providers.core import OK, Provider
+    A, B, C = "keyAAAA" + "a" * 20, "keyBBBB" + "b" * 20, "keyCCCC" + "c" * 20
+    seen = []
+
+    def handler(req):
+        auth = base64.b64decode(req.headers["Authorization"][6:]).decode()[:-1]
+        seen.append((str(req.url).rsplit("/", 1)[-1], auth))
+        if A in str(req.url):
+            return httpx.Response(429, json={"error": "Monthly capacity limit exceeded"})
+        return httpx.Response(200, json={"ok": True})
+    keep = {n: os.environ.get(n) for n in ("TESTPOOL_API_KEY", "TESTPOOL_API_KEYS")}
+    try:
+        os.environ["TESTPOOL_API_KEY"] = A
+        os.environ["TESTPOOL_API_KEYS"] = f"{B}, {C}"
+        P = Provider("testpool", ("TESTPOOL_API_KEY",), rps=0, day_budget=2, tries=1)
+        P.transport = httpx.MockTransport(handler)
+
+        def call():
+            k = P.key()
+            return asyncio.run(P.request(
+                "GET", f"https://x.test/v1/{k}", feature="t",
+                headers={"Authorization": "Basic " + base64.b64encode(
+                    (k + ":").encode()).decode()}))
+        r = call()
+        check("a 429 cools that key and the same call goes on the next, URL and header",
+              (r.state, seen, P.key() == B), (OK, [(A, A), (B, B)], True))
+        st = P.status()
+        check("the pool counts keys and its env NAME, never a value",
+              (st["keys"], st["keys_cooling"], "TESTPOOL_API_KEYS" in st["env"],
+               any(v[:8] in _json.dumps(st) for v in (A, B, C)), P.day_budget),
+              (3, 1, True, False, 6))
+        call()
+        check("a key spent for the day hands over to the next",
+              (P.key() == C, P.remaining()), (True, 3))
+        check("errors and logs scrub every pool key, Basic-auth form too",
+              (P.scrub(f"bad {B} " + base64.b64encode((C + ":").encode()).decode()),
+               B in redact.mask_secrets(f"url /v2/{B}"), C in redact.mask_secrets(f"x {C}")),
+              ("bad *** ***", False, False))
+    finally:
+        for n, v in keep.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
+
+
 def test_owner_tracked_performance_names_every_token_it_can():
     """Owner, 2026-10-20, on Tracked performance: a buy listed as
     "6k6mkc4U...pump" -- "it didn't give the name of token. Needs universal

@@ -27,8 +27,10 @@ So the rules live here and a provider module only knows its own URLs:
 from __future__ import annotations
 
 import asyncio
+import base64
 import os
 import random
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -89,21 +91,68 @@ class Provider:
         self.unsupported: dict[str, float] = {}     # scope -> until
         self._loops: dict[int, dict] = {}
         self._pooled_client: tuple | None = None    # (client, its event loop)
+        # Per-key state, keyed by the value IN MEMORY ONLY (never served):
+        # {"until": cooling until, "strikes": 429s in a row, "day", "calls",
+        #  "reported": the provider's own count left today for THIS key}.
+        self._kst: dict[str, dict] = {}
 
     # ------------------------------------------------------------ settings --
-    def key(self) -> str | None:
+    def pool_env(self) -> tuple:
+        """`NAME_API_KEYS` (comma-separated) beside each `NAME_API_KEY`
+        (owner, 2026-10-21: "can I do the same for others too" -- every call
+        Alchemy got that day was a 429, and Zerion's 300 a day were nearly
+        spent). One rule for every provider, like `HELIUS_API_KEYS`."""
+        return tuple(n + "S" for n in self.env if n.endswith("_API_KEY"))
+
+    def keys(self) -> list:
+        """Every configured key, in turn order: the single env vars first,
+        then the pool's. Values never leave this object."""
+        out: list = []
         for name in self.env:
             v = (os.environ.get(name) or "").strip()
-            if v:
-                return v
-        return None
+            if v and v not in out:
+                out.append(v)
+        for name in self.pool_env():
+            for v in re.split(r"[\s,;]+", os.environ.get(name) or ""):
+                if v and v not in out:
+                    out.append(v)
+        return out
+
+    def _ks(self, k: str) -> dict:
+        st = self._kst.setdefault(k, {"until": 0.0, "strikes": 0, "day": _day(),
+                                      "calls": 0, "reported": None})
+        if st["day"] != _day():
+            st.update(day=_day(), calls=0, reported=None)
+        return st
+
+    def _key_left(self, k: str) -> int | None:
+        """Calls this key has left today, by our count and by the provider's."""
+        st = self._ks(k)
+        per = self.per_key_budget
+        ours = None if per is None else max(0, per - st["calls"])
+        theirs = st["reported"]
+        if ours is None:
+            return theirs
+        return ours if theirs is None else min(ours, theirs)
+
+    def key(self) -> str | None:
+        """The key the next call uses: the first not cooling after a 429 and
+        not spent today; the first of all when every one is (the request's
+        own cooldown and quota checks then refuse it, and say why)."""
+        ks = self.keys()
+        now = time.time()
+        for k in ks:
+            left = self._key_left(k)
+            if self._ks(k)["until"] <= now and (left is None or left > 0):
+                return k
+        return ks[0] if ks else None
 
     @property
     def configured(self) -> bool:
-        return bool(self.key())
+        return bool(self.keys())
 
     @property
-    def day_budget(self) -> int | None:
+    def per_key_budget(self) -> int | None:
         if self.budget_env:
             try:
                 v = int(os.environ.get(self.budget_env) or 0)
@@ -112,6 +161,21 @@ class Provider:
             except ValueError:
                 pass
         return self._day_budget
+
+    @property
+    def day_budget(self) -> int | None:
+        """Today's calls over EVERY key: each key has its own allowance."""
+        per = self.per_key_budget
+        return None if per is None else per * max(1, len(self.keys()))
+
+    def _strike(self, k: str, asked: float | None) -> None:
+        """A 429 on key `k`: it cools, longer each time in a row (a monthly
+        cap answers every call in 70 ms; retrying it every 30 s is noise)."""
+        st = self._ks(k)
+        st["strikes"] += 1
+        base = DEFAULT_COOLDOWN if asked is None else max(asked, MIN_COOLDOWN)
+        st["until"] = time.time() + min(KEY_COOLDOWN_MAX,
+                                        base * 2 ** (st["strikes"] - 1))
 
     def scrub(self, text: str) -> str:
         """Every secret this provider could be holding, removed (.197).
@@ -124,10 +188,8 @@ class Provider:
         that knows about one of two keys does not enforce it.
         """
         text = str(text or "")
-        for name in self.env:
-            v = (os.environ.get(name) or "").strip()
-            if v:
-                text = text.replace(v, "***")
+        for v in self.keys():
+            text = text.replace(v, "***").replace(_b64(v), "***")
         return text
 
     def _roll_day(self) -> None:
@@ -137,8 +199,14 @@ class Provider:
             self.reported_remaining = None
 
     def remaining(self) -> int | None:
-        """Calls left today: the provider's own count when it gives one."""
+        """Calls left today over every key: the provider's own count where
+        it gives one. With a pool, the sum of each key's -- one key's "0"
+        never stops the others."""
         self._roll_day()
+        ks = self.keys()
+        if len(ks) > 1:
+            lefts = [self._key_left(k) for k in ks]
+            return None if any(x is None for x in lefts) else sum(lefts)
         ours = (None if self.day_budget is None
                 else max(0, self.day_budget - self.calls_today))
         theirs = self.reported_remaining
@@ -178,10 +246,15 @@ class Provider:
         Names of env vars only -- never a value, and never a prefix of one.
         """
         now = time.time()
+        ks = self.keys()
         return {
             "provider": self.name,
             "configured": self.configured,
-            "env": list(self.env),
+            "env": list(self.env) + [n for n in self.pool_env()
+                                     if (os.environ.get(n) or "").strip()],
+            # COUNTS only -- never a value or a prefix of one.
+            "keys": len(ks),
+            "keys_cooling": sum(1 for k in ks if self._ks(k)["until"] > now),
             # A refused PLAN is the provider's state: configured, and able
             # to answer nothing this bot asks. Narrower refusals (one chain)
             # stay in `unsupported` beside an honest "ok".
@@ -320,11 +393,15 @@ class Provider:
     async def _call(self, st, method, url, *, feature, chain, entity, params,
                     json, headers, cache, parse) -> Result:
         attempt = 0
+        used = self.key()
+        rotations = 0
         async with st["sem"]:
             while True:
                 await self._pace(st)
                 self._roll_day()
                 self.calls_today += 1
+                if used:
+                    self._ks(used)["calls"] += 1
                 t0 = time.time()
                 try:
                     if self.transport is not None:
@@ -349,13 +426,30 @@ class Provider:
                                  status=type(e).__name__, retries=attempt)
                     return Result(FAILED, provider=self.name, why=why)
                 ms = int((time.time() - t0) * 1000)
-                self._note_quota(r)
+                self._note_quota(r, used)
                 try:
                     hmeta = self.read_headers(r) or {}
                 except Exception:                            # noqa: BLE001
                     hmeta = {}
                 if r.status_code == 429:
                     asked = _retry_after(r)
+                    if used:
+                        self._strike(used, asked)
+                    # THE NEXT KEY TAKES OVER, on this same call: the key in
+                    # the URL, params, body and headers is swapped (raw and
+                    # Basic-auth forms) -- or the next key would inherit
+                    # this one's refusal.
+                    nxt = self.key()
+                    if (used and nxt and nxt != used
+                            and rotations < len(self.keys())):
+                        self._record(feature, chain=chain, entity=entity,
+                                     latency_ms=ms, ok=False, status="429",
+                                     retries=attempt, rate_limited=True)
+                        url, params, json, headers = (
+                            _swap(url, used, nxt), _swap(params, used, nxt),
+                            _swap(json, used, nxt), _swap(headers, used, nxt))
+                        used, rotations = nxt, rotations + 1
+                        continue
                     wait = 2.0 if asked is None else asked
                     if attempt + 1 < self.tries and wait <= 4:
                         attempt += 1
@@ -373,6 +467,12 @@ class Provider:
                     self.cooldown_until = time.time() + (
                         DEFAULT_COOLDOWN if asked is None
                         else max(asked, MIN_COOLDOWN))
+                    # With a pool, the provider waits only until its FIRST
+                    # key is usable again, never past it.
+                    ks = self.keys()
+                    if len(ks) > 1:
+                        self.cooldown_until = min(self._ks(k)["until"]
+                                                  for k in ks)
                     self.last_error = "429 rate limited"
                     self._record(feature, chain=chain, entity=entity,
                                  latency_ms=ms, ok=False, status="429",
@@ -426,6 +526,8 @@ class Provider:
                           meta=dict(hmeta),
                           why=self.scrub(str(e))[:200])
         self.last_error = None
+        if used:
+            self._ks(used)["strikes"] = 0
         self._record(feature, chain=chain, entity=entity, latency_ms=ms,
                      ok=True, retries=attempt)
         if cache and data not in (None, [], {}):
@@ -451,12 +553,14 @@ class Provider:
         """
         return {}
 
-    def _note_quota(self, r: httpx.Response) -> None:
+    def _note_quota(self, r: httpx.Response, used: str | None = None) -> None:
         for h in ("ratelimit-org-day-remaining", "x-ratelimit-remaining-day"):
             v = r.headers.get(h)
             if v is not None:
                 try:
                     self.reported_remaining = int(v)
+                    if used:                    # what THIS key has left
+                        self._ks(used)["reported"] = int(v)
                 except ValueError:
                     pass
                 return
@@ -476,6 +580,25 @@ DEFAULT_COOLDOWN = 30.0
 #: And the shortest we will honour even when the provider asks for less --
 #: a header saying 0 is an invitation to hammer.
 MIN_COOLDOWN = 5.0
+#: A key refused again and again cools at most this long (it doubles).
+KEY_COOLDOWN_MAX = 3600.0
+
+
+def _b64(v: str) -> str:
+    """The Basic-auth form a provider's header carries (Zerion: "key:")."""
+    return base64.b64encode((v + ":").encode()).decode()
+
+
+def _swap(obj, old: str, new: str):
+    """`obj` with key `old` replaced by `new`, raw and Basic-auth forms,
+    through strings, dicts, lists and tuples."""
+    if isinstance(obj, str):
+        return obj.replace(old, new).replace(_b64(old), _b64(new))
+    if isinstance(obj, dict):
+        return {k: _swap(v, old, new) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return type(obj)(_swap(v, old, new) for v in obj)
+    return obj
 
 
 def _retry_after(r: httpx.Response) -> float | None:

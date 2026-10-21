@@ -16,6 +16,10 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.492",
+        "headline": "Several keys per provider: when one is refused, the next takes over",
+    },
+    {
         "version": "2026.09.25.491",
         "headline": "The server stops choking on busy wallets' trades",
         "fixed": [

@@ -318,6 +318,13 @@ def for_wallet(chain: str, wallet: str, *, limit: int = 5) -> dict:
         "checked": True,
         "related": out,
         "found": len(out),
+        # The wallet's FIRST funder and the kind the worker STORED for it,
+        # from the read above -- no second query. A $5k+ card's Signals box
+        # says who funded the buyer (owner, 2026-10-21); `kind` None is "not
+        # classified yet", which a card leaves unsaid.
+        "funder": ({"address": src,
+                    "kind": (info.get(src) or {}).get("kind")}
+                   if src else None),
         # Said explicitly so a card can print "no non-exchange relationship
         # found" rather than an empty section, which reads as broken.
         "reason": None if out else

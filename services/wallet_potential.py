@@ -1,0 +1,313 @@
+"""THE potential verdict on an alert's wallet: is this a wallet worth
+following, from what RayTrack has STORED about it -- honest on thin history.
+
+Owner, 2026-10-21, on the alert cards: "It should give detailed analysis of
+that alert and simultaneosly use the wallet intellligence to judge if that
+wallet is good potential wallet etc. even if it has less trading history. I
+want my dormant wallets to be handled with care."
+
+ONE PURE FUNCTION, `potential(verdict_row, calls, signals) -> (word,
+reason)`. No store access, no provider, no ledger replay: the alert path
+reads, never builds (intel.md), so every input is something the caller has
+already read --
+  * `verdict_row`: the stored verdict (`data.wallet_verdicts.for_alert`:
+    ALERT_COLUMNS + `roster_label` + `roster_lapsed_at` /
+    `roster_lapsed_why`), or None when the wallet was never assessed;
+  * `calls`: the wallet's tracked buys, `tracked_performance.calls_summary`
+    -- {entries, priced, hit_2x, median_peak}; `tracked_performance.verdict`
+    is the ONE judgement over them;
+  * `signals`: optional stored facts -- `early_winners` (an early buyer in N
+    excavated winners, `winner_buyers`), `realised_usd` + `trades` (a
+    realised figure the caller read elsewhere), `dormant` (dormancy evidence
+    for THIS buy).
+Both alert paths reach it -- `alerts.py` (tracked) and `ai/enrich` (watch)
+-- and `audit/` receives its output through the payload (audit imports no
+service).
+
+THE ORDER (spec section 4), first match wins:
+  1. On Good wallets and meeting the rule -> "Good wallet" + its roster
+     label. A member UNDER the rule (permanent membership keeps it with a
+     warning) -> "Good wallet · under the rule now" + the warning.
+  2. A follow VETO on the RECORD (`wallet_roster.hard_veto`): DO_NOT_FOLLOW
+     on a bad record, a POOR concern -> "Poor record" + why; infrastructure
+     / a non-trading wallet -> "Not a trader" (it has no trading record to
+     be poor). `insufficient_evidence` is NOT a veto: thin data reads "not
+     yet" (intel.md), so it falls to 4.
+  3. Worth watching -- `wallet_roster.watch_sql`'s rule over the row:
+     evidence MEASURED or better, a positive stored realised, no veto ->
+     "Worth watching" + the strongest reasons.
+  4. Thin history (no verdict row, evidence under MEASURED, or a "not yet"
+     follow verdict) -> "Too early to judge" + what IS known that leans
+     either way, each only when stored. NEVER "good" or "bad" from thin
+     data, never from the buy's size, never a score.
+  5. Otherwise the record's own word (`wallet_roster.judge`'s label) with
+     its why.
+
+The words are card-ready PLAIN text: Title-case word, the reason's parts
+joined " · " in order of weight so `cardkit.verdict_line` keeps the most it
+can and drops the rest whole. Stored vocabulary is lower-cased (a CAPS word
+below line 1 is retired, F10) and money is the cards' own (`cardkit`, a
+true minus -- "-$" is F7).
+"""
+from __future__ import annotations
+
+import html
+import re
+
+from audit import cardkit as _ck
+from services import tracked_performance as _tp
+from services import wallet_quality as _wq
+from services import wallet_roster as _wr
+
+GOOD = "Good wallet"
+GOOD_LAPSED = "Good wallet · under the rule now"
+POOR = "Poor record"
+NOT_A_TRADER = "Not a trader"
+WATCH = "Worth watching"
+TOO_EARLY = "Too early to judge"
+#: Every word but step 5's, which is the record's own (`judge`'s label).
+WORDS = (GOOD, GOOD_LAPSED, POOR, NOT_A_TRADER, WATCH, TOO_EARLY)
+
+#: The evidence rungs a record must reach before it is judged at all -- the
+#: worth-watching floor (`wallet_roster.WATCH_FLOOR`), read from the ladder
+#: so a rung added to it is counted (EXCEPTIONAL went on the end).
+_MEASURED = frozenset(
+    _wq.EVIDENCE_STATES[_wq.EVIDENCE_RANK[_wr.WATCH_FLOOR]:])
+
+#: CAPS that stay CAPS on a card (units and acronyms, `cardkit.CAPS_OK`).
+_KEEP_CAPS = _ck.CAPS_OK
+_CAPS_WORD = re.compile(r"\b[A-Z][A-Z_]{2,}\b")
+
+
+def _plain(text) -> str | None:
+    """Stored text made card-ready: the verdict vocabulary lower-cased
+    ("lifetime PROVEN" -> "lifetime proven", ONE_HIT -> "one hit"), an
+    ASCII minus before money made true ("-$2.1K" -> "−$2.1K", F7), spaces
+    collapsed. None for nothing."""
+    if text is None:
+        return None
+    s = _CAPS_WORD.sub(lambda m: m.group(0) if m.group(0) in _KEEP_CAPS
+                       else m.group(0).lower().replace("_", " "), str(text))
+    s = re.sub(r"(?<![\w−+])-\$", "−$", s).replace("~$", "≈$")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s or None
+
+
+def _label(word) -> str | None:
+    """A stored label as a card word: "PROVEN DORMANT" -> "proven dormant"."""
+    s = _plain(word)
+    return s.lower() if s else None
+
+
+def _cap(word: str | None) -> str | None:
+    return (word[:1].upper() + word[1:]) if word else None
+
+
+def _num(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if f == f else None
+
+
+def _signed(v) -> str | None:
+    """"+$42.6k" / "−$2.1k", PLAIN (unescaped). None when unknown -- and a
+    realised of exactly 0 is an unpriced sale, not a break-even
+    (`cardkit.usd_signed`)."""
+    got = _ck.usd_signed(_num(v)) if _num(v) is not None else None
+    return html.unescape(got) if got else None
+
+
+def _measured(v: dict) -> bool:
+    return v.get("evidence_state") in _MEASURED
+
+
+def _not_yet(v: dict) -> bool:
+    return (v.get("follow_state") == "DO_NOT_FOLLOW"
+            and v.get("follow_basis") == _wr.NOT_YET_BASIS)
+
+
+def _realised_words(v: dict, *, lead: bool = False) -> str | None:
+    """"+$42.6k realised" (or, leading a thin record, "realised +$420 on 3
+    closed trades"). A partly priced record sums only the sells it could
+    price, and says so -- it is not the wallet's realised P&L."""
+    money = _signed(v.get("realised_usd"))
+    if not money:
+        return None
+    part = (v.get("realised_state") or "") == "partial"
+    n = v.get("graded_positions")
+    if lead:
+        tail = (" on priced sells" if part else
+                f" on {int(n)} closed trade{'' if int(n) == 1 else 's'}"
+                if isinstance(n, (int, float)) and n else "")
+        return f"realised {money}{tail}"
+    return f"{money} realised" + (" on priced sells" if part else "")
+
+
+def _win_words(v: dict) -> str | None:
+    """"61% of 44 won": the STORED lifetime win rate (refused or too few
+    graded is NULL, never 0%) with the sample it is over."""
+    pct = _num(v.get("win_rate_pct"))
+    if pct is None:
+        return None
+    n = v.get("graded_positions")
+    return (f"{pct:.0f}% of {int(n)} won" if isinstance(n, (int, float)) and n
+            else f"{pct:.0f}% won")
+
+
+def _calls_words(calls: dict | None) -> list[str]:
+    """What the wallet's TRACKED buys did, leaning either way: "3 of 4
+    tracked buys reached 2x", and the median peak once `tracked_performance.
+    verdict` has enough priced buys to judge (fewer is TOO_FEW -- the count
+    is still a stored fact, the median is not yet a pattern)."""
+    c = calls or {}
+    priced = int(c.get("priced") or 0)
+    if priced < 1:
+        return []
+    hits = int(c.get("hit_2x") or 0)
+    out = [f"{hits} of {priced} tracked buy{'' if priced == 1 else 's'} "
+           f"reached 2x"]
+    med = _num(c.get("median_peak"))
+    word, _ = _tp.verdict(priced, hits, med)
+    if word != "TOO_FEW" and med is not None:
+        out.append(f"median peak {med:.1f}x")
+    return out
+
+
+def calls_line(calls: dict | None) -> str | None:
+    """The card's Calls row text, "12 tracked buys · 5 reached 2x · median
+    peak 1.8x", from `tracked_performance.calls_summary`. None with no
+    tracked buy. The 2x count and the peak are over PRICED buys only (an
+    unpriced entry has no multiple, ever); a peak is "at least" (sampled)."""
+    c = calls or {}
+    n = int(c.get("entries") or 0)
+    if n < 1:
+        return None
+    bits = [f"{n} tracked buy{'' if n == 1 else 's'}"]
+    priced = int(c.get("priced") or 0)
+    if priced:
+        bits.append(f"{int(c.get('hit_2x') or 0)} reached 2x")
+        med = _num(c.get("median_peak"))
+        if med is not None:
+            bits.append(f"median peak {med:.1f}x")
+    else:
+        bits.append("none priced")
+    return " · ".join(bits)
+
+
+def _silent(v: dict, sig: dict) -> bool:
+    """Dormant or quiet by the STORED verdict (`wallet_roster.is_silent`,
+    activity DORMANT) or by dormancy evidence for this buy."""
+    return bool(sig.get("dormant") or v.get("activity_state") == "DORMANT"
+                or _wr.is_silent(v))
+
+
+def _quiet_record(v: dict, sig: dict) -> str | None:
+    """"proven before it went quiet": a dormant wallet's LIFETIME word,
+    said only when it leans positive (PROMISING or better) -- the wallet
+    this product exists to catch waking up, handled with care."""
+    lq = v.get("lifetime_quality")
+    if not _silent(v, sig) or lq not in _wq.QUALITY_RANK:
+        return None
+    if _wq.QUALITY_RANK[lq] < _wq.QUALITY_RANK["PROMISING"]:
+        return None
+    return f"{lq.lower()} before it went quiet"
+
+
+def _reason(*bits) -> str | None:
+    seen, out = set(), []
+    for b in bits:
+        for p in (b if isinstance(b, (list, tuple)) else [b]):
+            p = _plain(p)
+            if p and p not in seen:
+                seen.add(p)
+                out.append(p)
+    return " · ".join(out) or None
+
+
+def potential(verdict_row: dict | None, calls: dict | None = None,
+              signals: dict | None = None) -> tuple[str, str | None]:
+    """(word, reason) -- see the module docstring for the order. PURE."""
+    v = verdict_row if isinstance(verdict_row, dict) else {}
+    sig = signals if isinstance(signals, dict) else {}
+
+    # 1. Good wallets. `roster_label` is set only for a member MEETING the
+    # rule (`for_alert`); a lapsed member keeps its place with a warning.
+    if v.get("roster_label"):
+        return GOOD, _reason(_label(v["roster_label"]), _realised_words(v),
+                             _win_words(v))
+    if v.get("roster_lapsed_at") is not None:
+        return GOOD_LAPSED, _reason(v.get("roster_lapsed_why")
+                                    or "no longer meets the rule")
+
+    # 2. A veto on the RECORD -- never the "not yet" one.
+    hard = _wr.hard_veto(v) if v else None
+    if hard == _wr.VETO_NOT_A_TRADER:
+        return NOT_A_TRADER, _reason(v.get("follow_why")
+                                     or "infrastructure or a non-trading "
+                                        "wallet")
+    if hard in (_wr.VETO_DO_NOT_FOLLOW, _wr.VETO_POOR):
+        have = _wr._list(v.get("concerns"))
+        concerns = [c for c in _wq.DO_NOT_FOLLOW_CONCERNS
+                    if c in have and c != "POOR"]
+        money = [_realised_words(v), _win_words(v)]
+        if not any(money):
+            # The follow verdict's own sentence carries the money when the
+            # row's columns do not: "poor: lifetime realised -$2.1K over 31
+            # positions" -> its clause after the concern word.
+            why = str(v.get("follow_why") or "")
+            money = [why.split(": ", 1)[1] if ": " in why else why or None]
+        return POOR, _reason([c.lower() for c in concerns], money)
+
+    # 3. Worth watching -- `watch_sql`'s rule over the stored row.
+    realised = _num(v.get("realised_usd"))
+    if v and _measured(v) and realised is not None and realised > 0 \
+            and not _wr.veto(v):
+        return WATCH, _reason(_realised_words(v), _win_words(v),
+                              _calls_words(calls), _quiet_record(v, sig))
+
+    # 4. Thin history: too early, and what IS known, each only when stored.
+    if not v or not _measured(v) or _not_yet(v):
+        lean = [_quiet_record(v, sig), *_calls_words(calls)]
+        early = int(_num(sig.get("early_winners")) or 0)
+        if early > 0:
+            lean.append(f"early buyer in {early} winner"
+                        f"{'' if early == 1 else 's'}")
+        mine = _realised_words(v, lead=True) if v else None
+        lean.append(mine)
+        if not mine:
+            money = _signed(sig.get("realised_usd"))
+            n = int(_num(sig.get("trades")) or 0)
+            if money:
+                lean.append(f"realised {money}"
+                            + (f" on {n} trade{'' if n == 1 else 's'}"
+                               if n else ""))
+        # Last, why it is too early: how thin the record is (unless the
+        # realised clause already counted its trades) -- or that there is
+        # none. Tails drop it first when the line is full.
+        if not v:
+            lean.append("no record in RayTrack yet")
+        elif not mine:
+            n = v.get("graded_positions")
+            lean.append(f"{int(n)} closed trade{'' if int(n) == 1 else 's'} "
+                        f"so far" if isinstance(n, (int, float)) and n
+                        else "no closed trade on record yet")
+        return TOO_EARLY, _reason(lean)
+
+    # 5. The record's own word, with its why.
+    j = _wr.judge(v)
+    word = _cap(_label(j.get("label")))
+    if not word:
+        # Measured, yet carrying neither quality: unknown is not bad.
+        return TOO_EARLY, _reason("not assessed yet")
+    form = v.get("recent_form")
+    # A record `judge` calls good with no roster row (between a rules change
+    # and the next pass, or one the owner removed) wears its own label --
+    # "Proven dormant" already says the lifetime the quiet clause would.
+    quiet = None if j.get("state") == _wr.GOOD else _quiet_record(v, sig)
+    return word, _reason(
+        quiet, _realised_words(v), _win_words(v),
+        f"recent form {form.lower()}" if form in ("STRONG", "GOOD", "FLAT",
+                                                  "WEAK") else None,
+        _calls_words(calls))

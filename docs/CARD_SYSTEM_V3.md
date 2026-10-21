@@ -550,7 +550,11 @@ fixture)` is the one checker the tests and the gallery share.
 - S6 PANEL rows start with a LABEL, an entry marker / "1.", or are `<code>`
   only or "and N more"; <= LINE_MAX; no emoji inside rows; <= 4 rows.
 - S7 the CA line once, in the FOOT; the meta last, no emoji; DYOR once and
-  last on tracked / crowd cards.
+  last on tracked / crowd cards. A watch card (first buy, top-up, home
+  copy) also prints the buyer once as `Wallet <code>{full}</code>` under
+  the CA (owner 2026-10-21: "Cant even copy buyers address but only meme
+  ca" -- the copy button fails on some clients); that one line rides
+  outside the line and character budgets, and any other is refused.
 - S8 keyboard row 0 copies the wallet (single-wallet) and the CA (token).
 - S9 <= 3 rows; no row truncates; callbacks <= 64 bytes; no Chart/Dashboard
   url button; 🛑 only on a tracking update, alone; the watching room's /

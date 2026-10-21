@@ -120,21 +120,66 @@ def room_state(state: dict | None):
         alerts._track_row = saved
 
 
+#: What `repo.wallet_past` returns for M1's wallet: three earlier alerted
+#: buys (one per watch event), two reached 2x, it woke twice before, and it
+#: was an early buyer in one excavated winner.
+WH_PAST_AGO = 120 * 86400
+WH_CALLS = {"entries": 0, "priced": 0, "hit_2x": 0, "median_peak": None}
+
+
+def wh_past(now: int | None = None, **over) -> dict:
+    now = int(now or time.time())
+    got = {"events": 3, "measured": 3, "hit_2x": 2, "best_pct": 340.0,
+           "wakeups": 2, "last_wakeup_at": now - WH_PAST_AGO,
+           "early_winners": 1}
+    got.update(over)
+    return got
+
+
+def big(hit: dict) -> dict:
+    """What `app._enrich_big` adds to a DETAILED or FULL watch card's
+    payload, through the SAME pure builder (`ai.enrich.big_payload`) over
+    the reads' results riding in the fixture's intel (`past`, `calls`) --
+    so a fixture's 🧭 line is what production would print for its verdict,
+    recomputed whenever a fixture swaps the verdict. A compact hit is
+    returned as it is: production makes no hop for it."""
+    from ai import enrich
+    intel = dict(hit.get("intel") or {})
+    for k in ("calls_line", "potential"):
+        intel.pop(k, None)
+    if enrich.watch_size(hit) in enrich.BIG_SIZES:
+        intel.update(enrich.big_payload(hit, intel, intel.get("past"),
+                                        intel.get("calls")))
+    else:
+        # A compact card makes no hop: none of the big reads' keys exist.
+        intel.pop("past", None)
+        intel.pop("calls", None)
+    hit["intel"] = intel
+    return hit
+
+
 def watch_hit(**over) -> dict:
-    """M1: a proven dormant whale's first buy, everything enriched."""
+    """M1: a proven dormant whale's first buy, everything enriched -- the
+    keys `watch.judge` returns, what `ai.enrich.for_alert` adds, and (a
+    $4.2k dormant buy is a DETAIL card) what `for_big_buy` reads."""
     now = int(time.time())
     intel = {
         "dormancy": {"confidence": 93.0, "verdict": "verified",
                      "classification": "dormant", "headline": "DORMANT",
                      "gap_sec": 33 * 86400,
-                     "stats": {"median_gap_sec": 7200, "episodes": 40}},
+                     "stats": {"median_gap_sec": 7200, "episodes": 40,
+                               "max_gap_sec": 9 * 86400}},
         "verdict": {"trader_quality": "PROVEN", "concerns": [],
                     "evidence_state": "PROVEN", "data_confidence": "VERIFIED",
                     "realised_usd": 42600.0, "realised_state": "measured",
                     "lifetime_quality": "PROVEN", "recent_form": "STRONG",
+                    "win_rate_pct": 61.0, "graded_positions": 44,
                     "why": "44 closed positions; profit factor 2.1"},
+        "verdict_read": True,
         "signal": {"score": 87.0, "band": "strong"},
         "buy": {"score": 88.0, "band": "strong"},
+        "past": wh_past(now),
+        "calls": dict(WH_CALLS),
     }
     hit = {"kind": "major", "chain": "solana", "mint": ASTEROID,
            "owner": BUYER, "sig": SIG, "ts": now, "symbol": "ASTEROID",
@@ -149,10 +194,128 @@ def watch_hit(**over) -> dict:
            "usdKnown": True, "usdTotal": 312_000.0, "positionCount": 9,
            "positions": [], "unpricedCount": 0, "priorTxs": 0,
            "heldBefore": None, "position": None, "gmgn": None,
+           "firstTxTs": now - 880 * 86400, "lastTxTs": now,
+           "txCount": 412, "txCountExact": False, "historyUnknown": False,
            "intel": intel,
            "dashboardUrl": f"{DASH}/admin/wallets/solana/{BUYER}"}
     hit.update(over)
-    return hit
+    return big(hit)
+
+
+#: A GOOD-roster member's stored verdict row (`wallet_verdicts.for_alert`:
+#: ALERT_COLUMNS + roster_label from the same join).
+GOOD_VERDICT = {"trader_quality": "CONSISTENT", "concerns": [],
+                "evidence_state": "PROVEN", "data_confidence": "VERIFIED",
+                "realised_usd": 18_400.0, "realised_state": "measured",
+                "coverage_mode": "full", "history_complete": True,
+                "lifetime_quality": "CONSISTENT", "recent_form": "GOOD",
+                "win_rate_pct": 58.0, "graded_positions": 31,
+                "win_rate_90d_pct": 62.0, "graded_90d": 13,
+                "follow_state": "FOLLOW", "roster_label": "CONSISTENT",
+                "roster_lapsed_at": None, "roster_lapsed_why": None,
+                "why": "31 closed positions; profit factor 1.8"}
+
+
+def tier_hit(usd, labels: list, *, verdict: dict | None = None,
+             **over) -> dict:
+    """A NON-dormant first buy of `usd` in `watch.judge`'s key set, with
+    what `ai.enrich.for_alert` adds for it: no dormancy (it is assessed
+    only for a dormant label), the verdict row when there is one, and --
+    through `big` -- the big-buy keys only when the size earns them."""
+    reasons = {"fresh": ["new wallet: 3 transactions before this buy"],
+               "whale": ["wallet holds $312k",
+                         "bought 2 of our last 5 winners"]}
+    intel = {"verdict_read": True,
+             "signal": {"score": 61.0, "band": "medium"},
+             "buy": {"score": 58.0, "band": "medium"},
+             "past": wh_past(), "calls": dict(WH_CALLS)}
+    if verdict:
+        intel["verdict"] = verdict
+    hit = watch_hit(buyUsd=usd, labels=list(labels),
+                    reasons=[r for l in labels for r in reasons.get(l, [])],
+                    intel=intel)
+    if "fresh" in labels:
+        hit.update(usdTotal=2_900.0, positionCount=2, priorTxs=0,
+                   txCount=3, txCountExact=True,
+                   firstTxTs=int(time.time()) - 2 * 86400)
+    hit.update(over)
+    return big(hit)
+
+
+def detailed_hit(**over) -> dict:
+    """A $2.4k buy by a good-roster whale: its record, form and tracked
+    calls (`calls_summary` of six tracked entries), its 30-day GMGN record
+    beside -- the DETAIL card's Wallet box and a "Good wallet" 🧭."""
+    hit = tier_hit(2_400.0, ["whale"], verdict=GOOD_VERDICT)
+    hit["intel"]["calls"] = {"entries": 6, "priced": 5, "hit_2x": 3,
+                             "median_peak": 2.4}
+    hit["gmgn"] = {"statsKnown": True, "winRate": 64.0, "tokens": 22,
+                   "realisedUsd": 9_100.0}
+    hit.update(over)
+    return big(hit)
+
+
+#: `connections.for_wallet`'s answer at L3 ($5k+): two linked wallets, its
+#: first funder a plain wallet the worker classified.
+FULL_CONNECTIONS = {
+    "available": True, "checked": True, "found": 2,
+    "related": [{"wallet": OTHER, "score": 82.0, "level": "strong",
+                 "kinds": ["direct_funding", "shared_funder"],
+                 "evidence": [{"kind": "direct_funding",
+                               "text": "sent this wallet its funding"}]},
+                {"wallet": WHALE2, "score": 41.0, "level": "possible",
+                 "kinds": ["co_trading"],
+                 "evidence": [{"kind": "co_trading",
+                               "text": "entered 4 of the same tokens"}]}],
+    "funder": {"address": FUNDER, "kind": "WALLET"},
+    "reason": None,
+    "note": "exchange funding is excluded"}
+
+
+def full_hit(**over) -> dict:
+    """A $12k whale buy with NO stored verdict (the read answered: nobody
+    assessed it yet), early in two excavated winners and linked to two
+    wallets: the FULL card -- Wallet and Signals boxes -- and a "Too early
+    to judge" that says what IS known, never "bad"."""
+    hit = tier_hit(12_000.0, ["whale"])
+    hit["intel"]["connections"] = dict(FULL_CONNECTIONS)
+    hit["intel"]["past"] = wh_past(events=0, measured=0, hit_2x=0,
+                                   best_pct=None, wakeups=0,
+                                   last_wakeup_at=None, early_winners=2)
+    hit["gmgn"] = {"statsKnown": True, "winRate": None, "tokens": 3,
+                   "realisedUsd": 1_250.0}
+    hit.update(over)
+    return big(hit)
+
+
+def thin_dormant_hit(**over) -> dict:
+    """A $600 dormant first buy whose history is too thin to judge: two
+    earlier quiet spells visible. The dormancy is the REAL `intel.dormancy.
+    assess` over the judge's `recentTs`, as `for_alert` runs it -- so the
+    card's words are what production prints: "Dormancy unverified · thin
+    history, 2 past gaps", never "not dormant for it"."""
+    from intel import dormancy
+    now = int(time.time())
+    gap = 21 * 86400
+    recent = [now - 240, now - gap, now - gap - 3 * 86400,
+              now - gap - 6 * 86400]
+    hit = watch_hit(owner=DORMANT, buyUsd=600.0, labels=["dormant_10d"],
+                    reasons=["silent for 21 days before this",
+                             "woke 4 minutes before the buy and moved "
+                             "straight in"],
+                    usdTotal=4_800.0, positionCount=3, recentTs=recent,
+                    dormantGapSec=gap, txCount=9, txCountExact=True,
+                    firstTxTs=recent[-1],
+                    dashboardUrl=f"{DASH}/admin/wallets/solana/{DORMANT}",
+                    intel={"verdict_read": True, "past": wh_past(
+                        events=0, measured=0, hit_2x=0, best_pct=None,
+                        wakeups=0, last_wakeup_at=None, early_winners=0),
+                        "calls": dict(WH_CALLS)})
+    hit["intel"]["dormancy"] = dormancy.assess(
+        recent, now, gap_sec=gap, trades_in_gap=0, history_unknown=False,
+        tx_count=9, tx_count_exact=True, first_tx_ts=recent[-1])
+    hit.update(over)
+    return big(hit)
 
 
 def walked(buys: int, sells: int, open_usd: float, cost_usd: float,
@@ -201,10 +364,11 @@ def dca_hit(worth: dict | None = DCA_WORTH, **over) -> dict:
                "metrics": {"position_usd": 12_900.0,
                            "previous_position_usd": 12_300.0,
                            "position_change_pct": 4.5, "buys": 23,
-                           "sells": 0}}},
+                           "sells": 0}},
+               "verdict_read": True},
            "dashboardUrl": f"{DASH}/admin/wallets/solana/{DORMANT}"}
     hit.update(over)
-    return hit
+    return big(hit)
 
 
 #: A top-up whose position was not walked: off Solana always (no token
@@ -249,7 +413,7 @@ def evm_dca_hit(**over) -> dict:
         intel=UNSCORED,
         dashboardUrl=f"{DASH}/admin/wallets/base/{EVM_BUYER}")
     hit.update(over)
-    return hit
+    return big(hit)
 
 
 _SAMPLE_OWNER = "7Ljp3RtYxnsBvS1xk9Yk7mqQPsK4jWPKk2w8rLqM9vTd"
@@ -355,14 +519,17 @@ def _bag_after_buy(before: dict | None, qty: float, usd, at: int) -> dict:
 def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
                 usd=7.3 * SOL_PX, qty=10_090_000.0, held=None, verdict=None,
                 before=None, venue="PumpSwap", stable=0.0, stable_sym=None,
-                px=SOL_PX, names=None,
+                px=SOL_PX, names=None, pos=None,
                 recipient=None) -> tuple[str, dict]:
     """M3 exactly as `app.evaluate` builds it: `buy_card(wallet, tok, sol,
-    usd, qty, vname, pos, held, None, px, change=, sig=, stable=,
-    stable_sym=)`, the change from the REAL `trackprefs.position_change`
-    off the ledger's bag before and after the leg, then `deliver`'s
-    keyboard. `held` is the chain balance read after the buy (None: the
-    bag after; 0.0 is an unread balance)."""
+    usd, qty, vname, pos, held, None, px, note=alerts.trade_note(sigs),
+    change=, sig=, stable=, stable_sym=)`, the change from the REAL
+    `trackprefs.position_change` off the ledger's bag before and after the
+    leg, then `deliver`'s keyboard. `held` is the chain balance read after
+    the buy (None: the bag after; 0.0 is an unread balance). `pos` is
+    `db.position` (the week's legs, this one included): given, the
+    category note is the REAL `trackprefs.signals` -> `alerts.trade_note`
+    pair app.evaluate computes from it ("Heavy DCA · 4th buy in 7d")."""
     import alerts
     import trackprefs
     now = int(time.time())
@@ -379,13 +546,18 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
     ch = trackprefs.position_change("buy", qty=qty, usd=usd, held=held,
                                     before=before, after=after, at=now,
                                     recipient=recipient)
+    note = None
+    if pos is not None:
+        sigs = trackprefs.signals("buy", qty=qty, held=held, pos=pos, usd=usd,
+                                  sol=sol, sol_px=px, change=ch)
+        note = alerts.trade_note(sigs)
     v = INCONSISTENT if verdict is None else verdict
     with nicknames(NAMES if names is None else names), public_url(), \
             room_state(state):
-        body = alerts.buy_card(wallet, tok, sol, usd, qty, venue, {}, held,
-                               None, px, verdict=v or None, change=ch,
+        body = alerts.buy_card(wallet, tok, sol, usd, qty, venue, pos or {},
+                               held, None, px, verdict=v or None, change=ch,
                                sig=SIG, stable=stable, stable_sym=stable_sym,
-                               recipient=recipient)
+                               recipient=recipient, note=note)
         return tracked_trade(body, wallet=wallet, mint=tok["mint"],
                              track=True)
 
@@ -405,6 +577,18 @@ def tracked_add(**kw) -> tuple[str, dict]:
                        usd=round(sol * SOL_PX, 2),
                        tok={**BOCCA_TOK, "price_usd": 0.000134,
                             "mcap": 134_000.0}, **kw)
+
+
+#: `db.position` for the BUY MORE above when all four buys fell inside the
+#: week (`trackprefs.DCA_WINDOW_DAYS`): the legacy event log's running view,
+#: THIS leg included, as app.evaluate reads it before `trackprefs.signals`.
+#: Three 7.3 SOL buys and this 9.01 SOL add (`tracked_add`'s own fill).
+_DCA_SOL = 3 * 7.3 + round(BAG["qty"] * 0.000134 / SOL_PX, 2)
+DCA_POS = {"buy_sol": _DCA_SOL, "sell_sol": 0.0, "buy_qty": 4 * BAG["qty"],
+           "sell_qty": 0.0, "buys": 4, "sells": 0,
+           "held_qty": 4 * BAG["qty"],
+           "avg_cost_sol": _DCA_SOL / (4 * BAG["qty"]),
+           "sold_pct": 0.0, "realized_sol": 0.0}
 
 
 def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
@@ -726,34 +910,36 @@ _TRADE_REPLY = {"token", "single_wallet", "trade", "reply"}
 ALERT_FIXTURES: list[Fixture] = [
     # 5A M1 -- watch first buy
     _f("watch first buy · proven dormant whale · watching room",
-       lambda: watch_card(watch_hit(), OFF), kind="buy",
+       lambda: watch_card(watch_hit(), OFF), kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert"),
     _f("watch first buy · this room is tracking it",
-       lambda: watch_card(watch_hit(), ON), kind="buy",
+       lambda: watch_card(watch_hit(), ON), kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=ON, group="5A Watch alerts",
        renderer="render.watch_alert"),
     _f("watch first buy · tracking paused",
-       lambda: watch_card(watch_hit(), PAUSED), kind="buy",
+       lambda: watch_card(watch_hit(), PAUSED), kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=PAUSED, group="5A Watch alerts",
        renderer="render.watch_alert"),
     _f("watch first buy · home copy (no room mark, copy row only)",
-       lambda: home_copy(watch_hit()), kind="buy",
+       lambda: home_copy(watch_hit()), kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "home_copy"},
        wallet=BUYER, mint=ASTEROID, group="5A Watch alerts",
        renderer="ops.cards.wallet_alert"),
     _f("watch first buy · DO NOT FOLLOW",
        lambda: watch_card(watch_hit(intel={**watch_hit()["intel"],
                                            "verdict": DNF}), OFF),
-       kind="buy", traits={"token", "single_wallet", "unsolicited",
+       kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited",
                            "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="H13"),
     _f("watch first buy · unpriced (no figure, Got row)",
        lambda: watch_card(watch_hit(buyUsd=None), OFF), kind="buy",
+       budget="detail",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="H1"),
@@ -762,7 +948,7 @@ ALERT_FIXTURES: list[Fixture] = [
     # rooms get it (`commands.sample_alert_card` -> ops.cards.wallet_alert:
     # no "since you watched", the copy row only).
     _f("watch first buy · /testalert sample",
-       lambda: home_copy(_testalert_hit()), kind="buy",
+       lambda: home_copy(_testalert_hit()), kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "home_copy"},
        wallet=_SAMPLE_OWNER, mint=_SAMPLE_MINT,
        group="5A Watch alerts", renderer="ops.cards.wallet_alert"),
@@ -772,8 +958,13 @@ ALERT_FIXTURES: list[Fixture] = [
            symbol="PEPE", priorTxs=None, usdKnown=False, solOnlyUsd=41.2,
            nativeSymbol="ETH", labels=["fresh"], intel={},
            mcapAtWatch=None,
+           # judge_base's history for a fresh 0x wallet: under 50 rows, so
+           # its first transaction is read and the count is exact.
+           firstTxTs=int(time.time()) - 2 * 86400, txCount=3,
+           txCountExact=True,
            dashboardUrl=f"{DASH}/admin/wallets/base/{EVM_BUYER}"), OFF),
-       kind="buy", traits={"token", "single_wallet", "unsolicited",
+       kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited",
                            "watching_room"},
        wallet=EVM_BUYER, mint=PEPE, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="H3 None, EVM"),
@@ -782,7 +973,8 @@ ALERT_FIXTURES: list[Fixture] = [
            priorTxs=36, position={"txs": 37, "partial": False},
            intel={}, labels=["whale"]), OFF,
            names={BUYER: "Bonk Season Rotation Desk"}),
-       kind="buy", traits={"token", "single_wallet", "unsolicited",
+       kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited",
                            "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="H3 36, long nickname"),
@@ -790,7 +982,8 @@ ALERT_FIXTURES: list[Fixture] = [
        lambda: watch_card(watch_hit(usdKnown=False, usdTotal=0,
                                     priceError="HeliusError",
                                     labels=["whale"], intel={}), OFF),
-       kind="buy", traits={"token", "single_wallet", "unsolicited",
+       kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited",
                            "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="H4"),
@@ -842,6 +1035,7 @@ ALERT_FIXTURES: list[Fixture] = [
                   "liquidity": 332_000.0, "volume24h": 1_800_000.0,
                   "change24h": 45.0, "pairCreatedAt": None},
            intel={"verdict": watch_hit()["intel"]["verdict"],
+                  "verdict_read": True,
                   "first_buy_dormancy": {
                       "classification": "dormant", "confidence": 93.0,
                       "verdict": "verified", "gap_sec": 33 * 86400,
@@ -853,7 +1047,8 @@ ALERT_FIXTURES: list[Fixture] = [
                                              "position_change_pct": 16.4,
                                              "buys": 37, "sells": 3}}},
            dashboardUrl=f"{DASH}/admin/wallets/solana/{BUYER}"), OFF),
-       kind="add", traits={"token", "single_wallet", "unsolicited",
+       kind="add", budget="detail",
+       traits={"token", "single_wallet", "unsolicited",
                            "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_dca", reply_to="🟢 BUY $4.2k · $ASTEROID",
@@ -893,7 +1088,8 @@ ALERT_FIXTURES: list[Fixture] = [
            buyUsd=1_640.0,
            clips=[{"usd": 900.0, "ts": int(time.time()) - 300},
                   {"usd": 740.0, "ts": int(time.time())}]), OFF),
-       kind="add", traits={"token", "single_wallet", "unsolicited",
+       kind="add", budget="detail",
+       traits={"token", "single_wallet", "unsolicited",
                            "watching_room"},
        wallet=DORMANT, mint=HIGGS, state=OFF, group="5A Watch alerts",
        renderer="render.watch_dca", reply_to="🟢 BUY $9.1k · $HIGGS"),
@@ -913,7 +1109,8 @@ ALERT_FIXTURES: list[Fixture] = [
     # Base: the chain rides in `_note`'s payload, so every link is Base's.
     _f("watch top-up · Base (chain carried, position not walked)",
        lambda: watch_card(evm_dca_hit(), OFF),
-       kind="add", traits={"token", "single_wallet", "unsolicited",
+       kind="add", budget="detail",
+       traits={"token", "single_wallet", "unsolicited",
                            "watching_room"},
        wallet=EVM_BUYER, mint=PEPE, state=OFF, group="5A Watch alerts",
        renderer="render.watch_dca", reply_to="🟢 BUY $4.1k · $PEPE",
@@ -923,6 +1120,84 @@ ALERT_FIXTURES: list[Fixture] = [
        traits={"token", "single_wallet", "unsolicited", "home_copy"},
        wallet=DORMANT, mint=HIGGS, group="5A Watch alerts",
        renderer="ops.cards.wallet_alert"),
+    # SIZE TIERS (owner, 2026-10-21: "If a wallet aped 1k, it should pop a
+    # decent alert with decent history, if its 500, it should be okayish
+    # ... if its 1k-5k, a lot detailed, if its 5k+ ... detailed analysis
+    # ... I want my dormant wallets to be handled with care"). Under $1k
+    # the v3 card exactly; $1k+ or any dormant first buy, a DETAIL card.
+    _f("watch tier · compact $320 freshie (the v3 card, exactly)",
+       lambda: watch_card(tier_hit(320.0, ["fresh"]), OFF), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="tier compact"),
+    _f("watch tier · standard $780 proven whale (still the v3 card)",
+       lambda: watch_card(tier_hit(780.0, ["whale"],
+                                   verdict=GOOD_VERDICT), OFF),
+       kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="tier standard"),
+    _f("watch tier · unpriced, not dormant (stays compact)",
+       lambda: watch_card(tier_hit(None, ["whale"]), OFF), kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="tier compact, unpriced"),
+    _f("watch tier · a cap under 2x its own buy (no MC printed)",
+       lambda: watch_card(tier_hit(900.0, ["whale"], mcap=1_500.0,
+                                   mcapAtWatch=1_000.0,
+                                   token={"mcap": 1_500.0,
+                                          "liquidity": 2_100.0,
+                                          "change24h": 12.0}), OFF),
+       kind="buy",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="cap_fits"),
+    _f("watch tier · detailed $2.4k good wallet (Wallet box, 🧭)",
+       lambda: watch_card(detailed_hit(), OFF), kind="buy",
+       budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="tier detailed"),
+    _f("watch tier · full $12k whale, no record yet (Wallet + Signals)",
+       lambda: watch_card(full_hit(), OFF), kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="tier full"),
+    _f("watch tier · full $12k whale · home copy",
+       lambda: home_copy(full_hit()), kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "home_copy"},
+       wallet=BUYER, mint=ASTEROID, group="5A Watch alerts",
+       renderer="ops.cards.wallet_alert", note="tier full, home"),
+    _f("watch tier · $600 dormant, thin history (unverified, too early)",
+       lambda: watch_card(thin_dormant_hit(), OFF), kind="buy",
+       budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=DORMANT, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="dormant lift, spec 5"),
+    _f("watch tier · $600 dormant, thin history · home copy",
+       lambda: home_copy(thin_dormant_hit()), kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "home_copy"},
+       wallet=DORMANT, mint=ASTEROID, group="5A Watch alerts",
+       renderer="ops.cards.wallet_alert", note="dormant lift, home"),
+    _f("watch tier · detailed $2.6k top-up of a dormant wallet",
+       lambda: watch_card(dca_hit(
+           buyUsd=2_600.0, clips=[{"usd": 2_600.0, "ts": int(time.time())}],
+           intel={**dca_hit()["intel"], "verdict": GOOD_VERDICT,
+                  "past": wh_past(), "calls": dict(WH_CALLS)}), ON),
+       kind="add", budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=DORMANT, mint=HIGGS, state=ON, group="5A Watch alerts",
+       renderer="render.watch_dca", reply_to="🟢 BUY $9.1k · $HIGGS",
+       note="tier detailed, top-up"),
+    _f("watch tier · detailed $2.6k top-up · home copy",
+       lambda: home_copy(dca_hit(
+           buyUsd=2_600.0, clips=[{"usd": 2_600.0, "ts": int(time.time())}],
+           intel={**dca_hit()["intel"], "verdict": GOOD_VERDICT,
+                  "past": wh_past(), "calls": dict(WH_CALLS)})),
+       kind="add", budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "home_copy"},
+       wallet=DORMANT, mint=HIGGS, group="5A Watch alerts",
+       renderer="ops.cards.wallet_alert", note="tier detailed, home"),
     # 5A M3-M6 -- the tracked TRADE cards (owner 2026-10-14: "take
     # reference from second image"), measured by the TRADE budget: a buy is
     # a first card (the tracking button), a sell or a move a reply.
@@ -992,6 +1267,15 @@ ALERT_FIXTURES: list[Fixture] = [
        traits=_TRADE_BUY, wallet=UNCLE, mint=BOCCA, state=ON,
        group="5A Tracked wallets", renderer="alerts.buy_card",
        reply_to="🟢 BUY $BOCCA on PumpSwap"),
+    # The 💡 category note app.evaluate passes on every buy (`note=alerts.
+    # trade_note(sigs)`): no fixture passed it, so the TRADE contract never
+    # saw 💡 and production logged "[card budget] buy_card: body line
+    # without one known icon" on every BUY MORE with a note (2026-10-21).
+    _f("tracked buy more · 4th buy in a week, with its 💡 note",
+       lambda: tracked_add(state=ON, pos=DCA_POS), budget="trade",
+       kind="buy", traits=_TRADE_BUY, wallet=UNCLE, mint=BOCCA, state=ON,
+       group="5A Tracked wallets", renderer="alerts.buy_card",
+       reply_to="🟢 BUY $BOCCA on PumpSwap", note="💡 trade_note"),
     _f("tracked buy · a token no source names",
        lambda: tracked_buy(state=OFF, tok={**BOCCA_TOK, "symbol": ""}),
        budget="trade", kind="buy", traits=_TRADE_BUY, wallet=UNCLE,
@@ -1318,10 +1602,16 @@ def _trade_skeleton(text: str, keyboard: dict | None, fx: Fixture) -> list:
     wallet, T5 the sentence says what happened, T6 the CA once and NOTHING
     about the room (no DYOR, no Dashboard, no "your list" / "group list"),
     T7 the keyboard (the v3 S8/S9 rules), T8 the retired words and figures
-    (F1-F11, minus 👤) and empty space."""
+    (F1-F11, minus 👤) and empty space.
+
+    A size-tiered trade card (`budget="trade_detail"`, owner 2026-10-21) is
+    measured by TRADE_DETAIL in T2, and its line 1 MAY carry the buy's
+    dollar figure ("🟢 BUY $1.1k · $BOCCA on PumpSwap") -- the " · " then
+    sits beside the figure as it sits beside a share."""
     from audit import cardkit as ck
+    budget = ck.BUDGETS[fx.budget]
     out = [f"T1 {e}" for e in tg_html_errors(text)]
-    out += [f"T2 {v}" for v in ck.violations(text, ck.TRADE)]
+    out += [f"T2 {v}" for v in ck.violations(text, budget)]
     lines = text.split("\n")
     blocks = ck.shape(text)["blocks"]
     m = _TRADE_HEAD.match(lines[0])
@@ -1332,10 +1622,13 @@ def _trade_skeleton(text: str, keyboard: dict | None, fx: Fixture) -> list:
             out.append(f"T3 icon {m.group('i')} is not {fx.kind}'s")
         tag = m.group("t")
         word = re.sub(r"\s+(?:&lt;)?\d+%$", "", tag)
+        if budget is ck.TRADE_DETAIL:
+            word = re.sub(r"\s+\$[\d.,]+[kMB]?$", "", word)
         if word not in _TRADE_EVENTS.get(fx.kind or "", ()):
             out.append(f"T3 event {tag!r} is not a {fx.kind} word")
         if (m.group("sep") == " · ") != (word != tag):
-            out.append("T3 ' · ' must sit beside a share, and only there")
+            out.append("T3 ' · ' must sit beside a share or a figure, and "
+                       "only there")
     if fx.wallet:
         href = ck.url("solana", "address", fx.wallet)
         if len(lines) < 2 or not lines[1].startswith(ck.WHO_ICON + " ") \
@@ -1396,22 +1689,38 @@ def _trade_skeleton(text: str, keyboard: dict | None, fx: Fixture) -> list:
     return out
 
 
+#: The renderers whose single-wallet card closes with the buyer's
+#: `Wallet <code>` line (S7; owner, 2026-10-21: "Cant even copy buyers
+#: address but only meme ca"): the watch alert, its top-up and the home
+#: room's copy of either.
+BUYER_LINE = frozenset({"render.watch_alert", "render.watch_dca",
+                        "ops.cards.wallet_alert"})
+
+
 def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
     """Every way one card breaks the v3 contract (S1-S10 in
     docs/CARD_SYSTEM_V3.md); [] when it keeps it. A tracked TRADE card is
     measured by its own contract (`_trade_skeleton`), never by v3's."""
     from audit import cardkit as ck
     from audit import chains
-    if fx.budget == "trade":
+    if fx.budget in ("trade", "trade_detail"):
         return _trade_skeleton(text, keyboard, fx)
-    budget = {"alert": ck.ALERT, "digest": ck.DIGEST, "ops": ck.OPS,
-              "panel": ck.PANEL}[fx.budget]
+    # ONE map (`cardkit.BUDGETS`): an unknown name still raises KeyError
+    # here, and a budget added to cardkit is one this check knows.
+    budget = ck.BUDGETS[fx.budget]
+    alertish = fx.budget in ("alert", "detail")
     out = [f"S1 {e}" for e in tg_html_errors(text)]
     out += [f"S2/S3 {v}" for v in ck.violations(text, budget)]
     s = ck.shape(text)
     blocks = s["blocks"]
     if fx.budget in ("alert", "digest") and len(blocks) != 3:
         out.append(f"S3 {len(blocks)} blocks, want 3 (top, panel, foot)")
+    # A DETAIL card (owner, 2026-10-21): top, panel, up to two sections, at
+    # most one 🧭 line, foot -- the order is `cardkit._detail_problems`'.
+    if fx.budget == "detail" and not 3 <= len(blocks) <= 3 + ck.SECTIONS_MAX + 1:
+        out.append(f"S3 {len(blocks)} blocks, want 3 to "
+                   f"{3 + ck.SECTIONS_MAX + 1} (top, panel, sections, "
+                   f"verdict, foot)")
     lines = text.split("\n")
     m = re.match(r"^(?P<i>\S+) <b>(?P<t>[^<]+)</b>( · .+)?$", lines[0])
     if not m:
@@ -1443,6 +1752,20 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
         ca = f"CA <code>{fx.mint}</code>"
         if s["ca_lines"] != 1 or ca not in foot:
             out.append("S7 the CA line is not once, in the foot")
+    # The buyer whole, in <code>, under the CA (owner, 2026-10-21, on a
+    # watch card: "Cant even copy buyers address but only meme ca" -- the
+    # 📋 Copy wallet button does nothing on some clients): every single-
+    # wallet alert card on a token prints `Wallet <code>{buyer}</code>`
+    # once, in its foot -- exactly that line, and it is the BUYER's. The
+    # watch cards (`BUYER_LINE`, or the "buyer_line" trait) must carry it;
+    # any other card that prints one is held to the same shape.
+    if alertish and {"token", "single_wallet"} <= fx.traits and fx.wallet \
+            and (fx.renderer in BUYER_LINE or "buyer_line" in fx.traits
+                 or s["wallet_lines"]):
+        line = f"Wallet <code>{fx.wallet}</code>"
+        if s["wallet_lines"] != 1 or s["foot_wallet"] != line:
+            out.append("S7 the buyer's Wallet <code> line is not once, in "
+                       "the foot, under the CA")
     if s["meta"] is not None and ck.emoji_count(s["meta"]):
         out.append("S7 emoji in the meta line")
     # DYOR rides on a CROWD card's meta. A single wallet's card gets no room
@@ -1453,7 +1776,7 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
         if text.count("DYOR") != 1 or "DYOR" not in lines[-1]:
             out.append("S7 DYOR is not once, in the last line")
     rows = (keyboard or {}).get("inline_keyboard") or []
-    if fx.budget == "alert":
+    if alertish:
         copy = [b.get("copy_text", {}).get("text") for b in (rows[0] if rows
                                                              else [])]
         if "single_wallet" in fx.traits and fx.wallet not in copy:
@@ -1486,7 +1809,7 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
     if {"home_copy", "reply"} & fx.traits and \
             any(t in _TRACK_LABEL.values() for t in labels):
         out.append("S9 a track button on a home copy or a reply")
-    if fx.budget in ("alert", "digest"):
+    if alertish or fx.budget == "digest":
         for name, rx in F_PATTERNS.items():
             if rx.search(text):
                 out.append(f"S10 {name}: {rx.search(text).group(0)!r}")

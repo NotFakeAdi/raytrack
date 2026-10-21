@@ -136,6 +136,33 @@ sale). Budget `cardkit.TRADE`, contract `_trade_problems` + fixtures'
 `_trade_skeleton`; fixtures carry `budget="trade"`. Full spec:
 `docs/CARD_SYSTEM_V3.md` section 10.
 
+**SIZE-TIERED CARDS (owner 2026-10-21, "the cards. They are so small. so
+meaning less").** `cardkit.size_tier(usd, floor=, dormant=)` is the ONE size
+decider -- compact < `SIZE_STANDARD` 500 <= standard < `SIZE_DETAILED` 1000
+<= detailed < `SIZE_FULL` 5000 <= full; unpriced or a floor is compact, a
+dormant buy at least detailed; `ai/tiers.BIG_BUY_USD` READS `SIZE_FULL`.
+Bigger cards are `TRADE_DETAIL` (trade card + up to 2 titled sections +
+ONE `🧭` verdict line, 🧠 body line) and `DETAIL` (v3 card + the same);
+every checker reads `cardkit.BUDGETS` (fixtures, gallery), so a new budget
+is measured or raises. The verdict is `services/wallet_potential.potential`
+(pure; thin history is "Too early to judge", never weak/bad). `💡` is a
+trade body icon: a BUY MORE's `trade_note` logged a budget breach until
+2026-10-21 because no fixture passed `note=`.
+
+WATCH cards at those sizes: `render.watch_tier` (size_tier over `buyUsd`,
+a dormant FIRST buy lifted; a top-up never, it carries no gap) is read by
+the card AND `ai.enrich.watch_size` -- one decision. DETAIL = TOP + PANEL
+(the record moves to the box) + "Wallet" box + at $5k "Signals" + 🧭.
+`for_alert` runs ON the event loop and gained NO read: a big card's two
+reads (`repo.wallet_past`, `entry_outcomes.for_wallets`) are
+`enrich.for_big_buy`, run by `app._enrich_big` in ONE `asyncio.to_thread`
+hop per alert before the rooms; fixtures build its keys through the same
+pure `enrich.big_payload`. Alert rows are PER ROOM and `watch_event_id` is
+missing (SQLite: stale) on the 2nd room's row (ON CONFLICT DO NOTHING), so
+`wallet_past` counts TOKENS. Every watch card's foot is `_watch_foot`: CA,
+the buyer's `Wallet <code>`, meta. A vetoed record shows a loss, never a
+profit. Thin dormancy history is "Dormancy unverified", never refuted.
+
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local
 named `ck` in `alerts.deliver` is the card KIND: the module is `kit` there.

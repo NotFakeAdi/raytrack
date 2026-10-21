@@ -222,6 +222,12 @@ def assess(recent_ts: list[int], entry_ts: int, *,
         # Deliberately middling and capped. A thin history is not evidence of
         # dormancy and is not evidence against it either.
         out["confidence"] = 35.0
+        # Said as MISSING evidence, never as a refutation (owner, 2026-10-21:
+        # "I want my dormant wallets to be handled with care"). The card read
+        # this branch's RE_ENTRY as "Silent 33d · not dormant for it" and
+        # swapped the WHO to Re-entry -- an absence of history printed as a
+        # finding against the wallet. `thin_history` is the card's words.
+        out["thin_history"] = thin_words(gaps=s["gaps"])
         say(f"only {s['gaps']} previous quiet period"
             f"{'' if s['gaps'] == 1 else 's'} are visible, which is not enough "
             f"to know what is normal for this wallet", "?")
@@ -295,6 +301,9 @@ def assess(recent_ts: list[int], entry_ts: int, *,
         score = min(score, 40.0)
         say(f"only {_span(s['span_sec'])} of history is visible, so its normal "
             f"rhythm is not established", "?")
+        # The same missing evidence as too few gaps: whatever the cap leaves
+        # it called, a rhythm under a week long refutes nothing.
+        out["thin_history"] = thin_words(span_sec=s["span_sec"])
 
     score = max(0.0, min(100.0, score))
     out["confidence"] = round(score, 1)
@@ -346,6 +355,23 @@ def verdict_for(score) -> str:
         if v >= edge:
             return name
     return "contradicted"
+
+
+def thin_words(*, gaps: int | None = None,
+               span_sec: int | None = None) -> str:
+    """Why a dormancy check could not judge THIS wallet, in the card's
+    words: "thin history, 2 past gaps" / "thin history, 3d visible". Short
+    on purpose -- the card prints "💤 Dormancy unverified · " before it
+    inside one 50-wide line. Owned here, beside MIN_GAPS and the span rule
+    that decide it, so render.py carries no threshold of its own."""
+    if span_sec is not None:
+        return f"thin history, {_span(span_sec)} visible"
+    if gaps is None:                 # a stored check: how thin was not kept
+        return "thin history"
+    n = int(gaps)
+    if n <= 0:
+        return "thin history, no past gap"
+    return f"thin history, {n} past gap{'' if n == 1 else 's'}"
 
 
 def label(assessment: dict) -> tuple[str, str, str]:

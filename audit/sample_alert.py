@@ -58,7 +58,7 @@ def watch_alert_hit(dashboard_url: str | None = None,
         "positions": [], "solOnlyUsd": None, "priceError": None,
         "firstTxTs": now - 700 * 86400, "lastTxTs": now,
         "dormantGapSec": GAP_SEC, "wokeSec": WOKE_SEC,
-        "txCount": 412,
+        "txCount": 412, "txCountExact": False,
         "recentTs": [now - WOKE_SEC] + [now - GAP_SEC - i * 2 * 86400
                                         for i in range(31)],
         "historyUnknown": False, "gmgnError": None,
@@ -66,11 +66,24 @@ def watch_alert_hit(dashboard_url: str | None = None,
         # What `ai.enrich.for_alert` adds that a card reads: the dormancy
         # check against the wallet's own rhythm (`intel.dormancy.assess`).
         # No stored verdict: nobody assessed a sample wallet, so it earns no
-        # good word and no Record row, exactly as an unassessed real one.
+        # good word and no Record row, exactly as an unassessed real one --
+        # the read ANSWERED (`verdict_read`), it found no row.
+        #
+        # An $18.4k dormant buy is a FULL card (owner, 2026-10-21), so it
+        # also carries what `ai.enrich.for_big_buy` reads and builds: no
+        # earlier alert, wake-up or early win on record (`repo.wallet_past`)
+        # and the potential verdict `big_payload` makes of that -- pinned
+        # equal to it by test_owner_watch_cards_grow_with_the_buy_size.
         "intel": {"dormancy": {
             "classification": "dormant", "confidence": 88.0,
             "verdict": "verified", "gap_sec": GAP_SEC,
             "stats": {"median_gap_sec": 2 * 86400, "episodes": 31},
-            "headline": "😴 DORMANT"}},
+            "headline": "😴 DORMANT"},
+            "verdict_read": True,
+            "past": {"events": 0, "measured": 0, "hit_2x": 0,
+                     "best_pct": None, "wakeups": 0, "last_wakeup_at": None,
+                     "early_winners": 0},
+            "potential": {"word": "Too early to judge",
+                          "reason": "no record in RayTrack yet"}},
         "dashboardUrl": dashboard_url,
     }

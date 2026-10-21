@@ -606,6 +606,22 @@ def credible_cap(cap, buy_usd) -> bool:
     return cardkit.cap_fits(mc, buy_usd)
 
 
+def not_credible_why(entry_mcap) -> str:
+    """Why an entry `credible_entry` refused has no multiple, naming WHICH
+    test it failed -- under MIN_CREDIBLE_ENTRY_MC, or a cap under twice the
+    buy (`cardkit.cap_fits`). ONE sentence for `_fold`'s stored note and
+    the Tracked performance page (second review of the 2026-10-20 accuracy
+    branch: the page said "implies a $8,400 market cap -- not a credible
+    fill" of a launch snipe refused for being under twice its buy)."""
+    mc = _num(entry_mcap)
+    return (("the buy's own price implies a market cap under "
+             f"${MIN_CREDIBLE_ENTRY_MC:,.0f}" if mc is None
+             or mc < MIN_CREDIBLE_ENTRY_MC else
+             f"the buy's own price implies a ${mc:,.0f} market cap, under "
+             "twice the buy itself")
+            + " -- not a credible fill, so no multiple is claimed")
+
+
 def credible_entry(r: dict) -> bool:
     """False when the entry's own cap is KNOWN and not credible
     (`credible_cap`); an unknown cap is not judged (unknown is not
@@ -729,14 +745,7 @@ def _fold(r: dict, new: list, near: list | None = None) -> dict:
             upd["milestone_top"] = float(max(tops)) if tops else None
         unknown.pop("multiple", None)
     elif _num(r.get("entry_price_usd")):
-        mc = _num(r.get("entry_mcap_usd"))
-        unknown["multiple"] = (
-            ("the buy's own price implies a market cap under "
-             f"${MIN_CREDIBLE_ENTRY_MC:,.0f}" if mc is None
-             or mc < MIN_CREDIBLE_ENTRY_MC else
-             f"the buy's own price implies a ${mc:,.0f} market cap, under "
-             "twice the buy itself")
-            + " -- not a credible fill, so no multiple is claimed")
+        unknown["multiple"] = not_credible_why(r.get("entry_mcap_usd"))
     else:
         unknown["multiple"] = ("the entry was not priced, so no multiple is "
                                "claimed")

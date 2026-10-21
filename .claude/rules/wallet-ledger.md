@@ -263,7 +263,13 @@ the bag -- and "make a database of its performance over time".
 - **Multiples are PRICE ratios** against the wallet's own fill, folded from
   stored snapshots newer than `last_price_ts` (`sample_pass`). A rung counts
   from the first SAMPLE at or past it; the peak is "at least" the sampled
-  max. An unpriced entry has no multiple, ever.
+  max. An unpriced entry has no multiple, ever. Nor has one whose own cap
+  `credible_cap` refuses (under `MIN_CREDIBLE_ENTRY_MC`, or under twice
+  the buy by `cardkit.cap_fits`); the note names which test it failed
+  (`not_credible_why`, ONE sentence for `_fold` and the page).
+  LIMITATION: a real launch snipe (30 SOL on a fresh pump.fun curve, an
+  ~$8.4k fill cap against 2 x $4.5k) is refused too -- a false negative
+  kept on purpose, since the card's cap rule and the multiples are one.
 - **Sampling** (`watch_passes.entry_snapshot_pass`): every followed entry's
   token, not only `wallet_universe` watches -- GeckoTerminal `tokens/multi`
   (30 a call), <=60 tokens a pass, 5 min while an entry is under 72h, 30 min

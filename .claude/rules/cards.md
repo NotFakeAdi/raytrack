@@ -146,16 +146,34 @@ $1.8M · now $720k" on a token that had not moved). `_live_reading` is the
 ledger's bag and is dropped when the chain balance it sits beside differs
 from that bag past `wallet_ledger.QTY_TOLERANCE` (tokens from before
 tracking). A follow-up of a tracked buy counts from `alerts.
-followup_basis` (the fill, by `tracked_outcomes.credible_base` -- the
-multiples' ONE rule, `credible_cap` for a reading too), never the
-reading at the alert. The review's rules (`test_owner_a_*`, 2026-10-21):
+followup_basis`: the MC its buy card PRINTED. On a live card that refused
+the reading (`_reading_refused`, past MARKET_DISAGREE -- the predicate
+`_live_reading` applies) that is the fill's cap, and the reading rides as
+read0 only; otherwise `tracked_outcomes.credible_base` (the multiples' ONE
+rule, `credible_cap` for a reading too) -- a reading 1.5-2x above the fill
+is the base, printed on the card as "now". The review's rules
+(`test_owner_a_*`, 2026-10-21):
 - The reading at the alert rides beside the base (`followups.read0`); a
-  fill that neither it nor the reading an hour later describes (both past
-  MARKET_DISAGREE) has NO move -- "Basis no reading matches the buy's
-  fill" -- never fill against another pool ("RUGGED ▼ 63%").
+  fill it disagreed with is measured an hour later only within
+  MARKET_DISAGREE of the fill AND on the far side of the fill from read0
+  (both bases agree on the direction; the fill's figure the smaller).
+  Otherwise NO move -- "Basis no reading matches the buy's fill" -- never
+  fill against another pool ("RUGGED ▼ 63%", "▼ 49%" while the source rose
+  39%, "+150%" off a thin fill under a flat market).
 - `confluence_card`'s MC is `_now_cap`, the figure its follow-up stores.
 - `flows.value_leg` never hands a floor as the whole: a real SOL side
-  with no SOL price leaves a SOL+stable leg UNPRICED.
+  with no SOL price leaves a SOL+stable leg UNPRICED. Beside stables the
+  SOL side is a payment only from `FEE_CEILING_SOL` (0.02; rent + priority
+  fee + tip below it), alone from `MIN_TRADE_SOL` -- both defined in
+  `audit.watch`, whose `_leg_usd` leaves a SOL side with no SOL price
+  unsized too (token-side value, else unknown), and `_money_words` prints
+  by the same pair.
+- A sale the chain READ as leaving nothing prints NO headline share
+  ("SELL" over "✊ Holds none now"); the ledger's share stays on the record.
+- `_holding_bigger` is ONE rule for a move's cost ("Cost partly not on
+  record") and a sale's realised ("Realised +$X · cost partly not on
+  record", `detail.cost_partial`): the balance read after the event plus
+  what left, past `QTY_TOLERANCE` over the ledger's bag.
 - A token's quantity is where the wallet ENDED UP (`flows._ended_up`,
   `watch.buys`): a Token-2022 transfer fee is withheld at the recipient.
 - A trade's recorded cap is the cached reading's only while its price is
@@ -163,6 +181,9 @@ reading at the alert. The review's rules (`test_owner_a_*`, 2026-10-21):
 - A sale the chain READ as leaving nothing says "Holds none now", never
   the ledger's "Kept N%"; a transfer from a holding bigger than the
   ledger's bag says "Cost partly not on record", never the bag's cost.
+- `enrich.sol_price` keeps ONE read in flight (`_sol_inflight`) and holds a
+  failure SOL_RETRY_S = TTL: the webhook path never asks Helius more often
+  than before the last-good-price fix.
 - USD1 and Phantom's CASH are in every stablecoin list; CASH by ADDRESS
   only (a memecoin's name).
 

@@ -39001,6 +39001,34 @@ def test_owner_tracked_performance_names_every_token_it_can():
         WB._describe_queue.discard(UNKNOWN)
 
 
+def test_owner_a_refused_snipe_says_which_test_it_failed_on_the_page_and_the_note():
+    """Second review of the 2026-10-20 accuracy branch: `credible_cap` now
+    also refuses a fill whose cap is under twice the buy (`cardkit.cap_fits`)
+    for the stored multiples, the replies and the page -- and the Tracked
+    performance page explained every refusal as "implies a $8,400 market cap
+    -- not a credible fill", which is not why a 30 SOL launch snipe at an
+    $8.4k cap was refused. ONE sentence (`tracked_outcomes.not_credible_
+    why`) for the page and `_fold`'s stored note, naming the test it failed.
+    (The snipe's missing multiple is a known LIMITATION, wallet-ledger.md.)"""
+    from services import tracked_outcomes as TO
+    from services import tracked_performance as TP
+    _fresh_store()
+    row = {"id": 1, "chain": "solana", "wallet": "Snip" * 11,
+           "token": "Snpt" * 11, "entry_tx": "s1", "entry_ts": 1,
+           "entry_price_usd": 0.0000084, "entry_mcap_usd": 8_400.0,
+           "cost_usd": 4_500.0, "buys": 1, "multiple_now": 3.0,
+           "peak_multiple": 4.0, "state": "HOLDING", "unknown": {}}
+    view = TP._view([row])[0]
+    fold = TO._fold(row, [{"ts": 2, "price_usd": 0.00002}])
+    why = TO.not_credible_why(8_400.0)
+    check("the page and the stored note: one sentence, the test it failed",
+          (view["peak_multiple"], why in (view.get("notes") or []),
+           (fold.get("unknown") or {}).get("multiple") == why,
+           "under twice the buy itself" in why,
+           "under $1,000" in TO.not_credible_why(5.0)),
+          (None, True, True, True, True))
+
+
 def test_owner_tracked_performance_shows_every_tracked_wallet_and_no_fiction_multiples():
     """Owner, 2026-10-20, on Tracked performance: "errors, + it isn't showing
     all wallets. It should show all tracked wallet regardless of alerts

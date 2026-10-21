@@ -863,8 +863,11 @@ def _market_events(sub: dict, market: dict | None) -> list[dict]:
     # BASELINE's supply (its cap x the price ratio, which any index agrees
     # on), and liquidity is not compared at all. A baseline from before
     # `source` was stored is treated as a switch.
+    # CoinGecko onchain is GeckoTerminal's index on a keyed host
+    # (`audit/gecko.py`): one index, so `index_of` compares them as one.
+    from audit.gecko import index_of
     same_index = bool(base.get("source")) and \
-        base.get("source") == market.get("source")
+        index_of(base.get("source")) == index_of(market.get("source"))
     same_cap = same_index and \
         bool(base.get("capIsFdv")) == bool(market.get("capIsFdv"))
 

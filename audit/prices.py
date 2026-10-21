@@ -19,11 +19,16 @@ from bisect import bisect_right
 
 import httpx
 
+from . import gecko as _gecko
+
 # The network goes in per call. This was hardcoded to solana, so every EVM
 # holder card read "Entry not priced" -- not because the candles were missing
 # but because they were being asked for on the wrong chain, which returns an
 # empty series that is indistinguishable from a token with no history.
-HOST = "https://api.geckoterminal.com/api/v2/networks/{}/pools"
+#
+# A PATH, not a URL (2026-10-21): `audit/gecko.get` asks the public host,
+# and CoinGecko onchain with the owner's keys when it answers 429.
+HOST = "/networks/{}/pools"
 LIMIT = 1000
 TIMEOUT = 10.0
 
@@ -104,19 +109,19 @@ async def _candles(client: httpx.AsyncClient, pool: str, step, before: int | Non
     # `_fetch` into the pass's catch-all, which recorded no FAILED state, no
     # cool-down and no usage row -- and re-queued the window to be hit again
     # on the next pass, twenty seconds later.
+    #
+    # `attempts` is filled by `gecko.get`, one entry per HTTP request: a
+    # 429 answered by a CoinGecko key is TWO calls, and the stored pass's
+    # budget counts both (a fallback call is a call).
     try:
-        r = await client.get(f"{HOST.format(net)}/{pool}/ohlcv/{tf}",
-                             params=params,
-                             headers={"accept": "application/json"},
-                             timeout=TIMEOUT)
-    except Exception as e:                                   # noqa: BLE001
-        if attempts is not None:
-            attempts.append(type(e).__name__)
+        r, _src = await _gecko.get(client, f"{HOST.format(net)}/{pool}/ohlcv/{tf}",
+                                   attempts=attempts, params=params,
+                                   headers={"accept": "application/json"},
+                                   timeout=TIMEOUT)
+    except Exception:                                        # noqa: BLE001
         if full:
             return None
         raise
-    if attempts is not None:
-        attempts.append(r.status_code)
     if r.status_code in (429, 500, 502, 503) and attempt < 2:
         await asyncio.sleep(2 * (attempt + 1))
         return await _candles(client, pool, step, before, attempt + 1,

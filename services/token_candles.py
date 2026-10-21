@@ -556,8 +556,11 @@ async def _fetch(client, chain: str, token: str, w: dict, st: dict | None,
     if not pool:
         if room < 2:
             return {"calls": 0, "done": False, "refused": False}
-        got = await chart.pools(client, token, net)
-        calls += 1
+        # Every HTTP request is a call: a public 429 answered by a CoinGecko
+        # key (`audit/gecko.py`) is two, and the pass's budget counts both.
+        tries: list = []
+        got = await chart.pools(client, token, net, attempts=tries)
+        calls += max(1, len(tries))
         _record(chain, token, got is not None, rate_limited=got is None)
         if got is None:
             DC.put_state(chain, token, DC.FAILED, now=now,
@@ -761,7 +764,8 @@ def health() -> dict:
     """For /health: counts the pass keeps itself, and what it may spend."""
     return {**{k: v for k, v in _STATE.items() if k != "last_sweep"},
             "queued": len(_want),
-            "budget": {"provider": "geckoterminal (free, keyless)",
+            "budget": {"provider": "geckoterminal (free, keyless; CoinGecko "
+                                   "onchain keys answer its 429s)",
                        "calls_per_pass": CALLS_PER_PASS,
                        "every_sec": PASS_EVERY,
                        "max_calls_per_min": CALLS_PER_PASS * 60 // PASS_EVERY,

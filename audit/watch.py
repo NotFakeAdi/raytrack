@@ -39,6 +39,7 @@ import flags
 import repairs
 
 from . import chains
+from . import gecko as _gecko
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
 from .cardkit import cap_fits
@@ -1125,7 +1126,10 @@ async def _market_reading(client, mint: str, buy_usd=None) -> dict:
                  "quoteSide": snap.get("quoteSide"),
                  "buyUsd": buy_usd or None}
                 if cap else None)
-    asked = {snap.get("source")} if snap.get("source") else set()
+    # By INDEX: a row CoinGecko onchain answered (`gecko.FALLBACK_SOURCE`)
+    # is GeckoTerminal's, and asking gecko_market again re-reads that row.
+    asked = {_gecko.index_of(snap.get("source"))} if snap.get("source") \
+        else set()
     for name, ask in (("jupiter", jupiter_market),
                       ("geckoterminal", gecko_market)):
         if name in asked or (name == "jupiter"

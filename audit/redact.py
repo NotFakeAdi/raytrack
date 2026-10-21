@@ -50,6 +50,9 @@ def redact(x) -> str:
 SECRET_ENV = ("TELEGRAM_BOT_TOKEN", "HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY",
               "HELIUS_API_KEYS",
               "GMGN_API_KEY",
+              # Every GeckoTerminal 429 now retries on a CoinGecko key
+              # (`audit/gecko.py`); its pool is the `*_API_KEYS` pass below.
+              "COINGECKO_API_KEY",
               "ADMIN_API_TOKEN", "WEBHOOK_AUTH", "WEBHOOK_SECRET",
               "HELIUS_WEBHOOK_SECRET",
               "TELEGRAM_WEBHOOK_SECRET", "ANTHROPIC_API_KEY",

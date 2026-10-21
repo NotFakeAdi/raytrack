@@ -907,11 +907,13 @@ def test_the_history_check_is_mandatory():
 
 
 def _run_note(chain, cached, clips, *, labels=("dormant_10d",), walk=None,
-              sig="s", ts0=100):
+              sig="s", ts0=100, recipients=None):
     """`watch._note` for one wallet's held top-up clips, every provider
     stubbed: the token snapshot, the Solana position walk and the wallet
     cache (both recorded). `clips` is [(usd, qty)]; a clip at $0 is held
-    unpriced. Returns (hit, walks, cache_asks, the record afterwards)."""
+    unpriced. `recipients`: each clip's delivered-to wallet
+    (`flows.destination_buy`, None = the buyer's own), when given.
+    Returns (hit, walks, cache_asks, the record afterwards)."""
     import asyncio
     from audit import watch
     evm = chain != "solana"
@@ -942,7 +944,9 @@ def _run_note(chain, cached, clips, *, labels=("dormant_10d",), walk=None,
     try:
         for i, (usd, qty) in enumerate(clips):
             watch._hold(rec, usd, {"sig": f"{sig}{i}", "ts": ts0 + i,
-                                   "qty": qty}, usd > 0)
+                                   "qty": qty,
+                                   **({"recipient": recipients[i]}
+                                      if recipients else {})}, usd > 0)
         hit = asyncio.run(watch._note(None, mint, wallet))
     finally:
         (watch._token_snapshot, watch.token_position,
@@ -88703,8 +88707,11 @@ def test_owner_watchlist_a_judge_that_raises_releases_its_claim():
 
         async def history(owner, mint, ts, slot=None):
             # A second buy lands while the wallet is being judged: held.
-            watch._hold(watch._db["tokens"][MINT]["alerted"][WAL], 400.0,
-                        {"sig": "j3", "ts": now + 1, "qty": 10.0})
+            held = watch._db["tokens"][MINT]["alerted"][WAL]
+            watch._hold(held, 400.0,
+                        {"sig": "j3", "ts": now + 1, "qty": 10.0,
+                         "recipient": "Elsewhere" + "1" * 35})
+            held["pendingClipsCut"] = 2
             return 0
         watch._token_snapshot = snap
         watch.store.get_gmgn = lambda *a, **k: {}
@@ -88719,12 +88726,60 @@ def test_owner_watchlist_a_judge_that_raises_releases_its_claim():
               (None, [], False, 0, 0.0, 1))
         check("so the sweep has nothing to send for it",
               (MINT, WAL) in watch.due_notes(), False)
+        check("and its cut count and recipient go with the held window",
+              (rec.get("pendingClipsCut"), "pendingSentTo" in rec,
+               "pendingQty" in rec), (0, False, False))
     finally:
         (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
          watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
          watch.store.get_gmgn, watch.token_history,
          watch._supported) = keep
         _wl_restore(saved)
+
+
+def test_integrate_every_path_that_empties_a_held_window_empties_all_of_it():
+    """The wf/integrate-3 review (low): `judge`'s no-label decline dropped
+    the window's cut count and recipient, but `judge_base`'s no-label path
+    and `judge`'s evidence check kept them (and `pendingFloor`), so the
+    NEXT window's top-up said "N more not recorded" / "at least" about
+    clips a declined window had held. `watch._clear_window` is the ONE
+    reset -- every key `_hold` writes -- and `_note` and the three
+    declines all call it; none resets a window by hand."""
+    import ast
+    import inspect
+    from audit import watch
+    rec = {"buys": 1}
+    for i in range(watch.CLIPS_KEPT + 3):
+        watch._hold(rec, 10.0 if i else 0.0,
+                    {"sig": f"d{i}", "ts": i, "qty": 5.0,
+                     **({"recipient": "Elsewhere" + "1" * 35}
+                        if i % 2 else {})}, bool(i))
+    check("the window held a cut count, a floor and mixed recipients",
+          (rec["pendingClipsCut"], rec["pendingFloor"], rec["pendingSentTo"]),
+          (3, True, False))
+    watch._clear_window(rec)
+    check("clearing it leaves no held key carrying a value",
+          {k: v for k, v in rec.items() if k.startswith("pending")},
+          {"pendingUsd": 0.0, "pendingBuys": 0, "pendingClips": [],
+           "pendingClipsCut": 0, "pendingFloor": False})
+    watch._hold(rec, 25.0, {"sig": "n0", "ts": 99, "qty": 7.0}, True)
+    check("so the next window starts from its own first clip",
+          (rec["pendingClipsCut"], rec["pendingFloor"], rec["pendingSentTo"],
+           rec["pendingQty"], rec["pendingBuys"], len(rec["pendingClips"])),
+          (0, False, None, 7.0, 1, 1))
+
+    calls, by_hand = {}, {}
+    for fn in (watch._note, watch.judge, watch.judge_base):
+        body = inspect.getsource(fn)
+        tree = ast.parse(body.lstrip())
+        calls[fn.__name__] = sum(
+            1 for n in ast.walk(tree) if isinstance(n, ast.Call)
+            and getattr(n.func, "id", None) == "_clear_window")
+        by_hand[fn.__name__] = body.count('"pendingClips": []')
+    check("_note and every decline call the one reset",
+          calls, {"_note": 1, "judge": 2, "judge_base": 1})
+    check("and none empties a window by hand",
+          by_hand, {"_note": 0, "judge": 0, "judge_base": 0})
 
 
 def test_owner_watchlist_watch_buys_skips_roomless_tokens_and_counts_refused_sends():
@@ -90400,6 +90455,65 @@ def test_owner_dacity_added_a_top_up_window_is_stored_as_its_clips_never_their_s
           ("ADDED $7.5k" in card, "$12.5k" in card), (True, False))
 
 
+def test_integrate_a_delivered_top_up_stores_each_clip_as_delivered():
+    """Main's $FTR rule for a top-up, lost in the wf/integrate-3 merge
+    (review finding, high). Main stored a delivered top-up as ONE trade
+    carrying `recipient` -- `intel.positions._with_deliveries` takes it
+    straight back out of the payer's bag -- and a window whose clips went
+    to different places (`recipientMixed`) with no quantity. The top-up
+    lane's per-clip branch went in front of that rule: every clip was
+    stored with no recipient, so a delivered top-up of two $2.5k clips
+    left the payer holding 2,000 tokens at $5,000 it never held, and a
+    mixed window stored the clips' quantities as the payer's. Each clip
+    carries the recipient now; a mixed window's clips claim no quantity."""
+    import time as _t
+    from data import record as datarecord
+    from data import store as ds
+    now = int(_t.time())
+    to = "FtrRecipient" + "1" * 32
+
+    def stored(mint, wallet):
+        return [(r["tx_hash"], r["qty"], r["usd"], r["price_usd"],
+                 r["recipient"]) for r in ds.engine.query(
+                    "SELECT tx_hash, qty, usd, price_usd, recipient FROM "
+                    "trades WHERE wallet=? AND token=? ORDER BY tx_hash",
+                    (wallet, mint))]
+
+    _fresh_store()
+    note, walks, _, _ = _run_note("solana", None,
+                                  [(_DAC_CLIP_USD, 1_000.0)] * 2,
+                                  labels=("smart_money",), sig="dlv",
+                                  ts0=now - 600, recipients=[to, to])
+    note = note or {}
+    check("a delivered top-up names its one recipient and walks no bag",
+          (note.get("recipient"), note.get("recipientMixed"), walks),
+          (to, False, []))
+    datarecord.watch_alert(note, chat_id=-100, message_id=2, intel={})
+    mint, wallet = note.get("mint"), note.get("owner")
+    check("each clip is stored as the payer's buy, delivered to the recipient",
+          stored(mint, wallet),
+          [("dlv0", 1_000.0, 2_500.0, 2.5, to),
+           ("dlv1", 1_000.0, 2_500.0, 2.5, to)])
+    pos = ds.repo.get_position("solana", wallet, mint)
+    check("so the payer's bag holds none of what it paid for",
+          (pos is not None, round((pos or {}).get("qty") or 0, 6)), (True, 0))
+
+    _fresh_store()
+    note, walks, _, _ = _run_note("solana", None,
+                                  [(_DAC_CLIP_USD, 1_000.0)] * 2,
+                                  labels=("smart_money",), sig="mix",
+                                  ts0=now - 600, recipients=[to, None])
+    note = note or {}
+    check("clips sent to different places name no recipient",
+          (note.get("recipient"), note.get("recipientMixed"), walks),
+          (None, True, []))
+    datarecord.watch_alert(note, chat_id=-100, message_id=2, intel={})
+    check("and no clip claims a quantity the wallet may not have kept",
+          stored(note.get("mint"), note.get("owner")),
+          [("mix0", None, 2_500.0, None, None),
+           ("mix1", None, 2_500.0, None, None)])
+
+
 def test_owner_dacity_added_a_clip_the_tracked_feed_stored_first_is_not_stored_again():
     """The other order: a TRACKED wallet's swaps reach `trades` from the
     webhook (`app._record_leg`) as they land, and the top-up note comes
@@ -91497,6 +91611,45 @@ def test_owner_calls_summary_is_one_count_for_the_page_and_the_card():
           (P.calls_line(TP.calls_summary([])),
            P.calls_line({"entries": 2, "priced": 0})),
           (None, "2 tracked buys · none priced"))
+
+    # Through the two REAL reads: the page's rows are `EO.for_wallets`'s
+    # (every column), the card's `EO.newest`'s. The wf/integrate-3 review:
+    # newest() selected no cost_usd / buys, so `credible_entry` never ran
+    # its 2x-the-buy test on the card -- the $Dacity shape (a $3.5k cap
+    # under ONE $5k buy, a stored legacy 3,919x peak; upserts COALESCE, so
+    # it stays stored) was unpriced on the page and a 2x hit, median
+    # 3,919x, on the card's Calls line.
+    import time as _t
+    from data import entry_outcomes as EO
+    from services import alert_brief as AB
+    _fresh_store()
+    now = int(_t.time())
+    W = "CallsWa11et" + "1" * 33
+
+    def tok(i):
+        s = f"CallsTok{i}"
+        return s + "t" * (44 - len(s))
+    for i, (cap, cost, buys, peak) in enumerate([
+            (3_500.0, 5_000.0, 1, 3_919.0),   # under twice its one buy
+            (90_000.0, 1_000.0, 1, 3.0),
+            # DCA'd: the first fill's cap is never judged against the sum.
+            (3_500.0, 5_000.0, 2, 1.5),
+            (120_000.0, 2_000.0, 1, 1.2)]):
+        EO.upsert({"chain": "solana", "wallet": W, "token": tok(i),
+                   "entry_tx": f"calls{i}", "entry_ts": now - 3600 * (i + 1),
+                   "entry_mcap_usd": cap, "cost_usd": cost, "buys": buys,
+                   "peak_multiple": peak}, now=now)
+    page_rows = (EO.for_wallets("solana", [W]) or {}).get(W) or []
+    card = AB.derive("entries", AB._read_entries("solana", W, tok(0), now),
+                     now)["calls"]
+    page = TP._wallets(TP._view(page_rows))[0]
+    check("the page and the card count the same stored entries alike",
+          ({k: card.get(k) for k in ("entries", "priced", "hit_2x",
+                                     "median_peak")},
+           (page["alerts"], page["priced"], page["hit_2x"],
+            page["median_peak"])),
+          ({"entries": 4, "priced": 3, "hit_2x": 1, "median_peak": 1.5},
+           (4, 3, 1, 1.5)))
 
 
 # --- Size-tiered tracked BUY cards (owner, 2026-10-21) ---------------------

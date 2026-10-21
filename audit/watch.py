@@ -2144,6 +2144,29 @@ def _hold(rec: dict, usd: float, leg: dict, sized: bool = True) -> None:
         rec["pendingClipsCut"] = (rec.get("pendingClipsCut") or 0) + 1
 
 
+def _clear_window(rec: dict) -> None:
+    """Empty a wallet's held top-up window: every key `_hold` writes, in ONE
+    place. `_note` calls it once it has read the window; the three paths
+    that DECLINE a wallet (`judge`'s and `judge_base`'s no-label, `judge`'s
+    evidence check) drop the window with the verdict.
+
+    Each path reset its own subset, and they drifted: a decline kept the
+    cut count and where the clips went, so the NEXT window's top-up said
+    "N more not recorded" / "at least" and named (or refused to name) a
+    recipient from clips a declined window had held (the wf/integrate-3
+    review; one decline path had been fixed, two had not)."""
+    rec["pendingUsd"] = 0.0
+    rec["pendingBuys"] = 0
+    rec["pendingClips"] = []
+    rec["pendingClipsCut"] = 0
+    rec["pendingFloor"] = False
+    # Popped, not zeroed: `_hold` starts the next window's sum and its
+    # recipient from the first clip it sees, and a 0 or a None left here
+    # would read as a known quantity and a decided "delivered nowhere".
+    rec.pop("pendingQty", None)
+    rec.pop("pendingSentTo", None)
+
+
 _LAST_SOL_PRICE = 210.0
 
 
@@ -2185,15 +2208,8 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     clips_cut = int(rec.get("pendingClipsCut") or 0)
     floor = bool(rec.get("pendingFloor"))
     qty = rec.get("pendingQty")
-    rec["pendingUsd"] = 0.0
-    rec["pendingBuys"] = 0
-    rec["pendingClips"] = []
-    rec["pendingClipsCut"] = 0
-    rec["pendingFloor"] = False
-    # Popped, not zeroed: `_hold` starts the next window's sum from the
-    # first clip it sees, and a 0 left here would read as a known quantity.
-    rec.pop("pendingQty", None)
-    sent = rec.pop("pendingSentTo", None)
+    sent = rec.get("pendingSentTo")
+    _clear_window(rec)
     rec["lastNote"] = int(time.time())
     _save(force=False)
 
@@ -2779,8 +2795,8 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
         labels, reasons = _supported(w, record, labels, reasons)
         if not labels:
             rec = _owned(entry, wallet, cid)
-            rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
-                        "pendingBuys": 0, "pendingClips": []})
+            rec.update({"claimed": False, "labels": []})
+            _clear_window(rec)    # the held window goes with the verdict
             _save(force=False)
             funnel("judged_no_label", mint)
             return None
@@ -3135,16 +3151,14 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             # Remembered as looked-at-and-passed, so its next buy costs nothing to
             # dismiss instead of paying for the same enrichment again.
             rec = _owned(entry, leg["wallet"], cid)
-            rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
-                        "pendingBuys": 0, "pendingClips": [],
+            rec.update({"claimed": False, "labels": [],
                         # When this verdict was reached, and whether it rests on a
                         # portfolio that actually priced. Without the second field
                         # a rate limit is indistinguishable from an ordinary
                         # wallet, and `_relook` cannot tell them apart later.
                         "passAt": int(time.time()),
                         "passUnpriced": not w.get("usdKnown")})
-            rec.pop("pendingSentTo", None)    # dropped with the clips it named
-            rec.pop("pendingClipsCut", None)  # likewise: counts clips now gone
+            _clear_window(rec)    # the held window goes with the verdict
             _save(force=False)
             funnel("judged_no_label", leg["mint"])
             return None
@@ -3287,10 +3301,9 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             # -- "NOTABLE" by the renderer's fallback -- for a wallet the
             # judge had just declined.
             rec = _owned(entry, leg["wallet"], cid)
-            rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
-                        "pendingBuys": 0, "pendingClips": [],
+            rec.update({"claimed": False, "labels": [],
                         "passAt": int(time.time())})
-            rec.pop("pendingQty", None)
+            _clear_window(rec)    # the held window goes with the verdict
             _save(force=False)
             print(f"[watch] {leg['wallet'][:8]}: nothing left after the evidence "
                   f"check, not alerting")

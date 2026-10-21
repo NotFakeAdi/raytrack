@@ -183,11 +183,18 @@ def newest(chain: str, wallet: str, limit: int = 20) -> list | None:
     (ix_entryout_wallet: chain, wallet, entry_ts) answers the order and the
     LIMIT stops it: never a whole busy wallet's rows -- so a full read is
     the newest `limit`, a floor the card says as "last N". None when the
-    read failed, never [] (that is "no entries")."""
+    read failed, never [] (that is "no entries").
+
+    `cost_usd` and `buys` with the rest: `tracked_outcomes.credible_entry`
+    judges a cap against the entry's single buy, and without them the card
+    never ran that test -- the $Dacity shape (a $3.5k cap under one $5k
+    buy, a stored 3,919x peak) was unpriced on the Tracked page and a 2x
+    hit, median 3,919x, on the card's Calls line (the wf/integrate-3
+    review)."""
     chain = (chain or "solana").lower()
     return engine.query(
-        "SELECT token, entry_ts, entry_mcap_usd, peak_multiple FROM "
-        "tracked_entry_outcomes WHERE chain=? AND wallet=? "
+        "SELECT token, entry_ts, entry_mcap_usd, peak_multiple, cost_usd, "
+        "buys FROM tracked_entry_outcomes WHERE chain=? AND wallet=? "
         "ORDER BY entry_ts DESC, id DESC LIMIT ?",
         (chain, norm_address(chain, wallet), max(1, int(limit))))
 

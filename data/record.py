@@ -414,6 +414,12 @@ def _clip_trades(hit: dict, chain: str, token: str, wallet: str,
     entry_context`, `repo._hook_market`), never this.
     """
     signed, _ = _window_clips(hit)
+    # Clips that went to DIFFERENT places (`recipientMixed`: some delivered
+    # to another wallet, some kept): how much of each this wallet kept is
+    # unknown, so no clip claims a quantity -- main's one-row rule, per
+    # clip. The wf/integrate-3 merge put this branch in front of that rule
+    # and stored the clips' quantities as the payer's.
+    mixed = bool(hit.get("recipientMixed"))
     # ONE row per transaction, the store's key: an EVM buy routed through
     # two watched pools is two pool logs -- two clips -- under one hash, and
     # a row per clip would keep the first and drop the second as a
@@ -424,7 +430,7 @@ def _clip_trades(hit: dict, chain: str, token: str, wallet: str,
         # A clip held unpriced, or a zero nobody flagged, is an UNKNOWN
         # value -- a stored 0 would be a free purchase in every position.
         usd = None if c.get("unpriced") else (c.get("usd") or None)
-        q = c.get("qty")
+        q = None if mixed else c.get("qty")
         ts = int(c.get("ts") or hit.get("ts") or 0)
         got = by_sig.get(c["sig"])
         if got is None:
@@ -449,7 +455,13 @@ def _clip_trades(hit: dict, chain: str, token: str, wallet: str,
     return repo.ingest_trades(
         trades, mcap_usd=mcap, liq_usd=liq,
         market_ts=hit.get("ts") or repo._now(),
-        market_basis="read_at_detection", usd_basis="alert_card")
+        market_basis="read_at_detection", usd_basis="alert_card",
+        # Every clip delivered to ONE other wallet (`flows.destination_buy`,
+        # the $FTR rule): the ledger's replay takes each straight back out
+        # of the payer's bag. Dropped in the wf/integrate-3 merge, a
+        # delivered top-up of two $2.5k clips left the payer holding 2,000
+        # tokens at $5,000 that it never held.
+        recipient=hit.get("recipient"))
 
 
 # How many holdings of an alert-time portfolio read are kept. The read already

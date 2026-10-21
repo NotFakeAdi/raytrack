@@ -120,9 +120,13 @@ def observe(alert_id: int, horizon: str) -> dict | None:
     qty_out = sum(float(r["qty"] or 0) for r in sells)
     # Unknown is not zero: with the alert's own quantity unknown, or an add
     # since it unsized, what it held going in is unknown -- and so is any
-    # share of it (a missing add read as 0 only inflates the share).
+    # share of it (a missing add read as 0 only inflates the share). So are
+    # swaps a later top-up held and stored no row for (`uncounted`): their
+    # tokens are in the bag and in no `qty_in`, and "SOLD 80%" over a bag
+    # counted short is a share the data cannot support.
     held_before = (float(entry_qty) + qty_in
-                   if entry_qty and all(r["qty"] for r in buys) else None)
+                   if entry_qty and all(r["qty"] for r in buys)
+                   and not told["uncounted"] else None)
     raw_share = ((100.0 * qty_out / held_before)
                  if (qty_out and held_before) else None)
     # Over 100% is not a share of anything this alert measured: the wallet
@@ -177,7 +181,12 @@ def observe(alert_id: int, horizon: str) -> dict | None:
     # Judged on the buys the room has NOT been told; `added_usd` stays the
     # whole since the alert -- what the card prints beside "since the
     # alert", and what the stored trades add up to.
-    sig = significant(state, added_new, sold, entry, raw_share)
+    # A sale whose share is UNKNOWN (the alert's own quantity unread, an add
+    # unsized, swaps a top-up stored no row for) is judged a sale, as one
+    # nobody could size already is (`significant`): unknown is not "under
+    # 20%", and making the share honest must not make the sale silent.
+    sig = (significant(state, added_new, sold, entry, raw_share)
+           or (state == "reduced" and bool(sells) and raw_share is None))
 
     engine.execute(
         "INSERT INTO alert_followups(alert_id,horizon,chain,token,wallet,"

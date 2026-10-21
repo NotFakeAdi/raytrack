@@ -83362,6 +83362,14 @@ def test_owner_dacity_added_swaps_a_top_up_stored_no_row_for_make_added_a_floor(
     check("the dashboard's outcome says the same floor",
           (followup.outcome(aid)["wallet"]["added_floor"],
            followup.timeline(aid)[0]["added_floor"]), (True, True))
+    # The five unstored swaps' tokens are in the bag and in no stored row:
+    # a share over the stored ones is over a bag counted short (here 300k
+    # of 357k + 140k read 60%, of the true 357k + 490k it is 35%).
+    _dacity_sell(wallet, mint, "cutsell", 300_000.0, now + 60)
+    step = followup.observe(aid, "24h")
+    check("a sale over a bag with unstored swaps is no share, still sent",
+          (step["state"], step["sold_share_pct"], bool(step["significant"])),
+          ("reduced", None, True))
     # The review: the Alert detail page printed "Added $X" and "+$X" from
     # the same checkpoint the card calls "AT LEAST $X". It reads the floor
     # the outcome serves, in the figure AND on each timeline step.

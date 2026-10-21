@@ -161,9 +161,9 @@ def keyboard_html(kb: dict | None) -> str:
 def measure(fx, text: str, kb: dict | None) -> dict:
     from audit import cardkit as ck
     from tools import card_fixtures as cf
-    budget = {"alert": ck.ALERT, "digest": ck.DIGEST, "ops": ck.OPS,
-              "trade": ck.TRADE,
-              "panel": ck.PANEL}[fx.budget]
+    # The one map (`cardkit.BUDGETS`), so the size-tiered budgets
+    # (TRADE_DETAIL, DETAIL) are measured here the day they exist.
+    budget = ck.BUDGETS[fx.budget]
     s = ck.shape(text)
     refuse = cf.tg_html_errors(text)
     gap = ck.violations(text, budget)
@@ -205,7 +205,8 @@ def card_html(fx, built, err: str | None) -> tuple[str, dict]:
     else:
         flags.append('<div class="flag ok">Telegram accepts it</div>')
     # A tracked trade card keeps its own contract (owner 2026-10-14).
-    contract = ("the trade skeleton (T1-T8)" if fx.budget == "trade"
+    contract = ("the trade skeleton (T1-T8)"
+                if fx.budget in ("trade", "trade_detail")
                 else "the v3 skeleton (S1-S10)")
     if m["contract"]:
         flags.append(f'<div class="flag red"><b>Breaks {contract}</b><ul>'

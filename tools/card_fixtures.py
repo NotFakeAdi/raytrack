@@ -328,13 +328,16 @@ def _bag_after_buy(before: dict | None, qty: float, usd, at: int) -> dict:
 def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
                 usd=7.3 * SOL_PX, qty=10_090_000.0, held=None, verdict=None,
                 before=None, venue="PumpSwap", stable=0.0, stable_sym=None,
-                px=SOL_PX, names=None) -> tuple[str, dict]:
+                px=SOL_PX, names=None, pos=None) -> tuple[str, dict]:
     """M3 exactly as `app.evaluate` builds it: `buy_card(wallet, tok, sol,
-    usd, qty, vname, pos, held, None, px, change=, sig=, stable=,
-    stable_sym=)`, the change from the REAL `trackprefs.position_change`
-    off the ledger's bag before and after the leg, then `deliver`'s
-    keyboard. `held` is the chain balance read after the buy (None: the
-    bag after; 0.0 is an unread balance)."""
+    usd, qty, vname, pos, held, None, px, note=alerts.trade_note(sigs),
+    change=, sig=, stable=, stable_sym=)`, the change from the REAL
+    `trackprefs.position_change` off the ledger's bag before and after the
+    leg, then `deliver`'s keyboard. `held` is the chain balance read after
+    the buy (None: the bag after; 0.0 is an unread balance). `pos` is
+    `db.position` (the week's legs, this one included): given, the
+    category note is the REAL `trackprefs.signals` -> `alerts.trade_note`
+    pair app.evaluate computes from it ("Heavy DCA · 4th buy in 7d")."""
     import alerts
     import trackprefs
     now = int(time.time())
@@ -342,12 +345,18 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
     held = after["qty"] if held is None else held
     ch = trackprefs.position_change("buy", qty=qty, usd=usd, held=held,
                                     before=before, after=after, at=now)
+    note = None
+    if pos is not None:
+        sigs = trackprefs.signals("buy", qty=qty, held=held, pos=pos, usd=usd,
+                                  sol=sol, sol_px=px, change=ch)
+        note = alerts.trade_note(sigs)
     v = INCONSISTENT if verdict is None else verdict
     with nicknames(NAMES if names is None else names), public_url(), \
             room_state(state):
-        body = alerts.buy_card(wallet, tok, sol, usd, qty, venue, {}, held,
-                               None, px, verdict=v or None, change=ch,
-                               sig=SIG, stable=stable, stable_sym=stable_sym)
+        body = alerts.buy_card(wallet, tok, sol, usd, qty, venue, pos or {},
+                               held, None, px, verdict=v or None, change=ch,
+                               sig=SIG, stable=stable, stable_sym=stable_sym,
+                               note=note)
         return tracked_trade(body, wallet=wallet, mint=tok["mint"],
                              track=True)
 
@@ -367,6 +376,18 @@ def tracked_add(**kw) -> tuple[str, dict]:
                        usd=round(sol * SOL_PX, 2),
                        tok={**BOCCA_TOK, "price_usd": 0.000134,
                             "mcap": 134_000.0}, **kw)
+
+
+#: `db.position` for the BUY MORE above when all four buys fell inside the
+#: week (`trackprefs.DCA_WINDOW_DAYS`): the legacy event log's running view,
+#: THIS leg included, as app.evaluate reads it before `trackprefs.signals`.
+#: Three 7.3 SOL buys and this 9.01 SOL add (`tracked_add`'s own fill).
+_DCA_SOL = 3 * 7.3 + round(BAG["qty"] * 0.000134 / SOL_PX, 2)
+DCA_POS = {"buy_sol": _DCA_SOL, "sell_sol": 0.0, "buy_qty": 4 * BAG["qty"],
+           "sell_qty": 0.0, "buys": 4, "sells": 0,
+           "held_qty": 4 * BAG["qty"],
+           "avg_cost_sol": _DCA_SOL / (4 * BAG["qty"]),
+           "sold_pct": 0.0, "realized_sol": 0.0}
 
 
 def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
@@ -900,6 +921,15 @@ ALERT_FIXTURES: list[Fixture] = [
        traits=_TRADE_BUY, wallet=UNCLE, mint=BOCCA, state=ON,
        group="5A Tracked wallets", renderer="alerts.buy_card",
        reply_to="🟢 BUY $BOCCA on PumpSwap"),
+    # The 💡 category note app.evaluate passes on every buy (`note=alerts.
+    # trade_note(sigs)`): no fixture passed it, so the TRADE contract never
+    # saw 💡 and production logged "[card budget] buy_card: body line
+    # without one known icon" on every BUY MORE with a note (2026-10-21).
+    _f("tracked buy more · 4th buy in a week, with its 💡 note",
+       lambda: tracked_add(state=ON, pos=DCA_POS), budget="trade",
+       kind="buy", traits=_TRADE_BUY, wallet=UNCLE, mint=BOCCA, state=ON,
+       group="5A Tracked wallets", renderer="alerts.buy_card",
+       reply_to="🟢 BUY $BOCCA on PumpSwap", note="💡 trade_note"),
     _f("tracked buy · a token no source names",
        lambda: tracked_buy(state=OFF, tok={**BOCCA_TOK, "symbol": ""}),
        budget="trade", kind="buy", traits=_TRADE_BUY, wallet=UNCLE,
@@ -1226,10 +1256,16 @@ def _trade_skeleton(text: str, keyboard: dict | None, fx: Fixture) -> list:
     wallet, T5 the sentence says what happened, T6 the CA once and NOTHING
     about the room (no DYOR, no Dashboard, no "your list" / "group list"),
     T7 the keyboard (the v3 S8/S9 rules), T8 the retired words and figures
-    (F1-F11, minus 👤) and empty space."""
+    (F1-F11, minus 👤) and empty space.
+
+    A size-tiered trade card (`budget="trade_detail"`, owner 2026-10-21) is
+    measured by TRADE_DETAIL in T2, and its line 1 MAY carry the buy's
+    dollar figure ("🟢 BUY $1.1k · $BOCCA on PumpSwap") -- the " · " then
+    sits beside the figure as it sits beside a share."""
     from audit import cardkit as ck
+    budget = ck.BUDGETS[fx.budget]
     out = [f"T1 {e}" for e in tg_html_errors(text)]
-    out += [f"T2 {v}" for v in ck.violations(text, ck.TRADE)]
+    out += [f"T2 {v}" for v in ck.violations(text, budget)]
     lines = text.split("\n")
     blocks = ck.shape(text)["blocks"]
     m = _TRADE_HEAD.match(lines[0])
@@ -1240,10 +1276,13 @@ def _trade_skeleton(text: str, keyboard: dict | None, fx: Fixture) -> list:
             out.append(f"T3 icon {m.group('i')} is not {fx.kind}'s")
         tag = m.group("t")
         word = re.sub(r"\s+(?:&lt;)?\d+%$", "", tag)
+        if budget is ck.TRADE_DETAIL:
+            word = re.sub(r"\s+\$[\d.,]+[kMB]?$", "", word)
         if word not in _TRADE_EVENTS.get(fx.kind or "", ()):
             out.append(f"T3 event {tag!r} is not a {fx.kind} word")
         if (m.group("sep") == " · ") != (word != tag):
-            out.append("T3 ' · ' must sit beside a share, and only there")
+            out.append("T3 ' · ' must sit beside a share or a figure, and "
+                       "only there")
     if fx.wallet:
         href = ck.url("solana", "address", fx.wallet)
         if len(lines) < 2 or not lines[1].startswith(ck.WHO_ICON + " ") \
@@ -1310,16 +1349,24 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
     measured by its own contract (`_trade_skeleton`), never by v3's."""
     from audit import cardkit as ck
     from audit import chains
-    if fx.budget == "trade":
+    if fx.budget in ("trade", "trade_detail"):
         return _trade_skeleton(text, keyboard, fx)
-    budget = {"alert": ck.ALERT, "digest": ck.DIGEST, "ops": ck.OPS,
-              "panel": ck.PANEL}[fx.budget]
+    # ONE map (`cardkit.BUDGETS`): an unknown name still raises KeyError
+    # here, and a budget added to cardkit is one this check knows.
+    budget = ck.BUDGETS[fx.budget]
+    alertish = fx.budget in ("alert", "detail")
     out = [f"S1 {e}" for e in tg_html_errors(text)]
     out += [f"S2/S3 {v}" for v in ck.violations(text, budget)]
     s = ck.shape(text)
     blocks = s["blocks"]
     if fx.budget in ("alert", "digest") and len(blocks) != 3:
         out.append(f"S3 {len(blocks)} blocks, want 3 (top, panel, foot)")
+    # A DETAIL card (owner, 2026-10-21): top, panel, up to two sections, at
+    # most one 🧭 line, foot -- the order is `cardkit._detail_problems`'.
+    if fx.budget == "detail" and not 3 <= len(blocks) <= 3 + ck.SECTIONS_MAX + 1:
+        out.append(f"S3 {len(blocks)} blocks, want 3 to "
+                   f"{3 + ck.SECTIONS_MAX + 1} (top, panel, sections, "
+                   f"verdict, foot)")
     lines = text.split("\n")
     m = re.match(r"^(?P<i>\S+) <b>(?P<t>[^<]+)</b>( · .+)?$", lines[0])
     if not m:
@@ -1361,7 +1408,7 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
         if text.count("DYOR") != 1 or "DYOR" not in lines[-1]:
             out.append("S7 DYOR is not once, in the last line")
     rows = (keyboard or {}).get("inline_keyboard") or []
-    if fx.budget == "alert":
+    if alertish:
         copy = [b.get("copy_text", {}).get("text") for b in (rows[0] if rows
                                                              else [])]
         if "single_wallet" in fx.traits and fx.wallet not in copy:
@@ -1394,7 +1441,7 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
     if {"home_copy", "reply"} & fx.traits and \
             any(t in _TRACK_LABEL.values() for t in labels):
         out.append("S9 a track button on a home copy or a reply")
-    if fx.budget in ("alert", "digest"):
+    if alertish or fx.budget == "digest":
         for name, rx in F_PATTERNS.items():
             if rx.search(text):
                 out.append(f"S10 {name}: {rx.search(text).group(0)!r}")

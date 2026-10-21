@@ -136,6 +136,19 @@ sale). Budget `cardkit.TRADE`, contract `_trade_problems` + fixtures'
 `_trade_skeleton`; fixtures carry `budget="trade"`. Full spec:
 `docs/CARD_SYSTEM_V3.md` section 10.
 
+**SIZE-TIERED CARDS (owner 2026-10-21, "the cards. They are so small. so
+meaning less").** `cardkit.size_tier(usd, floor=, dormant=)` is the ONE size
+decider -- compact < `SIZE_STANDARD` 500 <= standard < `SIZE_DETAILED` 1000
+<= detailed < `SIZE_FULL` 5000 <= full; unpriced or a floor is compact, a
+dormant buy at least detailed; `ai/tiers.BIG_BUY_USD` READS `SIZE_FULL`.
+Bigger cards are `TRADE_DETAIL` (trade card + up to 2 titled sections +
+ONE `🧭` verdict line, 🧠 body line) and `DETAIL` (v3 card + the same);
+every checker reads `cardkit.BUDGETS` (fixtures, gallery), so a new budget
+is measured or raises. The verdict is `services/wallet_potential.potential`
+(pure; thin history is "Too early to judge", never weak/bad). `💡` is a
+trade body icon: a BUY MORE's `trade_note` logged a budget breach until
+2026-10-21 because no fixture passed `note=`.
+
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local
 named `ck` in `alerts.deliver` is the card KIND: the module is `kit` there.

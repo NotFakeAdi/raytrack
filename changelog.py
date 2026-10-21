@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.496",
+        "headline": "Bigger tracked-wallet cards by buy size, the Pulse live feed, and accurate figures",
+        "fixed": [
+            "Tracked buy and sell cards show market caps on one supply, compare the follow-up against the buy's own fill, and recognise USD1 and CASH as stablecoins.",
+            "ADDED follow-ups count only the wallet's own new buys since the alert, never the same buys twice.",
+            "Background jobs that held up the server (old-data cleanup, position rebuilds for very busy wallets and the every-minute wallet passes) now run without blocking it.",
+        ],
+    },
+    {
         "version": "2026.09.25.495",
         "headline": "The watchlist alerts again, fake market caps are gone, and delivered-swap buys count",
         "fixed": [

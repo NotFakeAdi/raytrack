@@ -2833,8 +2833,19 @@ def _engine_watches(engine, already: set) -> str | None:
     if len(rows) > 6:
         out.append(f"<i>and {len(rows) - 6} more on the dashboard "
                    f"watchlist</i>")
-    out.append("<i>These are watched by the engine, not by this room.</i>")
+    # WHAT THEY DO, not only whose they are (the owner, 2026-10-21: "it
+    # feels like the watchlist is rigged"). "Watched by the engine, not by
+    # this room" read as a watch that alerts somewhere else; these are never
+    # on the webhook and never judged. The words are
+    # `services.watch_service.ENGINE_NOTE`'s (render imports no services; a
+    # test holds the two equal).
+    out.append(f"<i>{ENGINE_WATCH_NOTE}</i>")
     return _kit_section("Watched by the engine", out)
+
+
+#: `services.watch_service.ENGINE_NOTE`, the one sentence every surface says
+#: about an engine watch.
+ENGINE_WATCH_NOTE = "engine · measures outcomes, no buyer alerts"
 
 
 # One button per watched token. Tracks audit/watch.MAX_PER_CHAT (10) rather

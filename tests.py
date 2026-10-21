@@ -53618,8 +53618,11 @@ def test_the_provider_numbers_describe_what_was_actually_asked():
     called = set()
     for root, _dirs, files in os.walk("."):
         rp = root.replace(os.sep, "/")
+        # `/.claude/` too: the main checkout holds other branches' worktrees
+        # under .claude/worktrees, and an old copy of a deleted caller there
+        # kept this passing in one checkout and failing in every other.
         if any(x in rp for x in ("node_modules", ".git", "/dist",
-                                 "__pycache__", "/research")):
+                                 "__pycache__", "/research", "/.claude")):
             continue
         for f in files:
             if not f.endswith(".py") or f == "tests.py":
@@ -80596,10 +80599,15 @@ def test_ux_the_monitor_and_system_pages_adopt_the_header_tiles_and_state_blocks
 
     # 4. UNKNOWN IS NOT ZERO, and the right block for each state.
     lv = code["Live"]
+    # Changed 2026-10-21 (the owner's "watchlist is rigged" report): the
+    # headline tile counts the ALERTING watches, the engine's apart -- the
+    # same rule, over the alerting slice of the same null-until-answered rows.
     check("the Watchboard waits for its first answer and never sums nothing to 0",
           ("const rows = live.data?.watches ?? null;" in lv,
-           "value={rows ? num(rows.length) : null}" in lv, "loading={waiting}" in lv),
-          (True, True, True))
+           "value={alerting ? num(alerting.length) : null}" in lv,
+           "const of = (k: WatchKind) => rows ? rows.filter((w) => kindOf(w) === k) : null;" in lv,
+           "loading={waiting}" in lv),
+          (True, True, True, True))
     sd = code["ScanDetail"]
     check("a scan with nothing to compare is insufficient evidence, not a finding",
           ('<InsufficientBlock title="Nothing to compare yet"' in sd,
@@ -82560,6 +82568,419 @@ def test_cube_twice_every_reader_lists_a_stray_once_and_never_as_solana():
         watch._db = saved
     check("the watch list shows CUBE once, under Base",
           [(w["chain"], w["source"]) for w in listed], [("base", "engine")])
+
+
+# --- The owner, 2026-10-21: "it feels like the watchlist is rigged and not
+# working properly with alerts". The read-only audit's UI lane: what the
+# owner SEES about watches, each fix asserted through the path that runs.
+
+_WL_SOL = "So1Wl" + "a" * 39            # an alerting Solana seat
+_WL_BASE = "0x" + "b1" * 20             # an alerting Base seat
+_WL_BNB = "0x" + "b2" * 20              # a BNB seat: placed, cannot alert
+_WL_ENG = "So1En" + "e" * 39            # an engine-only watch
+_WL_MAN = "So1Mn" + "m" * 39            # a hand-added twin
+
+
+def _wl_registry(tokens: dict):
+    """Swap the /watch registry for `tokens` -- never the real
+    watches.json: `_save` is stubbed and both are put back."""
+    import contextlib
+    from audit import watch
+
+    @contextlib.contextmanager
+    def ctx():
+        saved = (watch._db, watch._save)
+        watch._db = {"tokens": tokens}
+        watch._save = lambda force=True: None
+        try:
+            yield watch
+        finally:
+            watch._db, watch._save = saved
+    return ctx()
+
+
+def _wl_seat(chain, until, chat="-1001", symbol=None, alerted=None):
+    return {"chain": chain, "symbol": symbol, "added": until - 3600,
+            "chats": {chat: {"until": until, "at": until - 3600}},
+            "alerted": alerted or {}}
+
+
+def test_owner_watchlist_engine_watches_say_they_send_no_buyer_alerts():
+    """An engine watch (a tracked wallet bought; `token_watches`) was drawn
+    like an alerting watch: a countdown, "0 alerts", one room, a Stop that
+    ended in "nothing is watching that", a green "Watching" on the token
+    page. It is never on the webhook and never judged -- by design -- so
+    every surface now says what it does, alerts n/a, counted apart, no
+    Stop. And it is NOT put on the webhook to make it alert."""
+    import io
+    import time as _t
+    from audit import render, watch
+    from data import universe as U
+    from services import watch_service as ws
+    _fresh_store()
+    now = int(_t.time())
+    U.open_watch("solana", _WL_ENG, reason=U.TRACKED_WALLET_BUY, symbol="ENG")
+    reg = {_WL_SOL: _wl_seat("solana", now + 3600, symbol="SOL1",
+                             alerted={"w": {"labels": ["whale"]}}),
+           _WL_BNB: _wl_seat("bnb", now + 3600, symbol="BNB1")}
+    with _wl_registry(reg):
+        got = ws.everything()
+        pools = watch.pools()
+    rows = {w["mint"]: w for w in got["watches"]}
+    eng = rows[_WL_ENG]
+    check("the engine row says what it is and what it does",
+          (eng["source"], eng["kind"], eng["note"]),
+          ("engine", ws.ENGINE, ws.ENGINE_NOTE))
+    check("its alerts are n/a (None), never 0; no room; nothing for Stop",
+          (eng["alerts"], eng["rooms"], eng["chats"], eng["stoppable"]),
+          (None, None, None, False))
+    check("the alerting seat and the BNB seat say theirs",
+          (rows[_WL_SOL]["kind"], rows[_WL_SOL]["alerts"], rows[_WL_SOL]["stoppable"],
+           rows[_WL_BNB]["kind"]),
+          (ws.ALERTING, 1, True, ws.CANNOT_ALERT))
+    check("alerting first, then cannot-alert, then the engine's",
+          [w["mint"] for w in got["watches"]], [_WL_SOL, _WL_BNB, _WL_ENG])
+    check("counted apart",
+          (got["alerting"], got["cannot_alert"], got["engine_only"], got["engine_error"]),
+          (1, 1, 1, None))
+    check("NOT registered on the webhook to make it alert",
+          (_WL_ENG in pools, _WL_SOL in pools), (False, True))
+
+    # Telegram /watchlist: the engine box says it, in the service's words.
+    check("render and the service say one sentence",
+          render.ENGINE_WATCH_NOTE, ws.ENGINE_NOTE)
+    card = render.watch_list([], 10, engine=[{"symbol": "ENG", "token": _WL_ENG,
+                                              "reason": "TRACKED_WALLET_BUY", "why": ""}])
+    check("/watchlist's engine section says no buyer alerts",
+          ws.ENGINE_NOTE in card, True)
+    cmd = io.open("commands.py", encoding="utf-8").read()
+    check("and /watchlist leaves an ended hand-added twin out",
+          "and not _ws_list.manual_ended(w, _seats)]" in cmd, True)
+
+    # The dashboard draws the server's kind, and hides Stop where it cannot act.
+    web = "dashboard/web/src"
+    wk = _tsx_code(f"{web}/components/WatchKind.tsx")
+    check("the dashboard's fallback words are the service's",
+          f'export const ENGINE_NOTE = "{ws.ENGINE_NOTE}";' in wk, True)
+    check("an engine watch's alerts are n/a, never 0",
+          'if (kind === "engine") {' in wk and ">n/a</span>" in wk, True)
+    lv = _tsx_code(f"{web}/pages/Live.tsx")
+    check("Watchboard: the kind on every card, Stop only with a seat, engine apart",
+          ("<WatchKindTag kind={kind}" in lv,
+           "{w.stoppable !== false && !engine && (" in lv,
+           "<AlertsCell kind={kind} alerts={w.alerts} />" in lv,
+           'label="Engine watches"' in lv,
+           "title={`Engine watches · ${engineNote}`}" in lv),
+          (True, True, True, True, True))
+    wt = _tsx_code(f"{web}/pages/Watches.tsx")
+    check("Watches: a Kind column, n/a alerts, no Stop on an engine row, counted apart",
+          ("<WatchKindTag kind={kind} chain={w.chain} note={w.note} />" in wt,
+           "<AlertsCell kind={kind} alerts={w.alerts} />" in wt,
+           '{w.stoppable !== false && kind !== "engine" && (' in wt,
+           'label="engine · no buyer alerts"' in wt),
+          (True, True, True, True))
+    td = _tsx_code(f"{web}/pages/TokenDetail.tsx")
+    eb = td.split(") : d.engine_watch ? (", 1)[1].split(") : (", 1)[0]
+    check("the token page's engine badge is neutral and says it sends no alerts",
+          ('<Badge tone="muted"' in eb, '<Badge tone="ok"' in eb,
+           "{d.engine_watch.note || ENGINE_NOTE}" in eb),
+          (True, False, True))
+    tk = _tsx_code(f"{web}/pages/Tokens.tsx")
+    check("Tokens: the row pill and the Watching now tile count the engine apart",
+          ('t.watch_kind === "engine"' in tk, "sm?.watching_engine" in tk),
+          (True, True))
+
+
+@_restores_admin_env
+def test_owner_watchlist_one_honest_alerting_count():
+    """The top bar said "N watching" over every registry seat -- BNB and
+    Robinhood ones that can never alert included -- and linked to a board
+    of a different population (the engine's watches too). One count now:
+    the ALERTING seats, from the in-memory registry, on /health (no store
+    read added: the 2026-10-21 outage), /command and the board's own
+    alerting slice, which the board shows first."""
+    import time as _t
+    from data import engine as _e
+    from data import universe as U
+    from services import watch_service as ws
+    client, auth = _admin_client("wl-count.db")
+    now = int(_t.time())
+    U.open_watch("solana", _WL_ENG, reason=U.TRACKED_WALLET_BUY, symbol="ENG")
+    reg = {_WL_SOL: _wl_seat("solana", now + 3600),
+           _WL_BASE: _wl_seat("base", now + 7200),
+           _WL_BNB: _wl_seat("bnb", now + 3600),
+           "So1Gone" + "g" * 37: _wl_seat("solana", now - 60)}
+    with _wl_registry(reg):
+        calls = []
+        real = (_e.query, _e.scalar, _e.one)
+
+        def spy(name, fn):
+            def run(*a, **k):
+                calls.append(name)
+                return fn(*a, **k)
+            return run
+        _e.query, _e.scalar, _e.one = (spy("query", real[0]), spy("scalar", real[1]),
+                                       spy("one", real[2]))
+        try:
+            c = ws.counts()
+        finally:
+            _e.query, _e.scalar, _e.one = real
+        check("counts() reads no store at all", calls, [])
+        check("alerting = live seats on Solana / Ethereum / Base",
+              (c["alerting"], c["cannot_alert"], c["active"], c["alerting_by_chain"]),
+              (2, 1, 3, {"solana": 1, "base": 1}))
+
+        real_every = ws.everything
+
+        def no_store(*a, **k):
+            raise AssertionError("/health must not build the merged list")
+        ws.everything = no_store
+        try:
+            h = client.get("/admin/api/health", headers=auth).json()
+        finally:
+            ws.everything = real_every
+        check("/health carries the alerting count, built in memory",
+              (h["watches"]["alerting"], h["watches"]["cannot_alert"]), (2, 1))
+        cmd = client.get("/admin/api/command", headers=auth).json()
+        check("the Command Centre reads the same figure",
+              cmd["watches"]["alerting"], 2)
+        board = client.get("/admin/api/watches?scope=active", headers=auth).json()
+    check("the board it links to opens on exactly those, then the rest",
+          ([w["kind"] for w in board["watches"]], board["alerting"]),
+          ([ws.ALERTING, ws.ALERTING, ws.CANNOT_ALERT, ws.ENGINE], 2))
+    web = "dashboard/web/src"
+    sb = _tsx_code(f"{web}/components/StatusBar.tsx")
+    check("the top bar says alerting, from that figure",
+          ("{d?.watches ? (d.watches.alerting ?? d.watches.active) : \"—\"}" in sb,
+           '"alerting"' in sb, 'to="/admin/live"' in sb), (True, True, True))
+    ov = _tsx_code(f"{web}/pages/Overview.tsx")
+    check("the Command Centre's Active watches tile is the same figure, same slot",
+          ('<Kpi icon="eye" label="Active watches" to="/admin/live" live={live}' in ov,
+           "<Metric value={d.watches?.alerting ?? d.watches?.active}" in ov), (True, True))
+
+
+def test_owner_watchlist_manual_twin_ends_with_its_room_watch():
+    """`start` opens a MANUAL_WATCH engine row with the room's seconds;
+    registry expiry never archived it and the evaluator extended it 12h on
+    its own start, so a 1h dashboard watch's twin lived ~13h, listed and
+    drawn green. Now it is ENDED on read (list, token page) and archived by
+    the evaluator instead of extended -- unless a tracked wallet joined it
+    (then the engine has its own reason to measure it)."""
+    import asyncio
+    import importlib
+    import time as _t
+    e, U = _universe_sandbox()
+    from services import watch_evaluator as W
+    from services import query_service as Q
+    from services import watch_service as ws
+    importlib.reload(W)
+    check("the service's spelling is the store's", ws.MANUAL_WATCH, U.MANUAL_WATCH)
+    now = int(_t.time())
+    mid = U.open_watch("solana", _WL_MAN, reason=U.MANUAL_WATCH, seconds=-10,
+                       symbol="MAN")
+    with _wl_registry({}):
+        got = ws.everything()
+        detail = Q._engine_watch("solana", _WL_MAN)
+    check("no live seat: not listed, and counted as ended",
+          ([w["mint"] for w in got["watches"]], got["manual_ended"]), ([], 1))
+    check("and the token page shows no engine watch", detail, None)
+
+    with _wl_registry({_WL_MAN: _wl_seat("solana", now + 3600)}):
+        both = ws.everything()["watches"]
+    check("with its room's seat live it is one watch, the alerting kind",
+          [(w["source"], w["kind"]) for w in both], [("both", ws.ALERTING)])
+
+    calls = []
+
+    def market_for(chain, token):
+        calls.append(token)
+        return {"marketCap": 101_000, "liquidityUsd": 30_000}
+
+    with _wl_registry({}):
+        r = asyncio.run(W.evaluate_due(market_for=market_for, now=now))
+    w = U.get_watch("solana", _WL_MAN)
+    check("the evaluator archives it instead of extending it, with no market read",
+          (w["status"], w["outcome"], w["extended_count"], calls, r["manual_ended"]),
+          (U.ARCHIVED, W.MANUAL_ENDED, 0, [], 1))
+
+    # A seat still live: the evaluator keeps it as before.
+    live_tok = "So1Lv" + "l" * 39
+    U.open_watch("solana", live_tok, reason=U.MANUAL_WATCH, seconds=-10)
+    with _wl_registry({live_tok: _wl_seat("solana", now + 3600)}):
+        asyncio.run(W.evaluate_due(market_for=market_for, now=now))
+    check("a hand-added watch whose room still watches is extended as before",
+          (U.get_watch("solana", live_tok)["status"] != U.ARCHIVED,
+           U.get_watch("solana", live_tok)["extended_count"]), (True, 1))
+
+    # A tracked wallet joined it: the engine's own reason, kept.
+    joined = "So1Jn" + "j" * 39
+    jid = U.open_watch("solana", joined, reason=U.MANUAL_WATCH, seconds=-10)
+    U.join_watch(jid, "solana", joined, "Wj" * 8, usd=500, ts=now)
+    with _wl_registry({}):
+        listed = {x["mint"]: x for x in ws.everything()["watches"]}
+        asyncio.run(W.evaluate_due(market_for=market_for, now=now))
+    check("a twin a tracked wallet joined is the engine's: listed as engine, kept",
+          (listed.get(joined, {}).get("kind"),
+           U.get_watch("solana", joined)["status"] != U.ARCHIVED), (ws.ENGINE, True))
+    del mid
+
+
+def test_owner_watchlist_expired_seats_close_their_record():
+    """`expire` dropped seats and only resynced the webhook, so every expired
+    seat's `watch_targets` row stayed active=1: "Every watch ever" said
+    "active" about watches long over. `expire_seats` also returns the
+    dropped seats; the worker closes each, at its own end, IN A THREAD.
+    No message is sent to the room (the approval gate's rule)."""
+    import io
+    import time as _t
+    from audit import watch
+    from data import engine as _e
+    from data import record
+    from services import watch_service as ws
+    _fresh_store()
+    now = int(_t.time())
+    keep, gone_tok = "So1Kp" + "k" * 39, "0x" + "c4" * 20
+    reg = {keep: {"chain": "solana",
+                  "chats": {"-1": {"until": now - 120}, "-2": {"until": now + 3600}}},
+           gone_tok: {"chain": "base", "chats": {"-3": {"until": now - 60}}}}
+    for tok, ch, chat in ((keep, "solana", -1), (keep, "solana", -2),
+                          (gone_tok, "base", -3)):
+        record.watch_opened(tok, chat, chain=ch, ends_ts=now - 60)
+    with _wl_registry(reg):
+        writes = []
+        real_exec = _e.execute
+        _e.execute = lambda *a, **k: writes.append(a) or real_exec(*a, **k)
+        try:
+            gone, dropped = watch.expire_seats()
+        finally:
+            _e.execute = real_exec
+        check("expire_seats is registry work only: no store write", writes, [])
+        check("the mints that went entirely, for the webhook resync", gone, [gone_tok])
+        check("and every seat dropped, with its chain and its end",
+              sorted((s.mint, s.chat_id, s.chain, s.until) for s in dropped),
+              sorted([(keep, -1, "solana", now - 120), (gone_tok, -3, "base", now - 60)]))
+        check("the live seat stays", list(watch.entry(keep)["chats"]), ["-2"])
+        check("close_expired closes each one", ws.close_expired(dropped), 2)
+        hist = {(r["token"], r["chat_id"]): r for r in ws.history()["watches"]}
+    check("history: the expired seats are ended, at their own end; the live one active",
+          ((hist[(keep, -1)]["active"], hist[(keep, -1)]["ended_ts"]),
+           (hist[(gone_tok, -3)]["active"], hist[(gone_tok, -3)]["ended_ts"]),
+           (hist[(keep, -2)]["active"], hist[(keep, -2)]["live"])),
+          ((0, now - 120), (0, now - 60), (1, True)))
+    check("expire() still answers the resync's question alone",
+          callable(watch.expire) and "return expire_seats()[0]" in
+          io.open("audit/watch.py", encoding="utf-8").read(), True)
+    app_src = io.open("app.py", encoding="utf-8").read()
+    loop = app_src[app_src.index("gone, ended_seats = watch.expire_seats()"):]
+    loop = loop[:loop.index("await _retry_failed_webhook_sync()")]
+    check("the worker closes them in a thread, then resyncs only when a mint went",
+          ("await asyncio.to_thread(_ws_exp.close_expired, ended_seats)" in loop,
+           "if gone:\n                await commands.sync_webhook(client)" in loop,
+           "sendMessage" in loop),
+          (True, True, False))
+    wt = _tsx_code("dashboard/web/src/pages/Watches.tsx")
+    check("an active row with no live seat says ended, end not recorded",
+          "h.live === false" in wt and "ended · end not recorded" in wt, True)
+
+
+def test_owner_watchlist_running_tab_reads_tracking():
+    """The Running tab's Tracking column read `subs.data`, but the /tracking
+    read was skipped on every tab but Tracking, so it always said "off" --
+    a claim made from a read nobody took."""
+    wt = _tsx_code("dashboard/web/src/pages/Watches.tsx")
+    sub = wt[wt.index('useLive<{ tracking: Sub[] }>("/tracking", {'):]
+    sub = sub[:sub.index("});")]
+    check("Running now reads the subscriptions (only History skips)",
+          ('skip: scope === "history",' in sub, 'skip: scope !== "tracking"' in sub),
+          (True, False))
+    check("and the cell waits for the answer before saying on or off",
+          "subs.data == null" in wt and "(subs.data.tracking ?? []).some(" in wt, True)
+
+
+def test_owner_watchlist_wallet_alerts_empty_says_what_was_read():
+    """"The alerts were read: a quiet watchlist, not a failure." -- but the
+    page reads only cards Telegram accepted; nothing about deliveries, drops
+    or refusals was checked. It says what was read, no reassurance."""
+    al = io_read("dashboard/web/src/pages/Alerts.tsx")
+    check("no reassurance it cannot support",
+          "a quiet watchlist, not a failure" in al, False)
+    check("it says what was read",
+          ("No watch card was delivered in the last ${range}." in al,
+           "This list holds the cards Telegram accepted" in al), (True, True))
+    check("the three empties are still three sentences",
+          ("No wallet alert recorded yet." in al, "No wallet alert in the last" in al,
+           "No alert matches these filters." in al), (True, True, True))
+
+
+def test_owner_watchlist_watch_button_says_when_a_chain_cannot_alert():
+    """`start` returns `sweepable` / `no_buys` for BNB and Robinhood; the
+    button read only ok/reason/extended and said "watching" for a watch
+    that can never alert, then closed itself."""
+    import asyncio
+    from audit import watch
+    from services import watch_service as ws
+    _fresh_store()
+    real = (watch.add, watch.entry)
+
+    async def fake_add(client, mint, chat_id, user_id, seconds):
+        return True, "", {"chain": "bnb", "symbol": "BNBW"}
+    watch.add = fake_add
+    watch.entry = lambda mint: {"chain": "bnb", "symbol": "BNBW"}
+    try:
+        r = asyncio.run(ws.start(None, _WL_BNB, -1001, seconds=3600))
+    finally:
+        watch.add, watch.entry = real
+    check("the service answers that a BNB watch cannot alert",
+          (r["ok"], r["sweepable"], bool(r["no_buys"])), (True, False, True))
+    check("decided by the one predicate", (ws.can_alert("bnb"), ws.can_alert("base"),
+                                           ws.can_alert("solana")), (False, True, True))
+    wb = _tsx_code("dashboard/web/src/components/WatchButton.tsx")
+    check("the button reads it and says it beside the success, staying open",
+          ("sweepable?: boolean; no_buys?: string | null" in wb,
+           "if (r?.sweepable === false) {" in wb,
+           "{msg} · cannot alert — {noBuys}" in wb), (True, True, True))
+
+
+def test_owner_watchlist_a_failed_watch_read_is_unknown_not_zero():
+    """`query_service` caught a failed watch read into an empty set, so the
+    Tokens tile said "Watching now 0" and every row "Not watching"; and
+    `everything()` dropped the engine half with only a print."""
+    from data import repo
+    from data import universe as U
+    from services import query_service as Q
+    from services import watch_service as ws
+    _fresh_store()
+    repo.record_alert("solana", _WL_SOL, "whale", symbol="SOL1")
+    real_every = ws.everything
+
+    def broken(*a, **k):
+        raise RuntimeError("registry unreadable")
+    ws.everything = broken
+    try:
+        out = Q.token_performance(limit=50)
+    finally:
+        ws.everything = real_every
+    check("the tile's figures are unknown, not 0",
+          (out["summary"]["watching"], out["summary"]["watching_engine"]), (None, None))
+    check("and the row is unknown, not 'not watching'",
+          [r["watching"] for r in out["tokens"]], [None])
+
+    real_watches = U.watches
+
+    def engine_down(*a, **k):
+        raise RuntimeError("store busy")
+    U.watches = engine_down
+    try:
+        with _wl_registry({_WL_SOL: _wl_seat("solana", int(__import__("time").time()) + 600)}):
+            got = ws.everything()
+            out = Q.token_performance(limit=50)
+    finally:
+        U.watches = real_watches
+    check("everything() says the engine half failed, and does not count it 0",
+          (bool(got["engine_error"]), got["engine"], got["engine_only"], got["alerting"]),
+          (True, None, None, 1))
+    check("the Tokens tile keeps the alerting count and leaves the engine's unknown",
+          (out["summary"]["watching"], out["summary"]["watching_engine"]), (1, None))
 
 
 if __name__ == "__main__":

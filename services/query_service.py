@@ -738,18 +738,29 @@ def token_performance(limit: int = 50, chain: str | None = None,
     # Which tokens are being watched right now. Read once: it is both the
     # WATCHING filter and the badge on every row, and the registry is an
     # in-process dict, so this is free.
+    # `live_by_chain` counts by KIND too (`watch_service.ALERTING` / ENGINE
+    # / CANNOT_ALERT): the "Watching now" tile counted the engine's watches
+    # -- which send no buyer alert -- as watching. None, never {}, when the
+    # read fails: the tile then says unknown, not 0 (`_token_summary`).
+    kind_of: dict = {}
+    engine_error = None
     try:
         from . import watch_service
         # Both records: an engine-opened watch is a watch, and a WATCHING
         # filter that hides it is a filter that disagrees with the page
         # the token was opened from.
-        live_rows = watch_service.everything()["watches"]
+        every = watch_service.everything()
+        live_rows = every["watches"]
+        engine_error = every.get("engine_error")
         live = {w["mint"] for w in live_rows}
         live_by_chain = {}
         for w in live_rows:
-            live_by_chain[w.get("chain")] = live_by_chain.get(w.get("chain"), 0) + 1
+            k = w.get("kind") or watch_service.ALERTING
+            kind_of[w["mint"]] = k
+            per = live_by_chain.setdefault(w.get("chain"), {})
+            per[k] = per.get(k, 0) + 1
     except Exception:
-        live, live_by_chain = set(), {}
+        live, live_by_chain = set(), None
     if watch in ("watching", "unwatched"):
         if not live:
             if watch == "watching":
@@ -806,7 +817,12 @@ def token_performance(limit: int = 50, chain: str | None = None,
         (*args, *having_args), default=None)
 
     for r in rows:
-        r["watching"] = r["token"] in live
+        # None when the watch read failed: "Not watching" would be a claim
+        # made from our own failure.
+        r["watching"] = None if live_by_chain is None else r["token"] in live
+        # Which KIND of watch, so the row's pill can say an engine watch
+        # sends no buyer alert (`watch_service.ENGINE`).
+        r["watch_kind"] = kind_of.get(r["token"])
         r["chain_guessed"] = bool(r.get("chain_guessed"))
 
     # Part 21: the page is Token Intelligence, not an alert tally. Name, MC,
@@ -906,15 +922,31 @@ def token_performance(limit: int = 50, chain: str | None = None,
     _token_extras(rows)
     return {"ok": True, "tokens": rows, "orders": sorted(TOKEN_ORDERS),
             "total": total, "limit": limit, "offset": offset,
-            "summary": _token_summary(chain, live_by_chain, now_i)}
+            "summary": _token_summary(chain, live_by_chain, now_i,
+                                      engine_error=engine_error)}
 
 
-def _token_summary(chain: str | None, live_by_chain: dict, now: int) -> dict:
+def _token_summary(chain: str | None, live_by_chain: dict | None, now: int,
+                   engine_error: str | None = None) -> dict:
     """Part 16's four numbers, for the chain in view and nothing else.
 
     Each is one indexed read. None -- never 0 -- when a read fails, so a
     broken count cannot pass for a quiet day.
+
+    `watching` is the ALERTING watches (`watch_service.ALERTING`); the
+    engine's, which measure outcomes and send no buyer alert, are
+    `watching_engine`, and seats on chains nothing sweeps are
+    `watching_cannot_alert` -- each counted apart, never summed into one
+    "watching". The watch read failing is None for all three (it was 0).
     """
+    from . import watch_service as _ws
+
+    def kind(k):
+        if live_by_chain is None:
+            return None
+        per = ([live_by_chain.get(chain) or {}] if chain
+               else list(live_by_chain.values()))
+        return sum(p.get(k, 0) for p in per)
     CH = _shown_chain_sql("alerts")
     if chain:
         cond, args = _shown_chain_where("alerts", chain)
@@ -931,8 +963,10 @@ def _token_summary(chain: str | None, live_by_chain: dict, now: int) -> dict:
             f"SELECT COUNT(*) AS n FROM (SELECT {CH} AS c, token FROM alerts "
             f"{cond} {and_} triggered_at>=? GROUP BY {CH}, token) x",
             (*args, day), default=None),
-        "watching": (live_by_chain.get(chain, 0) if chain
-                     else sum(live_by_chain.values())),
+        "watching": kind(_ws.ALERTING),
+        "watching_engine": None if engine_error else kind(_ws.ENGINE),
+        "watching_cannot_alert": kind(_ws.CANNOT_ALERT),
+        "engine_note": _ws.ENGINE_NOTE,
         "alerts_24h": engine.scalar(
             f"SELECT COUNT(*) AS n FROM alerts {cond} {and_} triggered_at>=?",
             (*args, day), default=None),
@@ -1483,11 +1517,21 @@ def _engine_watch(chain: str, addr: str) -> dict | None:
     """
     try:
         from data import universe as _uni
+        from . import watch_service as _ws
         w = _uni.get_watch(chain, addr)
         if not w or w.get("status") not in _uni.OPEN_WATCH_STATES:
             return None
+        # A hand-added watch whose room watch is over is ENDED, the same
+        # reading `everything` gives the list (`manual_ended`): it was a
+        # green "Watching" here for ~12h after the room's watch ran out.
+        if _ws.manual_ended(w):
+            return None
+        # What it does rides with it (`watch_service.ENGINE`): the badge
+        # was the alerting watch's green "Watching", and this watch never
+        # sends a buyer alert.
         return {"reason": w.get("reason"), "started_at": w.get("started_at"),
-                "expires_at": w.get("expires_at")}
+                "expires_at": w.get("expires_at"),
+                "kind": _ws.ENGINE, "note": _ws.ENGINE_NOTE}
     except Exception:                                        # noqa: BLE001
         return None
 

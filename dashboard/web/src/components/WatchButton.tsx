@@ -24,6 +24,7 @@ export default function WatchButton({ mint, onDone }: { mint: string; onDone?: (
   const [secs, setSecs] = useState(86400);
   const [state, setState] = useState<"idle" | "busy" | "ok" | "fail">("idle");
   const [msg, setMsg] = useState("");
+  const [noBuys, setNoBuys] = useState<string | null>(null);
 
   const list = rooms.data?.rooms ?? [];
   const chosen = room || list[0]?.id || "";
@@ -31,8 +32,10 @@ export default function WatchButton({ mint, onDone }: { mint: string; onDone?: (
   const run = async () => {
     setState("busy");
     setMsg("");
+    setNoBuys(null);
     try {
-      const r = await api.post<{ ok?: boolean; reason?: string; extended?: boolean }>(
+      const r = await api.post<{ ok?: boolean; reason?: string; extended?: boolean;
+                                 sweepable?: boolean; no_buys?: string | null }>(
         "/watches/start", { mint, chat_id: Number(chosen), seconds: secs });
       if (r?.ok === false) {
         setState("fail");
@@ -41,7 +44,16 @@ export default function WatchButton({ mint, onDone }: { mint: string; onDone?: (
         setState("ok");
         setMsg(r?.extended ? "extended" : "watching");
         onDone?.();
-        window.setTimeout(() => { setOpen(false); setState("idle"); }, 1500);
+        // THE SERVICE'S ANSWER, SAID (`watch_service.start`'s `no_buys`).
+        // A watch placed on BNB or Robinhood is stored, listed and priced
+        // and can never alert; a plain "watching" that closed itself in
+        // 1.5s let silence read as a quiet market. It stays open until
+        // dismissed when there is something to say.
+        if (r?.sweepable === false) {
+          setNoBuys(r.no_buys || "nothing sweeps this chain for buys, so this watch cannot alert on a wallet");
+        } else {
+          window.setTimeout(() => { setOpen(false); setState("idle"); }, 1500);
+        }
       }
     } catch (e) {
       setState("fail");
@@ -67,8 +79,13 @@ export default function WatchButton({ mint, onDone }: { mint: string; onDone?: (
       <button className="primary" disabled={!chosen || state === "busy"} onClick={run}>
         {state === "busy" ? "starting…" : "Start watch"}
       </button>
-      <button className="ghost" onClick={() => { setOpen(false); setState("idle"); }}>Cancel</button>
-      {state === "ok" && <span className="ok">{msg}</span>}
+      <button className="ghost" onClick={() => { setOpen(false); setState("idle"); setNoBuys(null); }}>
+        {state === "ok" ? "Close" : "Cancel"}
+      </button>
+      {state === "ok" && !noBuys && <span className="ok">{msg}</span>}
+      {state === "ok" && noBuys && (
+        <span className="warn" title={noBuys}>{msg} · cannot alert — {noBuys}</span>
+      )}
       {state === "fail" && <span className="bad" title={msg}>failed — {msg.slice(0, 60)}</span>}
     </span>
   );

@@ -1987,6 +1987,11 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         if not config.CHAT_IDS or chat_id in config.CHAT_IDS:
             try:
                 from data import universe as _U
+                from services import watch_service as _ws_list
+                # A hand-added watch whose room watch is over is ENDED here
+                # as on the dashboard (`watch_service.manual_ended`): it
+                # stayed on this list ~12h as "added by hand".
+                _seats = _ws_list.seat_keys()
                 engine_rows = [
                     {"symbol": w.get("symbol"), "token": w.get("token"),
                      # THE ENUM STAYS AN ENUM HERE. `audit/render.py`
@@ -2003,7 +2008,8 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                     # is not a blank one, and a stored row must still render.
                     if w.get("reason") in (_U.RADAR_DISCOVERY,
                                            _U.TRACKED_WALLET_BUY,
-                                           _U.MANUAL_WATCH)]
+                                           _U.MANUAL_WATCH)
+                    and not _ws_list.manual_ended(w, _seats)]
             except Exception as e:                           # noqa: BLE001
                 # A card that cannot read the engine says nothing about it.
                 # "Nothing found" would be a claim made from our own failure.

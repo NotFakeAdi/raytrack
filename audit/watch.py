@@ -29,6 +29,7 @@ import asyncio
 import json
 import os
 import time
+from typing import NamedTuple
 
 import config
 from . import store
@@ -646,24 +647,57 @@ async def backfill_positions(mint: str, chat_id, sol_price: float | None = None,
     return done
 
 
-def expire() -> list[str]:
-    """Drop every watch whose time is up. Returns the mints that went away
-    entirely, so the caller knows whether the webhook needs resyncing."""
+class Seat(NamedTuple):
+    """One room's seat on one watch, as `expire_seats` dropped it."""
+    mint: str
+    chat_id: int
+    chain: str | None
+    until: int
+
+
+def expire_seats() -> tuple[list[str], list[Seat]]:
+    """Drop every seat whose time is up. Returns (the mints that went away
+    entirely, every seat dropped).
+
+    THE SEATS ARE THE NEW HALF. Only the mints came back, which is all the
+    webhook resync needs -- and nothing else learned that a watch had
+    ended: its `watch_targets` row stayed `active=1` for ever, and the
+    Watches history said "active" about a watch that ran out days ago. The
+    caller hands the seats to `watch_service.close_expired` IN A THREAD
+    (a store write must never run on the loop). Pure registry work here:
+    no store, no call. The chain is read before the entry can go."""
     now = time.time()
-    gone, changed = [], False
+    gone, dropped, changed = [], [], False
     for mint, t in list(_db["tokens"].items()):
-        live = {c: v for c, v in (t.get("chats") or {}).items()
+        seats = t.get("chats") or {}
+        live = {c: v for c, v in seats.items()
                 if (v.get("until") or 0) > now}
         if live == t.get("chats"):
             continue
         changed = True
+        chain = entry_chain(mint, t)
+        for c, v in seats.items():
+            if c in live:
+                continue
+            try:
+                dropped.append(Seat(mint, int(c), chain,
+                                    int(v.get("until") or 0)))
+            except (TypeError, ValueError):
+                pass        # a malformed seat key: dropped, nothing to close
         t["chats"] = live
         if not live:
             del _db["tokens"][mint]
             gone.append(mint)
     if changed:
         _save()
-    return gone
+    return gone, dropped
+
+
+def expire() -> list[str]:
+    """Drop every watch whose time is up. Returns the mints that went away
+    entirely, so the caller knows whether the webhook needs resyncing.
+    (`expire_seats` also returns the seats, for the durable record.)"""
+    return expire_seats()[0]
 
 
 def pools() -> list[str]:

@@ -31,7 +31,8 @@ interface H {
   explorers: Record<string, string> | string;
   market: string;
   claude: { configured: boolean; note?: string };
-  watches: { active: number; by_chain: Record<string, number> };
+  watches: { active: number; by_chain: Record<string, number>;
+             alerting?: number; cannot_alert?: number };
   providers_1h: Record<string, { calls: number; live: number; failures: number;
                                  rate_limited: number; avg_ms: number | null }>
                 | { error: string };
@@ -379,8 +380,11 @@ export default function Health() {
                                ? `schema v${d.store.schema_version}, ${num(d.store?.tables)} tables` : null,
                            ].filter(Boolean).join(" · ")}
                            tone={d.db_error ? "bad" : undefined} />
-              <SummaryTile label="Active watches" value={num(d.watches?.active)}
-                           href="/admin/live" basis="live watches now · opens the Watchboard" />
+              {/* The status bar's figure: seats that can alert, the rest said. */}
+              <SummaryTile label="Active watches" value={num(d.watches?.alerting ?? d.watches?.active)}
+                           href="/admin/live"
+                           basis={d.watches?.alerting == null ? "live watches now · opens the Watchboard"
+                             : `alerting now${d.watches.cannot_alert ? ` · +${num(d.watches.cannot_alert)} cannot alert` : ""} · opens the Watchboard`} />
             </SummaryRow>
 
             {/* MAIN + SIDE (the redesign): the parts are the working area;

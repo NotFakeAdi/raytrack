@@ -59,7 +59,11 @@ interface Warning { name: string; status: string; why: string }
 interface Cmd {
   ok: boolean; reason?: string;
   alerts_window: number; alerts_total: number; uptime_seconds: number;
-  watches: { active: number; by_chain: Record<string, number> };
+  /** `alerting` (+ by chain) = the seats that can send a buyer alert;
+   *  absent from an older server. */
+  watches: { active: number; by_chain: Record<string, number>;
+             alerting?: number; alerting_by_chain?: Record<string, number>;
+             cannot_alert?: number };
   counts: { wallets: number; scored: number; watchers: number;
             discovered_24h: number; suggested: number;
             status: Record<string, number> };
@@ -559,10 +563,18 @@ export default function Overview() {
         <Body live={{ ...live, reload: retryAll }} what="the Command Centre">{() => null}</Body>
       ) : (
         <section className="hero" aria-label="Key metrics">
+          {/* The same slot, better data (owner, 2026-10-21: "it feels like
+              the watchlist is rigged"): the ALERTING seats, the status
+              bar's figure, not every seat -- BNB and Robinhood ones can
+              never alert. In memory on the server (`counts()`). */}
           <Kpi icon="eye" label="Active watches" to="/admin/live" live={live}
-               value={d ? <Metric value={d.watches?.active} missing="unknown" /> : pending}
-               hint={Object.entries(d?.watches?.by_chain ?? {})
-                 .map(([k, v]) => `${k} ${v}`).join(" · ") || (d ? "none running" : "")} />
+               value={d ? <Metric value={d.watches?.alerting ?? d.watches?.active} missing="unknown" /> : pending}
+               hint={!d ? "" : [
+                 d.watches?.alerting != null ? "alerting" : "",
+                 Object.entries(d.watches?.alerting_by_chain ?? d.watches?.by_chain ?? {})
+                   .map(([k, v]) => `${k} ${v}`).join(" · "),
+                 d.watches?.cannot_alert ? `+${d.watches.cannot_alert} cannot alert` : "",
+               ].filter(Boolean).join(" · ") || "none running"} />
           <Kpi icon="bell" label={`Alerts · ${d?.hours ?? 24}h`} to="/admin/alerts?range=24h" live={live}
                value={d ? <Metric value={d.alerts_window} /> : pending}
                trend={t?.alerts} trendLabel="previous window"

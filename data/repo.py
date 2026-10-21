@@ -696,12 +696,13 @@ def open_watch(chain, token, chat_id, user_id=None, symbol=None, pool=None,
 
 
 @safe()
-def close_watch(chain, token, chat_id) -> None:
+def close_watch(chain, token, chat_id, ended_ts=None) -> None:
     chain = filed(chain, token, "close_watch")
     engine.execute(
         "UPDATE watch_targets SET active=0, ended_ts=? WHERE chain=? AND "
         "token=? AND chat_id=? AND active=1",
-        (_now(), chain, norm_address(chain, token), chat_id), write=True)
+        (int(ended_ts) if ended_ts else _now(), chain,
+         norm_address(chain, token), chat_id), write=True)
 
 
 @safe()

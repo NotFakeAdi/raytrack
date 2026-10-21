@@ -18,7 +18,10 @@ interface Health {
   overall?: "HEALTHY" | "DEGRADED" | "BLOCKED" | string;
   pipelines?: { name: string; status: string; why?: string }[];
   store: { backend: string; connected: boolean; schema_version?: number };
-  watches: { active: number };
+  /** `watch_service.counts()`, in memory. `alerting` = the live seats that
+   *  can send a buyer alert (Solana, Ethereum, Base); absent from an older
+   *  server, which sent `active` (every seat) alone. */
+  watches: { active: number; alerting?: number; cannot_alert?: number };
   db_latency_ms: number | null;
   release?: string | null;
 }
@@ -100,8 +103,18 @@ export default function StatusBar() {
         )}
       </Link>
 
-      <Link className="status-item status-pill hide-mid" to="/admin/live" title="Active watches">
-        <b>{d?.watches?.active ?? "—"}</b>&nbsp;watching
+      {/* ONE HONEST COUNT (owner, 2026-10-21: "it feels like the watchlist
+          is rigged"). It said "N watching" over every registry seat --
+          BNB and Robinhood ones that can never alert included -- and linked
+          to a board that also listed the engine's watches. Now the alerting
+          seats, the same rows the Watchboard opens on. */}
+      <Link className="status-item status-pill hide-mid" to="/admin/live"
+            title={d?.watches
+              ? `Watches that can send a buyer alert${d.watches.cannot_alert
+                  ? ` · ${d.watches.cannot_alert} more placed where nothing can alert` : ""}. Engine watches (no buyer alerts) are on the Watchboard.`
+              : "Alerting watches"}>
+        <b>{d?.watches ? (d.watches.alerting ?? d.watches.active) : "—"}</b>&nbsp;
+        {d?.watches && d.watches.alerting == null ? "watching" : "alerting"}
       </Link>
 
       <Link

@@ -197,7 +197,10 @@ WIRED = frozenset({
     "token_holders",            # nansen/enrich.py
     "token_flow",               # flows.py, nansen/enrich.py
     "smart_money_netflow",      # nansen/enrich.py
-    "historical_top_holders",   # nansen/enrich.py
+    # `historical_top_holders` left with its only caller,
+    # `nansen.enrich.historical_holders` (deleted as dead code, 281fbc54):
+    # registered, not wired. The test only passed in the main checkout
+    # because its walk read old copies of enrich.py inside other worktrees.
 })
 
 

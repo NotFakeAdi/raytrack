@@ -18,6 +18,7 @@ import { useUrlState } from "../lib/urlstate";
 import { useCrumbName } from "../components/Breadcrumbs";
 import { Segmented } from "../components/Segmented";
 import WatchButton from "../components/WatchButton";
+import { ENGINE_NOTE } from "../components/WatchKind";
 import { EmptyBlock, InsufficientBlock, NoticeBlock, ReadFailedBlock } from "../components/StateBlock";
 import { chainWord } from "../components/ChainTabs";
 import {
@@ -162,12 +163,16 @@ interface Detail {
   early_cohorts?: EarlyCohorts;
   watch: { symbol: string | null; until: number; rooms: number | null;
            alerts: number; mcap_at_watch: number | null;
-           missing_signals: string[]; chats: number[] | null } | null;
+           missing_signals: string[]; chats: number[] | null;
+           /** `watch_service`'s word: a seat on BNB / Robinhood cannot alert. */
+           kind?: "alerting" | "cannot_alert" } | null;
   watch_reason: string | null;
   /** The wallet engine's OPEN watch of this token (`token_watches`), which
    *  `watch` -- the /watch registry's alone -- cannot see. */
   engine_watch?: { reason: string | null; started_at: number | null;
-                   expires_at: number | null } | null;
+                   expires_at: number | null;
+                   /** The server's sentence for what it does (`watch_service.ENGINE_NOTE`). */
+                   note?: string } | null;
   alerts: { id: number; alert_type: string; triggered_at: number;
             trigger_mcap: number | null; wallets_involved: number;
             dormant_count: number; freshie_count: number; whale_count: number;
@@ -432,12 +437,19 @@ export default function TokenDetail() {
                     <Chain chain={d.chain} />
                     {d.watch ? (
                       <>
-                        <Badge tone="ok" title={`A live /watch in ${d.watch.rooms ?? "its"} room(s)`}>Watching</Badge>
+                        {d.watch.kind === "cannot_alert"
+                          ? <Badge tone="warn" title={`A live /watch in ${d.watch.rooms ?? "its"} room(s), on a chain nothing sweeps for buys: it tracks price but cannot alert on a wallet.`}>Watching · cannot alert</Badge>
+                          : <Badge tone="ok" title={`A live /watch in ${d.watch.rooms ?? "its"} room(s)`}>Watching</Badge>}
                         <span className="td-fact">ends in <Countdown until={d.watch.until} /></span>
                       </>
                     ) : d.engine_watch ? (
                       <>
-                        <Badge tone="ok" title={`The wallet engine is watching it: ${WATCH_WHY[d.engine_watch.reason ?? ""] ?? "opened by the engine"}.`}>Watching</Badge>
+                        {/* NEUTRAL, and saying what it does: the alerting
+                            watch's green "Watching" was drawn here for a
+                            watch that never sends a buyer alert. */}
+                        <Badge tone="muted" title={`The wallet engine is measuring it: ${WATCH_WHY[d.engine_watch.reason ?? ""] ?? "opened by the engine"}. It is not on the webhook and is never judged, so it sends no buyer alert.`}>
+                          {d.engine_watch.note || ENGINE_NOTE}
+                        </Badge>
                         <span className="td-fact">
                           {WATCH_WHY[d.engine_watch.reason ?? ""] ?? "opened by the engine"}
                         </span>

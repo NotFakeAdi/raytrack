@@ -38597,10 +38597,12 @@ def test_owner_a_busy_wallets_leg_is_folded_without_a_copy_per_row():
                            " usd, ts) VALUES(?,?,?,?,?,?,?,?)",
                            ("solana", W, T, f"v{i}", "buy", 10.0, 1.0, now - 60 + i),
                            write=True)
+        # Not read past the cap -- and since the loop-stalls review it says
+        # so (`busy`, the cap), so the card never calls it a failed read.
         check("a volume bot's live bag is not read past the cap; under it, it is",
               (app._ledger_bag(W, T, "v5"),
                (WL.bag_around(W, T, "v5", max_rows=6) or {}).get("before", {}).get("qty")),
-              (None, 50.0))
+              ({"before": None, "after": None, "busy": 5}, 50.0))
     finally:
         WL.LIVE_BAG_MAX_ROWS = keep_max
     check("the live path passes the cap",

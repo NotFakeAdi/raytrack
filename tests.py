@@ -9397,6 +9397,18 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
     from audit import render, watch
     from audit import command as ac
 
+    # Put back in `finally`, whatever raises: left patched, `_save` read as a
+    # lambda in test_the_hot_path_does_not_stall_the_loop when a shard ran
+    # this first (the release review: restored on the last line only, a
+    # failure part way leaked it again).
+    saved = (watch._db, watch._save)
+    try:
+        _dormant_buyers_listed(watch, render, ac, asyncio, _time)
+    finally:
+        watch._db, watch._save = saved
+
+
+def _dormant_buyers_listed(watch, render, ac, asyncio, _time):
     CHAT = -100777
     now = int(_time.time())
     MINT = "A13oRB9FFaiUjfi6LdCg6p9ka1u8SfGkUFs4SKvPpump"
@@ -9420,9 +9432,6 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
                                "buyUsd": 300}}},
         "MINT1": {"symbol": "PURR", "pool": "p1", "alerted": {},
                   "chats": {str(CHAT): {"until": now + 86400, "at": now - 100}}}}}
-    # Put back at the end: left patched, `_save` read as a lambda in
-    # test_the_hot_path_does_not_stall_the_loop when a shard ran this first.
-    saved_save = watch._save
     watch._save = lambda force=True: None
 
     rows = watch.dormant_buyers(MINT, CHAT)
@@ -9487,7 +9496,6 @@ def test_dormant_buyers_are_listed_longest_asleep_first():
           '"dormantlist"' in inspect.getsource(commands._watch_command), True)
     check("and documented",
           "/dormantlist" in helpmenu.panel("watch", is_admin=False), True)
-    watch._save = saved_save
 
 
 def test_a_sleeper_row_says_what_the_position_did():
@@ -13018,8 +13026,15 @@ def test_owner_ftr_destination_swap_credits_the_paying_wallet():
 
         # A top-up delivered to the same wallet carries it too.
         rec = watch._db["tokens"][_FTR]["alerted"][_FTR_PAYER]
+        # The second review: the alerted rec keeps where the tokens went, so
+        # the top-up walk and the sleeper row know (written by the judge's
+        # own call, not seeded here).
+        check("the alerted rec keeps the recipient", rec.get("recipient"),
+              _FTR_TO)
         watch._hold(rec, 600.0, {**legs[0], "ts": _FTR_TS + 60})
         note = asyncio.run(watch._note(None, _FTR, _FTR_PAYER))
+        check("a delivered top-up walks no position under the payer's name",
+              walks, [])
         check("a top-up names the wallet its clips went to",
               (note or {}).get("recipient"), _FTR_TO)
         check("and its card says so",
@@ -13453,8 +13468,13 @@ def test_owner_watchlist_a_delivered_buy_closes_the_payers_bag():
     the recipient (`app._record_leg`, the backfill, the watch record), and
     the ONE replay (`intel.positions._with_deliveries`) takes the tokens
     straight back out -- with exactly their own cost, never a pro-rata
-    slice of a bag the payer already held. No second row is written."""
+    slice of a bag the payer already held. No second row is written.
+
+    The second review: the stored row of a delivered-ONLY buy must be
+    CLOSED (not qty 0 and "open"), its follow-up never 'holding', and a
+    recipient-less row stored first is named by a later backfill."""
     import asyncio
+    import inspect
     import app
     import flows
     from data import engine, repo
@@ -13546,6 +13566,242 @@ def test_owner_watchlist_a_delivered_buy_closes_the_payers_bag():
     check("the trade extras include it", "recipient" in repo.TRADE_EXTRAS,
           True)
 
+    # The second review: the stored row of a delivered-ONLY buy read as
+    # OPEN. `_rebuild_position` wrote closed_ts from `last_exit_ts` alone,
+    # and a delivery empties the bag by a transfer -- qty 0, closed_ts NULL,
+    # counted open by every `closed_ts IS NULL` reader, and the follow-up
+    # called the payer 'holding'.
+    WB.rebuild_positions("solana", _FTR_PAYER, {_FTR})
+    pos = engine.one("SELECT qty, cost_usd, buys, closed_ts FROM positions "
+                     "WHERE wallet=? AND token=?", (_FTR_PAYER, _FTR)) or {}
+    check("a delivered-only bag is stored flat AND closed, when it was "
+          "delivered", (pos.get("qty"), pos.get("cost_usd"), pos.get("buys"),
+                        pos.get("closed_ts")), (0.0, 0.0, 1, tx["timestamp"]))
+    check("so no `closed_ts IS NULL` reader counts it open",
+          engine.scalar("SELECT COUNT(*) FROM positions WHERE wallet=? AND "
+                        "closed_ts IS NULL", (_FTR_PAYER,), default=None), 0)
+    check("the incremental writer reads the same answer",
+          "p.closed_ts" in inspect.getsource(incremental.apply_trade), True)
+    # The follow-up, through the real path: the watch alert's own writer,
+    # then `followup.observe` reading the row it rebuilt.
+    from data import followup, record
+    _fresh_store()
+    keep_hook, record.ON_ALERT = record.ON_ALERT, None
+    try:
+        alert_id = record.watch_alert({
+            "kind": "major", "owner": _FTR_PAYER, "mint": _FTR,
+            "symbol": "FTR", "labels": ["whale"], "buyUsd": 3901.22,
+            "qty": _FTR_REAL_QTY, "sig": _FTR_REAL_SIG,
+            "buyTs": tx["timestamp"], "ts": tx["timestamp"],
+            "recipient": _FTR_REAL_TO,
+            "token": {"mcap": 390_000.0, "price": 0.0003}})
+    finally:
+        record.ON_ALERT = keep_hook
+    step = followup.observe(alert_id, "1h") or {}
+    check("a delivered buy's follow-up is never 'holding' a bag the payer "
+          "never had", (step.get("state"), step.get("closed")),
+          ("unknown", True))
+    check("and says why", "without a sale" in str(step.get("basis")), True)
+    check("an ordinary Solana buy with no sell is still 'holding'",
+          followup._classify({"qty": 5.0, "closed_ts": None}, [], [],
+                             "solana")[0], "holding")
+
+    # The fourth point: `record_trade` keeps the FIRST row, so a buy a
+    # reader stored without a recipient (Solscan, Zerion) kept the payer's
+    # bag open, and the Helius read that knew was dropped as a duplicate.
+    # The backfill now names it (NULLs only) and rebuilds.
+    from data.models import Trade as _T
+    _fresh_store()
+    repo.record_trade(_T(chain="solana", tx_hash=_FTR_REAL_SIG,
+                         wallet=_FTR_PAYER, token=_FTR, side="buy",
+                         qty=_FTR_REAL_QTY, usd=3901.22, ts=tx["timestamp"],
+                         source="zerion_backfill"))
+    got = WB.write("solana", _FTR_PAYER, flows.read(tx, {_FTR_PAYER}),
+                   source="helius_backfill")
+    WB.rebuild_positions("solana", _FTR_PAYER, got["touched"])
+    check("a recipient-less row stored first is named by a later backfill",
+          (engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?",
+                         (_FTR_PAYER,)),
+           engine.scalar("SELECT recipient FROM trades WHERE tx_hash=?",
+                         (_FTR_REAL_SIG,))), (1, _FTR_REAL_TO))
+    check("and the payer's bag closes after the rebuild",
+          (engine.one("SELECT qty, closed_ts FROM positions WHERE wallet=?",
+                      (_FTR_PAYER,)) or {}).get("qty"), 0.0)
+    check("a named recipient is never moved, and a sell never gets one",
+          (repo.attach_recipient(_T(chain="solana", tx_hash=_FTR_REAL_SIG,
+                                    wallet=_FTR_PAYER, token=_FTR,
+                                    side="buy"), "SomeoneElse"),
+           repo.attach_recipient(_T(chain="solana", tx_hash=_FTR_REAL_SIG,
+                                    wallet=_FTR_PAYER, token=_FTR,
+                                    side="sell"), _FTR_REAL_TO)), (0, 0))
+    check("the webhook's writer stays ONE insert: it never attaches",
+          "attach_recipient" in inspect.getsource(app._record_leg), False)
+
+
+def test_owner_watchlist_a_pass_through_is_never_the_payers_bag():
+    """Release review (high): `judge` skipped the position walk for a buy
+    delivered elsewhere, but its two siblings did not -- `_note` (watch
+    top-ups) and `backfill_positions` (/dormantlist sleeper rows) -- and the
+    real $FTR route opens the PAYER's own FTR account, passes the tokens
+    through it and leaves it open. Read gross, `token_position` called that
+    a buy: heldTokens 1,287,248 for $0.83, openUsd $3,862, so "Holds $3.9k"
+    beside "Sent to" on a top-up and a +$3.9k bag at a $643 entry cap on the
+    owner's own sleeper row -- inherited by every later ordinary top-up. The
+    FTR test hid it with a walk double and the fixture with `position=None`.
+
+    Here only Helius is doubled: the REAL transaction through the real
+    `token_position`, `backfill_positions` -> `value_positions` -> the
+    card, and `_note`."""
+    import asyncio
+    import inspect
+    import time as _time
+    from audit import command as ac
+    from audit import render, watch
+    from tools import card_fixtures as CF
+
+    acct = "4H1S6Po2LcdLCYTuYbwbZhh2S95JozFXk1wZvmkmxVZS"   # the payer's FTR
+    history = {"txs": [_ftr_real()]}
+    opened = []
+
+    class _Helius:
+        """getSignaturesForAddress + the enhanced parser, over `history`."""
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def token_account(self, owner, mint):
+            opened.append(owner)
+            return acct if (owner, mint) == (_FTR_PAYER, _FTR) else None
+
+        async def get_signatures(self, address, limit=1000, before=None):
+            return ([{"signature": t["signature"]} for t in history["txs"]]
+                    if address == acct and before is None else [])
+
+        async def parse_transactions(self, sigs):
+            return [t for t in history["txs"] if t["signature"] in sigs]
+
+    def walk(spot=0.003):
+        return asyncio.run(watch.token_position(_FTR_PAYER, _FTR, 190.0, spot))
+
+    # An ordinary buy INTO the payer's own account, after the route.
+    own = {"signature": "ownbuy1", "timestamp": 1792252000,
+           "transactionError": None,
+           "accountData": [{"account": _FTR_PAYER,
+                            "nativeBalanceChange": -1_000_000_000}],
+           "tokenTransfers": [{"mint": _FTR, "tokenAmount": 1000.0,
+                               "fromUserAccount": _FTR_REAL_POOL,
+                               "toUserAccount": _FTR_PAYER}]}
+    now = int(_time.time())
+    saved = (watch.Helius, watch._db, watch._save, watch._token_snapshot,
+             watch.store.get_wallet)
+
+    async def _snap(client, mint):
+        return {"mcap": 3_000_000.0, "price": 0.003, "liquidity": 61_000.0}
+
+    try:
+        watch.Helius = _Helius
+        watch._save = lambda force=True: None
+        watch._token_snapshot = _snap
+        watch.store.get_wallet = lambda *a, **k: {}
+
+        check("the real route through the payer's own account is no buy and "
+              "no holding (it was 1.29M FTR, $3,862 open)", walk(), None)
+        history["txs"] = [_ftr_real(fees=[(
+            _FTR_SECOND, "HtSBXFtrSplitAccount111111111111111111111",
+            514_899.279506)])]
+        check("a split delivery nets to float residue: nothing either",
+              walk(), None)
+        history["txs"] = [_ftr_real(), own]
+        p = walk() or {}
+        check("an ordinary buy into the payer's own account still counts -- "
+              "and only it", (p.get("buys"), p.get("sells"),
+                              p.get("heldTokens"), p.get("openCostUsd")),
+              (1, 0, 1000.0, 190.0))
+
+        # /dormantlist: a sleeper alerted for a DELIVERED buy (`judge` now
+        # keeps `recipient` on the rec) is never walked, and says so.
+        history["txs"] = [_ftr_real()]
+        entry = {"chain": "solana", "symbol": "FTR", "alerted": {},
+                 "chats": {"77": {"until": now + 3600, "at": now - 3600}}}
+        watch._db = {"tokens": {_FTR: entry}}
+        entry["alerted"][_FTR_PAYER] = {
+            "at": now - 60, "labels": ["dormant_10d", "whale"],
+            "gapSec": 40 * 86400, "buyUsd": 3901, "buys": 1,
+            "buyTs": now - 60, "recipient": _FTR_REAL_TO}
+        opened.clear()
+        done = asyncio.run(watch.backfill_positions(_FTR, 77, 190.0))
+        rows = watch.value_positions(watch.dormant_buyers(_FTR, 77), 0.003,
+                                     1_000_000_000)
+        check("a delivered sleeper is never walked",
+              (done, opened, rows[0].get("posAt"), rows[0].get("sentTo")),
+              (0, [], 0, _FTR_REAL_TO))
+        check("and carries no money at all",
+              (rows[0]["bagUsd"], rows[0]["pnlUsd"], rows[0]["avgEntryMc"]),
+              (None, None, None))
+        card, _ = render.dormant_card("FTR", _FTR, rows, since=now - 3600,
+                                      chain="solana")
+        check("its row says where the tokens went, never a bag",
+              (f"{render.SENT_TO} " in card, "not this wallet's bag" in card,
+               "bag <b>" in card, "P&amp;L" in card, "sold out" in card),
+              (True, True, False, False, False))
+        # A rec alerted BEFORE the recipient was kept: walked, and the
+        # netted walk finds nothing -- a failed read, never a $3.9k bag.
+        entry["alerted"][_FTR_PAYER].pop("recipient")
+        asyncio.run(watch.backfill_positions(_FTR, 77, 190.0))
+        rows = watch.value_positions(watch.dormant_buyers(_FTR, 77), 0.003,
+                                     1_000_000_000)
+        rec = entry["alerted"][_FTR_PAYER]
+        check("an older rec is walked, and the pass-through is no position "
+              "(it was bag $3,862, P&L +$3,861, entry $643 MC)",
+              (bool(rec.get("posFailedAt")), rec.get("heldTokens"),
+               rows[0]["bagUsd"], rows[0]["pnlUsd"]), (True, None, None, None))
+        check("the card asks for no fill for a delivered row",
+              'not r.get("sentTo")' in inspect.getsource(ac.handle_callback),
+              True)
+
+        # The top-up: a window of delivered clips is never walked.
+        rec = {"at": now - 600, "labels": ["whale"], "buys": 1,
+               "recipient": _FTR_REAL_TO, "lastNote": now - 600}
+        entry["alerted"] = {_FTR_PAYER: rec}
+        leg = {"wallet": _FTR_PAYER, "mint": _FTR, "qty": 500_000.0,
+               "sol": 0.0, "usd": 1500.0, "unpriced": False, "sig": "clip1",
+               "ts": now - 30, "recipient": _FTR_REAL_TO}
+        watch._hold(rec, 1500.0, leg)
+        opened.clear()
+        note = asyncio.run(watch._note(None, _FTR, _FTR_PAYER)) or {}
+        fx = CF.ftr_delivered_dca()
+        check("a delivered top-up walks nothing and carries no position",
+              (opened, note.get("position"), note.get("recipient")),
+              ([], None, _FTR_REAL_TO))
+        check("the gallery's delivered top-up carries what `_note` sends",
+              (fx["position"], bool(fx["recipient"]), fx["recipientMixed"]),
+              (note.get("position"), bool(note.get("recipient")),
+               note.get("recipientMixed")))
+        text = render.alert_card(note)
+        check("so its card prints no Holds beside Sent to",
+              ("Holds" in text, render.SENT_TO in text), (False, True))
+        # A later ORDINARY top-up by the same payer is walked -- netted, it
+        # holds what its own account bought, never the route's pass-through.
+        history["txs"] = [_ftr_real(), own]
+        watch._hold(rec, 190.0, {**leg, "recipient": None, "qty": 1000.0,
+                                 "sig": "ownbuy1"})
+        note = asyncio.run(watch._note(None, _FTR, _FTR_PAYER)) or {}
+        pos = note.get("position") or {}
+        check("a later ordinary top-up is walked and inherits no phantom bag",
+              (opened, pos.get("heldTokens"), round(pos.get("openUsd") or 0, 2)),
+              ([_FTR_PAYER], 1000.0, 3.0))
+        check("judge keeps the recipient on the alerted rec",
+              '"recipient": recipient})' in inspect.getsource(watch.judge),
+              True)
+    finally:
+        (watch.Helius, watch._db, watch._save, watch._token_snapshot,
+         watch.store.get_wallet) = saved
+
 
 def test_owner_watchlist_destination_leg_through_the_hook():
     """Release review: the tracked path was tested only by its source text.
@@ -13607,6 +13863,34 @@ def test_owner_watchlist_destination_leg_through_the_hook():
               (0.0, True))
         check("the watched-token pass is the main feed's, not this one",
               watched, [])
+
+        # The second review: a payer that ALREADY held an open ledger bag
+        # got "BUY MORE" (and the room's row "add") for a delivered buy --
+        # `position_change` read "add" off the bag before alone, though the
+        # bag after is the same bag. Its own 100k first, then a second
+        # delivered buy through the same webhook.
+        app._record_leg({"sig": "ownbag1", "wallet": _FTR_PAYER, "mint": _FTR,
+                         "side": "buy", "sol": 0.0, "usd_quote": 100.0,
+                         "qty": 100_000.0, "ts": tx["timestamp"] - 3600,
+                         "slot": 1, "venue": "pumpswap"})
+        tx2 = _ftr_real()
+        tx2["signature"] = "5cuoD7SecondDeliveredBuy1111111111111111111111"
+        tx2["timestamp"] = tx["timestamp"] + 60
+        before = len(rig.posts)
+        TestClient(app.app).post("/helius?feed=transfers", json=[tx2])
+        text = (rig.posts[before:] or [{}])[0].get("text") or ""
+        check("a delivered buy onto the payer's own open bag is a BUY, "
+              "never BUY MORE",
+              ("<b>BUY</b>" in text, "BUY MORE" in text,
+               f"✊ {render.SENT_TO} " in text, " before" in text),
+              (True, False, True, False))
+        check("and the room's row is a buy, not an add",
+              engine.scalar("SELECT kind FROM tracked_alerts WHERE event_id=?",
+                            (f"buy:{tx2['signature']}:{_FTR_PAYER}",)), "buy")
+        bag = WL.bag_around(_FTR_PAYER, _FTR, tx2["signature"])
+        check("the payer's bag is the same before and after it",
+              (round(bag["before"]["qty"], 6), round(bag["after"]["qty"], 6)),
+              (100_000.0, 100_000.0))
     finally:
         app.WEBHOOK_SECRET, app.watch_buys, alerts.deliver = keep
         rig.restore()

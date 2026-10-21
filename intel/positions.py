@@ -68,6 +68,23 @@ class Position:
         return self.qty > max(1e-9, self.bought_qty * 1e-9)
 
     @property
+    def closed_ts(self) -> int | None:
+        """When the bag closed, or None while it is open -- the stored
+        `positions.closed_ts`, decided here once for both writers
+        (`repo._rebuild_position`, `incremental.apply_trade`).
+
+        The later of the last sale and the last transfer out. The release
+        review: a buy delivered to another wallet (`_with_deliveries`) empties
+        the bag by a TRANSFER, not a sale, and with only `last_exit_ts` read
+        the row was qty 0 with closed_ts NULL -- every reader counting open
+        positions by `closed_ts IS NULL` counted it, and the alert follow-up
+        recorded the payer as 'holding' a bag it never had."""
+        if self.is_open:
+            return None
+        done = [t for t in (self.last_exit_ts, self.last_transfer_ts) if t]
+        return max(done) if done else None
+
+    @property
     def avg_entry_usd(self) -> float | None:
         """Average price of the buys that HAD a price. None if none did."""
         if not self.priced_buys or self.bought_qty_priced <= 0:

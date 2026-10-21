@@ -380,7 +380,11 @@ def dormant_buyers(mint: str, chat_id) -> list[dict]:
                     "realisedUsd": rec.get("realisedUsd") or 0,
                     "posBuys": rec.get("posBuys") or 0,
                     "posSells": rec.get("posSells") or 0,
-                    "posPartial": rec.get("posPartial") or False})
+                    "posPartial": rec.get("posPartial") or False,
+                    # The alerted buy was DELIVERED to this wallet
+                    # (`judge` keeps it): the payer's own token account
+                    # never held it, so no walk of it is this row's bag.
+                    "sentTo": rec.get("recipient")})
     # Longest sleep first; an unknown gap sorts last rather than as zero days.
     return sorted(out, key=lambda r: (r["gapSec"] or -1), reverse=True)
 
@@ -602,9 +606,16 @@ async def backfill_positions(mint: str, chat_id, sol_price: float | None = None,
     now = int(time.time())
     # A failed read counts toward the TTL as well, so the don't-retry-on-every-
     # open behaviour survives it being recorded separately from a success.
+    #
+    # A sleeper whose alerted buy was delivered to another wallet (`sentTo`)
+    # is never walked: the walk is the PAYER's token account, and the real
+    # $FTR route left one open behind it -- read, that was a $3.9k bag at a
+    # $643 entry cap on the owner's own sleeper row (the release review).
+    # The card says where the tokens went instead (`render._dormant_position`).
     todo = [r for r in rows
-            if now - max(r.get("posAt") or 0,
-                         r.get("posFailedAt") or 0) > POSITION_TTL]
+            if not r.get("sentTo")
+            and now - max(r.get("posAt") or 0,
+                          r.get("posFailedAt") or 0) > POSITION_TTL]
     if not todo:
         return 0
 
@@ -962,6 +973,20 @@ async def token_position(owner: str, mint: str, sol_price: float,
                 got += amt
             elif t.get("fromUserAccount") == owner:
                 out += amt
+        # NET per transaction: what the account ended this transaction
+        # holding more (a buy) or less (a sell) of. The real $FTR buy (the
+        # release review, 2026-10-21) opened the PAYER's own FTR account,
+        # passed 1,287,248 FTR through it to LWP6oA... and left it open: read
+        # gross, `got > 0` with lamports down (the fee and the rent) was a
+        # buy -- heldTokens 1.29M, cost $0.83, "Holds $3.9k" on the top-up
+        # card and a +$3.9k sleeper row on /dormantlist about tokens the
+        # wallet never held, inherited by every later top-up. A pass-through
+        # nets to zero, or to float residue against what passed through
+        # (`buys()` uses the same test), and is neither a buy nor a holding.
+        net = got - out
+        if abs(net) <= 1e-9 * max(got, out):
+            net = 0.0
+        got, out = max(net, 0.0), max(-net, 0.0)
 
         when = tx.get("timestamp") or 0
         if got > 0 and native < 0:                     # a buy
@@ -1701,9 +1726,16 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     # The position walk is a Solana token ACCOUNT's signatures through Helius.
     # An 0x wallet has none, so off Solana it spent a call to return None --
     # the same None judge_base passes, said here rather than discovered.
+    #
+    # Nor for a window whose clips went to ANOTHER wallet (`sent`: one
+    # recipient, or False for clips sent to different places): the walk is
+    # the payer's own token account, which never held what this top-up
+    # bought, so "Holds" and the conviction metrics beside "Sent to" would
+    # be about the wrong bag (the release review: the real $FTR route
+    # printed "Holds $3.9k" here). None, which the card already words.
     position = (await token_position(wallet, mint, sol_price_hint(),
                                      snap.get("price"))
-                if positions_readable(mint) else None)
+                if positions_readable(mint) and sent is None else None)
     # The wallet's worth, from the cache the first buy filled -- a dict read,
     # no call. Without it the card fell to "Worth could not be read just
     # now" about a read nobody attempted. Expired (6h) means none of these
@@ -2699,7 +2731,15 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 # rebuilding a worse version of a sentence the bot had already
                 # written and thrown away -- and for anything alerted before
                 # the gap was kept, could not rebuild it at all.
-                "why": [r[:160] for r in reasons[:3]]})
+                "why": [r[:160] for r in reasons[:3]],
+                # Where the alerted buy's tokens went (`flows.destination_
+                # buy`), None for an ordinary buy. Kept so the two later
+                # readers of this wallet's position -- the top-up's walk
+                # (`_note`) and the /dormantlist sleeper row
+                # (`backfill_positions`) -- know the alerted bag is not in
+                # the payer's own token account (the release review: both
+                # walked it and printed money the wallet never held).
+                "recipient": recipient})
     # Buys that arrived while this was being judged are kept, not discarded:
     # they are real top-ups and the sweep will report them together.
     _save(force=False)

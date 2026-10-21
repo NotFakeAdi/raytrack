@@ -92,7 +92,9 @@ def apply_trade(trade) -> int:
         "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts",
         (trade.chain, trade.wallet, trade.token, p.qty, p.cost_basis_usd,
          p.realised_usd, p.buys, p.sells, p.first_entry_ts,
-         None if p.is_open else p.last_exit_ts, int(time.time())), write=True)
+         # The replay's one answer, delivered buys included (`repo.
+         # _rebuild_position` writes the same row the same way).
+         p.closed_ts, int(time.time())), write=True)
 
     advance(trade.chain, trade.wallet, "trades", trade.ts or 0, trade.tx_hash)
     return 1

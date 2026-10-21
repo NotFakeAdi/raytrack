@@ -3239,6 +3239,13 @@ def _dormant_position(r: dict) -> str:
     left out rather than printed as a zero -- a wallet whose position has not
     been read yet has no P&L, and "$0" is a claim.
     """
+    if (to := r.get("sentTo")):
+        # The alerted buy was delivered to ANOTHER wallet: this wallet's
+        # own token account never held it, so it has no bag here to price
+        # (the release review: the real $FTR route's pass-through read as
+        # a $3.9k bag). Where the tokens went, said once, never a money line.
+        return (f"▸ {esc(SENT_TO)} {cardkit.wallet_link(chains.chain_for(to), to)}"
+                " <i>· not this wallet's bag</i>")
     if not r.get("posAt"):
         return ""
     # A walk that came back with nothing in it is not a round trip.

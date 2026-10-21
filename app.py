@@ -903,7 +903,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # the rows of rooms dropped before anything is priced.
     early = trackprefs.position_change(
         side, qty=qty, usd=None, before=leg.get("pos_before"),
-        after=leg.get("pos_after"))
+        after=leg.get("pos_after"), recipient=leg.get("recipient"))
     drop = dict(event_id=event_id, kind=side, mint=mint, wallet=wallet,
                 card_kind=trackprefs.card_kind(side, early, ()),
                 record={"tx_hash": leg.get("sig"), "qty": qty or None})
@@ -982,7 +982,9 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     change = trackprefs.position_change(
         side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
         after=leg.get("pos_after"), at=ts,
-        ledger_unread=bool(leg.get("ledger_unread")))
+        ledger_unread=bool(leg.get("ledger_unread")),
+        # Delivered elsewhere: a BUY, never an add to the payer's own bag.
+        recipient=leg.get("recipient"))
     if side == "sell" and change.get("kind") != "exit":
         recips = alerts.sell_cooldown(recips, wallet, mint, change, drop)
         if not recips:

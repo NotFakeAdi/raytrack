@@ -59,6 +59,12 @@ NAMES = {UNCLE: "UncleWhale", CALID: "calid", MITCH: "mitchalt"}
 FTR = "DFMt2FyLpB6ekPNAzVErLXgpSnJ9CRf1VnxBAkTLpump"
 FTR_PAYER = "AuHRSvaexiR7CJHjDYhBgVfEcbpd4bJ1GbyEQfLkxCDE"
 FTR_TO = "LWP6oArWpiuMEX4iwsY6A3MZE5GU6cFhjaEA43B8ppJ"
+# The payer's OWN open ledger bag of $FTR, bought and kept before the
+# delivered buy (100k at $0.001): what `wallet_ledger.bag_around` hands the
+# card as the bag before -- and, the delivery taken back out, after.
+FTR_OWN_BAG = {"qty": 100_000.0, "cost_usd": 100.0, "priced_qty": 100_000.0,
+               "realised_usd": 0.0, "buys": 1,
+               "opened_ts": int(time.time()) - 86400}
 
 
 def _pool(size: int, mcap: float) -> dict:
@@ -209,6 +215,21 @@ UNSCORED = {"conviction": {"classification": "unknown", "score": None,
                            "band": None, "metrics": {}}}
 
 
+def ftr_delivered_dca(**over) -> dict:
+    """The $FTR payer's top-up whose clips were all delivered to FTR_TO, as
+    `watch._note` sends it: `recipient` set and `position` None -- the walk
+    of the payer's own token account is skipped for a delivered window, and
+    the real $FTR route's walk nets to nothing anyway (the release review:
+    walked gross it was "Holds $3.9k"). So no conviction metrics either
+    (UNSCORED). `test_owner_watchlist_a_pass_through_is_never_the_payers_
+    bag` runs the real `_note` and holds these keys to its output."""
+    return dca_hit(owner=FTR_PAYER, mint=FTR, symbol="FTR", labels=["whale"],
+                   position=None, intel=UNSCORED, recipient=FTR_TO,
+                   recipientMixed=False, mcapAtWatch=None,
+                   dashboardUrl=f"{DASH}/admin/wallets/solana/{FTR_PAYER}",
+                   **over)
+
+
 def evm_dca_hit(**over) -> dict:
     """M2 on Base: `watch._note`'s key set for an 0x wallet -- the chain
     rides along (every link is Base's), the position is None (never walked
@@ -346,9 +367,18 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
     import trackprefs
     now = int(time.time())
     after = _bag_after_buy(before, qty, usd, now)
+    if recipient:
+        # Delivered to another wallet: the ledger's replay takes the buy
+        # straight back out (`intel.positions._with_deliveries`), so the
+        # payer's bag after it is the bag before it -- or a closed one.
+        after = (dict(before, buys=before.get("buys", 0) + 1) if before
+                 else {"qty": 0.0, "cost_usd": 0.0, "priced_qty": 0.0,
+                       "realised_usd": 0.0, "buys": 1, "opened_ts": now,
+                       "closed_ts": now})
     held = after["qty"] if held is None else held
     ch = trackprefs.position_change("buy", qty=qty, usd=usd, held=held,
-                                    before=before, after=after, at=now)
+                                    before=before, after=after, at=now,
+                                    recipient=recipient)
     v = INCONSISTENT if verdict is None else verdict
     with nicknames(NAMES if names is None else names), public_url(), \
             room_state(state):
@@ -787,14 +817,10 @@ ALERT_FIXTURES: list[Fixture] = [
        renderer="render.watch_dca",
        reply_to="🟢 BUY $9.1k · $HIGGS"),
     # The $FTR shape again, as a top-up: every summed clip went to the one
-    # wallet (`watch._hold`'s pendingSentTo), and the payer has no token
-    # account of its own to walk -- no position, no conviction metrics.
+    # wallet (`watch._hold`'s pendingSentTo). `ftr_delivered_dca` carries
+    # what `watch._note` really sends for it (a test holds the two together).
     _f("watch top-up · delivered to another wallet (Sent to row)",
-       lambda: watch_card(dca_hit(
-           owner=FTR_PAYER, mint=FTR, symbol="FTR", labels=["whale"],
-           position=None, intel=UNSCORED, recipient=FTR_TO,
-           mcapAtWatch=None,
-           dashboardUrl=f"{DASH}/admin/wallets/solana/{FTR_PAYER}"), ON),
+       lambda: watch_card(ftr_delivered_dca(), ON),
        kind="add",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=FTR_PAYER, mint=FTR, state=ON, group="5A Watch alerts",
@@ -938,6 +964,21 @@ ALERT_FIXTURES: list[Fixture] = [
        budget="trade", kind="buy", traits=_TRADE_BUY, wallet=FTR_PAYER,
        mint=FTR, state=OFF, group="5A Tracked wallets",
        renderer="alerts.buy_card", note="$FTR, Sent to"),
+    # The same delivered buy by a payer whose ledger already held an open
+    # bag of the token (the release review): still BUY, never BUY MORE --
+    # the payer's bag did not grow -- and no "was N before" / average entry
+    # of a bag this buy never touched.
+    _f("tracked buy · delivered to another wallet, payer holds a bag",
+       lambda: tracked_buy(state=OFF, wallet=FTR_PAYER,
+                           tok={**BOCCA_TOK, "mint": FTR, "symbol": "FTR",
+                                "price_usd": 0.00039, "mcap": 390_000.0},
+                           sol=0.00215, usd=2500.0, qty=6_412_885.44,
+                           stable=2500.0, stable_sym="CASH", held=0.0,
+                           venue="Jupiter", verdict={}, names={},
+                           before=FTR_OWN_BAG, recipient=FTR_TO),
+       budget="trade", kind="buy", traits=_TRADE_BUY, wallet=FTR_PAYER,
+       mint=FTR, state=OFF, group="5A Tracked wallets",
+       renderer="alerts.buy_card", note="$FTR, Sent to, held bag"),
     # Unpriced as it reaches a card: SOL paid with no SOL price read (a
     # third-token payment moves no SOL and is under the alert floor).
     _f("tracked buy · unpriced, balance unread",

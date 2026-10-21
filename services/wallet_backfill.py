@@ -1979,17 +1979,26 @@ def write(chain: str, wallet: str, read: dict, *, source: str,
         qty = float(leg["qty"])
         token = norm_address(chain, mint)
         stable = float(leg.get("usd_quote") or 0.0)
-        n = repo.record_trade(Trade(
+        trade = Trade(
             chain=chain, tx_hash=leg["sig"], wallet=addr, token=token,
             side=leg["side"], qty=qty, usd=usd,
             price_usd=(round(usd / qty, 12) if usd and qty else None),
             quote_symbol=("USD" if stable and not leg.get("sol") else
                           ("SOL" if chain == "solana" else "native")),
             ts=int(leg.get("ts") or 0), venue=leg.get("venue"),
-            source=source), slot=leg.get("slot"), usd_basis=basis,
-            # Delivered to another wallet (`flows.destination_buy`): the
-            # replay takes it straight back out of this wallet's bag.
-            recipient=leg.get("recipient"))
+            source=source)
+        n = repo.record_trade(trade, slot=leg.get("slot"), usd_basis=basis,
+                              # Delivered to another wallet (`flows.
+                              # destination_buy`): the replay takes it
+                              # straight back out of this wallet's bag.
+                              recipient=leg.get("recipient"))
+        if not n and leg.get("recipient"):
+            # Stored before, by a reader that could not name the recipient
+            # (Solscan, Zerion): named now, so the payer's bag closes. The
+            # position is rebuilt with every touched token by the caller.
+            # One UPDATE, only for a delivered buy already stored, in the
+            # backfill worker -- never in the webhook's `_record_leg`.
+            repo.attach_recipient(trade, leg["recipient"])
         if n:
             trades += 1
         touched.add(token)

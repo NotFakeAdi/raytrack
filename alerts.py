@@ -911,9 +911,10 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     v = stored_verdict(wallet) if verdict is False else verdict
     # `recipient`: the wallet the tokens were DELIVERED to (`flows.
     # destination_buy`, the $FTR report). The buyer's own balance does not
-    # include this buy, so "after minus this buy" would invent a bag; the
-    # ledger alone says whether it is a BUY MORE.
-    before = _held_before(0.0 if recipient else held, qty, ch)
+    # include this buy, so "after minus this buy" would invent a bag -- and
+    # nor is it a BUY MORE onto the ledger's bag (the release review): that
+    # bag is the same before and after it, so a delivered buy is a BUY.
+    before = None if recipient else _held_before(held, qty, ch)
     got = kit.qty(qty, sym) if qty else "an unknown amount"
     sentence = _sentence(_trade_name(wallet), "swapped",
                          _money_words(sol, stable, stable_sym, usd),
@@ -939,7 +940,8 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         _trade_who(wallet, v),
         # `note` (`trade_note`): why a BUY MORE fired -- "Heavy DCA · 3rd
         # buy in 7d" is not something BUY MORE says on its own.
-        [sentence, holds, _buy_market(tok, price, ch),
+        # No bag average entry beside "Sent to": it is the payer's own bag.
+        [sentence, holds, _buy_market(tok, price, {} if recipient else ch),
          f"💡 {kit.esc(note)}" if note else None],
         links_html=kit.trade_links("solana", mint, sym, sig,
                                    dashboard=dashboard_url(wallet=wallet)),

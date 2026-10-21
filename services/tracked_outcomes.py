@@ -552,6 +552,23 @@ def followed(now: int | None = None) -> list[dict]:
                        closed_since=t - FOLLOW_AFTER_EXIT) or []
 
 
+def still_followed(r: dict, now: int | None = None) -> bool:
+    """Whether the sampling still follows this entry -- the rule
+    `followed()` asks the store, for a reader that already holds the row:
+    an open entry until SAMPLE_MAX_AGE after the buy, a closed one inside
+    that only until FOLLOW_AFTER_EXIT after its exit. A buy with no stored
+    price is "not sampled yet" only while this holds; past it, it never
+    will be (the scoreboard review: a 60-day-old unsampled buy read "still
+    measuring" for ever). A test holds it to `followed()`."""
+    t = int(now or _now())
+    if int(r.get("entry_ts") or 0) < t - SAMPLE_MAX_AGE:
+        return False
+    if r.get("state") in EO.OPEN_STATES:
+        return True
+    ex = r.get("exited_at")
+    return ex is not None and int(ex) >= t - FOLLOW_AFTER_EXIT
+
+
 def _rung_of(key) -> int | None:
     try:
         return int(str(key).rstrip("x"))

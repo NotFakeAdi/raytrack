@@ -12957,7 +12957,7 @@ def test_owner_ftr_destination_swap_credits_the_paying_wallet():
         async def __aexit__(self, *a):
             return False
 
-    async def _history(owner, mint, before_ts):
+    async def _history(owner, mint, before_ts, **_kw):
         histories.append(owner)
         return 0
 
@@ -12993,7 +12993,7 @@ def test_owner_ftr_destination_swap_credits_the_paying_wallet():
         watch._save = lambda force=True: None
         watch.flags.is_quiet = lambda wallet: False
         watch.flags.get = lambda wallet: None
-        watch._may_look_up = lambda entry, usd: True
+        watch._may_look_up = lambda entry, usd, *a, **k: True
         watch.Helius = _NoHelius
         watch.SolanaAdapter = lambda h: None
         watch.store.get_wallet = lambda wallet, *a, **k: dict(w)
@@ -13694,11 +13694,11 @@ def test_owner_watchlist_a_pass_through_is_never_the_payers_bag():
         async def __aexit__(self, *a):
             return False
 
-        async def token_account(self, owner, mint):
+        async def token_account(self, owner, mint, **_kw):
             opened.append(owner)
             return acct if (owner, mint) == (_FTR_PAYER, _FTR) else None
 
-        async def get_signatures(self, address, limit=1000, before=None):
+        async def get_signatures(self, address, limit=1000, before=None, **_kw):
             return ([{"signature": t["signature"]} for t in history["txs"]]
                     if address == acct and before is None else [])
 
@@ -85168,7 +85168,7 @@ def test_owner_watchlist_a_judge_that_raises_releases_its_claim():
     _wl_funnel_reset()
     keep = (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
             watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
-            watch._mcap, watch.store.get_gmgn, watch.token_history,
+            watch.store.get_gmgn, watch.token_history,
             watch._supported)
     MINT, WAL = "WlJudge" + "j" * 37, "WlWal" + "w" * 39
     now = int(_t.time())
@@ -85247,7 +85247,7 @@ def test_owner_watchlist_a_judge_that_raises_releases_its_claim():
             watch._hold(watch._db["tokens"][MINT]["alerted"][WAL], 400.0,
                         {"sig": "j3", "ts": now + 1, "qty": 10.0})
             return 0
-        watch._token_snapshot, watch._mcap = snap, mcap
+        watch._token_snapshot = snap
         watch.store.get_gmgn = lambda *a, **k: {}
         watch.token_history = history
         watch._supported = lambda w, record, labels, reasons, pos=None: ([], [])
@@ -85263,7 +85263,7 @@ def test_owner_watchlist_a_judge_that_raises_releases_its_claim():
     finally:
         (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
          watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
-         watch._mcap, watch.store.get_gmgn, watch.token_history,
+         watch.store.get_gmgn, watch.token_history,
          watch._supported) = keep
         _wl_restore(saved)
 
@@ -85873,7 +85873,7 @@ def test_owner_watchlist_review_judge_hands_the_buys_slot_to_the_history_reads()
     _wl_funnel_reset()
     keep = (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
             watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
-            watch._mcap, watch.store.get_gmgn, watch.token_history,
+            watch.store.get_gmgn, watch.token_history,
             watch.token_position, watch._supported, watch._may_look_up)
     MINT, WAL = "WlSlot" + "t" * 38, "WlSlotW" + "w" * 37
     now = int(_t.time())
@@ -85905,7 +85905,7 @@ def test_owner_watchlist_review_judge_hands_the_buys_slot_to_the_history_reads()
         async def position(owner, mint, sol_price, price, slot=None):
             seen.append(("position", slot))
             return None
-        watch._token_snapshot, watch._mcap = snap, mcap
+        watch._token_snapshot = snap
         watch.store.get_gmgn = lambda *a, **k: {}
         watch.token_history, watch.token_position = history, position
         watch._supported = lambda w, record, labels, reasons, pos=None: (
@@ -85924,7 +85924,7 @@ def test_owner_watchlist_review_judge_hands_the_buys_slot_to_the_history_reads()
     finally:
         (watch.Helius, watch.SolanaAdapter, watch.store.get_wallet,
          watch.flags.is_quiet, watch.flags.get, watch._token_snapshot,
-         watch._mcap, watch.store.get_gmgn, watch.token_history,
+         watch.store.get_gmgn, watch.token_history,
          watch.token_position, watch._supported, watch._may_look_up) = keep
         _wl_restore(saved)
 
@@ -86649,11 +86649,14 @@ def test_review_watchlist_a_dashboard_solana_watch_reaches_the_webhook():
                                        "chat_id": -1001}).json()
     finally:
         ws.start, dapi._resync_webhook = real
-    check("only a NEW Solana watch is synced (an extension added no mint; "
-          "Base is polled; a refusal placed nothing)", synced, ["new"])
-    check("and the sync's answer rides the response",
-          (got["new"].get("webhook"), "webhook" in got["ext"]),
-          ("webhook synced (3 addresses)", False))
+    # CHANGED (merge of the 2026-10-21 watchlist lanes): the sync after a
+    # new Solana watch is `watch_service`'s own registered hook, for every
+    # caller (test_owner_watchlist_dashboard_start_and_stop_resync_the_webhook
+    # drives it through this route). A second copy in the route PUT twice
+    # and overwrote the service's answer, so the route adds none.
+    check("the route adds no second sync of its own", synced, [])
+    check("and returns the service's answer as it is",
+          (got["new"].get("chain"), got["ext"].get("extended")), ("solana", True))
 
     saved = dict(TF._main)
     calls = []

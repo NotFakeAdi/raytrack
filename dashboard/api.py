@@ -1431,20 +1431,12 @@ async def start_watch(request: Request,
     if not mint or chat_id is None:
         raise HTTPException(400, "mint and chat_id are required")
     from app import client as http_client
-    got = await watch_service.start(http_client, mint, chat_id,
-                                    user_id=body.get("user_id"),
-                                    seconds=body.get("seconds"))
-    # A NEW SOLANA WATCH REACHES HELIUS, as Telegram's /watch does
-    # (`audit.command.start_watch` syncs after `watch.add`). This route never
-    # did: the mint sat off the webhook -- hearing no buy -- while the card,
-    # the Watchboard and the top bar called it "alerting" (the watchlist
-    # review, 2026-10-21). Solana only: Ethereum and Base are polled, and a
-    # sync for them would be a Helius list read and an edit for nothing. An
-    # extension added no mint. The result rides the answer.
-    if (isinstance(got, dict) and got.get("ok") and not got.get("extended")
-            and got.get("chain") == "solana"):
-        got["webhook"] = await _resync_webhook()
-    return got
+    # The webhook sync after a new Solana watch is `watch_service`'s own (its
+    # registered hook, every caller): one place decides it -- a second copy
+    # here (the 2026-10-21 lanes) PUT twice and overwrote the answer.
+    return await watch_service.start(http_client, mint, chat_id,
+                                     user_id=body.get("user_id"),
+                                     seconds=body.get("seconds"))
 
 
 @router.post("/watches/stop")

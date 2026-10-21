@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.495",
+        "headline": "The watchlist alerts again, fake market caps are gone, and delivered-swap buys count",
+        "fixed": [
+            "Watched tokens now hear every buy. The watchlist feed only asked Helius for transactions it labels as swaps, which missed about half of pump.fun buys; it now takes unlabelled ones too.",
+            "A watch started or stopped from the dashboard now updates the Helius feed straight away; before, it heard nothing until something unrelated updated it. A failed update is retried, and an update that changes nothing costs no Helius credits.",
+            "A buy is never sized at $0 because a SOL price read failed. An error while checking a wallet no longer silences it on that token. A genuine first buy is no longer missed when checked within seconds. A wallet that goes quiet and comes back is checked again. Extending a watch never shortens it.",
+            "Market caps on watch cards come from the right token. $Dacity showed a child token's cap ($2.8k-$3.5k for a ~$14M token) because a backup lookup took the first search result without checking it. That lookup is gone, an implausible cap is re-read from the other indexes or shown as unavailable, and multiples, win rates and wallet hits are never measured from such a reading. Bad readings already stored are cleaned up at start-up.",
+            "A buy paid by one wallet and delivered to another (the $FTR case) is now credited to the wallet that paid, and the card says where the tokens were sent.",
+            "The dashboard says what each watch can do. Tokens the engine watches after a tracked wallet buys are labelled \"engine · measures outcomes, no buyer alerts\" instead of looking like alerting watches. The top bar shows one honest alerting count, expired watches stop showing as active, and the Watches page shows the real tracking state.",
+        ],
+    },
+    {
         "version": "2026.09.25.494",
         "headline": "Removing a tracked wallet removes it",
         "fixed": [

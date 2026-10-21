@@ -38,7 +38,10 @@ webhook payload, which is what makes it testable against real transactions.
 """
 from __future__ import annotations
 
-from audit.watch import STABLE_MINTS, WSOL
+# MIN_TRADE_SOL / FEE_CEILING_SOL: when a native side is a payment rather
+# than the fee (`value_leg`, `read`). Defined in `audit.watch`, whose judge
+# sizes buys by the same two numbers (`_leg_usd`); the reasons are there.
+from audit.watch import FEE_CEILING_SOL, MIN_TRADE_SOL, STABLE_MINTS, WSOL
 from config import QUOTE_MINTS
 
 
@@ -56,24 +59,7 @@ def _stable_symbol(mint: str) -> str:
     """A `STABLE_MINTS` coin as a card says it ("USDC", "USD1")."""
     return STABLE_SYMBOLS.get(mint, "USD")
 
-# Below this, a "payment" is the network fee and the rent for an associated
-# token account (0.00204 SOL), not a purchase. A claim that creates an ATA
-# spends real lamports and would otherwise be recorded as a buy of whatever it
-# claimed -- at a cost basis of about thirty cents, which then reads as a
-# 1000x when the token is sold.
-MIN_TRADE_SOL = 0.003
 MIN_TRADE_USD = 0.50
-
-# A leg paid in STABLES still carries the fee payer's own lamports: the network
-# fee, the ATA rent (0.00204 SOL), a priority fee or a Jito tip, and a pump.fun
-# volume account -- together up to about 0.015 SOL on a bot's "turbo" setting.
-# That is not a SOL payment beside the stables. The second review of the
-# 2026-10-20 accuracy branch: judged against MIN_TRADE_SOL, a $14,000 USDC
-# first buy carrying 0.003244 SOL (rent + base fee + a 0.0012 priority fee)
-# with no SOL price read was UNPRICED -- "USD unpriced" on the card and NO
-# cost basis in the ledger, for good. Only `value_leg` reads it, and only for
-# a leg that also paid in stables; a pure-SOL leg's SOL IS the payment.
-FEE_CEILING_SOL = 0.02
 
 # A funding edge is a statement about where money came from. Address-poisoning
 # spam moves a millionth of a SOL; a dust transfer is not a funder.

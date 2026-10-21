@@ -69333,6 +69333,66 @@ def test_owner_a_usdc_buy_carrying_rent_and_a_priority_fee_keeps_its_stables_as_
         rig.restore()
 
 
+def test_owner_a_watch_buy_with_no_sol_price_is_unsized_never_its_stables_or_zero():
+    """Second review of the 2026-10-20 accuracy branch, the sibling CLAUDE.md
+    calls half a fix: `audit.watch._leg_usd` sized a buy as `sol *
+    (sol_price or 0) + stables`. With no SOL price read, a SOL+stable buy
+    came back (its stables, known) -- a floor taken as the size the alert
+    gates and prints -- and a pure-SOL buy (0.0, known): a KNOWN zero under
+    the size floor, dropped. Through the JUDGE (`watch.judge`, the size it
+    hands on, as `test_a_wallet_passed_over_once_is_not_silenced_forever`
+    reads it): a real SOL side with no price is valued from the token side,
+    else unsized; a USDC buy's rent and priority fee are still the fee
+    (`FEE_CEILING_SOL`, one pair of numbers with `flows`)."""
+    import asyncio
+    import flows
+    from audit import watch
+    check("one pair of numbers for the judge and the tracked valuation",
+          (flows.MIN_TRADE_SOL is watch.MIN_TRADE_SOL,
+           flows.FEE_CEILING_SOL is watch.FEE_CEILING_SOL), (True, True))
+    asked, snap = [], {}
+
+    async def snapshot(client, mint):
+        return snap
+    was = (watch._relook, watch._db, watch._save, watch.flags.is_quiet,
+           watch._token_snapshot)
+    try:
+        watch._relook = lambda rec, usd, sized: (asked.append((usd, sized)),
+                                                 False)[1]
+        watch._save = lambda force=True: None
+        watch.flags.is_quiet = lambda w: False
+        watch._token_snapshot = snapshot
+
+        def size(sol, stables, sol_price=None):
+            watch._db = {"tokens": {
+                "M": {"chain": "solana", "symbol": "M", "chats": {},
+                      "lookups": [], "alerted": {"w": {
+                          "labels": [], "claimed": False,
+                          "passAt": 0, "at": 0}}}}}
+            leg = {"wallet": "w", "mint": "M", "qty": 1_000_000.0,
+                   "sol": sol, "usd": stables, "unpriced": False, "sig": "s",
+                   "ts": 1700}
+            asyncio.run(watch.judge(None, leg, sol_price))
+            return asked[-1] if asked else None
+        check("no SOL price, no token price: unsized, never a known size",
+              (size(30.0, 0.0), size(2.0, 500.0)),
+              ((0.0, False), (500.0, False)))
+        snap = {"price": 0.004}
+        check("no SOL price: valued from the token side",
+              (size(30.0, 0.0), size(2.0, 500.0)),
+              ((4_000.0, True), (4_000.0, True)))
+        snap = {}
+        check("a USDC buy's rent and priority fee are the fee; a priced SOL "
+              "side is the payment",
+              (size(0.00204 + 0.000005 + 0.0012, 14_000.0),
+               size(2.0, 500.0, 150.0)),
+              ((14_000.0, True), (800.0, True)))
+    finally:
+        (watch._relook, watch._db, watch._save, watch.flags.is_quiet,
+         watch._token_snapshot) = was
+    check("the doubles are put back", watch._relook is was[0], True)
+
+
 def test_owner_usd1_and_cash_are_dollars_in_every_stablecoin_list():
     """Review of the 2026-10-20 accuracy branch: USD1 joined the webhook's
     lists but `providers.solscan.STABLES` lacked it, and Phantom's CASH was

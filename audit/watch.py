@@ -78,6 +78,28 @@ STABLE_MINTS = {
     "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": 1.0,   # CASH
 }
 
+# When a buy's native side is a PAYMENT, not the fee. Defined here because
+# `flows` imports this module (flows.MIN_TRADE_SOL / flows.FEE_CEILING_SOL are
+# these two): the watch judge (`_leg_usd`) and the tracked valuation
+# (`flows.value_leg`) decide that one fact by one pair of numbers.
+#
+# Below MIN_TRADE_SOL a "payment" is the network fee and the rent for an
+# associated token account (0.00204 SOL), not a purchase. A claim that creates
+# an ATA spends real lamports and would otherwise be recorded as a buy of
+# whatever it claimed -- at a cost basis of about thirty cents, which then
+# reads as a 1000x when the token is sold.
+MIN_TRADE_SOL = 0.003
+# A leg paid in STABLES still carries the fee payer's own lamports: the network
+# fee, the ATA rent (0.00204 SOL), a priority fee or a Jito tip, and a pump.fun
+# volume account -- together up to about 0.015 SOL on a bot's "turbo" setting.
+# That is not a SOL payment beside the stables. The second review of the
+# 2026-10-20 accuracy branch: judged against MIN_TRADE_SOL, a $14,000 USDC
+# first buy carrying 0.003244 SOL (rent + base fee + a 0.0012 priority fee)
+# with no SOL price read was UNPRICED -- "USD unpriced" on the card and NO
+# cost basis in the ledger, for good. Read only for a leg that also paid in
+# stables; a pure-SOL leg's SOL IS the payment.
+FEE_CEILING_SOL = 0.02
+
 # What the size floor turned away and could not price. Reported through
 # `lookup_health`, because a buy nobody could size is a buy nobody looked at,
 # and that is a decision the bot made rather than a silence to be discovered.
@@ -1488,9 +1510,21 @@ async def _leg_usd(client, leg: dict, sol_price: float) -> tuple[float, bool]:
     which is not the same as a small buy and must not be dropped as one — the
     caller lets it through to the enrichment budget, and the card says the size
     is unknown rather than printing a zero.
+
+    A real SOL side with no SOL price read is UNPRICED too, never a known
+    figure: `sol * 0` returned a SOL+stable buy at its stables (a floor taken
+    as the size) and a pure-SOL buy at a KNOWN $0.00 -- under the size floor,
+    dropped. The second review of the 2026-10-20 accuracy branch (the
+    sibling of `flows.value_leg`'s rule, by the same two numbers: a native
+    side under FEE_CEILING_SOL beside stables is the fee, under MIN_TRADE_SOL
+    alone the fee). It is valued from the token side like a third-token
+    payment; failing that, unknown, its stables only a floor (`_hold`).
     """
-    usd = leg["sol"] * (sol_price or 0) + (leg.get("usd") or 0.0)
-    if usd >= MIN_BUY_USD or not leg.get("unpriced"):
+    sol, stables = float(leg.get("sol") or 0.0), float(leg.get("usd") or 0.0)
+    sol_unpriced = not (sol_price and sol_price > 0) and sol >= (
+        FEE_CEILING_SOL if stables > 0 else MIN_TRADE_SOL)
+    usd = sol * (sol_price or 0) + stables
+    if not sol_unpriced and (usd >= MIN_BUY_USD or not leg.get("unpriced")):
         return usd, True
 
     UNPRICED["seen"] += 1

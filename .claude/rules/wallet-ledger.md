@@ -226,6 +226,17 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   token never bought makes no position. `book["events"]` stays buys and
   sells only. The stored `positions` row (`repo.apply_trade_to_position`)
   still folds trades only.
+- **A buy DELIVERED to another wallet leaves at once** (`trades.recipient`,
+  the $FTR review: the payer's bag never closed). `replay`
+  (`_with_deliveries`) follows such a buy with its own `transfer_out` --
+  EXACTLY its quantity and cost, never pro rata (a $3 delivery out of a $1
+  bag left the payer's own tokens at $2) -- so the ledger, the live bag,
+  the stored `positions` row and the top-traders walk all close it from the
+  trade row alone. Every SELECT feeding `replay` must carry `recipient`
+  (`_TRADE_COLS`, `ledgers`, `bag_around`, `_rebuild_position`,
+  `intel/profile.build`, `intel/incremental.apply_trade`); every
+  writer passes it (`app._record_leg`, the backfill, `record.watch_alert`).
+  No `token_transfers` row is written for it.
 - **Every `_position_stats` key is shown** (`life.<key>` in
   `WalletQuality.tsx`), typed on `HorizonRow` and copied by
   `top_wallets._POSITION_FIELDS`; a test fails on a key that is not.

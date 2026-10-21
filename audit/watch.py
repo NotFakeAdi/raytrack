@@ -1321,6 +1321,39 @@ def _may_look_up(entry: dict, usd: float = 0.0) -> bool:
     return True
 
 
+# Receivers of a watched token that `buys()` dropped because they paid
+# nothing (owner, 2026-10-21: "it feels like the watchlist is rigged"; the
+# $FTR buy was paid by one wallet and delivered to another, and the
+# delivery was dropped here without a trace). Split by what the receiver
+# is: `wallets` (on the ed25519 curve -- a transfer, or a delivered buy the
+# destination rule could not credit) and `program_accounts` (a pool taking
+# the token in on a sell, the ordinary case). Per token for wallets only,
+# capped so a busy process cannot grow it without bound. IN MEMORY, reset
+# on deploy: this is counted on the webhook loop, which must not touch the
+# store (the 2026-10-21 outage).
+RECEIVED_WITHOUT_PAYING: dict = {"wallets": 0, "program_accounts": 0,
+                                 "unreadable": 0, "by_token": {}}
+_UNPAID_TOKENS_MAX = 200
+
+
+def _count_unpaid(mint: str, wallet: str) -> None:
+    try:
+        from flows import _on_curve
+        kind = _on_curve(wallet)
+    except Exception:                                        # noqa: BLE001
+        kind = None
+    c = RECEIVED_WITHOUT_PAYING
+    if kind is True:
+        c["wallets"] += 1
+        by = c["by_token"]
+        if mint in by or len(by) < _UNPAID_TOKENS_MAX:
+            by[mint] = by.get(mint, 0) + 1
+    elif kind is False:
+        c["program_accounts"] += 1
+    else:
+        c["unreadable"] += 1
+
+
 def lookup_health() -> dict:
     """What the budget turned away, for /health.
 
@@ -1328,6 +1361,7 @@ def lookup_health() -> dict:
     bot made and should be able to show rather than a silence somebody has to
     notice from the outside.
     """
+    unpaid = RECEIVED_WITHOUT_PAYING
     return {"hourly_budget": HOURLY_LOOKUPS,
             "reserved_for_big": RESERVED_LOOKUPS,
             "big_buy_usd": BIG_BUY_USD,
@@ -1338,7 +1372,18 @@ def lookup_health() -> dict:
             # `unknown` is the one that matters: those went through unsized
             # rather than being dropped, and if it grows the answer is another
             # quote asset here, not a lower floor.
-            "paid_in_other_tokens": dict(UNPRICED)}
+            "paid_in_other_tokens": dict(UNPRICED),
+            # Receivers dropped for paying nothing, since this process
+            # started. `wallets` is the one to read: a wallet handed a
+            # watched token, which is a transfer -- or a buy paid from
+            # another wallet that `flows.destination_buy` could not credit.
+            "received_without_paying": {
+                "wallets": unpaid["wallets"],
+                "program_accounts": unpaid["program_accounts"],
+                "unreadable": unpaid["unreadable"],
+                "wallets_by_token": dict(sorted(
+                    unpaid["by_token"].items(), key=lambda kv: -kv[1])[:10]),
+                "since": "process start"}}
 
 
 def _prior(entry: dict, wallet: str) -> dict | None:
@@ -1462,7 +1507,11 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
         # transaction with MORE lamports than it started with; nothing rejects
         # it by accident once USDC counts as payment.
         qty = flow.get((wallet, mint), 0.0)
-        if qty <= 0:
+        # Against what it RECEIVED, not against zero: a route through the
+        # wallet's own account nets to float residue (1.16e-10 of the
+        # 1,287,248 $FTR that passed through the payer in a split delivery),
+        # and that residue was announced as a $3.9k buy of nothing.
+        if qty <= 1e-9 * _gross:
             continue
         spent = -native.get(wallet, 0.0)
         paid_usd, unpriced = 0.0, False
@@ -1484,7 +1533,15 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
             if weighed:
                 spent += max(0.0, -balances.get((wallet, WSOL), 0.0))
         if spent <= 0 and paid_usd <= 0 and not unpriced:
-            continue  # received the token without paying: a transfer, or the pool
+            # Received the token without paying: a transfer, or the pool.
+            # Counted, never silent (the owner's "rigged watchlist" report,
+            # 2026-10-21): a WALLET (on the curve) taking a watched token
+            # for nothing is the shape a delivered buy `destination_buy`
+            # could not credit leaves behind; a program account is a pool
+            # taking the token in on a sell. In memory only -- this runs on
+            # the webhook loop.
+            _count_unpaid(mint, wallet)
+            continue
         out.append({"wallet": wallet, "mint": mint, "qty": qty,
                     "sol": max(spent, 0.0), "usd": round(paid_usd, 2),
                     "unpriced": unpriced,
@@ -1670,6 +1727,9 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
             "qty": qty or None,
             # The one wallet every summed clip was delivered to, else None.
             "recipient": sent if isinstance(sent, str) else None,
+            # Clips that went to different places (`_hold` stored False):
+            # the stored trade then claims no quantity for this wallet.
+            "recipientMixed": sent is False,
             "position": position,
             "mcap": snap.get("mcap") or await _mcap(client, mint),
             # Already fetched; it was dropped, so a top-up had no Liq/24h on

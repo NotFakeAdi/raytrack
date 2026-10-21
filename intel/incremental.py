@@ -74,9 +74,12 @@ def apply_trade(trade) -> int:
     if not repo.record_trade(trade):
         return 0                       # already stored; nothing changed
 
+    # `recipient`: a buy delivered to another wallet leaves this bag at once
+    # (`intel.positions._with_deliveries`); without the column the replay
+    # cannot know, and the row would hold tokens the wallet never had.
     rows = engine.query(
-        "SELECT tx_hash, token, side, qty, usd, price_usd, ts FROM trades "
-        "WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
+        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, recipient "
+        "FROM trades WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
         (trade.chain, trade.wallet, trade.token))
     p = positions.build(rows, chain=trade.chain, wallet=trade.wallet,
                         token=trade.token)

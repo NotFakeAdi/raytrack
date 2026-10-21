@@ -207,7 +207,7 @@ def get_token(chain: str, address: str) -> dict | None:
 # nobody could price a market for is a trade with no market cap, never one
 # with a market cap of zero.
 TRADE_EXTRAS = ("mcap_usd", "liq_usd", "market_ts", "market_basis", "slot",
-                "usd_basis")
+                "usd_basis", "recipient")
 
 
 @safe(0)
@@ -509,8 +509,8 @@ def _rebuild_position(chain, wallet, token, now=None) -> None:
     fold a trade it did not see)."""
     from intel import positions as _positions
     rows = engine.query(
-        "SELECT tx_hash, token, side, qty, usd, price_usd, ts FROM trades "
-        "WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
+        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, recipient "
+        "FROM trades WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
         (chain, wallet, token)) or []
     p = _positions.build(rows, chain=chain, wallet=wallet, token=token)
     engine.execute(

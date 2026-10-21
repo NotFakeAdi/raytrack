@@ -197,7 +197,11 @@ WIRED = frozenset({
     "token_holders",            # nansen/enrich.py
     "token_flow",               # flows.py, nansen/enrich.py
     "smart_money_netflow",      # nansen/enrich.py
-    "historical_top_holders",   # nansen/enrich.py
+    # NOT `historical_top_holders`: its caller in nansen/enrich.py went with
+    # 281fbc54 (dead-code cleanup) and this line stayed, so the page called
+    # it in use. The source-grep test only passed in the main checkout
+    # because a stale scratch copy under .claude/worktrees/ still had the
+    # call; every clean worktree failed it. Registered, budgeted, unwired.
 })
 
 

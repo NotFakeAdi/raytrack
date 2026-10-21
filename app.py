@@ -468,7 +468,13 @@ def _record_leg(leg: dict) -> None:
             venue=leg.get("venue"), source="helius_webhook"),
             mcap_usd=market.get("mcap"), liq_usd=market.get("liq"),
             market_ts=market.get("ts"), market_basis=market.get("basis"),
-            slot=leg.get("slot"), usd_basis=basis)
+            slot=leg.get("slot"), usd_basis=basis,
+            # A buy this wallet paid for and had DELIVERED to another
+            # (`flows.destination_buy`): stored on the row the webhook was
+            # already writing -- no second write on the loop -- so the
+            # ledger's replay takes the tokens straight back out of this
+            # wallet's bag (`intel.positions._with_deliveries`).
+            recipient=leg.get("recipient"))
     except Exception as e:                                   # noqa: BLE001
         print("[trade record]", type(e).__name__)
 

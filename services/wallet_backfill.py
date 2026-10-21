@@ -1986,7 +1986,10 @@ def write(chain: str, wallet: str, read: dict, *, source: str,
             quote_symbol=("USD" if stable and not leg.get("sol") else
                           ("SOL" if chain == "solana" else "native")),
             ts=int(leg.get("ts") or 0), venue=leg.get("venue"),
-            source=source), slot=leg.get("slot"), usd_basis=basis)
+            source=source), slot=leg.get("slot"), usd_basis=basis,
+            # Delivered to another wallet (`flows.destination_buy`): the
+            # replay takes it straight back out of this wallet's bag.
+            recipient=leg.get("recipient"))
         if n:
             trades += 1
         touched.add(token)

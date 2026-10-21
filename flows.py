@@ -38,6 +38,8 @@ webhook payload, which is what makes it testable against real transactions.
 """
 from __future__ import annotations
 
+import functools
+
 from audit.watch import STABLE_MINTS, STABLE_SYMBOLS, WSOL
 from config import QUOTE_MINTS
 
@@ -226,6 +228,10 @@ _P = 2 ** 255 - 19
 _D = (-121665 * pow(121666, _P - 2, _P)) % _P
 
 
+# Pure, and asked about the same pools on every delivery -- the watch path's
+# received-without-paying count runs on the webhook loop -- so cached, with
+# a bound: two modular exponentiations per address, paid once.
+@functools.lru_cache(maxsize=4096)
 def _on_curve(address) -> bool | None:
     """Whether a Solana address is an ed25519 point -- a key somebody can
     sign with -- or None when it is not a 32-byte address at all.
@@ -268,31 +274,149 @@ def _programs(tx: dict) -> set:
     return out
 
 
+# What the OTHER accounts that gained the bought token may hold between them,
+# as a share of everything the transaction delivered of it: a platform fee
+# taken in the output token, a route's rounding left in its own account. The
+# real $FTR buy (5cuoD7..., Jupiter RouteV2 for Phantom) took its fees in
+# CASH and wSOL, but an integrator that fees the OUTPUT leaves a second
+# account holding ~1% of the token -- and "exactly one account gained it"
+# then read as two recipients and credited nobody. Past this share it is a
+# split delivery, two buys nobody can size apart, and stays unclear.
+DEST_DUST_SHARE = 0.05
+
+# How much of what the recipient received must have come from accounts that
+# GAVE THE TOKEN UP AND WERE PAID FOR IT (a pool, a bonding curve, a market
+# maker). A relayed transfer -- a wallet's tokens moved to another wallet, a
+# third key paying the fee and the rent -- has a sender that received
+# nothing; the release review's case is exactly that shape plus a tip.
+DEST_SELLER_SHARE = 0.5
+
+
+def _token_accounts(tx: dict) -> dict:
+    """{token account: (owner, mint)} for every token account the payload
+    names -- the transfers' from/to accounts and the balance changes'."""
+    accts: dict = {}
+    for t in tx.get("tokenTransfers") or []:
+        m = t.get("mint")
+        for acct, owner in ((t.get("fromTokenAccount"), t.get("fromUserAccount")),
+                            (t.get("toTokenAccount"), t.get("toUserAccount"))):
+            if acct and m:
+                accts.setdefault(acct, (owner, m))
+    for a in tx.get("accountData") or []:
+        for tb in a.get("tokenBalanceChanges") or []:
+            if tb.get("tokenAccount") and tb.get("mint"):
+                accts.setdefault(tb["tokenAccount"],
+                                 (tb.get("userAccount"), tb["mint"]))
+    return accts
+
+
+def _destination_payment(tx: dict, payer: str, recipient: str, sellers: set,
+                         flow: dict, balances: dict, weighed: bool,
+                         native: dict) -> tuple[float, float, bool, bool]:
+    """(SOL, USD of stables, paid unpriceably, took value back): what the
+    payer put INTO the purchase, every figure >= 0.
+
+    The release review's two cases, both of which credited a buy that never
+    happened or overcharged one that did:
+
+    * **A relayed transfer is not a purchase at almost no cost.** The payer
+      of a delivered swap always pays the rent for the recipient's new token
+      account (0.00204 SOL), the fee, and often a tip -- together over the
+      0.003 SOL floor. So the payer's SOL spend counts only past the fee and
+      past every lamport that ended up somewhere that did not sell the
+      token: a token account other than wrapped SOL (rent), an account no
+      token moved through (a tip, a protocol fee, a program account's rent).
+      SOL that reached wrapped-SOL accounts (on its way to a pool), the
+      accounts that gave the token up (a bonding curve, a market maker) or
+      a route's own accounts is the payment.
+    * **What the payer sent the RECIPIENT is not the price.** SOL, wrapped
+      SOL or stables handed to the recipient in the same transaction (gas
+      money, a top-up) were counted as what the token cost.
+
+    Where SOL ENDED UP, like every payment here (`_quote_side`): a figure
+    can only come out lower than the payer's own net change, never higher.
+    """
+    sol, usd, _spent_unpriced, took_unpriced = _quote_side(
+        payer, flow, balances, weighed, native.get(payer, 0.0))
+    took = sol >= MIN_TRADE_SOL or usd >= MIN_TRADE_USD or took_unpriced
+
+    accts = _token_accounts(tx)
+    users = {owner for owner, _ in accts.values() if owner}
+    overhead = _num(tx.get("fee")) / 1e9
+    for acct, change in native.items():
+        if acct == payer or change <= 0:
+            continue
+        owner, mint = accts.get(acct, (None, None))
+        if acct == recipient or owner == recipient:
+            overhead += change      # handed to the recipient, or its rent
+        elif mint == WSOL:
+            continue                # wrapped SOL: the payment, to a pool
+        elif mint:
+            overhead += change      # rent for a token account opened here
+        elif acct in sellers or acct in users:
+            continue                # the seller paid (a curve), or a route
+        else:
+            overhead += change      # a tip, a fee, a program account's rent
+    wsol = balances if weighed else flow
+    # Wrapped SOL handed to the recipient, unless its wrapped-SOL account's
+    # lamports already showed up above (a wSOL balance IS that account's
+    # lamports): taken out once, never twice -- twice understated a real
+    # payment, or refused it as none.
+    seen = any(owner == recipient and mint == WSOL
+               and native.get(acct, 0.0) > 0
+               for acct, (owner, mint) in accts.items())
+    to_recipient_sol = (0.0 if seen
+                        else max(0.0, wsol.get((recipient, WSOL), 0.0)))
+    to_recipient_usd = sum(max(0.0, q) * STABLE_MINTS[m]
+                           for (who, m), q in flow.items()
+                           if who == recipient and m in STABLE_MINTS)
+    # To the lamport and the stable's own six decimals: what is left after
+    # taking out the overhead is otherwise float residue, never a payment.
+    sol_paid = round(max(0.0, -sol - overhead - to_recipient_sol), 9)
+    usd_paid = round(max(0.0, -usd - to_recipient_usd), 6)
+    # A quote asset nothing here prices (mSOL, jitoSOL, JLP) is a spend only
+    # past what the recipient received of that same asset.
+    spent_unpriced = any(
+        who == payer and q < 0 and m in QUOTE_MINTS and m != WSOL
+        and m not in STABLE_MINTS
+        and -q - max(0.0, flow.get((recipient, m), 0.0)) > 1e-9 * -q
+        for (who, m), q in flow.items())
+    return sol_paid, usd_paid, spent_unpriced, took
+
+
 def destination_buy(tx: dict) -> dict | None:
     """A swap the signer PAID for that delivered the token to ONE other wallet.
 
     Credited to the paying signer only when all of this holds, and None --
     no buy at all, exactly as before -- for anything less clear:
 
-    1. the fee payer spent money: SOL, wrapped SOL or a stablecoin (USDC,
-       USDT, CASH), read from where it ENDED UP (`_quote_side`, net
-       `tokenBalanceChanges`) and over the floor a fee plus an account's
-       rent never reaches; a payment in a quote asset nothing here prices
-       (mSOL, jitoSOL, JLP) is a spend that leaves the buy UNPRICED, never
-       a cost of zero. A payer that also TOOK value back is ambiguous;
-    2. the payer itself took and gave no token -- it did not receive what
-       was bought, and it is not sending a bag it already held;
-    3. exactly ONE other account gained the bought token, and it only
-       gained: it lost no token and no SOL, it is on the ed25519 curve (a
-       pool vault, an AMM authority or any program-owned account is a PDA,
-       off it), and it is not a program the transaction ran;
-    4. the transaction is not one Helius types as never-a-trade (a plain
+    1. the fee payer put real money into it (`_destination_payment`): SOL,
+       wrapped SOL or a stablecoin (USDC, USDT, CASH), read from where it
+       ENDED UP, past the fee, the rent, tips and whatever it handed the
+       recipient, and over the floor (`MIN_TRADE_SOL` / `MIN_TRADE_USD`); a
+       payment in a quote asset nothing here prices (mSOL, jitoSOL, JLP) is
+       a spend that leaves the buy UNPRICED, never a cost of zero. A payer
+       that also TOOK value back is ambiguous;
+    2. the payer itself gave no token, and took none but dust of the one
+       delivered -- it is not sending a bag it already held;
+    3. ONE other account took the bought token: every other account that
+       gained it (fee accounts, route dust, the payer) holds at most
+       `DEST_DUST_SHARE` of what was delivered. That recipient only gained
+       -- it lost no token and no SOL -- is on the ed25519 curve (a pool
+       vault, an AMM authority or any program-owned account is a PDA, off
+       it), and is not a program the transaction ran;
+    4. somebody SOLD it: the accounts that gave the token up and were paid
+       for it -- received anything else, or are program-owned (a vault) --
+       supplied at least `DEST_SELLER_SHARE` of what the recipient got. A
+       wallet's tokens relayed to another wallet have a sender that was
+       paid nothing;
+    5. the transaction is not one Helius types as never-a-trade (a plain
        TRANSFER a relayer paid the fee for is not a purchase).
 
     Two tokens each landing at their own wallet on one payment is two buys
     nobody can size apart: None. Returns {payer, recipient, mint, qty, sol,
     usd_quote, quote_stable, unpriced, spent_unpriced}; `qty` is what the
-    recipient received, `sol` / `usd_quote` what the payer paid.
+    recipient received, `sol` / `usd_quote` what the payer paid for it.
     """
     if not tx or tx.get("transactionError"):
         return None
@@ -317,39 +441,57 @@ def destination_buy(tx: dict) -> dict | None:
     def _moved(q: float, mint: str) -> bool:
         return abs(q) > 1e-9 * volume.get(mint, 0.0)
 
-    if any(who == payer and mint not in QUOTE_MINTS and _moved(q, mint)
-           for (who, mint), q in flow.items()):
-        return None                     # it took or gave a token itself
-
-    sol, usd, spent_unpriced, took_unpriced = _quote_side(
-        payer, flow, balances, weighed, native.get(payer, 0.0))
-    paid = sol <= -MIN_TRADE_SOL or usd <= -MIN_TRADE_USD
-    took = sol >= MIN_TRADE_SOL or usd >= MIN_TRADE_USD or took_unpriced
-    if not (paid or spent_unpriced) or took:
-        return None
+    kept = {}                           # what the payer itself took, by mint
+    for (who, mint), q in flow.items():
+        if who != payer or mint in QUOTE_MINTS or not _moved(q, mint):
+            continue
+        if q < 0:
+            return None                 # it gave a token: not a purchase here
+        kept[mint] = q
 
     programs = _programs(tx)
     found = []
     for mint in sorted({m for (_, m) in flow if m not in QUOTE_MINTS}):
-        gained = [who for (who, m), q in flow.items()
-                  if m == mint and who != payer and q > 0 and _moved(q, mint)]
-        if len(gained) != 1:
-            continue                    # nobody, or two recipients: unclear
-        to = gained[0]
+        gains = {who: q for (who, m), q in flow.items()
+                 if m == mint and q > 0 and _moved(q, mint)}
+        others = {w: q for w, q in gains.items() if w != payer}
+        if not others:
+            continue
+        to = max(others, key=others.get)
+        total = sum(gains.values())
+        if total - gains[to] > DEST_DUST_SHARE * total:
+            continue                    # a split delivery, not one recipient
         if any(who == to and q < 0 and _moved(q, m)
                for (who, m), q in flow.items()):
             continue                    # it paid out a token: a pool's shape
         if native.get(to, 0.0) < 0 or to in programs or _on_curve(to) is not True:
             continue
-        found.append((mint, to))
+        # Who gave it up, and whether they were paid for it.
+        losers = {who: -q for (who, m), q in flow.items()
+                  if m == mint and q < 0 and who not in (payer, to)
+                  and _moved(q, mint)}
+        sold = sum(q for who, q in losers.items()
+                   if native.get(who, 0.0) > 0 or _on_curve(who) is False
+                   or any(w == who and m != mint and q2 > 0 and _moved(q2, m)
+                          for (w, m), q2 in flow.items()))
+        if sold < DEST_SELLER_SHARE * gains[to]:
+            continue                    # nobody sold it: a relayed transfer
+        found.append((mint, to, set(losers)))
     if len(found) != 1:
         return None
-    mint, to = found[0]
+    mint, to, sellers = found[0]
+    if set(kept) - {mint}:
+        return None                     # it took a different token itself
+
+    sol, usd, spent_unpriced, took = _destination_payment(
+        tx, payer, to, sellers, flow, balances, weighed, native)
+    paid = sol >= MIN_TRADE_SOL or usd >= MIN_TRADE_USD
+    if not (paid or spent_unpriced) or took:
+        return None
     stables = {_stable_symbol(m) for (who, m), q in flow.items()
                if who == payer and m in STABLE_MINTS and q}
     return {"payer": payer, "recipient": to, "mint": mint,
-            "qty": flow[(to, mint)],
-            "sol": max(0.0, -sol), "usd_quote": max(0.0, -usd),
+            "qty": flow[(to, mint)], "sol": sol, "usd_quote": usd,
             "quote_stable": next(iter(stables)) if len(stables) == 1 else None,
             "unpriced": not paid, "spent_unpriced": spent_unpriced}
 
@@ -410,6 +552,17 @@ def read(tx: dict, wallets) -> dict:
     # $FTR report): the payer's buy, the recipient's transfer -- the same
     # decision the watch path reads, so the two cannot drift apart.
     dest = destination_buy(tx)
+    # What passed THROUGH each wallet, per token: a route via the wallet's
+    # own account nets to float residue (1.16e-10 of 1,287,248 $FTR in a
+    # split delivery), and residue is not a movement -- it was a buy of
+    # nothing at the full price. `audit/watch.py :: buys` holds the same line.
+    gross: dict = {}
+    for t in tx.get("tokenTransfers") or []:
+        amount = _num(t.get("tokenAmount"))
+        for k in ("fromUserAccount", "toUserAccount"):
+            if t.get(k) and t.get("mint") and amount > 0:
+                gross[(t[k], t["mint"])] = gross.get((t[k], t["mint"]),
+                                                     0.0) + amount
 
     legs, transfers, funding = [], [], []
 
@@ -429,7 +582,8 @@ def read(tx: dict, wallets) -> dict:
         sol, usd, spent_unpriced, took_unpriced = _quote_side(
             w, flow, balances, weighed, native.get(w, 0.0))
         moved = {m: q for (who, m), q in flow.items()
-                 if who == w and m not in QUOTE_MINTS and q}
+                 if who == w and m not in QUOTE_MINTS
+                 and abs(q) > 1e-9 * gross.get((w, m), 0.0)}
         got = {m: q for m, q in moved.items() if q > 0}
         gave = {m: -q for m, q in moved.items() if q < 0}
         # Which stablecoin paid (or was paid), so the tracked card can say

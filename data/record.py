@@ -398,5 +398,7 @@ def watch_opened(mint: str, chat_id, *, chain=None, user_id=None,
 
 
 @safe()
-def watch_closed(mint: str, chat_id, *, chain=None) -> None:
-    repo.close_watch(chain_for(mint, chain), mint, chat_id)
+def watch_closed(mint: str, chat_id, *, chain=None, ended_ts=None) -> None:
+    # `ended_ts`: an EXPIRED seat ends at its own `until`, not when the
+    # worker got round to recording it (`watch_service.close_expired`).
+    repo.close_watch(chain_for(mint, chain), mint, chat_id, ended_ts=ended_ts)

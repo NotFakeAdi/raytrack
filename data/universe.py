@@ -592,6 +592,30 @@ def get_watch(chain: str, token: str) -> dict | None:
 def watches(status: str | None = None, reason: str | None = None,
             limit: int = 100, offset: int = 0) -> list[dict]:
     where, args = _watch_filter(status, reason)
+    return _watch_page(where, args, limit, offset)
+
+
+@safe(None)
+def watches_or_none(status: str | None = None, reason: str | None = None,
+                    limit: int = 100, offset: int = 0) -> list[dict] | None:
+    """`watches`, but None -- never [] -- when the read failed.
+
+    `watches` is `@safe(list)`, so a locked or broken store came back as an
+    empty list and the Watchboard said "0 engine watches" over a read that
+    never happened (the watchlist review, 2026-10-21). A caller that COUNTS
+    must be able to tell "none" from "could not read": this one can. A
+    store that is down (`engine.connect()` None) is a failed read too --
+    `engine.query` answers [] for it."""
+    if engine.connect() is None:
+        return None
+    where, args = _watch_filter(status, reason)
+    return _watch_page(where, args, limit, offset)
+
+
+def _watch_page(where: str, args: list, limit, offset) -> list[dict]:
+    """The one query both readers above run, over `_watch_filter`'s clause.
+    Raises on a failed read; each caller's `@safe` decides what a failure
+    reads as."""
     sql = ("SELECT * FROM token_watches " + where
            + " ORDER BY COALESCE(last_activity_ts, started_at) DESC "
              "LIMIT ? OFFSET ?")

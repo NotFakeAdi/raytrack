@@ -46,6 +46,11 @@ RECENT_ACTIVITY = 6 * 3600
 #: that has doubled is worth following past the next quiet afternoon.
 MILESTONE_SECONDS = 48 * 3600
 
+#: The outcome of a hand-added watch archived because its room watch ended
+#: (and it reached no milestone): not "quiet", which would be a claim about
+#: the market nobody read.
+MANUAL_ENDED = "ROOM_WATCH_ENDED"
+
 
 def _now() -> int:
     return int(time.time())
@@ -64,7 +69,7 @@ async def evaluate_due(market_for=None, limit: int = 100,
     """
     t = int(now or _now())
     out = {"looked": 0, "extended": 0, "archived": 0, "milestones": 0,
-           "market_reads": 0, "errors": 0}
+           "market_reads": 0, "errors": 0, "manual_ended": 0}
     for w in U.due_watches(now=t, limit=limit) or []:
         out["looked"] += 1
         try:
@@ -124,6 +129,28 @@ async def _evaluate_one(w: dict, market_for, t: int, out: dict) -> None:
         U.archive_watch(wid, "ARCHIVED_QUIET",
                         "no tracked wallet and no activity in the window")
         out["archived"] += 1
+        return
+
+    # A HAND-ADDED WATCH ENDS WITH ITS ROOM'S (`watch_service.manual_ended`).
+    # "Activity in the window" was the watch's own start, so a 1h dashboard
+    # watch's MANUAL_WATCH row was extended 12h past the room watch that
+    # opened it and listed as a watch all that time. Archived here, before
+    # any market read: nothing it could answer would keep it. A failed
+    # check is not a finding -- the watch is then judged as before.
+    try:
+        from services import watch_service as _ws
+        ended = _ws.manual_ended(w)
+    except Exception as e:                                   # noqa: BLE001
+        print("[watch eval] seat check failed", type(e).__name__, str(e)[:90])
+        ended = False
+    if ended:
+        outcome = ("WINNER" if w.get("milestone") in ("10x", "20x") else
+                   "FADED" if w.get("milestone") else MANUAL_ENDED)
+        U.archive_watch(wid, outcome,
+                        "its room watch ended; a hand-added watch is not "
+                        "extended past it")
+        out["archived"] += 1
+        out["manual_ended"] = out.get("manual_ended", 0) + 1
         return
 
     reading = {}

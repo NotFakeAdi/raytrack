@@ -2908,9 +2908,12 @@ def _command(which: str):
                  "mcapAtWatch": 4.2e6,
                  "tracking": {"tracking": True, "expires_in": 0,
                               "intervals": ["15m"]}}]
+        # The rows `commands.py` builds: `alerting_elsewhere` is whether
+        # another room holds a live, alerting seat on the token.
         engine = [{"token": BOCCA, "symbol": "BOCCA",
-                   "reason": "TRACKED_WALLET_BUY"},
-                  {"token": PEPE, "symbol": "PEPE", "reason": "RADAR_DISCOVERY"}]
+                   "reason": "TRACKED_WALLET_BUY", "alerting_elsewhere": False},
+                  {"token": PEPE, "symbol": "PEPE", "reason": "RADAR_DISCOVERY",
+                   "alerting_elsewhere": True}]
         return render.watch_list(rows, 10, engine), \
             render.watch_list_keyboard(rows)
     if which == "watchlist_empty":

@@ -101,6 +101,116 @@ def _sync_done(task) -> None:
         print("[watch sync]", type(e).__name__)
 
 
+# WHAT A LISTED WATCH CAN DO, decided here once (the owner, 2026-10-21: "it
+# feels like the watchlist is rigged and not working properly with alerts").
+# Three kinds were drawn as one -- a green "Watching", a countdown and "0
+# alerts" -- and only one of them can ever send a buyer alert:
+#
+# * ALERTING     a live /watch seat on a chain something sweeps for buys
+#                (Solana by webhook; Ethereum and Base by `poll_all_evm`).
+# * CANNOT_ALERT a live seat on BNB or Robinhood: placed and priced, never
+#                swept, so it can never alert (`start` already says so).
+# * ENGINE       a `token_watches` row with no live seat -- the wallet-first
+#                engine measuring what became of a tracked wallet's buy. It
+#                is never on the webhook and never judged (`watch.judge`
+#                returns at once with no registry entry), by design.
+ALERTING, CANNOT_ALERT, ENGINE = "alerting", "cannot_alert", "engine"
+#: The words every surface prints for an ENGINE row (the dashboard reads them
+#: off the payload; `audit/render.py` cannot import this and keeps the same
+#: sentence, held equal by a test).
+ENGINE_NOTE = "engine · measures outcomes, no buyer alerts"
+#: `data.universe.MANUAL_WATCH`, spelled here so the predicate below needs no
+#: store import; a test holds the two equal.
+MANUAL_WATCH = "MANUAL_WATCH"
+
+
+def can_alert(chain: str | None) -> bool:
+    """Whether a /watch seat on this chain can ever produce a buyer alert.
+
+    THE ONE ANSWER, read by `start` (its `sweepable`), `listing`, `counts`
+    and `everything`. `poll_all_evm` iterates `chains.EVM_CHAINS` -- the EVM
+    chains carrying WALLET_HISTORY, Ethereum and Base -- and Solana arrives
+    by webhook. BNB and Robinhood are RPC_ONLY: nothing sweeps them."""
+    return chain == "solana" or any(c.key == chain for c in chains.EVM_CHAINS)
+
+
+def _fold(address) -> str:
+    """An address as a set key: EVM folded (a checksummed /watch and the
+    engine's lower-cased row are one token), base58 never."""
+    a = str(address or "")
+    return a.lower() if chains.family(a) == "evm" else a
+
+
+def _seats_of(entry: dict | None) -> dict:
+    """A registry entry's seats, COPIED before anyone iterates them.
+
+    The readers here run from sync routes -- FastAPI's threadpool -- while
+    `watch.add` writes a seat into that same dict on the event loop. A
+    Python-level `.items()` walk over the live dict could then raise
+    "dictionary changed size during iteration" and turn GET /watches into
+    a 500 (the watchlist review, 2026-10-21). `dict(d)` copies in one C call
+    under the GIL, so the walk that follows is over a snapshot."""
+    return dict((entry or {}).get("chats") or {})
+
+
+def _alerted_count(entry: dict | None) -> int:
+    """How many judged buys on a watch earned a label. Over a snapshot of
+    `alerted`, which the judge writes on the loop (`_seats_of`'s reason)."""
+    return sum(1 for v in dict((entry or {}).get("alerted") or {}).values()
+               if isinstance(v, dict) and v.get("labels"))
+
+
+def seat_keys(now: float | None = None, *, alerting_only: bool = False) -> set:
+    """Every token holding a LIVE /watch seat, address-folded. In memory --
+    the registry dict, never the store -- so any caller may afford it.
+
+    `alerting_only`: only seats on a chain `can_alert` -- what /watchlist
+    needs to say an engine row is "alerting in another room" (a BNB seat
+    elsewhere sends no buyer alert either)."""
+    t = time.time() if now is None else now
+    out = set()
+    for mint in list(watch.mints()):
+        entry = watch.entry(mint)
+        seats = _seats_of(entry)
+        if not any((s.get("until") or 0) > t for s in seats.values()):
+            continue
+        # `_shape`'s reading of the chain, so this agrees with `listing`'s
+        # `kind` about the same seat.
+        if alerting_only and not can_alert(
+                chains.chain_for(mint, (entry or {}).get("chain"))):
+            continue
+        out.add(_fold(mint))
+    return out
+
+
+def seated(token, seats: set) -> bool:
+    """Whether `token` is in a `seat_keys` set, folded the same way."""
+    return _fold(token) in seats
+
+
+def manual_ended(row: dict | None, seats: set | None = None) -> bool:
+    """A hand-added engine watch whose room watch is over.
+
+    `start` opens a MANUAL_WATCH `token_watches` row with the room's own
+    seconds, but registry expiry never archived it, the evaluator extended
+    it by 12h on "activity" (its own start), and Telegram's /unwatch went
+    round `stop`: a 1h dashboard watch's twin lived about 13 hours, listed
+    as a watch and drawn green on the token page. So such a row is ENDED
+    on read (`everything`, the token page, /watchlist) and archived by the
+    evaluator instead of extended.
+
+    NOT when a tracked wallet joined it: `open_watch` keeps the FIRST
+    reason, so a token a tracked wallet bought while it was watched by hand
+    stays MANUAL_WATCH, and the engine then has a reason of its own to
+    measure it."""
+    if not row or row.get("reason") != MANUAL_WATCH:
+        return False
+    if (row.get("tracked_wallets") or 0) > 0:
+        return False
+    keys = seat_keys() if seats is None else seats
+    return _fold(row.get("token")) not in keys
+
+
 async def start(client, mint: str, chat_id, user_id=None,
                 seconds: int | None = None) -> dict:
     """Begin (or extend) a watch. The single implementation of `/watch`.
@@ -137,8 +247,7 @@ async def start(client, mint: str, chat_id, user_id=None,
     # the watchlist, and the owner asked for those chains deliberately.
     # What changes is that the card says what it cannot do, rather than
     # letting silence read as "nothing happened".
-    sweepable = (chain == "solana"
-                 or any(c.key == chain for c in chains.EVM_CHAINS))
+    sweepable = can_alert(chain)
     no_buys = None if sweepable else (
         f"{chain} has no wallet history, so nothing sweeps it for buys: "
         "this watch tracks price and stays on the watchlist, but it "
@@ -291,15 +400,18 @@ def listing(chat_id=None) -> dict:
     out = []
     for mint in list(watch.mints()):
         entry = watch.entry(mint) or {}
-        seats = entry.get("chats") or {}
+        # Snapshots (`_seats_of`): this runs in the threadpool beside the
+        # loop's `watch.add`.
+        seats = _seats_of(entry)
         live = {c: s for c, s in seats.items() if (s.get("until") or 0) > now}
         if not live:
             continue
-        out.append(_shape({**entry, "mint": mint,
-                           "until": max(s.get("until") or 0 for s in live.values()),
-                           "alerts": sum(1 for v in (entry.get("alerted") or {}).values()
-                                         if isinstance(v, dict) and v.get("labels"))},
-                          rooms=len(live), chats=[int(c) for c in live]))
+        row = _shape({**entry, "mint": mint,
+                      "until": max(s.get("until") or 0 for s in live.values()),
+                      "alerts": _alerted_count(entry)},
+                     rooms=len(live), chats=[int(c) for c in live])
+        row["kind"] = ALERTING if can_alert(row["chain"]) else CANNOT_ALERT
+        out.append(row)
     return _ok(watches=sorted(out, key=lambda w: w["until"]), scope="all")
 
 
@@ -313,15 +425,15 @@ def one(mint: str) -> dict:
     if not entry:
         return _no("not being watched", mint=mint)
     now = time.time()
-    live = {c: s for c, s in (entry.get("chats") or {}).items()
+    live = {c: s for c, s in _seats_of(entry).items()
             if (s.get("until") or 0) > now}
     if not live:
         return _no("the watch has expired", mint=mint)
     row = _shape({**entry, "mint": mint,
                   "until": max(s.get("until") or 0 for s in live.values()),
-                  "alerts": sum(1 for v in (entry.get("alerted") or {}).values()
-                                if isinstance(v, dict) and v.get("labels"))},
+                  "alerts": _alerted_count(entry)},
                  rooms=len(live), chats=[int(c) for c in live])
+    row["kind"] = ALERTING if can_alert(row["chain"]) else CANNOT_ALERT
     # Per-room detail, which the whole-registry listing deliberately omits:
     # one page about one token can afford it, a table of forty cannot.
     row["seats"] = [{"chat_id": int(c),
@@ -364,11 +476,34 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
         ch = chains.chain_for(w.get("mint"), w.get("chain"))
         if chain and ch != chain:
             continue
+        # `kind` from the chain here, not trusted off the row: a caller (or
+        # a test) may hand `listing` rows from before the field existed.
         rows[(ch, w.get("mint"))] = {**w, "source": "registry",
-                                     "reason": w.get("reason") or "watchlist"}
+                                     "reason": w.get("reason") or "watchlist",
+                                     "kind": ALERTING if can_alert(ch)
+                                     else CANNOT_ALERT,
+                                     # Stop ends seats; a row with one has
+                                     # something for it to end.
+                                     "stoppable": True}
+    seats = seat_keys()
+    manual_over = 0
+    engine_error = None
     try:
         from data import universe as _uni
-        for w in _uni.watches(status="open", limit=limit) or []:
+        # `watches_or_none`, NOT `watches`: that one is `@safe(list)`, so a
+        # locked store came back as [] and this said "0 engine watches"
+        # with `engine_error` None -- the except below never saw a failure
+        # (the watchlist review, 2026-10-21; reproduced by making
+        # `engine.query` raise).
+        engine_rows = _uni.watches_or_none(status="open", limit=limit)
+        if engine_rows is None:
+            raise RuntimeError("the engine's watch store did not answer")
+        for w in engine_rows:
+            if manual_ended(w, seats):
+                # Its room watch is over (`manual_ended`): not a watch any
+                # more, whatever the evaluator has not archived yet.
+                manual_over += 1
+                continue
             raw = (w.get("chain") or "").lower()
             # Keyed by the chain the row is SHOWN under, like the registry
             # half: an engine watch of an 0x token the repair left under
@@ -408,10 +543,21 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
                 "chain": ch, "pool": w.get("pool"), "until": until,
                 "added": w.get("started_at"),
                 "mcapAtWatch": w.get("first_mc"),
-            }, rooms=1 if w.get("chat_id") else None,
-                chats=[int(w["chat_id"])] if w.get("chat_id") else None)
+            }, rooms=None, chats=None)
             rows[key]["source"] = "engine"
             rows[key]["reason"] = w.get("reason")
+            # WHAT IT DOES, said on the row (`ENGINE`). It was drawn like an
+            # alerting watch: a countdown, "0 alerts" (`_shape`'s default --
+            # a count of something it can never do), one "room" (the chat
+            # that once asked, whose seat is gone) and a Stop that ended in
+            # `stop_everywhere`'s "nothing is watching that". None alerts
+            # is n/a, never 0; no rooms; nothing for Stop to end.
+            rows[key]["kind"] = ENGINE
+            rows[key]["note"] = ENGINE_NOTE
+            rows[key]["alerts"] = None
+            rows[key]["stoppable"] = False
+            rows[key]["opened_in"] = (int(w["chat_id"]) if w.get("chat_id")
+                                      else None)
             # Engine-only extras the registry has no column for. They are
             # the reason the row exists, so dropping them to fit one
             # shape would make the merged list poorer than either half.
@@ -430,6 +576,10 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
             rows[key]["first_mc"] = w.get("first_mc")
             rows[key]["token_age_sec"] = w.get("token_age_sec")
     except Exception as e:                                   # noqa: BLE001
+        # SAID, not only printed: the list then holds the registry half
+        # alone, and a reader must be able to tell "no engine watches" from
+        # "the engine's watches could not be read".
+        engine_error = f"{type(e).__name__}: {redact(e)[:90]}"
         print("[watch_service] engine watches unavailable",
               type(e).__name__, str(e)[:90])
 
@@ -478,13 +628,30 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
             print("[watch_service] stored readings unavailable",
                   type(e).__name__, str(e)[:90])
 
-    out = sorted(rows.values(), key=lambda r: -(r.get("started") or 0))
+    # THE ALERTING ONES FIRST, then the seats that cannot alert, then the
+    # engine's -- so the board the status bar's "N alerting" links to opens
+    # on exactly those N, and the cut at `limit` never drops one of them.
+    order = {ALERTING: 0, CANNOT_ALERT: 1, ENGINE: 2}
+    out = sorted(rows.values(),
+                 key=lambda r: (order.get(r.get("kind"), 3),
+                                -(r.get("started") or 0)))
+    kinds = [r.get("kind") for r in rows.values()]
     return {
         "ok": True, "watches": out[:limit], "total": len(rows),
         "registry": sum(1 for r in rows.values()
                         if r["source"] in ("registry", "both")),
-        "engine": sum(1 for r in rows.values()
-                      if r["source"] in ("engine", "both")),
+        # Unknown, not zero, when the engine half could not be read.
+        "engine": (None if engine_error else
+                   sum(1 for r in rows.values()
+                       if r["source"] in ("engine", "both"))),
+        "alerting": kinds.count(ALERTING),
+        "cannot_alert": kinds.count(CANNOT_ALERT),
+        "engine_only": None if engine_error else kinds.count(ENGINE),
+        "manual_ended": manual_over,
+        "engine_error": engine_error,
+        "engine_note": ENGINE_NOTE,
+        # Beside the alerting count, in memory (`solana_feed`).
+        "solana_feed": solana_feed(),
         "scope": "all",
     }
 
@@ -513,11 +680,75 @@ def _shape(row: dict, rooms: int | None = None,
 
 
 def counts() -> dict:
+    """The registry's live watches, counted. IN MEMORY ONLY.
+
+    /health calls this every 20 seconds from every open tab, and the
+    2026-10-21 outage was synchronous store work on the event loop: so it
+    reads the registry dict and nothing else -- never `everything()`, whose
+    engine half is a query. `alerting` is the honest headline (the status
+    bar and the Command Centre): the live seats that can send a buyer
+    alert, by `can_alert`. `active` keeps every seat, BNB and Robinhood
+    included, for the readers that meant that."""
     live = listing()["watches"]
     by_chain: dict[str, int] = {}
+    alerting_by_chain: dict[str, int] = {}
     for w in live:
         by_chain[w["chain"]] = by_chain.get(w["chain"], 0) + 1
-    return {"active": len(live), "by_chain": by_chain}
+        if can_alert(w["chain"]):
+            alerting_by_chain[w["chain"]] = alerting_by_chain.get(w["chain"], 0) + 1
+    alerting = sum(alerting_by_chain.values())
+    return {"active": len(live), "by_chain": by_chain,
+            "alerting": alerting, "alerting_by_chain": alerting_by_chain,
+            "cannot_alert": len(live) - alerting,
+            "solana_feed": solana_feed()}
+
+
+def solana_feed() -> str | None:
+    """Whether the main Helius webhook -- the ONLY way a Solana watch hears
+    a buy -- took its last push: "synced", "failed", or None (not pushed
+    since this process started, or no Helius key: not known).
+
+    `can_alert` answers from the chain alone, so a Solana seat counted as
+    "alerting" while the push that should have carried its mint had failed
+    (the watchlist review, 2026-10-21). The count stays what it is; this
+    rides beside it so the top bar can say the feed is down. In memory
+    (`transfer_feed` records what `commands.sync_webhook` last did), so
+    /health can afford it."""
+    try:
+        import transfer_feed
+        main = (transfer_feed.state() or {}).get("main_webhook") or {}
+    except Exception:                                        # noqa: BLE001
+        return None
+    if main.get("ok") is None:          # `_main` starts {"ok": None, ...}
+        return None
+    return "synced" if main["ok"] else "failed"
+
+
+def close_expired(seats) -> int:
+    """Close the durable record of every seat `watch.expire_seats` dropped.
+
+    `expire` dropped seats from the registry and only resynced the webhook,
+    so `watch_targets` kept every expired seat `active=1` for ever: Watches'
+    "Every watch ever" said "active" about watches that had ended days ago
+    and the overview's count grew with every one. `datarecord.watch_closed`
+    was called only by `stop` and `stop_everywhere`.
+
+    A STORE WRITE: the worker runs this through `asyncio.to_thread`, never
+    inline on the loop. Each seat ends at its own `until`, not at whenever
+    the worker noticed. Returns how many it closed."""
+    if not datarecord:
+        return 0
+    n = 0
+    for s in seats or []:
+        mint, chat_id, chain, until = s
+        try:
+            datarecord.watch_closed(mint, chat_id, chain=chain,
+                                    ended_ts=int(until) if until else None)
+            n += 1
+        except Exception as e:                               # noqa: BLE001
+            print("[watch_service.close_expired]", type(e).__name__,
+                  redact(e)[:90])
+    return n
 
 
 def history(limit: int = 100, chain: str | None = None) -> dict:
@@ -537,4 +768,20 @@ def history(limit: int = 100, chain: str | None = None) -> dict:
         args = (chain,)
     sql += " ORDER BY started_ts DESC LIMIT ?"
     args += (limit,)
-    return _ok(watches=datastore.engine.query(sql, args))
+    rows = datastore.engine.query(sql, args) or []
+    # `active=1` IS WHAT WAS WRITTEN, NOT WHAT IS TRUE. Seats that expired
+    # before `close_expired` existed were never closed, so the column still
+    # says active about watches that ended long ago. Each row also says
+    # whether the registry holds that room's seat NOW (in memory, no
+    # query): an `active` row with no live seat is an ended watch whose end
+    # was never recorded, and the page says so instead of "active".
+    now = time.time()
+    live = set()
+    for mint in list(watch.mints()):
+        # A snapshot (`_seats_of`): the history route is a sync route.
+        for c, s in _seats_of(watch.entry(mint)).items():
+            if (s.get("until") or 0) > now:
+                live.add((_fold(mint), str(c)))
+    for r in rows:
+        r["live"] = (_fold(r.get("token")), str(r.get("chat_id"))) in live
+    return _ok(watches=rows)

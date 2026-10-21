@@ -1198,10 +1198,20 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     flat_unread = bool(ch.get("ledger_flat") and ch.get("balance_unread"))
     opened = bool(ch.get("held_before")) and (
         kind in trackprefs.EXIT_CHANGES or share is not None)
+    # The chain READ none after this sale while the ledger's bag is not flat
+    # (`position_change`'s `chain_holds` False). The ledger's share ("SELL
+    # 50%") then sat over "✊ Holds none now" -- two figures for one sale
+    # (second review of the 2026-10-20 accuracy branch) -- and the chain's
+    # 100% is no surer: its balance may be read after a later sale. No
+    # figure on the headline; the ledger's share stays on the record
+    # (`trade_record`) and in the large-change gate (`signals`).
+    holds_none = (kind != "exit" and ch.get("chain_holds") is False
+                  and not ch.get("traded_since"))
     if kind == "exit":
         event, fig = "SOLD ALL", None
     else:
-        event, fig = "SELL", None if flat_unread else _sold_pct(share)
+        event, fig = "SELL", (None if flat_unread or holds_none
+                              else _sold_pct(share))
     sold = kit.qty(qty, sym) if qty else "an unknown amount"
     if flat_unread:
         # The whole bag RayTrack saw -- the wallet may hold more from before
@@ -1214,7 +1224,7 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
             kept = None
         elif flat_unread:
             kept = "✊ Kept <i>balance unread</i>"
-        elif ch.get("chain_holds") is False and not ch.get("traded_since"):
+        elif holds_none:
             # The chain READ none after this sale: "Kept 50%" was the
             # ledger's leftover beside a wallet holding nothing (review of
             # the 2026-10-20 accuracy branch). The balance is read at or

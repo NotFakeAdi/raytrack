@@ -69582,12 +69582,17 @@ def test_owner_a_sale_the_chain_says_left_nothing_never_reads_kept_half():
     missed part of the bag leaving), printed "SELL 50% · ✊ Kept 50%" -- the
     ledger's leftover beside a wallet holding nothing. Through the CALL
     (`app._on_leg` -> `trackprefs.position_change` -> `alerts.sell_card`):
-    the share stays the ledger's ("SELL 50%" of the bag RayTrack saw); what
-    is kept is the chain's to say -- "Holds none now". A balance that could
-    not be read still says the ledger's share kept."""
+    what is kept is the chain's to say -- "Holds none now". A balance that
+    could not be read still says the ledger's share kept.
+
+    CHANGED (second review): the headline kept the ledger's "SELL 50%" over
+    "✊ Holds none now" -- two incompatible figures for one sale. It prints
+    no share now ("SELL"); the ledger's 50% stays on the record only."""
+    import json
     import os
     import enrich
     from audit import cardkit
+    from data import store as ds
     rig = _conf_rig()
     strict = os.environ.get("CARDKIT_STRICT")
     os.environ["CARDKIT_STRICT"] = "1"
@@ -69605,9 +69610,17 @@ def test_owner_a_sale_the_chain_says_left_nothing_never_reads_kept_half():
         rig.trade(a, 1000.0, qty=1000.0)
         s = cardkit.visible(_tracked_text(rig.trade(a, 900.0, side="sell",
                                                     qty=500.0)))
-        check("the chain holds none: never 'Kept 50%'",
-              (s.split("\n")[0].startswith("🔴 SELL 50%"),
-               "✊ Holds none now" in s, "Kept 50%" in s), (True, True, False))
+        head = s.split("\n")[0]
+        check("the chain holds none: never 'Kept 50%', no share on the headline",
+              (head.startswith("🔴 SELL "), "%" in head,
+               "✊ Holds none now" in s, "Kept 50%" in s),
+              (True, False, True, False))
+        rec = ds.engine.one("SELECT detail FROM tracked_alerts WHERE wallet=? "
+                            "AND kind<>'buy' ORDER BY id DESC", (a,)) or {}
+        detail = rec.get("detail")
+        detail = json.loads(detail) if isinstance(detail, str) else detail
+        check("the ledger's share stays on the record",
+              (detail or {}).get("share"), 0.5)
         held["q"] = None
         rig.trade(b, 1000.0, qty=1000.0, mint="Second" + "t" * 38)
         u = cardkit.visible(_tracked_text(rig.trade(

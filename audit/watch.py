@@ -39,7 +39,8 @@ import repairs
 from . import chains
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
-from .market import known_chain, market_for
+from .cardkit import cap_fits
+from .market import gecko_market, jupiter_market, known_chain, market_for
 from .solana import SolanaAdapter, dormancy_gap, waking_span
 from . import evm
 
@@ -869,12 +870,83 @@ async def _token_snapshot(client, mint: str) -> dict:
         m = await market_for(client, mint) or {}
     except Exception:
         return {}
-    return {"mcap": m.get("marketCap") or m.get("fdv"),
+    return _snap_of(m)
+
+
+def _snap_of(m: dict | None) -> dict:
+    """One index row as the card's market: every figure from that ONE row.
+
+    Where it came from travels with it (`source`, `pairAddress`,
+    `quoteSide`, `capIsFdv`): the $Dacity misread (owner, 2026-10-21) could
+    not be traced from the stored alert because the snapshot dropped which
+    index and which pair answered."""
+    m = m or {}
+    if not m:
+        return {}
+    cap = m.get("marketCap") or m.get("fdv")
+    return {"mcap": cap,
             "price": m.get("priceUsd"),
             "liquidity": (m.get("liquidityUsd")),
             "volume24h": m.get("volume24h"),
             "change24h": m.get("change24h"),
-            "pairCreatedAt": m.get("pairCreatedAt")}
+            "pairCreatedAt": m.get("pairCreatedAt"),
+            "source": m.get("source"),
+            "pairAddress": m.get("pairAddress"),
+            "quoteSide": m.get("quoteSide") or None,
+            # FDV standing in for a cap the row did not report -- said, so a
+            # baseline is never compared with a real cap as one measure.
+            "capIsFdv": (True if cap and (m.get("capIsFdv")
+                                          or not m.get("marketCap"))
+                         else None)}
+
+
+async def _market_reading(client, mint: str, buy_usd=None) -> dict:
+    """The market a buy's card and its stored baseline are read from: ONE
+    index row whose cap can be this token's cap at this buy.
+
+    $Dacity (owner, 2026-10-21: "ADD $5.0k ... at $3.5k MC", then "▲ 3,919x
+    since the alert"; and "BUY $1.6k · MC $2.8k · ▼ 100% since you
+    watched · Liq $706k"). Dacity is the QUOTE of most of its pairs --
+    pump.fun children launched against it -- and the old `_mcap` fallback
+    took a Jupiter search's FIRST row with no id check: a child's $3k cap
+    beside Dacity's own liquidity. That fallback is gone (`market_for`
+    already asks Jupiter, with the id check), and every reading is held to
+    `cardkit.cap_fits` (the one rule): a cap that cannot hold its own buy
+    sends this to the OTHER indexes for the first plausible row; none
+    plausible drops the WHOLE reading -- price, cap and liquidity come from
+    one row, so a misread row lends none of them -- and returns only
+    `misread` (the rejected source, pair and cap) for the hit's
+    `marketMisread`. A missing cap (a quote-side row) also asks the other
+    indexes, the old fallback's job, but a row without a cap is never
+    called a misread."""
+    snap = await _token_snapshot(client, mint)
+    cap = snap.get("mcap")
+    if cap and cap_fits(cap, buy_usd):
+        return snap
+    rejected = ({"source": snap.get("source") or "market index",
+                 "cap": cap, "pairAddress": snap.get("pairAddress"),
+                 "quoteSide": snap.get("quoteSide"),
+                 "buyUsd": buy_usd or None}
+                if cap else None)
+    asked = {snap.get("source")} if snap.get("source") else set()
+    for name, ask in (("jupiter", jupiter_market),
+                      ("geckoterminal", gecko_market)):
+        if name in asked or (name == "jupiter"
+                             and chains.family(mint) == "evm"):
+            continue
+        try:
+            alt = _snap_of(await ask(client, mint))
+        except Exception:                                    # noqa: BLE001
+            alt = {}
+        if alt.get("mcap") and cap_fits(alt["mcap"], buy_usd):
+            if rejected:
+                alt["replaced"] = rejected
+            return alt
+    if rejected:
+        print(f"[watch] market misread on {mint[:10]}: {rejected['source']} "
+              f"cap {cap} for a {buy_usd} USD buy -- reading dropped")
+        return {"misread": rejected}
+    return snap
 
 
 async def token_position(owner: str, mint: str, sol_price: float,
@@ -1001,47 +1073,6 @@ async def token_position(owner: str, mint: str, sol_price: float,
             # the legs say how -- five even clips a minute apart is a program,
             # one large entry and four small adds is somebody working an order.
             "legs": legs[-12:]}
-
-
-async def _mcap(client, mint: str) -> float | None:
-    """The token's market cap, from either of two indexes.
-
-    A single failed lookup used to blank the figure and the alert left the
-    phrase out -- "Bought $2.0k" with no idea at what valuation, which is half
-    the information. Retrying DexScreener was not enough: when it rate-limits,
-    every attempt inside a few seconds gets the same refusal, and an alert had
-    "market cap unavailable" for a token whose cap it serves happily on request.
-
-    So the fallback is a different service rather than another try at the same
-    one. Jupiter carries mcap for the same tokens and fails independently.
-
-    FDV stands in for market cap where only it is present; for a launchpad token
-    with no locked supply they are the same number.
-    """
-    for attempt in range(2):
-        try:
-            # Every index, in order, rather than one of them twice. The
-            # hand-written Jupiter call below predates market_for and cannot
-            # answer for Base; this reaches GeckoTerminal, which can.
-            m = await market_for(client, mint) or {}
-            if cap := (m.get("marketCap") or m.get("fdv")):
-                return float(cap)
-        except Exception:
-            pass
-        if attempt == 0:
-            await asyncio.sleep(1.5)
-
-    try:
-        r = await client.get("https://lite-api.jup.ag/tokens/v2/search",
-                             params={"query": mint}, timeout=10)
-        if r.status_code == 200:
-            data = r.json()
-            tok = (data[0] if isinstance(data, list) and data else data) or {}
-            if cap := (tok.get("mcap") or tok.get("fdv")):
-                return float(cap)
-    except Exception:
-        pass
-    return None
 
 
 async def _resolve_pool(client, mint: str) -> tuple[dict | None, str]:
@@ -1581,7 +1612,7 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     # And when the ENTRY has none (a registry row older than the field), the
     # token decides, through the one helper: `or "solana"` here filed every
     # such 0x top-up under Solana -- the CUBE duplicate on the Tokens page.
-    snap = await _token_snapshot(client, mint)
+    snap = await _market_reading(client, mint, usd)
     chain = entry_chain(mint, entry)
     # The position walk is a Solana token ACCOUNT's signatures through Helius.
     # An 0x wallet has none, so off Solana it spent a call to return None --
@@ -1611,7 +1642,11 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
             # was unknown: the Got row's only measure of an unpriced add.
             "qty": qty or None,
             "position": position,
-            "mcap": snap.get("mcap") or await _mcap(client, mint),
+            "mcap": snap.get("mcap"),
+            # The index row whose cap could not be this token's at this
+            # buy, when no index had a plausible one: the card says "MC
+            # misread", and nothing is stored from it ($Dacity, 2026-10-21).
+            "marketMisread": snap.get("misread"),
             # Already fetched; it was dropped, so a top-up had no Liq/24h on
             # its market row, conviction had no price to measure the add
             # against, and the stored alert row had no trigger price.
@@ -2109,8 +2144,8 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
         _save(force=False)
         return None
 
-    snap = await _token_snapshot(client, mint)
-    mcap = snap.get("mcap") or await _mcap(client, mint)
+    snap = await _market_reading(client, mint, usd)
+    mcap = snap.get("mcap")
 
     if (f := flags.get(wallet)):
         lbl = flags.KINDS[f["kind"]]["label"]
@@ -2138,6 +2173,7 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
             "priorTxs": None, "heldBefore": None,
             "labels": labels, "reasons": reasons, "buyUsd": usd,
             "qty": leg.get("qty"), "mcap": mcap, "token": snap, "position": None,
+            "marketMisread": snap.get("misread"),
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
             "owner": wallet,
             "usdKnown": bool(w.get("usdKnown")),
@@ -2412,8 +2448,8 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
     # context around it. Both of these are one call each and both can fail
     # without costing the alert: a missing market cap prints nothing, a missing
     # record prints nothing. Neither is invented.
-    snap = await _token_snapshot(client, leg["mint"])
-    mcap = snap.get("mcap") or await _mcap(client, leg["mint"])
+    snap = await _market_reading(client, leg["mint"], usd if sized else None)
+    mcap = snap.get("mcap")
 
     record = store.get_gmgn(leg["wallet"])
     record_error = None
@@ -2590,6 +2626,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             "labels": labels, "reasons": reasons,
             "buyUsd": usd if sized else None,
             "qty": leg.get("qty"), "mcap": mcap, "token": snap,
+            "marketMisread": snap.get("misread"),
             "position": position,
             "mcapAtWatch": entry.get("mcapAtWatch"), "gmgn": record,
             "owner": leg["wallet"],

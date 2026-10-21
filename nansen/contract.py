@@ -197,7 +197,10 @@ WIRED = frozenset({
     "token_holders",            # nansen/enrich.py
     "token_flow",               # flows.py, nansen/enrich.py
     "smart_money_netflow",      # nansen/enrich.py
-    "historical_top_holders",   # nansen/enrich.py
+    # NOT "historical_top_holders": its caller in nansen/enrich.py went in
+    # 281fbc54 ("remove dead code"), and the call-site test passed only in
+    # the main checkout, where a stale worktree's enrich.py still named it.
+    # Registered, not wired -- a clean checkout's suite says so.
 })
 
 

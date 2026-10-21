@@ -19,6 +19,7 @@ import functools
 import os
 import time
 
+from audit.cardkit import cap_fits
 from audit.chains import chain_for, family as _family
 
 from . import engine
@@ -448,7 +449,7 @@ def _hook_market(extra: dict, trade=None) -> dict | None:
     against the clock alone. The same 15 minutes the entry context
     (`forward_returns.entry_context`) allows between a fill and its cap."""
     if extra.get("market") is not None:
-        return extra["market"]
+        return _plausible_market(extra["market"], trade)
     mc, liq, ts = extra.get("mcap_usd"), extra.get("liq_usd"), \
         extra.get("market_ts")
     if (mc is None and liq is None) or ts is None:
@@ -458,8 +459,26 @@ def _hook_market(extra: dict, trade=None) -> dict | None:
     at = getattr(trade, "ts", None)
     if at and abs(int(at) - int(ts)) > HOOK_MARKET_MAX_AGE:
         return None
-    return {k: v for k, v in (("mcap", mc), ("liquidity", liq))
-            if v is not None}
+    return _plausible_market({k: v for k, v in (("mcap", mc),
+                                                ("liquidity", liq))
+                              if v is not None}, trade)
+
+
+def _plausible_market(m: dict | None, trade=None) -> dict | None:
+    """The reading, or None when its cap cannot be the token's cap at this
+    trade (`cardkit.cap_fits`, the one rule; a BUY is held to its own
+    size, any side to the floor). The hook stores the reading as the buy's
+    baseline (`first_buy_mc`, `first_mc`), and a misread one became the
+    $Dacity "3,919x" winner the evaluator credited (owner, 2026-10-21).
+    The WHOLE reading goes -- its liquidity came off the same row -- so
+    the baseline stays unknown, never a child token's cap."""
+    if not m:
+        return m
+    side = (getattr(trade, "side", "") or "").lower()
+    usd = getattr(trade, "usd", None) if side == "buy" else None
+    if not cap_fits(m.get("mcap"), usd):
+        return None
+    return m
 
 
 #: Called with each NEW trade, once, by `ingest_trade`.
@@ -920,10 +939,17 @@ def schedule_horizons(alert_id: int, horizons) -> int:
 
 @safe([])
 def due_performance(limit: int = 30) -> list[dict]:
-    """Alert horizons that have come due and not been measured."""
+    """Alert horizons that have come due and not been measured.
+
+    With the alert's largest buy (`buy_usd`): `record_performance` holds
+    the trigger cap to it ($Dacity, owner 2026-10-21 -- a child token's
+    $3.5k cap under a $5.0k buy measured "+391,800%")."""
     return engine.query(
         "SELECT p.alert_id, p.horizon, p.due_ts, a.chain, a.token, a.symbol, "
-        "a.trigger_price, a.trigger_mcap FROM alert_performance p "
+        "a.trigger_price, a.trigger_mcap, "
+        "(SELECT MAX(w.buy_usd) FROM alert_wallets w "
+        " WHERE w.alert_id = p.alert_id) AS buy_usd "
+        "FROM alert_performance p "
         "JOIN alerts a ON a.id = p.alert_id "
         "WHERE p.status='pending' AND p.due_ts<=? ORDER BY p.due_ts LIMIT ?",
         (_now(), limit))
@@ -956,20 +982,33 @@ def measured_sql(alias: str = "") -> str:
 @safe()
 def record_performance(alert_id: int, horizon: str, *, price_usd=None,
                        mcap_usd=None, liquidity_usd=None,
-                       trigger_price=None, trigger_mcap=None) -> None:
+                       trigger_price=None, trigger_mcap=None,
+                       buy_usd=None) -> None:
     """One measurement, and the running extremes it moves.
 
     pct_change prefers price and falls back to market cap, and is left NULL
     when neither the trigger nor the reading is available -- "we could not
     measure it" is a status, and `status` says which: 'ok' or 'unreadable'.
+
+    And 'bad_baseline' (outside `measured_sql`, pct NULL, no extremes) when
+    the trigger cap could not be the token's cap at the alert's buy
+    (`cardkit.cap_fits`, the one rule): the $Dacity alert (owner,
+    2026-10-21) was stored at a pump.fun child's $3.5k cap under a $5.0k
+    buy and measured "+391,800%" into every win rate. The reading itself
+    is real and is kept; only the multiple from that baseline is refused.
     """
+    bad = bool(trigger_mcap) and not cap_fits(trigger_mcap, buy_usd)
     pct = None
-    if price_usd is not None and trigger_price:
+    if bad:
+        pass
+    elif price_usd is not None and trigger_price:
         pct = (price_usd / trigger_price - 1) * 100
     elif mcap_usd is not None and trigger_mcap:
         pct = (mcap_usd / trigger_mcap - 1) * 100
 
-    status = "ok" if (price_usd is not None or mcap_usd is not None) else "unreadable"
+    status = ("bad_baseline" if bad else
+              "ok" if (price_usd is not None or mcap_usd is not None)
+              else "unreadable")
     engine.execute(
         "INSERT INTO alert_performance(alert_id,horizon,due_ts,measured_at,"
         "price_usd,mcap_usd,liquidity_usd,pct_change,status) "
@@ -980,7 +1019,7 @@ def record_performance(alert_id: int, horizon: str, *, price_usd=None,
         "status=excluded.status",
         (alert_id, horizon, _now(), _now(), price_usd, mcap_usd,
          liquidity_usd, pct, status), write=True)
-    if price_usd is not None:
+    if price_usd is not None and not bad:
         _update_extremes(alert_id, price_usd, pct)
 
 

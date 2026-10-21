@@ -50,9 +50,11 @@ different index from the one the cards read first.
 is the mint is read (it took `data[0]`, whatever token it was); the
 DexScreener half keeps base-token pools only. **A failed SOL price read
 never replaces a good one** (`enrich.sol_price`): it answers the last good
-price while usable (`SOL_PRICE_USABLE` = `app.LEG_PRICE_MAX_AGE`) and is
-not re-asked for `SOL_RETRY_S`. Caching the failure as 0.0 stored every
-tracked leg for 15 minutes with no cost basis, for good.
+price while usable (`SOL_PRICE_USABLE` = `app.LEG_PRICE_MAX_AGE`), else
+None -- unread, never 0.0 -- and is not re-asked for `SOL_RETRY_S` (the
+failure is remembered apart, `_cache["__sol_fail__"]`; one read in flight).
+Caching the failure as 0.0 stored every tracked leg for 15 minutes with no
+cost basis, for good, and valued a watched SOL-paid buy at a known $0.
 
 ### A scan's entry price (`.189`)
 

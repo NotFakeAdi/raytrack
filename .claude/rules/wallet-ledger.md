@@ -330,8 +330,9 @@ the bag -- and "make a database of its performance over time".
   stored snapshots newer than `last_price_ts` (`sample_pass`). A rung counts
   from the first SAMPLE at or past it; the peak is "at least" the sampled
   max. An unpriced entry has no multiple, ever. Nor has one whose own cap
-  `credible_cap` refuses (under `MIN_CREDIBLE_ENTRY_MC`, or under twice
-  the buy by `cardkit.cap_fits`); the note names which test it failed
+  `credible_cap` refuses (a stored zero, under `cardkit.
+  MIN_CREDIBLE_CAP_USD`, or under twice the buy -- all `cardkit.cap_fits`,
+  the one rule); the note names which test it failed
   (`not_credible_why`, ONE sentence for `_fold` and the page).
   LIMITATION: a real launch snipe (30 SOL on a fresh pump.fun curve, an
   ~$8.4k fill cap against 2 x $4.5k) is refused too -- a false negative

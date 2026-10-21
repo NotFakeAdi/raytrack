@@ -193,7 +193,10 @@ is the base, printed on the card as "now". The review's rules
 meaning less").** `cardkit.size_tier(usd, floor=, dormant=)` is the ONE size
 decider -- compact < `SIZE_STANDARD` 500 <= standard < `SIZE_DETAILED` 1000
 <= detailed < `SIZE_FULL` 5000 <= full; unpriced or a floor is compact, a
-dormant buy at least detailed; `ai/tiers.BIG_BUY_USD` READS `SIZE_FULL`.
+dormant buy at least detailed (`flows.usd_floor` reads `value_leg`'s own
+`FEE_CEILING_SOL` line -- at MIN_TRADE_SOL a USDC buy's rent + priority
+fee was a "floor" again; `value_leg` now leaves an unpriced SOL side
+unpriced whole, so a tracked leg is unpriced, never a floor); `ai/tiers.BIG_BUY_USD` READS `SIZE_FULL`.
 Bigger cards are `TRADE_DETAIL` (trade card + up to 2 titled sections +
 ONE `🧭` verdict line, 🧠 body line) and `DETAIL` (v3 card + the same);
 every checker reads `cardkit.BUDGETS` (fixtures, gallery), so a new budget

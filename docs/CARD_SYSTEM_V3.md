@@ -841,7 +841,7 @@ verdict DORMANT and a recorded silence that agrees (`alerts._waking`:
 longer than `ACTIVE_DAYS`, dormant against a rhythm long enough to
 judge) -- RayTrack's recorded trades alone have holes, and a stale
 DORMANT outlives the waking; the 🧭 reason leaves out what the box
-above shows (`alerts._unsaid`), so the example's line is the word
+above shows (`alerts._box_facts` -> `potential(shown=)`), so the example's line is the word
 alone; the Calls read is the newest 20, "last 20 tracked buys" when
 full; no verdict row is "not assessed yet", never "no record".
 Contract `cardkit.TRADE_DETAIL` (22 lines: the largest full BUY MORE is

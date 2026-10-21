@@ -160,7 +160,7 @@ trades only, so it never makes a waking alone -- `alerts._waking` needs the
 STORED verdict DORMANT and a recorded silence that agrees (a stale DORMANT
 led "Silent 12m"); a LIMITed read is a floor ("last 20 tracked buys",
 "woke at least 3x"); no verdict row is "not assessed yet"; the 🧭 reason
-drops what the box shows (`_unsaid`); a floor has no avg entry either;
+drops what the box shows (`_box_facts` -> `potential(shown=)`); a floor has no avg entry either;
 `received_card` carries the Wallet `<code>` line too. Only the tracked BUY
 card is tiered: the watch cards are not (LIMITATION), and `DETAIL` is a
 contract no renderer builds yet.

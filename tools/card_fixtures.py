@@ -408,7 +408,7 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
                 usd=7.3 * SOL_PX, qty=10_090_000.0, held=None, verdict=None,
                 before=None, venue="PumpSwap", stable=0.0, stable_sym=None,
                 px=SOL_PX, names=None, pos=None, raw=None, market=None,
-                verdict_read=True) -> tuple[str, dict]:
+                verdict_read=True, late_s: int = 0) -> tuple[str, dict]:
     """M3 exactly as `app.evaluate` builds it: `buy_card(wallet, tok, sol,
     usd, qty, vname, pos, held, None, px, verdict=, note=alerts.trade_note(
     sigs), tier=, usd_floor=, brief=, verdict_read=, change=, sig=, stable=,
@@ -426,12 +426,14 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
     `alert_brief.brief_from` derives from `raw` (`brief_raw`'s production
     row shapes, only the reads `alert_brief.plan` runs for that tier), the
     bag's buy count beside it, and -- full only -- the cached market
-    reading's age and volume (`market`, as `app._leg_market` merges them)."""
+    reading's age and volume (`market`, as `app._leg_market` merges them).
+    `late_s`: the leg happened that long before the card (a caught-up
+    webhook): the change's `at`, so the card ends "⏱ … late"."""
     import alerts
     import flows
     import trackprefs
     from services import alert_brief
-    now = int(time.time())
+    now = int(time.time()) - int(late_s or 0)
     after = _bag_after_buy(before, qty, usd, now)
     held = after["qty"] if held is None else held
     ch = trackprefs.position_change("buy", qty=qty, usd=usd, held=held,
@@ -914,6 +916,18 @@ TIER_FIXTURES: list[Fixture] = [
                                       "created_ts": int(time.time())
                                       - 3 * DAY_S}),
           note="Signals box, market context"),
+    # The LARGEST card buy_card can build (review, 2026-10-21: no fixture
+    # built it, and it was 21 lines against a 20-line budget): a full BUY
+    # MORE with its 💡 note, a 5-row Wallet box, a 3-row Signals box, the
+    # 🧭 line and a late line.
+    _tier("tracked buy more tier · full, late, with its 💡 note",
+          lambda: tracked_add(state=OFF, scale=4.0, pos=_dca_pos(4.0),
+                              verdict=GOOD_ROW, raw=_full_raw(),
+                              market={"volume24h": 1_240_000.0,
+                                      "created_ts": int(time.time())
+                                      - 3 * DAY_S},
+                              late_s=2 * 3600),
+          note="the largest tiered card: TRADE_DETAIL's 22 lines"),
     _tier("tracked buy tier · dormant wallet at $700, lifted to detailed",
           lambda: tracked_buy(state=OFF, sol=round(700 / SOL_PX, 2),
                               usd=round(700 / SOL_PX, 2) * SOL_PX,

@@ -20,7 +20,8 @@ already read --
   * `signals`: optional stored facts -- `early_winners` (an early buyer in N
     excavated winners, `winner_buyers`), `realised_usd` + `trades` (a
     realised figure the caller read elsewhere), `dormant` (dormancy evidence
-    for THIS buy).
+    for THIS buy: the STORED verdict, `alerts._waking`), `shown` (what a
+    boxed card already prints, `SHOWN` -- left out of the reason).
 ONE caller today: the size-tiered tracked BUY card (`alerts.buy_card`, its
 🧠 / 🧭 line). The watch cards (`render.watch_alert`) are not tiered and do
 not read it (review, 2026-10-21: this said `ai/enrich` called it; nothing
@@ -73,6 +74,11 @@ WORDS = (GOOD, GOOD_LAPSED, POOR, NOT_A_TRADER, WATCH, TOO_EARLY)
 #: not RayTrack's record of the wallet (the card beside it may show its
 #: recorded trades and tracked buys).
 NOT_ASSESSED = "not assessed yet"
+#: The facts a boxed card can already print above its 🧭 line
+#: (`signals["shown"]`): the realised figure and the win rate (Record row),
+#: the 90-day form (Form), the roster label (Roster), the tracked buys
+#: (Calls) and the early-buyer count (Early).
+SHOWN = frozenset({"record", "wins", "form", "roster", "calls", "early"})
 
 #: The evidence rungs a record must reach before it is judged at all -- the
 #: worth-watching floor (`wallet_roster.WATCH_FLOOR`), read from the ladder
@@ -246,15 +252,33 @@ def _reason(*bits) -> str | None:
 
 def potential(verdict_row: dict | None, calls: dict | None = None,
               signals: dict | None = None) -> tuple[str, str | None]:
-    """(word, reason) -- see the module docstring for the order. PURE."""
+    """(word, reason) -- see the module docstring for the order. PURE.
+
+    `signals["shown"]` names the facts a boxed card already PRINTS above
+    the 🧭 line (`SHOWN`, decided by `alerts._box_facts` from the rows it
+    shows): the reason then leaves them out and keeps the word plus what
+    the box does not say -- or the word alone (review, 2026-10-21: "Record
+    +$42.6k realised · 61% of 44 won" sat directly above "🧭 Good wallet —
+    proven · +$42.6k realised · 61% of 44 won"). It never changes the
+    WORD: what the card shows is not evidence."""
     v = verdict_row if isinstance(verdict_row, dict) else {}
     sig = signals if isinstance(signals, dict) else {}
+    shown = frozenset(sig.get("shown") or ())
+
+    def money(**kw):
+        return None if "record" in shown else _realised_words(v, **kw)
+
+    def wins():
+        return None if "wins" in shown else _win_words(v)
+
+    def called():
+        return [] if "calls" in shown else _calls_words(calls)
 
     # 1. Good wallets. `roster_label` is set only for a member MEETING the
     # rule (`for_alert`); a lapsed member keeps its place with a warning.
     if v.get("roster_label"):
-        return GOOD, _reason(_label(v["roster_label"]), _realised_words(v),
-                             _win_words(v))
+        return GOOD, _reason(None if "roster" in shown
+                             else _label(v["roster_label"]), money(), wins())
     if v.get("roster_lapsed_at") is not None:
         return GOOD_LAPSED, _reason(v.get("roster_lapsed_why")
                                     or "no longer meets the rule")
@@ -269,32 +293,36 @@ def potential(verdict_row: dict | None, calls: dict | None = None,
         have = _wr._list(v.get("concerns"))
         concerns = [c for c in _wq.DO_NOT_FOLLOW_CONCERNS
                     if c in have and c != "POOR"]
-        money = [_realised_words(v), _win_words(v)]
-        if not any(money):
+        cols = [_realised_words(v), _win_words(v)]
+        if any(cols):
+            said = [money(), wins()]
+        else:
             # The follow verdict's own sentence carries the money when the
             # row's columns do not: "poor: lifetime realised -$2.1K over 31
-            # positions" -> its clause after the concern word.
+            # positions" -> its clause after the concern word. (No column,
+            # no Record row: the box cannot have shown it.)
             why = str(v.get("follow_why") or "")
-            money = [why.split(": ", 1)[1] if ": " in why else why or None]
-        return POOR, _reason([c.lower() for c in concerns], money)
+            said = [why.split(": ", 1)[1] if ": " in why else why or None]
+        return POOR, _reason([c.lower() for c in concerns], said)
 
     # 3. Worth watching -- `watch_sql`'s rule over the stored row.
     realised = _num(v.get("realised_usd"))
     if v and _measured(v) and realised is not None and realised > 0 \
             and not _wr.veto(v):
-        return WATCH, _reason(_realised_words(v), _win_words(v),
-                              _calls_words(calls), _quiet_record(v, sig))
+        return WATCH, _reason(money(), wins(), called(),
+                              _quiet_record(v, sig))
 
     # 4. Thin history: too early, and what IS known, each only when stored.
     if not v or not _measured(v) or _not_yet(v):
-        lean = [_quiet_record(v, sig), *_calls_words(calls)]
+        lean = [_quiet_record(v, sig), *called()]
         early = int(_num(sig.get("early_winners")) or 0)
-        if early > 0:
+        if early > 0 and "early" not in shown:
             lean.append(f"early buyer in {early} winner"
                         f"{'' if early == 1 else 's'}")
-        mine = _realised_words(v, lead=True) if v else None
+        had = _realised_words(v, lead=True) if v else None
+        mine = money(lead=True) if v else None
         lean.append(mine)
-        if not mine:
+        if not had:
             money = _signed(sig.get("realised_usd"))
             n = int(_num(sig.get("trades")) or 0)
             if money:
@@ -311,9 +339,13 @@ def potential(verdict_row: dict | None, calls: dict | None = None,
             lean.append(NOT_ASSESSED)
         elif not mine:
             n = v.get("graded_positions")
-            lean.append(f"{int(n)} closed trade{'' if int(n) == 1 else 's'} "
-                        f"so far" if isinstance(n, (int, float)) and n
-                        else "no closed trade on record yet")
+            if isinstance(n, (int, float)) and n:
+                lean.append(f"{int(n)} closed trade{'' if int(n) == 1 else 's'}"
+                            f" so far")
+            elif not had:
+                # Only when the record has NO realised figure: beside a
+                # Record row's "+$420 realised" it would contradict the box.
+                lean.append("no closed trade on record yet")
         return TOO_EARLY, _reason(lean)
 
     # 5. The record's own word, with its why.
@@ -328,7 +360,8 @@ def potential(verdict_row: dict | None, calls: dict | None = None,
     # "Proven dormant" already says the lifetime the quiet clause would.
     quiet = None if j.get("state") == _wr.GOOD else _quiet_record(v, sig)
     return word, _reason(
-        quiet, _realised_words(v), _win_words(v),
+        quiet, money(), wins(),
         f"recent form {form.lower()}" if form in ("STRONG", "GOOD", "FLAT",
-                                                  "WEAK") else None,
-        _calls_words(calls))
+                                                  "WEAK")
+        and "form" not in shown else None,
+        called())

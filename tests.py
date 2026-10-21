@@ -5264,7 +5264,7 @@ def test_a_tracked_buy_reads_like_the_owners_reference_with_venue_and_upnl_only_
                         lines[0].endswith(">$ABC</a> on Pumpswap")),
               (True, True))
         check("the standard card's 🧠 line: too early, never bad",
-              "🧠 Too early to judge · no record in RayTrack yet" in seen, True)
+              "🧠 Too early to judge · not assessed yet" in seen, True)
         check("nothing assessed is no quality word at all",
               (lines[1].startswith("👤 "), " · " in lines[1]), (True, False))
         check("the sentence: what it paid, what it got, at what price",
@@ -82666,18 +82666,11 @@ def test_owner_one_size_decider_tiers_every_card_by_its_known_size():
            T(9_000, floor=True, dormant=True)],
           ["detailed"] * 4)
     check("dormancy never lowers a tier", T(25_000, dormant=True), "full")
-    check("a room's own bars use the same decider",
-          [T(150, bars=(100, 200, 300)), T(250, bars=(100, 200, 300)),
-           T(300, bars=(100, 200, 300))], ["standard", "detailed", "full"])
-    check("malformed bars never move a card off its size",
-          [T(600, bars=(300, 200, 100)), T(600, bars=("a", 1, 2)),
-           T(600, bars=(0, 1, 2)), T(600, bars=(1, 2))],
-          ["standard"] * 4)
-    # Owner, 2026-10-21: "If I tick the box it does as directed if I dont
-    # tick, it just doesn't" -- unticked is today's card, dormant or not.
-    check("unticked: compact whatever the size or dormancy",
-          [T(9_000, enabled=False), T(None, dormant=True, enabled=False),
-           T(150, bars=(100, 200, 300), enabled=False)], ["compact"] * 3)
+    # CHANGED (review, 2026-10-21): `bars=` / `enabled=` claimed a room
+    # setting no caller passes and no room has (the "tick the box" quote
+    # was the Track modal's, .493) -- removed, not documented around.
+    check("no room setting the decider does not have",
+          list(inspect.signature(T).parameters), ["usd", "floor", "dormant"])
     check("ai/tiers.BIG_BUY_USD IS the full card's bar",
           tiers.BIG_BUY_USD is ck.SIZE_FULL, True)
     src = inspect.getsource(tiers)
@@ -82740,10 +82733,15 @@ def test_owner_size_tiered_budgets_are_measured_by_every_checker():
               {"trade_detail", "detail"} <= set(ck.BUDGETS)
               and ck.BUDGETS["trade_detail"] is ck.TRADE_DETAIL
               and ck.BUDGETS["detail"] is ck.DETAIL, True)
+        # CHANGED (review, 2026-10-21): TRADE_DETAIL is 22 lines -- the
+        # largest card buy_card builds (a full BUY MORE with 💡, 5 + 3 box
+        # rows and a late line) is 21, and 20 logged a breach on it. The
+        # fixture "tracked buy more tier · full, late, with its 💡 note"
+        # measures it.
         check("the spec's numbers, and no fold on an alert",
               [(b.lines, b.chars, b.quotes, b.folds, b.exact)
                for b in (ck.TRADE_DETAIL, ck.DETAIL)],
-              [(20, 1500, 2, 0, False), (20, 1500, 3, 0, False)])
+              [(22, 1500, 2, 0, False), (20, 1500, 3, 0, False)])
         check("the section labels are known row labels",
               {"Record", "Form", "Roster", "Activity", "Token", "Calls",
                "Funded", "Age", "Silent", "Linked", "Early", "Worth"}
@@ -82975,11 +82973,13 @@ def test_owner_potential_verdict_is_honest_on_thin_history():
              "recent_form": "WEAK"}),
     }
     check("each branch, in the spec's order", cases, {
-        "no row": ("Too early to judge", "no record in RayTrack yet"),
+        # CHANGED (review, 2026-10-21): no verdict row is "not assessed
+        # yet" -- the card beside it shows RayTrack's own records, so "no
+        # record in RayTrack yet" contradicted the same card.
+        "no row": ("Too early to judge", "not assessed yet"),
         "no row, calls and an early win": (
             "Too early to judge", "3 of 4 tracked buys reached 2x · median "
-            "peak 2.1x · early buyer in 2 winners · no record in RayTrack "
-            "yet"),
+            "peak 2.1x · early buyer in 2 winners · not assessed yet"),
         "thin, realised": ("Too early to judge",
                            "realised +$420 on 3 closed trades"),
         "thin, nothing stored": ("Too early to judge",
@@ -83018,7 +83018,7 @@ def test_owner_potential_verdict_is_honest_on_thin_history():
                                    "median_peak": 2.4})
     check("too few priced buys to judge: the count, not the median",
           calls_few, ("Too early to judge", "1 of 2 tracked buys reached 2x"
-                      " · no record in RayTrack yet"))
+                      " · not assessed yet"))
     words = [w for w, _ in cases.values()] + [r or "" for _, r in
                                               cases.values()]
     check("card-ready: no CAPS word, no ASCII minus, no score",
@@ -83253,10 +83253,14 @@ def test_owner_tracked_buy_cards_grow_with_the_size_they_know():
            "Calls <b>3 tracked buys</b> · 2 reached 2x" in d,
            "Activity <b>last recorded trade 5h before this buy</b>" in d),
           (True, 1, False, True, True, True, True, True))
+    # CHANGED (review, 2026-10-21): the 🧭 reason leaves out what the box
+    # shows -- the Roster row's "proven", the Record row's money and win
+    # rate -- so this good wallet's line is its word alone.
     check("and ONE 🧭 verdict, the last line before the foot",
-          (len(verdict), lines[verdict[0]].startswith("🧭 Good wallet — ")
-           if verdict else None, lines[verdict[0] + 1] if verdict else None,
-           ck.violations(d, ck.TRADE_DETAIL)), (1, True, "", []))
+          (len(verdict), lines[verdict[0]] if verdict else None,
+           lines[verdict[0] + 1] if verdict else None,
+           ck.violations(d, ck.TRADE_DETAIL)),
+          (1, "🧭 Good wallet", "", []))
     check("$5k+: the market context on 📊 and a Signals box",
           (f.startswith("🟢 <b>BUY $7.5k</b> · "),
            "token 3d old" in f, "24h vol $1.2M" in f,
@@ -83492,9 +83496,15 @@ def test_owner_dormant_tracked_buy_is_handled_with_care():
            "<blockquote><b>Wallet</b>" in card), (True, True))
     check("its box LEADS with the silence against its own rhythm, verified",
           box[0], "Silent <b>45d</b> · usually 3d · dormancy verified")
-    check("the verdict names the lifetime it was proven over",
-          [ln for ln in card.split("\n") if ln.startswith("🧭 ")],
-          ["🧭 Good wallet — proven dormant · +$42.6k realised"])
+    # CHANGED (review, 2026-10-21): the 🧭 reason drops what the box above
+    # it shows -- the Roster row says "proven dormant" and the Record row
+    # "+$42.6k realised" -- so the line is the word alone.
+    from audit import cardkit as _ck
+    check("the verdict says only what the box does not",
+          ([ln for ln in card.split("\n") if ln.startswith("🧭 ")],
+           "Roster on Good wallets · proven dormant" in _ck.visible(card),
+           "Record +$42.6k realised" in _ck.visible(card)),
+          (["🧭 Good wallet"], True, True))
     check("never a claim about trading during the gap",
           any(w in card for w in ("during the gap", "no trade", "not dormant")),
           False)
@@ -83532,7 +83542,7 @@ def test_owner_dormant_tracked_buy_is_handled_with_care():
 
 def test_owner_a_failed_read_is_never_a_finding_on_a_tiered_card():
     """The bigger cards say more only from what was READ: a verdict read
-    that failed is not "no record in RayTrack yet" (`for_alert` is
+    that failed is not "not assessed yet" (`for_alert` is
     `@safe({})`, so its failure looked exactly like no row --
     `alerts.read_verdict` asks the undecorated read); a brief read that
     failed is named and leaves its row OUT; a store that is not there reads

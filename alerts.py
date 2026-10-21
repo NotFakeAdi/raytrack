@@ -1228,50 +1228,45 @@ def _signal_rows(brief: dict | None) -> list:
 
 
 def _potential(v: dict | None, read_ok: bool, brief: dict | None,
-               dormant: bool) -> tuple:
+               dormant: bool, shown=()) -> tuple:
     """(word, reason): `wallet_potential.potential`, the ONE verdict, over
     the stored row, the wallet's tracked calls and its stored signals. A
     verdict read that FAILED is not "no record": the card says it was not
-    read, and judges nothing."""
+    read, and judges nothing. `shown` (`_box_facts`): what the card's boxes
+    already print, left out of the reason."""
     from services import wallet_potential as P
     if v is None and not read_ok:
         return "Not judged", "its stored record could not be read"
     b = brief or {}
     return P.potential(v, b.get("calls"),
                        {"early_winners": b.get("early_winners"),
-                        "dormant": dormant})
+                        "dormant": dormant, "shown": frozenset(shown)})
 
 
-def _unsaid(reason: str | None, rows) -> str | None:
-    """A boxed card's 🧭 reason less what the box above it already SHOWS
-    (`rows`, the rows the boxes print). Review, 2026-10-21: "Record +$42.6k
-    realised · 61% of 44 won" sat directly above "🧭 Good wallet — proven
-    · +$42.6k realised · 61% of 44 won" -- the 🧠 line was dropped from
-    these tiers for exactly that repetition.
-
-    A part goes when a shown row carries it word for word (case aside:
-    "early buyer in 2 winners" is the `Early` row); the tracked-buy count
-    ("5 of 9 tracked buys reached 2x") when a Calls row is shown, and
-    "recent form weak" when the Form row leads with "weak over 90d" -- the
-    same fact in the box's words. The word itself always stays: nothing
-    left is the word alone."""
-    seen = [kit.visible(r).lower() for r in rows if r]
-    if not reason or not seen:
-        return reason
-    calls = any(s.startswith("calls ") for s in seen)
-    keep = []
-    for part in str(reason).split(" · "):
-        p = part.strip().lower()
-        if not p or any(p in s for s in seen):
-            continue
-        if calls and p.endswith("reached 2x"):
-            continue
-        if p.startswith("recent form ") and any(
-                s.startswith(f"form {p[len('recent form '):]} over")
-                for s in seen):
-            continue
-        keep.append(part.strip())
-    return " · ".join(keep) or None
+def _box_facts(rows) -> frozenset:
+    """Which of `wallet_potential.SHOWN` the boxes PRINT, read off the rows
+    actually shown (after the SECTION_ROWS cut and each row's width): a
+    Record row is the realised figure, and the win rate only when its
+    "won" tail fitted; Form, Calls and Early by their label; Roster only
+    with its label tail (`on Good wallets · proven`). The 🧭 reason then
+    leaves those out (review, 2026-10-21: "Record +$42.6k realised · 61%
+    of 44 won" sat directly above "🧭 Good wallet — proven · +$42.6k
+    realised · 61% of 44 won") -- the 🧠 line was dropped from these tiers
+    for exactly that repetition."""
+    out = set()
+    for r in rows:
+        s = kit.visible(r) if r else ""
+        label = s.split(" ", 1)[0].lower()
+        if label == "record":
+            out.add("record")
+            if " won" in s:
+                out.add("wins")
+        elif label == "roster":
+            if " · " in s:
+                out.add("roster")
+        elif label in ("form", "calls", "early"):
+            out.add(label)
+    return frozenset(out)
 
 
 def _brain_line(word: str, reason: str | None) -> str:
@@ -1385,11 +1380,11 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         # silence agrees (`_waking`) -- never from RayTrack's own record of
         # trades alone, which has holes.
         waking = _waking(v, brief)
-        word, reason = _potential(v, read_ok, brief, waking)
         if not big:
             # Standard: the judgement as ONE body line from the row already
             # read -- no box, no new read. A failed verdict read is no line:
             # "no record yet" would be a finding made from our own failure.
+            word, reason = _potential(v, read_ok, brief, waking)
             if v is not None or read_ok:
                 body.append(_brain_line(word, reason))
         else:
@@ -1409,7 +1404,10 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
                 sig_rows = _signal_rows(brief)[:4][:kit.SECTION_ROWS]
                 shown += sig_rows
                 sections.append(kit.detail_section("Signals", *sig_rows))
-            verdict_html = kit.verdict_line(word, _unsaid(reason, shown))
+            # The judgement says what the boxes do NOT (`_box_facts`).
+            word, reason = _potential(v, read_ok, brief, waking,
+                                      shown=_box_facts(shown))
+            verdict_html = kit.verdict_line(word, reason)
     # Line 1 carries the buy's size once it earns a bigger card ("🟢 BUY
     # $1.1k · $BOCCA") -- a known total only: an unpriced buy or a floor is
     # never a figure there.

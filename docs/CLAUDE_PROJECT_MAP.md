@@ -29,6 +29,7 @@ backticks exists.
 | `audit/evm.py`, `audit/evm_record.py` | Base and Ethereum: RPC, Blockscout, swap logs, EVM trading record |
 | `audit/chains.py` | Chain registry and per-chain capabilities (`EVM_CHAINS` vs `EVM_WATCHABLE`) |
 | `audit/market.py` | Market data: `market_for` = DexScreener, then Jupiter, then GeckoTerminal. Use it, not `get_market` |
+| `audit/gecko.py` | Every GeckoTerminal GET: the public host, then CoinGecko onchain with `COINGECKO_API_KEY(S)` on its 429 |
 | `audit/gmgn.py` | GMGN trading records (Solana) |
 | `audit/store.py`, `data/cache.py` | In-process caches, and the durable TTL cache that survives redeploys |
 | `enrich.py`, `holders.py` | Token metadata via Helius, holder counts |

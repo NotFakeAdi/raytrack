@@ -35,7 +35,7 @@ this table.
 |---|---|---|
 | Zerion (`ZERION_API_KEY`) | Portfolio, positions, and CLASSIFIED transactions with a USD value at the time on each transfer, on solana, ethereum, base, binance-smart-chain and robinhood | Demo tier: **1 req/s and 300 req/day per org** (`ratelimit-org-day-limit`), so it is kept for explicit investigations and has a reserve of 40 |
 | Alchemy (`ALCHEMY_API_KEY`) | Portfolio Data API on eth, base, bnb and solana (priced), and the Prices API (hourly SOL/ETH, 200+ days back) | RPC is enabled for eth-mainnet only; base, bnb, solana and robinhood return 403 "not enabled for this app" until they are ticked in the Alchemy dashboard |
-| CoinGecko (`COINGECKO_API_KEY`, demo) | `market_chart/range`, hourly up to 90 days | Anything older than 365 days (401). Used ONLY as the native-price-history fallback |
+| CoinGecko (`COINGECKO_API_KEY`, demo) | `market_chart/range`, hourly up to 90 days | Anything older than 365 days (401). The native-price-history fallback here; the same keys also answer GeckoTerminal's 429s through `/onchain` (`audit/gecko.py`, `market-data.md`) |
 | Etherscan V2 (`ETHERSCAN_API_KEY`, else `BSCSCAN_API_KEY`) | Ethereum (1) and Robinhood (4663) on the free plan; `getcontractcreation` | Base (8453) and BNB (56) answer "Free API access is not supported". The V1 bscscan host is dead |
 | Solscan (`SOLSCAN_API_KEY`) | The key authenticates | EVERY Pro v2 account and token endpoint answers 401 "upgrade your api key level", and the legacy hosts are 404. It is wired as the Solana SECONDARY and reports UNSUPPORTED on this plan. Its normalisation has only been tested against fixtures |
 

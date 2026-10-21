@@ -85716,7 +85716,20 @@ def _scoreboard_seed():
             ("e4", W1, 1, {"cost_usd": None, "samples": 0})):
         EO.upsert({"chain": "solana", "wallet": wallet, "token": tok, "entry_tx": tx,
                    "entry_ts": now - int(days * 86400), "state": "HOLDING", **row})
+        # Each was carded: only a buy the bot SENT a card for is an alert.
+        _scoreboard_card(wallet, tok, tx, now - int(days * 86400) + 5)
     return now, W1, W2
+
+
+def _scoreboard_card(wallet, token, tx, at, state="SENT", kind="buy"):
+    """A tracked buy card through `tracked_alerts.claim` / `settle` (the
+    writers `alerts.deliver` uses), created at `at`."""
+    from data import tracked_alerts as TA
+    rid = TA.claim("solana", token, wallet, kind, f"{kind}:{tx}:{wallet}", -1001,
+                   created_at=at, tx_hash=tx)
+    TA.settle(rid, state, message_id=(7000 + rid if state == TA.SENT else None),
+              why=(None if state == TA.SENT else "under the room's bar"))
+    return rid
 
 
 @_restores_admin_env

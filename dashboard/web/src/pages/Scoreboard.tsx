@@ -9,10 +9,12 @@
 //
 // WHERE IT COMES FROM (services/scoreboard.py): STORED outcomes only -- a
 // watch alert's best MEASURED horizon (`repo.measured_sql()`, so a refused
-// baseline is never a measurement) and a tracked buy's sampled peak since
-// its own entry (a fill that is not credible has none). Built in a daemon
-// thread every 30 minutes; the GET copies the table out. Nothing here
-// calls a provider.
+// baseline is never a measurement) and the sampled peak of a tracked buy
+// the bot SENT a card for, since its own entry (a fill that is not
+// credible has none). A wallet's signals are every alert that NAMED it,
+// not only the largest buyer. Rebuilt on the first read after 30 minutes
+// (in a daemon thread behind that read); the GET copies the table out.
+// Nothing here calls a provider.
 //
 // HONEST FIGURES: a peak is "at least" (the best of what was sampled), so
 // every multiple is "≥". A rate is over the MEASURED signals and says how
@@ -65,9 +67,9 @@ interface Win {
   totals: Rates;
   sources: { watch: Rates; tracked: Rates };
   types: TypeRow[];
-  sizes: { tiers: SizeRow[]; unsized: number; unsized_measured: number };
+  sizes: { tiers: SizeRow[]; unsized: number; unsized_measured: number; unread: number };
   wallets: { best: WalletRow[]; worst: WalletRow[]; ranked: number; unranked: number;
-             min_measured: number };
+             min_measured: number; best_of: number; weak_of: number };
   buckets: Bucket[];
 }
 interface BoardData {
@@ -80,9 +82,17 @@ interface BoardData {
   error: string | null;
   why_words: Record<string, string>;
   windows?: Record<string, Win>;
+  read?: { caps: string[] };
   good_known?: boolean;
   good_error?: string | null;
 }
+
+/** Which read reached its row cap, in words (`scoreboard.build`'s caps). */
+const CAP_WORDS: Record<string, string> = {
+  alerts: "watch alerts",
+  alert_wallets: "the wallets the alerts named",
+  entries: "tracked buys",
+};
 
 /** A share as the board prints it: one decimal under 10%, whole above. */
 function share(v: number): string {
@@ -192,7 +202,7 @@ function Sources({ w }: { w: Win }) {
   return (
     <div className="scb-sources">
       {line("Watch alerts", w.sources.watch)}
-      {line("Tracked buys", w.sources.tracked)}
+      {line("Tracked buy cards", w.sources.tracked)}
       <span className="scb-src-note">Peaks are at least: the best of what was sampled.</span>
     </div>
   );
@@ -216,7 +226,16 @@ function OverTime({ w }: { w: Win }) {
     if (!b) return "";
     const span = w.unit === "day" ? day(b.start) : `${day(b.start)} – ${day(b.end - 1)}`;
     if (!b.measured) {
-      return `${span}: nothing measured${b.signals ? ` (${b.signals} signals, none measured yet)` : ""}`;
+      if (w.capped_from && b.end <= w.capped_from) {
+        return `${span}: not counted -- older than the read's row cap`;
+      }
+      // Only a signal still being measured is "yet": an old period's
+      // unmeasured signals never will be (the review).
+      const parts = [
+        b.pending ? `${num(b.pending)} still being measured` : "",
+        b.unmeasured ? `${num(b.unmeasured)} could not be measured` : "",
+      ].filter(Boolean);
+      return `${span}: nothing measured${parts.length ? ` (${num(b.signals)} signals: ${parts.join(", ")})` : ""}`;
     }
     return `${span}${b.partial ? " (part of a week)" : ""}: ${b.hits["2"]} of ${b.measured} reached 2x, `
       + `${b.hits["5"]} 5x, ${b.hits["10"]} 10x${b.small ? " · a small sample" : ""}`;
@@ -347,6 +366,7 @@ function BySize({ w }: { w: Win }) {
       <p className="scb-foot">
         Size is the alert&apos;s buy, and a tracked buy&apos;s entry cost (laddered buys added).
         {w.sizes.unsized > 0 && ` ${num(w.sizes.unsized)} signal${w.sizes.unsized === 1 ? " had" : "s had"} no priced size and sit in no tier.`}
+        {w.sizes.unread > 0 && ` ${num(w.sizes.unread)} signal${w.sizes.unread === 1 ? "'s size was" : "s' sizes were"} not read (the wallet read's row cap).`}
       </p>
     </section>
   );
@@ -386,7 +406,19 @@ function WalletRows({ rows, start }: { rows: WalletRow[]; start: number }) {
   );
 }
 
-function Wallets({ w }: { w: Win }) {
+/** The roster could not be read: no wallet here can be called Good, and
+ *  that is unknown -- never the same picture as "not on the roster". */
+function RosterUnread({ known }: { known: boolean | undefined }) {
+  if (known !== false) return null;
+  return (
+    <p className="scb-roster-unread" role="note">
+      <Icon name="alert" size={14} /> The good-wallet roster could not be read, so no
+      wallet below is marked Good. That is unknown, not &quot;not good&quot;.
+    </p>
+  );
+}
+
+function Wallets({ w, goodKnown }: { w: Win; goodKnown: boolean | undefined }) {
   const ws = w.wallets;
   if (!ws.ranked) {
     return (
@@ -399,26 +431,34 @@ function Wallets({ w }: { w: Win }) {
       </section>
     );
   }
+  // Best is the strong or mixed records, weakest the weak ones -- never
+  // one ranking cut in half (the review: an 18% "weak" wallet was Best #8).
   return (
     <>
+      <RosterUnread known={goodKnown} />
       <section className="card">
         <div className="card-head">
           <h2 className="card-title"><Icon name="trophy" size={16} /> Best wallets</h2>
+          <span className="card-actions muted small">strong or mixed record</span>
         </div>
-        <WalletRows rows={ws.best} start={1} />
+        {ws.best.length > 0 ? <WalletRows rows={ws.best} start={1} />
+          : <p className="muted small">No ranked wallet has a strong or mixed record in this window.</p>}
       </section>
       {ws.worst.length > 0 && (
         <section className="card">
           <div className="card-head">
             <h2 className="card-title">Weakest wallets</h2>
+            <span className="card-actions muted small">weak record, weakest first</span>
           </div>
           <WalletRows rows={ws.worst} start={1} />
         </section>
       )}
       <p className="scb-foot scb-side-foot">
-        Ranked by how often a wallet&apos;s signals -- the alerts that named it and its own
-        tracked buys -- reached 2x, among the {num(ws.ranked)} with {ws.min_measured}+
-        measured{ws.unranked ? `; ${num(ws.unranked)} have fewer and are not ranked` : ""}.
+        Ranked by how often a wallet&apos;s signals -- every alert that named it, not only
+        its largest buyer, and its own carded tracked buys -- reached 2x, among the{" "}
+        {num(ws.ranked)} with {ws.min_measured}+ measured: {num(ws.best_of)} strong or
+        mixed, {num(ws.weak_of)} weak
+        {ws.unranked ? `; ${num(ws.unranked)} have fewer and are not ranked` : ""}.
       </p>
     </>
   );
@@ -453,12 +493,14 @@ export default function Scoreboard() {
         note={
           <>
             A signal is a watch alert (its best measured horizon against its own
-            trigger price) or a tracked buy (its best stored price since the
-            wallet&apos;s entry). A peak is the best of what was sampled, so it is
-            at least that. Rates are over measured signals only; a signal still
-            being measured, or one that cannot be (no price at the alert, a refused
-            baseline, an unpriced or implausible fill), is counted and never a miss.
-            Rebuilt every 30 minutes from stored outcomes.
+            trigger price) or a tracked buy the bot sent a card for (its best
+            stored price since the wallet&apos;s entry). A peak is the best of what
+            was sampled, so it is at least that. Rates are over measured signals
+            only; a signal still being measured, or one that cannot be (no price at
+            the alert, a refused baseline, a reading that could not be compared, an
+            unpriced or implausible fill, a buy never priced while it was followed),
+            is counted and never a miss. Built from stored outcomes, and rebuilt on
+            the first read after 30 minutes.
           </>
         }
         meta={<Freshly state={live.state} updatedAt={live.updatedAt}
@@ -470,7 +512,8 @@ export default function Scoreboard() {
         {board?.built_at && (
           <span className="scb-built">
             <Icon name="clock" size={14} /> Built {hhmm(board.built_at)} ({ago(board.built_at)} ago)
-            {board.building ? " · rebuilding now" : board.next_at ? ` · next after ${hhmm(board.next_at)}` : ""}
+            {board.building ? " · rebuilding now"
+              : board.next_at ? ` · a read after ${hhmm(board.next_at)} rebuilds it` : ""}
           </span>
         )}
       </div>
@@ -516,7 +559,7 @@ export default function Scoreboard() {
                 <PartialBlock title="Only the newest signals are counted"
                               read={[`signals since ${day(w.capped_from)}`]}
                               failed={[`signals between ${day(w.since)} and ${day(w.capped_from)}`]}
-                              note="The read stops at its row cap; the rates are over the newest signals only." />
+                              note={`The read of ${(d.read?.caps ?? []).map((c) => CAP_WORDS[c] ?? c).join(" and ") || "signals"} stopped at its row cap; every figure here is over the signals since ${day(w.capped_from)} only.`} />
               )}
               <Board w={w} words={d.why_words} />
               <Sources w={w} />
@@ -527,7 +570,7 @@ export default function Scoreboard() {
                   <BySize w={w} />
                 </div>
                 <aside className="scb-aside">
-                  <Wallets w={w} />
+                  <Wallets w={w} goodKnown={d.good_known} />
                 </aside>
               </div>
             </>

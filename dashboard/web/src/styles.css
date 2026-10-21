@@ -5666,6 +5666,11 @@ html[data-theme-switching] *::after { transition: none !important; }
 .scb-aside > .card { margin-bottom: 0; }
 .scb-foot { margin: var(--sp-3) 0 0; font-size: var(--fs-xs); line-height: var(--lh-base); color: var(--muted); }
 .scb-side-foot { margin: 0; padding: 0 var(--sp-2); }
+/* The roster could not be read: said once above the wallet lists. */
+.scb-roster-unread { display: flex; align-items: flex-start; gap: var(--sp-1h); margin: 0;
+  padding: var(--sp-2) var(--sp-3); border: 1px solid var(--warn-line); border-radius: var(--r-md);
+  background: var(--warn-soft); color: var(--warn); font-size: var(--fs-sm); line-height: var(--lh-base); }
+.scb-roster-unread > svg { flex: none; margin-top: 2px; }
 .scb-legend { margin-left: auto; display: inline-flex; align-items: center; gap: var(--sp-3);
   font-size: var(--fs-sm); color: var(--muted); }
 .scb-legend > span { display: inline-flex; align-items: center; gap: var(--sp-1h); }

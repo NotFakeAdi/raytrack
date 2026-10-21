@@ -1322,3 +1322,33 @@ any, or it took profits, or transferred".
   (`kinds_on`, limited to what is offered) and the Track modal pre-fills
   from it -- pre-filled from the raw `alerts_on`, saving an old list for a
   rename turned its follow-ups off.
+
+### The Pulse: the dashboard's live feed (`services/pulse.py`, 2026-10-21)
+
+An in-memory ring (`RING_MAX` 500, a `deque`) of what the bot ALREADY did,
+read by GET `/admin/api/pulse` and the stream `/admin/api/pulse/stream`
+(`dashboard/routes_pulse.py`, newline-delimited JSON, Bearer header only).
+- **`publish` is an O(1) append that reads, writes and awaits nothing and
+  never raises** (the 2026-10-21 outage came from store work on a hot
+  path). It is called ONLY after a send landed, each through a wrapped hook
+  that swallows everything: `alerts.deliver` (a tracked card, once per card
+  however many rooms; a crowd card is NOT published there), `app._pulse_watch`
+  on all three watch send paths after `datarecord.watch_alert`,
+  `app._pulse_crowd` when the home copy reached a room or a room's own
+  confluence card landed (a later room MERGES into the shown event), and
+  `tracked_outcomes._pulse_rung` after a rung reply landed. A dormant wake
+  is a watch hit whose labels carry `dormant_7d` / `dormant_10d`.
+- **Every read is in the GET's worker thread** (`asyncio.to_thread`):
+  `warm_up` once per process (the record of the day before boot, two
+  newest-first LIMITed reads, "at least" when cut), `good_set` (the roster,
+  cached `GOOD_TTL_S`; unreadable = None, never "nobody is good"), and
+  `_fold` -- ONE batched `repo.latest_snapshots` (called through
+  `__wrapped__` so a failed read is SAID, not the @safe `{}` that would read
+  as "no price since"). The stream reads nothing: it presents with the
+  CACHED roster set.
+- **`present` is the ONE wording** (category, tier, title, subtitle) for
+  live and record events; `CATS` is the page's segment vocabulary. An
+  outcome is a number only when both prices are known and the stored one is
+  NEWER than the event; a rung's is "since entry" (the wallet's fill),
+  everything else "since" the alert's price. "Today" is the viewer's day
+  (`tz`), and a ring that cannot cover it says "since hh:mm".

@@ -56,6 +56,23 @@ cd dashboard/web && npm run build   # tsc -b && vite build
 | `src/components/WalletQuality.tsx` | The quality engine's verdicts as separate chips, each with its WHY. Never one score |
 | `src/lib/motion.ts` | `useReveal` (one IntersectionObserver, plus the on-screen safety net), `useScrollFade`, `useSwap` (a Tabs / Segmented / ChainTabs / workspace strip whose VALUE changed: the lit marker glides as a three-slice `.glide` ghost -- caps translate, the middle scales x, so no edge stretches -- and what the strip controls -- the content after it in its flow container, never past a `.panel` -- fades in by opacity once it has LANDED: a follower showing `.skel`/`.skel-row`/`.fresh.loading` is waited for, or the fade plays on the placeholder and the rows snap in; read from the DOM, so pages need no edit; a hand-written `.tabs` gets the same from ONE click listener, a hook's strip is `data-swap`), `usePresence` (an overlay stays mounted `EXIT_MS` with `data-closing` so it can leave: the quick view, palette, Columns -- whose page room `data-cols-open` follows `mounted`, focus handed back first -- search, admin, events, nickname, More, the `useAnchorPopover` row menus; one `pop-out` rule, no press while leaving), `useLeave` (the same for a modal its OPENER mounts: Track, the roster dialog -- both refuse a submit while leaving -- and Confirm's armed row), `motionMs`/`motionEase` (script motion reads the CSS tokens), and the reduced-motion switch. Charts (`lib/charts.tsx`) move on a DATA change only: bars by FLIP from the sizes they computed, a line by a faded redraw; never `Spark` |
 | `src/lib/toast.tsx` | `toast.ok(msg)` / `toast.err(msg)`: ONE aria-live region (`<Toaster />`, mounted once in the shell outside `main`). The shared `Action` reports there too, because `onDone` often reloads away the row its inline "done" sat on |
+| `src/components/Live.tsx` | The live kit's pieces: `Ticker` (a figure counts to its new value), `Flash` (one flash when a value MOVES, never on mount), `LiveDot` (the connection light). The motion is `motion.ts`'s `useTicker` / `useFlash` / `useArrivals` on `--dur-tick` / `--dur-flash`; reduced motion jumps, never flashes or slides |
+| `src/lib/pulse.ts` | The Pulse's stream: `fetch` + the Bearer header read as newline-delimited JSON, NEVER an EventSource (it cannot send a header, so it would need the token in the URL). Reconnects with `after=` the last id; three silent beats = dead. The chime and desktop notification are OFF until pressed, remembered in localStorage, top events published live only |
+
+**The Pulse is the landing page after login (owner, 2026-10-21: "I dont
+think the website will look lively").** `App.tsx :: landOnPulse` sends a
+typed login at the index, and the FIRST open of a tab holding a token, to
+`/admin/pulse`; a reload of the Command Centre stays on it (the flag is per
+tab, `raytrack.landed`), and a deeper link is never moved. The Command
+Centre is unchanged and one click away. The page is ONE feed (`pulse-feed`,
+a time rail of event rows: hh:mm, a category glyph in an outline of its hue,
+title + who + chain, the big money figure and the outcome chip), ONE
+`Segmented` whose options and counts are the server's `CATS`, a slim live
+strip, and two short side cards from the same read. One `useLive` at the
+active tier plus the stream; rows that ARRIVED after the first answer slide
+in (`useArrivals`), a filter change never replays them. An outcome is drawn
+only when the payload's `outcome.x` is a number; otherwise its `why`, in
+words. Backend: `services/pulse.py` (`services.md`).
 
 **Every page but the Command Centre is its own chunk.** `main.tsx` declares
 each as `const X = lazy(() => import("./pages/X"));` -- the SAME identifier

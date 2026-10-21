@@ -16,7 +16,8 @@ import { useCallback } from "react";
 import { useUrlState } from "../lib/urlstate";
 import { useScrollFade, useSwap } from "../lib/motion";
 
-export type SegOption = [value: string, label: string, disabledWhy?: string];
+// The label may carry a count beside the word (the Pulse's segments).
+export type SegOption = [value: string, label: React.ReactNode, disabledWhy?: string];
 
 export function Segmented({
   label,

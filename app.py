@@ -630,6 +630,30 @@ async def _warm_sol_price() -> None:
         print("[sol price]", type(e).__name__)
 
 
+def _pulse_watch(hit: dict) -> None:
+    """The dashboard's live feed (`services/pulse.py`) for a watch card
+    Telegram ACCEPTED -- called on all three send paths right after
+    `datarecord.watch_alert`, once per room; the feed keeps one event per
+    sighting. An O(1) append of the hit the card was drawn from: no read,
+    no await, never raises."""
+    try:
+        from services import pulse
+        pulse.watch_hit(hit)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def _pulse_crowd(conf: dict, tok: dict, now: int) -> None:
+    """The live feed for a confluence / distribution card that went out
+    (the home copy reached a room, or a room's own card landed): one event
+    per token and window, a later room's card merged in. No read."""
+    try:
+        from services import pulse
+        pulse.crowd(conf, tok, now)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
 def _crowd_record(conf: dict, tok: dict) -> dict:
     """The measured fields a confluence row stores: the combined USD (None
     when nothing in it was priced -- never $0), the counts."""
@@ -778,6 +802,8 @@ async def _confluence(leg: dict) -> set:
             reached = set(got.get("reached") or ())
             cooling = set(got.get("cooling") or ())
             _record_home_crowd(home, got, mint, side, tok, now)
+            if reached:
+                _pulse_crowd(home, tok, now)
             if CF.member(home, wallet):
                 covered |= reached
 
@@ -821,6 +847,8 @@ async def _confluence(leg: dict) -> set:
                 members=ws, record=_crowd_record(conf, tok))
             if landed and CF.member(conf, wallet):
                 covered.add(to)
+            if landed:
+                _pulse_crowd(conf, tok, now)
             if landed and side == "buy":
                 _schedule(landed, mint, "confluence", tok, None, 0.0)
     except Exception as e:                                   # noqa: BLE001
@@ -2732,6 +2760,7 @@ async def followup_worker() -> None:
                                 note, chat_id=chat_id,
                                 message_id=(sent.get("result") or {}).get("message_id"),
                                 intel=extra)
+                            _pulse_watch(note)
                     except Exception as e:
                         print("[watch note]", type(e).__name__, e)
         except asyncio.CancelledError:
@@ -3062,6 +3091,7 @@ async def base_sweep() -> None:
                         hit, chat_id=chat_id,
                         message_id=(sent.get("result") or {}).get("message_id"),
                         intel=extra)
+                    _pulse_watch(hit)
             except Exception as e:
                 print("[base send]", type(e).__name__, e)
 
@@ -3107,6 +3137,7 @@ async def watch_buys(tx: dict) -> None:
                         hit, chat_id=chat_id,
                         message_id=(sent.get("result") or {}).get("message_id"),
                         intel=extra)
+                    _pulse_watch(hit)
             except Exception as e:
                 print("[watch send]", type(e).__name__, e)
 

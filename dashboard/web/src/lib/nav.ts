@@ -139,6 +139,15 @@ export const WORKSPACES: WorkspaceDef[] = [
 ];
 
 export const PAGES: PageDef[] = [
+  // THE PULSE (owner, 2026-10-21: "I dont think the website will look
+  // lively"): the landing page after login -- a live terminal feed of what
+  // the bot just did, each card with what the token did since. The Command
+  // Centre stays one click away, its original layout untouched.
+  { path: "pulse", title: "Pulse", icon: "pulse", group: "Home",
+    primary: true,
+    purpose: "What the bot just saw, live: dormant wakes, good-wallet buys, confluence and wins.",
+    keywords: ["pulse", "live", "feed", "stream", "terminal", "now", "dormant wake",
+               "good wallet buy", "confluence", "wins", "2x", "5x"] },
   { path: "", title: "Command Centre", icon: "home", group: "Home",
     primary: true,
     purpose: "What happened, what to look at, and whether anything is wrong.",

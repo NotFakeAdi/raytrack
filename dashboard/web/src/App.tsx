@@ -11,7 +11,7 @@
 // alone -- so a panel that throws takes down its page, never the terminal.
 
 import { Suspense, useEffect, useRef, useState } from "react";
-import { Link, Outlet, useLocation } from "react-router-dom";
+import { Link, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { api, checkToken, getToken, onUnauthorised, setToken,
          type TokenCheck } from "./lib/api";
 import { Loading, setExplorers } from "./lib/ui";
@@ -302,7 +302,30 @@ type Gate =
   | { state: "out"; message?: string }
   | { state: "in" };
 
+// THE LANDING PAGE (owner, 2026-10-21: "I dont think the website will look
+// lively"): a login at the index lands on the Pulse, the live feed; so does
+// the FIRST open of a tab that already holds a token. A reload of the
+// Command Centre stays on it (the flag is per tab), and any deeper link --
+// a path, a quick view -- is left exactly where it pointed. The Command
+// Centre itself is unchanged and one click away (the mark, the sidebar).
+const LANDED_KEY = "raytrack.landed";
+const PULSE = "/admin/pulse";
+
+function landOnPulse(pathname: string, search: string, typed: boolean): boolean {
+  if (!/^\/admin\/?$/.test(pathname) || search) return false;
+  try {
+    const before = sessionStorage.getItem(LANDED_KEY) === "1";
+    sessionStorage.setItem(LANDED_KEY, "1");
+    return typed || !before;
+  } catch {
+    return typed;
+  }
+}
+
 export default function App() {
+  const navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  const typedIn = useRef(false);
   // The dashboard mounts ONLY after the server has said yes (`in`). It used
   // to mount on whatever was typed and let every panel fail with 401 on its
   // own; a wrong or rotated token now stops at the gate with one message.
@@ -344,6 +367,17 @@ export default function App() {
     state: "out", message: STORED.invalid,
   })), []);
 
+  // Once the gate opens: the landing page (`landOnPulse` above). Read at
+  // the moment it opens, never again -- a later visit to the index is the
+  // Command Centre, as asked.
+  useEffect(() => {
+    if (gate.state !== "in") return;
+    const typed = typedIn.current;
+    typedIn.current = false;
+    if (landOnPulse(pathname, search, typed)) navigate(PULSE, { replace: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gate.state]);
+
   if (gate.state !== "in") {
     const stored = !!getToken();
     return (
@@ -379,6 +413,7 @@ export default function App() {
                   if (r === "ok") {
                     setToken(candidate);
                     setDraft("");
+                    typedIn.current = true;
                     setGate({ state: "in" });
                   } else {
                     setGate({ state: "out", message: TYPED[r] });

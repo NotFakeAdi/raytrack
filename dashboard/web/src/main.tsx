@@ -10,6 +10,7 @@ import App from "./App";
 // ops/qa.py opens pages/{element}.tsx and ops/routes.py parses the route
 // lines below, so a renamed binding would be a page QA cannot find.
 import Overview from "./pages/Overview";
+const Pulse = lazy(() => import("./pages/Pulse"));
 const Live = lazy(() => import("./pages/Live"));
 const Activity = lazy(() => import("./pages/Activity"));
 const Users = lazy(() => import("./pages/Users"));
@@ -97,6 +98,9 @@ const router = createBrowserRouter([
     errorElement: <RouteError />,
     children: [
       { index: true, element: <Overview /> },
+      // The landing page after login (App.tsx sends the first visit of a
+      // tab here); the Command Centre stays the index, one click away.
+      { path: "pulse", element: <Pulse /> },
       { path: "live", element: <Live /> },
       // Live Tokens was retired with the radar (2026-10-11); its tokens are
       // on the Watchboard. A loader redirect, not an element, so an old

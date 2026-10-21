@@ -69691,6 +69691,74 @@ def test_owner_a_moved_out_card_never_prices_a_bigger_holding_at_the_ledger_bags
           ("📊 Cost $1.1k" in whole, wd.get("cost_partial")), (True, None))
 
 
+def test_owner_a_sale_from_a_bigger_holding_never_says_its_multiple_on_the_ledger_bags_cost():
+    """Second review of the 2026-10-20 accuracy branch: the transfer card
+    said "Cost partly not on record" for a move out of a holding bigger
+    than the ledger's bag, while a SALE out of the same holding still said
+    "💸 Realised +$800 · 1.8x on $1.0k cost" -- the ledger's whole bag as
+    the sold part's cost. ONE rule (`alerts._holding_bigger`) through the
+    CALL (`app._on_leg` -> `sell_card` / `trade_record`): the ledger's
+    realised stays (the figure every surface shows) beside "cost partly not
+    on record", flagged on the record; a holding the ledger accounts for
+    keeps "Nx on $Y cost". The catch-up reads the balance only when no
+    later row of the pair is recorded, so a recorded buy after a move can
+    never pass for tokens from before tracking."""
+    import inspect
+    import json
+    import os
+    import alerts
+    import enrich
+    from audit import cardkit
+    from data import store as ds
+    from services import tracked_outcomes as TO
+    check("the catch-up's balance is the post-event one or unread",
+          ("if bag.get(\"last\") else None" in inspect.getsource(
+              TO._catch_up_transfer), alerts._holding_bigger(None, 1000.0,
+                                                              1000.0)),
+          (True, False))
+    rig = _conf_rig()
+    strict = os.environ.get("CARDKIT_STRICT")
+    os.environ["CARDKIT_STRICT"] = "1"
+    big, fit = "BigHld" + "b" * 38, "FitHld" + "f" * 38
+    held = {big: 1000.0, fit: 1000.0}
+
+    async def holdings(client, wallet, mint, slot=None):
+        return held.get(mint)
+    try:
+        enrich.holdings = holdings
+        w = _conf_wallet(85)
+        rig.track(w)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, w,
+                               alerts_on=["buy", "sell", "exit"])
+        rig.trade(w, 1000.0, qty=1000.0, mint=big)
+        rig.trade(w, 1000.0, qty=1000.0, mint=fit)
+        # 1,500 more arrived that the ledger never saw (a transfer in).
+        held.update({big: 1500.0, fit: 500.0})
+        s = cardkit.visible(_tracked_text(rig.trade(
+            w, 1800.0, side="sell", qty=1000.0, mint=big)))
+        check("a sale out of a holding of 2,500 the ledger saw 1,000 of",
+              ("💸 Realised +$800 · cost partly not on record" in s,
+               "on $1.0k cost" in s, "1.8x" in s), (True, False, False))
+        rec = ds.engine.one("SELECT detail FROM tracked_alerts WHERE wallet=? "
+                            "AND token=? AND kind<>'buy' ORDER BY id DESC",
+                            (w, big)) or {}
+        d = rec.get("detail")
+        d = json.loads(d) if isinstance(d, str) else (d or {})
+        check("the record keeps the ledger's figures, flagged",
+              (d.get("cost_partial"), d.get("realised"), d.get("cost_out")),
+              (True, 800.0, 1000.0))
+        f = cardkit.visible(_tracked_text(rig.trade(
+            w, 900.0, side="sell", qty=500.0, mint=fit)))
+        check("a holding the ledger accounts for keeps its multiple on cost",
+              ("1.8x on $500 cost" in f, "partly" in f), (True, False))
+    finally:
+        if strict is None:
+            os.environ.pop("CARDKIT_STRICT", None)
+        else:
+            os.environ["CARDKIT_STRICT"] = strict
+        rig.restore()
+
+
 def test_every_tracked_card_is_a_glance_not_a_report():
     """Owner, about every alert card: "Everything has to be concise ... I
     wont read a one pager info ... Make it precise, format it properly, at

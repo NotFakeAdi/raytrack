@@ -886,6 +886,31 @@ def _ledger_is_chain(chain_qty, ledger_qty) -> bool:
     return abs(chain - led) <= QTY_TOLERANCE * max(chain, led)
 
 
+def _holding_bigger(held_after, qty, ledger_before) -> bool:
+    """Did the chain hold MORE just before a sale or a move than the
+    ledger's bag (`_ledger_is_chain`)? `held_after` is the balance read
+    AFTER the event (None unread): the live paths read it at the event's
+    slot, and the catch-up only when no later row of the pair is on record
+    (`bag_around(...)["last"]`) -- a recorded buy after the move leaves it
+    unread, so it can never pass for tokens from before tracking. Then the
+    part that left came out of a holding with a part of no cost on record,
+    and the ledger's cost of its own bag is not that part's: ONE rule for
+    the transfer card's cost and the sell card's realised (second review of
+    the 2026-10-20 accuracy branch: the transfer said "Cost partly not on
+    record" while a sale out of the same holding said "1.8x on $1.1k
+    cost"). LIMITATION: a transfer IN or a buy the ledger never recorded,
+    landing between the event and a catch-up's read, looks the same -- as
+    it does to the share that read gives."""
+    try:
+        if held_after is None or not ledger_before:
+            return False
+        before = float(held_after) + float(qty or 0.0)
+        return before > float(ledger_before) and not _ledger_is_chain(
+            before, ledger_before)
+    except (TypeError, ValueError):
+        return False
+
+
 def _late_words(at, verb: str) -> str | None:
     """"received 2h ago" for a v3 card built LATE_AFTER_S or more after the
     event (`at`, chain time) -- a meta-line bit; None for a live card. Kept
@@ -1097,7 +1122,7 @@ def _sale_market(tok: dict, price, avg_entry=None) -> str | None:
     return None
 
 
-def _realised_line(ch: dict, usd) -> str:
+def _realised_line(ch: dict, usd, cost_partial: bool = False) -> str:
     """`💸 Realised −$21 · 0.9x on $309 cost · held 7m`: what THIS sale
     realised from the ledger's bag (`trackprefs.position_change`), its
     multiple ON WHAT COST (the owner's 0.1x exit of $168 is what makes $22
@@ -1105,7 +1130,10 @@ def _realised_line(ch: dict, usd) -> str:
     Part of the sale out of tokens with no cost on record (`backed_share`):
     the multiple is the priced part's and no cost sits beside the whole
     proceeds ("1.0x on $385 cost" beside $805 was 2.1x). Unknown is said
-    as unknown and why (`_realised_missing`), never $0."""
+    as unknown and why (`_realised_missing`), never $0. `cost_partial`
+    (`_holding_bigger`): the chain held more than the ledger's bag, so the
+    figure is the ledger's, over a cost that is partly not on record --
+    said so, never "Nx on $Y cost" (the transfer card's rule)."""
     r = ch.get("realised")
     # A realised that rounds to the cent is still measured, not unknown.
     fig = kit.usd_signed(r) or ("+&lt;$1" if r is not None else None)
@@ -1117,10 +1145,13 @@ def _realised_line(ch: dict, usd) -> str:
             held_tail)
     m = kit.mult(ch.get("multiple"))
     cost, backed = ch.get("cost_out"), ch.get("backed_share")
-    if not m:
-        opts: tuple = ()
-    elif backed is not None and backed < 0.999:
-        opts = (f"{m} on priced part",)
+    if m and backed is not None and backed < 0.999:
+        # A sale bigger than the ledger's bag already says whose cost.
+        opts: tuple = (f"{m} on priced part",)
+    elif cost_partial:
+        opts = ("cost partly not on record",)
+    elif not m:
+        opts = ()
     else:
         opts = tuple(o for o in (f"{m} on {_r_money(cost)} cost" if cost
                                  else None, f"{m} on cost") if o)
@@ -1135,6 +1166,15 @@ def _kept_pct(share) -> str | None:
     a 99% sale is qty / (held + qty) in floats, and 1 - 0.9900000000000001
     printed "Kept &lt;1%" under "SELL 99%"."""
     return kit.share(round(100 * max(0.0, 1.0 - float(share)), 6))
+
+
+def _sale_cost_partial(ch: dict, held, qty) -> bool:
+    """`_holding_bigger` for a sale (`position_change`'s `change`): only
+    with the balance READ after it (`held` is 0.0 when unread) and no later
+    row of the pair on record."""
+    if ch.get("balance_unread") or ch.get("traded_since"):
+        return False
+    return _holding_bigger(held, qty, ch.get("held_before"))
 
 
 def _sold_pct(share) -> str | None:
@@ -1237,8 +1277,8 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
                        else ""))
         else:
             kept = None
-        body = [_realised_line(ch, usd), kept,
-                _sale_market(tok, price, ch.get("avg_entry_usd"))]
+        body = [_realised_line(ch, usd, _sale_cost_partial(ch, held, qty)),
+                kept, _sale_market(tok, price, ch.get("avg_entry_usd"))]
     else:
         held = float(held or 0.0)
         if held > 0:
@@ -1358,6 +1398,9 @@ def trade_record(tok: dict, sig: str | None, usd, qty, venue: str | None,
               "multiple": ch.get("multiple"),
               "held_before": ch.get("held_before"),
               "cost_out": ch.get("cost_out")}
+    if (ch.get("kind") in ("sell",) + trackprefs.EXIT_CHANGES
+            and _sale_cost_partial(ch, held, qty)):
+        detail["cost_partial"] = True      # the ledger's figures, kept apart
     if via:
         detail["via"] = via
     # An unnamed token is "" from `enrich.token`: stored as unknown, NULL.
@@ -1456,11 +1499,8 @@ async def deliver_transfer(client, *, wallet: str, mint: str, sig: str,
     # cost beside a share of a bigger holding (review of the 2026-10-20
     # accuracy branch). Said as partly not on record; the bar still sizes
     # by the ledger's figure (`position_size`), which is what left its bag.
-    b_qty = float((before or {}).get("qty") or 0.0)
-    chain_before = (float(held) + float(qty)) if held is not None else None
-    cost_partial = bool(cost_out and chain_before is not None
-                        and chain_before > b_qty
-                        and not _ledger_is_chain(chain_before, b_qty))
+    cost_partial = bool(cost_out) and _holding_bigger(
+        held, qty, (before or {}).get("qty"))
     p = (price or {}).get("price_usd")
     value = float(p) * float(qty) if p else None
     since = (before or {}).get("opened_ts")

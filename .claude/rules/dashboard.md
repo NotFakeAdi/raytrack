@@ -74,6 +74,27 @@ in (`useArrivals`), a filter change never replays them. An outcome is drawn
 only when the payload's `outcome.x` is a number; otherwise its `why`, in
 words. Backend: `services/pulse.py` (`services.md`).
 
+**The Signal Scoreboard (`/admin/scoreboard`, owner 2026-10-21: "hit rates
+of 2x/5x/10x by alert type, by wallet and by size over time").** A sidebar
+row of Intelligence. ONE read (`/scoreboard`, every window in it, so the
+ONE control -- the 7D / 30D / 90D `Segmented`, URL `window` -- costs no
+request), then the board (signals + 2x / 5x / 10x shares on `Ticker`s +
+the best call, `--fs-board`), the period chart (`charts.RateColumns`:
+nested columns, 2x outermost, `--rung-2/5/10` in both themes, an empty
+period a dashed gap with a dash), by alert type and by size (bars on ONE
+scale, `niceTop`), and the best / weakest wallets (`tracked_performance.
+verdict`, ranked from `VERDICT_MIN` measured). Backend `services/
+scoreboard.py`: three bounded indexed reads (`alerts` LEFT JOIN
+`alert_performance` through `repo.measured_sql()` -- a refused baseline
+never counts; `alert_wallets`; `tracked_entry_outcomes` on `ix_entryout_ts`,
+`credible_entry` applied) plus `pulse.good_set`, built in a daemon thread
+every 30 min; the GET copies the table out (`asyncio.to_thread`), only a
+table-less first read waits (`FIRST_WAIT_S`); a failed build keeps the old
+table and waits `RETRY_S`. A peak is "≥" (sampled); rates are over
+MEASURED signals and every unmeasured one is counted with its why
+(`scoreboard.WHY`), never a miss; a group under `MEANINGFUL_SAMPLE` says
+"small sample". Class prefix `scb-` (`sb-` is StateBlock's).
+
 **Every page but the Command Centre is its own chunk.** `main.tsx` declares
 each as `const X = lazy(() => import("./pages/X"));` -- the SAME identifier
 as the file, because `ops/qa.py` opens `pages/{element}.tsx` -- and `App.tsx`

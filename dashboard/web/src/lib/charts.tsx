@@ -374,6 +374,112 @@ export function StackedBars({
   );
 }
 
+/** One column of `RateColumns`: a period and its hit rates per rung. */
+export interface RateBucket {
+  key: string | number;
+  /** Under the column: the period ("Oct 14"). */
+  label: string;
+  /** Under the label: what it was counted over ("64 measured"). */
+  sub?: string;
+  /** Measured signals in the period. 0 is a GAP, drawn as one, never a 0%. */
+  measured: number;
+  /** Rung ("2", "5", "10") -> percent of the measured that reached it. */
+  rates: Record<string, number | null>;
+  /** Under the meaningful sample: drawn quieter, and said on hover. */
+  small?: boolean;
+  /** A period the window cuts (the oldest): said on hover. */
+  partial?: boolean;
+}
+
+/** The scale's top for a set of percentages: the next round step up, so a
+ *  20% best reads as a fifth of 25%-or-so, never as a sliver of 100%. */
+export function niceTop(v: number): number {
+  for (const t of [10, 20, 25, 40, 50, 60, 80, 100]) if (v <= t) return t;
+  return 100;
+}
+
+/**
+ * HIT RATES OVER TIME (the Signal Scoreboard, 2026-10-21): one column per
+ * period, NESTED -- every 10x is a 5x and every 5x a 2x, so the 5x and 10x
+ * fills stand inside the 2x one from the floor, darker as the rung rises.
+ * The 2x share is written over each column. A period with nothing measured
+ * is a dashed gap with a dash, never a 0% bar. Bars move by FLIP when the
+ * data changes (a window switch), like every chart here.
+ */
+export function RateColumns({
+  buckets,
+  rungs,
+  height = 220,
+  note,
+  hint,
+}: {
+  buckets: RateBucket[];
+  /** Lowest first ("2", "5", "10"): the first is the column's height. */
+  rungs: string[];
+  height?: number;
+  note?: string;
+  /** The column's hover, in the page's words. */
+  hint?: (b: RateBucket) => string;
+}) {
+  const lead = rungs[0];
+  const top = niceTop(Math.max(0, ...buckets.map((b) => b.rates[lead] ?? 0)));
+  const size = (v: number | null | undefined) => (v ? (v / top) * 100 : 0);
+  const box = useMarkMorph<HTMLDivElement>(buckets.map((b) =>
+    rungs.map((r) => `${b.key}:${r}:${size(b.rates[r]).toFixed(2)}`).join(",")).join(";"));
+  if (!buckets.length) return <Empty note={note ?? "Nothing in this window."} />;
+  const ticks = [0, top / 2, top];
+  // Where columns get narrow (a phone, 13 weeks) only every `step`-th
+  // period keeps its date, counted back from the newest so it always has one.
+  const step = Math.max(1, Math.ceil(buckets.length / 6));
+  return (
+    <div className="ratecols" ref={box}>
+      <div className="rc-plot" style={{ height }}>
+        <div className="rc-grid" aria-hidden="true">
+          {ticks.map((t) => (
+            <span key={t} style={{ bottom: `${(t / top) * 100}%` }}><em>{t}%</em></span>
+          ))}
+        </div>
+        <div className="rc-cols">
+          {buckets.map((b) => {
+            const v = b.rates[lead];
+            const empty = !b.measured;
+            return (
+              <div className="rc-col" key={b.key} data-empty={empty || undefined}
+                   data-small={(!empty && b.small) || undefined}
+                   title={hint ? hint(b) : undefined}>
+                {/* Lifted by its own height -- the column's -- so the figure
+                    rides the bar's top on a transform, never on `bottom`. */}
+                <span className="rc-val" style={{ transform: `translateY(-${size(v)}%)` }}>
+                  {empty || v === null || v === undefined ? "—"
+                    : `${v >= 10 || v === 0 ? v.toFixed(0) : v.toFixed(1)}%`}
+                </span>
+                <div className="rc-bar">
+                  {!empty && rungs.map((r) => {
+                    const s = size(b.rates[r]);
+                    if (!(s > 0)) return null;
+                    return (
+                      <i key={r} className={`rc-fill rc-r${r}`} style={{ height: `${s}%` }}
+                         data-mark={`${b.key}:${r}`} data-size={s} data-axis="y" />
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <div className="rc-axis" aria-hidden="true">
+        {buckets.map((b, i) => (
+          <span key={b.key} data-tick={(buckets.length - 1 - i) % step === 0 || undefined}>
+            <b>{b.label}</b>
+            {b.sub && <em>{b.sub}</em>}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** Horizontal comparison bars. Negative values run left, positive right. */
 export function HBars({
   rows,

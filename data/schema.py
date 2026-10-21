@@ -2729,6 +2729,8 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_entryout_wallet ON tracked_entry_outcomes(chain, wallet, entry_ts)",
     "CREATE INDEX IF NOT EXISTS ix_entryout_token ON tracked_entry_outcomes(chain, token, entry_ts)",
     "CREATE INDEX IF NOT EXISTS ix_entryout_state ON tracked_entry_outcomes(state, updated_at)",
+    # The Signal Scoreboard reads every tracked buy of its window by time.
+    "CREATE INDEX IF NOT EXISTS ix_entryout_ts ON tracked_entry_outcomes(entry_ts)",
     "CREATE INDEX IF NOT EXISTS ix_perfday_day ON wallet_perf_daily(day)",
     # The candle retention keeps the most recently fetched tokens.
     "CREATE INDEX IF NOT EXISTS ix_candlestate_fetched ON token_candle_state(fetched_at)",

@@ -316,6 +316,15 @@ export const PAGES: PageDef[] = [
     keywords: ["log", "events", "stream", "operator"] },
 
   // ------------------------------------------------------- Intelligence --
+  // THE SIGNAL SCOREBOARD (owner, 2026-10-21, the next-level plan: "hit
+  // rates of 2x/5x/10x by alert type, by wallet and by size over time"):
+  // how often our alerts and tracked buys ran, from stored outcomes only.
+  // A sidebar row of its own: it is the answer to "are the alerts any good?".
+  { path: "scoreboard", title: "Signal Scoreboard", icon: "target",
+    group: "Intelligence", primary: true, tabLabel: "Scoreboard",
+    purpose: "How good our alerts are: how often each kind, size and wallet reached 2x, 5x and 10x.",
+    keywords: ["scoreboard", "hit rate", "win rate", "2x", "5x", "10x", "signal", "alerts",
+               "performance", "best wallets", "worst wallets", "size", "weekly", "how good"] },
   { path: "discovery", title: "Discovery", icon: "compass",
     group: "Intelligence", primary: true,
     purpose: "Scan a token's holders and top traders, and see which wallets are worth keeping.",

@@ -74,6 +74,7 @@ const SIGNAL_WORDS: Record<string, string> = {
   mm: "Market maker", other: "Other",
   dormant_10d: "Asleep 10+ days", dormant_7d: "Asleep 7+ days",
   exchange: "Exchange", rich: "Rich", new_holder: "New holder",
+  tracked_buy: "Tracked buy",
 };
 
 /** A type or label as a word ("smart_money" -> "Smart money"). One the

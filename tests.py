@@ -85655,6 +85655,273 @@ def test_review_pulse_an_unread_roster_is_said_never_counted_as_zero():
 
 
 
+# --- THE SIGNAL SCOREBOARD (next-level lane, 2026-10-21) --------------------
+#
+# Owner, 2026-10-21, the next-level plan: "a SIGNAL SCOREBOARD: hit rates of
+# 2x/5x/10x by alert type, by wallet and by size over time". From STORED
+# outcomes only, built in a thread and cached, never on a GET.
+
+def _scoreboard_seed():
+    """Watch alerts through `repo.record_alert` / `record_performance` (the
+    writers), tracked buys through `entry_outcomes.upsert`, one wallet on
+    the roster. Returns (now, W1, W2)."""
+    import time
+    from data import entry_outcomes as EO
+    from data import repo
+    now = int(time.time())
+    W1, W2 = "Sb1" + "a" * 41, "Sb2" + "b" * 41
+    repo.roster_join("solana", W1, now - 86400, "CONSISTENT", "qa")
+    real = repo._now
+
+    def alert(sym, typ, wallet, buy, days, reads, price=1.0, mcap=500_000.0,
+              perf_buy=None):
+        t = now - int(days * 86400)
+        repo._now = lambda: t
+        aid = repo.record_alert("solana", f"Sb{sym}" + "t" * (42 - len(sym)), typ,
+                                symbol=sym, trigger_price=price, trigger_mcap=mcap,
+                                wallets=[{"wallet": wallet, "buy_usd": buy}])
+        for horizon, secs, x in reads:
+            repo._now = lambda: t + secs
+            repo.record_performance(
+                aid, horizon, price_usd=(None if x is None else x),
+                mcap_usd=(None if x is None else mcap * x), trigger_price=price,
+                trigger_mcap=mcap, buy_usd=perf_buy if perf_buy else buy)
+        return aid
+    try:
+        alert("A1", "whale", W1, 800.0, 5, [("1h", 3600, 1.5), ("24h", 86400, 3.0)])
+        alert("A2", "whale", W1, 6000.0, 4, [("1h", 3600, 5.5), ("24h", 86400, 0.4)])
+        # An unreadable 1h, then a 12x at 24h: the measured horizon counts.
+        alert("A3", "dormant", W2, 300.0, 10, [("1h", 3600, None), ("24h", 86400, 12.0)])
+        # The $Dacity shape: a $3.5k cap under a $5k buy. Both readings are
+        # REFUSED ('bad_baseline'), never a 50x.
+        alert("A4", "dormant", W2, 5000.0, 8, [("1h", 3600, 50.0), ("24h", 86400, 40.0)],
+              mcap=3500.0)
+        # No price at the alert: no horizon was ever scheduled.
+        alert("A5", "fresh", W1, 400.0, 2, [], price=None, mcap=None)
+        # Ten minutes old: its horizons are pending.
+        alert("A6", "whale", W2, 900.0, 600 / 86400, [])
+        alert("A7", "fresh", W1, 700.0, 40, [("1h", 3600, 2.5)])
+        alert("A8", "smart_money", W2, None, 1, [("1h", 3600, 0.5)])
+    finally:
+        repo._now = real
+    tok = "SbEntry" + "e" * 37
+    for tx, wallet, days, row in (
+            ("e1", W1, 3, {"entry_price_usd": 0.001, "entry_mcap_usd": 1_000_000.0,
+                           "cost_usd": 1500.0, "peak_multiple": 4.0, "samples": 3}),
+            # A dust-priced fill: its own cap is $40. Its stored 900x is fiction.
+            ("e2", W2, 2, {"entry_price_usd": 0.001, "entry_mcap_usd": 40.0,
+                           "cost_usd": 2000.0, "peak_multiple": 900.0, "samples": 3}),
+            ("e3", W1, 1 / 24, {"entry_price_usd": 0.001, "entry_mcap_usd": 1_000_000.0,
+                                "cost_usd": 700.0, "samples": 0}),
+            ("e4", W1, 1, {"cost_usd": None, "samples": 0})):
+        EO.upsert({"chain": "solana", "wallet": wallet, "token": tok, "entry_tx": tx,
+                   "entry_ts": now - int(days * 86400), "state": "HOLDING", **row})
+    return now, W1, W2
+
+
+@_restores_admin_env
+def test_owner_next_level_scoreboard_hit_rates_from_measured_outcomes_off_the_loop():
+    """GET /admin/api/scoreboard: hit rates (2x / 5x / 10x) over MEASURED
+    signals only -- a watch alert's best measured horizon through
+    `repo.measured_sql()` (a refused baseline is never a measurement), a
+    tracked buy's sampled peak unless `credible_entry` refuses its fill --
+    by type, size tier, wallet and period, for every window. Unmeasured
+    signals are counted with why, never a miss. Built in a daemon thread
+    from three bounded reads plus the cached roster; a GET copies it out in
+    a worker thread and never waits again once a table exists."""
+    import inspect
+    from dashboard import routes_scoreboard
+    from data import engine as _e
+    from services import pulse
+    from services import scoreboard as SB
+    from services.tracked_performance import VERDICT_MIN
+    client, h = _admin_client("scoreboard.db")
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+    now, W1, W2 = _scoreboard_seed()
+
+    with _pulse_counting() as first:
+        r = client.get("/admin/api/scoreboard", headers=h)
+    d = r.json()
+    check("the first read waits for the first build and answers it",
+          (r.status_code, d["ok"], d["state"], d["error"]), (200, True, "ready", None))
+    check("the build is three bounded reads and the roster, nothing per row",
+          first["n"], 4)
+    w = d["windows"]["30d"]
+    t = w["totals"]
+    check("rates over the MEASURED signals only: a refused baseline, an "
+          "unpriced alert, a fill that is not credible are counted, never a miss",
+          (t["signals"], t["measured"], t["hits"], t["rates"]),
+          (11, 5, {"2": 4, "5": 2, "10": 1}, {"2": 80.0, "5": 40.0, "10": 20.0}))
+    check("and every unmeasured one is named, the still-measuring apart",
+          (t["pending"], t["unmeasured"], t["why"]),
+          (2, 4, {"pending": 1, "no_sample": 1, "refused": 1, "no_price": 1,
+                  "not_credible": 1, "unpriced": 1}))
+    check("the best call is the 12x a measured horizon saw -- never the "
+          "refused 50x, never the dust fill's 900x; the median over measured",
+          (t["best"]["x"], t["best"]["symbol"], t["best"]["type"], t["median_x"]),
+          (12.0, "A3", "dormant", 4.0))
+    types = {g["type"]: (g["measured"], g["rates"]["2"]) for g in w["types"]}
+    check("by alert type, the tracked buys their own; nothing measured is "
+          "None, never 0%",
+          types, {"whale": (2, 100.0), "dormant": (1, 100.0), "fresh": (0, None),
+                  "smart_money": (1, 0.0), "tracked_buy": (1, 100.0)})
+    sizes = {s["tier"]: (s["signals"], s["measured"]) for s in w["sizes"]["tiers"]}
+    check("by the owner's size tiers; an unpriced size sits in none",
+          (sizes, w["sizes"]["unsized"]),
+          ({"lt500": (2, 1), "500_1k": (3, 1), "1k_5k": (2, 1), "5k_plus": (2, 1)}, 2))
+    ws = w["wallets"]
+    check(f"a wallet is ranked from {VERDICT_MIN} measured signals, with the "
+          "one verdict and the roster said",
+          ([(x["wallet"], x["measured"], x["rates"]["2"], x["verdict"], x["good"],
+             x["watch"], x["tracked"]) for x in ws["best"]],
+           ws["worst"], ws["ranked"], ws["unranked"]),
+          ([(W1, 3, 100.0, "STRONG", True, 3, 3)], [], 1, 1))
+    bk = w["buckets"]
+    check("the 30D window is cut in weeks ending with today; the oldest is "
+          "partial; every measured signal is in one; an empty week is a gap",
+          (w["unit"], len(bk), bk[0]["partial"], bk[-1]["end"] % 86400,
+           sum(b["measured"] for b in bk),
+           all(b["rates"]["2"] is None for b in bk if not b["measured"])),
+          ("week", 5, True, 0, 5, True))
+    check("the other windows from the same build: 7D in days, 90D takes the "
+          "40-day alert",
+          (d["windows"]["7d"]["unit"], d["windows"]["7d"]["totals"]["signals"],
+           d["windows"]["90d"]["totals"]["signals"]), ("day", 9, 12))
+
+    with _pulse_counting() as cached:
+        r2 = client.get("/admin/api/scoreboard", headers=h).json()
+    check("a second read inside the 30 minutes reads nothing",
+          (cached["n"], r2["built_at"]), (0, d["built_at"]))
+
+    # Due again: the GET answers with the table it has and rebuilds behind it.
+    SB._STATE["built_at"] -= SB.REFRESH_S + 1
+    stale = client.get("/admin/api/scoreboard", headers=h).json()
+    th = SB._STATE["thread"]
+    th.join(10)
+    check("a due rebuild runs in a daemon thread behind a read that is "
+          "answered from the table it had",
+          (stale["state"], th.daemon, th.name, SB._STATE["builds"]),
+          ("ready", True, "scoreboard-build", 2))
+
+    # A failed build keeps the last table, says why, and waits RETRY_S.
+    real = SB._alerts
+
+    def boom(since):
+        raise RuntimeError("store gone")
+    SB._alerts = boom
+    try:
+        SB._STATE["built_at"] -= SB.REFRESH_S + 1
+        client.get("/admin/api/scoreboard", headers=h)
+        SB._STATE["thread"].join(10)
+        failed = client.get("/admin/api/scoreboard", headers=h).json()
+        again = client.get("/admin/api/scoreboard", headers=h).json()
+    finally:
+        SB._alerts = real
+    check("a failed rebuild is said over the last table, and not retried by "
+          "every poll",
+          (failed["state"], failed["error"], bool(failed["windows"]),
+           again["building"], SB._STATE["builds"]),
+          ("ready", "RuntimeError: store gone", True, False, 2))
+
+    src = inspect.getsource(SB._alerts)
+    check("watch outcomes are read only through measured_sql (the misread "
+          "fix's 'bad_baseline' stays out of every rate)",
+          ('repo.measured_sql("p")' in src, "'ok'" in src, "'done'" in src),
+          (True, False, False))
+    check("every read is LIMITed", all("LIMIT ?" in inspect.getsource(f)
+                                       for f in (SB._alerts, SB._alert_wallets,
+                                                 SB._entries)), True)
+    plan = " ".join(str(dict(x)) for x in _e.query(
+        "EXPLAIN QUERY PLAN SELECT chain FROM tracked_entry_outcomes "
+        "WHERE entry_ts >= ? ORDER BY entry_ts DESC LIMIT ?", (0, 10)))
+    check("the tracked buys of a window are read on their own index",
+          "ix_entryout_ts" in plan, True)
+    route = inspect.getsource(routes_scoreboard.scoreboard_page)
+    check("the GET copies the table out in a worker thread, never on the loop",
+          "await asyncio.to_thread(scoreboard.page)" in route, True)
+    page_src = inspect.getsource(SB.page)
+    check("only a page with no table yet waits, and at most FIRST_WAIT_S",
+          ('if _STATE["data"] is None:' in page_src, "th.join(FIRST_WAIT_S)" in page_src),
+          (True, True))
+    check("the Bearer header is the only way in",
+          (client.get("/admin/api/scoreboard").status_code,
+           client.get("/admin/api/scoreboard?token=finalize-token").status_code),
+          (401, 401))
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+
+
+def test_owner_next_level_scoreboard_is_one_lazy_page_one_read_one_window():
+    """The page: its own lazy chunk, a sidebar row with one purpose line,
+    ONE read (every window in it, so a switch costs no request) and ONE
+    control (the 7D / 30D / 90D window, the service's), the scoreboard's
+    figures counting on the live kit, the hit rate period by period as
+    nested columns that move on a data change, and the honest words: a peak
+    is "≥", nothing measured is a dash, never 0%."""
+    import re
+    from services import scoreboard as SB
+    web = "dashboard/web/src"
+    main = _tsx_code(f"{web}/main.tsx")
+    check("routed as its own chunk",
+          ('const Scoreboard = lazy(() => import("./pages/Scoreboard"));' in main,
+           '{ path: "scoreboard", element: <Scoreboard /> }' in main), (True, True))
+    nav = _tsx_code(f"{web}/lib/nav.ts")
+    entry = nav[nav.index('{ path: "scoreboard"'):]
+    entry = entry[:entry.index("keywords")]
+    check("a sidebar row of Intelligence with one purpose line",
+          ('group: "Intelligence"' in entry, "primary: true" in entry,
+           "purpose:" in entry), (True, True, True))
+    page = _tsx_code(f"{web}/pages/Scoreboard.tsx")
+    check("ONE read at the slow tier, ONE segmented control, the shared "
+          "header and state blocks",
+          (page.count("useLive<"), 'useLive<BoardData>("/scoreboard", { interval: REFRESH.slow })'
+           in page, page.count("<Segmented"), "<PageHeader" in page,
+           "<Body live={live}" in page, "<EmptyBlock" in page), (1, True, 1, True, True, True))
+    wins = re.findall(r'\["(\d+d)", "\d+D"\]', page[page.index("const WINDOWS"):
+                                                    page.index("const WINDOW_KEYS")])
+    check("the windows and rungs are the service's",
+          (wins, re.search(r'const RUNGS = \[([^\]]*)\]', page).group(1)),
+          ([k for k, _d, _u in SB.WINDOWS], ", ".join(f'"{r}"' for r in SB.RUNGS)))
+    check("a window switch is local: the URL key, no new read",
+          'useUrlState<string>("window", "30d", WINDOW_KEYS)' in page, True)
+    check("the figures count on the live kit; a peak is a floor; nothing "
+          "measured is a dash",
+          ("<Ticker value={v} format={share} />" in page,
+           'return `≥ ${x >= 10 ? x.toFixed(0) : x.toFixed(1)}x`;' in page,
+           'return v === null || v === undefined ? "—" : share(v);' in page,
+           "?? 0" in page), (True, True, True, False))
+    charts = _tsx_code(f"{web}/lib/charts.tsx")
+    rc = charts[charts.index("export function RateColumns("):
+                charts.index("export function HBars(")]
+    check("the period chart: nested rungs that move by FLIP on a data change, "
+          "an empty period a gap with a dash",
+          ("useMarkMorph<HTMLDivElement>(" in rc, 'data-axis="y"' in rc,
+           "data-empty={empty || undefined}" in rc, '"—"' in rc), (True, True, True, True))
+    css = _css_code()
+    root = re.search(r"^:root \{(.*?)^\}", css, re.M | re.S).group(1)
+    light = re.search(r'^:root\[data-theme="light"\] \{(.*?)^\}', css, re.M | re.S).group(1)
+    check("the rung fills are tokens in BOTH themes, the board's type a token",
+          (all(f"--rung-{r}:" in root and f"--rung-{r}:" in light for r in SB.RUNGS),
+           "--fs-board:" in root,
+           all(f".rc-r{r} {{ background: var(--rung-{r}); }}" in css for r in SB.RUNGS)),
+          (True, True, True))
+    block = css[css.index(".scb-bar {"):]
+    check("no category hue is a fill; no literal colour in the page's rules",
+          (bool(re.search(r"background(?:-color)?: var\(--(whale|dormant|fresh|smart)\)", block)),
+           bool(re.search(r"#[0-9a-fA-F]{3,6}\b|rgba?\(", block))), (False, False))
+    words = _tsx_code(f"{web}/lib/words.ts")
+    check("a tracked buy has its word in the one table",
+          'tracked_buy: "Tracked buy"' in words, True)
+    import os
+    dist = os.path.join("dashboard", "web", "dist", "assets")
+    js = "".join(open(os.path.join(dist, f), encoding="utf-8", errors="replace").read()
+                 for f in os.listdir(dist) if f.startswith("Scoreboard-") and f.endswith(".js"))
+    check("and the BUILT bundle has the page and its read",
+          ("/scoreboard" in js, "Signal Scoreboard" in _tsx_code(f"{web}/lib/nav.ts")),
+          (True, True))
+
+
 # ----------------------------------------------- the watchlist, 2026-10-21 --
 #
 # Owner, 2026-10-21: "it feels like the watchlist is rigged and not working

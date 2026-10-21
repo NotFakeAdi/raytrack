@@ -328,10 +328,15 @@ export default function Pulse() {
       }
     }
   }, []);
-  // A restart (every push): the old process's ids name other events now.
+  // A restart (every push): the old process's ids name other events now,
+  // and the page's read is the old process's -- read the new one at once
+  // rather than at the next tick.
+  const reloadRef = useRef(live.reload);
+  reloadRef.current = live.reload;
   const onBoot = useCallback((boot: number) => {
     setStreamed((m) => forgetOtherBoots(m, boot));
     told.current = new Set();
+    reloadRef.current();
   }, []);
   const stream = usePulseStream(onEvent, onBoot);
 

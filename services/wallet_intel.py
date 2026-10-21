@@ -1790,6 +1790,45 @@ TOGETHER_ON_TOKENS = 3
 CROWD_MAX = 40
 TOGETHER_WITHIN = 6 * 3600
 
+#: Tokens per statement of the quiet-token read, and the pause between two
+#: statements OUTSIDE the store's lock (`threading.RLock` is not fair: a
+#: thread that lets go and takes it straight back can keep the waiting
+#: event loop out -- `db.STEP_PAUSE_S`).
+QUIET_TOKEN_PAGE = 500
+QUIET_PAGE_PAUSE_S = 0.002
+
+
+def _quiet_tokens(cutoff: int) -> list[dict]:
+    """Every (chain, token) 2..CROWD_MAX distinct wallets were observed on
+    since `cutoff`, read a page of tokens per statement.
+
+    The loop-stalls review (2026-10-21): this was ONE statement over every
+    token, so one hold of the store's one lock for the whole read -- in the
+    worker's thread (`offloop`) just as on the loop, since the webhook's
+    every store call waits for that lock. Measured on a seeded store (1M
+    observations over 50K tokens across 120 days -- a scratch store, not
+    production): the pass's longest hold 6.7 s, all of it this statement;
+    in pages of 500 tokens, 56 ms (200K observations: 153 ms -> 39 ms).
+    Keyset on (chain, token), the order
+    of `ix_obs_token`; `+observed_at` so the time range is never picked as
+    the index a page is read by (each page would then sort every recent
+    row). Same set as the one statement: the filter is per group either way."""
+    out: list[dict] = []
+    last = ("", "")
+    while True:
+        page = engine.query(
+            "SELECT chain, token, COUNT(DISTINCT wallet) AS n "
+            "FROM wallet_observations WHERE token IS NOT NULL "
+            "AND (chain, token) > (?, ?) AND +observed_at >= ? "
+            "GROUP BY chain, token ORDER BY chain, token LIMIT ?",
+            (*last, cutoff, QUIET_TOKEN_PAGE)) or []
+        out.extend({"chain": r["chain"], "token": r["token"]} for r in page
+                   if 2 <= int(r["n"] or 0) <= CROWD_MAX)
+        if len(page) < QUIET_TOKEN_PAGE:
+            return out
+        last = (page[-1]["chain"], page[-1]["token"])
+        time.sleep(QUIET_PAGE_PAUSE_S)
+
 
 @safe(0)
 def derive_cotrading(limit_pairs: int = 400, since_days: int = 90) -> int:
@@ -1806,12 +1845,10 @@ def derive_cotrading(limit_pairs: int = 400, since_days: int = 90) -> int:
     # Tokens quiet enough for co-occurrence on them to mean anything. Done as
     # its own query so the crowd guard is applied BEFORE the pair join rather
     # than filtered out of a cartesian product afterwards -- on a busy token
-    # that product is hundreds of thousands of rows.
-    quiet = engine.query(
-        "SELECT chain, token FROM wallet_observations "
-        "WHERE token IS NOT NULL AND observed_at >= ? "
-        "GROUP BY chain, token HAVING COUNT(DISTINCT wallet) BETWEEN 2 AND ?",
-        (cutoff, CROWD_MAX)) or []
+    # that product is hundreds of thousands of rows. In pages of tokens
+    # (`_quiet_tokens`): one statement over all of them held the store's
+    # lock for seconds on a large store.
+    quiet = _quiet_tokens(cutoff)
     if not quiet:
         return 0
 

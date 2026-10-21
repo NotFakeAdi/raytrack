@@ -120,8 +120,12 @@ def close() -> None:
     not wait for, and closing the shared connection under a step in flight
     would pull it from under that thread. A step is short; this waits it out.
     """
-    global _shared
+    global _shared, _closing
     with _lock:
+        # Set under the lock, read by `_step` under it: a pass mid-walk stops
+        # at its next step instead of calling conn(), which would reopen the
+        # file during the shutdown and never close it (the review).
+        _closing = True
         if _shared is not None:
             try:
                 _shared.commit()
@@ -129,6 +133,22 @@ def close() -> None:
             except sqlite3.Error:
                 pass
             _shared = None
+
+
+#: Set by `close()`: the stepped passes (`prune`, `reclaim`) stop.
+_closing = False
+
+
+@contextmanager
+def _step():
+    """`_lock` and the connection for ONE step of a stepped pass, or None
+    once `close()` has run -- checked under the lock, BEFORE `conn()`."""
+    with _lock:
+        if _closing:
+            yield None
+            return
+        with conn() as c:
+            yield c
 
 
 def reset_for_tests(path: str):
@@ -142,7 +162,7 @@ def reset_for_tests(path: str):
     Mirrors data/engine.py :: reset_for_tests, deliberately -- two stores with
     two different testing idioms is one more thing to get wrong.
     """
-    global _shared, DB_PATH
+    global _shared, DB_PATH, _closing
     if _shared is not None:
         try:
             _shared.close()
@@ -150,6 +170,7 @@ def reset_for_tests(path: str):
             pass
         _shared = None
     DB_PATH = path
+    _closing = False
     init()
 
 
@@ -502,14 +523,18 @@ def prune(days: int = 7, *, step: int = PRUNE_STEP_ROWS,
 def _prune_table(table: str, col: str, extra: str, cutoff: int, step: int,
                  max_steps: int) -> int:
     removed = steps = 0
-    with _lock, conn() as c:
+    with _step() as c:
+        if c is None:
+            return removed
         lo = c.execute(f"SELECT MIN(rowid) FROM {table}").fetchone()[0]
     while lo is not None and steps < max_steps:
         if steps:
             time.sleep(STEP_PAUSE_S)
         steps += 1
         hi = lo + step
-        with _lock, conn() as c:
+        with _step() as c:
+            if c is None:
+                break
             # The step's oldest time BEFORE the delete: after it, every row
             # left is new by construction and would end the walk early.
             oldest = c.execute(f"SELECT MIN({col}) FROM {table} "
@@ -574,7 +599,9 @@ def reclaim(mb: int = RECLAIM_MB_PER_PASS) -> dict:
     space to be worth the pause.
     """
     try:
-        with _lock, conn() as c:
+        with _step() as c:
+            if c is None:
+                return {"freed_mb": 0.0, "why": "closing"}
             size = int(c.execute("PRAGMA page_size").fetchone()[0] or 0)
             free = int(c.execute("PRAGMA freelist_count").fetchone()[0] or 0)
             mode = int(c.execute("PRAGMA auto_vacuum").fetchone()[0] or 0)
@@ -603,24 +630,31 @@ def reclaim(mb: int = RECLAIM_MB_PER_PASS) -> dict:
                         "mode": int(c.execute("PRAGMA auto_vacuum").fetchone()[0] or 0),
                         "rebuilt": True}
         pages = min(free, max(1, int(mb) * 1048576 // size))
-        left = pages
+        # Measured PER HOLD, the file's page count either side of each step
+        # (`retention.incremental_reclaim`'s review, 2026-10-21): the
+        # freelist before the first step and after the last counted the
+        # webhook's inserts between steps -- pages reused, not handed back
+        # -- and its deletes against it.
+        left, freed = pages, 0
         while left > 0:
             n = min(left, RECLAIM_STEP_PAGES)
-            with _lock, conn() as c:
+            with _step() as c:
+                if c is None:
+                    break               # closing: what was freed stands
+                before = c.execute("PRAGMA page_count").fetchone()
                 # FETCHED, not just executed: SQLite frees one page per STEP
                 # of this pragma, and an undriven statement frees nothing.
                 # The main store measured 1052 pages left by execute()
                 # alone, 52 with fetchall().
                 c.execute(f"PRAGMA incremental_vacuum({n})").fetchall()
+                after = c.execute("PRAGMA page_count").fetchone()
+            # `is None`, not `or`: an unread count is not a zero one.
+            if before is not None and after is not None:
+                freed += max(0, int(before[0]) - int(after[0]))
             left -= n
             if left:
                 time.sleep(STEP_PAUSE_S)
-        with _lock, conn() as c:
-            # `is None`, not `or`: a fully drained freelist is a real 0.
-            row = c.execute("PRAGMA freelist_count").fetchone()
-        after = free if row is None else int(row[0])
-        return {"freed_mb": round(max(0, free - after) * size / 1048576, 1),
-                "mode": 2}
+        return {"freed_mb": round(freed * size / 1048576, 1), "mode": 2}
     except sqlite3.Error as e:
         return {"freed_mb": 0.0, "error": f"{type(e).__name__}: {e}"}
 

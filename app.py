@@ -2461,8 +2461,14 @@ async def followup_worker() -> None:
             # These three IN A THREAD (`offloop`): a hundred and fifty
             # rescores, the co-trading pair join and the funding slice are
             # hundreds of store statements a minute, all of them on the
-            # event loop until 2026-10-21 (the loop watchdog). Each is made
-            # of short statements, so the loop runs between them.
+            # event loop until 2026-10-21 (the loop watchdog). A thread does
+            # not shorten a statement: the store's one lock is held for each
+            # whole one, and the loop's store calls wait for it. Co-trading's
+            # opening read was ONE statement over every token (a 6.7 s hold
+            # on a seeded 1M-observation store) and is paged now
+            # (`wallet_intel._quiet_tokens`, 56 ms there). The rescoring and
+            # the funding slice are per-wallet / per-slice statements, NOT
+            # measured at production size (the review, 2026-10-21).
             try:
                 if (n := await offloop.run(
                         "discovery_rescore", wallet_intel.refresh_all_discovery,

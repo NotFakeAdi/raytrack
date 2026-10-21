@@ -24302,8 +24302,10 @@ def test_a_drained_freelist_is_reported_as_drained_not_as_nothing():
     body = src.split("pages = min(")[1]
     check("the freelist re-read does not use `or` to default",
           "or free)" in body, False)
+    # Since 2026-10-21 each step is measured inside its own hold (the page
+    # count either side of it): the same rule, on that read.
     check("it distinguishes a missing read from a zero one",
-          "if after is None" in body, True)
+          "after is not None" in body, True)
 
     # And the arithmetic itself, with no database involved.
     check("1052 -> 0 at 4096 bytes a page is 4.1MB, not nothing",
@@ -83269,6 +83271,309 @@ def test_owner_the_main_stores_reclaim_frees_a_step_of_pages_per_hold():
     steps = -(-min(free, 1048576 // 4096) // 8)
     check("the reclaim frees a step of pages per hold, and says what it freed",
           (free > 16, freed > 0, held.holds >= steps), (True, True, True))
+
+
+def test_review_stalls_a_busy_wallets_followup_reads_its_bag_rebuilt_never_a_stale_row():
+    """The loop-stalls review (2026-10-21): `data.followup.observe` read the
+    stored `positions` row with no `rebuild_due` check. A busy pair's row is
+    the bag as of the worker's last rebuild, the sweep runs minutes after
+    that rebuild, and the checkpoint is INSERT-ONCE: a wallet that had fully
+    exited was recorded -- and could be announced -- as "reduced" with its
+    old quantity and cost, and nothing ever corrected it. The sweep's thread
+    rebuilds a marked row before reading it; a rebuild that fails records
+    NOTHING, so the next pass takes the horizon again."""
+    import app
+    from ai import enrich
+    from data import engine, followup, record as datarecord, repo
+    from data.models import Trade
+    _rv_store("busy_followup.db")
+    keep = (repo.LIVE_REBUILD_MAX_ROWS, repo.rebuild_position)
+    try:
+        # Every pair past one trade is "busy": the exit leg below marks the
+        # row instead of rebuilding it, exactly as a volume bot's leg does.
+        repo.LIVE_REBUILD_MAX_ROWS = 1
+        hit = _hit(buyUsd=1000.0, qty=1_000_000, mcap=92_000,
+                   token={"mcap": 92_000, "price": 0.0001, "liquidity": 31_000,
+                          "volume24h": 18_000})
+        aid = datarecord.watch_alert(hit, chat_id=-100, message_id=9,
+                                     intel=enrich.for_alert(hit))
+        repo.record_performance(aid, "1h", mcap_usd=250_000, trigger_mcap=92_000)
+        W, T = hit["owner"], hit["mint"]
+        repo.ingest_trade(Trade(chain="base", tx_hash="0x" + "e1" * 32, wallet=W,
+                                token=T, side="sell", qty=1_000_000, usd=2_400.0,
+                                ts=int(time.time()) + 3600, source="test"))
+
+        def row():
+            return engine.one("SELECT qty, closed_ts, rebuild_due FROM positions "
+                              "WHERE chain='base' AND wallet=? AND token=?",
+                              (W, T)) or {}
+
+        def stored():
+            return engine.one("SELECT state, position_qty, significant, detail "
+                              "FROM alert_followups WHERE alert_id=?", (aid,))
+        check("the exit marked the busy pair's row, its stored bag still open",
+              (row().get("rebuild_due") is not None, (row().get("qty") or 0) > 0,
+               row().get("closed_ts")), (True, True, None))
+        repo.rebuild_position = lambda *a, **k: False
+        app._followup_sweep_due()
+        check("a rebuild that fails records nothing -- no stale checkpoint",
+              (stored(), row().get("rebuild_due") is not None), (None, True))
+        repo.rebuild_position = keep[1]
+        app._followup_sweep_due()
+        got = stored() or {}
+        check("the next pass rebuilds the row and records the exit, for good",
+              (got.get("state"), got.get("position_qty"), got.get("significant"),
+               (engine.decode(got.get("detail")) or {}).get("closed")),
+              ("exited", 0.0, 1, True))
+        check("and the mark is settled by that rebuild",
+              (row().get("rebuild_due"), row().get("qty")), (None, 0.0))
+    finally:
+        repo.LIVE_REBUILD_MAX_ROWS, repo.rebuild_position = keep
+
+
+def test_review_stalls_a_marked_row_is_unknown_to_the_tracking_checks_until_rebuilt():
+    """The loop-stalls review (2026-10-21): `tracking_service._trade_events`'
+    `behind` branch had no test at all, and `_position_cross` was checked by
+    a substring of its source -- "assert the call, not the helper". Both are
+    CALLED here on a subscription whose wallets' rows are marked
+    `rebuild_due`: no bag before or after, no share, no exit, no DCA, no
+    reduce, no crossing. Rebuilt by the worker's own pass, each appears."""
+    from data import engine, repo
+    from data.models import Trade
+    from services import tracking_service as TS
+    _rv_store("busy_tracking.db")
+    now = int(time.time())
+    T = "Trak" + "t" * 36 + "pump"
+    W1, W2 = "Exit" + "e" * 40, "Hold" + "h" * 40
+
+    def put(w, i, side, qty, usd, ts):
+        repo.record_trade(Trade(chain="solana", tx_hash=f"{w[:4]}{i}", wallet=w,
+                                token=T, side=side, qty=qty, usd=usd,
+                                price_usd=usd / qty, ts=ts))
+    # W1 was in before the window, adds inside it and leaves; W2 holds 1,000
+    # and sells 400 inside it.
+    put(W1, 0, "buy", 100.0, 100.0, now - 5000)
+    put(W1, 1, "buy", 50.0, 200.0, now - 100)
+    put(W1, 2, "sell", 150.0, 300.0, now - 50)
+    put(W2, 0, "buy", 1000.0, 1000.0, now - 5000)
+    put(W2, 1, "sell", 400.0, 400.0, now - 40)
+    for w in (W1, W2):
+        repo.rebuild_position("solana", w, T)
+    # Marked BEFORE the worker's pass starts (a mark in its own second is
+    # kept for the next one).
+    engine.execute("UPDATE positions SET rebuild_due=? WHERE chain='solana' "
+                   "AND token=?", (now - 10, T), write=True)
+    sub = {"chain": "solana", "token": T,
+           "events": ["dca", "sell", "exit", "wallet_add", "wallet_reduce",
+                      "wallet_exit", "position_cross"],
+           "thresholds": {"add_usd": 100.0, "reduce_pct": 25.0,
+                          "position_usd": 100.0}}
+
+    def events():
+        out = sorted((e["wallet"][:4], e["event"], e.get("share"),
+                      e.get("qty_before"), e.get("qty_after"))
+                     for e in TS._trade_events(sub, now - 1000))
+        return out, sorted((e["wallet"][:4], e["event"])
+                           for e in TS._position_cross(sub, {"priceUsd": 1.0}))
+    check("marked: no bag, no share, no exit, DCA, reduce or crossing",
+          events(),
+          ([("Exit", "sell", None, None, None),
+            ("Exit", "wallet_add", None, None, None),
+            ("Hold", "sell", None, None, None)], []))
+    got = repo.rebuild_due_positions()
+    check("the worker's pass settles both marks", got.get("rebuilt"), 2)
+    check("rebuilt: the exit, the DCA, the share, the reduce and the crossing",
+          events(),
+          ([("Exit", "dca", None, 100.0, 0.0),
+            ("Exit", "exit", 100.0, 100.0, 0.0),
+            ("Exit", "wallet_add", None, 100.0, 0.0),
+            ("Exit", "wallet_exit", 100.0, 100.0, 0.0),
+            ("Hold", "sell", 40.0, 1000.0, 600.0),
+            ("Hold", "wallet_reduce", 40.0, 1000.0, 600.0)],
+           [("Hold", "position_cross")]))
+
+
+def test_review_stalls_the_reclaim_reports_what_its_own_steps_handed_back():
+    """The loop-stalls review (2026-10-21): with the lock let go between
+    steps, "MB reclaimed" was the freelist before the first step minus the
+    freelist after the last -- and the loop's inserts in between reuse free
+    pages, so the figure on /health (`retention_last.reclaimed_mb`) counted
+    pages that never left the file. Each step is measured inside its own
+    hold now (the file's page count either side of it), for the main store
+    and the legacy one alike."""
+    import os
+    import tempfile
+    import types
+    import time as _t
+    import db
+    from data import engine, retention
+
+    def churn(insert):
+        # A pause between steps, with the loop's writes landing in it.
+        return types.SimpleNamespace(sleep=lambda s: insert(), time=_t.time,
+                                     monotonic=_t.monotonic)
+    _rv_store("reclaim_measured.db")
+    engine.executemany(
+        "INSERT INTO api_usage(source,category,chain,entity,cache_hit,"
+        "latency_ms,ok,status,retries,rate_limited,est_cost,ts) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+        [("s", "c", "solana", "e%d" % i + "x" * 300, 0, 5, 1, "ok", 0, 0, 0.0, 1)
+         for i in range(30000)])
+    engine.execute("DELETE FROM api_usage", write=True)
+    batch = [0]
+
+    def insert_main():
+        batch[0] += 1
+        engine.executemany(
+            "INSERT INTO api_usage(source,category,chain,entity,cache_hit,"
+            "latency_ms,ok,status,retries,rate_limited,est_cost,ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            [("s", "c", "solana", "n%d_%d" % (batch[0], i) + "y" * 300, 0, 5, 1,
+              "ok", 0, 0, 0.0, 1) for i in range(400)])
+    size = int(engine.scalar("PRAGMA page_size", default=0))
+    pc0 = int(engine.scalar("PRAGMA page_count", default=0))
+    free0 = int(engine.scalar("PRAGMA freelist_count", default=0))
+    keep = (retention.time, retention.RECLAIM_STEP_PAGES)
+    try:
+        retention.time, retention.RECLAIM_STEP_PAGES = churn(insert_main), 64
+        reported = retention.incremental_reclaim(mb=1)
+    finally:
+        retention.time, retention.RECLAIM_STEP_PAGES = keep
+    pc1 = int(engine.scalar("PRAGMA page_count", default=0))
+    free1 = int(engine.scalar("PRAGMA freelist_count", default=0))
+    mb = lambda pages: round(pages * size / 1048576, 1)
+    check("main store: the inserts between steps reused free pages "
+          "(the old figure would count them)",
+          (int(engine.scalar("PRAGMA auto_vacuum", default=0)), batch[0],
+           mb(free0 - free1) > mb(pc0 - pc1)), (2, 3, True))
+    check("and what is reported is what left the file", reported, mb(pc0 - pc1))
+
+    saved = db.DB_PATH
+    path = os.path.join(tempfile.mkdtemp(), "legacy_measured.db")
+    try:
+        db.reset_for_tests(path)
+        with db._lock, db.conn() as c:
+            c.executemany("INSERT INTO seen(sig, ts) VALUES(?,?)",
+                          [("s%d" % i + "z" * 300, 1) for i in range(30000)])
+            c.execute("DELETE FROM seen")
+        lbatch = [0]
+
+        def insert_legacy():
+            lbatch[0] += 1
+            with db._lock, db.conn() as c:
+                c.executemany("INSERT INTO seen(sig, ts) VALUES(?,?)",
+                              [("n%d_%d" % (lbatch[0], i) + "q" * 300, 1)
+                               for i in range(400)])
+
+        def pragma(name):
+            with db._lock, db.conn() as c:
+                return int(c.execute(f"PRAGMA {name}").fetchone()[0])
+        lpc0, lfree0 = pragma("page_count"), pragma("freelist_count")
+        lsize = pragma("page_size")
+        lkeep = (db.time, db.RECLAIM_STEP_PAGES)
+        try:
+            db.time, db.RECLAIM_STEP_PAGES = churn(insert_legacy), 64
+            rec = db.reclaim(mb=1)
+        finally:
+            db.time, db.RECLAIM_STEP_PAGES = lkeep
+        lpc1, lfree1 = pragma("page_count"), pragma("freelist_count")
+        lmb = lambda pages: round(pages * lsize / 1048576, 1)
+        check("legacy store: the same, measured per hold",
+              (pragma("auto_vacuum"), lbatch[0],
+               lmb(lfree0 - lfree1) > lmb(lpc0 - lpc1), rec.get("freed_mb")),
+              (2, 3, True, lmb(lpc0 - lpc1)))
+    finally:
+        db.reset_for_tests(saved)
+
+
+def test_review_stalls_the_cotrading_read_is_paged_and_finds_the_same_tokens():
+    """The loop-stalls review (2026-10-21): the comment over the moved passes
+    said each was "made of short statements" -- nothing measured it, and the
+    stall test's stubs never took the store's lock. Measured on a seeded 1M-
+    observation store, `derive_cotrading`'s opening GROUP BY was ONE
+    statement holding the store's lock 6.7 s (the webhook's every store
+    call behind it, thread or not). It reads a page of tokens per statement
+    now (`_quiet_tokens`): the same tokens, never more than a page a hold."""
+    from data import engine
+    from services import wallet_intel as WI
+    _rv_store("cotrading_paged.db")
+    now = int(time.time())
+    A, B, C = ("Pair" + c * 40 for c in "abc")
+    rows = []
+    for i in range(4):                      # A and B together on four tokens
+        tok = f"Quiet{i}" + "q" * 34
+        rows += [("solana", A, tok, now - 3600 * (i + 1), "scan"),
+                 ("solana", B, tok, now - 3600 * (i + 1) + 60, "scan")]
+    rows.append(("solana", C, "Quiet0" + "q" * 34, now - 200 * 86400, "scan"))
+    rows += [("solana", "Crowd" + f"{i:039d}", "Crowded" + "c" * 33, now - 60,
+              "scan") for i in range(WI.CROWD_MAX + 1)]
+    rows.append(("solana", A, "Lonely" + "l" * 34, now - 60, "scan"))
+    engine.executemany("INSERT INTO wallet_observations(chain, wallet, token, "
+                       "observed_at, source) VALUES(?,?,?,?,?)", rows)
+    cutoff = now - 90 * 86400
+    whole = sorted((r["chain"], r["token"]) for r in engine.query(
+        "SELECT chain, token FROM wallet_observations "
+        "WHERE token IS NOT NULL AND observed_at >= ? "
+        "GROUP BY chain, token HAVING COUNT(DISTINCT wallet) BETWEEN 2 AND ?",
+        (cutoff, WI.CROWD_MAX)))
+    keep = (WI.QUIET_TOKEN_PAGE, engine._lock, WI._quiet_tokens)
+    held = _HeldLock("engine", keep[1])
+    calls = []
+    try:
+        WI.QUIET_TOKEN_PAGE = 2
+        engine._lock = held
+        paged = sorted((r["chain"], r["token"]) for r in WI._quiet_tokens(cutoff))
+        engine._lock = keep[1]
+        check("paged, the same quiet tokens as the one statement",
+              (paged, len(paged), held.holds >= 3), (whole, 4, True))
+        WI._quiet_tokens = lambda cut: calls.append(cut) or keep[2](cut)
+        wrote = WI.derive_cotrading()
+        check("and the co-trading pass reads them through it, finding the pair",
+              (len(calls), wrote), (1, 1))
+    finally:
+        WI.QUIET_TOKEN_PAGE, engine._lock, WI._quiet_tokens = keep
+
+
+def test_review_stalls_a_closed_legacy_store_is_never_reopened_by_a_pass_in_flight():
+    """The loop-stalls review (2026-10-21): `db.close()` waits on `_lock` and
+    drops the shared connection, but a prune or reclaim thread mid-pass
+    called `conn()` on its next step -- reopening the legacy file during
+    the shutdown and never closing it. `close()` sets a flag under the lock
+    and every step checks it there, before `conn()`."""
+    import os
+    import tempfile
+    import types
+    import time as _t
+    import db
+    saved = db.DB_PATH
+    path = os.path.join(tempfile.mkdtemp(), "legacy_close.db")
+    keep = db.time
+    try:
+        db.reset_for_tests(path)
+        old = int(_t.time()) - 10 * 86400
+        with db._lock, db.conn() as c:
+            c.executemany("INSERT INTO events(sig, wallet, mint, side, sol, ts) "
+                          "VALUES(?,?,?,?,?,?)",
+                          [(f"o{i}", "W", "M", "buy", 1.0, old) for i in range(900)])
+        closed = []
+
+        def close_mid_pass(_s):
+            if not closed:
+                closed.append(True)
+                db.close()
+        db.time = types.SimpleNamespace(sleep=close_mid_pass, time=_t.time)
+        got = db.prune(step=100)
+        check("a prune that met close() stops at its next step, file closed",
+              (got["events"], db._shared), (100, None))
+        check("and a reclaim after close() opens nothing",
+              (db.reclaim().get("why"), db._shared), ("closing", None))
+        db.reset_for_tests(path)
+        with db._lock, db.conn() as c:
+            left = c.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        check("a store opened again works as before", left, 800)
+    finally:
+        db.time = keep
+        db.reset_for_tests(saved)
 
 
 if __name__ == "__main__":

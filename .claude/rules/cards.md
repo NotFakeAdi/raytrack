@@ -146,8 +146,25 @@ $1.8M · now $720k" on a token that had not moved). `_live_reading` is the
 ledger's bag and is dropped when the chain balance it sits beside differs
 from that bag past `wallet_ledger.QTY_TOLERANCE` (tokens from before
 tracking). A follow-up of a tracked buy counts from `alerts.
-followup_basis` (the fill, by `tracked_outcomes.entry_base` -- the
-multiples' rule), never the reading at the alert.
+followup_basis` (the fill, by `tracked_outcomes.credible_base` -- the
+multiples' ONE rule, `credible_cap` for a reading too), never the
+reading at the alert. The review's rules (`test_owner_a_*`, 2026-10-21):
+- The reading at the alert rides beside the base (`followups.read0`); a
+  fill that neither it nor the reading an hour later describes (both past
+  MARKET_DISAGREE) has NO move -- "Basis no reading matches the buy's
+  fill" -- never fill against another pool ("RUGGED ▼ 63%").
+- `confluence_card`'s MC is `_now_cap`, the figure its follow-up stores.
+- `flows.value_leg` never hands a floor as the whole: a real SOL side
+  with no SOL price leaves a SOL+stable leg UNPRICED.
+- A token's quantity is where the wallet ENDED UP (`flows._ended_up`,
+  `watch.buys`): a Token-2022 transfer fee is withheld at the recipient.
+- A trade's recorded cap is the cached reading's only while its price is
+  within `app.LEG_MARKET_PRICE_TOL` of the fill (`_leg_market`).
+- A sale the chain READ as leaving nothing says "Holds none now", never
+  the ledger's "Kept N%"; a transfer from a holding bigger than the
+  ledger's bag says "Cost partly not on record", never the bag's cost.
+- USD1 and Phantom's CASH are in every stablecoin list; CASH by ADDRESS
+  only (a memecoin's name).
 
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local

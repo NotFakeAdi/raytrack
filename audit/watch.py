@@ -70,6 +70,12 @@ STABLE_MINTS = {
     # SELL of the USD1 stored beside it (review of the owner's 2026-10-20
     # "not accuracy in market cap bought, sold"). Also in config.QUOTE_MINTS.
     "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": 1.0,   # USD1
+    # Phantom's CASH (Bridge / Stripe Open Issuance), the dollar of Phantom
+    # Cash accounts and swaps -- the same hole as USD1 (review of the
+    # 2026-10-20 accuracy branch). Every stablecoin list carries both:
+    # flows.STABLE_SYMBOLS, config.QUOTE_MINTS, wallet_ledger.CASH_*,
+    # audit.solana.STABLES, providers.solscan.STABLES.
+    "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": 1.0,   # CASH
 }
 
 # What the size floor turned away and could not price. Reported through
@@ -1432,6 +1438,14 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
         qty = flow.get((wallet, mint), 0.0)
         if qty <= 0:
             continue
+        # What the wallet GOT is its balance change, when the payload weighed
+        # it: a Token-2022 mint with a transfer fee withholds the fee in the
+        # recipient's account, so the transfer says more than arrived. The
+        # same rule as `flows._ended_up` (the tracked path; flows imports
+        # this module, so it is not imported here).
+        got_net = balances.get((wallet, mint)) if weighed else None
+        if got_net and got_net > 0:
+            qty = got_net
         spent = -native.get(wallet, 0.0)
         paid_usd, unpriced = 0.0, False
         if wallet == payer:

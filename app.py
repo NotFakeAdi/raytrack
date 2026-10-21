@@ -399,13 +399,31 @@ LEG_PRICE_MAX_AGE = enrich.SOL_PRICE_USABLE
 # hours earlier stamped on a memecoin trade is a number nobody measured.
 LEG_MARKET_MAX_AGE = 900
 
+# A cached reading's CAP is the trade's only while the reading's price is
+# within this of the trade's own fill. Past it the cap is left NULL and the
+# ledger derives the trade's cap from its own price x the supply
+# (`wallet_ledger._trade_market`), labelled derived.
+LEG_MARKET_PRICE_TOL = 0.10
 
-def _leg_market(mint: str) -> dict:
+
+def _leg_market(mint: str, fill: float | None = None) -> dict:
     """The last market reading the bot took for this mint, if it is recent.
 
     Read from the in-process market cache only. Nothing here fetches: the
     webhook path must not grow a provider call, and a leg with no cap is a leg
     with no cap.
+
+    `fill` is the trade's own price per token (None unpriced). A reading up
+    to LEG_MARKET_MAX_AGE old is a memecoin's market up to fifteen minutes
+    before the trade: its cap was stored as the trade's RECORDED cap, a
+    measurement at the trade -- a buy at 5x the reading's price got the
+    reading's cap, the entry MC on the wallet page, the tracked entry's cap
+    (and the credibility floor that reads it), and the supply the ledger
+    infers from recorded caps (cap / the trade's price) all 5x low (review
+    of the 2026-10-20 accuracy branch). So the cap is kept only while the
+    reading's price is within LEG_MARKET_PRICE_TOL of the fill; liquidity
+    and the reading's time are kept either way. Nothing is derived here
+    (`data/migrate.py` v24: a derivation belongs beside its inputs).
     """
     try:
         from audit import market as _market
@@ -413,7 +431,15 @@ def _leg_market(mint: str) -> dict:
         if not hit or time.time() - hit[0] > LEG_MARKET_MAX_AGE:
             return {}
         row = hit[1] or {}
-        return {"mcap": row.get("marketCap"), "liq": row.get("liquidityUsd"),
+        mcap = row.get("marketCap")
+        try:
+            px = float(row.get("priceUsd") or 0.0)
+            if fill and (not px or abs(px / float(fill) - 1)
+                         > LEG_MARKET_PRICE_TOL):
+                mcap = None
+        except (TypeError, ValueError, ZeroDivisionError):
+            mcap = None
+        return {"mcap": mcap, "liq": row.get("liquidityUsd"),
                 "ts": int(hit[0]), "basis": "cached_reading"}
     except Exception:                                        # noqa: BLE001
         return {}
@@ -460,7 +486,8 @@ def _record_leg(leg: dict) -> None:
         sol_usd = (usd - stable) if (usd is not None and basis in (
             "sol_price", "sol_price+stablecoin")) else None
         qty = leg.get("qty")
-        market = _leg_market(leg["mint"])
+        market = _leg_market(leg["mint"],
+                             (usd / qty) if usd and qty else None)
         _repo.ingest_trade(Trade(
             chain="solana", tx_hash=leg["sig"], wallet=leg["wallet"],
             token=leg["mint"], side=leg["side"], qty=qty, usd=usd,
@@ -571,7 +598,11 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None,
     `tok["price_usd"]` / `tok["mcap"]`: on $USC (fill $26.3k, a reading at
     $9.7k) a 20% fall read "▲ 117%" under a card that said "MC $26.3k"
     (review of the owner's 2026-10-20 report). A confluence has no one
-    fill: the reading.
+    fill: the reading. The reading at the alert is stored beside the base
+    (`read0`): a fill the reading did not describe is compared an hour
+    later only with a reading that does (`alerts.followup_card`). `usd`
+    is the WHOLE buy or None -- `flows.value_leg` never hands a floor
+    (the stables of a SOL+stable leg with no SOL price) as the buy.
 
     This used to queue one unconditionally for every chat the card reached,
     which meant an automatic re-price and an automatic Telegram reply per alert
@@ -589,14 +620,14 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None,
     if config.FOLLOWUP_MIN <= 0:
         return
     chain = audit_chains.chain_for(mint, (tok or {}).get("chain"))
-    price0, mcap0 = alerts.followup_basis(tok or {}, *fill)
+    price0, mcap0, read0 = alerts.followup_basis(tok or {}, *fill)
     for chat_id, mid in landed:
         if mid and tracking_service.wants(chat_id, chain, mint):
             db.schedule_followup(mint, chat_id, mid, kind,
                                  tok.get("symbol") or None,
                                  wallet, price0, mcap0,
                                  sol_spent, config.FOLLOWUP_MIN,
-                                 usd_spent=usd_spent)
+                                 usd_spent=usd_spent, read0=read0)
 
 
 def _followup_sizes(leg: dict, usd, basis) -> tuple[float, float | None]:
@@ -608,13 +639,13 @@ def _followup_sizes(leg: dict, usd, basis) -> tuple[float, float | None]:
     and its card read "Followed +<$1 · on 0.00205 SOL" beside a $14,000 buy;
     a SOL+USDC buy kept only its SOL part. So the SOL figure is kept only for
     a purely SOL-paid leg (it is the fallback when no SOL price was read),
-    and the dollar figure is the one valuation rule's (`flows.value_leg`) --
-    except where that rule had to leave a real SOL side unpriced and summed
-    the stables alone, which is a floor, not the buy: then None (unpriced)."""
+    and the dollar figure is the one valuation rule's (`flows.value_leg`),
+    which never hands a floor as the buy: a real SOL side it cannot price
+    leaves the whole leg unpriced (None), the stables beside it included.
+    `basis` is that rule's word for it, kept for the call's shape."""
     sol = float(leg.get("sol") or 0.0)
     pure_sol = not leg.get("usd_quote") and not leg.get("unpriced")
-    floor = basis == "stablecoin" and sol >= flows.MIN_TRADE_SOL
-    return (sol if pure_sol else 0.0), (None if floor else usd)
+    return (sol if pure_sol else 0.0), usd
 
 
 def _warm_sol_price_needed() -> bool:

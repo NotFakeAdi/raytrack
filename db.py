@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS followups (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   mint TEXT NOT NULL, chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
   kind TEXT NOT NULL, symbol TEXT, wallet TEXT,
-  price0 REAL, mcap0 REAL, sol_spent REAL, usd_spent REAL,
+  price0 REAL, mcap0 REAL, sol_spent REAL, usd_spent REAL, read0 REAL,
   created_ts INTEGER NOT NULL, due_ts INTEGER NOT NULL,
   done INTEGER NOT NULL DEFAULT 0
 );
@@ -67,6 +67,14 @@ MIGRATIONS = [
     # $14,000 position. NULL = not measured (rows from before this column).
     # In SCHEMA too, so a store built from SCHEMA alone can still insert.
     "ALTER TABLE followups ADD COLUMN usd_spent REAL",
+    # The market READING at the alert, beside the base it was stored with
+    # (`price0`, the buy's own fill when it was credible). The follow-up
+    # compares a fill with a fresh reading only when the reading at the
+    # alert described that fill (`alerts.followup_card`): on a `.479` buy
+    # the index read another pool, the worker re-read the same pool an hour
+    # later, and a token that had not moved read "RUGGED ▼ 63%". NULL =
+    # rows from before this column, judged as they always were.
+    "ALTER TABLE followups ADD COLUMN read0 REAL",
 ]
 
 
@@ -228,17 +236,19 @@ def log_alert(mint: str, kind: str, wallets: int = 0):
 # --- follow-ups -------------------------------------------------------------
 
 def schedule_followup(mint, chat_id, message_id, kind, symbol, wallet,
-                      price0, mcap0, sol_spent, delay_min, usd_spent=None):
+                      price0, mcap0, sol_spent, delay_min, usd_spent=None,
+                      read0=None):
     """`usd_spent` is the buy's dollar size, or None when nobody could price
-    it -- never 0 for unknown (the card then says "buy size unpriced")."""
+    it -- never 0 for unknown (the card then says "buy size unpriced").
+    `read0` is the market reading at the alert (`alerts.followup_basis`)."""
     now = int(time.time())
     with _lock, conn() as c:
         c.execute(
             "INSERT INTO followups(mint,chat_id,message_id,kind,symbol,wallet,"
-            "price0,mcap0,sol_spent,usd_spent,created_ts,due_ts) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            "price0,mcap0,sol_spent,usd_spent,read0,created_ts,due_ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (mint, chat_id, message_id, kind, symbol, wallet, price0, mcap0,
-             sol_spent, usd_spent, now, now + delay_min * 60))
+             sol_spent, usd_spent, read0, now, now + delay_min * 60))
 
 
 # How many times a follow-up may be attempted, and how long to wait between

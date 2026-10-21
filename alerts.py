@@ -548,22 +548,39 @@ def _fill_price(usd, qty) -> float | None:
 
 
 def followup_basis(tok: dict, usd, qty) -> tuple:
-    """(price0, mcap0) a follow-up of a tracked BUY counts from: the buy
-    card's own entry -- the fill and its cap on the token's supply -- by the
-    ONE rule the "Nx since buy" replies use (`tracked_outcomes.entry_base`:
-    a reading more than BASE_DISAGREE above the fill is counted from
-    instead, a fill under the market being no gain). The reading alone for
-    a buy nobody priced (and a confluence: no one fill). Reported (review
-    of the owner's 2026-10-20 report): the row stored the market READING
-    at the alert, so on $USC (fill $26.3k, a reading from another pool at
-    $9.7k) a 20% fall from the fill read "▲ 117% · Followed +$292" under a
-    card that said "MC $26.3k"."""
+    """(price0, mcap0, read0) a follow-up of a tracked BUY is stored with.
+
+    price0 / mcap0: what the move counts from -- the buy card's own entry
+    (the fill and its cap on the token's supply) by THE rule the "Nx since
+    buy" replies use, `tracked_outcomes.credible_base` (a reading more than
+    BASE_DISAGREE above the fill is counted from instead; a base whose cap
+    is under MIN_CREDIBLE_ENTRY_MC or cannot hold its own buy,
+    `cardkit.cap_fits`, is no base). With no credible fill -- a buy nobody
+    priced, a confluence (no one fill), a fill that is fiction -- the
+    reading alone, and only while ITS cap passes the same test
+    (`tracked_outcomes.credible_cap`): a reading of "$3.5k MC" under a
+    $5.0k buy is no base either ($Dacity, "▲ 3,919x"). Both on ONE supply
+    (`_mc_at` / `_now_cap`), the one `confluence_card` and `buy_card`
+    print.
+
+    read0: the market READING at the alert, stored beside the base so the
+    follow-up can tell whether the source it re-reads an hour later
+    described this fill at all (`followup_card`). Reported (review of the
+    2026-10-20 accuracy branch): on a `.479` buy (fill more than
+    MARKET_DISAGREE x above the reading -- another pool or a stale read)
+    the base was the fill while the worker re-read the price through the
+    same `enrich.token` that read the other pool, so the follow-up compared
+    a fill with that pool's reading: a token that had not moved read
+    "RUGGED ▼ 63%"."""
     from services import tracked_outcomes as _to
     market = tok.get("price_usd") or None
-    base, _off = _to.entry_base(_fill_price(usd, qty), market)
-    if not base:
-        return market, (_now_cap(tok) if market else None)
-    return base, _mc_at(base, tok)
+    fill = _fill_price(usd, qty)
+    base, _off = _to.credible_base(fill, market, _mc_at(fill, tok), usd)
+    if base:
+        return base, _mc_at(base, tok), market
+    if market and _to.credible_cap(_now_cap(tok), usd):
+        return market, _now_cap(tok), market
+    return None, None, market
 
 
 def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
@@ -827,15 +844,24 @@ def _upnl_words(ch: dict, tok: dict, held: float = 0.0) -> str | None:
     try:
         if not (a_qty and cost and p) or ps is None or float(ps) < 0.999:
             return None
-        if held and held > 0:
-            from services.wallet_ledger import QTY_TOLERANCE
-            if abs(float(held) - float(a_qty)) > QTY_TOLERANCE * max(
-                    float(held), float(a_qty)):
-                return None
+        if held and held > 0 and not _ledger_is_chain(held, a_qty):
+            return None
         v = float(a_qty) * float(p) - float(cost)
     except (TypeError, ValueError):
         return None
     return "uPnL flat" if abs(v) < 0.5 else f"uPnL {kit.signed(v)}"
+
+
+def _ledger_is_chain(chain_qty, ledger_qty) -> bool:
+    """Does the ledger's bag account for what the chain holds -- within
+    `wallet_ledger.QTY_TOLERANCE`, the holdings page's rule? Past it the
+    holding has a part with no cost on record (tokens from before
+    tracking, a bag the ledger missed leaving), and a cost or a uPnL from
+    the ledger's bag is not the holding's. ONE rule for the buy card's uPnL
+    and the transfer card's cost."""
+    from services.wallet_ledger import QTY_TOLERANCE
+    chain, led = float(chain_qty or 0.0), float(ledger_qty or 0.0)
+    return abs(chain - led) <= QTY_TOLERANCE * max(chain, led)
 
 
 def _late_words(at, verb: str) -> str | None:
@@ -1158,6 +1184,12 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
             kept = None
         elif flat_unread:
             kept = "✊ Kept <i>balance unread</i>"
+        elif ch.get("chain_holds") is False and not ch.get("traded_since"):
+            # The chain READ none after this sale: "Kept 50%" was the
+            # ledger's leftover beside a wallet holding nothing (review of
+            # the 2026-10-20 accuracy branch). The balance is read at or
+            # after the sale's slot, so "now" is what it says.
+            kept = "✊ Holds none now"
         elif share is not None:
             later = bool(ch.get("traded_since"))
             kept = (f"✊ Kept {_kept_pct(share)}"
@@ -1215,7 +1247,7 @@ def transfer_card(wallet: str, tok: dict, qty: float, share: float,
                   sig: str | None = None, opened_ts: int | None = None,
                   cost_out: float | None = None, at: int | None = None,
                   verdict: dict | None | bool = False,
-                  cost_unread: bool = False) -> str:
+                  cost_unread: bool = False, cost_partial: bool = False) -> str:
     """📤 MOVED OUT: a tracked wallet sent a token it holds to another
     address -- a position update, a reply to the room's entry card when it
     has one (`alerts.deliver`). The ONE renderer for the live transfer
@@ -1236,6 +1268,8 @@ def transfer_card(wallet: str, tok: dict, qty: float, share: float,
     price (`price` = the latest snapshot row), with its age, said to be
     not proceeds. `cost_unread`: the bag before had a cost and the bag
     after could not be read -- "not read just now", never "not on record".
+    `cost_partial`: the chain held more than the ledger's bag, so the
+    moved part's cost is "partly not on record", never the ledger bag's.
     `at` is when the transfer happened: "held" runs to it, and a card 10+
     minutes late says so."""
     mint = tok.get("mint") or ""
@@ -1252,9 +1286,10 @@ def transfer_card(wallet: str, tok: dict, qty: float, share: float,
                           f"held {held_for}" if held_for else None)
     cost = None
     phrases = _value_words(price, qty)
-    if cost_out or phrases or cost_unread:
+    if cost_out or phrases or cost_unread or cost_partial:
         cost = ("📊 Cost " + (_r_money(cost_out) if cost_out else
                              "<i>not read just now</i>" if cost_unread
+                             else "<i>partly not on record</i>" if cost_partial
                              else "<i>not on record</i>"))
         cost = next((f"{cost} · {p}" for p in phrases
                      if kit.width(f"{cost} · {p}") <= kit.TRADE_LINE_MAX),
@@ -1375,17 +1410,33 @@ async def deliver_transfer(client, *, wallet: str, mint: str, sig: str,
     # transfer's row missing from `token_transfers` (the wrapped write
     # failed) -- a failed read, never "Cost not on record".
     cost_unread = after is None and b_cost > 0
+    # The chain held MORE before the move than the ledger's bag (tokens from
+    # before tracking): the ledger's cost out is its own bag's, not the
+    # moved part's -- "Kept 60% · Cost $440" was the WHOLE ledger bag's
+    # cost beside a share of a bigger holding (review of the 2026-10-20
+    # accuracy branch). Said as partly not on record; the bar still sizes
+    # by the ledger's figure (`position_size`), which is what left its bag.
+    b_qty = float((before or {}).get("qty") or 0.0)
+    chain_before = (float(held) + float(qty)) if held is not None else None
+    cost_partial = bool(cost_out and chain_before is not None
+                        and chain_before > b_qty
+                        and not _ledger_is_chain(chain_before, b_qty))
     p = (price or {}).get("price_usd")
     value = float(p) * float(qty) if p else None
     since = (before or {}).get("opened_ts")
     text = transfer_card(wallet, tok, qty, share, counterparty, price=price,
-                         sig=sig, opened_ts=since, cost_out=cost_out, at=at,
-                         cost_unread=cost_unread)
+                         sig=sig, opened_ts=since,
+                         cost_out=None if cost_partial else cost_out, at=at,
+                         cost_unread=cost_unread, cost_partial=cost_partial)
     detail = {"share": round(share, 4), "counterparty": counterparty,
-              "held_after": held, "cost_out": cost_out,
+              "held_after": held,
+              "cost_out": None if cost_partial else cost_out,
               "value_usd": round(value, 2) if value is not None else None}
     if cost_unread:
         detail["cost_unread"] = True
+    if cost_partial:
+        detail["cost_partial"] = True
+        detail["ledger_cost_out"] = cost_out
     if via:
         detail["via"] = via
     return await deliver(
@@ -1693,12 +1744,18 @@ def confluence_card(conf: dict, tok: dict, names: dict | None = None,
             break
     trades = int(conf.get("trades") or 0)
     span = max(60, -(-int(conf.get("span_s") or 0) // 60) * 60)
+    # The cap on the ONE supply every tracked card uses (`_now_cap`) -- the
+    # members' buy cards and this card's follow-up (`followup_basis` stores
+    # it as "was $X at the alert"). It printed `tok["mcap"]`, an index's
+    # cap on a CIRCULATING supply, so the follow-up's "was" figure was not
+    # the MC this card had said (review of the 2026-10-20 accuracy branch).
+    now_cap = _now_cap(tok)
     sub = _render._with_tails(
         kit.esc(f"{n} tracked wallets {'sold' if sell else 'bought'} "
                 f"in {kit.dur(span)}"),
         None if fig else total, f"{ind} independent" if ind < n else None,
         f"{trades} {noun}s" if trades > n else None,
-        f"MC {_r_money(tok['mcap'])}" if tok.get("mcap") else None)
+        f"MC {_r_money(now_cap)}" if now_cap else None)
     entries: list = []
     for i, m in enumerate(members[:CROWD_ROWS], 1):
         a, usd = m["wallet"], m.get("usd")
@@ -1776,7 +1833,13 @@ def followup_card(f: dict, tok: dict, sol_px: float,
     `app._followup_sizes`), else from a purely SOL-paid leg's SOL; a buy
     nobody could size says "buy size unpriced" -- never the fee a USDC buy
     left on its native side. A confluence follow-up (no one wallet) says
-    what it follows and has no Followed row: no single buy was followed."""
+    what it follows and has no Followed row: no single buy was followed.
+
+    ONE basis on both sides: a base that is the buy's fill is compared with
+    a fresh reading only when some reading describes that fill -- the one
+    at the alert (`read0`) or the one now, within MARKET_DISAGREE of it.
+    Otherwise no move ("Basis no reading matches the buy's fill"), and no
+    cap from the other market."""
     import flows
     mint = tok.get("mint") or f.get("mint") or ""
     wallet = f.get("wallet")
@@ -1788,6 +1851,17 @@ def followup_card(f: dict, tok: dict, sol_px: float,
     # One unit on line 1 ("1h", not "1h 2m"): the worker runs on a clock,
     # and Telegram stamps the message with the exact time anyway.
     hz = (kit.dur(age) or "0s").split(" ")[0]
+    # The base is the buy's FILL, but the reading at the alert sat more
+    # than MARKET_DISAGREE x off it (`.479`: another pool, or a stale
+    # read), and so does the reading now: the source the worker re-reads
+    # still does not describe this fill, and fill against it is two
+    # markets, not a move (review of the 2026-10-20 accuracy branch: a
+    # token that had not moved read "RUGGED ▼ 63%"). Not measured. A
+    # reading now that agrees with the fill is the fill's market: measured.
+    unmatched = bool(p0 and p1 and _disagrees(p0, f.get("read0"))
+                     and _disagrees(p0, p1))
+    if unmatched:
+        p0 = 0
     pct = (p1 / p0 - 1) * 100 if (p0 and p1) else None
     if pct is None:
         tag = f"{hz} LATER"
@@ -1801,15 +1875,25 @@ def followup_card(f: dict, tok: dict, sol_px: float,
     # "▲ 23%" was two supplies on one row. Derived, so it says ≈; the
     # "was" figure stays the parent card's. The fresh reading's own cap
     # stands alone ("now") only when the alert recorded no price or cap.
-    if p0 and p1 and mcap0:
+    if unmatched:
+        # Neither the move nor today's cap: that cap is the other market's.
+        mc = None
+    elif p0 and p1 and mcap0:
         mc = kit.row("MC", kit.usd(mcap0 * p1 / p0, approx=True),
                      f"was {_r_money(mcap0)} at the alert")
     elif mcap and not (p0 and mcap0):
         mc = kit.row("MC", _r_money(mcap), qualifier="now")
     else:
         mc = None
-    if not p1:
+    if unmatched:
+        # No move on line 1 ("1h LATER") and none here: say why.
+        token = kit.row("Basis", missing="no reading matches the buy's fill")
+    elif not p1:
         token = kit.row("Token", missing="price could not be read just now")
+    elif not p0 and f.get("read0"):
+        # A price WAS read at the alert; neither the fill nor that reading
+        # was a credible base (`followup_basis`) -- not "none recorded".
+        token = kit.row("Basis", missing="no credible price at the buy")
     elif not p0:
         token = kit.row("Basis", missing="no price was recorded at the alert")
     elif mc is None:

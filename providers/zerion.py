@@ -46,6 +46,12 @@ NATIVE = {"solana": "SOL", "ethereum": "ETH", "base": "ETH", "bnb": "BNB",
 WRAPPED = {"WSOL", "SOL", "WETH", "ETH", "WBNB", "BNB"}
 STABLES = {"USDC", "USDT", "DAI", "USDE", "PYUSD", "FDUSD", "USDS", "USDC.E",
            "USDBC", "USD1", "BUSD"}
+#: Solana's dollar coins by MINT (`audit.watch.STABLE_MINTS`'s), for the ones
+#: whose symbol is no dollar word anywhere else: Phantom's CASH (review of
+#: the 2026-10-20 accuracy branch). By address, so an EVM token called
+#: "CASH" is never a dollar.
+SOLANA_STABLE_MINTS = {"USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB",
+                       "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH"}
 
 
 def _headers() -> dict:
@@ -192,7 +198,8 @@ def _side_of(chain: str, t: dict) -> str:
         return "native"
     if sym in WRAPPED:
         return "native"
-    if sym in STABLES:
+    if sym in STABLES or (chain == "solana"
+                          and _impl(fi, chain) in SOLANA_STABLE_MINTS):
         return "stable"
     return "token"
 

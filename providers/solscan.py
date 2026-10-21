@@ -30,8 +30,14 @@ PAGE = 100
 PLAN_SCOPE = "plan"
 NATIVE = {"So11111111111111111111111111111111111111111",
           "So11111111111111111111111111111111111111112"}
+#: Every stablecoin `audit.watch.STABLE_MINTS` values at a dollar. USD1 and
+#: CASH were missing (review of the 2026-10-20 accuracy branch): a swap
+#: quoted in either was token-for-token here -- two unpriced legs -- while
+#: the webhook's own reader priced it.
 STABLES = {"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
-           "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT"}
+           "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
+           "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "USD1",
+           "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": "CASH"}
 
 
 def _headers() -> dict:

@@ -48,6 +48,7 @@ STABLE_SYMBOLS = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
     "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "USD1",
+    "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": "CASH",
 }
 
 
@@ -184,6 +185,28 @@ def involved(tx: dict, wallets) -> set:
     return hit
 
 
+def _ended_up(balances: dict, weighed: bool, wallet: str, mint: str,
+              moved: float) -> float:
+    """How much of `mint` the wallet ended up with (+) or without (-) in
+    this transaction: its NET balance change when the payload weighed it
+    and agrees on the direction, else what the transfer list moved.
+
+    Reported (review of the 2026-10-20 accuracy branch): a token's quantity
+    was the GROSS transfer amount. A Token-2022 mint with a transfer fee
+    withholds the fee in the RECIPIENT's account, so a buyer's balance rises
+    by the amount less the fee while the transfer still says the amount:
+    the buy recorded more tokens than the wallet got -- a fill price, and an
+    entry MC, under the real ones, and a ledger bag the chain never held.
+    The payment is already read where the wallet ended up (`_quote_side`);
+    now the token is too."""
+    if not weighed:
+        return moved
+    net = balances.get((wallet, mint))
+    if net and (net > 0) == (moved > 0):
+        return net
+    return moved
+
+
 def _quote_side(wallet: str, flow: dict, balances: dict, weighed: bool,
                 native: float) -> tuple[float, float, bool, bool]:
     """(SOL moved, USD of stables moved, paid unpriceably, received unpriceably).
@@ -273,7 +296,8 @@ def read(tx: dict, wallets) -> dict:
     for w in sorted(mine):
         sol, usd, spent_unpriced, took_unpriced = _quote_side(
             w, flow, balances, weighed, native.get(w, 0.0))
-        moved = {m: q for (who, m), q in flow.items()
+        moved = {m: _ended_up(balances, weighed, w, m, q)
+                 for (who, m), q in flow.items()
                  if who == w and m not in QUOTE_MINTS and q}
         got = {m: q for m, q in moved.items() if q > 0}
         gave = {m: -q for m, q in moved.items() if q < 0}
@@ -451,6 +475,17 @@ def value_leg(leg: dict, native_usd: float | None) -> tuple[float | None, str | 
 
     A leg that already carries `usd` (a provider that valued the transfer at
     the time, like Zerion) keeps it, under the basis it came with.
+
+    **Never a floor as the whole.** A leg paid in SOL AND stables whose SOL
+    side is a real payment (MIN_TRADE_SOL or more) and has no price is
+    UNPRICED: its stables alone were returned as "stablecoin", and every
+    consumer took that floor for the buy -- the card's "2 SOL + 500 USDC
+    ($500)" and its fill price (an entry MC a fraction of the real one), the
+    ledger's COST BASIS (every later sale of the bag a phantom profit), the
+    follow-up's base. Only `app._followup_sizes` refused it (review of the
+    2026-10-20 accuracy branch: the follow-up's own base took the floor). A
+    native side under MIN_TRADE_SOL is the fee and rent: the stables ARE
+    the payment then.
     """
     if leg.get("usd") is not None:
         return float(leg["usd"]), leg.get("usd_basis") or "provider_value"
@@ -460,6 +495,8 @@ def value_leg(leg: dict, native_usd: float | None) -> tuple[float | None, str | 
     native = float(leg.get("sol") or 0.0)
     native_value = (native * float(native_usd)
                     if native and native_usd and native_usd > 0 else None)
+    if native_value is None and native >= MIN_TRADE_SOL:
+        return None, "native_price_unknown"      # quantity kept, cost unknown
     if native_value is not None or stable > 0:
         basis = ("stablecoin" if native_value is None else
                  "sol_price" if not stable else "sol_price+stablecoin")

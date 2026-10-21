@@ -37,7 +37,8 @@ MIN_SCORED = 5
 # Anything whose symbol is one of these is a dollar. Checked against the chain's
 # own quote table FIRST, by address, because anyone can deploy a token called
 # USDC; this is the fallback for the stables a chain row does not list.
-STABLES = {"USDC", "USDT", "DAI", "BUSD", "USDBC", "FRAX", "LUSD", "USDE"}
+STABLES = {"USDC", "USDT", "DAI", "BUSD", "USDBC", "FRAX", "LUSD", "USDE",
+           "USD1"}     # USD1 (WLFI) trades on BNB and Ethereum as a quote
 
 
 def _num(value, decimals):

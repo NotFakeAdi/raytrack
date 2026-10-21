@@ -68871,8 +68871,8 @@ def test_owner_tracked_card_followup_counts_from_the_buy_cards_own_entry():
         check("the buy card prints the fill's cap", "📊 MC $26.3k" in card,
               True)
         reading.update(price_usd=0.0000253, mcap=25_300.0)
-        rig.trade(v, 200.0, mint=bao, qty=38_500_000.0, stable=True,
-                  quote_stable="USDC")
+        card2 = _tracked_text(rig.trade(v, 200.0, mint=bao, qty=38_500_000.0,
+                                        stable=True, quote_stable="USDC"))
         with db.conn() as c:
             c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
         rows = {r["mint"]: dict(r) for r in db.due_followups()}
@@ -68880,16 +68880,36 @@ def test_owner_tracked_card_followup_counts_from_the_buy_cards_own_entry():
         check("$USC's follow-up counts from the fill and its cap",
               (round((u.get("price0") or 0) * 1e9), round(u.get("mcap0") or 0)),
               (26_316, 26_316))
-        check("$BaoBao's from the market reading above its thin fill",
-              (round((b.get("price0") or 0) * 1e9), round(b.get("mcap0") or 0)),
-              (25_300, 25_300))
-        now = {"mint": usc, "symbol": "USC", "supply": 1_000_000_000.0,
-               "price_usd": 0.8 * 250.0 / 9_500_000.0, "mcap": 21_053.0}
-        fu = alerts.followup_card(u, now, 150.0, verdict=None)
-        check("20% under the fill an hour later reads as 20% under it",
-              (fu.split("\n")[0].count("▼ 20%"),
-               "Followed <b>−$50</b> · on $250" in fu,
-               "was $26.3k at the alert" in fu, "▲" in fu),
+        # CHANGED (second review of the 2026-10-20 accuracy branch): $BaoBao
+        # counted from the reading above its fill, and replied "was $25.3k
+        # at the alert" under a LIVE card that refused that reading and
+        # printed "MC $5.2k". One rule with the card: the fill, the reading
+        # beside it (`read0`), and `followup_card` never prints the gap
+        # between them as a gain (`.472`).
+        check("$BaoBao's from the fill its live card printed, the reading "
+              "kept beside it",
+              ("📊 MC $5.2k" in card2,
+               round((b.get("price0") or 0) * 1e10),
+               round(b.get("mcap0") or 0), round((b.get("read0") or 0) * 1e7)),
+              (True, 51_948, 5_195, 253))
+        sup = {"mint": usc, "symbol": "USC", "supply": 1_000_000_000.0}
+
+        def now(x):
+            p = x * 250.0 / 9_500_000.0
+            return {**sup, "price_usd": p, "mcap": p * 1e9}
+        # CHANGED (second review): 20% under the fill is +117% on the source
+        # that read $9.7k at the alert -- the two bases disagree on the
+        # direction, so neither move is claimed (it read "▼ 20%").
+        fu = alerts.followup_card(u, now(0.8), 150.0, verdict=None)
+        check("20% under the fill, 117% over the reading at the alert: no move",
+              ("LATER" in fu.split("\n")[0], "▼" in fu, "▲" in fu,
+               "Followed" in fu, "no reading matches the buy's fill" in fu),
+              (True, False, False, False, True))
+        fu = alerts.followup_card(u, now(1.2), 150.0, verdict=None)
+        check("20% over the fill, both bases up: measured from the fill",
+              (fu.split("\n")[0].count("▲ 20%"),
+               "Followed <b>+$50</b> · on $250" in fu,
+               "was $26.3k at the alert" in fu, "▼" in fu),
               (1, True, True, False))
     finally:
         config.FOLLOWUP_MIN = saved_min
@@ -68960,6 +68980,19 @@ def test_owner_a_followup_never_compares_a_fill_with_a_market_that_never_describ
         check("a reading that agrees with the fill is its market: measured",
               ("▲ 14%" in fu2.split("\n")[0], "was $26.3k at the alert" in fu2,
                "Followed" in fu2), (True, True, True))
+        # Second review: within 2x of the fill but under it, the source that
+        # read $9.7k at the alert has RISEN (+39%, +86%) -- "▼ 49%" / "▼ 32%"
+        # and "Followed −$122" said the token fell. No move either way.
+        for up, px in (("+39%", 0.0000135), ("+86%", 0.0000180)):
+            fu3 = alerts.followup_card(
+                row, {**other, "price_usd": px, "mcap": px * 1e9}, 150.0,
+                verdict=None)
+            vis3 = cardkit.visible(fu3)
+            check(f"the source {up} since the alert, under the fill: no move",
+                  ("LATER" in fu3.split("\n")[0], "▼" in fu3, "▲" in fu3,
+                   "Basis no reading matches the buy's fill" in vis3,
+                   "Followed" in vis3, "≈" in vis3),
+                  (True, False, False, True, False, False))
     finally:
         config.FOLLOWUP_MIN = saved_min
         if strict is None:
@@ -69009,9 +69042,13 @@ def test_owner_a_followup_counts_from_the_one_rule_the_multiples_use():
         # cannot hold the buy either.
         rig.trade(w, 1500.0, mint=dac, qty=750_000_000.0, stable=True,
                   quote_stable="USDC")
-        # The same fill under a reading at $4.1k: the market's base (`.472`),
-        # judged as the market's cap -- it holds the buy.
-        reading.update(price_usd=0.0000041, mcap=4_100.0)
+        # The same fill under a reading at $3.5k: the market's base (`.472`),
+        # judged as the market's cap -- it holds the buy. CHANGED (second
+        # review): it was $4.1k, past MARKET_DISAGREE, which the LIVE card
+        # refuses -- the follow-up now counts from what that card printed
+        # (`test_owner_a_followup_was_figure_is_the_mc_its_live_buy_card_
+        # printed`), so the market's base is shown inside the band.
+        reading.update(price_usd=0.0000035, mcap=3_500.0)
         rig.trade(v, 1500.0, mint=thin, qty=750_000_000.0, stable=True,
                   quote_stable="USDC")
         with db.conn() as c:
@@ -69025,12 +69062,12 @@ def test_owner_a_followup_counts_from_the_one_rule_the_multiples_use():
               "above a thin one",
               (TO._credible_base(entry, [{"ts": t0, "price_usd": 0.0000022}]),
                TO._credible_base(entry, [{"ts": t0,
-                                          "price_usd": 0.0000041}])[0]),
-              ((None, None), 0.0000041))
+                                          "price_usd": 0.0000035}])[0]),
+              ((None, None), 0.0000035))
         check("the follow-up stores the same: none, then the market's base",
               ((d.get("price0"), d.get("mcap0")),
                round((k.get("price0") or 0) * 1e10), round(k.get("mcap0") or 0)),
-              ((None, None), 41_000, 4_100))
+              ((None, None), 35_000, 3_500))
         now = {"mint": dac, "symbol": "DAC", "supply": 1_000_000_000.0,
                "price_usd": 0.0000088, "mcap": 8_800.0}
         fu = alerts.followup_card(d, now, 150.0, verdict=None)
@@ -69042,6 +69079,78 @@ def test_owner_a_followup_counts_from_the_one_rule_the_multiples_use():
         check("a dust-priced fill under $1,000 with a reading as small: none",
               (dust, TO.credible_entry({"entry_mcap_usd": 400.0})),
               ((None, None, 0.0000005), False))
+    finally:
+        config.FOLLOWUP_MIN = saved_min
+        rig.restore()
+
+
+def test_owner_a_followup_was_figure_is_the_mc_its_live_buy_card_printed():
+    """Second review of the 2026-10-20 accuracy branch: `followup_basis`
+    counted from the market reading whenever it sat more than BASE_DISAGREE
+    above the fill -- also past MARKET_DISAGREE, where the LIVE buy card
+    refused that reading (`_live_reading`) and printed the fill's cap. A
+    fill at a $10.0k cap under a reading at $25k: the card "📊 MC $10.0k",
+    the follow-up "was $25.0k at the alert" -- a figure on no card. Through
+    the CALL (`app._on_leg` -> `buy_card` and `_schedule` ->
+    `db.schedule_followup`): the follow-up's mcap0 is the MC the card
+    printed, the reading rides as read0, and the gap between them is never
+    a gain (`.472`): a flat source reads no move; a fall under the fill is
+    measured from it. A LATE card keeps the reading (it may have moved)
+    and so does its follow-up -- the figure that card prints as "now"."""
+    import alerts
+    import config
+    import db
+    import enrich
+    from audit import cardkit
+    from services import tracking_service as ts
+    rig = _conf_rig()
+    saved_min = config.FOLLOWUP_MIN
+    config.FOLLOWUP_MIN = 60
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "TEN", "name": "Ten",
+                "supply": 1_000_000_000.0, "chain": "solana",
+                "price_usd": 0.000025, "mcap": 25_000.0}
+    try:
+        enrich.token = token
+        live, late = "FuLive" + "l" * 38, "FuLate" + "t" * 38
+        w, v = _conf_wallet(83), _conf_wallet(84)   # "0" is not base58
+        for x in (w, v):
+            rig.track(x)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, x, alerts_on=["buy"])
+        for m in (live, late):
+            ts.enable(_CONF_G, "solana", m, duration="7d", intervals=["1h"])
+        card = cardkit.visible(_tracked_text(rig.trade(
+            w, 250.0, mint=live, qty=25_000_000.0, stable=True,
+            quote_stable="USDC")))
+        late_card = cardkit.visible(_tracked_text(rig.trade(
+            v, 250.0, mint=late, qty=25_000_000.0, stable=True,
+            quote_stable="USDC", ago=1800)))
+        check("the live card prints the fill's cap alone; the late one the "
+              "reading as now",
+              ("MC $10.0k" in card, "$25.0k" in card,
+               "MC $10.0k · now $25.0k" in late_card), (True, False, True))
+        with db.conn() as c:
+            c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
+        rows = {r["mint"]: dict(r) for r in db.due_followups()}
+        f, g = rows.get(live) or {}, rows.get(late) or {}
+        check("the live follow-up's base is the card's MC, the reading beside",
+              (round(f.get("mcap0") or 0), round((f.get("price0") or 0) * 1e6),
+               round((f.get("read0") or 0) * 1e6)), (10_000, 10, 25))
+        check("the late follow-up's is the reading that card printed as now",
+              round(g.get("mcap0") or 0), 25_000)
+        flat = {"mint": live, "symbol": "TEN", "supply": 1e9,
+                "price_usd": 0.000025, "mcap": 25_000.0}
+        fu = alerts.followup_card(f, flat, 150.0, verdict=None)
+        check("the source flat since the alert: no +150% off the thin fill",
+              ("LATER" in fu.split("\n")[0], "▲" in fu, "Followed" in fu,
+               "was $25.0k" in fu), (True, False, False, False))
+        fell = {**flat, "price_usd": 0.000008, "mcap": 8_000.0}
+        fu = alerts.followup_card(f, fell, 150.0, verdict=None)
+        check("under the fill and the reading: measured from the fill",
+              (fu.split("\n")[0].count("▼ 20%"),
+               "was $10.0k at the alert" in fu,
+               "Followed <b>−$50</b> · on $250" in fu), (1, True, True))
     finally:
         config.FOLLOWUP_MIN = saved_min
         rig.restore()

@@ -547,8 +547,18 @@ def _fill_price(usd, qty) -> float | None:
         return None
 
 
-def followup_basis(tok: dict, usd, qty) -> tuple:
+def followup_basis(tok: dict, usd, qty, at=None) -> tuple:
     """(price0, mcap0, read0) a follow-up of a tracked BUY is stored with.
+
+    ONE rule with the card it replies to first: on a LIVE card that refused
+    the reading (`_reading_refused`, `at` the trade's chain time -- the
+    `.479` rule) the card printed the FILL's cap alone, so the fill is the
+    base and the reading only rides beside it as read0. Second review of
+    the 2026-10-20 accuracy branch: a fill at a $10.0k cap under a reading
+    at $25k printed "📊 MC $10.0k" while the follow-up counted from the
+    reading and replied "was $25.0k at the alert" -- a figure on no card.
+    A fill that is not a credible base then is no base: never the refused
+    reading in its place. Everywhere else:
 
     price0 / mcap0: what the move counts from -- the buy card's own entry
     (the fill and its cap on the token's supply) by THE rule the "Nx since
@@ -575,6 +585,11 @@ def followup_basis(tok: dict, usd, qty) -> tuple:
     from services import tracked_outcomes as _to
     market = tok.get("price_usd") or None
     fill = _fill_price(usd, qty)
+    if _reading_refused(tok, fill, at):
+        cap = _mc_at(fill, tok)
+        if _to.credible_cap(cap, usd):
+            return fill, cap, market
+        return None, None, market
     base, _off = _to.credible_base(fill, market, _mc_at(fill, tok), usd)
     if base:
         return base, _mc_at(base, tok), market
@@ -913,6 +928,14 @@ def _disagrees(fill, market) -> bool:
     return r > MARKET_DISAGREE or r < 1 / MARKET_DISAGREE
 
 
+def _reading_refused(tok: dict, price, at) -> bool:
+    """Does a LIVE trade card refuse this reading beside its own fill?
+    The predicate `_live_reading` applies and `followup_basis` reads, so a
+    buy card and the follow-up replying to it count from one figure."""
+    return bool(price) and not _late_line(at) \
+        and _disagrees(price, tok.get("price_usd"))
+
+
 def _live_reading(tok: dict, price, at) -> dict:
     """The market reading a LIVE trade card may print beside its own fill.
 
@@ -926,7 +949,7 @@ def _live_reading(tok: dict, price, at) -> dict:
     rule for `buy_card` and `sell_card`: `.479` fixed the buy alone, and a
     live sale printed "MC $25.3k at the sale · now $9.7k" from the same
     pool (review of the owner's 2026-10-20 report)."""
-    if not price or _late_line(at) or not _disagrees(price, tok.get("price_usd")):
+    if not _reading_refused(tok, price, at):
         return tok
     try:
         sup = tok.get("supply") or (float(tok["mcap"]) / float(tok["price_usd"])
@@ -1844,9 +1867,10 @@ def followup_card(f: dict, tok: dict, sol_px: float,
 
     ONE basis on both sides: a base that is the buy's fill is compared with
     a fresh reading only when some reading describes that fill -- the one
-    at the alert (`read0`) or the one now, within MARKET_DISAGREE of it.
-    Otherwise no move ("Basis no reading matches the buy's fill"), and no
-    cap from the other market."""
+    at the alert (`read0`), or the one now: within MARKET_DISAGREE of the
+    fill AND on the far side of it from `read0`, so both bases agree on
+    the direction. Otherwise no move ("Basis no reading matches the buy's
+    fill"), and no cap from the other market."""
     import flows
     mint = tok.get("mint") or f.get("mint") or ""
     wallet = f.get("wallet")
@@ -1863,10 +1887,22 @@ def followup_card(f: dict, tok: dict, sol_px: float,
     # read), and so does the reading now: the source the worker re-reads
     # still does not describe this fill, and fill against it is two
     # markets, not a move (review of the 2026-10-20 accuracy branch: a
-    # token that had not moved read "RUGGED ▼ 63%"). Not measured. A
-    # reading now that agrees with the fill is the fill's market: measured.
-    unmatched = bool(p0 and p1 and _disagrees(p0, f.get("read0"))
-                     and _disagrees(p0, p1))
+    # token that had not moved read "RUGGED ▼ 63%"). Not measured.
+    #
+    # Within MARKET_DISAGREE of the fill is not enough on its own (second
+    # review): on $USC (fill $26.3k, the reading at the alert $9.7k) the
+    # source rising +39% to $13.5k read "▼ 49%" from the fill -- the only
+    # source the bot reads went UP. So with a reading at the alert that
+    # disagreed, a move is measured from the fill only on the FAR side of
+    # the fill from that reading: both bases then say the same direction,
+    # and the fill's figure is the smaller of the two (the follower's own
+    # move, never the gap between two markets). Between them -- or the
+    # near side, where the fill's figure is the larger ("RUGGED" off a
+    # reading that fell 1%; "+150%" off a thin fill under a flat market,
+    # `.472`) -- no move.
+    r0 = f.get("read0") or 0
+    unmatched = bool(p0 and p1 and _disagrees(p0, r0) and (
+        _disagrees(p0, p1) or (p1 < p0 if r0 < p0 else p1 > p0)))
     if unmatched:
         p0 = 0
     pct = (p1 / p0 - 1) * 100 if (p0 and p1) else None

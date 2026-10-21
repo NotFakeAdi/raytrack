@@ -585,7 +585,7 @@ def cooling(mint: str, recips: list, size_usd: float | None) -> list:
 
 
 def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None,
-              fill=(None, None)):
+              fill=(None, None), at=None):
     """Queue the outcome check, but only for rooms that asked to be told.
 
     `usd_spent` is the buy's dollar size (`flows.value_leg`) or None when it
@@ -600,7 +600,9 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None,
     (review of the owner's 2026-10-20 report). A confluence has no one
     fill: the reading. The reading at the alert is stored beside the base
     (`read0`): a fill the reading did not describe is compared an hour
-    later only with a reading that does (`alerts.followup_card`). `usd`
+    later only with a reading that does (`alerts.followup_card`). `at` is
+    the trade's chain time: a LIVE buy card that refused the reading
+    printed the fill's cap alone, and the follow-up counts from that. `usd`
     is the WHOLE buy or None -- `flows.value_leg` never hands a floor
     (the stables of a SOL+stable leg with no SOL price) as the buy.
 
@@ -620,7 +622,7 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None,
     if config.FOLLOWUP_MIN <= 0:
         return
     chain = audit_chains.chain_for(mint, (tok or {}).get("chain"))
-    price0, mcap0, read0 = alerts.followup_basis(tok or {}, *fill)
+    price0, mcap0, read0 = alerts.followup_basis(tok or {}, *fill, at=at)
     for chat_id, mid in landed:
         if mid and tracking_service.wants(chat_id, chain, mint):
             db.schedule_followup(mint, chat_id, mid, kind,
@@ -1054,7 +1056,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         db.log_alert(mint, side, 1)
         sol_spent, usd_spent = _followup_sizes(leg, usd, basis)
         _schedule(landed, mint, "buy", tok, wallet, sol_spent,
-                  usd_spent=usd_spent, fill=(usd, qty))
+                  usd_spent=usd_spent, fill=(usd, qty), at=ts)
 
 
 async def _transfer_alerts(read: dict) -> None:

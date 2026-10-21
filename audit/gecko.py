@@ -199,15 +199,7 @@ async def get(client, path: str, *, attempts: list | None = None, **kw):
     if usable and route and _public["until"] > now:
         COUNTS["routed_past_public"] += 1
     else:
-        try:
-            public = await client.get(PUBLIC + path, **kw)
-        except Exception as e:                               # noqa: BLE001
-            COUNTS["public_calls"] += 1
-            COUNTS["public_errors"] += 1
-            _note(attempts, type(e).__name__)
-            raise
-        COUNTS["public_calls"] += 1
-        _note(attempts, public.status_code)
+        public = await _ask_public(client, path, attempts, kw)
         if public.status_code != 429:
             if public.status_code == 200:
                 _public["strikes"] = 0
@@ -227,6 +219,8 @@ async def get(client, path: str, *, attempts: list | None = None, **kw):
     last = None
     for slot, key in usable:
         st = _ks(key)
+        if st["until"] > time.time():
+            continue        # cooled by a concurrent call while this one waited
         fkw = dict(kw)
         headers = dict(fkw.get("headers") or {})
         headers.setdefault("accept", "application/json")
@@ -277,7 +271,26 @@ async def get(client, path: str, *, attempts: list | None = None, **kw):
         return r, FALLBACK_SOURCE
     if public is not None:
         return public, SOURCE
-    return last, FALLBACK_SOURCE
+    if last is not None:
+        return last, FALLBACK_SOURCE
+    # The public host was skipped (cooling) and every key cooled before this
+    # call reached it: ask the public host anyway -- never return nothing.
+    return await _ask_public(client, path, attempts, kw), SOURCE
+
+
+async def _ask_public(client, path: str, attempts, kw):
+    """One public request, counted; a transport error raises as it always
+    did."""
+    try:
+        r = await client.get(PUBLIC + path, **kw)
+    except Exception as e:                                   # noqa: BLE001
+        COUNTS["public_calls"] += 1
+        COUNTS["public_errors"] += 1
+        _note(attempts, type(e).__name__)
+        raise
+    COUNTS["public_calls"] += 1
+    _note(attempts, r.status_code)
+    return r
 
 
 def health() -> dict:

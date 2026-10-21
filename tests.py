@@ -92757,6 +92757,23 @@ def test_owner_gecko_rate_limit_falls_back_to_coingecko_keys():
                    gecko.health()["public"]["cooling_for"] <= 60),
                   (["coingecko onchain"] * 4, 1, 1, 4, True))
 
+            # Every key cooled by a concurrent call after this one chose
+            # them, with the public host cooling: never an empty answer.
+            gecko._reset()
+            gecko._public["until"] = time.time() + 60
+            gecko._ks(K1)["until"] = time.time() + 60
+            real_usable = gecko._usable
+            gecko._usable = lambda now: [(1, K1)]       # the stale choice
+            try:
+                c = Client(by_key({"public": 200, K1: 200}))
+                r, src = asyncio.run(gecko.get(c, P, **KW))
+            finally:
+                gecko._usable = real_usable
+            check("keys cooled while it waited: the public host answers",
+                  (r.status_code, src, [u for u, _ in c.calls]),
+                  (200, "geckoterminal",
+                   ["https://api.geckoterminal.com/api/v2" + P]))
+
             # 3. Every key refused: the caller sees the refusal, and the
             #    next call asks the public host again -- never stops.
             gecko._reset()

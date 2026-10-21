@@ -69,7 +69,34 @@ LIVE_TRADE_TYPES = ("SWAP", "UNKNOWN", "")
 #: delivered and nothing recorded it (the 2026-10-21 watchlist audit). The
 #: watch pass still takes only LIVE_TRADE_TYPES (`app.watch_buys`), and
 #: `txnStatus` success keeps failed attempts off the bill.
+#:
+#: The DEFAULT only: `main_types()` is what is sent. UNKNOWN is a measured
+#: miss but an unmeasured cost -- every UNKNOWN transaction touching a
+#: watched pool or mint is a billed delivery, arbitrage and MEV included,
+#: shipped a week after the Helius allowance ran out -- so it is one env
+#: var to take back (`HELIUS_MAIN_TYPES=SWAP`), no deploy (the 2026-10-21
+#: review). The fingerprint carries the types, so a change is one edit.
 MAIN_TYPES = ("SWAP", "UNKNOWN")
+MAIN_TYPES_ENV = "HELIUS_MAIN_TYPES"
+
+
+def main_types() -> tuple[str, ...]:
+    """The transaction types the main webhook asks Helius for:
+    `HELIUS_MAIN_TYPES` (comma-separated) when it is set to something a
+    Helius type could be, else `MAIN_TYPES`. SWAP is always kept: a main
+    webhook without it delivers no watched buy at all, and a typo in a
+    variable must not switch the watch list off. Read per call, in memory."""
+    raw = os.getenv(MAIN_TYPES_ENV, "")
+    picked = []
+    for t in raw.split(","):
+        t = t.strip().upper()
+        if t and t.replace("_", "").isalpha() and t not in picked:
+            picked.append(t)
+    if not picked:
+        return MAIN_TYPES
+    if "SWAP" not in picked:
+        picked.insert(0, "SWAP")
+    return tuple(picked)
 
 _lock = threading.Lock()
 _state: dict = {"state": UNKNOWN, "addresses": 0, "last_sync": None,
@@ -160,6 +187,9 @@ def note_main(addresses: int, *, with_tracked: bool, ok: bool | None,
                      why=(str(why)[:200] if why else None), edited=edited)
         if ok:
             _main["fingerprint"] = fingerprint
+            # What Helius holds now (the fingerprint carries the same), so
+            # /health says what was ASKED for, not what the code would ask.
+            _main["types"] = list(main_types())
 
 
 def main_fingerprint() -> str | None:
@@ -213,7 +243,8 @@ def carriers() -> list[str]:
     with _lock:
         main = dict(_main)
     if main.get("ok") and main.get("with_tracked"):
-        out.append("main webhook (SWAP and UNKNOWN)")
+        out.append("main webhook (" + " and ".join(
+            main.get("types") or main_types()) + ")")
     return out
 
 
@@ -229,7 +260,9 @@ def state() -> dict:
         out["state"] = OFF
     out["types"] = list(TYPES)
     main.pop("fingerprint", None)
-    main["types"] = list(MAIN_TYPES)
+    # What the last push ASKED for (note_main keeps it); before one, what
+    # the next would ask for.
+    main["types"] = list(main.get("types") or main_types())
     out["main_webhook"] = main
     out["tracked_wallets_on"] = carriers()
     return out

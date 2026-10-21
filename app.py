@@ -2705,26 +2705,12 @@ async def followup_worker() -> None:
                 # stopped, so it was the half most likely to be seen.
                 extra = _enrich(note)
                 for chat_id in watch.chats_for(note["mint"]):
-                    # One place decides which card a hit gets, so the sweep and
-                    # the live path cannot disagree about the same note.
-                    text = _watch_card(note, chat_id, extra)
-                    try:
-                        # The same buttons and thread as the live path: a
-                        # top-up from the quiet window is the same event.
-                        sent = await commands.tg(
-                            client, "sendMessage", chat_id=chat_id, text=text,
-                            parse_mode="HTML", disable_web_page_preview=True,
-                            **_alert_send_kw(note, chat_id))
-                        # Recorded like every other alert, and only when
-                        # Telegram accepted it -- a top-up is a position event
-                        # and belongs in the history the dashboard reads.
-                        if (sent or {}).get("ok"):
-                            datarecord.watch_alert(
-                                note, chat_id=chat_id,
-                                message_id=(sent.get("result") or {}).get("message_id"),
-                                intel=extra)
-                    except Exception as e:
-                        print("[watch note]", type(e).__name__, e)
+                    # One place decides which card a hit gets and how it is
+                    # sent, recorded and counted, so the sweep and the live
+                    # path cannot disagree about the same note -- and a card
+                    # that will not render costs its own room, not the pass
+                    # (`_note` has already cleared what it carries).
+                    await _send_watch_card(note, chat_id, extra, "watch note")
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -2828,14 +2814,25 @@ async def hook(req: Request):
                 except Exception as e:
                     print("[watch]", type(e).__name__, e)
             continue
-        _record_tx(tx)
+        tracked = personal.tracked_addresses("solana")
+        # The main webhook asks for UNKNOWN too since 2026-10-21, and every
+        # one of those (arbitrage and MEV on a busy watched pool included)
+        # would add a synchronous `transactions` write here, on the loop, on
+        # the day store work on the loop took production down (the review).
+        # Recorded as before for SWAP and the tracked feed; a main-feed
+        # UNKNOWN only when a tracked wallet signed it -- the wallets whose
+        # samples this record exists for.
+        if (feed == "transfers"
+                or str(tx.get("type") or "").upper() in ("SWAP", "")
+                or tx.get("feePayer") in tracked):
+            _record_tx(tx)
         # One read of the payload, three kinds of fact out of it. The legs are
         # what the tracked-wallet alerts have always run on; the transfers and
         # funding are what used to be dropped, which is why two tables in the
         # schema had no writer and an airdrop was invisible.
         # Only wallets somebody is tracking. The old registry of eighty-nine
         # is kept as records but no longer read here -- nobody chose it.
-        read = flows.read(tx, personal.tracked_addresses("solana"))
+        read = flows.read(tx, tracked)
         legs = read["legs"]
         if feed == "transfers":
             import transfer_feed
@@ -3005,6 +3002,55 @@ async def _quote_prices() -> dict:
     return _quote_px
 
 
+async def _send_watch_card(hit: dict, chat_id, extra, tag: str) -> bool:
+    """One watch card to one room: written, sent, recorded and counted.
+    The ONE place all three watch paths -- the Solana webhook, the top-up
+    sweep and the EVM sweep -- deliver a card (the 2026-10-21 review: the
+    sweeps rendered outside each room's try, so one card that would not
+    render ended the whole pass and the notes `_note` had already cleared
+    were lost, and only the webhook path counted what it delivered).
+
+    Never raises. Each outcome is its own stage, because they are different
+    claims: `render_error` is our card, `send_error` is the road to
+    Telegram (`tg` turns a network failure into ok:false with kind
+    TG_NETWORK), and only `refused_send` is Telegram saying no."""
+    mint = hit.get("mint")
+    try:
+        text = _watch_card(hit, chat_id, extra)
+        kw = _alert_send_kw(hit, chat_id)
+    except Exception as e:                                   # noqa: BLE001
+        watch.funnel("render_error", mint)
+        print(f"[{tag}] card not written:", type(e).__name__, str(e)[:100])
+        return False
+    try:
+        sent = await commands.tg(
+            client, "sendMessage", chat_id=chat_id, text=text,
+            parse_mode="HTML", disable_web_page_preview=True, **kw)
+    except Exception as e:                                   # noqa: BLE001
+        watch.funnel("send_error", mint)
+        print(f"[{tag}]", type(e).__name__, str(e)[:100])
+        return False
+    sent = sent or {}
+    # Recorded after the send and only when Telegram ACCEPTED it, so the
+    # alerts table is what a room was actually told rather than what was
+    # composed. tg() returns {"ok": False} instead of raising -- checking
+    # the flag is the only thing that keeps a rejected card out of the
+    # performance tables, where it would be graded as a call nobody saw.
+    if not sent.get("ok"):
+        watch.funnel("send_error" if sent.get("kind") == commands.TG_NETWORK
+                     else "refused_send", mint)
+        return False
+    watch.funnel("delivered", mint)
+    try:
+        datarecord.watch_alert(
+            hit, chat_id=chat_id,
+            message_id=(sent.get("result") or {}).get("message_id"),
+            intel=extra)
+    except Exception as e:                                   # noqa: BLE001
+        print(f"[{tag}] delivered, not recorded:", type(e).__name__)
+    return True
+
+
 async def base_sweep() -> None:
     """One pass over every EVM chain's pools, and a card for what earns one.
 
@@ -3047,19 +3093,9 @@ async def base_sweep() -> None:
             continue
         extra = _enrich(hit)
         for chat_id in watch.chats_for(leg["mint"]):
-            text = _watch_card(hit, chat_id, extra)
-            try:
-                sent = await commands.tg(
-                    client, "sendMessage", chat_id=chat_id, text=text,
-                    parse_mode="HTML", disable_web_page_preview=True,
-                    **_alert_send_kw(hit, chat_id))
-                if (sent or {}).get("ok"):
-                    datarecord.watch_alert(
-                        hit, chat_id=chat_id,
-                        message_id=(sent.get("result") or {}).get("message_id"),
-                        intel=extra)
-            except Exception as e:
-                print("[base send]", type(e).__name__, e)
+            # Per room, never raising: a render failure here used to drop
+            # every later hit and room, their wallets already marked alerted.
+            await _send_watch_card(hit, chat_id, extra, "base send")
 
 
 async def watch_buys(tx: dict) -> None:
@@ -3114,37 +3150,11 @@ async def watch_buys(tx: dict) -> None:
         # below it can stop the card going out.
         extra = _enrich(hit)
         for chat_id in watch.chats_for(leg["mint"]):
-            delivered = False
-            try:
-                # Inside the room's try: a card that will not render for one
-                # room used to skip every room after it.
-                text = _watch_card(hit, chat_id, extra)
-                sent = await commands.tg(
-                    client, "sendMessage", chat_id=chat_id, text=text,
-                    parse_mode="HTML", disable_web_page_preview=True,
-                    **_alert_send_kw(hit, chat_id))
-                # Recorded after the send and only when Telegram ACCEPTED it,
-                # so the alerts table is what a room was actually told rather
-                # than what was composed. tg() returns {"ok": False} instead of
-                # raising, so the except below never sees a refusal -- checking
-                # the flag is the only thing that keeps a rejected card out of
-                # the performance tables, where it would be graded as a call
-                # nobody ever saw.
-                if (sent or {}).get("ok"):
-                    delivered = True
-                    watch.funnel("delivered", leg["mint"])
-                    datarecord.watch_alert(
-                        hit, chat_id=chat_id,
-                        message_id=(sent.get("result") or {}).get("message_id"),
-                        intel=extra)
-                else:
-                    # Decided and not delivered: counted apart from
-                    # delivered, so "judged" and "sent" can disagree visibly.
-                    watch.funnel("refused_send", leg["mint"])
-            except Exception as e:
-                if not delivered:
-                    watch.funnel("refused_send", leg["mint"])
-                print("[watch send]", type(e).__name__, e)
+            # Per room: a card that will not render for one room used to
+            # skip every room after it. Decided and not delivered is counted
+            # apart from delivered, so "judged" and "sent" can disagree
+            # visibly -- and by WHY it was not delivered.
+            await _send_watch_card(hit, chat_id, extra, "watch send")
 
 
 # Update ids already handled. Telegram redelivers an update whose webhook did

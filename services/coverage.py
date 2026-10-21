@@ -756,12 +756,26 @@ def _watch_alerts_row(wa) -> tuple | None:
         v = stages.get(stage)
         return int((v or {}).get("last_hour") or 0) if isinstance(v, dict) else 0
 
+    # Every watch card is counted here -- the Solana webhook, the top-up
+    # sweep and the EVM sweep all send through `app._send_watch_card` (the
+    # 2026-10-21 review: only the webhook path counted, and this row read
+    # its count as all watch cards). And by WHY one was not delivered:
+    # "Telegram refused" was printed over our own render errors and over a
+    # network failure that never reached Telegram.
     refused, delivered = hour("refused_send"), hour("delivered")
+    unwritten, unsent = hour("render_error"), hour("send_error")
     skipped = hour("budget_skipped")
-    tail = []
-    if delivered or refused:
-        tail.append(f"{delivered:,} card(s) delivered, {refused:,} refused "
-                    "in the last hour")
+    tail, failed = [], []
+    if refused:
+        failed.append(f"Telegram refused {refused:,}")
+    if unsent:
+        failed.append(f"{unsent:,} could not reach Telegram (network or "
+                      "timeout)")
+    if unwritten:
+        failed.append(f"{unwritten:,} could not be written (a card error)")
+    if delivered or failed:
+        tail.append(f"{delivered:,} watch card(s) delivered in the last hour"
+                    + (" -- " + ", ".join(failed) if failed else ""))
     if skipped:
         tail.append(f"{skipped:,} first-time buyer(s) skipped by the lookup "
                     "budget in the last hour")
@@ -789,9 +803,10 @@ def _watch_alerts_row(wa) -> tuple | None:
         return ("Watch alerts", DEGRADED,
                 f"Helius was last told {pushed} address(es); the watch list "
                 f"now needs {expected} -- a resync is due" + more, detail)
-    if refused:
+    if failed:
         return ("Watch alerts", DEGRADED,
-                f"Telegram refused {refused:,} watch card(s) in the last hour"
+                "watch cards not delivered in the last hour: "
+                + ", ".join(failed) + f" ({delivered:,} delivered)"
                 + ("; " + "; ".join(tail[1:]) if tail[1:] else ""), detail)
     return ("Watch alerts", HEALTHY,
             f"Helius carries all {expected} address(es) the main webhook "

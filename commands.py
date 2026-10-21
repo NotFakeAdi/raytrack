@@ -340,7 +340,7 @@ def _main_fp(addrs: list[str]) -> str:
     return hashlib.sha256((
         "\n".join(sorted(addrs)) + "|"
         + hashlib.sha256(secret.encode()).hexdigest() + "|"
-        + ",".join(TF.MAIN_TYPES) + "|" + TF.TXN_STATUS).encode()
+        + ",".join(TF.main_types()) + "|" + TF.TXN_STATUS).encode()
     ).hexdigest()[:24]
 
 
@@ -378,7 +378,7 @@ def main_webhook_drift() -> bool:
 async def sync_webhook(client: httpx.AsyncClient) -> str:
     """Push the current address lists to Helius so new wallets actually
     stream: the tracked wallets' own webhook (every type) FIRST, then the
-    main one (SWAP and UNKNOWN, `transfer_feed.MAIN_TYPES`), whose set
+    main one (SWAP and UNKNOWN by default, `transfer_feed.main_types`), whose set
     depends on whether the first is live (`main_webhook_addresses`). One
     webhook-list read serves both.
 
@@ -435,7 +435,7 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
                       else ", tracked wallets on their own feed") + ")")
         else:
             body = {"webhookURL": url,
-                    "transactionTypes": list(TF.MAIN_TYPES),
+                    "transactionTypes": list(TF.main_types()),
                     "accountAddresses": addrs, "webhookType": "enhanced",
                     "txnStatus": TF.TXN_STATUS}
             if config.WEBHOOK_SECRET:

@@ -13,6 +13,8 @@ the code that does it.
 from __future__ import annotations
 from audit.redact import redact
 
+import asyncio
+import os
 import time
 
 from audit import chains, watch
@@ -63,10 +65,40 @@ async def _sync_webhook(chain: str | None) -> str | None:
     hook = _webhook_sync
     if hook is None:
         return None
+    # Bounded (the 2026-10-21 review): a sync is a list GET, the tracked
+    # feed's sync and a PUT with a 40s timeout, nothing bounding the lot,
+    # and the dashboard's request waited for all of it -- past its own
+    # timeout, the operator saw a failure for a watch that WAS changed and
+    # pressed again. Past the wait the sync goes on in the background
+    # (shielded, so the answer's timeout does not cancel it) and the answer
+    # says so; /health's main_webhook and the drift retry carry the outcome.
     try:
-        return await hook()
+        task = asyncio.ensure_future(hook())
+        _SYNCS.add(task)
+        task.add_done_callback(_sync_done)
+        return await asyncio.wait_for(asyncio.shield(task),
+                                      timeout=SYNC_WAIT_S)
+    except asyncio.TimeoutError:
+        return ("webhook sync still running -- /health main_webhook says "
+                "when it lands")
     except Exception as e:                                   # noqa: BLE001
         return f"webhook not synced: {type(e).__name__}"
+
+
+#: How long a start / stop waits for its webhook sync before answering.
+SYNC_WAIT_S = float(os.getenv("WATCH_SYNC_WAIT_S", "15"))
+#: Syncs still running after their answer went: held so the loop does not
+#: drop them, and so a failure is logged rather than "never retrieved".
+_SYNCS: set = set()
+
+
+def _sync_done(task) -> None:
+    _SYNCS.discard(task)
+    if task.cancelled():
+        return
+    e = task.exception()
+    if e is not None:
+        print("[watch sync]", type(e).__name__)
 
 
 async def start(client, mint: str, chat_id, user_id=None,

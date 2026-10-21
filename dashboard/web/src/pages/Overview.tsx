@@ -56,14 +56,21 @@ interface Cand {
   recommend?: { evidence: string[]; confidence: string };
 }
 interface Warning { name: string; status: string; why: string }
+/** `watch_service.counts()`. `alerting` (+ by chain) = the seats that can
+ *  send a buyer alert; `solana_feed` = whether the main Helius webhook took
+ *  its last push (null: not pushed yet, not known). Absent from an older
+ *  server. */
+interface Watches {
+  active: number; by_chain: Record<string, number>;
+  alerting?: number; alerting_by_chain?: Record<string, number>;
+  cannot_alert?: number; solana_feed?: "synced" | "failed" | null;
+}
 interface Cmd {
   ok: boolean; reason?: string;
   alerts_window: number; alerts_total: number; uptime_seconds: number;
   /** `alerting` (+ by chain) = the seats that can send a buyer alert;
    *  absent from an older server. */
-  watches: { active: number; by_chain: Record<string, number>;
-             alerting?: number; alerting_by_chain?: Record<string, number>;
-             cannot_alert?: number };
+  watches: Watches;
   counts: { wallets: number; scored: number; watchers: number;
             discovered_24h: number; suggested: number;
             status: Record<string, number> };
@@ -107,6 +114,25 @@ function uptime(s: number): string {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 172800) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
+}
+
+/** The Active watches tile's hint. "alerting" only in front of a chain
+ *  breakdown that has something in it: pushed unconditionally, it made the
+ *  "none" fallback unreachable and a quiet board read "0" over a lone
+ *  "alerting" (the watchlist review, 2026-10-21). */
+function watchesHint(w: Watches | undefined): string {
+  const counted = w?.alerting != null;
+  const chains = Object.entries((counted ? w?.alerting_by_chain : w?.by_chain) ?? {})
+    .filter(([, v]) => v > 0)
+    .map(([k, v]) => `${k} ${v}`).join(" · ");
+  return [
+    chains ? (counted ? `alerting · ${chains}` : chains) : "",
+    w?.cannot_alert ? `+${w.cannot_alert} cannot alert` : "",
+    // The Solana seats are counted from the chain alone; a failed push is
+    // the reason they may hear nothing, said beside the figure.
+    w?.solana_feed === "failed" && (w.alerting_by_chain?.solana ?? 0) > 0
+      ? "Solana webhook push failed" : "",
+  ].filter(Boolean).join(" · ") || (counted ? "none alerting" : "none running");
 }
 
 // ----------------------------------------------------------------- layout --
@@ -569,12 +595,7 @@ export default function Overview() {
               never alert. In memory on the server (`counts()`). */}
           <Kpi icon="eye" label="Active watches" to="/admin/live" live={live}
                value={d ? <Metric value={d.watches?.alerting ?? d.watches?.active} missing="unknown" /> : pending}
-               hint={!d ? "" : [
-                 d.watches?.alerting != null ? "alerting" : "",
-                 Object.entries(d.watches?.alerting_by_chain ?? d.watches?.by_chain ?? {})
-                   .map(([k, v]) => `${k} ${v}`).join(" · "),
-                 d.watches?.cannot_alert ? `+${d.watches.cannot_alert} cannot alert` : "",
-               ].filter(Boolean).join(" · ") || "none running"} />
+               hint={!d ? "" : watchesHint(d.watches)} />
           <Kpi icon="bell" label={`Alerts · ${d?.hours ?? 24}h`} to="/admin/alerts?range=24h" live={live}
                value={d ? <Metric value={d.alerts_window} /> : pending}
                trend={t?.alerts} trendLabel="previous window"

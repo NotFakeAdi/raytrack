@@ -1992,13 +1992,21 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                 # as on the dashboard (`watch_service.manual_ended`): it
                 # stayed on this list ~12h as "added by hand".
                 _seats = _ws_list.seat_keys()
+                # Seats that can ALERT, in any room: an engine row holding
+                # one is sending buyer alerts to that room, and the box's
+                # "no buyer alerts" would be false about it (the watchlist
+                # review, 2026-10-21). This room's own are already left out
+                # of the box (`render._engine_watches`' `already`).
+                _alerting = _ws_list.seat_keys(alerting_only=True)
                 engine_rows = [
                     {"symbol": w.get("symbol"), "token": w.get("token"),
                      # THE ENUM STAYS AN ENUM HERE. `audit/render.py`
                      # owns the words; folding `reason` into `why` meant
                      # a watch with no note yet printed RADAR_DISCOVERY.
                      "reason": w.get("reason"),
-                     "why": w.get("last_note") or ""}
+                     "why": w.get("last_note") or "",
+                     "alerting_elsewhere": _ws_list.seated(w.get("token"),
+                                                           _alerting)}
                     for w in (_U.watches(status="open", limit=40) or [])
                     # MANUAL_WATCH BELONGS HERE TOO: a contract added by
                     # hand is recorded as one. Without it this list would

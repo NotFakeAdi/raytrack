@@ -2484,6 +2484,13 @@ async def followup_worker() -> None:
             # the point: an expired watch that keeps streaming is a watch that
             # never really stopped.
             gone, ended_seats = watch.expire_seats()
+            # THE WEBHOOK FIRST. The record below waits on the store's one
+            # lock; awaited ahead of the resync, a slow or locked store kept
+            # a fully expired token streaming (and billing) at Helius for
+            # as long as the lock was held (the watchlist review,
+            # 2026-10-21).
+            if gone:
+                await commands.sync_webhook(client)
             # AND THE RECORD ENDS TOO: every dropped seat's `watch_targets`
             # row stayed active=1 for ever, so the history said "active"
             # about watches long over. A store write, so in a thread -- the
@@ -2496,8 +2503,6 @@ async def followup_worker() -> None:
                 except Exception as e:                       # noqa: BLE001
                     print("[watch expire] record not closed",
                           type(e).__name__, str(e)[:90])
-            if gone:
-                await commands.sync_webhook(client)
             # A webhook sync that FAILED is retried on a clock. The sync ran
             # only at boot and when a watch or pool changed, so a boot sync
             # refused while the Helius quota was still marked exhausted left

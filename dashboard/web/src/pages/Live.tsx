@@ -73,6 +73,8 @@ interface Board {
    *  engine's half could not be read (`engine_error` says why). */
   alerting?: number; cannot_alert?: number; engine_only?: number | null;
   engine_error?: string | null; engine_note?: string;
+  /** Whether the main Helius webhook took its last push (null: not known). */
+  solana_feed?: "synced" | "failed" | null;
 }
 
 function Move({ v, why = "the last reading carried no move for this window" }: {
@@ -248,6 +250,9 @@ export default function Live() {
   const count = (k: string) => (rows ?? []).filter((w) => w.freshness === k).length;
   const engineNote = live.data?.engine_note || ENGINE_NOTE;
   const engineUnread = !!live.data?.engine_error;
+  // A Solana seat counts as alerting by its chain; a failed webhook push is
+  // why it may hear nothing, said on the tile that counts it.
+  const solanaFeedDown = live.data?.solana_feed === "failed" && (byChain.solana ?? 0) > 0;
 
   return (
     <>
@@ -266,7 +271,9 @@ export default function Live() {
                      basis={[
                        Object.entries(byChain).map(([c, n]) => `${c} ${n}`).join(" · "),
                        placed?.length ? `+${num(placed.length)} placed where nothing can alert` : "",
+                       solanaFeedDown ? "Solana webhook push failed" : "",
                      ].filter(Boolean).join(" · ") || undefined}
+                     tone={solanaFeedDown ? "warn" : undefined}
                      term="Live /watch seats on Solana, Ethereum or Base: the only watches that can send a buyer alert. The top bar counts the same." />
         <SummaryTile label="Alerts so far" loading={waiting}
                      value={num(sum((w) => w.alerts ?? 0))}

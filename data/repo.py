@@ -698,11 +698,23 @@ def open_watch(chain, token, chat_id, user_id=None, symbol=None, pool=None,
 @safe()
 def close_watch(chain, token, chat_id, ended_ts=None) -> None:
     chain = filed(chain, token, "close_watch")
+    if not ended_ts:
+        engine.execute(
+            "UPDATE watch_targets SET active=0, ended_ts=? WHERE chain=? AND "
+            "token=? AND chat_id=? AND active=1",
+            (_now(), chain, norm_address(chain, token), chat_id), write=True)
+        return
+    # AN EXPIRED SEAT CLOSES ONLY WHAT IT OPENED. The worker closes a seat
+    # in a thread after `expire_seats` dropped it on the loop; a room that
+    # watched the token again in that gap opened a fresh row, and closing
+    # "every active row" ended the NEW watch at the OLD seat's time (the
+    # watchlist review, 2026-10-21). A row that started at or after the
+    # seat's end is not the seat's.
     engine.execute(
         "UPDATE watch_targets SET active=0, ended_ts=? WHERE chain=? AND "
-        "token=? AND chat_id=? AND active=1",
-        (int(ended_ts) if ended_ts else _now(), chain,
-         norm_address(chain, token), chat_id), write=True)
+        "token=? AND chat_id=? AND active=1 AND started_ts < ?",
+        (int(ended_ts), chain, norm_address(chain, token), chat_id,
+         int(ended_ts)), write=True)
 
 
 @safe()

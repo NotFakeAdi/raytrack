@@ -2815,8 +2815,14 @@ def _engine_watches(engine, already: set) -> str | None:
     buttons underneath only apply to the first -- a merged list would
     offer an Unwatch that does nothing to half of it.
     """
-    rows = [r for r in (engine or [])
-            if str(r.get("token") or "") not in already]
+    # Folded like the service folds a seat key: a checksummed /watch here
+    # and the engine's lower-cased row are one token.
+    def _key(a) -> str:
+        a = str(a or "")
+        return a.lower() if a[:2].lower() == "0x" else a
+
+    mine = {_key(a) for a in already}
+    rows = [r for r in (engine or []) if _key(r.get("token")) not in mine]
     if not rows:
         return None
     out = []
@@ -2829,7 +2835,13 @@ def _engine_watches(engine, already: set) -> str | None:
         if why in _WATCH_REASON_WORDS or not why:
             why = _WATCH_REASON_WORDS.get(
                 why or str(r.get("reason") or ""), "")
-        out.append(f"{sym} · <i>{esc(why[:44])}</i>" if why else sym)
+        line = f"{sym} · <i>{esc(why[:44])}</i>" if why else sym
+        # A row another room holds a live, alerting seat on IS sending
+        # buyer alerts -- there. Said on the row, so the note below is
+        # never false about it (the watchlist review, 2026-10-21).
+        if r.get("alerting_elsewhere"):
+            line += f" · <i>{ENGINE_ALERTING_ELSEWHERE}</i>"
+        out.append(line)
     if len(rows) > 6:
         out.append(f"<i>and {len(rows) - 6} more on the dashboard "
                    f"watchlist</i>")
@@ -2838,14 +2850,22 @@ def _engine_watches(engine, already: set) -> str | None:
     # this room" read as a watch that alerts somewhere else; these are never
     # on the webhook and never judged. The words are
     # `services.watch_service.ENGINE_NOTE`'s (render imports no services; a
-    # test holds the two equal).
-    out.append(f"<i>{ENGINE_WATCH_NOTE}</i>")
+    # test holds the two equal). Scoped when some row alerts in another
+    # room, hidden past the six or not: the note is about the REST.
+    if any(r.get("alerting_elsewhere") for r in rows):
+        out.append(f"<i>{ENGINE_WATCH_NOTE}, except where "
+                   f"{ENGINE_ALERTING_ELSEWHERE}</i>")
+    else:
+        out.append(f"<i>{ENGINE_WATCH_NOTE}</i>")
     return _kit_section("Watched by the engine", out)
 
 
 #: `services.watch_service.ENGINE_NOTE`, the one sentence every surface says
 #: about an engine watch.
 ENGINE_WATCH_NOTE = "engine · measures outcomes, no buyer alerts"
+#: An engine row whose token holds a live seat that can alert in a room
+#: other than this one (`watch_service.seat_keys(alerting_only=True)`).
+ENGINE_ALERTING_ELSEWHERE = "alerting in another room"
 
 
 # One button per watched token. Tracks audit/watch.MAX_PER_CHAT (10) rather

@@ -82846,6 +82846,10 @@ def test_owner_watchlist_expired_seats_close_their_record():
     for tok, ch, chat in ((keep, "solana", -1), (keep, "solana", -2),
                           (gone_tok, "base", -3)):
         record.watch_opened(tok, chat, chain=ch, ends_ts=now - 60)
+    # Opened BEFORE their seats ended, as every real seat's row was: an
+    # expired seat closes only a row that started before its end (the
+    # re-watch guard, `test_review_watchlist_an_expired_seat_never_closes_a_rewatch`).
+    _e.execute("UPDATE watch_targets SET started_ts=?", (now - 7200,), write=True)
     with _wl_registry(reg):
         writes = []
         real_exec = _e.execute
@@ -82878,6 +82882,11 @@ def test_owner_watchlist_expired_seats_close_their_record():
            "if gone:\n                await commands.sync_webhook(client)" in loop,
            "sendMessage" in loop),
           (True, True, False))
+    # The review: awaited first, a locked store held a fully expired token
+    # on the webhook (streaming, billing) for as long as the lock lasted.
+    check("the webhook is resynced BEFORE the record waits on the store",
+          loop.index("await commands.sync_webhook(client)")
+          < loop.index("await asyncio.to_thread(_ws_exp.close_expired"), True)
     wt = _tsx_code("dashboard/web/src/pages/Watches.tsx")
     check("an active row with no live seat says ended, end not recorded",
           "h.live === false" in wt and "ended · end not recorded" in wt, True)
@@ -82965,22 +82974,251 @@ def test_owner_watchlist_a_failed_watch_read_is_unknown_not_zero():
     check("and the row is unknown, not 'not watching'",
           [r["watching"] for r in out["tokens"]], [None])
 
-    real_watches = U.watches
+    # THE PATH PRODUCTION TAKES (the review, 2026-10-21): the store itself
+    # refuses, under `universe`'s `@safe` layer. Replacing `U.watches` with
+    # a raiser skipped that layer -- `watches` is `@safe(list)`, so a locked
+    # store came back as [] and everything() said "0 engine watches" with
+    # no error. The query raises here, exactly where SQLite would.
+    from data import engine as _e
+    U.open_watch("solana", _WL_ENG, reason=U.TRACKED_WALLET_BUY, symbol="ENG")
+    seat = {_WL_SOL: _wl_seat("solana", int(__import__("time").time()) + 600)}
+    with _wl_registry(dict(seat)):
+        healthy = ws.everything()
+    check("read normally, the engine half is counted",
+          (healthy["engine_only"], healthy["engine_error"]), (1, None))
+    real_q = _e.query
 
-    def engine_down(*a, **k):
-        raise RuntimeError("store busy")
-    U.watches = engine_down
+    def locked(sql, params=()):
+        if ("FROM token_watches" in sql
+                and "ORDER BY COALESCE(last_activity_ts" in sql):
+            raise RuntimeError("database is locked")
+        return real_q(sql, params)
+    _e.query = locked
     try:
-        with _wl_registry({_WL_SOL: _wl_seat("solana", int(__import__("time").time()) + 600)}):
+        hidden = U.watches(status="open")
+        said = U.watches_or_none(status="open")
+        with _wl_registry(dict(seat)):
             got = ws.everything()
             out = Q.token_performance(limit=50)
     finally:
-        U.watches = real_watches
+        _e.query = real_q
+    check("the @safe(list) read hides the failure as []; the counting read says None",
+          (hidden, said), ([], None))
     check("everything() says the engine half failed, and does not count it 0",
           (bool(got["engine_error"]), got["engine"], got["engine_only"], got["alerting"]),
           (True, None, None, 1))
     check("the Tokens tile keeps the alerting count and leaves the engine's unknown",
           (out["summary"]["watching"], out["summary"]["watching_engine"]), (1, None))
+
+
+# --- The adversarial review of the watchlist UI lane (2026-10-21): each
+# finding it confirmed, asserted through the path that runs.
+
+@_restores_admin_env
+def test_review_watchlist_a_dashboard_solana_watch_reaches_the_webhook():
+    """The green "alerting" tag, the Watchboard and the top bar called a
+    Solana watch started from the dashboard alerting -- but the route never
+    synced the Helius webhook (only Telegram's /watch did), so the mint heard
+    no buys until some unrelated sync. And a failed main-webhook push was
+    nowhere on the page. The route syncs a NEW Solana watch now, and the
+    in-memory counts carry the main webhook's last push beside the figure."""
+    import transfer_feed as TF
+    from data import engine as _e
+    from dashboard import api as dapi
+    from services import watch_service as ws
+    client, auth = _admin_client("wl-sync.db")
+    sol, base = _WL_SOL, _WL_BASE
+    answers = {
+        "new": {"ok": True, "extended": False, "chain": "solana", "mint": sol},
+        "ext": {"ok": True, "extended": True, "chain": "solana", "mint": sol},
+        "base": {"ok": True, "extended": False, "chain": "base", "mint": base},
+        "no": {"ok": False, "reason": "no pool", "mint": sol},
+    }
+    asked, synced = [], []
+    real = (ws.start, dapi._resync_webhook)
+
+    async def fake_start(c, mint, chat_id, user_id=None, seconds=None):
+        return dict(answers[asked[-1]])
+
+    async def fake_sync():
+        synced.append(asked[-1])
+        return "webhook synced (3 addresses)"
+    ws.start, dapi._resync_webhook = fake_start, fake_sync
+    try:
+        got = {}
+        for k in ("new", "ext", "base", "no"):
+            asked.append(k)
+            got[k] = client.post("/admin/api/watches/start", headers=auth,
+                                 json={"mint": answers[k]["mint"],
+                                       "chat_id": -1001}).json()
+    finally:
+        ws.start, dapi._resync_webhook = real
+    check("only a NEW Solana watch is synced (an extension added no mint; "
+          "Base is polled; a refusal placed nothing)", synced, ["new"])
+    check("and the sync's answer rides the response",
+          (got["new"].get("webhook"), "webhook" in got["ext"]),
+          ("webhook synced (3 addresses)", False))
+
+    saved = dict(TF._main)
+    calls = []
+    real_q = _e.query
+    try:
+        with _wl_registry({sol: _wl_seat("solana", int(__import__("time").time()) + 600)}):
+            TF._main.update(ok=None)
+            _e.query = lambda *a, **k: calls.append(a) or real_q(*a, **k)
+            try:
+                unknown = ws.counts()["solana_feed"]
+                TF.note_main(4, with_tracked=False, ok=False)
+                failed = ws.counts()
+            finally:
+                _e.query = real_q
+            board = ws.everything()["solana_feed"]
+            TF.note_main(4, with_tracked=False, ok=True)
+            fine = ws.counts()["solana_feed"]
+    finally:
+        TF._main.clear()
+        TF._main.update(saved)
+    check("the main webhook's last push rides the counts: unknown, failed, synced",
+          (unknown, failed["solana_feed"], board, fine),
+          (None, "failed", "failed", "synced"))
+    check("and the Solana seat is still counted alerting beside it",
+          failed["alerting_by_chain"], {"solana": 1})
+    check("counts() still reads no store (/health calls it)", calls, [])
+    web = "dashboard/web/src"
+    sb = _tsx_code(f"{web}/components/StatusBar.tsx")
+    check("the top bar says the Solana feed is down, beside the alerting figure",
+          ('d?.watches?.solana_feed === "failed"' in sb,
+           "(d.watches.alerting_by_chain?.solana ?? 0) > 0" in sb,
+           " · Solana feed down</em>" in sb), (True, True, True))
+    lv = _tsx_code(f"{web}/pages/Live.tsx")
+    check("the Watchboard's Alerting tile says it too",
+          ('live.data?.solana_feed === "failed"' in lv,
+           '"Solana webhook push failed"' in lv), (True, True))
+    wk = _tsx_code(f"{web}/components/WatchKind.tsx")
+    check("the alerting tag's tip names what a Solana seat rests on",
+          "buys reach the bot through the Helius webhook" in wk, True)
+
+
+def test_review_watchlist_an_engine_row_alerting_in_another_room_says_so():
+    """/watchlist's engine box ended every row "no buyer alerts", but its
+    filter removes only THIS room's tokens: a MANUAL_WATCH or tracked-buy
+    token with a live, alerting seat in another room was sending buyer
+    alerts there. Such a row says "alerting in another room" now, and the
+    note is scoped to the rest. A BNB seat elsewhere alerts nowhere."""
+    import io
+    import time as _t
+    from audit import render
+    from services import watch_service as ws
+    now = int(_t.time())
+    mixed = "0x" + ("b1" * 20).upper()[:-2] + "b1"     # checksummed-looking
+    reg = {_WL_SOL: _wl_seat("solana", now + 3600, chat="-2002"),
+           _WL_BASE: _wl_seat("base", now + 3600, chat="-2002"),
+           _WL_BNB: _wl_seat("bnb", now + 3600, chat="-2002"),
+           _WL_ENG: _wl_seat("solana", now - 60, chat="-2002")}
+    with _wl_registry(reg):
+        every = ws.seat_keys()
+        alerting = ws.seat_keys(alerting_only=True)
+    check("a BNB seat is a seat but not an alerting one; an expired seat is neither",
+          (ws.seated(_WL_BNB, every), ws.seated(_WL_BNB, alerting),
+           ws.seated(_WL_SOL, alerting), ws.seated(_WL_ENG, every)),
+          (True, False, True, False))
+    check("an EVM row is matched folded", ws.seated(mixed, alerting), True)
+
+    card = render.watch_list([], 10, engine=[
+        {"symbol": "SOL1", "token": _WL_SOL, "reason": "MANUAL_WATCH", "why": "",
+         "alerting_elsewhere": True},
+        {"symbol": "ENG", "token": _WL_ENG, "reason": "TRACKED_WALLET_BUY", "why": "",
+         "alerting_elsewhere": False}])
+    check("the row alerting elsewhere says so",
+          "SOL1 · <i>added by hand</i> · <i>alerting in another room</i>" in card, True)
+    check("and the note is about the rest",
+          f"<i>{ws.ENGINE_NOTE}, except where alerting in another room</i>" in card, True)
+    plain = render.watch_list([], 10, engine=[
+        {"symbol": "ENG", "token": _WL_ENG, "reason": "TRACKED_WALLET_BUY", "why": "",
+         "alerting_elsewhere": False}])
+    check("with none elsewhere, the plain sentence",
+          (f"<i>{ws.ENGINE_NOTE}</i>" in plain, "another room" in plain), (True, False))
+    check("this room's own token is left out of the box, folded",
+          render._engine_watches([{"token": _WL_BASE, "symbol": "B"}], {mixed}), None)
+    cmd = io.open("commands.py", encoding="utf-8").read()
+    check("/watchlist hands render the alerting seats, from the one predicate",
+          ("_alerting = _ws_list.seat_keys(alerting_only=True)" in cmd,
+           '"alerting_elsewhere": _ws_list.seated(w.get("token"),' in cmd),
+          (True, True))
+
+
+def test_review_watchlist_registry_readers_never_walk_the_live_seats():
+    """`history()` and `seat_keys()` (beside `listing()`) walked each
+    entry's live `chats` dict with `.items()` / `.values()` from sync routes
+    -- the threadpool -- while `watch.add` writes seats on the loop:
+    "dictionary changed size during iteration", a 500. Each reader copies
+    first now (`_seats_of`, one C call); a walk over the live dict raises
+    here exactly as the race would."""
+    import time as _t
+    from services import watch_service as ws
+
+    class Live(dict):
+        def items(self):
+            raise RuntimeError("dictionary changed size during iteration")
+
+        def values(self):
+            raise RuntimeError("dictionary changed size during iteration")
+
+    _fresh_store()
+    now = int(_t.time())
+    entry = {"chain": "solana", "symbol": "SOL1",
+             "chats": Live({"-1001": {"until": now + 3600, "at": now}}),
+             "alerted": Live({"w": {"labels": ["whale"]}})}
+    with _wl_registry({_WL_SOL: entry}):
+        got = (len(ws.listing()["watches"]), ws.one(_WL_SOL)["watch"]["alerts"],
+               ws.seat_keys(), ws.seat_keys(alerting_only=True),
+               ws.everything()["alerting"], ws.history()["ok"], ws.counts()["alerting"])
+    check("listing, one, seat_keys, everything, history and counts read a copy",
+          got, (1, 1, {_WL_SOL}, {_WL_SOL}, 1, True, 1))
+
+
+def test_review_watchlist_an_expired_seat_never_closes_a_rewatch():
+    """`close_expired` runs in a thread after `expire_seats` dropped the
+    seat on the loop. A room that watched the token again in that gap
+    opened a fresh `watch_targets` row, and the close -- "every active row
+    for (chain, token, chat)" -- ended the NEW watch at the OLD seat's
+    time. An expired seat closes only a row that started before its end."""
+    import time as _t
+    from audit import watch
+    from data import engine as _e
+    from data import record
+    from services import watch_service as ws
+    _fresh_store()
+    now = int(_t.time())
+    tok, chat = "So1Rw" + "r" * 39, -1001
+    record.watch_opened(tok, chat, chain="solana", ends_ts=now - 60)
+    _e.execute("UPDATE watch_targets SET started_ts=? WHERE token=?",
+               (now - 3600, tok), write=True)
+    record.watch_opened(tok, chat, chain="solana", ends_ts=now + 3600)  # the re-watch
+    closed = ws.close_expired([watch.Seat(tok, chat, "solana", now - 60)])
+    rows = _e.query("SELECT started_ts, active, ended_ts FROM watch_targets "
+                    "WHERE token=? ORDER BY started_ts", (tok,))
+    check("the old seat's row ends at its own end; the re-watch stays active",
+          (closed, [(r["active"], r["ended_ts"]) for r in rows]),
+          (1, [(0, now - 60), (1, None)]))
+    record.watch_closed(tok, chat, chain="solana")
+    check("a Stop (no end time) still closes whatever is open",
+          [r["active"] for r in _e.query(
+              "SELECT active FROM watch_targets WHERE token=?", (tok,))], [0, 0])
+
+
+def test_review_watchlist_the_active_watches_hint_can_say_none():
+    """The Command Centre's Active watches hint always began with the word
+    "alerting" when the server sent the count, so its "none running"
+    fallback could never show: a quiet board read "0" over a lone
+    "alerting"."""
+    ov = _tsx_code("dashboard/web/src/pages/Overview.tsx")
+    check("'alerting' only before a breakdown that holds something, else 'none'",
+          ('d.watches?.alerting != null ? "alerting" : ""' in ov,
+           "chains ? (counted ? `alerting · ${chains}` : chains)" in ov,
+           '(counted ? "none alerting" : "none running")' in ov,
+           'hint={!d ? "" : watchesHint(d.watches)}' in ov),
+          (False, True, True, True))
 
 
 if __name__ == "__main__":

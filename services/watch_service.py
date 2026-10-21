@@ -72,16 +72,51 @@ def _fold(address) -> str:
     return a.lower() if chains.family(a) == "evm" else a
 
 
-def seat_keys(now: float | None = None) -> set:
+def _seats_of(entry: dict | None) -> dict:
+    """A registry entry's seats, COPIED before anyone iterates them.
+
+    The readers here run from sync routes -- FastAPI's threadpool -- while
+    `watch.add` writes a seat into that same dict on the event loop. A
+    Python-level `.items()` walk over the live dict could then raise
+    "dictionary changed size during iteration" and turn GET /watches into
+    a 500 (the watchlist review, 2026-10-21). `dict(d)` copies in one C call
+    under the GIL, so the walk that follows is over a snapshot."""
+    return dict((entry or {}).get("chats") or {})
+
+
+def _alerted_count(entry: dict | None) -> int:
+    """How many judged buys on a watch earned a label. Over a snapshot of
+    `alerted`, which the judge writes on the loop (`_seats_of`'s reason)."""
+    return sum(1 for v in dict((entry or {}).get("alerted") or {}).values()
+               if isinstance(v, dict) and v.get("labels"))
+
+
+def seat_keys(now: float | None = None, *, alerting_only: bool = False) -> set:
     """Every token holding a LIVE /watch seat, address-folded. In memory --
-    the registry dict, never the store -- so any caller may afford it."""
+    the registry dict, never the store -- so any caller may afford it.
+
+    `alerting_only`: only seats on a chain `can_alert` -- what /watchlist
+    needs to say an engine row is "alerting in another room" (a BNB seat
+    elsewhere sends no buyer alert either)."""
     t = time.time() if now is None else now
     out = set()
     for mint in list(watch.mints()):
-        seats = (watch.entry(mint) or {}).get("chats") or {}
-        if any((s.get("until") or 0) > t for s in seats.values()):
-            out.add(_fold(mint))
+        entry = watch.entry(mint)
+        seats = _seats_of(entry)
+        if not any((s.get("until") or 0) > t for s in seats.values()):
+            continue
+        # `_shape`'s reading of the chain, so this agrees with `listing`'s
+        # `kind` about the same seat.
+        if alerting_only and not can_alert(
+                chains.chain_for(mint, (entry or {}).get("chain"))):
+            continue
+        out.add(_fold(mint))
     return out
+
+
+def seated(token, seats: set) -> bool:
+    """Whether `token` is in a `seat_keys` set, folded the same way."""
+    return _fold(token) in seats
 
 
 def manual_ended(row: dict | None, seats: set | None = None) -> bool:
@@ -288,14 +323,15 @@ def listing(chat_id=None) -> dict:
     out = []
     for mint in list(watch.mints()):
         entry = watch.entry(mint) or {}
-        seats = entry.get("chats") or {}
+        # Snapshots (`_seats_of`): this runs in the threadpool beside the
+        # loop's `watch.add`.
+        seats = _seats_of(entry)
         live = {c: s for c, s in seats.items() if (s.get("until") or 0) > now}
         if not live:
             continue
         row = _shape({**entry, "mint": mint,
                       "until": max(s.get("until") or 0 for s in live.values()),
-                      "alerts": sum(1 for v in (entry.get("alerted") or {}).values()
-                                    if isinstance(v, dict) and v.get("labels"))},
+                      "alerts": _alerted_count(entry)},
                      rooms=len(live), chats=[int(c) for c in live])
         row["kind"] = ALERTING if can_alert(row["chain"]) else CANNOT_ALERT
         out.append(row)
@@ -312,14 +348,13 @@ def one(mint: str) -> dict:
     if not entry:
         return _no("not being watched", mint=mint)
     now = time.time()
-    live = {c: s for c, s in (entry.get("chats") or {}).items()
+    live = {c: s for c, s in _seats_of(entry).items()
             if (s.get("until") or 0) > now}
     if not live:
         return _no("the watch has expired", mint=mint)
     row = _shape({**entry, "mint": mint,
                   "until": max(s.get("until") or 0 for s in live.values()),
-                  "alerts": sum(1 for v in (entry.get("alerted") or {}).values()
-                                if isinstance(v, dict) and v.get("labels"))},
+                  "alerts": _alerted_count(entry)},
                  rooms=len(live), chats=[int(c) for c in live])
     row["kind"] = ALERTING if can_alert(row["chain"]) else CANNOT_ALERT
     # Per-room detail, which the whole-registry listing deliberately omits:
@@ -378,7 +413,15 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
     engine_error = None
     try:
         from data import universe as _uni
-        for w in _uni.watches(status="open", limit=limit) or []:
+        # `watches_or_none`, NOT `watches`: that one is `@safe(list)`, so a
+        # locked store came back as [] and this said "0 engine watches"
+        # with `engine_error` None -- the except below never saw a failure
+        # (the watchlist review, 2026-10-21; reproduced by making
+        # `engine.query` raise).
+        engine_rows = _uni.watches_or_none(status="open", limit=limit)
+        if engine_rows is None:
+            raise RuntimeError("the engine's watch store did not answer")
+        for w in engine_rows:
             if manual_ended(w, seats):
                 # Its room watch is over (`manual_ended`): not a watch any
                 # more, whatever the evaluator has not archived yet.
@@ -530,6 +573,8 @@ def everything(chain: str | None = None, limit: int = 500) -> dict:
         "manual_ended": manual_over,
         "engine_error": engine_error,
         "engine_note": ENGINE_NOTE,
+        # Beside the alerting count, in memory (`solana_feed`).
+        "solana_feed": solana_feed(),
         "scope": "all",
     }
 
@@ -577,7 +622,29 @@ def counts() -> dict:
     alerting = sum(alerting_by_chain.values())
     return {"active": len(live), "by_chain": by_chain,
             "alerting": alerting, "alerting_by_chain": alerting_by_chain,
-            "cannot_alert": len(live) - alerting}
+            "cannot_alert": len(live) - alerting,
+            "solana_feed": solana_feed()}
+
+
+def solana_feed() -> str | None:
+    """Whether the main Helius webhook -- the ONLY way a Solana watch hears
+    a buy -- took its last push: "synced", "failed", or None (not pushed
+    since this process started, or no Helius key: not known).
+
+    `can_alert` answers from the chain alone, so a Solana seat counted as
+    "alerting" while the push that should have carried its mint had failed
+    (the watchlist review, 2026-10-21). The count stays what it is; this
+    rides beside it so the top bar can say the feed is down. In memory
+    (`transfer_feed` records what `commands.sync_webhook` last did), so
+    /health can afford it."""
+    try:
+        import transfer_feed
+        main = (transfer_feed.state() or {}).get("main_webhook") or {}
+    except Exception:                                        # noqa: BLE001
+        return None
+    if main.get("ok") is None:          # `_main` starts {"ok": None, ...}
+        return None
+    return "synced" if main["ok"] else "failed"
 
 
 def close_expired(seats) -> int:
@@ -634,7 +701,8 @@ def history(limit: int = 100, chain: str | None = None) -> dict:
     now = time.time()
     live = set()
     for mint in list(watch.mints()):
-        for c, s in ((watch.entry(mint) or {}).get("chats") or {}).items():
+        # A snapshot (`_seats_of`): the history route is a sync route.
+        for c, s in _seats_of(watch.entry(mint)).items():
             if (s.get("until") or 0) > now:
                 live.add((_fold(mint), str(c)))
     for r in rows:

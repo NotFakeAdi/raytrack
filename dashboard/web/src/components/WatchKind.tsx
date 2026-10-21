@@ -48,7 +48,13 @@ export function WatchKindTag({ kind, rooms, chain, note }: {
     );
   }
   return (
-    <Badge tone="ok" title="A live /watch seat: a judged buy here is sent to the rooms that hold it.">
+    // What the tag rests on, said in its tip (the watchlist review,
+    // 2026-10-21): the chain is swept, and on Solana that sweep is the Helius
+    // webhook -- the top bar says when its last push failed.
+    <Badge tone="ok"
+           title={chain === "solana"
+             ? "A live /watch seat on Solana: buys reach the bot through the Helius webhook, and a judged buy is sent to the rooms that hold it. The top bar says when the webhook's last push failed."
+             : "A live /watch seat on a chain the poller sweeps for buys: a judged buy here is sent to the rooms that hold it."}>
       alerting{rooms != null ? ` · ${rooms} room${rooms === 1 ? "" : "s"}` : ""}
     </Badge>
   );

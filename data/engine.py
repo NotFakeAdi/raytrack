@@ -474,6 +474,19 @@ def query(sql: str, params: tuple = ()) -> list[dict]:
         return out
 
 
+def answered(sql: str, params: tuple = ()) -> list[dict] | None:
+    """`query`, but None when the store is DOWN rather than [] -- for a
+    reader whose caller prints a finding from an empty answer. `query`'s []
+    made a store that dropped between a caller's `ready()` and its read
+    look like "no row", and a card said "no record in RayTrack yet" off a
+    failed read (the review, 2026-10-21). Asks `connect()` (the open
+    connection, cached) and then reads THROUGH `query`, so the alert path's
+    query counters still see this read."""
+    if connect() is None:
+        return None
+    return query(sql, params)
+
+
 def one(sql: str, params: tuple = ()) -> dict | None:
     got = query(sql, params)
     return got[0] if got else None
@@ -513,6 +526,14 @@ def returning_id(sql: str, params: tuple = ()) -> int | None:
                 return None
             return int(next(iter(dict(row).values())))
         cur.execute(sql, params)
+        # An `ON CONFLICT DO NOTHING` that inserted nothing: `lastrowid` is
+        # then the CONNECTION's last insert -- some unrelated row -- and the
+        # second room's alerts.watch_event_id pointed at it on production
+        # (SQLite), silently mis-grouping every reader that groups alerts by
+        # event. None, as Postgres's RETURNING already says (the review,
+        # 2026-10-21). Finding the existing row's id is the caller's.
+        if cur.rowcount == 0:
+            return None
         return int(cur.lastrowid or 0) or None
 
 

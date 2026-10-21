@@ -303,21 +303,20 @@ def for_wallet(chain: str, wallet: str, *, limit: int = 5) -> dict:
     # above in batches -- no query per row. An unlisted hot wallet that has
     # funded four thousand addresses is an exchange whether or not anybody
     # has named it.
-    kept = []
-    for row in out:
-        if len(kept) >= limit:
-            break
-        why_not = _excluded(chain, row["wallet"], info.get(row["wallet"]))
-        if why_not:
-            continue
-        kept.append(row)
-    out = kept
+    passed = [row for row in out
+              if not _excluded(chain, row["wallet"], info.get(row["wallet"]))]
+    out = passed[:limit]
 
     return {
         "available": True,
         "checked": True,
         "related": out,
         "found": len(out),
+        # Counted BEFORE the cut to `limit` (the review, 2026-10-21): a card
+        # printed "Linked 5 wallets" off the five it was handed, a floor
+        # said as a total. Free -- the same rows, already checked above.
+        "found_total": len(passed),
+        "strong_total": sum(1 for r in passed if r.get("level") == "strong"),
         # The wallet's FIRST funder and the kind the worker STORED for it,
         # from the read above -- no second query. A $5k+ card's Signals box
         # says who funded the buyer (owner, 2026-10-21); `kind` None is "not

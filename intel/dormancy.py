@@ -145,6 +145,24 @@ def stats(recent_ts: list[int], now: int) -> dict:
     }
 
 
+def longest_before(recent_ts: list[int], entry_ts: int,
+                   gap_sec: int | None) -> int | None:
+    """The longest quiet this wallet showed BEFORE the current one.
+
+    `stats(recent_ts, entry_ts)` counts the current wake too, so its
+    `max_gap_sec` is usually THIS silence: a big buy's card printed
+    "💤 Silent 41d (usually 2d) · verified" over "Activity longest gap 40d"
+    -- the current silence shown as an earlier one, which reads "it has
+    been this quiet before" and undercut the line above it (the review,
+    2026-10-21). Cut at the last transaction before the silence (`entry_ts
+    - gap_sec`, `audit.solana.dormancy_gap`'s own measure) and only the
+    earlier gaps remain. None when there is no gap, or fewer than two
+    earlier episodes: unknown, never zero."""
+    if not gap_sec or not entry_ts:
+        return None
+    return stats(recent_ts, int(entry_ts) - int(gap_sec))["max_gap_sec"]
+
+
 def assess(recent_ts: list[int], entry_ts: int, *,
            gap_sec: int | None = None,
            trades_in_gap: int | None = None,
@@ -227,9 +245,15 @@ def assess(recent_ts: list[int], entry_ts: int, *,
         # this branch's RE_ENTRY as "Silent 33d · not dormant for it" and
         # swapped the WHO to Re-entry -- an absence of history printed as a
         # finding against the wallet. `thin_history` is the card's words.
-        out["thin_history"] = thin_words(gaps=s["gaps"])
-        say(f"only {s['gaps']} previous quiet period"
-            f"{'' if s['gaps'] == 1 else 's'} are visible, which is not enough "
+        # Counted BEFORE this silence: `s` holds the current wake too, so
+        # its `gaps` include the gap being judged, and "3 past gaps" with
+        # two before it overstated the history (the review's Activity
+        # finding: the current silence shown as an earlier one). The
+        # MIN_GAPS cut above is unchanged.
+        earlier = stats(recent_ts, now - int(gap))["gaps"]
+        out["thin_history"] = thin_words(gaps=earlier)
+        say(f"only {earlier} previous quiet period"
+            f"{' is' if earlier == 1 else 's are'} visible, which is not enough "
             f"to know what is normal for this wallet", "?")
         if tx_count and not tx_count_exact:
             say(f"the wallet has at least {tx_count:,} transactions but its "
@@ -237,7 +261,14 @@ def assess(recent_ts: list[int], entry_ts: int, *,
         return out
 
     median = s["median_gap_sec"] or 0
-    longest = s["max_gap_sec"] or 0
+    # The longest gap BEFORE this one (`longest_before`), never
+    # `s["max_gap_sec"]`: `s` holds the current wake, so its max is usually
+    # THIS silence, and a silence measured from the start of a longer burst
+    # beat the judge's own gap -- "it has been quiet this long before
+    # (longest seen 30d)" of a 30d silence, 14 points off, a DORMANT turned
+    # RE-ENTRY by comparing the gap with itself (the review's Activity
+    # finding, 2026-10-21; same root as the card's row).
+    longest = longest_before(recent_ts, now, gap) or 0
     ratio = (gap / median) if median else None
     out["ratio"] = round(ratio, 2) if ratio else None
 

@@ -1138,9 +1138,12 @@ def test_a_top_up_is_not_reassessed_for_dormancy_and_follows_its_first_buy():
                      "thin_history": "thin history, 2 past gaps",
                      "headline": "↩️ RE-ENTRY"}})
     thin = enrich.for_alert({**dca, "mint": mint2, "sig": "t2"})
+    # CHANGED (the review, 2026-10-21): the first check's own words are
+    # stored now (`alert_intel.dormancy_thin`), so the top-up reads them
+    # back, not the bare "thin history" a NULL ratio could only imply.
     check("a thin first-buy check reaches the top-up as unverified",
           (thin.get("first_buy_dormancy") or {}).get("thin_history"),
-          "thin history")
+          "thin history, 2 past gaps")
     tcard = render.watch_dca({**dca, "mint": mint2, "intel": thin})
     check("and its WHO stays Dormant, never Re-entry on missing evidence",
           (tcard.split(chr(10))[1].startswith("Dormant wallet · "),
@@ -31470,10 +31473,14 @@ def test_dormancy_is_wallet_wide_never_token_wide():
         check(f"the assessment never reads a {banned}", banned in code, False)
 
     # And the caller feeds it the wallet-wide series.
+    # CHANGED (2026-10-21): the call moved into `enrich.dormancy_of`, which
+    # for_alert runs and the card fixtures build through.
     from ai import enrich
-    call = inspect.getsource(enrich.for_alert)
+    call = inspect.getsource(enrich.dormancy_of)
     check("it is handed recentTs, which is every transaction the wallet sent",
-          'hit.get("recentTs")' in call, True)
+          ('hit.get("recentTs")' in call,
+           "dormancy_of(hit" in inspect.getsource(enrich.for_alert)),
+          (True, True))
 
 
 def test_the_dormancy_verdict_is_frozen_at_alert_time():
@@ -87387,10 +87394,12 @@ def test_owner_calls_summary_is_one_count_for_the_page_and_the_card():
     potential verdict read it: a non-credible fill (its own cap under the
     floor: fictional multiples) is never priced, a peak is over priced buys
     only, and `verdict` is the one judgement over the counts."""
-    from services import tracked_outcomes as TO
+    from audit import cardkit
     from services import tracked_performance as TP
     from services import wallet_potential as P
-    low = TO.MIN_CREDIBLE_ENTRY_MC / 10
+    # CHANGED (rebased onto .495): the floor is `cardkit.MIN_CREDIBLE_CAP_USD`
+    # now -- `tracked_outcomes`' copy was absorbed into the one rule.
+    low = cardkit.MIN_CREDIBLE_CAP_USD / 10
     rows = [{"id": i, "chain": "solana", "wallet": "A", "name": None,
              "entry_ts": 1000 + i, "peak_multiple": p, "multiple_now": 1.0,
              "entry_mcap_usd": mc, "realised_usd": None, "exited_at": None}
@@ -87550,8 +87559,10 @@ def test_owner_watch_cards_grow_with_the_buy_size():
     check("the record moved into the box, beside its win rate WITH sample",
           ("Record <b>+$18.4k</b> verified · 58% of 31 won" in d,
            d.split("</blockquote>")[0].count("Record")), (True, 0))
-    check("its form beside the lifetime word, and our tracked calls",
-          ("Form <b>good in 90d</b> · lifetime consistent" in d,
+    # CHANGED (the review, 2026-10-21): the 90d rate sits beside its form
+    # with its sample; the lifetime word follows when the line has room.
+    check("its form beside its 90d rate WITH sample, and our tracked calls",
+          ("Form <b>good in 90d</b> · 62% of 13 won" in d,
            "Calls <b>6 tracked buys</b> · 3 reached 2x" in d), (True, True))
 
     full = cf.full_hit()
@@ -87770,11 +87781,14 @@ def test_owner_a_big_watch_buy_reads_in_one_thread_hop():
     check("a refused read is unknown, never zero: no past, no calls",
           ("past" in down, "calls" in down, "calls_line" in down),
           (False, False, False))
-    engine.query = refused
+    # CHANGED: the verdict read is `engine.answered` (None when the store
+    # is down) -- refused there too, as a store that will not open is.
+    real_a = engine.answered
+    engine.query = engine.answered = refused
     try:
         unread = enrich.for_alert(big)
     finally:
-        engine.query = real_q
+        engine.query, engine.answered = real_q, real_a
     check("a refused verdict read is no answer: no verdict_read, so no "
           "'no record yet' from it",
           ("verdict_read" in unread, "potential" in enrich.big_payload(
@@ -87857,42 +87871,446 @@ def test_owner_wallet_past_counts_tokens_not_rooms():
           None)
 
 
-def test_owner_a_watch_card_prints_no_cap_its_own_buy_could_not_fit():
-    """.493 (owner, 2026-10-21, $Dacity: "$5.0k at $3.5k MC ... ▲ 3,919x
-    since the alert"): a market cap under 2x the buy it was read for is a
-    misread (`cardkit.cap_fits`), and so is every move measured from it.
-    The source is another lane's fix; the watch card only guards its
-    render: no such cap, no "since you watched" from it -- the row says it
-    was misread for this buy, never "unavailable" (it WAS read)."""
+def test_owner_a_top_up_never_counts_its_own_token_as_a_past_call():
+    """The review, 2026-10-21: `repo.wallet_past` did not leave out the token
+    being carded. A top-up's own first-buy alert is already stored, so one
+    first buy at a 35% peak, then a $2.6k top-up on it, read "Calls alerted
+    on 1 token · 0 hit 2x · best ▲ 35%" -- its only "past call" the token it
+    was adding to, still running. A tx with two watched legs read the first
+    leg's fresh alert as "woke 1x before" for the same wake-up. Now the
+    read leaves out the hit's mint and every alert at or after this wake
+    (`ts - wokeSec`), and walks `ix_alertwallets_wallet_id` newest-first so
+    its LIMIT bounds the work, not just the rows."""
+    import time as _t
+    from ai import enrich
+    from audit import render
+    from data import engine, record as datarecord, repo, schema
+    from tools import card_fixtures as cf
+    _fresh_store()
+    now = int(_t.time())
+    W = "TopUpWxxxx" + "w" * 34
+    A, B, C, D = ("TopUpTkA" + "a" * 36, "TopUpTkB" + "b" * 36,
+                  "TopUpTkC" + "c" * 36, "TopUpTkD" + "d" * 36)
+    tok = {"mcap": 1e6, "price": 0.001, "liquidity": 50_000.0}
+    woke = {"dormancy": {"classification": "dormant", "confidence": 90.0,
+                         "verdict": "verified", "gap_sec": 40 * 86400,
+                         "ratio": 20.0, "stats": {}, "headline": "DORMANT"}}
+
+    def first(mint, sig):
+        return {"kind": "major", "chain": "solana", "mint": mint, "owner": W,
+                "sig": sig, "ts": now - 60, "symbol": "T", "wokeSec": 240,
+                "labels": ["dormant_10d"], "buyUsd": 4200.0, "mcap": 1e6,
+                "token": tok}
+    aid = datarecord.watch_alert(first(A, "sigA"), chat_id=-1, message_id=1,
+                                 intel=woke)
+    engine.execute("UPDATE alerts SET peak_roi_pct=? WHERE id=?", (35.0, aid),
+                   write=True)
+    top = cf.dca_hit(owner=W, mint=A, buyUsd=2_600.0, ts=now,
+                     labels=["dormant_10d"])
+    got = enrich.for_big_buy(top, {"verdict_read": True})
+    check("the top-up's past leaves out its own token",
+          (got["past"]["events"], got["past"]["best_pct"]), (0, None))
+    card = render.watch_dca({**top, "intel": {**top["intel"], **got}})
+    check("so its card prints no Calls row of itself",
+          ("alerted on 1 token" in card, "35%" in card), (False, False))
+
+    # Two watched legs of one tx: B carded first, C carded second, the same
+    # wake-up. C's card must not read B's alert as an earlier wake.
+    datarecord.watch_alert(first(B, "sigBC"), chat_id=-1, message_id=2,
+                           intel=woke)
+    leg2 = {**first(C, "sigBC"), "ts": now}
+    got = enrich.for_big_buy(leg2, {"verdict_read": True})
+    check("the second leg never counts the first leg's wake (or the "
+          "top-up's token's alert, this same wake-up too)",
+          (got["past"]["wakeups"], got["past"]["events"]), (0, 0))
+
+    # An EARLIER wake-up still counts: alerted 30 days ago on D.
+    datarecord.watch_alert({**first(D, "sigD"), "ts": now - 30 * 86400},
+                           chat_id=-1, message_id=3, intel=woke)
+    engine.execute("UPDATE alerts SET triggered_at=? WHERE token=?",
+                   (now - 30 * 86400, D), write=True)
+    got = enrich.for_big_buy(leg2, {"verdict_read": True})
+    check("a wake-up alerted before this one still counts",
+          (got["past"]["wakeups"], got["past"]["events"]), (1, 1))
+    check("and the unfiltered read still sees every alerted token (A, B, D)",
+          repo.wallet_past("solana", W)["events"], 3)
+
+    plan = " ".join(str(r) for r in engine.query(
+        "EXPLAIN QUERY PLAN SELECT a.id FROM alert_wallets aw "
+        "JOIN alerts a ON a.id = aw.alert_id AND a.chain = aw.chain "
+        "WHERE aw.chain = ? AND aw.wallet = ? ORDER BY aw.alert_id DESC "
+        "LIMIT 60", ("solana", W)) or [])
+    check("the read walks (chain, wallet, alert_id) -- no sort before LIMIT",
+          ("ix_alertwallets_wallet_id" in plan, "TEMP B-TREE" in plan),
+          (True, False))
+    check("and the narrower index it supersedes is dropped",
+          "ix_alertwallets_wallet" in schema.DROPPED_INDEXES, True)
+
+
+def test_owner_an_evm_win_rate_is_shown_over_its_closed_trades():
+    """The review, 2026-10-21: `audit.evm_record` sets winRate = wins /
+    CLOSED, and `tokens` counts the open positions too. The DETAIL card
+    paired the rate with `tokens`: a Base hit with 5 of 8 closed trades won
+    and 22 tokens printed "Record +$900 in 30d · chain-built · 62% of 22
+    won". The chain-built record's sample is its `closed`; GMGN's rate is
+    over its tokens and keeps that."""
+    import re
+    from audit import render
+    from tools import card_fixtures as cf
+    card = re.sub(r"<[^>]+>", "", render.watch_alert(cf.evm_detailed_hit()))
+    check("the Base card's rate names its 8 closed trades, never the 22",
+          ("62% of 8 won" in card, "of 22 won" in card,
+           "chain-built" in card), (True, False, True))
+    sol = re.sub(r"<[^>]+>", "", render.watch_alert(cf.detailed_hit(
+        intel={**cf.detailed_hit()["intel"], "verdict": None})))
+    check("GMGN's rate keeps its tokens as the sample",
+          "64% of 22 won" in sol, True)
+    check("the fixture is in the registry (a card not there has not shipped)",
+          any("Base buy (chain-built record)" in f.name
+              for f in cf.ALERT_FIXTURES), True)
+
+
+def test_owner_linked_wallets_is_never_a_capped_count_said_as_a_total():
+    """The review, 2026-10-21: "Linked 5 wallets" -- `connections.for_wallet`
+    cuts `related` to five and counted `found` after the cut, so the card
+    said a floor as a total. Now for_wallet carries `found_total` /
+    `strong_total` from BEFORE the cut (the same rows, no extra read), and
+    an answer without them says a full list as "5+"."""
+    import time as _t
+    from audit import render
+    from data import engine
+    from intel import connections
+    _fresh_store()
+    now = int(_t.time())
+    me = "LinkMexxxx" + "m" * 34
+    for i in range(8):
+        engine.execute(
+            "INSERT INTO wallet_relationships(chain, wallet_a, wallet_b, kind, "
+            "score, confidence, evidence, updated_at) VALUES(?,?,?,?,?,?,?,?)",
+            ("solana", me, f"Link{i}xxxxx" + "o" * 33, "direct_funding",
+             45.0, "medium", "{}", now), write=True)
+    got = connections.for_wallet("solana", me)
+    check("eight linked, five handed on, the eight said",
+          (len(got["related"]), got["found"], got["found_total"]), (5, 5, 8))
+    row = render._signals_section({"connections": got}) or ""
+    check("the card says 8, never the five it was handed",
+          ("Linked <b>8 wallets</b>" in row, "5 wallets" in row), (True, False))
+    old = {k: v for k, v in got.items()
+           if k not in ("found_total", "strong_total")}
+    row = render._signals_section({"connections": old}) or ""
+    check("without the pre-cut count, a full list is a floor: 5+",
+          "Linked <b>5+ wallets</b>" in row, True)
+    two = dict(old, related=old["related"][:2], found=2)
+    check("and a short list is its own total",
+          "Linked <b>2 wallets</b>" in (render._signals_section(
+              {"connections": two}) or ""), True)
+
+
+def test_owner_a_90d_win_rate_sits_beside_its_form_with_its_sample():
+    """The review, 2026-10-21: "Form good in 90d · lifetime consistent · 62%
+    won" -- the 90-day rate after the lifetime word, and its sample dropped
+    when space ran short. Under "Record ... 58% of 31 won" it read as a
+    second lifetime rate with no sample. Now: "good in 90d · 62% of 13 won
+    · lifetime consistent", and a row too narrow for the sample drops the
+    rate whole -- no win rate anywhere on these rows without its sample."""
+    import inspect
     from audit import cardkit, render
     from tools import card_fixtures as cf
-    check("cap_fits: under 2x its buy is a misread; unknown contradicts "
-          "nothing",
-          (cardkit.cap_fits(3_500, 5_000), cardkit.cap_fits(10_000, 5_000),
-           cardkit.cap_fits(None, 5_000), cardkit.cap_fits(3_500, None)),
-          (False, True, True, True))
-    bad = cf.tier_hit(900.0, ["whale"], mcap=1_500.0, mcapAtWatch=1_000.0,
-                      token={"mcap": 1_500.0, "liquidity": 2_100.0,
-                             "change24h": 12.0})
-    card = render.watch_alert(bad)
-    check("the misread cap and the move from it are not printed",
-          ("$1.5k" in card, "since you watched" in card,
-           "MC <i>misread for this buy</i>" in card), (False, False, True))
-    check("the rest of the market row stands", "Liq $2.1k" in card, True)
-    ok = cf.tier_hit(900.0, ["whale"], mcap=1_800.0, mcapAtWatch=1_000.0,
-                     token={"mcap": 1_800.0, "liquidity": 2_100.0})
-    check("a cap of 2x its buy is printed, with its move",
-          ("MC <b>$1.8k</b>" in render.watch_alert(ok),
-           "since you watched" in render.watch_alert(ok)), (True, True))
-    big = cf.detailed_hit(mcap=3_500.0, token={"mcap": 3_500.0,
-                                               "liquidity": 9_000.0})
-    check("the DETAIL card guards the same row",
-          ("$3.5k" in render.watch_alert(big),
-           "misread for this buy" in render.watch_alert(big)), (False, True))
+    vis = cardkit.visible(render._form_row(cf.GOOD_VERDICT))
+    check("the 90d rate sits next to its form, with its sample",
+          vis.startswith("Form good in 90d · 62% of 13 won"), True)
+    vis = cardkit.visible(render._form_row(dict(cf.GOOD_VERDICT,
+                                                lifetime_quality="PROVEN")))
+    check("and the lifetime word after it, when it fits",
+          vis, "Form good in 90d · 62% of 13 won · lifetime proven")
+    long = dict(cf.GOOD_VERDICT, lifetime_quality="INSUFFICIENT_EVIDENCE",
+                recent_form="STRONG", win_rate_90d_pct=62.0,
+                graded_90d=1_234_567_890)
+    vis = cardkit.visible(render._form_row(long) or "")
+    check("too narrow: the rate goes whole, never '62% won'",
+          ("62% won" in vis, cardkit.width(vis) <= cardkit.LINE_MAX),
+          (False, True))
+    src = inspect.getsource(render._detail_record_row) + inspect.getsource(
+        render._form_row)
+    check("no bare-rate fallback left on the Record or Form rows",
+          '% won"' in src, False)
+
+
+def test_owner_a_base_note_without_chain_reads_its_own_identity():
+    """The review, 2026-10-21: `ai.enrich.for_big_buy` used `hit.get("chain")
+    or "solana"`, the default CLAUDE.md bans (chain is part of identity): a
+    Base note without `chain` read the past and calls of a Solana identity.
+    Every enrich read now files through `chains.chain_for(mint or owner,
+    chain)`, the card's own call."""
+    import inspect
+    from ai import enrich
+    from data import entry_outcomes as EO, repo
+    _fresh_store()
+    seen = []
+    saved = (repo.wallet_past, EO.for_wallets)
+
+    def past(chain, wallet, **kw):
+        seen.append(("past", chain))
+        return {"events": 0}
+
+    def calls(chain, wallets, **kw):
+        seen.append(("calls", chain))
+        return {}
+    repo.wallet_past, EO.for_wallets = past, calls
+    try:
+        enrich.for_big_buy({"kind": "major", "owner": "0x" + "ab" * 20,
+                            "mint": "0x" + "cd" * 20, "buyUsd": 2_000.0,
+                            "ts": 1_800_000_000}, {"verdict_read": True})
+    finally:
+        repo.wallet_past, EO.for_wallets = saved
+    check("an 0x note with no chain reads Base, never Solana",
+          seen, [("past", "base"), ("calls", "base")])
+    check("no `or \"solana\"` left in ai/enrich",
+          'or "solana"' in inspect.getsource(enrich).replace(
+              'never `x or "solana"`', ""), False)
+
+
+def test_owner_a_span_thin_first_buy_keeps_its_top_up_dormant():
+    """The review, 2026-10-21 (the branch's own LIMITATION): a first buy that
+    `assess` called thin for its SPAN (under a week visible) still stores a
+    ratio, so its card said "Dormancy unverified" and kept the WHO Dormant
+    while its top-up read the stored re_entry/infrequent-with-a-ratio as
+    evidence and turned Re-entry -- the parent-versus-thread drift dormant
+    care exists to remove. alert_intel now stores the thin words
+    (`dormancy_thin`). And the unwrapped verdict read told a store that
+    dropped between `_ready()` and the read (engine.query's []) from "no
+    row": it said `verdict_read`, and the card "no record in RayTrack yet"
+    off a failed read. `engine.answered` is None when the store is down."""
+    import os
+    import tempfile
+    from ai import enrich
+    from audit import render
+    from data import engine, record as datarecord, store as ds
+    from intel import dormancy
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "spanthin.db"))
+    now = int(time.time())
+    mint, owner = "SpanThin" + "m" * 36, "SpanThin" + "w" * 36
+    token = {"mcap": 1e6, "price": 0.001, "liquidity": 50_000.0}
+    # A rhythm under a week: eight hourly spells, then two days quiet.
+    short = [now - 3600 - 60] + [now - 3600 - 2 * 86400 - i * 7200
+                                 for i in range(8)]
+    first = {"kind": "major", "chain": "solana", "mint": mint, "owner": owner,
+             "sig": "sp1", "ts": now - 3600, "symbol": "SPAN",
+             "labels": ["dormant_10d"], "buyUsd": 4200.0, "mcap": 1e6,
+             "token": token, "recentTs": short, "dormantGapSec": 2 * 86400,
+             "txCount": 9, "txCountExact": True, "firstTxTs": short[-1]}
+    d = enrich.dormancy_of(first, 0)
+    check("assess: span-thin, a ratio stored, not dormant by its score",
+          (bool(d.get("thin_history")), d.get("ratio") is not None,
+           d["classification"] != dormancy.DORMANT), (True, True, True))
+    datarecord.watch_alert(first, chat_id=-100, message_id=1,
+                           intel={"dormancy": d})
+    dca = {"kind": "dca", "chain": "solana", "mint": mint, "owner": owner,
+           "sig": "sp2", "ts": now, "symbol": "SPAN",
+           "labels": ["dormant_10d"], "buyUsd": 600.0, "mcap": 1e6,
+           "token": token}
+    got = enrich.for_alert(dca)
+    check("the top-up reads the stored thin words",
+          (got.get("first_buy_dormancy") or {}).get("thin_history"),
+          d["thin_history"])
+    card = render.watch_dca({**dca, "intel": got})
+    check("so its WHO stays Dormant, as its first buy's did",
+          (render.watch_alert({**first, "intel": {"dormancy": d}})
+           .split(chr(10))[1].startswith("Dormant wallet"),
+           card.split(chr(10))[1].startswith("Dormant wallet"),
+           "Re-entry" in card, "Infrequent" in card),
+          (True, True, False, False))
+
+    # The store was ready at `_ready()` and dropped before the read.
+    saved = (engine.connect, enrich._ready)
+    enrich._ready = lambda: True
+    engine.connect = lambda *a, **kw: None
+    try:
+        down = enrich.for_alert(dca)
+        gone = engine.answered("SELECT 1 AS x")
+    finally:
+        engine.connect, enrich._ready = saved
+    check("a store down at the verdict read is no answer: no verdict_read",
+          ("verdict_read" in down, "potential" in enrich.big_payload(
+              dca, down, None, None)), (False, False))
+    check("engine.answered: None when down, [] when it answered empty",
+          (gone, engine.answered("SELECT 1 AS x WHERE 1=0")), (None, []))
+
+
+def test_a_second_room_never_files_its_alert_under_an_unrelated_event():
+    """The review, 2026-10-21 (found by this lane, written into cards.md and
+    left): on SQLite -- production -- `INSERT ... ON CONFLICT DO NOTHING`
+    inserted nothing for the second room, and `engine.returning_id` handed
+    back `lastrowid`, the CONNECTION's last insert: some unrelated row. That
+    room's alerts.watch_event_id pointed at it, and every reader grouping
+    alerts by event (`wallet_quality`'s per-event signal dedup) was silently
+    wrong. Now None, as Postgres's RETURNING says; no new read on the send
+    path. (Finding the existing event's id for that room is a separate
+    task: it needs a read the send path must not gain.)"""
+    import os
+    import tempfile
+    from data import engine, record as datarecord, repo, store as ds
+    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "evid.db"))
+    now = int(time.time())
+    first = repo.record_watch_event("solana", "EvTok" + "t" * 39,
+                                    "EvWal" + "w" * 39, "major", tx_hash="s1")
+    again = repo.record_watch_event("solana", "EvTok" + "t" * 39,
+                                    "EvWal" + "w" * 39, "major", tx_hash="s1")
+    check("a conflicting insert hands back no id, never a stale one",
+          (bool(first), again), (True, None))
+    hit = {"kind": "major", "chain": "solana", "mint": "EvTk2" + "t" * 39,
+           "owner": "EvWl2" + "w" * 39, "sig": "s2", "ts": now,
+           "symbol": "EV", "labels": ["whale"], "buyUsd": 900.0,
+           "mcap": 1e6, "token": {"mcap": 1e6, "price": 0.001,
+                                  "liquidity": 50_000.0}}
+    a1 = datarecord.watch_alert(hit, chat_id=-1, message_id=1, intel={})
+    a2 = datarecord.watch_alert(hit, chat_id=-2, message_id=2, intel={})
+    rows = {r["id"]: r["watch_event_id"] for r in engine.query(
+        "SELECT id, watch_event_id FROM alerts WHERE id IN (?, ?)", (a1, a2))}
+    ev = engine.scalar("SELECT id FROM watch_events WHERE tx_hash='s2'")
+    check("room 1 files under the event; room 2 under none, never another's",
+          (bool(a1 and a2), rows.get(a1), rows.get(a2)), (True, ev, None))
+    check("a plain insert still hands back its id",
+          bool(engine.returning_id(
+              "INSERT INTO watch_events(chain,token,wallet,kind,labels,"
+              "buy_usd,tx_hash,ts,payload) VALUES(?,?,?,?,?,?,?,?,?)",
+              ("solana", "EvTk3" + "t" * 39, "EvWl3" + "w" * 39, "major",
+               "[]", None, "s3", now, None))), True)
+
+
+def test_owner_a_tiered_watch_card_reads_the_one_misread_cap_rule():
+    """CHANGED (rebased onto .495, the review): this lane had written its
+    own cap guard -- "MC misread for this buy", Liq and 24h kept on the
+    row -- beside main's reviewed .493 rule (`cardkit.cap_fits` with its
+    MIN_CREDIBLE_CAP_USD floor, the judge's `marketMisread`, the WHOLE row
+    dropped, worded "does not fit the buy" because the buy can be the
+    mis-sized side; owner, 2026-10-21, $Dacity: "$5.0k at $3.5k MC ...
+    ▲ 3,919x"). Two rules for one fact drift, and that wording blamed the
+    cap. The DETAIL and top-up cards this lane added read main's
+    `_market_rows` and nothing else."""
+    import inspect
+    import re
+    from audit import render
+    from tools import card_fixtures as cf
+
+    def text(card):
+        return re.sub(r"<[^>]+>", "", card)
+    check("one rule: this lane's own wording is gone from the renderer",
+          "misread for this buy" in inspect.getsource(render), False)
+    # Production's shape: the judge dropped the WHOLE reading and kept only
+    # the rejection (`watch._market_at`).
+    bad = {"source": "dexscreener", "cap": 3_500.0, "buyUsd": 5_000.0}
+    big = cf.detailed_hit(buyUsd=5_000.0, mcap=None, token={"misread": bad},
+                          marketMisread=bad)
+    card = text(render.watch_alert(big))
+    check("a $5.0k DETAIL card the judge dropped the market of",
+          (render.watch_tier(big), "MC not shown · does not fit the buy" in card,
+           "$3.5k" in card, "misread" in card),
+          ("full", True, False, False))
+    # A hit that reaches the card without that judge: the card's own check,
+    # the same rule -- and no Liq or 24h taken off the misread row.
+    raw = cf.detailed_hit(mcap=3_500.0, mcapAtWatch=1_000.0,
+                          token={"mcap": 3_500.0, "liquidity": 9_000.0,
+                                 "change24h": 12.0})
+    card = text(render.watch_alert(raw))
+    check("the DETAIL card holds an unjudged reading to it too",
+          ("MC not shown · does not fit the buy" in card, "$3.5k" in card,
+           "$9.0k" in card, "since you watched" in card, "24h" in card),
+          (True, False, False, False, False))
     top = cf.dca_hit(buyUsd=2_600.0, mcap=4_000.0,
                      token={"mcap": 4_000.0, "liquidity": 9_000.0})
+    card = text(render.watch_dca(top))
     check("and so does a top-up's",
-          "misread for this buy" in render.watch_dca(top), True)
+          (render.watch_tier(top), "MC not shown · does not fit the buy" in card,
+           "$9.0k" in card), ("detailed", True, False))
+    ok = cf.detailed_hit(mcap=900_000.0, mcapAtWatch=600_000.0,
+                         token={"mcap": 900_000.0, "liquidity": 9_000.0})
+    card = text(render.watch_alert(ok))
+    check("a cap that fits its buy is printed, with its move",
+          ("MC $900k" in card, "since you watched" in card), (True, True))
+
+
+def test_owner_the_activity_gap_is_never_the_silence_it_follows():
+    """The review, 2026-10-21, on the dormant care the owner asked for: the
+    real check over the /testalert payload printed "💤 Silent 41d (usually
+    2d) · verified" over "Activity longest gap 40d · 32 active spells seen".
+    `dormancy.stats` counts the current wake, so its `max_gap_sec` is
+    usually THIS silence -- shown as an earlier one, it reads "it has been
+    this quiet before" and undercuts the line above. The fixtures hid it:
+    M1 hand-wrote a 9d longest gap beside a 33d silence (production cannot
+    make that) and the sample omitted the key. Now `ai.enrich.dormancy_of`
+    carries `prior_max_gap_sec` (the gaps BEFORE this one), the row reads
+    only that, and the fixtures build their 💤 through the same code."""
+    import re
+    from ai import enrich
+    from audit import render, sample_alert
+    from intel import dormancy
+    from tools import card_fixtures as cf
+
+    now = 1_800_000_000
+    s = sample_alert.watch_alert_hit("https://rt.example/w", now=now)
+    real = enrich.dormancy_of(s, 0)
+    check("the bug: the whole-history longest gap IS the current silence",
+          real["stats"]["max_gap_sec"] > 40 * 86400, True)
+    check("the earlier gaps' longest is the wallet's 2d rhythm",
+          (real["prior_max_gap_sec"], real["gap_sec"]),
+          (2 * 86400, 41 * 86400))
+    keys = ("classification", "verdict", "confidence", "gap_sec",
+            "prior_max_gap_sec")
+    sd = s["intel"]["dormancy"]
+    check("the /testalert payload carries what the real check makes of it",
+          ([sd.get(k) for k in keys],
+           sd["stats"]["median_gap_sec"], sd["stats"]["episodes"]),
+          ([real.get(k) for k in keys],
+           real["stats"]["median_gap_sec"], real["stats"]["episodes"]))
+
+    def activity(hit):
+        row = render._activity_row(hit, hit["intel"], True) or ""
+        return re.sub(r"<[^>]+>", "", row)
+    row = activity({**s, "intel": {**s["intel"], "dormancy": real}})
+    check("Activity names the EARLIER longest gap, never this 41d one",
+          ("longest earlier gap 2d" in row, "41d" in row, "40d" in row),
+          (True, False, False))
+    no_prior = {**real, "prior_max_gap_sec": None}
+    row = activity({**s, "intel": {**s["intel"], "dormancy": no_prior}})
+    check("unknown earlier gaps print no gap at all -- never stats' max",
+          ("gap" in row, "41d" in row, "40d" in row), (False, False, False))
+
+    m1 = cf.watch_hit()
+    d = m1["intel"]["dormancy"]
+    check("M1's 💤 is the real check over its own recentTs",
+          {k: d.get(k) for k in keys},
+          {k: enrich.dormancy_of(m1, 0).get(k) for k in keys})
+    row = activity({**m1, "intel": {**m1["intel"], "past": {}}})
+    check("and its Activity row says 9d earlier, never the 33d silence",
+          ("longest earlier gap 9d" in row, "33d" in row, "32d" in row),
+          (True, False, False))
+    card = re.sub(r"<[^>]+>", "", render.watch_alert(m1))
+    gaps = re.findall(r"longest earlier gap (\S+)", card)
+    check("no M1 card prints a longest gap equal to its silence",
+          [g for g in gaps if g in ("33d", "32d")], [])
+
+    thin = cf.thin_dormant_hit()
+    check("a thin history counts only the gaps BEFORE this silence",
+          thin["intel"]["dormancy"].get("thin_history"),
+          "thin history, 2 past gaps")
+    # The sibling (the same root, in `assess` itself): its "longest seen"
+    # was the whole-history max too, so a silence measured from the start
+    # of a longer burst beat the judge's own gap and "it has been quiet
+    # this long before (longest seen 30d)" was said of a 30d silence --
+    # 14 points off, the gap compared with itself.
+    prev = now - 30 * 86400
+    burst = ([now - 240, prev, prev - 1800, prev - 3600]
+             + [prev - 3600 - i * 2 * 86400 for i in range(1, 20)])
+    a = dormancy.assess(burst, now, gap_sec=30 * 86400, trades_in_gap=0)
+    said = " ".join(r["text"] for r in a["reasons"])
+    check("assess never calls this silence a precedent for itself",
+          ("quiet this long before" in said, a["classification"],
+           a["confidence"]), (False, dormancy.DORMANT, 98.0))
+    check("and longest_before is unknown without a gap, never zero",
+          (dormancy.longest_before([now - 60], now, None),
+           dormancy.longest_before([now - 60, now - 86400], now, 86400)),
+          (None, None))
 
 
 if __name__ == "__main__":

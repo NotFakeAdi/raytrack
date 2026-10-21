@@ -66,7 +66,8 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
     """
     out: dict = {}
     try:
-        chain = hit.get("chain") or "solana"
+        # The one chain decider (`_chain_of`), as `for_big_buy` and the card.
+        chain = _chain_of(hit)
         wallet = hit.get("owner") or ""
         labels = list(hit.get("labels") or [])
         if not wallet or not significance:
@@ -101,14 +102,18 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
             try:
                 from data import wallet_verdicts as _wv
                 read = getattr(_wv.for_alert, "__wrapped__", _wv.for_alert)
-                v = (read(chain, [wallet]) or {})
-                # Carried for `for_big_buy`, which runs later in its own
-                # thread hop and must tell "no row" from "no answer".
-                out["verdict_read"] = True
-                from data.models import norm_address as _na
-                got = v.get(_na(chain, wallet))
-                if got:
-                    out["verdict"] = got
+                # `strict`: None when the store did not answer -- it can drop
+                # between `_ready()` and this read, and `engine.query`'s []
+                # then read as "nobody assessed it" (the review).
+                v = read(chain, [wallet], strict=True)
+                if v is not None:
+                    # Carried for `for_big_buy`, which runs later in its own
+                    # thread hop and must tell "no row" from "no answer".
+                    out["verdict_read"] = True
+                    from data.models import norm_address as _na
+                    got = v.get(_na(chain, wallet))
+                    if got:
+                        out["verdict"] = got
             except Exception as e:
                 print("[enrich verdict]", type(e).__name__, str(e)[:80])
 
@@ -128,14 +133,7 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
         # visible" -- a failed check that never ran -- and stored 'unknown' in
         # alert_intel. Absent is NULL there: unknown, not a finding.
         if dormancy and _is_dormant(labels) and hit.get("kind") != "dca":
-            out["dormancy"] = dormancy.assess(
-                hit.get("recentTs") or [], hit.get("ts") or 0,
-                gap_sec=hit.get("dormantGapSec"),
-                trades_in_gap=_trades_in_gap(hit),
-                history_unknown=bool(hit.get("historyUnknown")),
-                tx_count=hit.get("txCount"),
-                tx_count_exact=hit.get("txCountExact"),
-                first_tx_ts=hit.get("firstTxTs"))
+            out["dormancy"] = dormancy_of(hit, _trades_in_gap(hit))
 
         # 2c. A top-up's WHO follows its FIRST buy's check, read back rather
         #     than re-run: the parent card reclassified to Re-entry was being
@@ -160,15 +158,19 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
                         "gap_sec": row.get("gap_sec"),
                         "headline": dormancy.headline(
                             {"classification": cls})}
-                    # A re_entry with NO ratio stored is `assess`'s thin-
-                    # history branch (too few past gaps to compute one):
-                    # the first buy's card said "Dormancy unverified", so
-                    # its top-up must not say "Re-entry" (owner, 2026-10-21:
-                    # dormant wallets "handled with care"). LIMITATION: a
-                    # span under a week is not told apart in a stored row.
-                    if cls == dormancy.RE_ENTRY and row.get("gap_ratio") is None:
-                        out["first_buy_dormancy"]["thin_history"] = \
-                            dormancy.thin_words()
+                    # A thin first-buy check -- too few past gaps, or under
+                    # a week visible -- said "Dormancy unverified", so its
+                    # top-up must not say "Re-entry" (owner, 2026-10-21:
+                    # dormant wallets "handled with care"). The stored words
+                    # (`dormancy_thin`) cover both branches; the span branch
+                    # stores a ratio, so a NULL ratio beside a re_entry only
+                    # answers for rows written before the column.
+                    thin = row.get("dormancy_thin")
+                    if not thin and cls == dormancy.RE_ENTRY \
+                            and row.get("gap_ratio") is None:
+                        thin = dormancy.thin_words()
+                    if thin:
+                        out["first_buy_dormancy"]["thin_history"] = thin
             except Exception as e:
                 print("[enrich first-buy dormancy]", type(e).__name__,
                       str(e)[:80])
@@ -291,6 +293,39 @@ def _is_dormant(labels: list) -> bool:
     return any(l in DORMANT_LABELS for l in (labels or []))
 
 
+def _chain_of(hit: dict) -> str:
+    """The hit's chain by the ONE decider the card uses
+    (`chains.chain_for(mint or owner, chain)`), never `x or "solana"`: a
+    Base note without `chain` read the past, calls and verdict of a Solana
+    identity that does not exist (CLAUDE.md, data-store.md)."""
+    from audit import chains
+    return chains.chain_for(hit.get("mint") or hit.get("owner"),
+                            hit.get("chain"))
+
+
+def dormancy_of(hit: dict, trades_in_gap: int | None) -> dict:
+    """`for_alert`'s dormancy check, PURE over the judge's own `recentTs`
+    (the one store read, `trades_in_gap`, is the caller's). Separate so the
+    card fixtures build their 💤 line and Activity row through this very
+    code: a fixture that hand-wrote "longest gap 9d" beside a 33d silence
+    showed what production cannot print, and hid what it did (the review).
+
+    `prior_max_gap_sec` is its own key, never `stats.max_gap_sec`: that one
+    counts THIS silence, and the Activity row printed it as an earlier one
+    ("💤 Silent 41d" over "longest gap 40d")."""
+    recent, ts = hit.get("recentTs") or [], hit.get("ts") or 0
+    got = dormancy.assess(
+        recent, ts, gap_sec=hit.get("dormantGapSec"),
+        trades_in_gap=trades_in_gap,
+        history_unknown=bool(hit.get("historyUnknown")),
+        tx_count=hit.get("txCount"),
+        tx_count_exact=hit.get("txCountExact"),
+        first_tx_ts=hit.get("firstTxTs"))
+    got["prior_max_gap_sec"] = dormancy.longest_before(
+        recent, ts, got.get("gap_sec"))
+    return got
+
+
 def watch_size(hit: dict) -> str:
     """The card size this hit earns: `audit.render.watch_tier`, the ONE
     decider the card reads too -- never a second threshold here (ai/ may
@@ -342,14 +377,22 @@ def for_big_buy(hit: dict, intel: dict) -> dict:
     try:
         if not _ready():
             return {}
-        chain = hit.get("chain") or "solana"
+        chain = _chain_of(hit)
         wallet = hit.get("owner") or ""
         if not wallet:
             return {}
         past = calls = None
         try:
             from data import repo as datarepo
-            past = datarepo.wallet_past(chain, wallet)
+            # Never this token, never this wake-up: a top-up's own first-buy
+            # alert is already stored ("alerted on 1 token" of itself), and
+            # a second watched leg of the same tx would read the first's
+            # fresh alert as "woke 1x before" (the review, 2026-10-21).
+            ts = hit.get("ts")
+            woke = hit.get("wokeSec") if hit.get("kind") != "dca" else 0
+            past = datarepo.wallet_past(
+                chain, wallet, token=hit.get("mint") or None,
+                before=(int(ts) - int(woke or 0)) if ts else None)
         except Exception as e:
             print("[enrich past]", type(e).__name__, str(e)[:80])
         try:
@@ -408,7 +451,7 @@ def _trades_in_gap(hit: dict) -> int | None:
     on, and collapsing them here would undo it.
     """
     gap = hit.get("dormantGapSec")
-    wallet, chain = hit.get("owner"), hit.get("chain") or "solana"
+    wallet, chain = hit.get("owner"), _chain_of(hit)
     entry = hit.get("ts")
     if not (gap and wallet and entry) or not _ready():
         return None

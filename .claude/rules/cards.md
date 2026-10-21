@@ -158,10 +158,17 @@ reads (`repo.wallet_past`, `entry_outcomes.for_wallets`) are
 `enrich.for_big_buy`, run by `app._enrich_big` in ONE `asyncio.to_thread`
 hop per alert before the rooms; fixtures build its keys through the same
 pure `enrich.big_payload`. Alert rows are PER ROOM and `watch_event_id` is
-missing (SQLite: stale) on the 2nd room's row (ON CONFLICT DO NOTHING), so
-`wallet_past` counts TOKENS. Every watch card's foot is `_watch_foot`: CA,
-the buyer's `Wallet <code>`, meta. A vetoed record shows a loss, never a
-profit. Thin dormancy history is "Dormancy unverified", never refuted.
+NULL on the 2nd room's row (ON CONFLICT DO NOTHING; `engine.returning_id`
+no longer hands SQLite's stale lastrowid), so `wallet_past` counts TOKENS
+-- never the carded token, never this wake-up (`token=`, `before=`), newest
+first on `ix_alertwallets_wallet_id`. Every watch card's foot is
+`_watch_foot`: CA, the buyer's `Wallet <code>`, meta. A vetoed record shows
+a loss, never a profit. Thin dormancy history is "Dormancy unverified",
+never refuted; its words are stored (`alert_intel.dormancy_thin`) for the
+top-up. The Activity row's gap is `prior_max_gap_sec` (`enrich.dormancy_of`,
+gaps BEFORE this silence), never `stats.max_gap_sec`, which counts it. A
+win rate is printed WITH its sample (`render._won`; EVM: its `closed`);
+"Linked N" is `found_total`, the count before the cut to five.
 
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local

@@ -162,6 +162,7 @@ DROPPED_TABLES = (
 DROPPED_INDEXES = (
     "ix_funding_dst",           # superseded by ix_funding_dst_ts
     "ix_funding_src",           # superseded by ix_funding_src_ts
+    "ix_alertwallets_wallet",   # superseded by ix_alertwallets_wallet_id
 )
 
 
@@ -537,6 +538,9 @@ CREATE TABLE IF NOT EXISTS alert_intel (
   gap_ratio           REAL_,
   active_days_90d     INT_,
   trades_in_gap       INT_,
+  -- `assess`'s thin_history words when the check could not judge (too few
+  -- past gaps, or under a week visible); NULL when it could, or never ran.
+  dormancy_thin       TEXT_,
   -- What the ADD did to the position, frozen like everything else here. A
   -- wallet that buys again tomorrow must not change what this alert claimed.
   conviction_score    REAL_,
@@ -2865,7 +2869,11 @@ INDEXES = [
     # "every alert this wallet has been in". The primary key is
     # (alert_id, chain, wallet), so asking by wallet read the whole table --
     # on a page that also asks for its trades, its transfers and its funding.
-    "CREATE INDEX IF NOT EXISTS ix_alertwallets_wallet ON alert_wallets(chain, wallet)",
+    # With alert_id last (2026-10-21, the review): `repo.wallet_past` reads
+    # a wallet's newest alerts by id, and on (chain, wallet) alone its
+    # LIMIT came after joining and sorting EVERY row of a busy wallet (one
+    # per room) under the store lock. Supersedes ix_alertwallets_wallet.
+    "CREATE INDEX IF NOT EXISTS ix_alertwallets_wallet_id ON alert_wallets(chain, wallet, alert_id)",
     # "how many transactions of this wallet have we actually seen", which is
     # what the coverage panel reports rather than guessing from trades.
     "CREATE INDEX IF NOT EXISTS ix_tx_signer ON transactions(chain, signer, ts)",

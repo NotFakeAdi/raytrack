@@ -74,10 +74,17 @@ def watch_alert_hit(dashboard_url: str | None = None,
         # earlier alert, wake-up or early win on record (`repo.wallet_past`)
         # and the potential verdict `big_payload` makes of that -- pinned
         # equal to it by test_owner_watch_cards_grow_with_the_buy_size.
+        #
+        # The dormancy is what `ai.enrich.dormancy_of` makes of this very
+        # `recentTs` (audit/ may not import intel/, so it is written out;
+        # test_owner_the_activity_gap_is_never_the_silence_it_follows holds
+        # the two equal). `prior_max_gap_sec` is the longest gap BEFORE the
+        # 41d one -- 2d, never the 41d silence itself (the review).
         "intel": {"dormancy": {
-            "classification": "dormant", "confidence": 88.0,
+            "classification": "dormant", "confidence": 98.0,
             "verdict": "verified", "gap_sec": GAP_SEC,
-            "stats": {"median_gap_sec": 2 * 86400, "episodes": 31},
+            "stats": {"median_gap_sec": 2 * 86400, "episodes": 32},
+            "prior_max_gap_sec": 2 * 86400,
             "headline": "😴 DORMANT"},
             "verdict_read": True,
             "past": {"events": 0, "measured": 0, "hit_2x": 0,

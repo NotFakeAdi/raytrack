@@ -158,17 +158,37 @@ def big(hit: dict) -> dict:
     return hit
 
 
+#: M1's silence before the buy (`watch.judge`'s `dormantGapSec`).
+WH_GAP = 33 * 86400
+
+
+def wh_recent(now: int) -> list[int]:
+    """M1's visible history, as `watch.judge` carries it (`recentTs`): it
+    woke 4 minutes before the buy after 33 days quiet; before that it
+    traded every two hours for 30 sessions, and once paused 9 days -- its
+    longest EARLIER gap, which is what the Activity row may say."""
+    last = now - WH_GAP
+    spells = [last - i * 7200 for i in range(30)]
+    older = spells[-1] - 9 * 86400
+    return [now - 240] + spells + [older - i * 7200 for i in range(9)]
+
+
+def real_dormancy(hit: dict) -> dict:
+    """The 💤 check exactly as `ai.enrich.for_alert` runs it over the hit's
+    own `recentTs` (`enrich.dormancy_of`; the store recorded no trade in
+    the gap). A hand-written assessment once paired a 33d silence with a
+    9d "longest gap" production could not produce (the review)."""
+    from ai import enrich
+    return enrich.dormancy_of(hit, 0)
+
+
 def watch_hit(**over) -> dict:
     """M1: a proven dormant whale's first buy, everything enriched -- the
-    keys `watch.judge` returns, what `ai.enrich.for_alert` adds, and (a
-    $4.2k dormant buy is a DETAIL card) what `for_big_buy` reads."""
+    keys `watch.judge` returns, what `ai.enrich.for_alert` adds (its 💤
+    check through the REAL `dormancy_of` over the hit's `recentTs`), and
+    (a $4.2k dormant buy is a DETAIL card) what `for_big_buy` reads."""
     now = int(time.time())
     intel = {
-        "dormancy": {"confidence": 93.0, "verdict": "verified",
-                     "classification": "dormant", "headline": "DORMANT",
-                     "gap_sec": 33 * 86400,
-                     "stats": {"median_gap_sec": 7200, "episodes": 40,
-                               "max_gap_sec": 9 * 86400}},
         "verdict": {"trader_quality": "PROVEN", "concerns": [],
                     "evidence_state": "PROVEN", "data_confidence": "VERIFIED",
                     "realised_usd": 42600.0, "realised_state": "measured",
@@ -196,9 +216,19 @@ def watch_hit(**over) -> dict:
            "heldBefore": None, "position": None, "gmgn": None,
            "firstTxTs": now - 880 * 86400, "lastTxTs": now,
            "txCount": 412, "txCountExact": False, "historyUnknown": False,
+           "recentTs": wh_recent(now), "dormantGapSec": WH_GAP,
+           "wokeSec": 240,
            "intel": intel,
            "dashboardUrl": f"{DASH}/admin/wallets/solana/{BUYER}"}
     hit.update(over)
+    # Only a dormant-labelled first buy is assessed (`for_alert` 2b): a
+    # caller that swapped the labels or the intel gets what production
+    # would, and an explicit `dormancy` in `over`'s intel is kept.
+    hi = hit.get("intel") or {}
+    if ("dormancy" not in hi and hit.get("kind") != "dca"
+            and any(l in ("dormant_7d", "dormant_10d")
+                    for l in hit.get("labels") or [])):
+        hit["intel"] = {**hi, "dormancy": real_dormancy(hit)}
     return big(hit)
 
 
@@ -214,6 +244,12 @@ GOOD_VERDICT = {"trader_quality": "CONSISTENT", "concerns": [],
                 "follow_state": "FOLLOW", "roster_label": "CONSISTENT",
                 "roster_lapsed_at": None, "roster_lapsed_why": None,
                 "why": "31 closed positions; profit factor 1.8"}
+
+
+#: `watch._market_at`'s rejection when no index has a cap that can hold the
+#: buy ($Dacity, 2026-10-21): the hit's `marketMisread`, and its `token`.
+MISREAD = {"source": "dexscreener", "cap": 3_500.0, "pairAddress": None,
+           "quoteSide": None, "buyUsd": 5_000.0}
 
 
 def tier_hit(usd, labels: list, *, verdict: dict | None = None,
@@ -255,10 +291,32 @@ def detailed_hit(**over) -> dict:
     return big(hit)
 
 
+#: `audit.evm_record`'s 30-day record for a Base wallet, as `judge_base`
+#: carries it in `gmgn`: 22 tokens bought, 8 of them closed, 5 won -- the
+#: rate is over the CLOSED trades, never the 22 (the review, 2026-10-21).
+EVM_RECORD = {"source": "chain", "statsKnown": True, "tokens": 22,
+              "closed": 8, "wins": 5, "losses": 3, "winRate": 62.5,
+              "buys": 30, "sells": 11, "realisedUsd": 900.0,
+              "netUsd": 900.0, "avgHoldSec": 7200, "openCount": 14}
+
+
+def evm_detailed_hit(**over) -> dict:
+    """A $2.4k Base whale buy, no stored verdict: the DETAIL card's Record
+    row from the chain-built 30-day record, its rate WITH its own sample."""
+    hit = tier_hit(2_400.0, ["whale"], chain="base", mint=PEPE,
+                   owner=EVM_BUYER, sig=EVM_TX, symbol="PEPE", priorTxs=None,
+                   nativeSymbol="ETH", mcapAtWatch=None,
+                   gmgn=dict(EVM_RECORD),
+                   dashboardUrl=f"{DASH}/admin/wallets/base/{EVM_BUYER}")
+    hit.update(over)
+    return big(hit)
+
+
 #: `connections.for_wallet`'s answer at L3 ($5k+): two linked wallets, its
 #: first funder a plain wallet the worker classified.
 FULL_CONNECTIONS = {
     "available": True, "checked": True, "found": 2,
+    "found_total": 2, "strong_total": 1,
     "related": [{"wallet": OTHER, "score": 82.0, "level": "strong",
                  "kinds": ["direct_funding", "shared_funder"],
                  "evidence": [{"kind": "direct_funding",
@@ -290,11 +348,10 @@ def full_hit(**over) -> dict:
 
 def thin_dormant_hit(**over) -> dict:
     """A $600 dormant first buy whose history is too thin to judge: two
-    earlier quiet spells visible. The dormancy is the REAL `intel.dormancy.
-    assess` over the judge's `recentTs`, as `for_alert` runs it -- so the
-    card's words are what production prints: "Dormancy unverified · thin
-    history, 2 past gaps", never "not dormant for it"."""
-    from intel import dormancy
+    earlier quiet spells visible. The dormancy is the REAL check over the
+    judge's `recentTs` (`watch_hit`'s `real_dormancy`, as `for_alert` runs
+    it) -- so the card's words are what production prints: "Dormancy
+    unverified · thin history, 2 past gaps", never "not dormant for it"."""
     now = int(time.time())
     gap = 21 * 86400
     recent = [now - 240, now - gap, now - gap - 3 * 86400,
@@ -311,9 +368,6 @@ def thin_dormant_hit(**over) -> dict:
                         events=0, measured=0, hit_2x=0, best_pct=None,
                         wakeups=0, last_wakeup_at=None, early_winners=0),
                         "calls": dict(WH_CALLS)})
-    hit["intel"]["dormancy"] = dormancy.assess(
-        recent, now, gap_sec=gap, trades_in_gap=0, history_unknown=False,
-        tx_count=9, tx_count_exact=True, first_tx_ts=recent[-1])
     hit.update(over)
     return big(hit)
 
@@ -998,8 +1052,9 @@ ALERT_FIXTURES: list[Fixture] = [
            reasons=["wallet holds $312,000 across everything"],
            mcapAtWatch=None,
            dashboardUrl=f"{DASH}/admin/wallets/solana/{FTR_PAYER}"), OFF),
-       kind="buy", traits={"token", "single_wallet", "unsolicited",
-                           "watching_room"},
+       # A $2.5k buy is a DETAIL card (`render.watch_tier`, 2026-10-21).
+       kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=FTR_PAYER, mint=FTR, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="$FTR, Sent to"),
     # 5A M2 -- watch top-up
@@ -1142,22 +1197,29 @@ ALERT_FIXTURES: list[Fixture] = [
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="tier compact, unpriced"),
-    _f("watch tier · a cap under 2x its own buy (no MC printed)",
-       lambda: watch_card(tier_hit(900.0, ["whale"], mcap=1_500.0,
-                                   mcapAtWatch=1_000.0,
-                                   token={"mcap": 1_500.0,
-                                          "liquidity": 2_100.0,
-                                          "change24h": 12.0}), OFF),
-       kind="buy",
+    # The judge's own shape for a cap that cannot hold its buy (.493,
+    # `watch._market_at`): the WHOLE reading dropped, only the rejection
+    # kept -- so the card says the two disagree, never which is wrong.
+    _f("watch tier · full $5.0k, the cap does not fit the buy",
+       lambda: watch_card(detailed_hit(
+           buyUsd=5_000.0, mcap=None, token={"misread": MISREAD},
+           marketMisread=MISREAD), OFF),
+       kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
-       renderer="render.watch_alert", note="cap_fits"),
+       renderer="render.watch_alert", note="cap_fits, marketMisread"),
     _f("watch tier · detailed $2.4k good wallet (Wallet box, 🧭)",
        lambda: watch_card(detailed_hit(), OFF), kind="buy",
        budget="detail",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="tier detailed"),
+    _f("watch tier · detailed $2.4k Base buy (chain-built record)",
+       lambda: watch_card(evm_detailed_hit(), OFF), kind="buy",
+       budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=EVM_BUYER, mint=PEPE, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="tier detailed, EVM record"),
     _f("watch tier · full $12k whale, no record yet (Wallet + Signals)",
        lambda: watch_card(full_hit(), OFF), kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},

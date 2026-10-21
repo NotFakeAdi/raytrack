@@ -3812,8 +3812,13 @@ def _activity_row(hit: dict, intel: dict, dormancy_shown: bool) -> str | None:
             esc(word))
     woke = int(past.get("wakeups") or 0)
     sessions = st.get("episodes")
-    longest = st.get("max_gap_sec")
-    gap = f"longest gap {esc(cardkit.dur(longest))}" if longest else None
+    # The longest gap BEFORE this silence (`dormancy.longest_before`), never
+    # `stats.max_gap_sec`: that counts the current one, and "💤 Silent 41d
+    # · verified" over "longest gap 40d" told the reader it had been this
+    # quiet before (the review, 2026-10-21).
+    longest = d.get("prior_max_gap_sec")
+    gap = (f"longest earlier gap {esc(cardkit.dur(longest))}" if longest
+           else None)
     seen = (f"{int(sessions)} active spell{'' if sessions == 1 else 's'} seen"
             if sessions else None)
     if woke > 0:
@@ -3864,9 +3869,7 @@ def _detail_record_row(hit: dict, v: dict) -> str | None:
                                          "coverage not recorded")
             if v.get("realised_state") != "measured":
                 cover += ", some sells unpriced"
-        rate, n = v.get("win_rate_pct"), v.get("graded_positions")
-        win = ((f"{float(rate):.0f}% of {int(n)} won", f"{float(rate):.0f}% won")
-               if rate is not None and n else None)
+        win = _won(v.get("win_rate_pct"), v.get("graded_positions"))
         return _with_tails(row, win, esc(cover) if cover else None)
     if hit.get("kind") == "dca":
         return None
@@ -3878,9 +3881,12 @@ def _detail_record_row(hit: dict, v: dict) -> str | None:
         return None
     on_solana = chains.chain_for(hit.get("mint") or hit.get("owner"),
                                  hit.get("chain")) == "solana"
-    rate, n = g.get("winRate"), g.get("tokens")
-    win = ((f"{float(rate):.0f}% of {int(n)} won", f"{float(rate):.0f}% won")
-           if rate is not None and n else None)
+    # The rate's OWN sample: a chain-built record (`evm_record`) is wins over
+    # its CLOSED trades, while `tokens` counts the open ones too -- "62% of
+    # 22 won" was 5 of 8 closed (the review, 2026-10-21). GMGN's rate is
+    # over its tokens, so `tokens` stays its sample.
+    win = _won(g.get("winRate"), g.get("closed") if g.get("closed")
+               is not None else g.get("tokens"))
     return _with_tails(cardkit.row("Record", amt, qualifier="in 30d"),
                        "GMGN" if on_solana else "chain-built", win)
 
@@ -3888,19 +3894,30 @@ def _detail_record_row(hit: dict, v: dict) -> str | None:
 _FORM_WORDS = ("STRONG", "GOOD", "FLAT", "WEAK", "QUIET")
 
 
+def _won(rate, n) -> str | None:
+    """"62% of 13 won": a win rate WITH its sample, or nothing. There is no
+    bare "62% won" fallback: one row under "Record ... 58% of 31 won" it
+    read as a second lifetime rate with no sample (the review, 2026-10-21),
+    so a row too narrow for the sample drops the rate whole."""
+    try:
+        return (f"{float(rate):.0f}% of {int(n)} won"
+                if rate is not None and n else None)
+    except (TypeError, ValueError):
+        return None
+
+
 def _form_row(v: dict) -> str | None:
     """`Form strong in 90d · 62% of 13 won · lifetime proven`: the recent
-    form beside the lifetime ladder, because either alone misleads (a
-    proven wallet in a bad quarter, a promising one in a hot streak). Only
-    stored words; an unread form says nothing."""
+    form, ITS 90-day rate beside it (after the lifetime word it read as a
+    lifetime rate -- the review), then the lifetime ladder, because either
+    alone misleads (a proven wallet in a bad quarter, a promising one in a
+    hot streak). Only stored words; an unread form says nothing."""
     rf, lq = v.get("recent_form"), v.get("lifetime_quality")
     life = (f"lifetime {str(lq).lower().replace('_', ' ')}" if lq else None)
     if rf in _FORM_WORDS:
-        rate, n = v.get("win_rate_90d_pct"), v.get("graded_90d")
-        win = ((f"{float(rate):.0f}% of {int(n)} won", f"{float(rate):.0f}% won")
-               if rate is not None and n else None)
+        win = _won(v.get("win_rate_90d_pct"), v.get("graded_90d"))
         return _with_tails(cardkit.row("Form", f"{rf.lower()} in 90d"),
-                           esc(life) if life else None, win)
+                           win, esc(life) if life else None)
     if life:
         return cardkit.row("Form", esc(life))
     return None
@@ -3961,6 +3978,11 @@ _FUNDER_WORDS = {"WALLET": "a wallet", "EXCHANGE": "an exchange",
                  "CROWD": "a mass funder"}
 
 
+#: How many related wallets `intel.connections.for_wallet` hands a card (its
+#: `limit`); render.py may not import intel, so the number travels here.
+_LINKED_SHOWN = 5
+
+
 def _signals_section(intel: dict) -> str | None:
     """The FULL card's "Signals" box ($5k+): who funded it (its first
     funder's stored kind, from the connections the L3 path already read),
@@ -3976,11 +3998,24 @@ def _signals_section(intel: dict) -> str | None:
                                 esc(cardkit.short(f["address"]))))
     related = conn.get("related") or []
     if related:
-        n = len(related)
-        strong = sum(1 for r in related if r.get("level") == "strong")
-        rows.append(_with_tails(
-            cardkit.row("Linked", f"{n} wallet{'' if n == 1 else 's'}"),
-            f"{strong} strong" if strong else None))
+        # The count from BEFORE `for_wallet` cut its list to five
+        # (`found_total`): "Linked 5 wallets" off the five rows it was
+        # handed was a floor said as a total (the review, 2026-10-21). An
+        # answer without it is a floor once the list is full: "5+".
+        total = conn.get("found_total")
+        if isinstance(total, int) and total >= len(related):
+            value = f"{total} wallet{'' if total == 1 else 's'}"
+            strong = int(conn.get("strong_total") or 0)
+        else:
+            n = len(related)
+            full = n >= _LINKED_SHOWN
+            value = (f"{n}+ wallets" if full
+                     else f"{n} wallet{'' if n == 1 else 's'}")
+            # Over a cut list a strong count is a floor too: unsaid.
+            strong = 0 if full else sum(1 for r in related
+                                        if r.get("level") == "strong")
+        rows.append(_with_tails(cardkit.row("Linked", value),
+                                f"{strong} strong" if strong else None))
     early = int((intel.get("past") or {}).get("early_winners") or 0)
     if early > 0:
         rows.append(cardkit.row("Early", f"buyer in {early} winner"

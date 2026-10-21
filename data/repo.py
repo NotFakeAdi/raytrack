@@ -869,12 +869,15 @@ def alert_dormancy_for(chain, token, wallet) -> dict | None:
     `ix_intel_wallet` answers it. Rows without an assessment (a top-up's,
     since it is no longer assessed) are skipped; an 'unknown' one is kept,
     so an unreadable newer check is never overruled by an older verdict.
-    `gap_ratio` rides along: NULL beside a re_entry is the thin-history
-    branch (too few past gaps to compute one), which a top-up must not
-    read as a refutation (`ai.enrich`, 2c)."""
+    `dormancy_thin` rides along: the first check's thin-history words (too
+    few past gaps, OR under a week visible -- that branch stores a ratio),
+    which a top-up must not read as a refutation (`ai.enrich`, 2c); rows
+    written before the column read NULL, and a NULL `gap_ratio` beside a
+    re_entry still says the few-gaps branch for them."""
     row = engine.one(
         "SELECT dormancy_class, dormancy_confidence, dormancy_verdict, gap_sec, "
-        "gap_ratio FROM alert_intel WHERE chain=? AND wallet=? AND token=? "
+        "gap_ratio, dormancy_thin FROM alert_intel WHERE chain=? AND wallet=? "
+        "AND token=? "
         "AND dormancy_class IS NOT NULL "
         "ORDER BY alert_id DESC LIMIT 1",
         (chain, norm_address(chain, wallet), norm_address(chain, token)))
@@ -1358,7 +1361,8 @@ WALLET_PAST_ROWS = 60
 
 
 @safe(None)
-def wallet_past(chain: str, wallet: str, *,
+def wallet_past(chain: str, wallet: str, *, token: str | None = None,
+                before: int | None = None,
                 limit: int = WALLET_PAST_ROWS) -> dict | None:
     """What RayTrack has already SEEN this wallet do, for a big or dormant
     buy's card (owner, 2026-10-21: "detailed analysis of that alert and
@@ -1371,8 +1375,9 @@ def wallet_past(chain: str, wallet: str, *,
           SAMPLED horizon -- "at least"). Counted per token, never per row:
           rows are PER ROOM, and a watch event's id is not on every room's
           row (`record_watch_event` is ON CONFLICT DO NOTHING, so the
-          second room's INSERT hands back no id -- on SQLite a STALE one),
-          so grouping by it counted one buy carded in three rooms as three;
+          second room's INSERT hands back no id -- `engine.returning_id`
+          says None on both backends now; SQLite's was a stale one), so
+          grouping by it counted one buy carded in three rooms as three;
       wakeups / last_wakeup_at -- the tokens whose first-buy dormancy
           check said DORMANT: the times it woke before. A check that refuted
           the gap (re-entry, infrequent) or could not judge it is not a
@@ -1382,12 +1387,31 @@ def wallet_past(chain: str, wallet: str, *,
           (`winner_buyers` on a watch that reached a milestone -- the same
           rule `wallet_import.propose_from_winners` counts).
 
-    Indexed and LIMITed: `ix_alertwallets_wallet` over its newest `limit`
-    alert rows, `alert_intel` by its (chain, alert_id) key,
-    `ix_winbuy_wallet`. Read once per alert, before any room is sent to, so
-    the alert being carded is never one of its own earlier events. None
-    when the read failed -- a failed read is not "never alerted"."""
+    EARLIER means earlier than THIS wake-up, and never this token: `token`
+    (the hit's mint) is left out, and so is every alert triggered at or
+    after `before` (the hit's `ts - wokeSec`). Being read before the rooms
+    is not enough (the review, 2026-10-21): a top-up's own token already
+    has its first-buy alert row, so a $2.6k top-up read "alerted on 1 token
+    · best ▲ 35%" of the very token it was adding to, still running; and a
+    transaction with two watched legs read the FIRST leg's fresh alert as
+    "woke 1x before" for the same wake-up.
+
+    Bounded where the scan stops: `ix_alertwallets_wallet_id` (chain,
+    wallet, alert_id) walked newest-first -- ids rise with time -- so the
+    LIMIT ends the read. ORDER BY `a.triggered_at` joined and sorted every
+    one of a busy wallet's rows (one per room) under the store lock before
+    the cut: the 2026-10-21 `for_wallets` outage, smaller. `alert_intel`
+    by its (chain, alert_id) key, `ix_winbuy_wallet`. None when the read
+    failed -- a failed read is not "never alerted"."""
     w = norm_address(chain, wallet)
+    cut, args = "", [chain, w, chain, w]
+    if token:
+        cut += "            AND a.token <> ? "
+        args.append(norm_address(chain, token))
+    if before:
+        cut += "            AND a.triggered_at < ? "
+        args.append(int(before))
+    args.append(int(limit))
     row = engine.one(
         "SELECT COUNT(*) AS events, "
         "SUM(CASE WHEN q.peak IS NOT NULL THEN 1 ELSE 0 END) AS measured, "
@@ -1405,15 +1429,15 @@ def wallet_past(chain: str, wallet: str, *,
         "      MAX(CASE WHEN i.dormancy_class = 'dormant' THEN 1 ELSE 0 END) "
         "      AS woke "
         "      FROM (SELECT a.id, a.chain, a.token, a.peak_roi_pct, "
-        "            a.triggered_at FROM alerts a "
-        "            JOIN alert_wallets aw ON aw.alert_id = a.id "
-        "            AND aw.chain = a.chain "
-        "            WHERE aw.chain = ? AND aw.wallet = ? "
-        "            ORDER BY a.triggered_at DESC LIMIT ?) r "
+        "            a.triggered_at FROM alert_wallets aw "
+        "            JOIN alerts a ON a.id = aw.alert_id "
+        "            AND a.chain = aw.chain "
+        "            WHERE aw.chain = ? AND aw.wallet = ? " + cut +
+        "            ORDER BY aw.alert_id DESC LIMIT ?) r "
         "      LEFT JOIN alert_intel i ON i.alert_id = r.id "
         "      AND i.chain = r.chain "
         "      GROUP BY r.token) q",
-        (chain, w, chain, w, int(limit)))
+        tuple(args))
     if row is None:
         return None
 

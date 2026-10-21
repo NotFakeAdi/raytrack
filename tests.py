@@ -83701,7 +83701,10 @@ def test_review_pulse_an_unread_roster_is_said_never_counted_as_zero():
     pulse.crowd({"side": "buy", "chain": None, "token": EVM,
                  "wallets": [{"wallet": "0x" + "cd" * 20}], "independent": 2},
                 {})
-    pulse.crowd({"side": "buy", "chain": "base", "token": "Sol" + "s" * 41,
+    # A real base58 mint ("l" is not base58: "Sol..." is a malformed paste,
+    # which `chain_for` rightly files under the reading it was given).
+    pulse.crowd({"side": "buy", "chain": "base",
+                 "token": "So11111111111111111111111111111111111111112",
                  "wallets": [{"wallet": W}], "independent": 2}, {})
     pulse.rung({"token": EVM, "wallet": "0x" + "cd" * 20, "entry_tx": "e",
                 "chain": None}, 2, now)

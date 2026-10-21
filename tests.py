@@ -83362,6 +83362,14 @@ def test_owner_dacity_added_swaps_a_top_up_stored_no_row_for_make_added_a_floor(
     check("the dashboard's outcome says the same floor",
           (followup.outcome(aid)["wallet"]["added_floor"],
            followup.timeline(aid)[0]["added_floor"]), (True, True))
+    # The review: the Alert detail page printed "Added $X" and "+$X" from
+    # the same checkpoint the card calls "AT LEAST $X". It reads the floor
+    # the outcome serves, in the figure AND on each timeline step.
+    ad = _tsx_code("dashboard/web/src/pages/AlertDetail.tsx")
+    check("the Alert detail page says at least where the card does",
+          ("w.added_floor && w.added_usd != null ? `at least ${usd(w.added_usd)}`"
+           in ad, '{t.added_floor ? "at least " : ""}+{usd(t.added_usd)}' in ad,
+           "<b>{usd(w.added_usd)}</b>" in ad), (True, True, False))
 
 
 if __name__ == "__main__":

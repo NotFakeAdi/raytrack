@@ -102,11 +102,16 @@ interface Outcome {
     market: { by_horizon: Record<string, number | null>;
               peak_sampled_roi: number | null; max_drawdown: number | null;
               basis: string };
+    // `added_floor`: buys nobody priced, or swaps a top-up stored no trade
+    // for, so `added_usd` is a floor -- the card says "AT LEAST" from the
+    // same checkpoint (`followup._floor`). Absent on an older server.
     wallet: { final_state: string | null; basis: string | null;
-              added_usd: number | null; sold_usd: number | null;
+              added_usd: number | null; added_floor?: boolean;
+              sold_usd: number | null;
               realised_usd: number | null; checkpoints: number };
     timeline: { horizon: string; observed_at: number; state: string;
                 basis: string | null; added_usd: number | null;
+                added_floor?: boolean;
                 sold_usd: number | null; market_pct: number | null;
                 notified: number }[];
   } | null;
@@ -543,7 +548,10 @@ export default function AlertDetail() {
                         <>
                           <div className="ad-minis four">
                             <div><span>Final state</span><b>{w.final_state ?? "—"}</b></div>
-                            <div><span>Added</span><b>{usd(w.added_usd)}</b></div>
+                            {/* A floor says so, as the card's "AT LEAST" does:
+                                the two read one checkpoint and printed "Added
+                                $X" here beside "AT LEAST $X" there. */}
+                            <div><span>Added</span><b>{w.added_floor && w.added_usd != null ? `at least ${usd(w.added_usd)}` : usd(w.added_usd)}</b></div>
                             <div><span>Sold</span><b>{usd(w.sold_usd)}</b></div>
                             <div><span>Realised</span><b>{usd(w.realised_usd)}</b></div>
                           </div>
@@ -555,7 +563,7 @@ export default function AlertDetail() {
                               <li key={t.horizon} className={t.state}>
                                 <span className="t-when">{t.horizon}</span>
                                 <span>{t.state}</span>
-                                {t.added_usd ? <span className="ok">+{usd(t.added_usd)}</span> : null}
+                                {t.added_usd ? <span className="ok">{t.added_floor ? "at least " : ""}+{usd(t.added_usd)}</span> : null}
                                 {t.sold_usd ? <span className="bad">−{usd(t.sold_usd)}</span> : null}
                                 <span className="muted">
                                   {t.market_pct != null ? `token ${pct(t.market_pct)}` : ""}

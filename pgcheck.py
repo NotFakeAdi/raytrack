@@ -199,10 +199,19 @@ def chain_repair_fixture(now: int) -> None:
     from services import scan_diff, wallet_discovery
 
     def hit(chain, mint, sig, buyer=PG_BUYER):
+        # The shape `watch._note` sends since the $Dacity "ADDED" fix
+        # (2026-10-21): the window's clips, each under its own signature,
+        # are the trades the recorder stores -- a top-up with no clips
+        # stores none, and this fixture silently stopped writing the
+        # misfiled 0x trades the repair's MERGE / DEDUPE must meet (and
+        # `repo.record_trades` went unexercised on Postgres). tests.py's
+        # `_cube_hit` is its sibling.
         h = {"kind": "dca", "mint": mint, "owner": buyer,
              "labels": ["whale"], "buyUsd": 1900.0, "qty": 1.5e6, "sig": sig,
              "symbol": "CUBE", "token": {"mcap": 569000.0, "price": 0.00057},
-             "usdKnown": True, "usdTotal": 9275.0, "ts": now, "buyTs": now}
+             "usdKnown": True, "usdTotal": 9275.0, "ts": now, "buyTs": now,
+             "buys": 1, "clips": [{"usd": 1900.0, "ts": now, "sig": sig,
+                                   "qty": 1.5e6}]}
         if chain:
             h["chain"] = chain
         return h
@@ -245,6 +254,25 @@ def exercise(now: int) -> dict:
     out = {"routes": 0, "route_errors": [], "route_status": {}}
     ids = build_fixture(now)
     repo.reconcile_funding_flags(0, 500)
+
+    # The follow-up sweep over the fixture's alert after a top-up card
+    # about the same wallet (the $Dacity "ADDED" fix, 2026-10-21): the
+    # clips' one transaction (`repo.record_trades`), the alert payload,
+    # `observe`'s reads and `_told`'s -- the sent checkpoints' details,
+    # the later alerts JOIN alert_wallets with EXISTS over
+    # alert_performance.
+    from data import followup, record
+    record.watch_alert({
+        "kind": "dca", "chain": "solana", "mint": TOK, "owner": W1,
+        "labels": ["whale"], "buyUsd": 300.0, "buys": 2, "qty": 20.0,
+        "sig": "pgtop1", "ts": now, "symbol": "PGT",
+        "token": {"mcap": 500_000.0, "price": 18.0},
+        "clips": [{"usd": 150.0, "ts": now + 60, "sig": "pgtop0", "qty": 10.0},
+                  {"usd": 150.0, "ts": now + 120, "sig": "pgtop1",
+                   "qty": 10.0}]}, chat_id=-1, message_id=2)
+    followup.sweep()
+    followup.due()
+    followup.outcome(ids["alert_id"])
 
     from services import wallet_intel
     wallet_intel.reconcile_funding_pass()

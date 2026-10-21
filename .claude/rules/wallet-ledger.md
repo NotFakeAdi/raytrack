@@ -275,7 +275,11 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   trade row alone. Every SELECT feeding `replay` must carry `recipient`
   (`_TRADE_COLS`, `ledgers`, `bag_around`, `_rebuild_position`,
   `intel/profile.build`, `intel/incremental.apply_trade`); every
-  writer passes it (`app._record_leg`, the backfill, `record.watch_alert`).
+  writer passes it (`app._record_leg`, the backfill, `record.watch_alert`
+  -- a top-up's clips too, `_clip_trades`, each under its own signature;
+  a `recipientMixed` window's clips store NO quantity, main's one-row
+  rule per clip: the wf/integrate-3 merge dropped both and the payer held
+  2,000 tokens it never had).
   No `token_transfers` row is written for it. The stored row's `closed_ts`
   is `Position.closed_ts` (the later of the last sale and the last
   transfer out): `last_exit_ts` alone left a delivered bag qty 0 and

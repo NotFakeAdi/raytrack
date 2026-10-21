@@ -74,6 +74,28 @@ in (`useArrivals`), a filter change never replays them. An outcome is drawn
 only when the payload's `outcome.x` is a number; otherwise its `why`, in
 words. Backend: `services/pulse.py` (`services.md`).
 
+**The token page's centrepiece is the SMART-MONEY MAP (the same plan,
+2026-10-21; `components/SmartMoneyMap.tsx`, `lib/bubblemap.ts`).** Straight
+under the hero (after a liquidity-collapse notice, before the market tiles
+and tabs): a figure strip (holding / exits not visible / out / their P&L,
+`Ticker`s), then a BUBBLE MAP beside "Who is in". Its own `useLive` on the
+smart-money route at `MAP_INTERVAL_S` (the server caches a build per token),
+never the page's 30s detail read; its own `Freshly` in its head. The map is
+SVG written here: a bubble per wallet sized by `size_usd` (sqrt; value now,
+else cost, else the scan's -- the legend says which), category = the RING
+hue (good `--smart`, tracked `--accent`, dormant `--dormant`; a second
+category is an outer ring -- never a fill), state = the line (solid holding,
+a GAP cut out for the share sold, dotted = exits not visible, dashed hollow
+= out), a ripple for a first buy in the last day, a diamond + lines only for
+a funder the server COUNTED (stored kind WALLET). The layout is seeded by the
+address (`hash01`), never `Math.random`: the minute refresh must not
+reshuffle it. Hover (or a row) lights the wallet, its funders and their
+wallets and opens a card inside the figure (not a scroll box, so
+`position: absolute` is safe); a touch shows the card first, a mouse click
+opens the wallet. The trap the gate caught: `stroke-width` may not be
+TRANSITIONED (a layout property to the motion test), and every class needs
+a rule (`smm-links`, `solid`, `lg-size` had none).
+
 **Every page but the Command Centre is its own chunk.** `main.tsx` declares
 each as `const X = lazy(() => import("./pages/X"));` -- the SAME identifier
 as the file, because `ops/qa.py` opens `pages/{element}.tsx` -- and `App.tsx`

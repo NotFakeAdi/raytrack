@@ -390,7 +390,7 @@ function Bubbles({ d, focus, setFocus }: {
          onMouseLeave={() => setFocus(null)}>
       <svg className="smm-svg" width={box.w} height={box.h} viewBox={`0 0 ${box.w} ${box.h}`}
            role="img" aria-label={`Bubble map of ${shown.length} wallets in this token, linked by shared funders`}>
-        <g className="smm-links">
+        <g>
           {placed.links.map((l, k) => {
             const a = placed.pos.get(l.a);
             const b = placed.pos.get(l.b);
@@ -460,12 +460,12 @@ function Legend({ d }: { d: MapPayload }) {
       <li><i className="lg-ring cat-good" />Good roster</li>
       <li><i className="lg-ring cat-tracked" />Tracked</li>
       <li><i className="lg-ring cat-dormant" />Dormant</li>
-      <li><i className="lg-ring solid" />Holding{has(["trimmed"]) ? " · a gap in the ring = share sold" : ""}</li>
+      <li><i className="lg-ring" />Holding{has(["trimmed"]) ? " · a gap in the ring = share sold" : ""}</li>
       {has(UNSEEN) && <li><i className="lg-ring dotted" />Exits not visible</li>}
       {has(OUT) && <li><i className="lg-ring dashed" />Out</li>}
       {d.funders.some((f) => f.counted) && <li><i className="lg-funder" />Shared funder (a wallet)</li>}
       {d.wallets.some((w) => w.new) && <li><i className="lg-ping" />Bought in the last day</li>}
-      <li className="lg-size">
+      <li>
         Size = position value now, else its cost{d.wallets.some((w) => w.size_basis === "at the scan") ? ", else the scan's value" : ""}
       </li>
     </ul>
@@ -491,7 +491,7 @@ function Row({ w, d, focus, setFocus }: {
         <span className="smm-st" data-status={w.status} title={w.status_why ?? undefined}>
           {statusText(w)}
         </span>
-        {w.new && <span className="smm-new">new</span>}
+        {w.new && <span className="smm-new" title="its first buy here was in the last day">New</span>}
       </div>
     </li>
   );

@@ -73,7 +73,7 @@ HOLDING, TRIMMED, EXITED, MOVED, BOUGHT, AT_SCAN = (
 
 BASIS = ("Positions come from RayTrack's ledger: every trade of a tracked "
          "wallet, a backfilled wallet's history inside its read, and the "
-         "alerted buys of everyone else -- so exits are visible only for "
+         "alerted buys of everyone else — so exits are visible only for "
          "tracked and backfilled wallets. Entry is the cost-weighted "
          "average; 'x since entry' is the newest stored price over it. "
          "Links: a funder is drawn only when its stored kind is a wallet; "
@@ -132,7 +132,7 @@ def get(chain: str, token: str) -> dict:
         if hit:
             return hit[1]
         return {"ok": False, "building": True,
-                "reason": "the map is still being built -- it will appear "
+                "reason": "the map is still being built — it will appear "
                           "on the next refresh"}
     out: dict = {}
     try:
@@ -358,7 +358,7 @@ def _row(w: str, cats: list, b: dict | None, cov: str | None,
         # In the newest holder scan, with no trade RayTrack recorded: what
         # the scan read is all there is, said as the scan's.
         row.update(status=AT_SCAN, coverage="scan",
-                   status_why="held at the newest holder scan -- RayTrack "
+                   status_why="held at the newest holder scan — RayTrack "
                               "recorded no trade of it in this token",
                    pnl_why="no trade recorded here")
         if row["scan_usd"] is not None:
@@ -384,11 +384,11 @@ def _row(w: str, cats: list, b: dict | None, cov: str | None,
     else:
         # Alerted buys only: silence is not evidence it still holds.
         row["status"] = BOUGHT
-        row["status_why"] = ("exits not visible -- RayTrack records this "
+        row["status_why"] = ("exits not visible — RayTrack records this "
                              "wallet's alerted buys only, so a sale would "
                              "not be seen")
     if cov == WT.COVERAGE_BACKFILLED and row["status"] in (HOLDING, TRIMMED):
-        row["status_why"] = ("as of its last history read -- a sale since "
+        row["status_why"] = ("as of its last history read — a sale since "
                              "then would not be seen until the next read")
     if bought > 0:
         row["sold_pct"] = round(100.0 * sold / bought, 1) if sold else None

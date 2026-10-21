@@ -1377,3 +1377,31 @@ read by GET `/admin/api/pulse` and the stream `/admin/api/pulse/stream`
   NEWER than the event; a rung's is "since entry" (the wallet's fill),
   everything else "since" the alert's price. "Today" is the viewer's day
   (`tz`), and a ring that cannot cover it says "since hh:mm".
+
+### The smart-money map (`services/token_map.py`, 2026-10-21)
+
+GET `/tokens/{chain}/{token}/smart-money` (`dashboard/routes_map.py`, one
+include line): `asyncio.to_thread(token_map.get)`, cached per token
+`CACHE_TTL_S` (a failed build `FAIL_TTL_S`), single-flight (a second caller
+waits for the running build), forgotten on a store reset. Stored reads only
+(~21 for a token, counted by the test), nothing written or queued, never a
+provider.
+- **Who:** the newest `TRADER_SCAN_MAX` traders of the token (more = said)
+  plus the newest holder scan's owners; good = the `wallet_roster` TABLE
+  over EVERY trader (one subquery), tracked = `personal.tracked_addresses`
+  over every trader, dormant = `registry.dormant_among` over the pool. A
+  source that will not answer is in `unread` and decides nobody out.
+- **Money is the ONE ledger:** `wallet_ledger.ledger` with this token's
+  trades prefetched (the `tracked_outcomes._rebuild` pattern) -- never a
+  second replay. Status: trimmed / exited by QUANTITY (moved out when a
+  transfer took more than sales); "holding" only where exits are visible
+  (`coverage_for`: tracked, backfilled -- the latter "as of its last
+  history read"); alerted buys only = "bought", its open P&L "if still
+  held"; a P&L whose part is unknown (an unpriced sale, no price < 24h) is
+  None with `pnl_why`, never $0. `x_now` / `x_exit` are price ratios
+  against the average entry, never a peak.
+- **Links:** `funding_edges` (DISTINCT src, dst, LIMIT per batch, a cut is
+  `funding_cut`) among the drawn wallets; a funder reaching two is listed
+  with `funder_kind.stored` (the alert path's read, never classified here)
+  and DRAWN only when `counted` (kind WALLET). The words never claim common
+  ownership.

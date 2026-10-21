@@ -5612,8 +5612,7 @@ html[data-theme-switching] *::after { transition: none !important; }
 .smm-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap;
   gap: var(--sp-2) var(--sp-4); margin-bottom: var(--sp-4); min-width: 0; }
 .smm-titles { min-width: 0; }
-.smm-over { margin: 0; font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--muted);
-  text-transform: uppercase; letter-spacing: var(--ls-overline); }
+.smm-over { margin: 0; font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--muted); }
 .smm-title { margin: 2px 0 0; font-size: var(--fs-num); font-weight: var(--fw-bold); color: var(--text);
   letter-spacing: var(--ls-title); line-height: var(--lh-tight); overflow-wrap: anywhere; }
 .smm-sum { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2);
@@ -5657,8 +5656,7 @@ html[data-theme-switching] *::after { transition: none !important; }
   animation: smm-pop 420ms var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 38ms); }
 @keyframes smm-pop { from { transform: scale(0.2); opacity: 0; } }
-.smm-disc { fill: var(--panel-2); stroke: var(--hue, var(--muted)); stroke-width: 2.5;
-  transition: stroke-width var(--dur-fast) var(--ease-out); }
+.smm-disc { fill: var(--panel-2); stroke: var(--hue, var(--muted)); stroke-width: 2.5; }
 .smm-ring { fill: none; stroke: var(--hue, var(--muted)); stroke-width: 1.6; }
 /* The share SOLD is cut out of the ring: a gap in the line, as long as
    the share, so "trimmed 40%" reads as 40% of the outline missing. */
@@ -5771,7 +5769,7 @@ html[data-theme-switching] *::after { transition: none !important; }
   background: transparent; border: 1px dashed var(--line-strong); }
 .smm-new { display: inline-flex; align-items: center; padding: 0 6px; border-radius: var(--r-pill);
   border: 1px solid currentColor; color: var(--up); font-size: var(--fs-tag);
-  font-weight: var(--fw-bold); text-transform: uppercase; letter-spacing: var(--ls-tag); line-height: 16px; }
+  font-weight: var(--fw-bold); line-height: 16px; }
 
 .smm-foot { display: flex; flex-direction: column; gap: 4px; margin-top: var(--sp-4);
   padding-top: var(--sp-3); border-top: 1px solid var(--line-soft); }

@@ -5396,6 +5396,169 @@ def test_a_real_tracked_buy_shows_the_liquidity_a_reading_already_took():
           (91_000.0, 0.5, "DEEP"))
 
 
+def test_owner_tracked_card_price_is_never_another_tokens_search_result():
+    """Every tracked card's market (the 📊 "now", the supply a cap is put
+    on when Helius has none, the uPnL) comes from `enrich.token`, which asks
+    Jupiter's SEARCH when Helius has no price -- and took the first search
+    result whatever token it was. DexScreener's half already keeps only
+    pools where the mint is the base ($BORDR); Jupiter's never compared the
+    result's `id` with the mint, so a search answering with another token
+    printed that token's price, cap and ticker on this one's card. Through
+    the CALL (`enrich.token`): only the entry whose `id` IS the mint is
+    read; none means DexScreener answers."""
+    import asyncio
+    import enrich
+    M, OTHER = "JupTok" + "j" * 38, "JupOth" + "o" * 38
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self._b = code, body
+
+        def json(self):
+            return self._b
+    jup = {"list": []}
+
+    class C:
+        async def post(self, url, **kw):          # getAsset: no price
+            return R(200, {"result": {"token_info": {
+                "supply": 10 ** 15, "decimals": 6}, "content": {}}})
+
+        async def get(self, url, **kw):
+            if "jup.ag" in url:
+                return R(200, jup["list"])
+            return R(200, {"pairs": [
+                {"baseToken": {"address": M, "symbol": "MINE"},
+                 "priceUsd": "0.0004", "marketCap": 400_000,
+                 "liquidity": {"usd": 20_000}}]})
+    other = {"id": OTHER, "symbol": "OTHER", "usdPrice": 2.5, "mcap": 2.5e9}
+    mine = {"id": M, "symbol": "MINE", "usdPrice": 0.00041, "mcap": 410_000}
+    try:
+        jup["list"] = [other]
+        alone = asyncio.run(enrich.token(C(), M, fresh=True))
+        enrich._cache.pop(M, None)
+        jup["list"] = [other, mine]
+        second = asyncio.run(enrich.token(C(), M, fresh=True))
+    finally:
+        enrich._cache.pop(M, None)
+    check("another token's search result is never this token's price",
+          (alone.get("price_usd"), alone.get("symbol"), alone.get("mcap")),
+          (0.0004, "MINE", 400_000.0))
+    check("the entry whose id is the mint is the one read",
+          (second.get("price_usd"), second.get("mcap")), (0.00041, 410_000.0))
+
+
+def test_owner_tracked_card_a_failed_sol_price_read_never_unprices_the_next_trades():
+    """A tracked trade is valued at the SOL price (`enrich.sol_price`, one
+    Helius call, cached 2 min). A failed read (a 429, a timeout) was CACHED
+    as 0.0 over the good price already held: the card said "5 SOL (USD
+    unpriced)" and no MC, and every leg `_record_leg` stored for the next
+    15 minutes (`_warm_sol_price` does not re-read a "fresh" entry) went in
+    with NO cost basis -- for good: each later sale of those bags reads
+    "Realised unknown". `enrich.token` already refuses to cache an unpriced
+    read ("holding it for two minutes means the follow-up ... inherits the
+    same blank"); the SOL price had no such rule, and `put_wallet` refuses
+    to overwrite a good price with a failed one for the same reason.
+    Through the CALL (`app._on_leg`): a failed read keeps the last good
+    price (still usable, `SOL_PRICE_USABLE` = `app.LEG_PRICE_MAX_AGE`), the
+    card and the ledger value the leg with it, and the failure is not
+    re-asked on every leg."""
+    import asyncio
+    import app
+    import enrich
+    from audit import cardkit
+    from data import engine
+    real_sol = enrich.sol_price
+    rig = _conf_rig()
+    saved_rpc = enrich._rpc
+    calls = {"n": 0}
+
+    async def down(client, method, params):
+        calls["n"] += 1
+        raise RuntimeError("helius 429")
+    other = "ConfTok" + "p" * 37
+
+    # Merged with the watchlist lane (wf/integrate-3): a failure is
+    # remembered in `enrich._cache["__sol_fail__"]` (that lane's), the
+    # accuracy lane's `_sol_failed` list folded into it -- one memory.
+    def forget_failure():
+        enrich._cache.pop("__sol_fail__", None)
+    try:
+        check("one number for a usable SOL price",
+              getattr(enrich, "SOL_PRICE_USABLE", None), app.LEG_PRICE_MAX_AGE)
+        enrich.sol_price, enrich._rpc = real_sol, down
+        forget_failure()
+        enrich._cache["__sol__"] = (time.time() - 300, {"p": 150.0})
+        a = _conf_wallet(81)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        t = cardkit.visible(_tracked_text(rig.trade(a, 750.0, qty=416_667.0)))
+        check("the card values the leg at the last good SOL price",
+              (" swapped 5 SOL ($750) for 417k $ABC" in t, "unpriced" in t),
+              (True, False))
+        rig.trade(a, 750.0, qty=416_667.0, mint=other)
+        stored = engine.query("SELECT usd FROM trades WHERE wallet=? AND "
+                              "token=?", (a, other)) or [{}]
+        check("the next leg is stored priced, never without a cost basis",
+              stored[0].get("usd"), 750.0)
+        check("and the failed read is not re-asked on every leg", calls["n"], 1)
+        forget_failure()
+        enrich._cache["__sol__"] = (time.time() - 3 * 3600, {"p": 150.0})
+        # None, not 0.0 (wf/integrate-3): the watchlist lane's contract --
+        # unread is None, which no caller can multiply into a known $0.
+        check("a price past usable is never passed off as today's: unread",
+              asyncio.run(enrich.sol_price(None)), None)
+    finally:
+        enrich._rpc = saved_rpc
+        forget_failure()
+        rig.restore()
+
+
+def test_owner_one_sol_price_read_in_flight_and_no_faster_retry_than_before():
+    """Second review of the 2026-10-20 accuracy branch: `enrich.sol_price`
+    re-asked a failed read every SOL_RETRY_S (30s) where the old code held
+    the failure for TTL (120s), and with no single-flight every leg that
+    arrived during an in-flight read (up to its 20s timeout) started its
+    own Helius RPC -- more calls on the webhook path, not fewer. Through
+    the CALL: legs arriving together share ONE read, and a failure is held
+    for TTL at least."""
+    import asyncio
+    import enrich
+    # The failure memory is `_cache["__sol_fail__"]` since the merge with
+    # the watchlist lane (wf/integrate-3); `_sol_failed` was folded into it.
+    saved = (enrich._rpc, enrich._cache.get("__sol__"),
+             enrich._cache.get("__sol_fail__"))
+    calls = {"n": 0}
+
+    async def slow(client, method, params):
+        calls["n"] += 1
+        await asyncio.sleep(0.05)
+        return {"result": {"token_info": {"price_info": {
+            "price_per_token": 151.0}}}}
+
+    async def legs():
+        return await asyncio.gather(*(enrich.sol_price(None)
+                                      for _ in range(6)))
+    try:
+        enrich._rpc = slow
+        enrich._cache.pop("__sol__", None)
+        enrich._cache.pop("__sol_fail__", None)
+        got = asyncio.run(legs())
+        check("six legs at once: one Helius read, one price for all",
+              (calls["n"], set(got), enrich._sol_inflight), (1, {151.0}, {}))
+        check("a failed read is held at least as long as the old cache",
+              enrich.SOL_RETRY_S >= enrich.TTL, True)
+    finally:
+        enrich._rpc = saved[0]
+        if saved[1] is None:
+            enrich._cache.pop("__sol__", None)
+        else:
+            enrich._cache["__sol__"] = saved[1]
+        if saved[2] is None:
+            enrich._cache.pop("__sol_fail__", None)
+        else:
+            enrich._cache["__sol_fail__"] = saved[2]
+
+
 def test_a_first_tracked_buy_never_counts_itself_as_the_wallets_record():
     """Every first tracked BUY read "Record 1 trade · 1 token": the webhook
     ingests the leg (`app._record_leg`) BEFORE the card is built, and
@@ -5753,6 +5916,8 @@ def test_an_unnamed_token_is_never_printed_as_its_address():
                     return R(200, [jup])
                 return R(404, {})
         return C()
+    # Jupiter's search entries carry the mint as `id`, as the real payload
+    # does: `_external_price` reads only the entry that IS the mint.
     try:
         blank = asyncio.run(enrich.token(client({}), M, fresh=True))
         # Jupiter's rows carry their mint as `id` (the production payload);
@@ -40762,6 +40927,34 @@ def test_owner_tracked_performance_names_every_token_it_can():
         WB._describe_queue.discard(UNKNOWN)
 
 
+def test_owner_a_refused_snipe_says_which_test_it_failed_on_the_page_and_the_note():
+    """Second review of the 2026-10-20 accuracy branch: `credible_cap` now
+    also refuses a fill whose cap is under twice the buy (`cardkit.cap_fits`)
+    for the stored multiples, the replies and the page -- and the Tracked
+    performance page explained every refusal as "implies a $8,400 market cap
+    -- not a credible fill", which is not why a 30 SOL launch snipe at an
+    $8.4k cap was refused. ONE sentence (`tracked_outcomes.not_credible_
+    why`) for the page and `_fold`'s stored note, naming the test it failed.
+    (The snipe's missing multiple is a known LIMITATION, wallet-ledger.md.)"""
+    from services import tracked_outcomes as TO
+    from services import tracked_performance as TP
+    _fresh_store()
+    row = {"id": 1, "chain": "solana", "wallet": "Snip" * 11,
+           "token": "Snpt" * 11, "entry_tx": "s1", "entry_ts": 1,
+           "entry_price_usd": 0.0000084, "entry_mcap_usd": 8_400.0,
+           "cost_usd": 4_500.0, "buys": 1, "multiple_now": 3.0,
+           "peak_multiple": 4.0, "state": "HOLDING", "unknown": {}}
+    view = TP._view([row])[0]
+    fold = TO._fold(row, [{"ts": 2, "price_usd": 0.00002}])
+    why = TO.not_credible_why(8_400.0)
+    check("the page and the stored note: one sentence, the test it failed",
+          (view["peak_multiple"], why in (view.get("notes") or []),
+           (fold.get("unknown") or {}).get("multiple") == why,
+           "under twice the buy itself" in why,
+           "under $1,000" in TO.not_credible_why(5.0)),
+          (None, True, True, True, True))
+
+
 def test_owner_tracked_performance_shows_every_tracked_wallet_and_no_fiction_multiples():
     """Owner, 2026-10-20, on Tracked performance: "errors, + it isn't showing
     all wallets. It should show all tracked wallet regardless of alerts
@@ -41318,6 +41511,171 @@ def test_owner_usc_buy_card_never_prints_a_now_cap_or_upnl_that_disagrees_with_t
           "uPnL" in card2, True)
 
 
+def _market_line(text) -> str:
+    """The 📊 line of a tracked trade card, as a phone shows it."""
+    from audit import cardkit
+    return next((ln for ln in cardkit.visible(text).split("\n")
+                 if ln.startswith("📊")), "")
+
+
+def test_owner_tracked_card_now_cap_is_on_the_same_supply_as_the_fill():
+    """Owner, 2026-10-20: "a lot of errors in buying and selling of wallet
+    tracking, not accuracy in market cap bought, sold, held, transferred".
+    The 📊 line puts the fill's cap -- the fill price x the supply ON
+    RECORD (Helius, total) -- beside "now", and "now" was the reading's OWN
+    cap: Jupiter's / DexScreener's `mcap`, on the CIRCULATING supply. One
+    price, two supplies: a token that had not moved read "📊 MC $1.8M · now
+    $720k" (a 60% fall that never happened), a sale "now $720k" after a fill
+    at $2.2M, and an unpriced buy led with the other supply's $720k. The
+    follow-up was fixed for exactly this (`test_a_followups_mc_is_put_on_
+    the_alerts_supply_...`); its siblings were not. Through the CALL
+    (`app._on_leg` -> `buy_card` / `sell_card`): every cap on the card is on
+    ONE supply, so "now" moves only when the price did."""
+    import enrich
+    rig = _conf_rig()
+    held = {"v": 416_667.0}
+
+    async def token(client, mint, fresh=False):
+        # Helius' supply on record beside an index's circulating cap: the
+        # same price, 40% of the supply counted as circulating.
+        return {"mint": mint, "symbol": "ABC", "name": "Abc",
+                "price_usd": 0.0018, "mcap": 720_000.0,
+                "supply": 1_000_000_000.0, "chain": "solana"}
+
+    async def holdings(client, wallet, mint, slot=None):
+        return held["v"]
+
+    async def no_price(client):
+        return 0.0
+    try:
+        enrich.token, enrich.holdings = token, holdings
+        a = _conf_wallet(61)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "sell", "exit"])
+        buy = _market_line(_tracked_text(rig.trade(a, 750.0, qty=416_667.0)))
+        check("a buy at the reading's own price: the fill's cap, no fake move",
+              (buy.startswith("📊 MC $1.8M"), "now" in buy, "$720k" in buy),
+              (True, False, False))
+        held["v"] = 0.0
+        sale = _market_line(_tracked_text(rig.trade(
+            a, 900.0, side="sell", qty=416_667.0)))
+        check("a sale at $2.2M: today's cap on the same supply ($1.8M), "
+              "never the circulating $720k",
+              (sale.startswith("📊 MC $2.2M at the sale"), "now $1.8M" in sale,
+               "$720k" in sale), (True, True, False))
+        keep = (enrich.sol_price, enrich._cache.pop("__sol__", None))
+        enrich.sol_price = no_price
+        held["v"] = 416_667.0
+        try:
+            blind = _market_line(_tracked_text(rig.trade(
+                a, 750.0, qty=416_667.0, mint="ConfTok" + "n" * 37)))
+        finally:
+            enrich.sol_price = keep[0]
+            if keep[1] is not None:
+                enrich._cache["__sol__"] = keep[1]
+        check("an unpriced buy's 'now' lead is on the supply too",
+              (blind.startswith("📊 MC $1.8M now"), "$720k" in blind),
+              (True, False))
+    finally:
+        rig.restore()
+
+
+def test_owner_tracked_card_live_sell_never_prints_a_now_cap_that_disagrees_with_the_fill():
+    """The SELL half of the $USC report (`.479`: a LIVE card's reading more
+    than 2x off its own fill is another pool or a stale read, not the market
+    moving in the seconds since). `.479` fixed `buy_card` only; `sell_card`
+    printed the same reading as fact: "📊 MC $25.3k at the sale · ... · now
+    $9.7k" on a sale made that second. Through the CALL: a live sale keeps
+    its own cap and drops "now"; a caught-up (late) sale may really have
+    moved, so it keeps it."""
+    import enrich
+    rig = _conf_rig()
+    reading = {"price_usd": 0.0000263, "mcap": 26_300.0}
+    held = {"v": 9_500_000.0}
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "USC", "name": "Usc",
+                "supply": 1_000_000_000.0, "chain": "solana", **reading}
+
+    async def holdings(client, wallet, mint, slot=None):
+        return held["v"]
+    try:
+        enrich.token, enrich.holdings = token, holdings
+        a, b = _conf_wallet(62), _conf_wallet(63)
+        for w in (a, b):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w,
+                                   alerts_on=["buy", "sell", "exit"])
+        rig.trade(a, 250.0, qty=9_500_000.0, stable=True, quote_stable="USDC",
+                  ago=120)
+        rig.trade(b, 250.0, qty=9_500_000.0, stable=True, quote_stable="USDC",
+                  ago=6 * 3600 + 600)
+        reading.update(price_usd=0.0000097, mcap=9_700.0)
+        held["v"] = 0.0
+        live = _market_line(_tracked_text(rig.trade(
+            a, 240.0, side="sell", qty=9_500_000.0, stable=True,
+            quote_stable="USDC")))
+        check("a live sale: its own cap, no 'now' from another pool",
+              (live.startswith("📊 MC $25.3k at the sale"), "now" in live),
+              (True, False))
+        late = _market_line(_tracked_text(rig.trade(
+            b, 240.0, side="sell", qty=9_500_000.0, stable=True,
+            quote_stable="USDC", ago=6 * 3600)))
+        check("a sale caught up 6h late may really have moved: 'now' stays",
+              "now $9.7k" in late, True)
+    finally:
+        rig.restore()
+
+
+def test_owner_tracked_card_upnl_is_never_put_beside_a_holding_it_does_not_measure():
+    """The ✊ line says what the wallet HOLDS (the chain's balance after the
+    buy) and its uPnL tail was the LEDGER's bag -- only what RayTrack saw it
+    buy. A wallet holding 5M from before tracking that bought 417k more read
+    "✊ Holds 5.42M $ABC · was 5M before · uPnL +$375": the +$375 was the
+    417k alone, while 92% of the holding has no cost on record. The card's
+    own rule is "a bag with an unpriced part has no cost for that part ...
+    no uPnL is said at all"; the pre-tracking part IS such a part. The
+    dashboard's holdings say the same (`canonical_holdings`: cost "partial",
+    a discrepancy past `QTY_TOLERANCE`). Through the CALL: a chain balance
+    the ledger's bag does not account for gets no uPnL; one it does keeps
+    it."""
+    import enrich
+    rig = _conf_rig()
+    held = {"v": 5_416_667.0}
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "ABC", "name": "Abc",
+                "price_usd": 0.0027, "mcap": 2_700_000.0,
+                "supply": 1_000_000_000.0, "chain": "solana"}
+
+    async def holdings(client, wallet, mint, slot=None):
+        return held["v"]
+    try:
+        enrich.token, enrich.holdings = token, holdings
+        a, b = _conf_wallet(64), _conf_wallet(65)
+        for w in (a, b):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"])
+        from audit import cardkit
+        more = cardkit.visible(_tracked_text(rig.trade(a, 750.0,
+                                                       qty=416_667.0)))
+        holds = next((ln for ln in more.split("\n") if ln.startswith("✊")), "")
+        check("5M from before tracking: what it holds, no uPnL of 8% of it",
+              (holds.startswith("✊ Holds 5.4M $ABC"),
+               "was 5M before" in holds, "uPnL" in holds),
+              (True, True, False))
+        held["v"] = 416_667.0
+        # Another token: two tracked wallets buying one token is a
+        # confluence, which carries both buys instead.
+        whole = cardkit.visible(_tracked_text(rig.trade(
+            b, 750.0, qty=416_667.0, mint="ConfTok" + "v" * 37)))
+        check("a holding the ledger's bag accounts for keeps its uPnL",
+              "· uPnL +$375" in whole, True)
+    finally:
+        rig.restore()
+
+
 def test_owner_baobao_never_went_5x_a_fill_under_the_market_is_not_a_multiple():
     """Owner, 2026-10-15, on a "5x SINCE BUY" reply for $BaoBao: "it never
     went 5x". The wallet's fill was a $5.2k cap (200 USDC through a thin
@@ -41519,6 +41877,65 @@ def test_a_buy_paid_in_usdc_is_not_recorded_at_the_fee():
                  "toUserAccount": W}]}
     check("a wrap is charged once", round(flows.legs(wrap, {W})[0]["sol"], 6),
           4.100013)
+
+
+def test_owner_tracked_card_a_usd1_paid_trade_is_priced_never_a_stablecoin_trade():
+    """USD1 (World Liberty Financial's dollar, mint `USD1tt…uB`) is the
+    quote of LetsBonk / Raydium's USD1 pairs, and it was in neither
+    `STABLE_MINTS` nor `QUOTE_MINTS`. A tracked wallet paying 250 USD1 for
+    a token was read as token-for-token: the buy UNPRICED (the card said
+    "an unpriced amount", no MC bought, no cost basis -- every later sale
+    "Realised unknown") and a SELL of 250 USD1 stored in `trades` beside it
+    -- a payment recorded as a trade. Selling for USD1 stored a phantom BUY
+    of USD1. Owner, 2026-10-20: "not accuracy in market cap bought, sold".
+    Through the CALL (`flows.read` -> `flows.value_leg` -> `buy_card`, and
+    the watch's own `audit.watch.buys`): USD1 is a dollar like USDC, named
+    as itself on the card."""
+    import alerts
+    import flows
+    from audit import cardkit, watch
+    W, TOK = "Bonk" + "w" * 40, "Bonk" + "t" * 40
+    USD1 = "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB"
+    buy = {"signature": "U1", "timestamp": 100, "source": "RAYDIUM",
+           "type": "SWAP", "feePayer": W, "slot": 5,
+           "accountData": [{"account": W, "nativeBalanceChange": -5000,
+                            "tokenBalanceChanges": []}],
+           "tokenTransfers": [
+               {"mint": USD1, "tokenAmount": 250, "fromUserAccount": W,
+                "toUserAccount": "POOL"},
+               {"mint": TOK, "tokenAmount": 9_500_000,
+                "fromUserAccount": "POOL", "toUserAccount": W}],
+           "nativeTransfers": []}
+    legs = flows.legs(buy, {W})
+    check("ONE leg: the buy of the token, never a sale of USD1",
+          [(lg["side"], lg["mint"]) for lg in legs], [("buy", TOK)])
+    leg = legs[0] if legs else {}
+    usd, _basis = flows.value_leg(leg, 150.0)
+    check("paid 250 USD1: priced, and named as USD1",
+          (leg.get("unpriced"), leg.get("usd_quote"), leg.get("quote_stable"),
+           round(usd or 0)), (False, 250.0, "USD1", 250))
+    sell = {**buy, "signature": "U2", "tokenTransfers": [
+        {"mint": TOK, "tokenAmount": 9_500_000, "fromUserAccount": W,
+         "toUserAccount": "POOL"},
+        {"mint": USD1, "tokenAmount": 240, "fromUserAccount": "POOL",
+         "toUserAccount": W}]}
+    check("selling for USD1 is one priced sell, never a buy of USD1",
+          [(lg["side"], lg["mint"], lg["unpriced"], lg["usd_quote"])
+           for lg in flows.legs(sell, {W})], [("sell", TOK, False, 240.0)])
+    tok = {"mint": TOK, "symbol": "BONKY", "price_usd": 0.0000263,
+           "mcap": 26_300.0, "supply": 1_000_000_000.0}
+    card = cardkit.visible(alerts.buy_card(
+        W, tok, leg.get("sol") or 0.0, usd, leg.get("qty") or 0.0, "Raydium",
+        {}, 9_500_000.0, None, 150.0, record=None, verdict=None,
+        change={}, stable=leg.get("usd_quote") or 0.0,
+        stable_sym=leg.get("quote_stable")))
+    check("the card: what it paid, and the MC it bought at (not today's)",
+          (" swapped 250 USD1 for 9.5M $BONKY" in card,
+           next((ln for ln in card.split("\n") if ln.startswith("📊")), ""),
+           "unpriced" in card), (True, "📊 MC $26.3k", False))
+    seen = watch.buys(buy, {TOK})
+    check("the watch's buyer sizing reads USD1 as dollars too",
+          [(b["usd"], b["unpriced"]) for b in seen], [(250.0, False)])
 
 
 def test_an_airdrop_is_not_a_trade_and_a_transfer_is_not_an_airdrop():
@@ -67533,15 +67950,28 @@ def test_a_take_profit_replies_to_the_buy_card_and_says_what_it_realised():
     reads the sell -- 35% of the bag at a profit is TOOK PROFIT with what it
     realised and its multiple on cost, the rest is a FULL EXIT -- each a
     reply to the room's buy card, on record with the thread."""
+    import enrich
     from data import tracked_alerts as TA
     rig = _conf_rig()
+    # CHANGED (owner, 2026-10-21: the accuracy branch's review): the rig's
+    # balance stub read 0 after a 35% sale, and "Kept 65%" was the ledger's
+    # leftover beside a chain that held none -- the card now says what the
+    # chain read ("Holds none now",
+    # test_owner_a_sale_the_chain_says_left_nothing_never_reads_kept_half).
+    # The fixture mirrors production: the chain holds what the ledger kept.
+    held = {"q": 650.0}
+
+    async def holdings(client, wallet, mint, slot=None):
+        return held["q"]
     try:
+        enrich.holdings = holdings
         a = _conf_wallet(1)
         rig.track(a)
         rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy", "exit"])
         rig.trade(a, 1000.0, qty=1000.0)
         mid = len(rig.posts)
         tp = rig.trade(a, 2450.0, side="sell", qty=350.0)
+        held["q"] = 0.0
         t = tp[0]["text"] if tp else ""
         check("the take profit is sent, as a REPLY to the buy card",
               (len(tp), tp[0].get("reply_to_message_id") if tp else None,
@@ -67705,6 +68135,20 @@ def test_a_room_without_the_buy_card_gets_a_standalone_exit_when_its_cost_clears
         rig.restore()
 
 
+def _rig_holds(qty: float):
+    """An `enrich.holdings` double for `_conf_rig` reading `qty` after the
+    sale. The rig's own double reads 0.0 -- "READ, holds none" -- which
+    beside a partial sale is the card the second review of the 2026-10-20
+    accuracy branch refused ("SELL 50%" over "Holds none now"): a test of a
+    partial sale reads what production's chain would, the rest of the bag.
+    `rig.restore()` puts the rig's double back."""
+    import enrich
+
+    async def holdings(client, wallet, mint, slot=None):
+        return float(qty)
+    enrich.holdings = holdings
+
+
 def test_an_unticked_exit_or_a_set_exit_bar_still_holds_a_position_update_back():
     """CHANGED on purpose for the owner's 2026-10-10 report. This pinned
     the release review's rule -- exit defaulted on only where sells were
@@ -67735,6 +68179,7 @@ def test_an_unticked_exit_or_a_set_exit_bar_still_holds_a_position_update_back()
         trackprefs.set_setting(sellbar, "min_sell_usd", "5000")
         got = {p["chat_id"] for p in rig.trade(a, 1000.0, qty=1000.0)}
         check("every room got the buy card", len(got), 4)
+        _rig_holds(950.0)                  # 50 of the 1,000 left
         tp = {p["chat_id"]: p
               for p in rig.trade(a, 150.0, side="sell", qty=50.0)}
         check("a $150 take profit reaches only the room whose one choice "
@@ -67850,6 +68295,7 @@ def test_a_sell_a_week_after_a_usdc_buy_reads_the_ledger_not_the_pruned_log():
         rig.trade(a, 1000.0, qty=1000.0, stable=True)      # paid in USDC
         db._shared.execute("DELETE FROM events")            # db.prune, 7d on
         db._shared.commit()
+        _rig_holds(500.0)                  # half the bag left
         out = rig.trade(a, 3000.0, side="sell", qty=500.0)
         t = out[0]["text"] if out else ""
         check("a take profit, read from the ledger",
@@ -69730,6 +70176,7 @@ def test_a_late_webhook_for_a_caught_up_take_profit_leaves_its_row_sent():
         engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
                        "tx_hash=?", (now - 3 * 3600, "confsig1"), write=True)
         _pu_backfill_sell(a, 200.0, 400.0, sig="pu-tp1", ago=60)
+        _rig_holds(600.0)                  # 400 of the 1,000 left
         before = len(rig.posts)
         asyncio.run(TO.position_pass(app.client, now=now + 600))
         got = rig.posts[before:]
@@ -70331,8 +70778,11 @@ def test_a_usdc_paid_buys_followup_is_sized_in_dollars_never_by_the_fee_it_left_
         mint_usdc, mint_sol = "FuUsdc" + "u" * 38, "FuSoll" + "s" * 38
         for m in (mint_usdc, mint_sol):
             ts.enable(_CONF_G, "solana", m, duration="7d", intervals=["1h"])
+        # The tokens a $14.0k buy gets at the rig's $0.0018 reading: the
+        # follow-up counts from the buy's own fill (`alerts.followup_basis`),
+        # and 1,000 tokens was a fill 7,800x the market.
         leg = {"sig": "fu-usdc-sig", "wallet": w, "mint": mint_usdc,
-               "side": "buy", "qty": 1000.0, "venue": "jupiter",
+               "side": "buy", "qty": 7_777_949.0, "venue": "jupiter",
                "ts": int(time.time()), "slot": None, "type": "SWAP",
                **usdc}
         before = len(rig.posts)
@@ -70427,6 +70877,944 @@ def test_a_followups_mc_is_put_on_the_alerts_supply_so_it_agrees_with_its_move()
                                 150.0, verdict=None)
     check("with no price at the alert, the reading's own cap, 'now'",
           "MC <b>$150k</b> now" in bare, True)
+
+
+def test_owner_tracked_card_followup_counts_from_the_buy_cards_own_entry():
+    """The follow-up replying to a tracked BUY card ("1h · ▲ 23%", "MC ≈$X ·
+    was $Y at the alert", "Followed +$Z on $250") was queued with the MARKET
+    READING taken at the alert (`tok["price_usd"]`, `tok["mcap"]`), never
+    the buy's own fill -- while the BUY card it replies to prints the
+    fill's cap. On the $USC buy (`.479`: fill $26.3k, a reading from
+    another pool at $9.7k) a token that fell 20% from the fill read "▲ 117%
+    · Followed +$292 on $250" and "was $9.7k at the alert" under a card that
+    said "MC $26.3k". Through the CALL (`app._on_leg` -> `evaluate` ->
+    `_schedule` -> `db.schedule_followup`): the base is the buy card's own
+    entry -- the fill, its cap on the token's supply -- by the ONE rule the
+    multiples use (`tracked_outcomes.entry_base`): a reading more than
+    BASE_DISAGREE above the fill is counted from instead ($BaoBao, `.472`:
+    a fill under the market is not a gain)."""
+    import alerts
+    import config
+    import db
+    import enrich
+    from services import tracking_service as ts
+    rig = _conf_rig()
+    saved_min = config.FOLLOWUP_MIN
+    config.FOLLOWUP_MIN = 60
+    reading = {"price_usd": 0.0000097, "mcap": 9_700.0}
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "USC", "name": "Usc",
+                "supply": 1_000_000_000.0, "chain": "solana", **reading}
+    try:
+        enrich.token = token
+        usc, bao = "FuUscc" + "u" * 38, "FuBaoo" + "b" * 38
+        w, v = _conf_wallet(71), _conf_wallet(72)
+        for x in (w, v):
+            rig.track(x)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, x, alerts_on=["buy"])
+        for m in (usc, bao):
+            ts.enable(_CONF_G, "solana", m, duration="7d", intervals=["1h"])
+        card = _tracked_text(rig.trade(w, 250.0, mint=usc, qty=9_500_000.0,
+                                       stable=True, quote_stable="USDC"))
+        check("the buy card prints the fill's cap", "📊 MC $26.3k" in card,
+              True)
+        reading.update(price_usd=0.0000253, mcap=25_300.0)
+        card2 = _tracked_text(rig.trade(v, 200.0, mint=bao, qty=38_500_000.0,
+                                        stable=True, quote_stable="USDC"))
+        with db.conn() as c:
+            c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
+        rows = {r["mint"]: dict(r) for r in db.due_followups()}
+        u, b = rows.get(usc) or {}, rows.get(bao) or {}
+        check("$USC's follow-up counts from the fill and its cap",
+              (round((u.get("price0") or 0) * 1e9), round(u.get("mcap0") or 0)),
+              (26_316, 26_316))
+        # CHANGED (second review of the 2026-10-20 accuracy branch): $BaoBao
+        # counted from the reading above its fill, and replied "was $25.3k
+        # at the alert" under a LIVE card that refused that reading and
+        # printed "MC $5.2k". One rule with the card: the fill, the reading
+        # beside it (`read0`), and `followup_card` never prints the gap
+        # between them as a gain (`.472`).
+        check("$BaoBao's from the fill its live card printed, the reading "
+              "kept beside it",
+              ("📊 MC $5.2k" in card2,
+               round((b.get("price0") or 0) * 1e10),
+               round(b.get("mcap0") or 0), round((b.get("read0") or 0) * 1e7)),
+              (True, 51_948, 5_195, 253))
+        sup = {"mint": usc, "symbol": "USC", "supply": 1_000_000_000.0}
+
+        def now(x):
+            p = x * 250.0 / 9_500_000.0
+            return {**sup, "price_usd": p, "mcap": p * 1e9}
+        # CHANGED (second review): 20% under the fill is +117% on the source
+        # that read $9.7k at the alert -- the two bases disagree on the
+        # direction, so neither move is claimed (it read "▼ 20%").
+        fu = alerts.followup_card(u, now(0.8), 150.0, verdict=None)
+        check("20% under the fill, 117% over the reading at the alert: no move",
+              ("LATER" in fu.split("\n")[0], "▼" in fu, "▲" in fu,
+               "Followed" in fu, "no reading matches the buy's fill" in fu),
+              (True, False, False, False, True))
+        fu = alerts.followup_card(u, now(1.2), 150.0, verdict=None)
+        check("20% over the fill, both bases up: measured from the fill",
+              (fu.split("\n")[0].count("▲ 20%"),
+               "Followed <b>+$50</b> · on $250" in fu,
+               "was $26.3k at the alert" in fu, "▼" in fu),
+              (1, True, True, False))
+    finally:
+        config.FOLLOWUP_MIN = saved_min
+        rig.restore()
+
+
+def test_owner_a_followup_never_compares_a_fill_with_a_market_that_never_described_it():
+    """Review of the 2026-10-20 accuracy branch: the follow-up of a `.479`
+    buy (a fill more than MARKET_DISAGREE x ABOVE the reading at the alert
+    -- another pool, or a stale read) counted from the FILL, while the
+    worker re-read the price an hour later through the same `enrich.token`
+    that had read the other pool: fill against that pool's reading, and a
+    token that had not moved read "RUGGED ▼ 63%". Through the CALL
+    (`app._on_leg` -> `_schedule` -> `db.schedule_followup`, then the
+    worker's own read `db.due_followups` -> `alerts.followup_card`): the
+    reading at the alert is stored beside the base (`read0`); a fill that
+    neither reading describes has no move ("Basis no reading matches the
+    buy's fill"), no cap from the other market, no Followed row. A reading now that agrees with
+    the fill is the fill's market: measured."""
+    import inspect
+    import os
+    import alerts
+    import app
+    import config
+    import db
+    import enrich
+    from audit import cardkit
+    from services import tracking_service as ts
+    check("the worker renders the stored row as it was read",
+          "alerts.followup_card(f, tok, px)" in inspect.getsource(
+              app.followup_worker), True)
+    rig = _conf_rig()
+    saved_min, strict = config.FOLLOWUP_MIN, os.environ.get("CARDKIT_STRICT")
+    config.FOLLOWUP_MIN = 60
+    os.environ["CARDKIT_STRICT"] = "1"
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "USC", "name": "Usc",
+                "supply": 1_000_000_000.0, "chain": "solana",
+                "price_usd": 0.0000097, "mcap": 9_700.0}
+    try:
+        enrich.token = token
+        usc = "FuPxyz" + "u" * 38
+        w = _conf_wallet(73)
+        rig.track(w)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"])
+        ts.enable(_CONF_G, "solana", usc, duration="7d", intervals=["1h"])
+        rig.trade(w, 250.0, mint=usc, qty=9_500_000.0, stable=True,
+                  quote_stable="USDC")
+        with db.conn() as c:
+            c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
+        row = next((dict(r) for r in db.due_followups() if r["mint"] == usc),
+                   {})
+        check("the base is the fill; the reading at the alert is kept beside it",
+              (round((row.get("price0") or 0) * 1e9),
+               round((row.get("read0") or 0) * 1e7)), (26_316, 97))
+        other = {"mint": usc, "symbol": "USC", "supply": 1_000_000_000.0,
+                 "price_usd": 0.0000096, "mcap": 9_600.0}
+        fu = alerts.followup_card(row, other, 150.0, verdict=None)
+        vis = cardkit.visible(fu)
+        check("the other pool an hour later: not measured, never RUGGED",
+              ("LATER" in fu.split("\n")[0], "RUGGED" in fu, "▼" in fu,
+               "Basis no reading matches the buy's fill" in vis,
+               "Followed" in vis, "$9.6k" in vis, "≈" in vis),
+              (True, False, False, True, False, False, False))
+        same = {**other, "price_usd": 0.000030, "mcap": 30_000.0}
+        fu2 = alerts.followup_card(row, same, 150.0, verdict=None)
+        check("a reading that agrees with the fill is its market: measured",
+              ("▲ 14%" in fu2.split("\n")[0], "was $26.3k at the alert" in fu2,
+               "Followed" in fu2), (True, True, True))
+        # Second review: within 2x of the fill but under it, the source that
+        # read $9.7k at the alert has RISEN (+39%, +86%) -- "▼ 49%" / "▼ 32%"
+        # and "Followed −$122" said the token fell. No move either way.
+        for up, px in (("+39%", 0.0000135), ("+86%", 0.0000180)):
+            fu3 = alerts.followup_card(
+                row, {**other, "price_usd": px, "mcap": px * 1e9}, 150.0,
+                verdict=None)
+            vis3 = cardkit.visible(fu3)
+            check(f"the source {up} since the alert, under the fill: no move",
+                  ("LATER" in fu3.split("\n")[0], "▼" in fu3, "▲" in fu3,
+                   "Basis no reading matches the buy's fill" in vis3,
+                   "Followed" in vis3, "≈" in vis3),
+                  (True, False, False, True, False, False))
+    finally:
+        config.FOLLOWUP_MIN = saved_min
+        if strict is None:
+            os.environ.pop("CARDKIT_STRICT", None)
+        else:
+            os.environ["CARDKIT_STRICT"] = strict
+        rig.restore()
+
+
+def test_owner_a_followup_counts_from_the_one_rule_the_multiples_use():
+    """Review of the 2026-10-20 accuracy branch: `alerts.followup_basis`
+    said it was "the ONE rule the Nx since buy replies use" but called
+    `entry_base` alone, while the multiples (`tracked_outcomes.
+    _credible_base`) refuse a fill whose cap is under MIN_CREDIBLE_ENTRY_MC
+    or cannot hold its own buy (`cardkit.cap_fits`, `.493`: "$5.0k at $3.5k
+    MC ... 3,919x"): a follow-up was counted from a fill the multiples
+    called "not a credible fill". Both call `tracked_outcomes.credible_base`
+    now; with no credible fill the follow-up falls back to the reading at
+    the alert only while ITS cap passes the same test (`credible_cap`).
+    Through the CALL (`app._on_leg` -> `_schedule` ->
+    `db.schedule_followup`)."""
+    import alerts
+    import config
+    import db
+    import enrich
+    from services import tracked_outcomes as TO
+    from services import tracking_service as ts
+    rig = _conf_rig()
+    saved_min = config.FOLLOWUP_MIN
+    config.FOLLOWUP_MIN = 60
+    reading = {"price_usd": 0.0000022, "mcap": 2_200.0}
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "DAC", "name": "Dac",
+                "supply": 1_000_000_000.0, "chain": "solana", **reading}
+    try:
+        enrich.token = token
+        dac, thin = "FuDacc" + "d" * 38, "FuThin" + "k" * 38
+        w, v = _conf_wallet(74), _conf_wallet(75)
+        for x in (w, v):
+            rig.track(x)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, x, alerts_on=["buy"])
+        for m in (dac, thin):
+            ts.enable(_CONF_G, "solana", m, duration="7d", intervals=["1h"])
+        # $1,500 for 750M of a 1B supply: a fill at a $2.0k cap, under twice
+        # the buy -- the $Dacity shape. The reading at the alert ($2.2k)
+        # cannot hold the buy either.
+        rig.trade(w, 1500.0, mint=dac, qty=750_000_000.0, stable=True,
+                  quote_stable="USDC")
+        # The same fill under a reading at $3.5k: the market's base (`.472`),
+        # judged as the market's cap -- it holds the buy. CHANGED (second
+        # review): it was $4.1k, past MARKET_DISAGREE, which the LIVE card
+        # refuses -- the follow-up now counts from what that card printed
+        # (`test_owner_a_followup_was_figure_is_the_mc_its_live_buy_card_
+        # printed`), so the market's base is shown inside the band.
+        reading.update(price_usd=0.0000035, mcap=3_500.0)
+        rig.trade(v, 1500.0, mint=thin, qty=750_000_000.0, stable=True,
+                  quote_stable="USDC")
+        with db.conn() as c:
+            c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
+        rows = {r["mint"]: dict(r) for r in db.due_followups()}
+        d, k = rows.get(dac) or {}, rows.get(thin) or {}
+        t0 = int(time.time())
+        entry = {"entry_price_usd": 0.000002, "entry_mcap_usd": 2_000.0,
+                 "buys": 1, "cost_usd": 1500.0, "entry_ts": t0}
+        check("the multiples: no base under the $Dacity fill, the market's "
+              "above a thin one",
+              (TO._credible_base(entry, [{"ts": t0, "price_usd": 0.0000022}]),
+               TO._credible_base(entry, [{"ts": t0,
+                                          "price_usd": 0.0000035}])[0]),
+              ((None, None), 0.0000035))
+        check("the follow-up stores the same: none, then the market's base",
+              ((d.get("price0"), d.get("mcap0")),
+               round((k.get("price0") or 0) * 1e10), round(k.get("mcap0") or 0)),
+              ((None, None), 35_000, 3_500))
+        now = {"mint": dac, "symbol": "DAC", "supply": 1_000_000_000.0,
+               "price_usd": 0.0000088, "mcap": 8_800.0}
+        fu = alerts.followup_card(d, now, 150.0, verdict=None)
+        check("no move from a fill that is fiction, and said so",
+              ("▲" in fu, "Basis <i>no credible price at the buy</i>" in fu),
+              (False, True))
+        dust = alerts.followup_basis(
+            {"price_usd": 0.0000005, "mcap": 500.0, "supply": 1e9}, 40.0, 1e8)
+        check("a dust-priced fill under $1,000 with a reading as small: none",
+              (dust, TO.credible_entry({"entry_mcap_usd": 400.0})),
+              ((None, None, 0.0000005), False))
+    finally:
+        config.FOLLOWUP_MIN = saved_min
+        rig.restore()
+
+
+def test_owner_a_followup_was_figure_is_the_mc_its_live_buy_card_printed():
+    """Second review of the 2026-10-20 accuracy branch: `followup_basis`
+    counted from the market reading whenever it sat more than BASE_DISAGREE
+    above the fill -- also past MARKET_DISAGREE, where the LIVE buy card
+    refused that reading (`_live_reading`) and printed the fill's cap. A
+    fill at a $10.0k cap under a reading at $25k: the card "📊 MC $10.0k",
+    the follow-up "was $25.0k at the alert" -- a figure on no card. Through
+    the CALL (`app._on_leg` -> `buy_card` and `_schedule` ->
+    `db.schedule_followup`): the follow-up's mcap0 is the MC the card
+    printed, the reading rides as read0, and the gap between them is never
+    a gain (`.472`): a flat source reads no move; a fall under the fill is
+    measured from it. A LATE card keeps the reading (it may have moved)
+    and so does its follow-up -- the figure that card prints as "now"."""
+    import alerts
+    import config
+    import db
+    import enrich
+    from audit import cardkit
+    from services import tracking_service as ts
+    rig = _conf_rig()
+    saved_min = config.FOLLOWUP_MIN
+    config.FOLLOWUP_MIN = 60
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "TEN", "name": "Ten",
+                "supply": 1_000_000_000.0, "chain": "solana",
+                "price_usd": 0.000025, "mcap": 25_000.0}
+    try:
+        enrich.token = token
+        live, late = "FuLive" + "l" * 38, "FuLate" + "t" * 38
+        w, v = _conf_wallet(83), _conf_wallet(84)   # "0" is not base58
+        for x in (w, v):
+            rig.track(x)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, x, alerts_on=["buy"])
+        for m in (live, late):
+            ts.enable(_CONF_G, "solana", m, duration="7d", intervals=["1h"])
+        card = cardkit.visible(_tracked_text(rig.trade(
+            w, 250.0, mint=live, qty=25_000_000.0, stable=True,
+            quote_stable="USDC")))
+        late_card = cardkit.visible(_tracked_text(rig.trade(
+            v, 250.0, mint=late, qty=25_000_000.0, stable=True,
+            quote_stable="USDC", ago=1800)))
+        check("the live card prints the fill's cap alone; the late one the "
+              "reading as now",
+              ("MC $10.0k" in card, "$25.0k" in card,
+               "MC $10.0k · now $25.0k" in late_card), (True, False, True))
+        with db.conn() as c:
+            c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
+        rows = {r["mint"]: dict(r) for r in db.due_followups()}
+        f, g = rows.get(live) or {}, rows.get(late) or {}
+        check("the live follow-up's base is the card's MC, the reading beside",
+              (round(f.get("mcap0") or 0), round((f.get("price0") or 0) * 1e6),
+               round((f.get("read0") or 0) * 1e6)), (10_000, 10, 25))
+        check("the late follow-up's is the reading that card printed as now",
+              round(g.get("mcap0") or 0), 25_000)
+        flat = {"mint": live, "symbol": "TEN", "supply": 1e9,
+                "price_usd": 0.000025, "mcap": 25_000.0}
+        fu = alerts.followup_card(f, flat, 150.0, verdict=None)
+        check("the source flat since the alert: no +150% off the thin fill",
+              ("LATER" in fu.split("\n")[0], "▲" in fu, "Followed" in fu,
+               "was $25.0k" in fu), (True, False, False, False))
+        fell = {**flat, "price_usd": 0.000008, "mcap": 8_000.0}
+        fu = alerts.followup_card(f, fell, 150.0, verdict=None)
+        check("under the fill and the reading: measured from the fill",
+              (fu.split("\n")[0].count("▼ 20%"),
+               "was $10.0k at the alert" in fu,
+               "Followed <b>−$50</b> · on $250" in fu), (1, True, True))
+    finally:
+        config.FOLLOWUP_MIN = saved_min
+        rig.restore()
+
+
+def test_owner_a_confluence_followup_was_figure_is_the_mc_the_card_printed():
+    """Review of the 2026-10-20 accuracy branch: a confluence buy's
+    follow-up stored `mcap0` on the supply on record (`followup_basis` ->
+    `_now_cap`) while `confluence_card` printed `tok["mcap"]` -- an index's
+    cap on a CIRCULATING supply -- so the follow-up's "was $X at the alert"
+    was not the MC on the card it replies to. Through the CALL
+    (`app._on_leg` -> `_confluence` -> `confluence_card` and `_schedule`):
+    one supply, one figure."""
+    import alerts
+    import config
+    import db
+    import enrich
+    from audit import cardkit
+    from services import tracking_service as ts
+    rig = _conf_rig()
+    saved_min = config.FOLLOWUP_MIN
+    config.FOLLOWUP_MIN = 60
+
+    async def token(client, mint, fresh=False):
+        # An index's cap on a circulating 40% of the supply on record.
+        return {"mint": mint, "symbol": "ABC", "name": "Abc",
+                "price_usd": 0.0018, "mcap": 720_000.0,
+                "supply": 1_000_000_000.0, "chain": "solana"}
+    try:
+        enrich.token = token
+        a, b = _conf_wallet(76), _conf_wallet(77)
+        for x in (a, b):
+            rig.track(x)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, x, alerts_on=["buy"])
+        ts.enable(_CONF_G, "solana", _CONF_T, duration="7d", intervals=["1h"])
+        rig.trade(a, 1000.0, qty=555_556.0)
+        rig.trade(b, 1000.0, qty=555_556.0)
+        conf = rig.cards()
+        text = cardkit.visible(conf[0].get("text") or "") if conf else ""
+        check("the confluence card prints the cap on the supply on record",
+              ("MC $1.8M" in text, "$720k" in text), (True, False))
+        with db.conn() as c:
+            c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
+        row = next((dict(r) for r in db.due_followups()
+                    if r["kind"] == "confluence"), {})
+        check("its follow-up stores that same figure",
+              round(row.get("mcap0") or 0), 1_800_000)
+        fu = alerts.followup_card(row, {"mint": _CONF_T, "symbol": "ABC",
+                                        "supply": 1e9, "price_usd": 0.0018,
+                                        "mcap": 720_000.0}, 150.0)
+        check("and says it as the alert's", "was $1.8M at the alert" in fu,
+              True)
+    finally:
+        config.FOLLOWUP_MIN = saved_min
+        rig.restore()
+
+
+def test_owner_a_sol_and_stable_buy_with_no_sol_price_is_unpriced_never_its_stables():
+    """Review of the 2026-10-20 accuracy branch: a buy paid in SOL AND
+    stables with no SOL price read was valued by `flows.value_leg` at its
+    stables alone, basis "stablecoin" -- a FLOOR handed out as the buy.
+    `app._followup_sizes` refused it; every other consumer took it: the
+    card's "2 SOL + 500 USDC ($500)" and its fill (an entry MC a fraction
+    of the real one), the ledger's cost basis (every later sale a phantom
+    profit), the follow-up's base. Through the CALL (`app._on_leg`): the
+    leg is UNPRICED -- said in its units, stored with no cost and no fill
+    price; the follow-up has no dollar size and counts from the reading.
+    A native side under the trade floor is still the fee."""
+    import asyncio
+    import app
+    import config
+    import db
+    import enrich
+    import flows
+    from audit import cardkit
+    from data import store as ds
+    from services import tracking_service as ts
+    check("the rule: a real SOL side with no price leaves the leg unpriced",
+          (flows.value_leg({"sol": 2.0, "usd_quote": 500.0}, None),
+           flows.value_leg({"sol": 2.0, "usd_quote": 500.0}, 150.0),
+           flows.value_leg({"sol": 0.002, "usd_quote": 500.0}, None)),
+          ((None, "native_price_unknown"), (800.0, "sol_price+stablecoin"),
+           (500.0, "stablecoin")))
+    rig = _conf_rig()
+    saved_min = config.FOLLOWUP_MIN
+    config.FOLLOWUP_MIN = 60
+
+    async def no_price(client):
+        return None
+    try:
+        enrich.sol_price = no_price
+        enrich._cache.pop("__sol__", None)
+        w = _conf_wallet(78)
+        rig.track(w)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"])
+        ts.enable(_CONF_G, "solana", _CONF_T, duration="7d", intervals=["1h"])
+        leg = {"sig": "solstab1", "wallet": w, "mint": _CONF_T, "side": "buy",
+               "qty": 444_444.0, "venue": "pumpswap", "ts": int(time.time()),
+               "sol": 2.0, "usd_quote": 500.0, "quote_stable": "USDC"}
+        before = len(rig.posts)
+        asyncio.run(app._on_leg(leg))
+        card = cardkit.visible(_tracked_text(rig.posts[before:]))
+        check("the card: both sides in their units, the dollars unpriced",
+              ("2 SOL + 500 USDC (USD unpriced)" in card, "($500)" in card,
+               "@ $" in card), (True, False, False))
+        row = ds.engine.one("SELECT usd, price_usd, usd_basis FROM trades "
+                            "WHERE tx_hash=?", ("solstab1",)) or {}
+        check("stored with no cost and no fill price, never the $500 floor",
+              (row.get("usd"), row.get("price_usd"), row.get("usd_basis")),
+              (None, None, "sol_price_too_old"))
+        with db.conn() as c:
+            c.execute("UPDATE followups SET due_ts=?", (int(time.time()) - 1,))
+        fu = next((dict(r) for r in db.due_followups()
+                   if r["mint"] == _CONF_T), {})
+        check("the follow-up: no dollar size, counted from the reading",
+              (fu.get("usd_spent"), fu.get("price0")), (None, 0.0018))
+    finally:
+        config.FOLLOWUP_MIN = saved_min
+        rig.restore()
+
+
+def test_owner_a_usdc_buy_carrying_rent_and_a_priority_fee_keeps_its_stables_as_the_cost():
+    """Second review of the 2026-10-20 accuracy branch: the SOL+stable rule
+    in `flows.value_leg` judged the SOL side against MIN_TRADE_SOL (0.003).
+    A leg's `sol` is the fee payer's native change -- the network fee, the
+    ATA rent (0.00204) and the priority fee -- so an ordinary $14,000 USDC
+    first buy carrying 0.003245 SOL with no SOL price read came back
+    UNPRICED: "USD unpriced" on the card and NO cost basis in the ledger,
+    for good. Through the CALLS (`app._on_leg` and `wallet_backfill.write`,
+    the webhook and the history door, with no SOL price): the stables are
+    the cost; a SOL side past `flows.FEE_CEILING_SOL` beside stables is
+    still a payment, and still unpriced without its price."""
+    import asyncio
+    import app
+    import enrich
+    import flows
+    from audit import cardkit
+    from data import store as ds
+    from services import tracking_service as ts
+    from services import wallet_backfill as wb
+    fee = 0.00204 + 0.000005 + 0.0012
+    check("the rule: rent + fee + tip beside stables is the fee, a real SOL "
+          "side is not",
+          (flows.value_leg({"sol": fee, "usd_quote": 14_000.0}, None),
+           flows.value_leg({"sol": 0.05, "usd_quote": 14_000.0}, None),
+           flows.value_leg({"sol": fee}, None)),
+          ((14_000.0, "stablecoin"), (None, "native_price_unknown"),
+           (None, "native_price_unknown")))
+    rig = _conf_rig()
+
+    async def no_price(client):
+        return None
+    try:
+        enrich.sol_price = no_price
+        enrich._cache.pop("__sol__", None)
+        w = _conf_wallet(79)
+        rig.track(w)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"])
+        ts.enable(_CONF_G, "solana", _CONF_T, duration="7d", intervals=["1h"])
+        leg = {"sig": "usdcfee1", "wallet": w, "mint": _CONF_T, "side": "buy",
+               "qty": 7_777_778.0, "venue": "pumpswap", "ts": int(time.time()),
+               "sol": fee, "usd_quote": 14_000.0, "quote_stable": "USDC"}
+        before = len(rig.posts)
+        asyncio.run(app._on_leg(leg))
+        card = cardkit.visible(_tracked_text(rig.posts[before:]))
+        check("the card: the USDC paid, never 'USD unpriced', never the fee",
+              ("14k USDC for" in card, "USD unpriced" in card,
+               "SOL +" in card), (True, False, False))
+        row = ds.engine.one("SELECT usd, usd_basis FROM trades "
+                            "WHERE tx_hash=?", ("usdcfee1",)) or {}
+        check("the webhook stores the stables as the cost",
+              (row.get("usd"), row.get("usd_basis")), (14_000.0, "stablecoin"))
+        wb.write("solana", w, {"legs": [{**leg, "sig": "usdcfee2"}]},
+                 source="test", prices={})
+        row = ds.engine.one("SELECT usd, usd_basis FROM trades "
+                            "WHERE tx_hash=?", ("usdcfee2",)) or {}
+        check("the history door, with no hourly price at that time, the same",
+              (row.get("usd"), row.get("usd_basis")), (14_000.0, "stablecoin"))
+    finally:
+        rig.restore()
+
+
+def test_owner_a_watch_buy_with_no_sol_price_is_unsized_never_its_stables_or_zero():
+    """Second review of the 2026-10-20 accuracy branch, the sibling CLAUDE.md
+    calls half a fix: `audit.watch._leg_usd` sized a buy as `sol *
+    (sol_price or 0) + stables`. With no SOL price read, a SOL+stable buy
+    came back (its stables, known) -- a floor taken as the size the alert
+    gates and prints -- and a pure-SOL buy (0.0, known): a KNOWN zero under
+    the size floor, dropped. Through the JUDGE (`watch.judge`, the size it
+    hands on, as `test_a_wallet_passed_over_once_is_not_silenced_forever`
+    reads it): a real SOL side with no price is valued from the token side,
+    else unsized; a USDC buy's rent and priority fee are still the fee
+    (`FEE_CEILING_SOL`, one pair of numbers with `flows`)."""
+    import asyncio
+    import inspect
+    import re
+    import flows
+    from audit import watch
+    # By the SOURCE, never `is`: an earlier test reloading `audit.watch` in
+    # the same process made two equal floats different objects (passed
+    # alone, failed in its shard). `flows` defines neither number itself.
+    own = re.findall(r"^(MIN_TRADE_SOL|FEE_CEILING_SOL)\s*=",
+                     inspect.getsource(flows), re.M)
+    check("one pair of numbers for the judge and the tracked valuation",
+          (own, flows.MIN_TRADE_SOL == watch.MIN_TRADE_SOL,
+           flows.FEE_CEILING_SOL == watch.FEE_CEILING_SOL), ([], True, True))
+    asked, snap = [], {}
+
+    async def snapshot(client, mint):
+        return snap
+    was = (watch._relook, watch._db, watch._save, watch.flags.is_quiet,
+           watch._token_snapshot)
+    try:
+        # `ts` too: main's watchlist lane gave `_relook` the buy's chain
+        # time (`judge` passes leg["ts"]); the stub takes it (wf/integrate-3).
+        watch._relook = lambda rec, usd, sized, ts=None: (
+            asked.append((usd, sized)), False)[1]
+        watch._save = lambda force=True: None
+        watch.flags.is_quiet = lambda w: False
+        watch._token_snapshot = snapshot
+
+        def size(sol, stables, sol_price=None):
+            watch._db = {"tokens": {
+                "M": {"chain": "solana", "symbol": "M", "chats": {},
+                      "lookups": [], "alerted": {"w": {
+                          "labels": [], "claimed": False,
+                          "passAt": 0, "at": 0}}}}}
+            leg = {"wallet": "w", "mint": "M", "qty": 1_000_000.0,
+                   "sol": sol, "usd": stables, "unpriced": False, "sig": "s",
+                   "ts": 1700}
+            asyncio.run(watch.judge(None, leg, sol_price))
+            return asked[-1] if asked else None
+        check("no SOL price, no token price: unsized, never a known size",
+              (size(30.0, 0.0), size(2.0, 500.0)),
+              ((0.0, False), (500.0, False)))
+        snap = {"price": 0.004}
+        check("no SOL price: valued from the token side",
+              (size(30.0, 0.0), size(2.0, 500.0)),
+              ((4_000.0, True), (4_000.0, True)))
+        snap = {}
+        check("a USDC buy's rent and priority fee are the fee; a priced SOL "
+              "side is the payment",
+              (size(0.00204 + 0.000005 + 0.0012, 14_000.0),
+               size(2.0, 500.0, 150.0)),
+              ((14_000.0, True), (800.0, True)))
+    finally:
+        (watch._relook, watch._db, watch._save, watch.flags.is_quiet,
+         watch._token_snapshot) = was
+    check("the doubles are put back", watch._relook is was[0], True)
+
+
+def test_owner_usd1_and_cash_are_dollars_in_every_stablecoin_list():
+    """Review of the 2026-10-20 accuracy branch: USD1 joined the webhook's
+    lists but `providers.solscan.STABLES` lacked it, and Phantom's CASH was
+    in none -- a swap quoted in either was two unpriced token legs on the
+    Solscan history path (and a CASH swap the same on the webhook) while
+    the other path priced it. Every list carries both now; CASH by ADDRESS
+    only (a memecoin called CASH is no dollar). Through the readers: the
+    webhook's `flows.legs`, Solscan's `normalise`, Zerion's `_side_of`,
+    the ledger's `_cash_like`, the portfolio's stable sum."""
+    import asyncio
+    import config
+    import flows
+    from audit import solana as asol
+    from audit import watch
+    from providers import solscan, zerion
+    from services import wallet_ledger as WL
+    USD1 = "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB"
+    CASH = "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH"
+    W, TOK = "Cash" + "w" * 40, "Cash" + "t" * 40
+    lists = {"watch.STABLE_MINTS": watch.STABLE_MINTS,
+             "config.QUOTE_MINTS": config.QUOTE_MINTS,
+             "flows.STABLE_SYMBOLS": flows.STABLE_SYMBOLS,
+             "solscan.STABLES": solscan.STABLES,
+             "wallet_ledger.CASH_MINTS": WL.CASH_MINTS}
+    check("both mints in every by-address list",
+          {k: (USD1 in v, CASH in v) for k, v in lists.items()},
+          {k: (True, True) for k in lists})
+    check("CASH never by symbol: a memecoin's name",
+          ("CASH" in WL.CASH_SYMBOLS, "CASH" in asol.STABLES,
+           "CASH" in zerion.STABLES), (False, False, False))
+    buy = {"signature": "C1", "timestamp": 100, "source": "JUPITER",
+           "type": "SWAP", "feePayer": W, "slot": 5,
+           "accountData": [{"account": W, "nativeBalanceChange": -5000,
+                            "tokenBalanceChanges": []}],
+           "tokenTransfers": [
+               {"mint": CASH, "tokenAmount": 300, "fromUserAccount": W,
+                "toUserAccount": "POOL"},
+               {"mint": TOK, "tokenAmount": 1_000_000,
+                "fromUserAccount": "POOL", "toUserAccount": W}],
+           "nativeTransfers": []}
+    check("the webhook: one priced buy, paid in CASH",
+          [(lg["side"], lg["mint"], lg["unpriced"], lg["usd_quote"],
+            lg["quote_stable"]) for lg in flows.legs(buy, {W})],
+          [("buy", TOK, False, 300.0, "CASH")])
+    for q in (USD1, CASH):
+        got = solscan.normalise(W, [{
+            "trans_id": "s" + q[:4], "block_time": 100,
+            "routers": {"token1": q, "amount1": 300_000_000,
+                        "token1_decimals": 6, "token2": TOK,
+                        "amount2": 1_000_000_000_000, "token2_decimals": 6}}],
+            [])["legs"]
+        check(f"Solscan: a {q[:4]}-paid swap is one priced buy",
+              [(lg["side"], lg["mint"], lg["unpriced"], lg["usd_quote"])
+               for lg in got], [("buy", TOK, False, 300.0)])
+    sid = zerion.CHAIN_IDS.get("solana")
+    check("Zerion: CASH is a dollar on Solana by its mint, never by its name",
+          (zerion._side_of("solana", {"fungible_info": {
+              "symbol": "CASH", "implementations": [
+                  {"chain_id": sid, "address": CASH}]}}),
+           zerion._side_of("solana", {"fungible_info": {
+               "symbol": "CASH", "implementations": [
+                   {"chain_id": sid, "address": TOK}]}})),
+          ("stable", "token"))
+    check("the ledger: a CASH balance is cash, a token named CASH is not",
+          (WL._cash_like(CASH, "CASH"), WL._cash_like(TOK, "CASH")),
+          ("a dollar stablecoin", None))
+
+    class H:
+        async def search_fungible(self, owner):
+            def it(mint, sym, usd):
+                return {"id": mint, "token_info": {
+                    "symbol": sym, "balance": 1_000_000, "decimals": 6,
+                    "price_info": {"total_price": usd,
+                                   "price_per_token": usd}}}
+            return {"items": [it(CASH, "CASH", 100.0), it(TOK, "CASH", 5000.0),
+                              it(USD1, "USD1", 50.0)]}
+    port = asyncio.run(asol.SolanaAdapter(H()).portfolio(W))
+    check("the portfolio's stables: CASH by its mint, USD1 by its name",
+          port.get("stableUsd"), 150.0)
+
+
+def test_owner_a_token_2022_fee_buy_records_what_the_wallet_got_not_the_gross_transfer():
+    """Review of the 2026-10-20 accuracy branch: a leg's token quantity was
+    the GROSS transfer amount. A Token-2022 mint with a transfer fee
+    withholds the fee in the RECIPIENT's account: the buyer's balance rose
+    by the amount less the fee while the transfer still said the amount, so
+    the buy recorded more tokens than the wallet got -- a fill price and an
+    entry MC under the real ones, a ledger bag the chain never held. The
+    payment was already read where the wallet ended up; now the token is
+    too, in the tracked parser (`flows.read`, the webhook's) and its
+    sibling, the watch's buyer sizing (`audit.watch.buys`). A payload with
+    no balance change for the token keeps the transfer sum."""
+    import flows
+    from audit import watch
+    W, TOK = "Fee22" + "w" * 39, "Fee22" + "t" * 39
+    USDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    tx = {"signature": "T22", "timestamp": 100, "source": "RAYDIUM",
+          "type": "SWAP", "feePayer": W, "slot": 7,
+          "accountData": [{"account": W, "nativeBalanceChange": -5000,
+                           "tokenBalanceChanges": [
+                               {"userAccount": W, "mint": USDC,
+                                "rawTokenAmount": {"tokenAmount": "-100000000",
+                                                   "decimals": 6}},
+                               {"userAccount": W, "mint": TOK,
+                                "rawTokenAmount": {
+                                    "tokenAmount": "950000000000",
+                                    "decimals": 6}}]}],
+          "tokenTransfers": [
+              {"mint": USDC, "tokenAmount": 100, "fromUserAccount": W,
+               "toUserAccount": "POOL"},
+              {"mint": TOK, "tokenAmount": 1_000_000,
+               "fromUserAccount": "POOL", "toUserAccount": W}],
+          "nativeTransfers": []}
+    legs = flows.read(tx, {W})["legs"]
+    leg = legs[0] if legs else {}
+    usd = flows.value_leg(leg, 150.0)[0] if leg else None
+    check("the buy is what arrived: 950k (a 5% fee withheld), at its price",
+          (leg.get("side"), leg.get("qty"), usd,
+           round((usd or 0) / (leg.get("qty") or 1) * 1e9)),
+          ("buy", 950_000.0, 100.0, 105_263))
+    trimmed = {**tx, "accountData": [{"account": W,
+                                      "nativeBalanceChange": -5000,
+                                      "tokenBalanceChanges": [
+                                          tx["accountData"][0][
+                                              "tokenBalanceChanges"][0]]}]}
+    check("no balance change for the token: the transfer sum, as before",
+          [lg["qty"] for lg in flows.read(trimmed, {W})["legs"]], [1_000_000.0])
+    check("the watch's buyer sizing reads the same 950k",
+          [b["qty"] for b in watch.buys(tx, {TOK})], [950_000.0])
+
+
+def test_owner_a_trades_recorded_cap_is_never_a_reading_its_fill_disagrees_with():
+    """Review of the 2026-10-20 accuracy branch: `_record_leg` stored the
+    in-process market cache's last reading -- up to LEG_MARKET_MAX_AGE (15
+    minutes) old -- as the trade's RECORDED cap, a measurement AT the
+    trade. A buy at 5x the reading's price got the reading's cap: the
+    wallet page's entry MC, the tracked entry's cap (and the credibility
+    floor that reads it) and the supply the ledger infers from recorded
+    caps all 5x low. Through the CALL (`app._record_leg`): the cap is kept
+    only while the reading's price is within LEG_MARKET_PRICE_TOL of the
+    fill (the ledger derives the rest, labelled derived); liquidity and the
+    reading's time are kept either way; nothing is fetched."""
+    import app
+    import enrich
+    from audit import market as amarket
+    from data import store as ds
+    _fresh_store()
+    W, M = "LegMkt" + "w" * 38, "LegMkt" + "m" * 38
+    saved = (amarket._cache.get(M), enrich._cache.get("__sol__"))
+    try:
+        enrich._cache["__sol__"] = (time.time(), {"p": 150.0})
+        amarket._cache[M] = (time.time() - 600, {
+            "priceUsd": 0.00002, "marketCap": 20_000.0,
+            "liquidityUsd": 9_000.0})
+        now = int(time.time())
+        # 1 SOL ($150) for 1.5M: a fill at $0.0001, 5x the reading's price.
+        app._record_leg({"sig": "lm1", "wallet": W, "mint": M, "side": "buy",
+                         "qty": 1_500_000.0, "sol": 1.0, "ts": now,
+                         "venue": "pumpswap"})
+        # 1 SOL for 7.4M: $0.0000203, within 10% of it.
+        app._record_leg({"sig": "lm2", "wallet": W, "mint": M, "side": "buy",
+                         "qty": 7_400_000.0, "sol": 1.0, "ts": now + 1,
+                         "venue": "pumpswap"})
+        rows = {r["tx_hash"]: r for r in ds.engine.query(
+            "SELECT tx_hash, mcap_usd, liq_usd, usd FROM trades "
+            "WHERE wallet=?", (W,)) or []}
+        a, b = rows.get("lm1") or {}, rows.get("lm2") or {}
+        check("a fill 5x off the reading: no recorded cap, the rest kept",
+              (a.get("usd"), a.get("mcap_usd"), a.get("liq_usd")),
+              (150.0, None, 9_000.0))
+        check("a fill the reading describes keeps its cap",
+              b.get("mcap_usd"), 20_000.0)
+    finally:
+        if saved[0] is None:
+            amarket._cache.pop(M, None)
+        else:
+            amarket._cache[M] = saved[0]
+        if saved[1] is None:
+            enrich._cache.pop("__sol__", None)
+        else:
+            enrich._cache["__sol__"] = saved[1]
+
+
+def test_owner_a_sale_the_chain_says_left_nothing_never_reads_kept_half():
+    """Review of the 2026-10-20 accuracy branch: a sale after which the
+    chain READ no balance at all, while the ledger's bag was not flat (it
+    missed part of the bag leaving), printed "SELL 50% · ✊ Kept 50%" -- the
+    ledger's leftover beside a wallet holding nothing. Through the CALL
+    (`app._on_leg` -> `trackprefs.position_change` -> `alerts.sell_card`):
+    what is kept is the chain's to say -- "Holds none now". A balance that
+    could not be read still says the ledger's share kept.
+
+    CHANGED (second review): the headline kept the ledger's "SELL 50%" over
+    "✊ Holds none now" -- two incompatible figures for one sale. It prints
+    no share now ("SELL"); the ledger's 50% stays on the record only."""
+    import json
+    import os
+    import enrich
+    from audit import cardkit
+    from data import store as ds
+    rig = _conf_rig()
+    strict = os.environ.get("CARDKIT_STRICT")
+    os.environ["CARDKIT_STRICT"] = "1"
+    held = {"q": 0.0}
+
+    async def holdings(client, wallet, mint, slot=None):
+        return held["q"]
+    try:
+        enrich.holdings = holdings
+        a, b = _conf_wallet(79), _conf_wallet(89)
+        for x in (a, b):
+            rig.track(x)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, x, alerts_on=["buy", "sell",
+                                                                    "exit"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        s = cardkit.visible(_tracked_text(rig.trade(a, 900.0, side="sell",
+                                                    qty=500.0)))
+        head = s.split("\n")[0]
+        check("the chain holds none: never 'Kept 50%', no share on the headline",
+              (head.startswith("🔴 SELL "), "%" in head,
+               "✊ Holds none now" in s, "Kept 50%" in s),
+              (True, False, True, False))
+        rec = ds.engine.one("SELECT detail FROM tracked_alerts WHERE wallet=? "
+                            "AND kind<>'buy' ORDER BY id DESC", (a,)) or {}
+        detail = rec.get("detail")
+        detail = json.loads(detail) if isinstance(detail, str) else detail
+        check("the ledger's share stays on the record",
+              (detail or {}).get("share"), 0.5)
+        held["q"] = None
+        rig.trade(b, 1000.0, qty=1000.0, mint="Second" + "t" * 38)
+        u = cardkit.visible(_tracked_text(rig.trade(
+            b, 900.0, side="sell", qty=500.0, mint="Second" + "t" * 38)))
+        check("a balance nobody read: the ledger's share kept, as before",
+              ("✊ Kept 50%" in u, "Holds none" in u), (True, False))
+    finally:
+        if strict is None:
+            os.environ.pop("CARDKIT_STRICT", None)
+        else:
+            os.environ["CARDKIT_STRICT"] = strict
+        rig.restore()
+
+
+def test_owner_a_moved_out_card_never_prices_a_bigger_holding_at_the_ledger_bags_cost():
+    """Review of the 2026-10-20 accuracy branch: the chain held MORE before
+    a move than the ledger's bag (tokens from before tracking), and the
+    transfer card printed the ledger's cost out -- its WHOLE bag's -- as
+    the moved part's: "MOVED OUT 40% · Cost $1.1k" for 1,000 of 2,500
+    tokens whose other 1,500 have no cost on record. Through the CALL
+    (`alerts.deliver_transfer`, the live feed's and the catch-up's one
+    delivery): "Cost partly not on record", the ledger's figure kept on the
+    record apart (and still sizing the bar); a chain the ledger accounts
+    for keeps its cost."""
+    import asyncio
+    import os
+    import time as _t
+    import alerts
+    import enrich
+    _fresh_store()
+    now = int(_t.time())
+    W, M = "MovBig" + "w" * 38, "MovBig" + "m" * 38
+    sent: list = []
+
+    async def token(client, mint, fresh=False):
+        return {"mint": mint, "symbol": "ABC", "price_usd": 0.0018,
+                "mcap": 1_800_000.0, "supply": 1e9}
+
+    async def deliver(client, text, mint, recips, **kw):
+        sent.append((text, (kw.get("record") or {}).get("detail") or {},
+                     (kw.get("signals") or {}).get("transfer_out") or {}))
+        return []
+    before = {"qty": 1000.0, "cost_usd": 1100.0, "priced_qty": 1000.0,
+              "realised_usd": 0.0, "opened_ts": now - 3600}
+    flat = {"qty": 0.0, "cost_usd": 0.0, "priced_qty": 0.0}
+    saved = (enrich.token, alerts.deliver, os.environ.get("CARDKIT_STRICT"))
+    os.environ["CARDKIT_STRICT"] = "1"
+    try:
+        enrich.token, alerts.deliver = token, deliver
+        for i, held, share in ((1, 1500.0, 0.4), (2, 0.0, 1.0)):
+            asyncio.run(alerts.deliver_transfer(
+                None, wallet=W, mint=M, sig=f"mb{i}", qty=1000.0, share=share,
+                before=before, after=flat, held=held, counterparty=None,
+                recips=[{}]))
+    finally:
+        enrich.token, alerts.deliver = saved[0], saved[1]
+        if saved[2] is None:
+            os.environ.pop("CARDKIT_STRICT", None)
+        else:
+            os.environ["CARDKIT_STRICT"] = saved[2]
+    (big, bd, bs), (whole, wd, _ws) = sent
+    check("a bigger holding: partly not on record, never the bag's $1.1k",
+          ("Cost <i>partly not on record</i>" in big, "$1.1k" in big,
+           bd.get("cost_out"), bd.get("cost_partial"), bd.get("ledger_cost_out"),
+           bs.get("usd")),
+          (True, False, None, True, 1100.0, 1100.0))
+    check("a chain the ledger accounts for keeps its cost",
+          ("📊 Cost $1.1k" in whole, wd.get("cost_partial")), (True, None))
+
+
+def test_owner_a_sale_from_a_bigger_holding_never_says_its_multiple_on_the_ledger_bags_cost():
+    """Second review of the 2026-10-20 accuracy branch: the transfer card
+    said "Cost partly not on record" for a move out of a holding bigger
+    than the ledger's bag, while a SALE out of the same holding still said
+    "💸 Realised +$800 · 1.8x on $1.0k cost" -- the ledger's whole bag as
+    the sold part's cost. ONE rule (`alerts._holding_bigger`) through the
+    CALL (`app._on_leg` -> `sell_card` / `trade_record`): the ledger's
+    realised stays (the figure every surface shows) beside "cost partly not
+    on record", flagged on the record; a holding the ledger accounts for
+    keeps "Nx on $Y cost". The catch-up reads the balance only when no
+    later row of the pair is recorded, so a recorded buy after a move can
+    never pass for tokens from before tracking."""
+    import inspect
+    import json
+    import os
+    import alerts
+    import enrich
+    from audit import cardkit
+    from data import store as ds
+    from services import tracked_outcomes as TO
+    check("the catch-up's balance is the post-event one or unread",
+          ("if bag.get(\"last\") else None" in inspect.getsource(
+              TO._catch_up_transfer), alerts._holding_bigger(None, 1000.0,
+                                                              1000.0)),
+          (True, False))
+    rig = _conf_rig()
+    strict = os.environ.get("CARDKIT_STRICT")
+    os.environ["CARDKIT_STRICT"] = "1"
+    big, fit = "BigHld" + "b" * 38, "FitHld" + "f" * 38
+    held = {big: 1000.0, fit: 1000.0}
+
+    async def holdings(client, wallet, mint, slot=None):
+        return held.get(mint)
+    try:
+        enrich.holdings = holdings
+        w = _conf_wallet(85)
+        rig.track(w)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, w,
+                               alerts_on=["buy", "sell", "exit"])
+        rig.trade(w, 1000.0, qty=1000.0, mint=big)
+        rig.trade(w, 1000.0, qty=1000.0, mint=fit)
+        # 1,500 more arrived that the ledger never saw (a transfer in).
+        held.update({big: 1500.0, fit: 500.0})
+        s = cardkit.visible(_tracked_text(rig.trade(
+            w, 1800.0, side="sell", qty=1000.0, mint=big)))
+        check("a sale out of a holding of 2,500 the ledger saw 1,000 of",
+              ("💸 Realised +$800 · cost partly not on record" in s,
+               "on $1.0k cost" in s, "1.8x" in s), (True, False, False))
+        rec = ds.engine.one("SELECT detail FROM tracked_alerts WHERE wallet=? "
+                            "AND token=? AND kind<>'buy' ORDER BY id DESC",
+                            (w, big)) or {}
+        d = rec.get("detail")
+        d = json.loads(d) if isinstance(d, str) else (d or {})
+        check("the record keeps the ledger's figures, flagged",
+              (d.get("cost_partial"), d.get("realised"), d.get("cost_out")),
+              (True, 800.0, 1000.0))
+        f = cardkit.visible(_tracked_text(rig.trade(
+            w, 900.0, side="sell", qty=500.0, mint=fit)))
+        check("a holding the ledger accounts for keeps its multiple on cost",
+              ("1.8x on $500 cost" in f, "partly" in f), (True, False))
+    finally:
+        if strict is None:
+            os.environ.pop("CARDKIT_STRICT", None)
+        else:
+            os.environ["CARDKIT_STRICT"] = strict
+        rig.restore()
 
 
 def test_every_tracked_card_is_a_glance_not_a_report():
@@ -86168,7 +87556,9 @@ def test_owner_watchlist_an_unread_sol_price_is_unsized_never_zero():
         asyncio.run(enrich.sol_price(None))
         check("a failure is not asked again inside the negative cache",
               len(rpc_calls), n)
-        enrich._cache["__sol__"] = (_t.time() - enrich.SOL_STALE_OK - 5,
+        # SOL_PRICE_USABLE: the accuracy lane's one bound, which the merge
+        # (wf/integrate-3) made this test's SOL_STALE_OK too.
+        enrich._cache["__sol__"] = (_t.time() - enrich.SOL_PRICE_USABLE - 5,
                                     {"p": 150.0})
         enrich._cache.pop("__sol_fail__", None)
         check("past the stale bound a failure is None (unknown), never 0",

@@ -504,6 +504,13 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
     # EXIT is a claim this card cannot make.
     chain_holds = (held > max(qty, b_qty) * EXIT_DUST) if held_known else None
     out["ledger_flat"] = flat
+    # The chain READ and holds nothing after this sale while the ledger's
+    # bag is not flat: the ledger missed part of the bag leaving (or the
+    # balance was read after a later sale). The share stays the ledger's (the
+    # record and the large-change gate); the card's headline prints NO share
+    # and what is KEPT is the chain's to say (`alerts.sell_card`: "SELL" over
+    # "Holds none now" -- never "SELL 50%" beside it, the second review).
+    out["chain_holds"] = chain_holds
     if flat and chain_holds is False:
         out["share"] = 1.0
     elif held > 0:

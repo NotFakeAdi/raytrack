@@ -2661,13 +2661,17 @@ def canonical_holdings(book: dict, balances: list, meta: dict, *,
 # reads as a gap in evidence where there is none to have. Symbols as well as
 # mints, because EVM stables differ per chain; a spoofed "USDC" is worth ~0
 # and costs nothing to label this way.
+#: By mint first: Solana's dollar coins by address -- USD1 and Phantom's
+#: CASH too (review of the 2026-10-20 accuracy branch: neither was in any
+#: stablecoin list, so a USD1 / CASH balance read as a holding of unknown
+#: cost). CASH is by ADDRESS only, never in CASH_SYMBOLS: "CASH" is a
+#: common token name on every EVM chain, where no dollar carries it, and
+#: by the dollar prefixes below it would have read "wrapped ASH".
 CASH_MINTS = {"So11111111111111111111111111111111111111112": "wrapped SOL",
-              # Phantom's CASH (the $FTR report: the buy was paid in it). By
-              # MINT, never by its ticker: "CASH" is a common memecoin name,
-              # and a symbol match would call a real token's cost "not
-              # applicable". `audit.watch.STABLE_MINTS` prices it at $1.
-              "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH":
-                  "a dollar stablecoin"}
+              "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "a dollar stablecoin",
+              "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "a dollar stablecoin",
+              "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "a dollar stablecoin",
+              "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": "a dollar stablecoin"}
 CASH_SYMBOLS = {"USDC", "USDT", "DAI", "USDE", "PYUSD", "FDUSD", "USDS",
                 "USD1", "BUSD", "USDC.E", "USDBC", "WSOL", "WETH", "WBNB"}
 

@@ -46,6 +46,14 @@ one entry per token, up to 30, no pair budget, and it agreed with DexScreener
 on BONK to within 0.05%. That is the one to reach for, bearing in mind it is a
 different index from the one the cards read first.
 
+**`enrich.token`'s Jupiter half is a SEARCH.** Only the entry whose `id`
+is the mint is read (it took `data[0]`, whatever token it was); the
+DexScreener half keeps base-token pools only. **A failed SOL price read
+never replaces a good one** (`enrich.sol_price`): it answers the last good
+price while usable (`SOL_PRICE_USABLE` = `app.LEG_PRICE_MAX_AGE`) and is
+not re-asked for `SOL_RETRY_S`. Caching the failure as 0.0 stored every
+tracked leg for 15 minutes with no cost basis, for good.
+
 ### A scan's entry price (`.189`)
 
 Candles first (`audit/prices.entry_prices`: the deepest pool, then the

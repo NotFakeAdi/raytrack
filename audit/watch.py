@@ -72,6 +72,17 @@ WSOL = "So11111111111111111111111111111111111111112"
 STABLE_MINTS = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": 1.0,   # USDC
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": 1.0,   # USDT
+    # World Liberty Financial's USD1: the quote of LetsBonk / Raydium's USD1
+    # pairs. Missing, a USD1-paid buy was token-for-token -- unpriced, and a
+    # SELL of the USD1 stored beside it (review of the owner's 2026-10-20
+    # "not accuracy in market cap bought, sold"). Also in config.QUOTE_MINTS.
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": 1.0,   # USD1
+    # Phantom's CASH (Bridge / Stripe Open Issuance), the dollar of Phantom
+    # Cash accounts and swaps -- the same hole as USD1 (review of the
+    # 2026-10-20 accuracy branch). Every stablecoin list carries both:
+    # STABLE_SYMBOLS below (flows imports it), config.QUOTE_MINTS,
+    # wallet_ledger.CASH_*, audit.solana.STABLE_MINTS, providers.solscan.
+    # STABLES, providers.zerion.STABLE_ADDRESSES.
     "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": 1.0,   # CASH
 }
 # How a card names each one. Beside the table it describes, so a stable
@@ -80,8 +91,31 @@ STABLE_MINTS = {
 STABLE_SYMBOLS = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "USD1",
     "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": "CASH",
 }
+
+# When a buy's native side is a PAYMENT, not the fee. Defined here because
+# `flows` imports this module (flows.MIN_TRADE_SOL / flows.FEE_CEILING_SOL are
+# these two): the watch judge (`_leg_usd`) and the tracked valuation
+# (`flows.value_leg`) decide that one fact by one pair of numbers.
+#
+# Below MIN_TRADE_SOL a "payment" is the network fee and the rent for an
+# associated token account (0.00204 SOL), not a purchase. A claim that creates
+# an ATA spends real lamports and would otherwise be recorded as a buy of
+# whatever it claimed -- at a cost basis of about thirty cents, which then
+# reads as a 1000x when the token is sold.
+MIN_TRADE_SOL = 0.003
+# A leg paid in STABLES still carries the fee payer's own lamports: the network
+# fee, the ATA rent (0.00204 SOL), a priority fee or a Jito tip, and a pump.fun
+# volume account -- together up to about 0.015 SOL on a bot's "turbo" setting.
+# That is not a SOL payment beside the stables. The second review of the
+# 2026-10-20 accuracy branch: judged against MIN_TRADE_SOL, a $14,000 USDC
+# first buy carrying 0.003244 SOL (rent + base fee + a 0.0012 priority fee)
+# with no SOL price read was UNPRICED -- "USD unpriced" on the card and NO
+# cost basis in the ledger, for good. Read only for a leg that also paid in
+# stables; a pure-SOL leg's SOL IS the payment.
+FEE_CEILING_SOL = 0.02
 
 # What the size floor turned away and could not price. Reported through
 # `lookup_health`, because a buy nobody could size is a buy nobody looked at,
@@ -1929,6 +1963,14 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
         # and that residue was announced as a $3.9k buy of nothing.
         if qty <= 1e-9 * _gross:
             continue
+        # What the wallet GOT is its balance change, when the payload weighed
+        # it: a Token-2022 mint with a transfer fee withholds the fee in the
+        # recipient's account, so the transfer says more than arrived. The
+        # same rule as `flows._ended_up` (the tracked path; flows imports
+        # this module, so it is not imported here).
+        got_net = balances.get((wallet, mint)) if weighed else None
+        if got_net and got_net > 0:
+            qty = got_net
         spent = -native.get(wallet, 0.0)
         paid_usd, unpriced = 0.0, False
         if wallet == payer:
@@ -1992,6 +2034,15 @@ async def _leg_usd(client, leg: dict, sol_price: float) -> tuple[float, bool]:
     caller lets it through to the enrichment budget, and the card says the size
     is unknown rather than printing a zero.
 
+    A real SOL side with no SOL price read is UNPRICED too, never a known
+    figure: `sol * 0` returned a SOL+stable buy at its stables (a floor taken
+    as the size) and a pure-SOL buy at a KNOWN $0.00 -- under the size floor,
+    dropped. The second review of the 2026-10-20 accuracy branch (the
+    sibling of `flows.value_leg`'s rule, by the same two numbers: a native
+    side under FEE_CEILING_SOL beside stables is the fee, under MIN_TRADE_SOL
+    alone the fee). It is valued from the token side like a third-token
+    payment; failing that, unknown, its stables only a floor (`_hold`).
+
     **An unread SOL price is not a free buy** (the 2026-10-21 watchlist
     audit). `enrich.sol_price` answered 0.0 for two minutes after any failed
     read -- a quota refusal included -- and a SOL-paid leg was then valued at
@@ -2002,7 +2053,11 @@ async def _leg_usd(client, leg: dict, sol_price: float) -> tuple[float, bool]:
     """
     sol = float(leg.get("sol") or 0.0)
     stable = float(leg.get("usd") or 0.0)
-    sol_unread = sol > 0 and not sol_price
+    # ONE decider for "the SOL side is an unread PAYMENT" (wf/integrate-3:
+    # the watchlist lane read any SOL > 0, the accuracy lane only a side
+    # past the fee). The fee, rent and a tip are no payment priced or not.
+    sol_unread = not (sol_price and sol_price > 0) and sol >= (
+        FEE_CEILING_SOL if stable > 0 else MIN_TRADE_SOL)
     if sol_unread:
         funnel("sol_price_unread", leg.get("mint"))
         usd = stable

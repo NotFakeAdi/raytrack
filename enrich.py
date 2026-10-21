@@ -1,4 +1,5 @@
 """Token metadata, price, holdings and trade links, via Helius."""
+import asyncio
 import time, httpx
 from config import HELIUS_KEY
 
@@ -67,16 +68,35 @@ async def _rpc(client: httpx.AsyncClient, method: str, params):
     raise HQ.QuotaExhausted(last)
 
 
-#: A failed SOL-price read is not asked again for this long (a short negative
-#: cache, so a used-up allowance is not hammered once per buy) ...
-SOL_FAIL_TTL = 20
-#: ... and while it lasts the last GOOD price answers, if it is no older
-#: than this. Past it the answer is None: unknown, never a stale guess.
-SOL_STALE_OK = 600
+#: A SOL price read this recently still values a trade -- the ledger's rule
+#: (`app.LEG_PRICE_MAX_AGE` is this number) and, on a failed read, the card's
+#: and the watch judge's. ONE number: the watchlist lane held a failure's
+#: fallback to 600 s (`SOL_STALE_OK`) while the accuracy lane tied it to the
+#: ledger's 1800 s; merged (wf/integrate-3) they are this one, so a card and
+#: the ledger value a leg alike.
+SOL_PRICE_USABLE = 1800
+
+#: After a failed SOL price read, the next is not asked for this long: a
+#: Helius outage (or a used-up allowance) must not cost every webhook leg a
+#: 20-second timeout. TTL, not less: the old code cached a failure as 0.0
+#: for TTL, and a shorter backoff re-asked a failing Helius four times as
+#: often on the webhook path (second review of the 2026-10-20 accuracy
+#: branch). The failure itself is remembered apart, `_cache["__sol_fail__"]`.
+SOL_RETRY_S = TTL
+
+#: The ONE SOL price read in flight, per event loop: every leg that arrives
+#: while it runs (up to its 20-second timeout) waits for it instead of
+#: starting its own Helius RPC (the same review). Removed when it finishes.
+_sol_inflight: dict = {}
 
 
-def _sol_fallback(hit, now: float) -> float | None:
-    if hit and (hit[1] or {}).get("p") and now - hit[0] <= SOL_STALE_OK:
+def _last_sol_price(now: float | None = None) -> float | None:
+    """The last GOOD SOL price while it is still usable, else None --
+    unread, never a stale number passed off as today's, and never 0.0: a
+    caller that multiplied by 0.0 valued a SOL-paid buy at a known $0."""
+    hit = _cache.get("__sol__")
+    now = time.time() if now is None else now
+    if hit and (hit[1] or {}).get("p") and now - hit[0] <= SOL_PRICE_USABLE:
         return hit[1]["p"]
     return None
 
@@ -87,20 +107,43 @@ async def sol_price(client: httpx.AsyncClient) -> float | None:
     A failed read used to be CACHED as 0.0 for two minutes -- over a good
     price -- and every caller multiplied by it: a watched SOL-paid buy was
     then a known $0 and dropped under the size floor in silence (the
-    2026-10-21 watchlist audit; a quota refusal from `_rpc` was enough).
+    2026-10-21 watchlist audit; a quota refusal from `_rpc` was enough),
+    and a tracked card said "(USD unpriced)" while every leg
+    `app._record_leg` stored for the next 15 minutes went in with no cost
+    basis -- every later sale of those bags "Realised unknown" (review of
+    the owner's 2026-10-20 "not accuracy in ... bought, sold").
+
     Now `__sol__` only ever holds a price that was READ (its timestamp is
-    when, which `app._record_leg` relies on), a failure is remembered apart
-    (`__sol_fail__`, SOL_FAIL_TTL), and the answer to a failure is the last
-    good price if it is recent, else None. Every caller treats a falsy
-    price as unread.
+    when, which `app._record_leg` relies on); a failure is remembered apart
+    (`__sol_fail__`, SOL_RETRY_S) and answers the last good price while it
+    is usable (SOL_PRICE_USABLE, the ledger's own bound), else None. Every
+    caller treats a falsy price as unread. One read at a time
+    (`_sol_inflight`): the legs arriving while it runs share it.
     """
     now = time.time()
     hit = _cache.get("__sol__")
     if hit and now - hit[0] < TTL and (hit[1] or {}).get("p"):
         return hit[1]["p"]
     fail = _cache.get("__sol_fail__")
-    if fail and now - fail[0] < SOL_FAIL_TTL:
-        return _sol_fallback(hit, now)
+    if fail and now - fail[0] < SOL_RETRY_S:
+        return _last_sol_price(now)
+    loop = asyncio.get_running_loop()
+    task = _sol_inflight.get(loop)
+    if task is None or task.done():
+        task = loop.create_task(_read_sol_price(client))
+        _sol_inflight[loop] = task
+
+        def _done(t, lp=loop):
+            if _sol_inflight.get(lp) is t:
+                _sol_inflight.pop(lp, None)
+        task.add_done_callback(_done)
+    # Shielded: a caller cancelled mid-wait leaves the shared read running
+    # for the others.
+    return await asyncio.shield(task)
+
+
+async def _read_sol_price(client: httpx.AsyncClient) -> float | None:
+    """The one Helius read behind `sol_price` (single-flight there)."""
     p = None
     try:
         j = await _rpc(client, "getAsset",
@@ -115,7 +158,7 @@ async def sol_price(client: httpx.AsyncClient) -> float | None:
         _cache.pop("__sol_fail__", None)
         return p
     _cache["__sol_fail__"] = (time.time(), {})
-    return _sol_fallback(hit, now)
+    return _last_sol_price()
 
 
 async def _external_price(client: httpx.AsyncClient, mint: str) -> dict:

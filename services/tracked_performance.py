@@ -99,14 +99,14 @@ def _view(rows: list) -> list:
     out = []
     for r in rows:
         unknown = r.get("unknown") if isinstance(r.get("unknown"), dict) else {}
-        # A fill whose own cap is under the floor: its stored multiples are
-        # fiction (213,371x), so none is shown and the note says why.
+        # A fill whose own cap is under the floor, or under twice its buy:
+        # its stored multiples are fiction (213,371x), so none is shown and
+        # the note says which test it failed (`not_credible_why`, `_fold`'s).
         if not TO.credible_entry(r):
             r = {**r, "multiple_now": None, "peak_multiple": None,
                  "milestone_top": None}
-            unknown = {**unknown, "multiple": (
-                f"the buy's own price implies a ${float(r['entry_mcap_usd']):,.0f} "
-                "market cap -- not a credible fill, so no multiple is claimed")}
+            unknown = {**unknown,
+                       "multiple": TO.not_credible_why(r.get("entry_mcap_usd"))}
         out.append({
             "id": r.get("id"), "chain": r.get("chain"), "wallet": r.get("wallet"),
             "name": names.get(r.get("wallet")), "token": r.get("token"),

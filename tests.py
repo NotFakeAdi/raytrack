@@ -83287,8 +83287,12 @@ def test_review_stalls_a_busy_wallets_followup_reads_its_bag_rebuilt_never_a_sta
     from data import engine, followup, record as datarecord, repo
     from data.models import Trade
     _rv_store("busy_followup.db")
-    keep = (repo.LIVE_REBUILD_MAX_ROWS, repo.rebuild_position)
+    keep = (repo.LIVE_REBUILD_MAX_ROWS, repo.rebuild_position, repo._now)
+    # Whole seconds decide which mark a rebuild settles (one made in the
+    # rebuild's own second is kept), so the clock is the test's.
+    clock = [int(time.time())]
     try:
+        repo._now = lambda: clock[0]
         # Every pair past one trade is "busy": the exit leg below marks the
         # row instead of rebuilding it, exactly as a volume bot's leg does.
         repo.LIVE_REBUILD_MAX_ROWS = 1
@@ -83314,6 +83318,7 @@ def test_review_stalls_a_busy_wallets_followup_reads_its_bag_rebuilt_never_a_sta
         check("the exit marked the busy pair's row, its stored bag still open",
               (row().get("rebuild_due") is not None, (row().get("qty") or 0) > 0,
                row().get("closed_ts")), (True, True, None))
+        clock[0] += 2
         repo.rebuild_position = lambda *a, **k: False
         app._followup_sweep_due()
         check("a rebuild that fails records nothing -- no stale checkpoint",
@@ -83328,7 +83333,7 @@ def test_review_stalls_a_busy_wallets_followup_reads_its_bag_rebuilt_never_a_sta
         check("and the mark is settled by that rebuild",
               (row().get("rebuild_due"), row().get("qty")), (None, 0.0))
     finally:
-        repo.LIVE_REBUILD_MAX_ROWS, repo.rebuild_position = keep
+        repo.LIVE_REBUILD_MAX_ROWS, repo.rebuild_position, repo._now = keep
 
 
 def test_review_stalls_a_marked_row_is_unknown_to_the_tracking_checks_until_rebuilt():
@@ -83532,6 +83537,42 @@ def test_review_stalls_the_cotrading_read_is_paged_and_finds_the_same_tokens():
               (len(calls), wrote), (1, 1))
     finally:
         WI.QUIET_TOKEN_PAGE, engine._lock, WI._quiet_tokens = keep
+
+
+def test_review_stalls_a_busy_pairs_sell_card_says_why_its_bag_was_not_read():
+    """The loop-stalls review (2026-10-21): a pair past
+    `wallet_ledger.LIVE_BAG_MAX_ROWS` is not folded on the live path -- a
+    choice made to keep the event loop answering, not a failure -- and its
+    sell card printed "Realised unknown, the ledger could not be read", a
+    read nobody tried said as one that failed. Through the CALL
+    (`app._on_leg` -> `evaluate` -> `alerts.sell_card`): the card says the
+    bag was not read live and why; a read that really failed keeps its own
+    words (`test_a_sell_after_a_failed_ledger_read_never_says_...`)."""
+    import trackprefs
+    from services import wallet_ledger
+    rig = _conf_rig()
+    keep = wallet_ledger.LIVE_BAG_MAX_ROWS
+    try:
+        a = _conf_wallet(1)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
+                               alerts_on=["buy", "sell", "exit"])
+        rig.trade(a, 1000.0, qty=1000.0)
+        rig.trade(a, 1000.0, qty=1000.0, ago=60)
+        wallet_ledger.LIVE_BAG_MAX_ROWS = 2
+        busy = _tracked_text(rig.trade(a, 3000.0, side="sell", qty=100.0))
+        check("a busy pair's sell says its bag was not read live, and why",
+              ("Realised <i>unknown, over 2 trades in this token, not read "
+               "live</i>" in busy, "could not be read" in busy), (True, False))
+    finally:
+        wallet_ledger.LIVE_BAG_MAX_ROWS = keep
+        rig.restore()
+    check("position_change carries the cap for the card, None otherwise",
+          (trackprefs.position_change("sell", qty=1, usd=1,
+                                      ledger_unread=True,
+                                      ledger_busy=1000)["ledger_busy"],
+           trackprefs.position_change("sell", qty=1, usd=1)["ledger_busy"]),
+          (1000, None))
 
 
 def test_review_stalls_a_closed_legacy_store_is_never_reopened_by_a_pass_in_flight():

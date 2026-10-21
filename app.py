@@ -838,11 +838,19 @@ def _ledger_bag(wallet: str, mint: str, sig: str | None) -> dict | None:
     the first buy EVER, so a MOVED OUT reply went to a room whose only buy
     card was for a position closed months before. "Before" is every other
     row, so a trade a history backfill stored seconds earlier is never
-    read as its own "before"."""
+    read as its own "before".
+
+    A pair past `LIVE_BAG_MAX_ROWS` is NOT read here (`bag_around`'s None,
+    which only the cap returns -- a store that will not answer raises):
+    {"before": None, "after": None, "busy": the cap}, so the card says why
+    the bag is unknown instead of "the ledger could not be read" for a read
+    nobody tried (the loop-stalls review, 2026-10-21)."""
     try:
         from services.wallet_ledger import LIVE_BAG_MAX_ROWS, bag_around
-        return bag_around(wallet, mint, sig, chain="solana",
-                          max_rows=LIVE_BAG_MAX_ROWS)
+        got = bag_around(wallet, mint, sig, chain="solana",
+                         max_rows=LIVE_BAG_MAX_ROWS)
+        return got if got is not None else {"before": None, "after": None,
+                                            "busy": LIVE_BAG_MAX_ROWS}
     except Exception as e:                                   # noqa: BLE001
         print("[ledger bag]", type(e).__name__, str(e)[:120])
         return None
@@ -942,7 +950,8 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     change = trackprefs.position_change(
         side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
         after=leg.get("pos_after"), at=ts,
-        ledger_unread=bool(leg.get("ledger_unread")))
+        ledger_unread=bool(leg.get("ledger_unread")),
+        ledger_busy=leg.get("ledger_busy"))
     if side == "sell" and change.get("kind") != "exit":
         recips = alerts.sell_cooldown(recips, wallet, mint, change, drop)
         if not recips:
@@ -2828,11 +2837,15 @@ async def _on_leg(leg: dict) -> None:
     # that cannot answer leaves the stored row after the leg and no
     # "before", so nothing is claimed about what it held.
     bag = _ledger_bag(leg["wallet"], leg["mint"], leg.get("sig"))
-    if bag is None:
+    if bag is None or bag.get("busy"):
+        busy = (bag or {}).get("busy")
         bag = {"before": None, "after": _ledger_position(leg)}
-        # Said on the card: a sell with no bag before is then a failed
-        # read, never "no open bag on record" (`alerts.sell_card`).
+        # Said on the card: a sell with no bag before is then a read that
+        # failed -- or, for a busy pair, one not made live (`busy`, the
+        # cap) -- never "no open bag on record" (`alerts.sell_card`).
         leg["ledger_unread"] = True
+        if busy:
+            leg["ledger_busy"] = busy
     leg["pos_before"], leg["pos_after"] = bag["before"], bag["after"]
     covered = await _confluence(leg)
     try:

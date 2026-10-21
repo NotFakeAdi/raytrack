@@ -81,9 +81,20 @@ Do not "fix" a blank column by defaulting it. Check the Coverage page first.
   (ts, id)), by the same `build`. A mark made after a rebuild STARTED
   survives it; a marked row stays the worker's even back under the cap
   (`_due_lock` around every full rebuild off the loop). A marked row is
-  UNKNOWN to every live reader -- `app._ledger_position`, confluence
+  UNKNOWN to every ALERT-path reader -- `app._ledger_position`, confluence
   `_positions`, tracking `_trade_events` / `_position_cross` -- never a
-  figure one leg behind. A pair with no row yet is built inline, once.
+  figure one leg behind. A reader that STORES what it read rebuilds the
+  pair first, in its own thread: `data.followup._settled_position` (the
+  checkpoint is insert-once -- a stale bag recorded "reduced" for good; a
+  failed rebuild records nothing and the sweep retries). LIMITATION: the
+  descriptive readers (`query_service.wallet_detail`, `wallet_perf`,
+  `token_intel.early_cohorts`, the other `positions` reads) show the row
+  as of its last rebuild (`updated_ts`), unsaid. For a busy wallet the
+  alert path is unknown on EVERY leg, so its light trims count toward a
+  sell confluence (an unknown share always counts) and its buys are never
+  "first on record". Its sell card says the bag was "not read live"
+  (`ledger_busy`, the cap), never "could not be read". A pair with no row
+  yet is built inline, once.
 - 30D and 60D are both shown and never substituted. A horizon longer
   than RayTrack's view of the wallet (`observed_from`) is refused with
   the days it covers, never answered from a shorter one.

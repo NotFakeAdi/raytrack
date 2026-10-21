@@ -159,6 +159,21 @@ Three rules the schema enforces, each of which was a bug once:
   across an `await` (`test_owner_the_store_locks_never_wait_on_each_other`
   measures the order). A pass that WRITES the same rows as the loop needs
   its own rule before it moves (`_due_lock`, the deferred rebuilds).
+  The review's rules (each with a `test_review_stalls_*`):
+  - **"Made of short statements" is measured, never assumed.**
+    `derive_cotrading`'s opening GROUP BY was ONE statement over every
+    token: 6.7 s held on a seeded 1M-observation store. It reads a page of
+    tokens per statement now (`wallet_intel._quiet_tokens`, keyset on
+    `ix_obs_token`): 56 ms. The rescoring and the funding slice are
+    per-wallet / per-slice statements, NOT measured at production size.
+  - **A figure measured across holds is not one fact.** The reclaim's MB is
+    the file's page count either side of EACH step, inside that hold (the
+    freelist before the first and after the last counted the loop's inserts
+    in between as "returned to the volume").
+  - **A closed legacy store stays closed.** `db.close()` sets `_closing`
+    under `_lock`; every prune / reclaim step takes `db._step()`, which
+    checks it BEFORE `conn()` -- a step after close would reopen the file
+    during shutdown and never close it.
 - **/health reports the disk** -- room left, the db and its `-wal` sized
   separately, the biggest tables, and what the last reclaim managed. None of
   it existed while a full volume spent a day presenting as a tracking bug. A

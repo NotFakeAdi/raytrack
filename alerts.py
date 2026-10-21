@@ -1103,7 +1103,13 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
             kept = "✊ Kept nothing"
         else:
             kept = None
-        why = ("unknown, the ledger could not be read" if ch.get("ledger_unread")
+        # A busy pair's bag is not read live (`ledger_busy`, the cap): a
+        # read nobody tried is not one that failed.
+        busy = ch.get("ledger_busy")
+        why = (f"unknown, over {int(busy):,} trades in this token, not read "
+               f"live" if busy
+               else "unknown, the ledger could not be read"
+               if ch.get("ledger_unread")
                else "unknown, no open bag on record")
         body = [f"💸 Realised <i>{why}</i>", kept, _sale_market(tok, price)]
     return kit.trade_card(

@@ -382,7 +382,8 @@ def _is_open(p: dict | None) -> bool:
 
 def position_change(side: str, *, qty, usd, held=None, before: dict | None = None,
                     after: dict | None = None, at: int | None = None,
-                    ledger_unread: bool = False) -> dict:
+                    ledger_unread: bool = False,
+                    ledger_busy: int | None = None) -> dict:
     """What ONE leg did to the position, read from RayTrack's own ledger:
     the bag just before the leg and just after it, transfers out included
     (`app._ledger_bag`, one read, `positions`-shaped).
@@ -431,7 +432,10 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
 
     `ledger_unread` is the ledger's bag read FAILING (`app._ledger_bag`
     returned None): no bag before is then a failed read, never a fact
-    about the bag (the sell card says which). An add carries what it added
+    about the bag (the sell card says which). `ledger_busy` (the cap) is a
+    bag NOT READ on purpose: the pair holds more trades than the live path
+    folds (`wallet_ledger.LIVE_BAG_MAX_ROWS`) -- said as that, never as a
+    read that failed (the loop-stalls review). An add carries what it added
     to: `cost_before` (the bag's cost on record, None when none) and
     `priced_share_before` (the share of the bag that cost covers: the
     ledger costs only its PRICED part).
@@ -449,6 +453,7 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
            "after_unread": before is not None and after is None,
            "balance_unread": not held_known,
            "ledger_unread": bool(ledger_unread),
+           "ledger_busy": int(ledger_busy) if ledger_busy else None,
            "opened_ts": (before or after or {}).get("opened_ts"),
            "at": int(at) if at else None}
     if side == "buy":

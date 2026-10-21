@@ -543,7 +543,10 @@ def ingest_trade(trade, **extra) -> int:
     _trade_chain(trade, "ingest_trade")
     n = record_trade(trade, **extra)
     if n:
-        apply_trade_to_position(trade)
+        # Capped: this runs on the event loop for every webhook leg, and a
+        # volume bot's whole history in the token, rebuilt per leg, held
+        # it ~2-4 s a leg (the loop watchdog, 2026-10-21).
+        apply_trade_to_position(trade, max_rows=LIVE_REBUILD_MAX_ROWS)
         if on_trade is not None:
             try:
                 on_trade(trade, market=_hook_market(extra, trade),
@@ -555,16 +558,80 @@ def ingest_trade(trade, **extra) -> int:
     return n
 
 
+#: Trades in one (wallet, token) that a NEW trade rebuilds inline. Past it
+#: `ingest_trade` -- on the event loop for every webhook leg -- marks the
+#: stored position due (`positions.rebuild_due`) and the worker rebuilds it
+#: in a thread (`rebuild_due_positions`): a volume bot's thousands of trades
+#: in one token, rebuilt on every leg, held the loop ~2-4 s a leg (the loop
+#: watchdog, 2026-10-21). The same bound as `wallet_ledger.LIVE_BAG_MAX_ROWS`.
+LIVE_REBUILD_MAX_ROWS = 1000
+
+#: Trades a rebuild reads per query. The store has ONE connection under ONE
+#: lock, so a busy pair's whole history in one fetch held that lock for
+#: seconds -- in a thread just as on the loop, since every webhook leg needs
+#: the same lock. Per page, the lock is let go between pages.
+REBUILD_PAGE_ROWS = 2000
+
+#: Positions marked due that the worker rebuilds per pass, and the seconds
+#: it may spend on them before leaving the rest for the next pass.
+REBUILD_DUE_PER_PASS = 50
+REBUILD_DUE_BUDGET_S = 10.0
+
+#: One thread rebuilding a marked pair at a time. Two full rebuilds of the
+#: same pair race: the one that STARTED first can write LAST and lay an
+#: older snapshot over a newer one after the newer cleared the mark -- a
+#: stale row nothing marks again. Held around reads and writes of the store
+#: (order: this, then `engine._lock`; nothing under `engine._lock` takes
+#: it) and NEVER by the event loop: the inline rebuild never touches a pair
+#: that is marked, since a marked pair is over the cap for good.
+import threading as _threading
+_due_lock = _threading.Lock()
+
+
+def _pair_trades(chain, wallet, token) -> list:
+    """Every stored trade of one (wallet, token), a page at a time.
+
+    Keyset on (ts, id) -- the (chain, wallet, token, ts) index carries the
+    rowid as its last column, so each page is an index range, never a sort
+    of the pair. A row written between two pages may be missed; the writer
+    of that row marks the position due again (`rebuild_due` newer than this
+    rebuild's start), so it is never missed for good.
+
+    `recipient` with the rest: a buy delivered to another wallet leaves
+    the payer's bag at its own cost (`intel.positions`, the $FTR rule) --
+    a paged rebuild without it would put that buy back in the payer's bag."""
+    cols = "id, tx_hash, token, side, qty, usd, price_usd, ts, recipient"
+    base = "FROM trades WHERE chain=? AND wallet=? AND token=?"
+    out: list = []
+    page = engine.query(f"SELECT {cols} {base} ORDER BY ts, id LIMIT ?",
+                        (chain, wallet, token, REBUILD_PAGE_ROWS)) or []
+    while page:
+        out.extend(page)
+        if len(page) < REBUILD_PAGE_ROWS:
+            break
+        last = page[-1]
+        # `ts >= ?` beside the OR so the planner seeks the index range;
+        # the OR alone is a filter over the pair from its first row.
+        page = engine.query(
+            f"SELECT {cols} {base} AND ts >= ? AND (ts > ? OR id > ?) "
+            f"ORDER BY ts, id LIMIT ?",
+            (chain, wallet, token, last["ts"], last["ts"], last["id"],
+             REBUILD_PAGE_ROWS)) or []
+    return out
+
+
 def _rebuild_position(chain, wallet, token, now=None) -> None:
     """One (wallet, token) position rebuilt from ALL its stored trades by
     `intel.positions.build`. Raises on failure: the caller decides whether
     there is a fallback (the live fold) or not (a repair, which must never
-    fold a trade it did not see)."""
+    fold a trade it did not see).
+
+    Settles a `rebuild_due` mark made BEFORE it started reading; a mark
+    made since (a trade this read may have missed) is kept for the next
+    pass. Whole seconds, so a mark in the same second is kept too."""
     from intel import positions as _positions
-    rows = engine.query(
-        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, recipient "
-        "FROM trades WHERE chain=? AND wallet=? AND token=? ORDER BY ts",
-        (chain, wallet, token)) or []
+    started = _now()
+    rows = _pair_trades(chain, wallet, token)
     p = _positions.build(rows, chain=chain, wallet=wallet, token=token)
     engine.execute(
         "INSERT INTO positions(chain,wallet,token,qty,cost_usd,"
@@ -574,26 +641,98 @@ def _rebuild_position(chain, wallet, token, now=None) -> None:
         "cost_usd=excluded.cost_usd, realised_usd=excluded.realised_usd, "
         "buys=excluded.buys, sells=excluded.sells, "
         "opened_ts=COALESCE(excluded.opened_ts, positions.opened_ts), "
-        "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts",
+        "closed_ts=excluded.closed_ts, updated_ts=excluded.updated_ts, "
+        "rebuild_due=CASE WHEN positions.rebuild_due >= ? "
+        "THEN positions.rebuild_due ELSE NULL END",
         # `closed_ts`: the replay's one answer (`Position.closed_ts`), which
         # counts a bag emptied by a delivery as closed -- `last_exit_ts`
         # alone left it qty 0 and "open" (the release review).
         (chain, wallet, token, p.qty, p.cost_basis_usd,
          p.realised_usd, p.buys, p.sells, p.first_entry_ts,
-         p.closed_ts, now or _now()), write=True)
+         p.closed_ts, now or _now(), started),
+        write=True)
+
+
+def _defer_if_busy(chain, wallet, token, max_rows: int, now: int) -> bool:
+    """True when the pair holds more than `max_rows` trades and its stored
+    position was marked for the worker's rebuild instead of rebuilt here.
+
+    One index probe that stops at the cap (as `wallet_ledger.bag_around`
+    does). Only an EXISTING row is marked: a pair with no position yet is
+    built here, once, so no reader meets a placeholder of zeros.
+
+    A row ALREADY marked stays the worker's whatever its count (a chain
+    repair can drop a pair's duplicates under the cap): rebuilt here on the
+    loop while the worker's thread rebuilds it too, the older read could be
+    written last -- a stale row with the mark cleared, never marked again.
+
+    ONE statement answers both (the probe and the row's mark): this is the
+    webhook's hot path, and a second read per leg is a second wait on the
+    store's lock behind whatever a worker thread is doing."""
+    got = engine.one(
+        "SELECT (SELECT 1 FROM trades WHERE chain=? AND wallet=? AND token=? "
+        "LIMIT 1 OFFSET ?) AS over_cap, (SELECT rebuild_due FROM positions "
+        "WHERE chain=? AND wallet=? AND token=?) AS due_mark",
+        (chain, wallet, token, int(max_rows), chain, wallet, token)) or {}
+    if got.get("over_cap") is None and got.get("due_mark") is None:
+        return False
+    return engine.affected(
+        "UPDATE positions SET rebuild_due=? WHERE chain=? AND wallet=? "
+        "AND token=?", (now, chain, wallet, token)) > 0
+
+
+@safe(dict)
+def rebuild_due_positions(limit: int = REBUILD_DUE_PER_PASS,
+                          budget_s: float = REBUILD_DUE_BUDGET_S) -> dict:
+    """The positions busy pairs' new trades marked due, rebuilt in full.
+
+    The worker's half of `LIVE_REBUILD_MAX_ROWS`, run in a thread (paged
+    reads: the store's lock is let go between pages). Oldest mark first;
+    a rebuild that raises keeps its mark and is retried next pass. A pass
+    already running elsewhere (a worker pass a timeout orphaned) answers
+    `busy` and does nothing."""
+    import time as _time
+    if not _due_lock.acquire(blocking=False):
+        return {"busy": True}
+    try:
+        rows = engine.query(
+            "SELECT chain, wallet, token FROM positions WHERE rebuild_due IS "
+            "NOT NULL ORDER BY rebuild_due LIMIT ?", (int(limit),)) or []
+        out = {"due": len(rows), "rebuilt": 0, "failed": 0}
+        t0 = _time.monotonic()
+        for r in rows:
+            if _time.monotonic() - t0 > budget_s:
+                out["cut_by_budget"] = True
+                break
+            try:
+                _rebuild_position(r["chain"], r["wallet"], r["token"])
+                out["rebuilt"] += 1
+            except Exception as e:                           # noqa: BLE001
+                out["failed"] += 1
+                out["error"] = type(e).__name__
+        return out
+    finally:
+        _due_lock.release()
 
 
 @safe(False)
 def rebuild_position(chain, wallet, token) -> bool:
     """`_rebuild_position`, wrapped, with NO fallback fold: False when the
-    rebuild could not run (the boot chain repair counts it)."""
-    _rebuild_position(chain, wallet, token)
+    rebuild could not run (the boot chain repair counts it). Under
+    `_due_lock`: the repair runs in a thread at boot, beside the worker's
+    deferred pass, and may rebuild the same pair."""
+    with _due_lock:
+        _rebuild_position(chain, wallet, token)
     return True
 
 
 @safe()
-def apply_trade_to_position(trade) -> None:
+def apply_trade_to_position(trade, *, max_rows: int | None = None) -> None:
     """Bring this (wallet, token) position up to date with its trades.
+
+    `max_rows` (the live path's LIVE_REBUILD_MAX_ROWS): a pair with more
+    trades than that is marked due and rebuilt by the worker in a thread,
+    by this same arithmetic -- never adjusted in place here.
 
     **Rebuilt from the token's trades, not adjusted in place**, and by the one
     function that owns average-cost accounting (`intel.positions.build`). Two
@@ -620,6 +759,9 @@ def apply_trade_to_position(trade) -> None:
         return
     now = _now()
     try:
+        if max_rows is not None and _defer_if_busy(
+                trade.chain, trade.wallet, trade.token, max_rows, now):
+            return
         _rebuild_position(trade.chain, trade.wallet, trade.token, now)
         return
     except Exception as e:                                   # noqa: BLE001

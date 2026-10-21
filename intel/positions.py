@@ -168,7 +168,11 @@ def build(trades: list, *, chain: str = "", wallet: str = "",
     trade and the number stored on the position row are the same arithmetic
     rather than two functions that agree today.
     """
-    events = replay(trades, chain=chain, wallet=wallet, token=token)
+    # No per-row copies: only the end state is returned, and the copies were
+    # the bulk of a busy pair's rebuild (the .491 lesson, here on the stored
+    # position's path: `repo._rebuild_position`).
+    events = replay(trades, chain=chain, wallet=wallet, token=token,
+                    snapshots=False)
     return events[-1]["position"] if events else Position(
         chain=chain or (_get(trades[0], "chain") if trades else ""),
         wallet=wallet, token=token)

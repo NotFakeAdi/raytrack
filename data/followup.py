@@ -103,10 +103,11 @@ def observe(alert_id: int, horizon: str) -> dict | None:
     held_before = float(entry_qty or 0) + qty_in
     sold_share = (100.0 * qty_out / held_before) if (qty_out and held_before) else None
 
-    pos = engine.one(
-        "SELECT qty, cost_usd, realised_usd, buys, sells, closed_ts FROM "
-        "positions WHERE chain=? AND wallet=? AND token=?",
-        (chain, wallet, token))
+    # Read AFTER the trades above, so the bag is never older than the
+    # window it is compared with.
+    pos = _settled_position(chain, wallet, token)
+    if pos is _BEHIND:
+        return None
 
     entry = w.get("buy_usd")
     state, basis = _classify(pos, buys, sells, chain)
@@ -140,6 +141,40 @@ def observe(alert_id: int, horizon: str) -> dict | None:
             "state": state, "basis": basis, "added_usd": added,
             "sold_usd": sold, "entry_usd": entry, "market_pct": market_pct,
             "significant": sig, **detail}
+
+
+#: `_settled_position`'s answer when a busy pair's row could not be brought
+#: up to date: no checkpoint this pass.
+_BEHIND = object()
+
+_POSITION_SQL = (
+    "SELECT qty, cost_usd, realised_usd, buys, sells, closed_ts, rebuild_due "
+    "FROM positions WHERE chain=? AND wallet=? AND token=?")
+
+
+def _settled_position(chain, wallet, token):
+    """The stored position, rebuilt first when a busy pair's row is marked
+    (`positions.rebuild_due`, `repo.LIVE_REBUILD_MAX_ROWS`).
+
+    The review (2026-10-21): a marked row is the bag as of the worker's last
+    rebuild, and this checkpoint is INSERT-ONCE -- a wallet that had fully
+    exited since was recorded "reduced" with its old quantity and cost, and
+    nothing ever corrected it (on main every leg rebuilt the row). This runs
+    in the sweep's thread (`app._followup_sweep_due`, `offloop`), never on
+    the event loop, so it may take `repo._due_lock` and rebuild the pair
+    itself, paged, by the same arithmetic as the worker. The rebuild starts
+    after the trades this checkpoint compares were read, so the bag it
+    writes covers every one of them; a leg landing during it is after the
+    checkpoint's moment either way. A rebuild that fails returns
+    `_BEHIND` and NOTHING is recorded: the sweep's `f.alert_id IS NULL`
+    takes the horizon again next pass, where a row written as unknown
+    would have lost it for good."""
+    pos = engine.one(_POSITION_SQL, (chain, wallet, token))
+    if not pos or pos.get("rebuild_due") is None:
+        return pos
+    if not repo.rebuild_position(chain, wallet, token):
+        return _BEHIND
+    return engine.one(_POSITION_SQL, (chain, wallet, token)) or _BEHIND
 
 
 def _classify(pos, buys, sells, chain: str) -> tuple[str, str]:

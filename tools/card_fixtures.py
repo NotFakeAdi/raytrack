@@ -457,8 +457,13 @@ def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
     else:                                   # no OPEN bag on record
         before, after = None, None
         qty, usd, held = 2_844_000.0, 310.0, 5_281_000.0
+    # "busy": a pair past the live fold's cap -- its bag is NOT READ live
+    # (`app._ledger_bag`'s "busy"), said as that, never as a failed read.
+    from services.wallet_ledger import LIVE_BAG_MAX_ROWS
+    busy = LIVE_BAG_MAX_ROWS if kind == "busy" else None
     ch = trackprefs.position_change("sell", qty=qty, usd=usd, held=held,
-                                    before=before, after=after, at=at)
+                                    before=before, after=after, at=at,
+                                    ledger_unread=bool(busy), ledger_busy=busy)
     if late:
         ch["traded_since"] = True
     sol = (usd / SOL_PX) if (live and usd) else 0.0
@@ -1019,7 +1024,8 @@ ALERT_FIXTURES: list[Fixture] = [
           ("sell · unpriced, realised unknown", "unpriced", "H1"),
           ("sale · balance unread, never sold all", "unread", "H12"),
           ("sell · caught up late, traded again since", "late", ""),
-          ("sell · no open bag on record", "plain", ""))],
+          ("sell · no open bag on record", "plain", ""),
+          ("sell · a busy pair, its bag not read live", "busy", ""))],
     _f("tracked sell · no open bag on record · DO NOT FOLLOW (reply)",
        lambda: tracked_sell("plain", verdict=DNF), budget="trade",
        kind="sell", traits=_TRADE_REPLY, wallet=UNCLE, mint=BOCCA,

@@ -308,13 +308,18 @@ def bag_shares(chain: str, token: str, sold: dict) -> dict:
 def _positions(chain: str, token: str, addrs: list) -> dict:
     """{wallet: its stored `positions` row (qty, buys)} for this token, in
     ONE indexed read. Raises on a failed read: each caller is `@safe`, and
-    a failure there leaves every figure unknown -- never small."""
+    a failure there leaves every figure unknown -- never small.
+
+    A row marked `rebuild_due` is left out: a busy pair's position is
+    rebuilt by the worker, not on this leg (`repo.LIVE_REBUILD_MAX_ROWS`),
+    so it does not hold the leg just recorded -- its share or growth is
+    unknown, as the live bag of such a pair already is (`LIVE_BAG_MAX_ROWS`)."""
     marks = ",".join("?" for _ in addrs)
     rows = engine.query(
-        f"SELECT wallet, qty, buys FROM positions WHERE chain=? AND token=? "
-        f"AND wallet IN ({marks})",
+        f"SELECT wallet, qty, buys, rebuild_due FROM positions WHERE chain=? "
+        f"AND token=? AND wallet IN ({marks})",
         ((chain or "").lower(), norm_address(chain, token), *addrs)) or []
-    return {r["wallet"]: r for r in rows}
+    return {r["wallet"]: r for r in rows if r.get("rebuild_due") is None}
 
 
 @safe(dict)

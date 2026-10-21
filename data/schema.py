@@ -326,6 +326,10 @@ CREATE TABLE IF NOT EXISTS positions (
   opened_ts    INT_,
   closed_ts    INT_,
   updated_ts   INT_,
+  -- When a new trade found this pair too busy to rebuild on the event loop
+  -- (`repo.LIVE_REBUILD_MAX_ROWS`); NULL = up to date. The worker rebuilds
+  -- it in a thread and clears it (`repo.rebuild_due_positions`).
+  rebuild_due  INT_,
   PRIMARY KEY (chain, wallet, token)
 )"""
 
@@ -2942,6 +2946,11 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wscores_kind ON wallet_scores(kind, score)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_first_seen ON wallets(first_observed_ts)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_disc_count ON wallets(discovery_count)",
+    # The worker's deferred rebuilds (`repo.rebuild_due_positions`) find
+    # the few marked rows without a pass over every position. Partial: only
+    # a marked row is in it (both backends take the WHERE).
+    "CREATE INDEX IF NOT EXISTS ix_positions_rebuild_due "
+    "ON positions(rebuild_due) WHERE rebuild_due IS NOT NULL",
 ]
 
 

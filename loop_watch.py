@@ -100,7 +100,15 @@ def status() -> dict:
     """/health `state.loop`: stalls of STALL_S+ since boot, the longest,
     the newest few with where the loop was."""
     beat = _state.get("beat")
+    try:
+        # The passes moved off the loop (`offloop.run`): which one is in a
+        # thread now and for how long. In memory, like everything here.
+        import offloop
+        off = offloop.status()
+    except Exception as e:                                   # noqa: BLE001
+        off = {"error": type(e).__name__}
     return {"stall_s": STALL_S, "since": _state.get("since"),
+            "offloop": off,
             "stalls": _state["count"], "max_s": _state["max_s"],
             "late_now_s": (round(time.monotonic() - beat, 1)
                            if beat is not None else None),

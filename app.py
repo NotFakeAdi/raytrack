@@ -519,9 +519,40 @@ def parse(tx: dict) -> list[dict]:
     return flows.legs(tx, personal.tracked_addresses("solana"))
 
 
-def cooling(mint: str) -> bool:
-    la = db.last_alert(mint)
-    return bool(la and time.time() - la["ts"] < config.TOKEN_COOLDOWN_MIN * 60)
+#: A buy at least this many times the card that started a room's cooldown
+#: is news again in that room (a 0.15 SOL test buy must not swallow the
+#: 30 SOL entry that follows it).
+COOLDOWN_BREAKTHROUGH_X = 3.0
+
+
+def cooling(mint: str, recips: list, size_usd: float | None) -> list:
+    """The recipients whose ROOM got a buy card for this token inside
+    TOKEN_COOLDOWN_MIN and for whom this buy is not news. Per room (owner,
+    2026-10-21: a ticked box with no number alerts on every size, and the
+    one GLOBAL cooldown let a small card in one room silence a $50k buy in
+    another); a buy COOLDOWN_BREAKTHROUGH_X times the size of the room's
+    card goes through. A failed read cools nobody."""
+    from data import tracked_alerts as _TA
+    if config.TOKEN_COOLDOWN_MIN <= 0:          # switched off: nothing cools
+        return []
+    hot = _TA.recent_entry_rooms(
+        "solana", mint, int(time.time()) - config.TOKEN_COOLDOWN_MIN * 60)
+    if not hot:
+        return []
+    out = []
+    for r in recips:
+        try:
+            room = int(r["deliver_to"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if room not in hot:
+            continue
+        prev = hot[room]
+        if (size_usd is not None and prev is not None
+                and size_usd >= COOLDOWN_BREAKTHROUGH_X * prev):
+            continue
+        out.append(r)
+    return out
 
 
 def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None):
@@ -896,11 +927,16 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     # reported, every tracked sell of a token in the 45 minutes after its
     # buy card was dropped -- the take-profit the owner asked about among
     # them -- and the drop was silent.
-    if side == "buy" and cooling(mint):
-        alerts.suppress(recips, why=f"token cooldown "
-                                    f"({config.TOKEN_COOLDOWN_MIN} min)",
-                        **drop)
-        return
+    if side == "buy":
+        size0 = flows.value_leg(leg, await enrich.sol_price(client))[0]
+        cool = cooling(mint, recips, size0)
+        if cool:
+            alerts.suppress(cool, why=f"token cooldown "
+                                      f"({config.TOKEN_COOLDOWN_MIN} min)",
+                            **drop)
+            recips = [r for r in recips if r not in cool]
+            if not recips:
+                return
 
     tok = await enrich.token(client, mint)
     # The pool's liquidity the bot already read: the index reading's own
@@ -1057,7 +1093,10 @@ async def _received(row: dict) -> None:
     price = alerts.inbound_price(mint)
     p = (price or {}).get("price_usd")
     value = float(p) * qty if p else None
-    if value is None:
+    # Dust is never an alert, here too (review, 2026-10-21): a ticked
+    # Airdrops box with no number is every size, and scam airdrops worth
+    # cents arrive all day -- the same $ floor a stable-paid leg has.
+    if value is None or value < trackprefs.MIN_LEG_USD:
         return
     sigs = {kind: {"usd": value, "sol": 0.0}}
     if not any(trackprefs.significant(

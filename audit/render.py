@@ -4676,6 +4676,12 @@ def followup(step: dict) -> str:
     # "ADDED $25.8k" means nothing without the buy it is measured from. The
     # alert's own buy and its cap, both stored on the alert.
     entry, trig = step.get("entry_usd"), step.get("trigger_mcap")
+    # A cap that cannot hold its own buy is a bad reading, and every figure
+    # measured from it (the "since the alert" multiple) is fiction: neither
+    # is printed ($Dacity, 2026-10-21: "$5.0k at $3.5k MC ... ▲ 3,919x").
+    bad_cap = bool(trig) and not cardkit.cap_fits(trig, entry)
+    if bad_cap:
+        trig = None
     if entry:
         rows.append(cardkit.row("Entry", money(entry),
                                 f"at {money(trig)} MC" if trig else None))
@@ -4712,7 +4718,10 @@ def followup(step: dict) -> str:
     # never printed flat. The cap now is the alert's cap moved by the same
     # measured move -- never invented when either is missing.
     mp = step.get("market_pct")
-    if mp is not None and trig:
+    if bad_cap:
+        rows.append(cardkit.row("Token", missing="not measured · the alert's cap "
+                                "misread"))
+    elif mp is not None and trig:
         rows.append(cardkit.row("MC", money(float(trig) * (1 + float(mp) / 100)),
                                 f"{cardkit.move(mp)} since the alert"))
     else:

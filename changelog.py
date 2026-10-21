@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.493",
+        "headline": "Tracked wallet alerts follow your ticks exactly, and fake multiples are blocked",
+        "fixed": [
+            "In a wallet's Track settings, a ticked box with an empty field now alerts at every size, a typed number becomes that wallet's minimum, and an unticked box never alerts. No room bar or default sits in between. Wallets tracked with blank boxes will now alert on every buy, sell and exit of 0.1 SOL or more, so type a number in any box where that is too much. Wallets added with /add (boxes never shown) keep their old bars until the settings are saved.",
+            "The 45-minute buy cooldown on a token now applies per room, and a buy at least 3x bigger than the card that started it goes through. A small card in one room can no longer silence a big buy in another.",
+            "Airdrops worth under $10 never alert, even with the box ticked and empty.",
+            "A follow-up card no longer prints a market cap that is smaller than the buy itself, or a multiple measured from it. The \"$5.0k at $3.5k MC ... 3,919x since the alert\" kind of figure now reads \"not measured\".",
+        ],
+    },
+    {
         "version": "2026.09.25.492",
         "headline": "Several keys per provider: when one is refused, the next takes over",
     },

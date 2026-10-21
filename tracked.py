@@ -123,9 +123,17 @@ def _alerts_line(e: dict, scope=None) -> str | None:
              if k in trackprefs.ALERT_KINDS]
     if not names:
         return "<i>No alert category is ticked, so nothing is sent.</i>"
-    return ("Alerts on: <b>" + esc(", ".join(names)) + "</b> <i>· each behind "
-            + (f"this wallet's own bar where set ({esc(own)}), else /settings"
-               if own else "its dollar bar (/settings)") + "</i>")
+    # A box its person was SHOWN and ticked has no bar but the wallet's own
+    # number (2026-10-21); an /add's unseen defaults keep /settings' bars.
+    shown = bool(set(e.get("alerts_on") or []) & set(e.get("alerts_offered") or []))
+    if shown:
+        tail = (f"at every size unless this wallet's own number is set "
+                f"({esc(own)})" if own else "at every size (dust aside)")
+    else:
+        tail = (f"behind this wallet's own bar where set ({esc(own)}), else "
+                "/settings" if own else "behind its dollar bar (/settings)")
+    return ("Alerts on: <b>" + esc(", ".join(names)) + "</b> <i>· each "
+            + tail + "</i>")
 
 
 def panel(scope, user_id, page: int = 0, note: str | None = None,

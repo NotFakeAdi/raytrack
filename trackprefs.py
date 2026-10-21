@@ -254,10 +254,10 @@ def _ordinal(n: int) -> str:
 ALERT_KINDS: dict[str, dict] = {
     "buy": {"label": "Important buys", "usd_key": "min_buy_usd",
             "sol_key": "min_buy_sol",
-            "what": "a buy at or over the buy bar"},
+            "what": "a buy at or over its number (blank: every size)"},
     "sell": {"label": "Important sells", "usd_key": "min_sell_usd",
              "sol_key": "min_sell_sol",
-             "what": "a sell at or over the sell bar"},
+             "what": "a sell at or over its number (blank: every size)"},
     "new_position": {"label": "New meaningful token position",
                      "usd_key": "min_new_usd", "sol_key": "min_buy_sol",
                      "what": "a buy into a token it held none of before -- "
@@ -267,12 +267,12 @@ ALERT_KINDS: dict[str, dict] = {
             "sol_key": "min_buy_sol",
             "what": f"its {_ordinal(DCA_MIN_BUYS)} or later buy of one token inside "
                     f"the last {DCA_WINDOW_DAYS} days RayTrack streamed, "
-                    "with at least the DCA bar bought across them"},
+                    "with at least its number bought across them (blank: any)"},
     "large_change": {"label": "Large position change",
                      "usd_key": "min_change_usd", "sol_key": None,
                      "what": f"one trade moving a position by "
                              f"{LARGE_CHANGE_PCT:.0f}% or more, at or over "
-                             "the change bar"},
+                             "its number (blank: any)"},
     # The FOLLOW-UPS: what became of a buy this room was told about, as a
     # reply to that buy's card. Reported with a tracked buy at $338k that
     # went ~12x: "the bot didn't alert about it being 2-3x up even, or the
@@ -309,13 +309,13 @@ ALERT_KINDS: dict[str, dict] = {
                 "sol_key": None, "streamed": "transfers",
                 "what": "a token one transaction handed to this wallet and "
                         "others at once (likely an airdrop), worth at least "
-                        "the airdrop bar at RayTrack's last stored price "
+                        "its number (blank: $10 and up) at RayTrack's last stored price "
                         "under 24h old -- a token with no stored price is "
                         "recorded, not alerted; never trading profit"},
     "mint": {"label": "Token mints", "usd_key": "min_mint_usd",
              "sol_key": None, "streamed": "transfers",
              "what": "tokens minted to this wallet (Helius types the "
-                     "transaction as a mint), worth at least the mint bar at "
+                     "transaction as a mint), worth at least its number (blank: $10 and up) at "
                      "RayTrack's last stored price under 24h old -- a token "
                      "with no stored price is recorded, not alerted; not a "
                      "trade"},
@@ -758,10 +758,18 @@ def _exit_bar_kind(chat_id, wallet_bars: dict | None) -> str:
 
 
 def clears(chat_id, kind: str, sig: dict, wallet_bars: dict | None = None,
-           side: str = "buy") -> bool:
+           side: str = "buy", custom: bool = False) -> bool:
     """Does this category's size clear its bar for this recipient?
 
-    In order: the wallet's own USD bar, this room's USD bar, this room's
+    `custom` -- the category was TICKED on this wallet's own list (owner,
+    2026-10-21: "make it tick dependent. If I tick the box it does as
+    directed ... Remove the lower cap ... It should be all custom"): the
+    wallet's own number is the ONLY bar, and a blank box is every size (the
+    dust floor, `under_floor`, still keeps 0.1 SOL swaps out). No room bar
+    and no default stands between a tick and its alert.
+
+    Otherwise (a list from before categories, a follow-up nobody ticked),
+    in order: the wallet's own USD bar, this room's USD bar, this room's
     explicit SOL bar (somebody chose it), the USD default. An UNPRICED leg is
     never measured as $0: it falls back to the SOL bar on the SOL it moved,
     and a leg with neither a price nor any SOL cannot be shown to matter.
@@ -778,6 +786,13 @@ def clears(chat_id, kind: str, sig: dict, wallet_bars: dict | None = None,
     usd = sig.get("usd")
     sol = float(sig.get("sol") or 0.0)
     mine = (wallet_bars or {}).get(usd_key)
+    if custom:
+        if mine is None or float(mine) <= 0:
+            return True
+        if usd is not None:
+            return float(usd) >= float(mine)
+        # An unpriced leg against a typed dollar bar: still never $0 -- the
+        # SOL bar on the SOL it moved, below, exactly as before.
     if usd is not None:
         if mine is not None:
             return float(usd) >= float(mine)
@@ -798,7 +813,8 @@ def _explicit_exit_bar(chat_id, wallet_bars: dict | None) -> bool:
 
 def clears_position(chat_id, kind: str, sig: dict,
                     wallet_bars: dict | None = None, alerts_on=None,
-                    entry_card: bool = False, side: str = "sell") -> bool:
+                    entry_card: bool = False, side: str = "sell",
+                    custom: bool = False) -> bool:
     """Does a POSITION UPDATE (`POSITION_KINDS`) reach this room?
 
     Owner, 2026-10-10: "there was no alert sent about position update when
@@ -814,7 +830,14 @@ def clears_position(chat_id, kind: str, sig: dict,
     * It did not: a standalone card, measured against the exit bar (a
       defaulted exit against an explicit sell bar the entry chose, as
       before) by `sig["usd"]` -- `position_size`, the larger of the cost
-      of what left and its proceeds / value. Unknown is not a size."""
+      of what left and its proceeds / value. Unknown is not a size.
+    * TICKED on this wallet's list (`custom`, 2026-10-21): the wallet's own
+      exit number is the only bar, reply or standalone; blank is every size."""
+    if custom:
+        mine = (wallet_bars or {}).get("min_exit_usd")
+        if kind != "exit" or mine is None or float(mine) <= 0:
+            return True
+        return clears(chat_id, "exit", sig, wallet_bars, side, custom=True)
     explicit = _explicit_exit_bar(chat_id, wallet_bars)
     if entry_card and (kind != "exit" or not explicit):
         return True
@@ -838,11 +861,18 @@ def significant(chat_id, sigs: dict, alerts_on, wallet_bars: dict | None = None,
     wanted = [k for k in sigs if k in on and k in ALERT_KINDS]
     if not wanted:
         return [], "not a category this wallet alerts on"
+    # TICKED = as directed: the wallet's own number or no bar at all -- for
+    # a box its person was SHOWN and ticked (`offered`: the Track modal
+    # stores what it showed). A list from before categories, an /add that
+    # saved the defaults nobody saw, or a follow-up nobody was shown keeps
+    # the room's bars and the defaults (review, 2026-10-21).
+    ticked = set(alerts_on or []) & set(offered or [])
     fired = [k for k in wanted
              if (clears_position(chat_id, k, sigs[k], wallet_bars, alerts_on,
-                                 entry_card, side)
+                                 entry_card, side, custom=k in ticked)
                  if k in POSITION_KINDS
-                 else clears(chat_id, k, sigs[k], wallet_bars, side))]
+                 else clears(chat_id, k, sigs[k], wallet_bars, side,
+                             custom=k in ticked))]
     if not fired:
         return [], "below this chat's threshold"
     return fired, ""

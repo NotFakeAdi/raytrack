@@ -7800,8 +7800,10 @@ def test_settings_says_the_exit_bar_holds_back_standalone_cards_only():
           ("at any size unless this is set here" in adv,
            "alerts when it is worth at least this. Read from" in adv),
           (True, False))
-    check("a wallet's own bars are said to come first",
-          "A wallet tracked with its own bars uses those first." in main, True)
+    # CHANGED (owner, 2026-10-21: "tick dependent ... all custom").
+    check("a ticked box is said to use only the wallet's number",
+          "A box ticked in a wallet's Track uses only that wallet's number"
+          in main, True)
     check("a bar this chat set reads as its own",
           ("Take profit / exit <b>$250</b> · <i>yours</i>" in mine,
            "standalone cards" in mine), (True, False))
@@ -38661,6 +38663,149 @@ def test_owner_every_provider_takes_a_key_pool_and_the_next_key_takes_over():
                 os.environ[n] = v
 
 
+def test_owner_a_ticked_alert_box_is_as_directed_blank_is_every_size():
+    """Owner, 2026-10-21, on the Track modal: "make it tick dependent. If I
+    tick the box it does as directed if I dont tick, it just doesn't. Remove
+    the lower cap or higher cap for alerts. It should be all custom". A
+    ticked category answers ONLY to the wallet's own number; a blank box is
+    every size (the dust floor still applies upstream); no room bar and no
+    default stands between a tick and its alert. Unticked never fires. A
+    list from before categories keeps the room's bars."""
+    import io
+    import trackprefs as T
+    keep = T.overrides
+    try:
+        T.overrides = lambda chat_id: {"min_buy_usd": 5000.0, "min_exit_usd": 900.0}
+        ticked = ["buy", "dca", "exit"]
+        SHOWN = list(T.ALERT_KINDS)
+        small = {"buy": {"usd": 25.0, "sol": 0.15}, "dca": {"usd": 30.0, "sol": 0.2}}
+        check("ticked + blank: every size fires, past the room's $5,000 bar",
+              T.significant(1, small, ticked, {}, side="buy", offered=SHOWN)[0], ["buy", "dca"])
+        check("ticked + a typed number: only at or over it",
+              (T.significant(1, small, ticked, {"min_buy_usd": 100.0}, side="buy", offered=SHOWN)[0],
+               T.significant(1, {"buy": {"usd": 150.0, "sol": 1}}, ticked,
+                             {"min_buy_usd": 100.0}, side="buy", offered=SHOWN)[0]),
+              (["dca"], ["buy"]))
+        check("unticked never fires, however large",
+              T.significant(1, {"sell": {"usd": 90000.0, "sol": 500}}, ticked, {},
+                            side="sell", offered=SHOWN), ([], "not a category this wallet alerts on"))
+        ex = {"exit": {"usd": 40.0, "sol": 0.2}}
+        check("a ticked exit: blank fires as a reply AND standalone; a typed bar holds both",
+              (T.significant(1, ex, ticked, {}, side="sell", entry_card=False,
+                             offered=SHOWN)[0],
+               T.significant(1, ex, ticked, {}, side="sell", entry_card=True,
+                             offered=SHOWN)[0],
+               T.significant(1, ex, ticked, {"min_exit_usd": 50.0}, side="sell",
+                             entry_card=True, offered=SHOWN)[0]),
+              (["exit"], ["exit"], []))
+        check("a list from before categories keeps the room's bar",
+              T.significant(1, {"buy": {"usd": 300.0, "sol": 2}}, None, {}, side="buy"),
+              ([], "below this chat's threshold"))
+        check("an /add's defaults nobody was shown keep the room's bar too",
+              T.significant(1, {"buy": {"usd": 300.0, "sol": 2}}, ["buy"], {},
+                            side="buy", offered=None),
+              ([], "below this chat's threshold"))
+        check("ticked: a typed 0 is blank; unpriced is never $0 (blank goes, a "
+              "typed bar falls back to the SOL bar)",
+              (T.clears(1, "buy", {"usd": 25.0, "sol": 0.2}, {"min_buy_usd": 0},
+                        custom=True),
+               T.clears(1, "buy", {"usd": None, "sol": 0.2}, {}, custom=True),
+               T.clears(1, "buy", {"usd": None, "sol": 0.2}, {"min_buy_usd": 50.0},
+                        custom=True)),
+              (True, True, False))
+    finally:
+        T.overrides = keep
+    modal = io.open("dashboard/web/src/components/TrackWalletModal.tsx", encoding="utf-8").read()
+    check("the modal says it: blank is any, a number is the bar",
+          ('placeholder="any"' in modal, "A ticked box alerts on every size" in modal,
+           "Blank bars use the room's" in modal), (True, True, False))
+
+
+def test_owner_a_ticked_blank_box_sends_past_the_room_bar_and_cools_only_its_room():
+    """Owner, 2026-10-21 ("tick dependent ... all custom"), and the review
+    of it: through the REAL app path, a box SHOWN and ticked with no number
+    sends a $25 buy past a room's $5,000 bar; the token buy cooldown is per
+    ROOM now -- a small card in one room never silences a $50k buy in
+    another -- and inside a room a buy 3x the card that started it breaks
+    through. A ticked airdrop box with no number still never sends dust."""
+    import config
+    import trackprefs
+    from data import tracked_alerts as TA
+    rig = _conf_rig()
+    try:
+        config.TOKEN_COOLDOWN_MIN = 45
+        a, b, other = _conf_wallet(1), _conf_wallet(2), -100810001
+        shown = list(trackprefs.ALERT_KINDS)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
+                               thresholds={}, alerts_offered=shown)
+        rig.track(b, chat=other, user=8101)
+        rig.personal.set_prefs(other, 8101, b, alerts_on=["buy"],
+                               thresholds={}, alerts_offered=shown)
+        trackprefs.set_setting(_CONF_G, "min_buy_usd", "5000")
+        small = rig.trade(a, 25.0, qty=1000.0)
+        check("ticked, blank: a $25 buy is sent past the room's $5,000 bar",
+              [p.get("chat_id") for p in small], [_CONF_G])
+        big = rig.trade(b, 50_000.0, qty=9000.0)
+        check("a small card in one room never cools another room's buy",
+              [p.get("chat_id") for p in big], [other])
+        check("inside the room, a buy under 3x its card is cooled, with why",
+              (rig.trade(a, 60.0, qty=1000.0),
+               [r["why"] for r in TA.feed(wallet=a, states=["SUPPRESSED"])]),
+              ([], ["token cooldown (45 min)"]))
+        check("and a buy 3x the card that started it breaks through",
+              [p.get("chat_id") for p in rig.trade(a, 100.0, qty=1000.0)],
+              [_CONF_G])
+    finally:
+        trackprefs.clear_setting(_CONF_G, "min_buy_usd")
+        rig.restore()
+    import asyncio
+    import app
+    from data import repo
+    R = _received_rig()
+    try:
+        w = _conf_wallet(3)
+        R.rig.track(w)
+        R.rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["airdrop"],
+                                 thresholds={}, alerts_offered=["airdrop"])
+        dust = "Dust" + "d" * 40
+        repo.snapshot_token("solana", dust, price_usd=0.000004)    # $0.40
+        got = R.push(R.tx("dust1", w, 100_000.0, mint=dust,
+                          sender="Drop" + "d" * 40,
+                          others=("Xrec" + "x" * 40, "Yrec" + "y" * 40)))
+        check("a ticked airdrop box with no number never sends dust", got, [])
+    finally:
+        R.restore()
+
+
+def test_owner_a_cap_that_cannot_hold_its_own_buy_prints_no_multiple():
+    """Owner, 2026-10-21, a follow-up card on $Dacity: "Entry $5.0k · at
+    $3.5k MC ... MC $14M · ▲ 3,919x since the alert". A $5.0k buy cannot
+    happen at a $3.5k market cap: the alert's reading was off by thousands,
+    and every figure measured from it was fiction. A cap under
+    CAP_MIN_BUY_MULTIPLE x the buy is not printed, and neither is the move
+    measured from it -- the card says it was not measured."""
+    import re
+    from audit import cardkit, render
+    check("one rule: a cap must hold its own buy",
+          (cardkit.cap_fits(3500, 5000), cardkit.cap_fits(10_000, 5000),
+           cardkit.cap_fits(None, 5000), cardkit.cap_fits(3500, None)),
+          (False, True, True, True))
+    step = {"chain": "solana", "token": "Dac1" + "d" * 40, "wallet": "AEtL" + "w" * 40,
+            "horizon": "1h", "state": "added", "added_usd": 12500.0,
+            "buys_since": 3, "entry_usd": 5000.0, "trigger_mcap": 3500.0,
+            "market_pct": 391_900.0, "symbol": "Dacity"}
+    text = re.sub(r"<[^>]+>", "", render.followup(step))
+    check("no cap, no multiple, and the card says why",
+          ("at $3.5k MC" in text, "3,919x" in text or "391,900" in text,
+           "$14M" in text, "the alert's cap misread" in text),
+          (False, False, False, True))
+    ok = dict(step, trigger_mcap=350_000.0, market_pct=120.0)
+    text = re.sub(r"<[^>]+>", "", render.followup(ok))
+    check("a cap that fits still prints its move", ("at $350k MC" in text,
+          "since the alert" in text), (True, True))
+
+
 def test_owner_tracked_performance_names_every_token_it_can():
     """Owner, 2026-10-20, on Tracked performance: a buy listed as
     "6k6mkc4U...pump" -- "it didn't give the name of token. Needs universal
@@ -41415,8 +41560,11 @@ def test_a_tracked_list_says_what_it_really_sends():
            "2 with alerts on" in status), (True, True))
     check("its state line says nothing is ticked",
           "Alerts <b>ON · nothing ticked</b>" in text, True)
-    check("a wallet's own bar is named before /settings",
-          "this wallet's own bar where set (buy $1,000)" in d_a, True)
+    # CHANGED (owner, 2026-10-21: "tick dependent ... all custom"): a box
+    # shown and ticked answers to the wallet's own number only.
+    check("a wallet's own bar is named, and blank is every size",
+          "at every size unless this wallet's own number is set (buy $1,000)"
+          in d_a, True)
     check("and the detail says since when its trades are complete",
           "its trades are recorded since " in d_a, True)
 
@@ -50019,11 +50167,14 @@ def test_airdrops_and_mints_are_offered_only_while_every_transaction_streams_and
               "rule's recipient count",
               ("stored price under 24h" in v["rules"]["inbound_price"],
                v["rules"]["airdrop_recipients"]), (True, 3))
-        check("each bar is a room setting too (/set, /settings)",
-              all(k in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE
-                  and k in commands.SETTING_HELP
-                  and any(k in keys for _, keys in commands.SETTING_GROUPS)
-                  for k in ("min_airdrop_usd", "min_mint_usd")), True)
+        # CHANGED (owner, 2026-10-21: "tick dependent ... all custom"):
+        # airdrops and mints are opt-in, so only a box TICKED in a Track
+        # turns them on, and a ticked box answers to the wallet's own number
+        # only -- a room bar for them could never apply, so /settings no
+        # longer offers one ("a checkbox that cannot fire must not exist").
+        check("no room bar is offered for an opt-in category it could never hold",
+              any(k in keys for _, keys in commands.SETTING_GROUPS
+                  for k in ("min_airdrop_usd", "min_mint_usd")), False)
         # The ONE Track: Telegram /add (alerts_on None) and the dashboard.
         tw.track(W, scope=HOME, user_id=ADMIN)
         e = personal.get(HOME, ADMIN, W)
@@ -65579,7 +65730,10 @@ def test_a_room_without_the_buy_card_gets_a_standalone_exit_when_its_cost_clears
             rig.track(w, chat=other, user=8101)
             rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"],
                                    thresholds={"min_buy_usd": 50})
-            rig.personal.set_prefs(other, 8101, w, alerts_on=["sell"])
+            # A TYPED sell bar (2026-10-21: a ticked box with no number is
+            # every size): the standalone exit is measured against it.
+            rig.personal.set_prefs(other, 8101, w, alerts_on=["sell"],
+                                   thresholds={"min_sell_usd": 150})
         rig.trade(a, 168.0, qty=1_000_000.0)
         rig.trade(b, 60.0, qty=1_000_000.0, mint=_PU_T2)
         told = {p["chat_id"]: p for p in _pu_sell_leg(
@@ -65592,7 +65746,7 @@ def test_a_room_without_the_buy_card_gets_a_standalone_exit_when_its_cost_clears
         small = {p["chat_id"]: p for p in _pu_sell_leg(
             rig, b, 30.0, 1_000_000.0, px=250.0, sig="pu-sa2", mint=_PU_T2)}
         check("a $60 bag closing for $30: the room told of it hears, the "
-              "other is under the $100 exit bar", sorted(small), [_CONF_G])
+              "other is under its own $150 sell bar", sorted(small), [_CONF_G])
         why = {r["chat_id"]: (r["state"], r["why"])
                for r in TA.feed(wallet=b, kinds=["exit"])}
         check("and that is on the record, with why",
@@ -66480,8 +66634,11 @@ def test_a_priced_airdrop_to_a_tracked_wallet_alerts_once_behind_its_bar():
     try:
         a = _conf_wallet(1)
         rig.track(a)
+        # The airdrop bar TYPED (2026-10-21: a ticked box with no number
+        # is every size); the $500 below is what "under the bar" tests.
         rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "airdrop"])
+                               alerts_on=["buy", "airdrop"],
+                               thresholds={"min_airdrop_usd": 500})
         rig.track(a, chat=G2, user=U2)
         rig.personal.set_prefs(G2, U2, a, alerts_on=["buy"])
         repo.snapshot_token("solana", M, price_usd=0.01)       # $1,000 below
@@ -71966,9 +72123,12 @@ def test_a_tracked_wallet_alerts_only_on_the_categories_it_ticked():
     try:
         personal.add(G, U, W, "Tester")
         personal.set_state(G, U, W, alerts=True)
-        personal.set_prefs(G, U, W, alerts_on=["new_position"], thresholds={})
+        # CHANGED (owner, 2026-10-21: "tick dependent ... all custom"): the
+        # bar is the WALLET's own number for a ticked box; blank is any size.
+        personal.set_prefs(G, U, W, alerts_on=["new_position"],
+                           thresholds={"min_new_usd": 500})
         # A $300 buy (2 SOL x $150) into a token it held none of: a new
-        # position, but under the $500 new-position bar.
+        # position, but under the wallet's $500 new-position bar.
         held["v"] = 1000.0
         run("s1", "MintA" + "a" * 39, "buy", 2.0, 1000.0)
         check("a new position under its dollar bar is not sent", posts, [])
@@ -72159,10 +72319,16 @@ def test_tracked_alert_thresholds_are_usd_per_category_and_unpriced_is_not_zero(
         check("every bar is a per-chat setting",
               all(k in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE
                   for k in trackprefs.USD_KEYS), True)
+        # CHANGED (owner, 2026-10-21: "make it tick dependent ... all
+        # custom"): a TICKED category answers to the wallet's own number
+        # only; blank is every size.
         fired, why = trackprefs.significant(C, {"buy": {"usd": 50.0, "sol": 0.3}},
-                                            ["buy"])
-        check("a small trade is below the bar, said so",
+                                            ["buy"], {"min_buy_usd": 100.0})
+        check("a small trade is below the wallet's own bar, said so",
               (fired, why), ([], "below this chat's threshold"))
+        check("and a box SHOWN and ticked with no number lets it through",
+              trackprefs.significant(C, {"buy": {"usd": 50.0, "sol": 0.3}},
+                                     ["buy"], offered=["buy"])[0], ["buy"])
         card = commands._settings_card(C)
         check("/settings shows the dollar bars",
               ("Important buy" in card, "$200" in card or "$" in card), (True, True))

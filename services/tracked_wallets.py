@@ -218,15 +218,16 @@ def vocabulary() -> dict:
             elif row["key"] == "mints":
                 row["how"] = ("tokens minted to this wallet (Helius types "
                               "the transaction as a mint), in "
-                              "token_transfers; alerted only when worth the "
-                              "mint bar at RayTrack's last stored price under "
-                              "24h old -- never a trade")
+                              "token_transfers; alerted only when worth its "
+                              "number ($10 and up when blank) at RayTrack's "
+                              "last stored price under 24h old -- never a trade")
             else:
                 row["how"] = (f"one transaction handing a token to {n}+ "
                               "wallets (likely an airdrop), in "
-                              "token_transfers; alerted only when worth the "
-                              "airdrop bar at RayTrack's last stored price "
-                              "under 24h old -- never trading profit")
+                              "token_transfers; alerted only when worth its "
+                              "number ($10 and up when blank) at RayTrack's "
+                              "last stored price under 24h old -- never "
+                              "trading profit")
         elif kind:
             row["alert"] = None
             row["why"] = waiting
@@ -247,8 +248,21 @@ def vocabulary() -> dict:
         "rules": {"dca_min_buys": trackprefs.DCA_MIN_BUYS,
                   "dca_window_days": trackprefs.DCA_WINDOW_DAYS,
                   "large_change_pct": trackprefs.LARGE_CHANGE_PCT,
-                  "unpriced": "an unpriced trade is measured against the "
-                              "SOL bar on the SOL it moved, never as $0",
+                  "unpriced": "With a number typed, an unpriced trade is "
+                              "measured against this room's SOL bar "
+                              "(/settings) on the SOL it moved, never as $0",
+                  # A ticked box with no number alerts on every size
+                  # (2026-10-21). What still holds a card back, said once,
+                  # in the server's own numbers (the review: the modal
+                  # claimed dust was the only thing).
+                  "dust": (f"Under {trackprefs.alert_floor():g} SOL and under "
+                           f"${trackprefs.MIN_LEG_USD:g} in stablecoins is dust "
+                           "and never sent (a sell taking "
+                           f"${trackprefs.MIN_LEG_USD:g}+ of cost out still is). "
+                           f"Cooldowns still apply: one buy card per token per "
+                           f"room per {config.TOKEN_COOLDOWN_MIN} min (a buy "
+                           "3x bigger breaks through), one sell card per wallet "
+                           f"and token per {trackprefs.SELL_COOLDOWN_MIN} min."),
                   "inbound_price": INBOUND_PRICE,
                   "airdrop_recipients": n},
     }
@@ -301,7 +315,8 @@ def clean_alerts_on(raw, family: str = "solana") -> list[str]:
 
 
 def clean_thresholds(raw) -> dict:
-    """{usd_key: dollars} for the keys that exist; blank means "the room's".
+    """{usd_key: dollars} for the keys that exist; blank means no bar for a
+    ticked category (`trackprefs.clears(custom=)`, 2026-10-21).
     A negative or unreadable value is dropped rather than guessed."""
     out = {}
     for k, v in (raw or {}).items():

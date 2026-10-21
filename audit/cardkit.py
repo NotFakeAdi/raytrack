@@ -357,6 +357,26 @@ def mult(m) -> str | None:
     return f"{m:,.0f}x"
 
 
+#: A market reading whose cap is under this many times the buy it was read
+#: for cannot be that token's cap at that buy: a $5.0k buy "at $3.5k MC"
+#: (owner, 2026-10-21, $Dacity: "▲ 3,919x since the alert") was a reading
+#: off by thousands. One rule for every card that prints a cap beside a buy.
+CAP_MIN_BUY_MULTIPLE = 2.0
+
+
+def cap_fits(cap, buy_usd) -> bool:
+    """Can `cap` be the token's market cap at a buy of `buy_usd`? Unknown
+    either side: True (nothing to contradict) -- a missing cap is handled
+    by its own caller as missing, never invented."""
+    try:
+        c, b = float(cap), float(buy_usd)
+    except (TypeError, ValueError):
+        return True
+    if c <= 0 or b <= 0:
+        return True
+    return c >= CAP_MIN_BUY_MULTIPLE * b
+
+
 def move(pct, window: str | None = None) -> str | None:
     """"▲ 45%" / "▼ 10%" / "▲ 4.5%" / "▲ 12x": the arrow says the direction
     before the digits are read; one decimal under 10%, none above, a

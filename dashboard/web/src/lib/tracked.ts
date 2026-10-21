@@ -52,6 +52,8 @@ export interface TrackVocab {
     dca_window_days: number;
     large_change_pct: number;
     unpriced: string;
+    /** The dust floor no ticked box goes under (the server's words). */
+    dust?: string;
     /** How an airdrop or a mint is valued (a stored price, not proceeds). */
     inbound_price?: string;
     airdrop_recipients?: number;

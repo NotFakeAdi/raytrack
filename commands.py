@@ -3600,7 +3600,6 @@ SETTING_HELP = {
 SETTING_GROUPS = [
     ("When one wallet alerts on its own", ["min_buy_usd", "min_sell_usd", "min_new_usd",
                                            "min_dca_usd", "min_change_usd", "min_exit_usd",
-                                           "min_airdrop_usd", "min_mint_usd",
                                            "min_buy_sol", "min_sell_sol", "alert_a_sells"]),
     ("When several wallets together alert",
      ["cluster_min_wallets", "cluster_min_usd", "confluence_window_min",
@@ -3664,7 +3663,12 @@ def _settings_card(chat_id, advanced: bool = False) -> str:
         if heading == "When one wallet alerts on its own" and Q:
             # `trackprefs.clears` reads a wallet's own `thresholds` before
             # any value here, and nothing on this screen said so.
-            Q.append("<i>A wallet tracked with its own bars uses those first.</i>")
+            # 2026-10-21: a box TICKED in a wallet's Track answers to that
+            # wallet's own number only (blank = every size); these bars hold
+            # lists saved before categories and an /add's unseen defaults.
+            Q.append("<i>A box ticked in a wallet's Track uses only that "
+                     "wallet's number (blank = every size). These bars apply to "
+                     "lists saved before categories and to /add defaults.</i>")
         sections.append(audit_render._kit_section(
             titles.get(heading, heading), Q))
 

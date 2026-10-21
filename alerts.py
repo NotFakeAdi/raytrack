@@ -743,13 +743,20 @@ def _money_words(sol, stable, stable_sym, usd) -> str:
     "2.96 SOL + 1.4k USDC ($1.7k)", "$288" when only the dollars are known
     (a stored trade, the catch-up), "an unpriced amount" when nobody could
     price it -- never "$0". A SOL side under the trade floor is the fee,
-    never the payment; a SOL side with no SOL price read is said in SOL."""
+    never the payment; a SOL side with no SOL price read is said in SOL.
+    Beside stables the fee floor is `flows.FEE_CEILING_SOL` -- the rule
+    `flows.value_leg` values the leg by, so a USDC buy's rent and priority
+    fee are never "0.0032 SOL + 14k USDC" on a card that values it at its
+    stables (the second review of the 2026-10-20 accuracy branch)."""
     import flows
     sol, stable = float(sol or 0.0), float(stable or 0.0)
+    stable_paid = stable >= flows.MIN_TRADE_USD
+    sol_paid = sol >= (flows.FEE_CEILING_SOL if stable_paid
+                       else flows.MIN_TRADE_SOL)
     parts = []
-    if sol >= flows.MIN_TRADE_SOL:
+    if sol_paid:
         parts.append(f"{kit.amount(sol)} SOL")
-    if stable >= flows.MIN_TRADE_USD:
+    if stable_paid:
         parts.append(f"{kit.amount(stable)} {kit.esc(stable_sym)}" if stable_sym
                      else f"{_r_money(stable)} in stables")
     if not parts:
@@ -757,7 +764,7 @@ def _money_words(sol, stable, stable_sym, usd) -> str:
     words = " + ".join(parts)
     # Stables alone ARE dollars: no bracket repeating them. A SOL side with
     # no SOL price read is the quantity alone, said to be unpriced.
-    if sol >= flows.MIN_TRADE_SOL:
+    if sol_paid:
         words += f" ({_r_money(usd)})" if usd else " (USD unpriced)"
     return words
 

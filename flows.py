@@ -64,6 +64,17 @@ def _stable_symbol(mint: str) -> str:
 MIN_TRADE_SOL = 0.003
 MIN_TRADE_USD = 0.50
 
+# A leg paid in STABLES still carries the fee payer's own lamports: the network
+# fee, the ATA rent (0.00204 SOL), a priority fee or a Jito tip, and a pump.fun
+# volume account -- together up to about 0.015 SOL on a bot's "turbo" setting.
+# That is not a SOL payment beside the stables. The second review of the
+# 2026-10-20 accuracy branch: judged against MIN_TRADE_SOL, a $14,000 USDC
+# first buy carrying 0.003244 SOL (rent + base fee + a 0.0012 priority fee)
+# with no SOL price read was UNPRICED -- "USD unpriced" on the card and NO
+# cost basis in the ledger, for good. Only `value_leg` reads it, and only for
+# a leg that also paid in stables; a pure-SOL leg's SOL IS the payment.
+FEE_CEILING_SOL = 0.02
+
 # A funding edge is a statement about where money came from. Address-poisoning
 # spam moves a millionth of a SOL; a dust transfer is not a funder.
 MIN_FUNDING_SOL = 0.005
@@ -477,15 +488,16 @@ def value_leg(leg: dict, native_usd: float | None) -> tuple[float | None, str | 
     the time, like Zerion) keeps it, under the basis it came with.
 
     **Never a floor as the whole.** A leg paid in SOL AND stables whose SOL
-    side is a real payment (MIN_TRADE_SOL or more) and has no price is
+    side is a real payment (FEE_CEILING_SOL or more) and has no price is
     UNPRICED: its stables alone were returned as "stablecoin", and every
     consumer took that floor for the buy -- the card's "2 SOL + 500 USDC
     ($500)" and its fill price (an entry MC a fraction of the real one), the
     ledger's COST BASIS (every later sale of the bag a phantom profit), the
     follow-up's base. Only `app._followup_sizes` refused it (review of the
     2026-10-20 accuracy branch: the follow-up's own base took the floor). A
-    native side under MIN_TRADE_SOL is the fee and rent: the stables ARE
-    the payment then.
+    native side under FEE_CEILING_SOL beside stables is the fee, the rent
+    and the tip: the stables ARE the payment then (the second review: at
+    MIN_TRADE_SOL a USDC buy with a priority fee lost its cost basis).
     """
     if leg.get("usd") is not None:
         return float(leg["usd"]), leg.get("usd_basis") or "provider_value"
@@ -495,7 +507,7 @@ def value_leg(leg: dict, native_usd: float | None) -> tuple[float | None, str | 
     native = float(leg.get("sol") or 0.0)
     native_value = (native * float(native_usd)
                     if native and native_usd and native_usd > 0 else None)
-    if native_value is None and native >= MIN_TRADE_SOL:
+    if native_value is None and stable > 0 and native >= FEE_CEILING_SOL:
         return None, "native_price_unknown"      # quantity kept, cost unknown
     if native_value is not None or stable > 0:
         basis = ("stablecoin" if native_value is None else

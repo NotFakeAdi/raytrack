@@ -69163,6 +69163,67 @@ def test_owner_a_sol_and_stable_buy_with_no_sol_price_is_unpriced_never_its_stab
         rig.restore()
 
 
+def test_owner_a_usdc_buy_carrying_rent_and_a_priority_fee_keeps_its_stables_as_the_cost():
+    """Second review of the 2026-10-20 accuracy branch: the SOL+stable rule
+    in `flows.value_leg` judged the SOL side against MIN_TRADE_SOL (0.003).
+    A leg's `sol` is the fee payer's native change -- the network fee, the
+    ATA rent (0.00204) and the priority fee -- so an ordinary $14,000 USDC
+    first buy carrying 0.003245 SOL with no SOL price read came back
+    UNPRICED: "USD unpriced" on the card and NO cost basis in the ledger,
+    for good. Through the CALLS (`app._on_leg` and `wallet_backfill.write`,
+    the webhook and the history door, with no SOL price): the stables are
+    the cost; a SOL side past `flows.FEE_CEILING_SOL` beside stables is
+    still a payment, and still unpriced without its price."""
+    import asyncio
+    import app
+    import enrich
+    import flows
+    from audit import cardkit
+    from data import store as ds
+    from services import tracking_service as ts
+    from services import wallet_backfill as wb
+    fee = 0.00204 + 0.000005 + 0.0012
+    check("the rule: rent + fee + tip beside stables is the fee, a real SOL "
+          "side is not",
+          (flows.value_leg({"sol": fee, "usd_quote": 14_000.0}, None),
+           flows.value_leg({"sol": 0.05, "usd_quote": 14_000.0}, None),
+           flows.value_leg({"sol": fee}, None)),
+          ((14_000.0, "stablecoin"), (None, "native_price_unknown"),
+           (None, "native_price_unknown")))
+    rig = _conf_rig()
+
+    async def no_price(client):
+        return None
+    try:
+        enrich.sol_price = no_price
+        enrich._cache.pop("__sol__", None)
+        w = _conf_wallet(79)
+        rig.track(w)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"])
+        ts.enable(_CONF_G, "solana", _CONF_T, duration="7d", intervals=["1h"])
+        leg = {"sig": "usdcfee1", "wallet": w, "mint": _CONF_T, "side": "buy",
+               "qty": 7_777_778.0, "venue": "pumpswap", "ts": int(time.time()),
+               "sol": fee, "usd_quote": 14_000.0, "quote_stable": "USDC"}
+        before = len(rig.posts)
+        asyncio.run(app._on_leg(leg))
+        card = cardkit.visible(_tracked_text(rig.posts[before:]))
+        check("the card: the USDC paid, never 'USD unpriced', never the fee",
+              ("14k USDC for" in card, "USD unpriced" in card,
+               "SOL +" in card), (True, False, False))
+        row = ds.engine.one("SELECT usd, usd_basis FROM trades "
+                            "WHERE tx_hash=?", ("usdcfee1",)) or {}
+        check("the webhook stores the stables as the cost",
+              (row.get("usd"), row.get("usd_basis")), (14_000.0, "stablecoin"))
+        wb.write("solana", w, {"legs": [{**leg, "sig": "usdcfee2"}]},
+                 source="test", prices={})
+        row = ds.engine.one("SELECT usd, usd_basis FROM trades "
+                            "WHERE tx_hash=?", ("usdcfee2",)) or {}
+        check("the history door, with no hourly price at that time, the same",
+              (row.get("usd"), row.get("usd_basis")), (14_000.0, "stablecoin"))
+    finally:
+        rig.restore()
+
+
 def test_owner_usd1_and_cash_are_dollars_in_every_stablecoin_list():
     """Review of the 2026-10-20 accuracy branch: USD1 joined the webhook's
     lists but `providers.solscan.STABLES` lacked it, and Phantom's CASH was

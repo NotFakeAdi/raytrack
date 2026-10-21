@@ -5211,18 +5211,23 @@ def test_a_tracked_sell_reads_like_the_owners_reference_not_a_ratio_wall():
         check("the money on its cost, how long it was held, what it kept",
               ("💸 Realised −$42 · 0.9x on $742 cost · held 5m" in seen,
                "✊ Kept 1%" in seen), (True, True))
-        check("the foot: the links and the CA -- nothing about the room, "
-              "and no lateness on a live card",
-              (lines[-1], lines[-2].startswith("💊 $ABC | "),
+        # CHANGED (owner, 2026-10-21: "Cant even copy buyers address but
+        # only meme ca"): under the CA, the seller's full address in <code>.
+        check("the foot: the links, the CA and the wallet -- nothing about "
+              "the room, and no lateness on a live card",
+              (lines[-1], lines[-2], lines[-3].startswith("💊 $ABC | "),
                [w for w in ("group list", "BakutoCrime", "DYOR", "Dashboard",
                             "⏱", "<blockquote") if w in t]),
-              (f"<code>{_CONF_T}</code>", True, []))
+              (f"Wallet <code>{a}</code>", f"<code>{_CONF_T}</code>", True,
+               []))
         rig.trade(b, 750.0, qty=1000.0, ago=6 * 3600 + 600)
         late = _tracked_text(rig.trade(b, 700.0, side="sell", qty=990.0,
                                        ago=6 * 3600)).split("\n")
         check("the same sale caught up 6h late says so, last, and only that",
-              (late[-1], late[-2], late[0].startswith("🔴 <b>SELL 99%</b>")),
-              ("<i>⏱ 6h late</i>", f"<code>{_CONF_T}</code>", True))
+              (late[-1], late[-2], late[-3],
+               late[0].startswith("🔴 <b>SELL 99%</b>")),
+              ("<i>⏱ 6h late</i>", f"Wallet <code>{b}</code>",
+               f"<code>{_CONF_T}</code>", True))
     finally:
         rig.restore()
 
@@ -5250,9 +5255,16 @@ def test_a_tracked_buy_reads_like_the_owners_reference_with_venue_and_upnl_only_
         rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
         t = _tracked_text(rig.trade(a, 750.0, qty=416_667.0))
         lines, seen = t.split("\n"), cardkit.visible(t)
-        check("line 1: BUY, the ticker linked, the venue the tx named",
-              (lines[0].startswith("🟢 <b>BUY</b> <a href="),
-               lines[0].endswith(">$ABC</a> on Pumpswap")), (True, True))
+        # CHANGED (owner, 2026-10-21: "if its 500, it should be okayish"):
+        # a $750 buy is the STANDARD card -- its size on line 1, and one 🧠
+        # line of judgement from the stored record (none here: too early,
+        # never "bad").
+        check("line 1: BUY and its size, the ticker linked, the venue the tx "
+              "named", (lines[0].startswith("🟢 <b>BUY $750</b> · <a href="),
+                        lines[0].endswith(">$ABC</a> on Pumpswap")),
+              (True, True))
+        check("the standard card's 🧠 line: too early, never bad",
+              "🧠 Too early to judge · no record in RayTrack yet" in seen, True)
         check("nothing assessed is no quality word at all",
               (lines[1].startswith("👤 "), " · " in lines[1]), (True, False))
         check("the sentence: what it paid, what it got, at what price",
@@ -5265,7 +5277,7 @@ def test_a_tracked_buy_reads_like_the_owners_reference_with_venue_and_upnl_only_
         more = cardkit.visible(_tracked_text(rig.trade(a, 750.0,
                                                        qty=416_667.0)))
         check("onto a held bag: BUY MORE, with what it held before",
-              (more.startswith("🟢 BUY MORE $ABC"),
+              (more.startswith("🟢 BUY MORE $750 · $ABC"),
                "· was 417k before · uPnL flat" in more), (True, True))
         # No SOL price read anywhere: the leg is UNPRICED in the ledger and
         # on the card -- the SOL it paid said in SOL, no dollars, no uPnL.
@@ -5342,8 +5354,10 @@ def test_a_real_tracked_buy_shows_the_liquidity_a_reading_already_took():
         liq = _tracked_text(rig.trade(a, 750.0, qty=416_667.0, mint=other))
         # CHANGED for the tracked trade card (owner 2026-10-14, "take
         # reference from second image"): the market is the 📊 line now.
+        # CHANGED (owner, 2026-10-21): a $750 buy is the standard card, its
+        # size on line 1.
         check("no reading taken: no Liq tail, never a default",
-              (bare.startswith("🟢 <b>BUY</b> "), "Liq" in bare),
+              (bare.startswith("🟢 <b>BUY $750</b> · "), "Liq" in bare),
               (True, False))
         check("the cached reading's liquidity reaches the real card",
               "\n📊 MC $1.8M · Liq $38.0k\n" in liq, True)
@@ -5419,15 +5433,18 @@ def test_a_first_tracked_buy_never_counts_itself_as_the_wallets_record():
             rig.personal.set_prefs(_CONF_G, _CONF_U, w,
                                    alerts_on=["buy", "sell"])
         first = _tracked_text(rig.trade(a, 750.0))
+        # CHANGED (owner, 2026-10-21): $750 is the standard card -- its size
+        # on line 1 and a 🧠 line that says the record is not there yet,
+        # still never a record row and never "first buy".
         check("the first buy is a BUY, with no record and no 'first buy'",
-              (first.startswith("🟢 <b>BUY</b> "), "Record" in first,
+              (first.startswith("🟢 <b>BUY $750</b> · "), "Record" in first,
                "1 trade" in first, "first buy" in first),
               (True, False, False, False))
         held["v"] = 3000.0
         before = cardkit.visible(_tracked_text(
             rig.trade(a, 750.0, mint="ConfTok" + "v" * 37)))
         check("held before tracking, by the chain: BUY MORE and how much",
-              (before.startswith("🟢 BUY MORE $ABC"),
+              (before.startswith("🟢 BUY MORE $750 · $ABC"),
                "· was 2k before" in before, "Record" in before),
               (True, True, False))
         held["v"] = 0.0
@@ -5600,8 +5617,9 @@ def test_an_add_says_what_it_added_to_and_never_holds_only_the_add():
         rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
         rig.trade(a, 750.0, qty=1000.0, ago=600)
         t = _visible_row(_tracked_text(rig.trade(a, 750.0, qty=1000.0)))
+        # CHANGED (owner, 2026-10-21): a $750 add is the standard card.
         check("BUY MORE, with what it held before and the balance after",
-              (t.startswith("🟢 BUY MORE $ABC"),
+              (t.startswith("🟢 BUY MORE $750 · $ABC"),
                "✊ Holds 2k $ABC (<0.01% of supply) · was 1k before" in t),
               (True, True))
     finally:
@@ -5805,22 +5823,31 @@ def test_every_address_on_a_card_says_what_it_is():
     # and the "📋 Copy wallet" button, never a base58 string -- so the ONE
     # full address on the card is the contract, alone in <code> under the
     # 💊 links line, as the owner's reference has it. Nothing to confuse.
+    # CHANGED (owner, 2026-10-21, on a live card: "Cant even copy buyers
+    # address but only meme ca" -- the 📋 copy_text button does not work on
+    # every client): the buyer's full address is on the card again, in
+    # <code> under the CA -- and SAYS WHAT IT IS ("Wallet"), so the two full
+    # addresses never look alike: the CA alone under the links, the wallet
+    # labelled under it.
     who = card.split("\n")[1]
     check("the buyer is named", (who.startswith("👤 "),
                                  render.cardkit.short(W) in who), (True, True))
-    check("the contract is the one full address, in the foot",
-          (card.split("\n")[-1], card.count(f"<code>{M}</code>")),
-          (f"<code>{M}</code>", 1))
-    check("and the buyer is never bare",
-          (W in render.cardkit.visible(card),
+    check("the contract is in the foot once, the buyer labelled under it",
+          (card.split("\n")[-2], card.split("\n")[-1],
+           card.count(f"<code>{M}</code>")),
+          (f"<code>{M}</code>", f"Wallet <code>{W}</code>", 1))
+    seen = render.cardkit.visible(card)
+    check("and the buyer is never bare: its one full copy says Wallet",
+          (seen.count(W), f"Wallet {W}" in seen,
            [b["text"] for b in alerts.alert_buttons(-1, M, W)[
                "inline_keyboard"][0]]),
-          (False, ["📋 Copy wallet", "📋 Copy CA"]))
+          (1, True, ["📋 Copy wallet", "📋 Copy CA"]))
 
     sell = alerts.sell_card(W, {"symbol": "P", "mint": M, "price_usd": 1.0},
                             1.0, 100.0, 10.0, "PumpSwap", {}, 0, None, 101.0)
     check("the sell card too",
-          (sell.split("\n")[-1] == f"<code>{M}</code>",
+          (sell.split("\n")[-2:] == [f"<code>{M}</code>",
+                                     f"Wallet <code>{W}</code>"],
            render.cardkit.short(W) in sell.split("\n")[1]), (True, True))
 
     # One name for one thing, across every card the bot sends.
@@ -8169,9 +8196,12 @@ def test_a_tracked_card_is_one_body_in_every_room_with_the_room_in_its_meta():
         alerts.TELEGRAM_TOKEN, alertprefs.awake, trackprefs.passes = saved[1:]
     got = {p["chat_id"]: p["text"] for p in posts}
     check("both rooms got it", sorted(got), [-100, 11])
-    check("the very same body in every room, the CA last",
-          (got[11], got[-100], body.split("\n")[-1]),
-          (body, body, f"<code>{cf.BOCCA}</code>"))
+    # CHANGED (owner, 2026-10-21: "Cant even copy buyers address"): the
+    # buyer's full address closes the foot, under the CA.
+    check("the very same body in every room, the CA then the wallet last",
+          (got[11], got[-100], body.split("\n")[-2:]),
+          (body, body, [f"<code>{cf.BOCCA}</code>",
+                        f"Wallet <code>{cf.UNCLE}</code>"]))
     check("nothing about the room: no list, no name, no DYOR, no 📌, no "
           "TESTING_NOTICE",
           [[w for w in ("your list", "group list", "my whale", "DYOR", "📌",
@@ -55220,8 +55250,10 @@ def test_wallet_buy_card_leads_with_the_event_and_its_record_from_the_ledger():
     # LIVE card's reading 6x off the fill is another pool, so no "now".
     check("then the market: the cap at the trade's own price, no 'now' 6x off it",
           lines[5], "📊 MC $10.2k")
-    check("and the token's full CA closes it",
-          lines[-1], f"<code>{M}</code>")
+    # CHANGED (owner, 2026-10-21: "Cant even copy buyers address"): the
+    # buyer's full address, labelled, closes it under the CA.
+    check("and the token's full CA, then the buyer's, close it",
+          lines[-2:], [f"<code>{M}</code>", f"Wallet <code>{W}</code>"])
     check("no record, no quote box, no fold",
           ("Record" in card, "<blockquote" in card), (False, False))
     check("the legacy registry is not read", touched, [])
@@ -60547,6 +60579,12 @@ def test_the_alert_path_reads_the_verdict_in_one_batched_query():
                         {"mint": "M" * 44, "symbol": "TOK", "price_usd": 1.0},
                         1.0, 150.0, 150.0, "", {}, 0.0, None, 150.0,
                         record=None)
+        # (owner, 2026-10-21) The size-tiered tracked card adds NAMED reads
+        # only for a detailed / full buy, in ONE thread hop in app.evaluate
+        # (`services/alert_brief`: entries, trades, facts, +intel dormant,
+        # +funder full) -- counted per tier, through the call, in
+        # test_owner_tracked_buy_path_store_round_trips_per_tier. buy_card
+        # itself still reads only this verdict, once, when not handed it.
         check("a tracked wallet's card reads it once too",
               len([s for s in seen if "wallet_verdicts" in s]), 1)
         check("and neither path built a verdict or read a ledger",
@@ -65420,11 +65458,14 @@ def test_the_buy_card_a_room_got_is_on_record_with_its_telegram_message_id():
         # CHANGED for the tracked trade card (owner 2026-10-14): whose list
         # was the meta clutter that buried the card's lateness -- a single
         # wallet's card carries no room context at all, and never "your".
+        # CHANGED (owner, 2026-10-21: "Cant even copy buyers address"): the
+        # foot closes with the buyer's full address under the CA.
         check("no room context on the card: no list name, never 'your'",
               ("calid good" in sent[0]["text"], "group list" in sent[0]["text"],
                "your" in sent[0]["text"].lower(),
-               sent[0]["text"].split("\n")[-1]),
-              (False, False, False, f"<code>{_CONF_T}</code>"))
+               sent[0]["text"].split("\n")[-2:]),
+              (False, False, False, [f"<code>{_CONF_T}</code>",
+                                     f"Wallet <code>{a}</code>"]))
     finally:
         rig.restore()
 
@@ -65552,8 +65593,10 @@ def test_a_legacy_list_with_sells_off_gets_a_full_exit_reply_where_it_got_the_bu
               ("💸 Realised −$146 · 0.1x on $168 cost" in t,
                " sold 1M $ABC for 0.088 SOL ($22)" in _visible_row(t)),
               (True, True))
+        # CHANGED (owner, 2026-10-21): the seller's full address to copy too.
         check("then nothing kept, the CA to copy and the copy buttons",
-              ("✊ Kept" in t, lines[-1] == f"<code>{_CONF_T}</code>",
+              ("✊ Kept" in t, lines[-2:] == [f"<code>{_CONF_T}</code>",
+                                             f"Wallet <code>{a}</code>"],
                [b.get("copy_text", {}).get("text") for b in (
                    out[0]["reply_markup"]["inline_keyboard"][0]
                    if out else [])]),
@@ -65950,8 +65993,10 @@ def test_a_bag_moved_out_and_bought_again_is_a_buy_and_selling_it_is_a_full_exit
         # CHANGED for the tracked trade card (owner 2026-10-14): BUY MORE
         # is the add's word; SOLD ALL the exit's, with what it realised,
         # the multiple ON its cost and the hold on the 💸 line.
+        # CHANGED (owner, 2026-10-21): $500 is the standard card -- its size
+        # on line 1.
         check("bought again after moving it all out: a BUY, not an ADD",
-              (b.startswith("🟢 <b>BUY</b> "), "BUY MORE" in b),
+              (b.startswith("🟢 <b>BUY $500</b> · "), "BUY MORE" in b),
               (True, False))
         out = rig.trade(a, 600.0, side="sell", qty=1000.0)
         t = out[0]["text"] if out else ""
@@ -65982,8 +66027,10 @@ def test_an_add_replies_to_the_rooms_entry_card_and_a_first_buy_starts_the_threa
         rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
         rig.personal.set_prefs(g2, 62, a, alerts_on=["sell"])
         first = rig.trade(a, 1000.0, qty=1000.0)
+        # CHANGED (owner, 2026-10-21): $1k is the detailed card, $800 the
+        # standard one -- each with its size on line 1.
         check("a first buy is a BUY and starts the thread",
-              (first[0]["text"].startswith("🟢 <b>BUY</b> ") if first
+              (first[0]["text"].startswith("🟢 <b>BUY $1.0k</b> · ") if first
                else None,
                "reply_to_message_id" in (first[0] if first else {})),
               (True, False))
@@ -65995,7 +66042,7 @@ def test_an_add_replies_to_the_rooms_entry_card_and_a_first_buy_starts_the_threa
         # on line 1, what it held before (the ledger's bag, the balance
         # read here failing) on the ✊ line.
         check("an add says BUY MORE and what it held before, as a reply",
-              (here.get("text", "").startswith("🟢 <b>BUY MORE</b> "),
+              (here.get("text", "").startswith("🟢 <b>BUY MORE $800</b> · "),
                "· was 1k before" in here.get("text", ""),
                here.get("reply_to_message_id")), (True, True, mid))
         check("the room that never got the entry card: unthreaded",
@@ -66333,7 +66380,11 @@ def test_a_tracked_card_has_copy_buttons_first_and_every_link_once():
                                    "price_usd": 1.0}, 1.0, 150.0, 150.0, "",
                                {}, 0.0, None, 150.0, verdict=None, sig="SIGX")
         lines = card.split("\n")
-        links = lines[-2]
+        # CHANGED (owner, 2026-10-21: "Cant even copy buyers address"): the
+        # foot is the 💊 line, the CA, then the buyer's full address.
+        links = lines[-3]
+        check("the foot closes with the CA, then the buyer, each in <code>",
+              lines[-2:], [f"<code>{M}</code>", f"Wallet <code>{W}</code>"])
         check("each link sits on its own word: chart, wallet, the 💊 line",
               ("dexscreener.com/solana/" + M in lines[0],
                f"gmgn.ai/sol/address/{W}" in lines[1],
@@ -68346,15 +68397,21 @@ def test_every_tracked_card_is_a_glance_not_a_report():
     # the links, the CA -- no quote box, no fold, no meta; the wallet is
     # copied from the 📋 Copy wallet button. Crowd cards stay v3.
     from audit import cardkit
-    buy = alerts.buy_card(W, tok, 10.0, 1500.0, 375_000.0, "PumpSwap", {},
-                          375_000.0, None, 150.0, verdict=None, sig="S1")
+    # CHANGED (owner, 2026-10-21: "If a wallet aped 1k, it should pop a
+    # decent alert with decent history"): a $1.5k buy earns the DETAILED
+    # card now (test_owner_tracked_buy_cards_grow_with_the_size_they_know),
+    # so the glance is held where it still applies -- a buy under $500 --
+    # and the foot gains the buyer's full address under the CA ("Cant even
+    # copy buyers address but only meme ca").
+    buy = alerts.buy_card(W, tok, 2.0, 300.0, 75_000.0, "PumpSwap", {},
+                          75_000.0, None, 150.0, verdict=None, sig="S1")
     check("buy: the TRADE skeleton inside its budget, no quote box",
           (cardkit.violations(buy, cardkit.TRADE),
            cardkit.shape(buy)["lines"] <= 9, "<blockquote" in buy),
           ([], True, False))
-    check("buy: the CA whole and last, under the links",
-          (buy.split("\n")[-1], buy.split("\n")[-2].startswith("💊 ")),
-          (f"<code>{M}</code>", True))
+    check("buy: the CA whole, then the wallet whole and last, under the links",
+          (buy.split("\n")[-2:], buy.split("\n")[-3].startswith("💊 ")),
+          ([f"<code>{M}</code>", f"Wallet <code>{W}</code>"], True))
     check("buy: the wallet one tap away",
           alerts.alert_buttons(-1, M, W)["inline_keyboard"][0][0][
               "copy_text"]["text"], W)
@@ -68370,9 +68427,11 @@ def test_every_tracked_card_is_a_glance_not_a_report():
               (cardkit.violations(c, cardkit.TRADE),
                cardkit.shape(c)["lines"] <= 9, "<blockquote" in c),
               ([], True, False))
-        check(f"{name}: the wallet linked on line 2, the CA whole and last",
+        check(f"{name}: the wallet linked on line 2, the CA whole, then the "
+              "wallet whole and last",
               (cardkit.short(W) in c.split("\n")[1],
-               c.split("\n")[-1]), (True, f"<code>{M}</code>"))
+               c.split("\n")[-2:]),
+              (True, [f"<code>{M}</code>", f"Wallet <code>{W}</code>"]))
     now = int(_t.time())
     conf = {"side": "buy", "token": M, "independent": 3, "tier": 3,
             "trades": 3, "span_s": 300, "min_usd": 250, "combined_usd": 3000.0,
@@ -68411,8 +68470,10 @@ def test_two_tracked_wallets_buying_one_token_make_one_confluence_card():
         nicknames.set(a, "SmartMoney_01", by="test")
         _stored_verdict(wallet=a)                 # PROVEN and DORMANT
         first = rig.trade(a, 8200.0, ago=480)
+        # CHANGED (owner, 2026-10-21: "if its 5k+ ... detailed analysis"):
+        # an $8.2k buy is the FULL card, its size on line 1.
         check("one wallet alone is its own single card and no confluence",
-              ([p["text"].startswith("🟢 <b>BUY</b> ") for p in first],
+              ([p["text"].startswith("🟢 <b>BUY $8.2k</b> · ") for p in first],
                rig.cards()), ([True], []))
         got = rig.trade(b, 4100.0)
         conf = rig.cards()
@@ -82656,7 +82717,10 @@ def _detail_trade_card(sections=None, *, verdict="default", body_extra=(),
          *body_extra],
         sections=sections, verdict_html=v,
         links_html=ck.trade_links("solana", mint, "BOCCA", "SIG"), mint=mint,
-        budget=budget or ck.TRADE_DETAIL, name="test", **kw)
+        # CHANGED (owner, 2026-10-21: "Cant even copy buyers address but
+        # only meme ca"): every trade card's foot carries the buyer's full
+        # address in <code>, as `alerts.buy_card` assembles it.
+        wallet=wallet, budget=budget or ck.TRADE_DETAIL, name="test", **kw)
 
 
 def test_owner_size_tiered_budgets_are_measured_by_every_checker():
@@ -82814,11 +82878,18 @@ def test_owner_buy_more_with_a_category_note_keeps_the_trade_contract():
     import os
     from audit import cardkit as ck
     from tools import card_fixtures as cf
-    fx = next(f for f in cf.ALERT_FIXTURES if "💡" in f.name)
+    # CHANGED (owner, 2026-10-21: "If a wallet aped 1k, it should pop a
+    # decent alert"): the $1.4k BUY MORE is a DETAILED card now, so the
+    # compact TRADE contract -- where the live 💡 breach was -- is held by a
+    # small 4th buy, and the big one by TRADE_DETAIL, 💡 still a body icon.
+    fxs = [f for f in cf.ALERT_FIXTURES if "💡" in f.name]
+    small = next(f for f in fxs if f.budget == "trade")
+    big = next(f for f in fxs if f.budget == "trade_detail")
     saved = os.environ.get("CARDKIT_STRICT")
     os.environ["CARDKIT_STRICT"] = "1"
     try:
-        text, kb = fx.build()
+        text, kb = small.build()
+        btext, bkb = big.build()
     finally:
         if saved is None:
             os.environ.pop("CARDKIT_STRICT", None)
@@ -82829,8 +82900,13 @@ def test_owner_buy_more_with_a_category_note_keeps_the_trade_contract():
            "💡 Heavy DCA · 4th buy in 7d" in text), (True, True))
     check("and it keeps the trade contract", (ck.violations(text, ck.TRADE),
                                               cf.skeleton_problems(text, kb,
-                                                                   fx)),
+                                                                   small)),
           ([], []))
+    check("the $1.4k one carries the same 💡 line on TRADE_DETAIL",
+          ("💡 Heavy DCA · 4th buy in 7d" in btext,
+           btext.split("\n")[0].startswith("🟢 <b>BUY MORE $1.4k</b> · "),
+           ck.violations(btext, ck.TRADE_DETAIL),
+           cf.skeleton_problems(btext, bkb, big)), (True, True, [], []))
     check("💡 is a trade body icon", "💡" in ck.BODY_ICONS, True)
     src = open("app.py", encoding="utf-8").read()
     check("the fixture mirrors production: app passes the note the same way",
@@ -83044,6 +83120,500 @@ def test_owner_calls_summary_is_one_count_for_the_page_and_the_card():
           (P.calls_line(TP.calls_summary([])),
            P.calls_line({"entries": 2, "priced": 0})),
           (None, "2 tracked buys · none priced"))
+
+
+# --- Size-tiered tracked BUY cards (owner, 2026-10-21) ---------------------
+
+_TIER_FUNDER = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+
+
+def _tier_mint(tag) -> str:
+    """A token of its own per trade, so every rig buy is a first BUY."""
+    s = f"TierMint{tag}"
+    return s + "m" * (44 - len(s))
+
+
+def _tier_trades(W, now, *, every_s=2 * 86400, newest_s=5 * 3600 + 600, n=20,
+                 tag="r"):
+    """The wallet's recorded trades through the REAL writer: `n` buys, one
+    every `every_s`, the newest `newest_s` before `now` (a margin past the
+    whole unit: the rig's clock started a moment before `now`)."""
+    from types import SimpleNamespace as NS
+    from data import repo
+    for i in range(n):
+        tok = f"TierTk{tag}{i}"
+        repo.record_trade(NS(chain="solana", tx_hash=f"tier{tag}{i}",
+                             wallet=W, token=tok + "t" * (44 - len(tok)),
+                             side="buy", qty=10, usd=100.0, price_usd=10.0,
+                             quote_symbol="SOL",
+                             ts=now - newest_s - i * every_s, venue="pump",
+                             source="test"))
+
+
+def _tier_good_wallet(a, now):
+    """A good wallet, every fact the bigger card reads stored by its REAL
+    writer: the verdict (PROVEN, active), its roster row, a trading rhythm,
+    three tracked entries, an early buy in one excavated winner and its
+    first funder with the kind the worker stored."""
+    from data import entry_outcomes as EO, repo, universe
+    from intel import funder_kind as FK
+    _stored_verdict(wallet=a, characteristics=[],
+                    lifetime_quality={"state": "PROVEN"},
+                    recent_form={"state": "GOOD"},
+                    activity={"state": "ACTIVE"})
+    repo.roster_join("solana", a, now - 86400, "PROVEN",
+                     "trader quality PROVEN")
+    _tier_trades(a, now)
+    for i, pk in enumerate((3.1, 1.4, 2.6)):
+        tok = f"TierEntry{i}"
+        EO.upsert({"chain": "solana", "wallet": a,
+                   "token": tok + "e" * (44 - len(tok)),
+                   "entry_tx": f"tierentry{i}",
+                   "entry_ts": now - (i + 2) * 86400,
+                   "entry_mcap_usd": 120_000.0, "peak_multiple": pk})
+    universe.record_buyers("solana", "TierWinner" + "w" * 34,
+                           [{"wallet": a, "rank": 3}])
+    repo.record_funding("solana", {"src": _TIER_FUNDER, "dst": a,
+                                   "sig": "tierfund1", "asset": "SOL",
+                                   "amount": 40.0,
+                                   "ts": now - 120 * 86400 - 3600})
+    repo.save_funder_kinds("solana", {_TIER_FUNDER: {"kind": FK.EXCHANGE}},
+                           FK.RULE_VERSION, now)
+
+
+def test_owner_tracked_buy_cards_grow_with_the_size_they_know():
+    """Owner, 2026-10-21: "the alerts which I get on telegram, the cards.
+    They are so small. so meaning less. If a wallet aped 1k, it should pop
+    a decent alert with decent history, if its 500, it should be okayish
+    for now if its 1k-5k, a lot detailed, if its 5k+ ... detailed analysis
+    of that alert and simultaneosly use the wallet intellligence to judge
+    if that wallet is good potential wallet". Through the CALL
+    (`app._on_leg` -> `evaluate` -> `alerts.buy_tier` -> ONE
+    `alert_brief.gather` -> `alerts.buy_card` -> `deliver`), one good wallet
+    whose facts are stored by their real writers: under $500 the trade card
+    exactly; $500-999 its size on line 1 and ONE 🧠 line; $1k-4,999 a
+    Wallet box and ONE 🧭 verdict; $5k+ the token's age and volume on 📊
+    and a Signals box. Unpriced earns no tier."""
+    import time as _t
+    from audit import cardkit as ck
+    from audit import market as _market
+    rig = _conf_rig()
+    big = _tier_mint("7500")
+    saved_mk = _market._cache.get(big)
+    try:
+        a = _conf_wallet(71)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"])
+        now = int(_t.time())
+        _tier_good_wallet(a, now)
+        # The market reading the bot already took for the $7.5k token
+        # (`app._leg_market`): its age and 24h volume ride on the full card.
+        _market._cache[big] = (_t.time(), {
+            "marketCap": 1_800_000.0, "liquidityUsd": 38_000.0,
+            "volume24h": 1_240_000.0,
+            "earliestPairCreatedAt": (now - 3 * 86400 - 3600) * 1000})
+        card = {usd: _tracked_text(rig.trade(a, float(usd), qty=1000.0,
+                                             mint=_tier_mint(usd)))
+                for usd in (300, 750, 1500, 7500)}
+        # No SOL price read: the leg is UNPRICED (`flows.value_leg`), its
+        # size unknown -- no tier, whatever it would have been.
+        import enrich
+
+        async def no_price(client):
+            return 0.0
+        enrich.sol_price = no_price
+        enrich._cache.pop("__sol__", None)
+        blind = _tracked_text(rig.trade(a, 1500.0, qty=1000.0,
+                                        mint=_tier_mint("blind")))
+    finally:
+        rig.restore()
+        if saved_mk is None:
+            _market._cache.pop(big, None)
+        else:
+            _market._cache[big] = saved_mk
+    c, s, d, f = (card[k] for k in (300, 750, 1500, 7500))
+    foot = f"Wallet <code>{a}</code>"
+    check("under $500: today's card -- no figure, no 🧠, no box, no 🧭",
+          (c.startswith("🟢 <b>BUY</b> <a "), "🧠" in c, "<blockquote" in c,
+           "🧭" in c, ck.violations(c, ck.TRADE)),
+          (True, False, False, False, []))
+    check("$500-999: its size on line 1 and ONE 🧠 line of judgement",
+          (s.startswith("🟢 <b>BUY $750</b> · "), s.count("🧠"),
+           "🧠 Good wallet · proven" in s, "<blockquote" in s, "🧭" in s,
+           ck.violations(s, ck.TRADE_DETAIL)),
+          (True, 1, True, False, False, []))
+    lines = d.split("\n")
+    verdict = [i for i, ln in enumerate(lines) if ln.startswith("🧭 ")]
+    check("$1k-4,999: a Wallet box from the stored record, no Signals",
+          (d.startswith("🟢 <b>BUY $1.5k</b> · "),
+           d.count("<blockquote><b>Wallet</b>"), "<b>Signals</b>" in d,
+           "Record <b>+$42.6k</b> realised" in d,
+           "Form <b>good over 90d</b> · lifetime proven" in d,
+           "Roster <b>on Good wallets</b> · proven" in d,
+           "Calls <b>3 tracked buys</b> · 2 reached 2x" in d,
+           "Activity <b>last recorded trade 5h before this buy</b>" in d),
+          (True, 1, False, True, True, True, True, True))
+    check("and ONE 🧭 verdict, the last line before the foot",
+          (len(verdict), lines[verdict[0]].startswith("🧭 Good wallet — ")
+           if verdict else None, lines[verdict[0] + 1] if verdict else None,
+           ck.violations(d, ck.TRADE_DETAIL)), (1, True, "", []))
+    check("$5k+: the market context on 📊 and a Signals box",
+          (f.startswith("🟢 <b>BUY $7.5k</b> · "),
+           "token 3d old" in f, "24h vol $1.2M" in f,
+           "<blockquote><b>Signals</b>" in f,
+           "an exchange · 120d ago" in ck.visible(f),
+           "Early <b>buyer in 1 winner</b>" in f,
+           ck.violations(f, ck.TRADE_DETAIL)),
+          (True, True, True, True, True, True, []))
+    check("an unpriced $1.5k is no size at all: today's card",
+          (blind.startswith("🟢 <b>BUY</b> <a "), "<blockquote" in blind,
+           "🧭" in blind, "🧠" in blind), (True, False, False, False))
+    check("every tier ends with the buyer's full address under the CA",
+          [x.split("\n")[-1] == foot for x in (c, s, d, f, blind)],
+          [True] * 5)
+
+
+def test_owner_tracked_buy_path_store_round_trips_per_tier():
+    """Spec section 6 (an outage on 2026-10-21 came from breaking it): the
+    alert path READS, never builds. Counted through the CALL (`app._on_leg`
+    on the rig): the verdict is read ONCE a leg (by `evaluate`, handed to
+    `buy_card`); compact and standard read nothing new and never call
+    `alert_brief.gather`; detailed costs 3 named reads (entries, trades,
+    facts), a dormant wallet's 4 (+ its prior wake-ups), full 5 -- in ONE
+    `gather`, off the event loop (`asyncio.to_thread`), once per leg and
+    never per room; and nothing inside it or `buy_card` replays a ledger,
+    assesses, builds a profile or calls `wallet_intel.stored_record`."""
+    import threading
+    import time as _t
+    import alerts
+    from data import engine
+    from intel import profile
+    from services import alert_brief as AB
+    from services import wallet_intel as WI
+    from services import wallet_ledger as WL, wallet_quality as Q
+    rig = _conf_rig()
+    inside, in_gather, seen, hops, forbidden = [0], [0], [], [], []
+    real = {"q": engine.query, "gather": AB.gather, "card": alerts.buy_card,
+            "ledger": WL.ledger, "ledgers": WL.ledgers, "assess": Q.assess,
+            "build": profile.build, "stored": WI.stored_record}
+
+    def counting(sql, *a, **kw):
+        seen.append((str(sql), in_gather[0] > 0))
+        return real["q"](sql, *a, **kw)
+
+    def gather(*a, **kw):
+        hops.append((kw.get("tier"), kw.get("dormant"),
+                     threading.current_thread() is threading.main_thread()))
+        inside[0] += 1
+        in_gather[0] += 1
+        try:
+            return real["gather"](*a, **kw)
+        finally:
+            inside[0] -= 1
+            in_gather[0] -= 1
+
+    def card(*a, **kw):
+        inside[0] += 1
+        try:
+            return real["card"](*a, **kw)
+        finally:
+            inside[0] -= 1
+
+    def refuse(name):
+        def f(*a, **kw):
+            if inside[0] > 0:
+                forbidden.append(name)
+            return real[name](*a, **kw)
+        return f
+    got = {}
+    try:
+        a, z = _conf_wallet(72), _conf_wallet(73)
+        for w in (a, z):
+            rig.track(w)
+            rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["buy"])
+        # A second room tracks the same wallet: the brief is still ONE.
+        rig.track(a, chat=-100737373, user=73)
+        rig.personal.set_prefs(-100737373, 73, a, alerts_on=["buy"])
+        now = int(_t.time())
+        _tier_good_wallet(a, now)
+        _stored_verdict(wallet=z, characteristics=["DORMANT"],
+                        lifetime_quality={"state": "PROVEN"},
+                        activity={"state": "DORMANT"})
+        _tier_trades(z, now, every_s=3 * 86400, newest_s=45 * 86400 + 3600,
+                     tag="z")
+        engine.query = counting
+        AB.gather, alerts.buy_card = gather, card
+        for n in ("ledger", "ledgers"):
+            setattr(WL, n, refuse(n))
+        Q.assess, profile.build = refuse("assess"), refuse("build")
+        WI.stored_record = refuse("stored")
+        for key, wallet, usd in (("compact", a, 300), ("standard", a, 750),
+                                 ("detailed", a, 1500), ("full", a, 7500),
+                                 ("dormant", z, 700)):
+            seen.clear()
+            hops.clear()
+            sent = rig.trade(wallet, float(usd), qty=1000.0,
+                             mint=_tier_mint(f"rt{usd}"))
+            got[key] = {
+                "sent": len(sent),
+                "verdict": sum("wallet_verdicts" in s for s, _ in seen),
+                "brief": sum(1 for s, ins in seen if ins
+                             and "wallet_verdicts" not in s),
+                "hops": [(t, d) for t, d, _ in hops],
+                "on_loop": [m for _, _, m in hops]}
+    finally:
+        engine.query = real["q"]
+        AB.gather, alerts.buy_card = real["gather"], real["card"]
+        WL.ledger, WL.ledgers = real["ledger"], real["ledgers"]
+        Q.assess, profile.build = real["assess"], real["build"]
+        WI.stored_record = real["stored"]
+        rig.restore()
+    check("each leg reached its rooms", {k: v["sent"] for k, v in got.items()},
+          {"compact": 2, "standard": 2, "detailed": 2, "full": 2,
+           "dormant": 1})
+    check("the verdict is read ONCE a leg, whatever the tier",
+          {k: v["verdict"] for k, v in got.items()},
+          {k: 1 for k in got})
+    check("new reads per tier: none, none, 3, 5 -- a dormant wallet's 4",
+          {k: v["brief"] for k, v in got.items()},
+          {"compact": 0, "standard": 0, "detailed": 3, "full": 5,
+           "dormant": 4})
+    check("within the spec's bound and the brief's own",
+          (max(v["brief"] for v in got.values()) <= AB.MAX_READS,
+           AB.MAX_READS), (True, 5))
+    check("ONE gather a big leg (never per room), none for the small ones",
+          {k: v["hops"] for k, v in got.items()},
+          {"compact": [], "standard": [], "detailed": [("detailed", False)],
+           "full": [("full", False)], "dormant": [("detailed", True)]})
+    check("and it ran in a thread, off the event loop",
+          [m for v in got.values() for m in v["on_loop"]], [False] * 3)
+    check("nothing built a verdict, a ledger or a profile on the alert path",
+          forbidden, [])
+
+
+def test_owner_the_buyer_address_is_tap_to_copy():
+    """Owner, 2026-10-21, on a live card: "Cant even copy buyers address but
+    only meme ca". The 📋 Copy wallet button is `copy_text`, which not every
+    Telegram client supports; a `<code>` span copies on a tap everywhere --
+    the CA already did. Every single-wallet trade card (buy, sell, moved
+    out; every size tier) carries `Wallet <code>{full address}</code>` once,
+    in the foot, under the CA; the trade-card foot rule allows exactly that
+    line and the fixtures' T6 requires it. Through the CALL too."""
+    import enrich
+    from audit import cardkit as ck
+    from tools import card_fixtures as cf
+    trade = [f for f in cf.ALERT_FIXTURES
+             if f.budget in ("trade", "trade_detail") and f.wallet]
+    kinds = sorted({f.kind for f in trade})
+    problems = {}
+    for fx in trade:
+        text, kb = fx.build()
+        foot = ck.shape(text)["blocks"][-1]
+        line = f"Wallet <code>{fx.wallet}</code>"
+        ok = (text.count(f"<code>{fx.wallet}</code>") == 1 and line in foot
+              and foot.index(line) == foot.index(f"<code>{fx.mint}</code>")
+              + 1)
+        if not ok:
+            problems[fx.name] = foot
+    check("every trade card's foot: the CA, then the wallet in <code>",
+          (kinds, len(trade) > 20, problems), (["buy", "moved", "sell"],
+                                              True, {}))
+    fx = next(f for f in trade if f.name.startswith("tracked buy · $Tailing"))
+    text, kb = fx.build()
+    bare = text.replace(f"\nWallet <code>{fx.wallet}</code>", "")
+    check("a trade card without it fails T6, with it passes",
+          (any(p.startswith("T6 the wallet") for p in
+               cf.skeleton_problems(bare, kb, fx)),
+           cf.skeleton_problems(text, kb, fx)), (True, []))
+    stray = text.replace(f"Wallet <code>{fx.wallet}</code>",
+                         f"<code>{fx.wallet}</code>")
+    after = text.replace(f"\nWallet <code>{fx.wallet}</code>", "") + \
+        f"\n<i>⏱ 2h late</i>\nWallet <code>{fx.wallet}</code>"
+    check("the foot rule allows exactly that line: not unlabelled, not "
+          "after the late line",
+          (ck.violations(text, ck.TRADE),
+           any("the foot" in p for p in ck.violations(stray, ck.TRADE)),
+           any("the foot" in p for p in ck.violations(after, ck.TRADE))),
+          ([], True, True))
+    held = {"v": 500.0}
+
+    async def holdings(client, wallet, mint, slot=None):
+        return held["v"]
+    rig = _conf_rig()
+    try:
+        enrich.holdings = holdings
+        a = _conf_wallet(74)
+        rig.track(a)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy", "sell"])
+        buy = _tracked_text(rig.trade(a, 300.0, qty=1000.0, ago=300))
+        sold = _tracked_text(rig.trade(a, 200.0, side="sell", qty=500.0))
+    finally:
+        rig.restore()
+    check("the live buy and sell cards end with it, under the CA",
+          [c.split("\n")[-2:] for c in (buy, sold)],
+          [[f"<code>{_CONF_T}</code>", f"Wallet <code>{a}</code>"]] * 2)
+
+
+def test_owner_dormant_tracked_buy_is_handled_with_care():
+    """Owner, 2026-10-21: "I want my dormant wallets to be handled with
+    care." A wallet whose STORED verdict is DORMANT earns at least the
+    detailed card whatever its size (a $700 buy is lifted), and its box
+    LEADS with the silence against its OWN rhythm, in `dormancy.
+    verdict_for`'s word (one vocabulary), from its RECORDED trades. Thin
+    history is "dormancy unverified", never refuted; prior wake-ups count
+    watch EVENTS, never rooms, and never this waking; nothing claims "no
+    trade during the gap" from recorded trades."""
+    import time as _t
+    from intel import dormancy as D
+    from services import alert_brief as AB
+    rig = _conf_rig()
+    try:
+        z = _conf_wallet(75)
+        rig.track(z)
+        rig.personal.set_prefs(_CONF_G, _CONF_U, z, alerts_on=["buy"])
+        now = int(_t.time())
+        _stored_verdict(wallet=z, characteristics=["DORMANT"],
+                        trader_quality="CONSISTENT",
+                        lifetime_quality={"state": "PROVEN"},
+                        recent_form={"state": "QUIET"},
+                        activity={"state": "DORMANT"})
+        from data import repo
+        repo.roster_join("solana", z, now - 86400, "PROVEN DORMANT",
+                         "lifetime PROVEN, dormant")
+        _tier_trades(z, now, every_s=3 * 86400, newest_s=45 * 86400 + 3600,
+                     n=30, tag="d")
+        card = _tracked_text(rig.trade(z, 700.0, qty=1000.0,
+                                       mint=_tier_mint("dorm")))
+    finally:
+        rig.restore()
+    box = card.split("<blockquote><b>Wallet</b>\n", 1)[-1].split("\n")
+    check("a $700 dormant buy is lifted to the detailed card",
+          (card.startswith("🟢 <b>BUY $700</b> · "),
+           "<blockquote><b>Wallet</b>" in card), (True, True))
+    check("its box LEADS with the silence against its own rhythm, verified",
+          box[0], "Silent <b>45d</b> · usually 3d · dormancy verified")
+    check("the verdict names the lifetime it was proven over",
+          [ln for ln in card.split("\n") if ln.startswith("🧭 ")],
+          ["🧭 Good wallet — proven dormant · +$42.6k realised"])
+    check("never a claim about trading during the gap",
+          any(w in card for w in ("during the gap", "no trade", "not dormant")),
+          False)
+    # The pure halves, each case on its own.
+    thin = AB.activity([now - 60 * 86400, now - 62 * 86400], now)
+    a = AB.activity([now - 45 * 86400 - i * 3 * 86400 for i in range(30)],
+                    now)
+    check("thin history is thin and low confidence, never a refutation",
+          (thin["thin"], thin["gaps"] < D.MIN_GAPS,
+           thin["classification"] != D.DORMANT), (True, True, True))
+    check("ONE vocabulary: the word is verdict_for's over the confidence",
+          (a["verdict"], a["verdict"] == D.verdict_for(a["confidence"]),
+           thin["verdict"] == D.verdict_for(thin["confidence"])),
+          ("verified", True, True))
+    import alerts
+    row = alerts._activity_row({"activity": thin, "at": now},
+                               {"activity_state": "DORMANT"})
+    check("the thin row says unverified and why -- never 'not dormant'",
+          (row.startswith("Silent <b>60d</b> · dormancy unverified · "),
+           "not dormant" in row), (True, False))
+    rows = [{"token": "NOW", "computed_at": now - 600, "event": 9,
+             "dormancy_class": "dormant"},
+            {"token": "A", "computed_at": now - 90 * 86400, "event": 4,
+             "dormancy_class": "dormant"},
+            {"token": "A", "computed_at": now - 90 * 86400, "event": 4,
+             "dormancy_class": "dormant"},
+            {"token": "B", "computed_at": now - 200 * 86400, "event": None,
+             "dormancy_class": "dormant"},
+            {"token": "C", "computed_at": now - 30 * 86400, "event": 7,
+             "dormancy_class": "regular"}]
+    check("prior wake-ups: watch EVENTS (two rooms are one), never this one, "
+          "only a stored dormant class",
+          AB.derive("intel", rows, now)["wakeups"], 2)
+
+
+def test_owner_a_failed_read_is_never_a_finding_on_a_tiered_card():
+    """The bigger cards say more only from what was READ: a verdict read
+    that failed is not "no record in RayTrack yet" (`for_alert` is
+    `@safe({})`, so its failure looked exactly like no row --
+    `alerts.read_verdict` asks the undecorated read); a brief read that
+    failed is named and leaves its row OUT; a store that is not there reads
+    nothing; and a FLOOR (the SOL side unpriced, the stables summed alone)
+    is never tiered as a total, printed as one, nor given a uPnL."""
+    import inspect
+    import alerts
+    import app
+    from data import store as _ds, wallet_verdicts as V
+    from services import alert_brief as AB
+    from tools import card_fixtures as cf
+    _fresh_store()
+    W = "FailRead" + "f" * 36
+    check("no row, the store answering: (None, True)",
+          alerts.read_verdict(W), (None, True))
+    real = V.for_alert.__wrapped__
+
+    def boom(*a, **kw):
+        raise RuntimeError("store refused")
+    V.for_alert.__wrapped__ = boom
+    try:
+        check("a read that raised: (None, False), never 'no row'",
+              alerts.read_verdict(W), (None, False))
+    finally:
+        V.for_alert.__wrapped__ = real
+    ready = _ds.ready
+    _ds.ready = lambda: False
+    try:
+        check("a store that is not there: (None, False)",
+              alerts.read_verdict(W), (None, False))
+        down = AB.gather(W, "M" * 44, tier="full", at=1_800_000_000)
+        check("and the brief names every read failed, says nothing",
+              (down["failed"], "activity" in down, "calls" in down),
+              (list(AB.FULL_READS), False, False))
+    finally:
+        _ds.ready = ready
+    args = (W, {"mint": "M" * 44, "symbol": "TOK", "price_usd": 0.1},
+            5.0, 750.0, 7500.0, "", {}, 7500.0, None, 150.0)
+    std = alerts.buy_card(*args, verdict=None, verdict_read=False,
+                          tier="standard")
+    det = alerts.buy_card(*args, verdict=None, verdict_read=False,
+                          tier="detailed", brief=AB.brief_from(
+                              {}, tier="detailed", at=1_800_000_000,
+                              failed=list(AB.DETAILED_READS)))
+    check("standard: no 🧠 line from a failed read",
+          ("🧠" in std, "no record" in std), (False, False))
+    check("detailed: 'not judged', never 'no record', no rows from nothing",
+          ([ln for ln in det.split("\n") if ln.startswith("🧭 ")],
+           "no record" in det, "<blockquote" in det),
+          (["🧭 Not judged — its stored record could not be read"], False,
+           False))
+    real_trades = AB.READS["trades"]
+
+    def refused(*a, **kw):
+        raise RuntimeError("timeout")
+    AB.READS["trades"] = refused
+    try:
+        part = AB.gather(W, "M" * 44, tier="detailed", at=1_800_000_000)
+    finally:
+        AB.READS["trades"] = real_trades
+    card = alerts.buy_card(*args, verdict=None, tier="detailed", brief=part)
+    check("a brief read that failed is named; its row is left out",
+          (part["failed"], "activity" in part, "Activity" in card,
+           "Silent" in card, "calls" in part),
+          (["trades"], False, False, False, True))
+    check("the tier needs every read the plan names, and no more",
+          (AB.plan("compact"), AB.plan("standard"), AB.plan("detailed"),
+           AB.plan("detailed", dormant=True), AB.plan("full")),
+          ((), (), AB.DETAILED_READS, AB.DETAILED_READS + ("intel",),
+           AB.FULL_READS))
+    fx = next(f for f in cf.ALERT_FIXTURES
+              if f.name.startswith("tracked buy tier · a floor"))
+    text = fx.build()[0]
+    check("a floor: compact, 'at least', no figure on line 1, no uPnL",
+          (fx.budget, " (at least $600) " in text,
+           text.startswith("🟢 <b>BUY</b> <a "), "uPnL" in text),
+          ("trade", True, True, False))
+    check("ONE floor rule for the card's tier and the follow-up's size",
+          ("flows.usd_floor(leg, basis)" in inspect.getsource(app.evaluate),
+           "flows.usd_floor(leg, basis)" in inspect.getsource(
+               app._followup_sizes)), (True, True))
 
 
 if __name__ == "__main__":

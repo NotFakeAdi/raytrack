@@ -411,7 +411,13 @@ def _leg_market(mint: str) -> dict:
         if not hit or time.time() - hit[0] > LEG_MARKET_MAX_AGE:
             return {}
         row = hit[1] or {}
+        # `vol` and `created` (the token's EARLIEST pool, ms -> s) ride for
+        # a full-tier buy card's 📊 line (owner, 2026-10-21: "5k+ ...
+        # detailed analysis"): the same cached reading, never a fetch.
+        made = row.get("earliestPairCreatedAt") or row.get("pairCreatedAt")
         return {"mcap": row.get("marketCap"), "liq": row.get("liquidityUsd"),
+                "vol": row.get("volume24h"),
+                "created": int(float(made) / 1000) if made else None,
                 "ts": int(hit[0]), "basis": "cached_reading"}
     except Exception:                                        # noqa: BLE001
         return {}
@@ -570,7 +576,9 @@ def _followup_sizes(leg: dict, usd, basis) -> tuple[float, float | None]:
     the stables alone, which is a floor, not the buy: then None (unpriced)."""
     sol = float(leg.get("sol") or 0.0)
     pure_sol = not leg.get("usd_quote") and not leg.get("unpriced")
-    floor = basis == "stablecoin" and sol >= flows.MIN_TRADE_SOL
+    # The ONE floor rule (`flows.usd_floor`), shared with the card's size
+    # tier: a floor is never tiered as a total there, nor stored as one here.
+    floor = flows.usd_floor(leg, basis)
     return (sol if pure_sol else 0.0), (None if floor else usd)
 
 
@@ -957,10 +965,44 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         text = alerts.sell_card(wallet, tok, sol, usd, qty, vname, pos, held,
                                 None, px, **paid)
     else:
+        # SIZE TIERS (owner, 2026-10-21: "If a wallet aped 1k, it should pop
+        # a decent alert with decent history"). The stored verdict is read
+        # ONCE here (it was read inside `buy_card`, the same one read) so its
+        # dormancy can lift the tier; `cardkit.size_tier` is the one decider,
+        # a floor is never a total (`flows.usd_floor`), and the tier only
+        # decides how much the card SAYS -- never whether it is sent: every
+        # room's ticked categories and bars still decide that in `deliver`.
+        verdict, verdict_read = alerts.read_verdict(wallet)
+        floor = flows.usd_floor(leg, basis)
+        tier = alerts.buy_tier(usd, floor=floor, verdict=verdict)
+        brief = None
+        if tier in ("detailed", "full"):
+            # ONE thread hop for every new read of this leg, before the
+            # per-room loop: never per read, never per room (the alert path
+            # reads, never builds -- `services/alert_brief`).
+            from services import alert_brief
+            try:
+                brief = await asyncio.to_thread(
+                    alert_brief.gather, wallet, mint, tier=tier, at=ts,
+                    dormant=alerts.verdict_dormant(verdict))
+            except Exception as e:                           # noqa: BLE001
+                print("[alert brief]", type(e).__name__, str(e)[:120])
+            # What the ledger's bag already says (zero reads): how many buys
+            # of this token are on record, this one included.
+            if brief is not None and not leg.get("ledger_unread"):
+                brief["token_buys"] = (leg.get("pos_after") or {}).get("buys")
+            if tier == "full":
+                m = _leg_market(mint)
+                tok = {**tok, **{k: v for k, v in (
+                    ("volume24h", m.get("vol")),
+                    ("created_ts", m.get("created"))) if v}}
         # Why a buy alerted when BUY MORE cannot say it ("Heavy DCA · 3rd
         # buy in 7d"): the category note, one line, the same in every room.
         text = alerts.buy_card(wallet, tok, sol, usd, qty, vname, pos, held,
-                               None, px, note=alerts.trade_note(sigs), **paid)
+                               None, px, verdict=verdict,
+                               note=alerts.trade_note(sigs), tier=tier,
+                               usd_floor=floor, brief=brief,
+                               verdict_read=verdict_read, **paid)
     record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
                                  held, change)
     landed = await alerts.deliver(

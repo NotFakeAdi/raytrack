@@ -1070,6 +1070,7 @@ def for_room(text: str, *bits, dyor: bool = False) -> str:
 #
 #     FOOT   💊 $X | DS | GMGN | PH | BE | Tx
 #            <code>{full CA}</code>
+#            Wallet <code>{full wallet}</code>           (tap to copy, 2026-10-21)
 #            <i>⏱ 5h 53m late</i>                      (only when it is)
 #
 # Nothing about the room: the body is the same everywhere and `alerts.
@@ -1214,15 +1215,21 @@ def detail_section(title: str, *rows) -> str | None:
 
 def trade_card(head_html: str, who_html: str | None, body=(), *,
                sections=(), verdict_html: str | None = None,
-               links_html: str | None = None, mint=None,
+               links_html: str | None = None, mint=None, wallet=None,
                late_html: str | None = None, cap: int = CAP,
                name: str = "", budget: Budget = TRADE) -> str:
     """The ONE way a tracked trade card is assembled: HEAD + WHO, a blank
     line, the BODY (2-4 lines), a blank line, the FOOT (links, the CA in
-    <code>, the late line when there is one). Joined by `fit()` -- every
-    line is balanced on its own, so it can drop but never cut -- and
-    measured against `budget` (TRADE) exactly as `card` measures the v3
-    budgets.
+    <code>, `Wallet <code>{full address}</code>`, the late line when there
+    is one). Joined by `fit()` -- every line is balanced on its own, so it
+    can drop but never cut -- and measured against `budget` (TRADE) exactly
+    as `card` measures the v3 budgets.
+
+    `wallet` is the trading wallet's FULL address, on its own `<code>` line
+    under the CA (owner, 2026-10-21, on a live card: "Cant even copy buyers
+    address but only meme ca"): the 📋 Copy wallet button is `copy_text`,
+    which not every Telegram client supports, while a `<code>` span copies
+    on a tap everywhere -- the CA already did.
 
     A size-tiered card (owner, 2026-10-21; `budget=TRADE_DETAIL`) adds up
     to SECTIONS_MAX titled boxes (`detail_section`) straight after the body
@@ -1236,7 +1243,7 @@ def trade_card(head_html: str, who_html: str | None, body=(), *,
               [verdict_html] if verdict_html else [],
               [x for x in (links_html,
                            f"<code>{esc(mint)}</code>" if mint else None,
-                           late_html) if x]]
+                           wallet_line(wallet), late_html) if x]]
     blocks = _shed(blocks, cap)
     text = fit(_join_blocks(blocks), cap)
     problems = violations(text, budget)
@@ -1249,6 +1256,9 @@ def trade_card(head_html: str, who_html: str | None, body=(), *,
 
 
 _TRADE_CODE = re.compile(r"^<code>[^<]+</code>$")
+#: The trading wallet's full address under the CA (`wallet_line`), the one
+#: other line a trade card's foot may carry (owner, 2026-10-21).
+_TRADE_WALLET = re.compile(r"^Wallet <code>[^<]+</code>$")
 _TRADE_LATE = re.compile(r"^<i>" + re.escape(LATE_ICON) + r" [^<]+ late</i>$")
 
 
@@ -1406,12 +1416,18 @@ def _trade_problems(s: dict, detail: bool = False) -> list[str]:
                 out.append("emoji in the sentence")
         elif not line.startswith(tuple(f"{b} " for b in icons)) or n != 1:
             out.append(f"body line without one known icon: {visible(line)[:24]!r}")
-    # Exactly: the links, the CA, and the late line only when it is late --
-    # "group list as …", "Dashboard" and "DYOR" were the clutter that hid it.
-    if not (len(foot) in (2, 3) and foot[0].startswith(LINKS_ICON + " ")
+    # Exactly: the links, the CA, the wallet's full address in <code> (owner,
+    # 2026-10-21: "Cant even copy buyers address"), and the late line only
+    # when it is late -- "group list as …", "Dashboard" and "DYOR" were the
+    # clutter that hid it. Nothing else, and each at most once.
+    rest = foot[2:]
+    if rest and _TRADE_WALLET.match(rest[0]):
+        rest = rest[1:]
+    if not (2 <= len(foot) <= 4 and foot[0].startswith(LINKS_ICON + " ")
             and emoji_count(foot[0]) == 1 and _TRADE_CODE.match(foot[1])
-            and (len(foot) == 2 or _TRADE_LATE.match(foot[2]))):
-        out.append("the foot is not the links, the CA, and ⏱ late when late")
+            and (not rest or (len(rest) == 1 and _TRADE_LATE.match(rest[0])))):
+        out.append("the foot is not the links, the CA, the wallet, and ⏱ "
+                   "late when late")
     return out
 
 

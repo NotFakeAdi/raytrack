@@ -458,3 +458,14 @@ def value_leg(leg: dict, native_usd: float | None) -> tuple[float | None, str | 
     if native:
         return None, "native_price_unknown"      # quantity kept, cost unknown
     return None, None
+
+
+def usd_floor(leg: dict, basis: str | None) -> bool:
+    """Is `value_leg`'s figure a FLOOR, not the buy? True where a real SOL
+    side (at least MIN_TRADE_SOL -- under it is the fee) went unpriced and
+    the stables were summed alone: "at least $X" is not $X. ONE rule for
+    the follow-up's size (`app._followup_sizes`) and the card's size tier
+    (`audit.cardkit.size_tier(floor=)`), so a floor can never be tiered as
+    a total in one place and stored as one in the other."""
+    return (basis == "stablecoin"
+            and float((leg or {}).get("sol") or 0.0) >= MIN_TRADE_SOL)

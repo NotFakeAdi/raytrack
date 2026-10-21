@@ -127,7 +127,9 @@ tracked single wallet's own trade -- `alerts.buy_card` / `sell_card` /
 panel: line 1 `{🟢|🔴|📤} <b>{BUY|BUY MORE|SELL n%|SOLD ALL|MOVED OUT n%}</b>
 {ticker}[ on {venue}]`, `👤 {wallet link}[ · ONE quality word]`, a SENTENCE
 ("… swapped 2.98 SOL ($318) for 23.3M $X @ $0.0000136"), ✊/💸/📊 lines, then
-`💊 $X | DS | GMGN | PH | BE | Tx`, `<code>CA</code>` and `<i>⏱ 5h 53m
+`💊 $X | DS | GMGN | PH | BE | Tx`, `<code>CA</code>`, `Wallet <code>{full
+wallet}</code>` (owner 2026-10-21: "Cant even copy buyers address" --
+`copy_text` fails on some clients, `<code>` never) and `<i>⏱ 5h 53m
 late</i>` only when late. No quote box, no record line, no "⛔ Do not
 follow" line (it is the 👤 word), and `deliver` adds NOTHING to it -- no
 room, no DYOR; the Dashboard is the last link on the 💊 line (crowd cards keep v3 + DYOR). TAKE PROFIT /
@@ -147,7 +149,12 @@ every checker reads `cardkit.BUDGETS` (fixtures, gallery), so a new budget
 is measured or raises. The verdict is `services/wallet_potential.potential`
 (pure; thin history is "Too early to judge", never weak/bad). `💡` is a
 trade body icon: a BUY MORE's `trade_note` logged a budget breach until
-2026-10-21 because no fixture passed `note=`.
+2026-10-21 because no fixture passed `note=`. The tracked BUY card's tiers
+(`alerts.buy_card`, doc section 10.1): `app.evaluate` reads the verdict
+ONCE (`alerts.read_verdict`: a failed read is not "no row") and runs
+`services/alert_brief.gather` in ONE `asyncio.to_thread` hop for detailed /
+full only -- never per room, never on the loop; a fixture builds the brief
+through `alert_brief.brief_from` over production row shapes.
 
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local

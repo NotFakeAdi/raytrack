@@ -526,23 +526,34 @@ def _mc_at(price: float, tok: dict) -> float | None:
         return None
 
 
-def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
-    """The wallet's STORED quality verdict, for the event headline (§46).
+def read_verdict(wallet: str, chain: str = "solana") -> tuple:
+    """(the wallet's STORED verdict row or None, whether the store ANSWERED).
 
     One primary-key read of `wallet_verdicts` (`data.wallet_verdicts
     .for_alert`), which the wallet-alpha clock wrote off this path. Never
     `wallet_quality.assess` and never a ledger replay here: building a
     verdict walks every trade the wallet has, and this runs before a send.
-    None when there is no row or the store cannot be read -- and the card
-    then reads exactly as it did before verdicts existed.
-    """
+
+    The second half is for the size-tiered card (owner, 2026-10-21): "No
+    record in RayTrack yet" is a FINDING, and a store that did not answer
+    is not one -- `for_alert` is `@safe({})`, so its failure looked exactly
+    like no row. The undecorated read is asked here, inside this guard."""
     try:
         from data import store as _ds, wallet_verdicts as _wv
         if not _ds.ready():
-            return None
-        return (_wv.for_alert(chain, [wallet]) or {}).get(wallet) or None
+            return None, False
+        read = getattr(_wv.for_alert, "__wrapped__", _wv.for_alert)
+        return (read(chain, [wallet]) or {}).get(wallet) or None, True
     except Exception:                                        # noqa: BLE001
-        return None
+        return None, False
+
+
+def stored_verdict(wallet: str, chain: str = "solana") -> dict | None:
+    """The wallet's STORED quality verdict, for the event headline (§46)
+    (`read_verdict`'s row). None when there is no row or the store cannot
+    be read -- and the card then reads exactly as it did before verdicts
+    existed."""
+    return read_verdict(wallet, chain)[0]
 
 
 # ------------------------------------------------------- CARD SYSTEM v3 --
@@ -680,7 +691,7 @@ def _trade_name(wallet: str) -> str:
     return kit.esc(kit.clip(name, 18)) if name else kit.short(wallet)
 
 
-def _money_words(sol, stable, stable_sym, usd) -> str:
+def _money_words(sol, stable, stable_sym, usd, floor: bool = False) -> str:
     """What a trade paid or fetched, as the wallet ENDED UP (`flows`: net,
     fee in, a wrap never counted twice): "2.96 SOL ($318)", "1.4k USDC",
     "2.96 SOL + 1.4k USDC ($1.7k)", "$288" when only the dollars are known
@@ -699,9 +710,12 @@ def _money_words(sol, stable, stable_sym, usd) -> str:
         return _r_money(usd) if usd else "an unpriced amount"
     words = " + ".join(parts)
     # Stables alone ARE dollars: no bracket repeating them. A SOL side with
-    # no SOL price read is the quantity alone, said to be unpriced.
+    # no SOL price read is the quantity alone, said to be unpriced -- and
+    # beside stables that were priced, their dollars are a FLOOR
+    # (`flows.usd_floor`): "at least $600", never "$600" as the buy.
     if sol >= flows.MIN_TRADE_SOL:
-        words += f" ({_r_money(usd)})" if usd else " (USD unpriced)"
+        words += (f" (at least {_r_money(usd)})" if usd and floor
+                  else f" ({_r_money(usd)})" if usd else " (USD unpriced)")
     return words
 
 
@@ -836,12 +850,39 @@ def _moved_cap(mc, now) -> str | None:
         return None
 
 
-def _buy_market(tok: dict, price, ch: dict) -> str | None:
+def _market_context(tok: dict, at) -> list[str]:
+    """A full-tier buy's market context (owner, 2026-10-21: "5k+ ...
+    detailed analysis"): how old the token's FIRST pool is and its 24h
+    volume, each only from the cached reading `app.evaluate` already took
+    (`app._leg_market`: `created_ts`, `volume24h`) -- never a fetch, never
+    a default."""
+    out = []
+    try:
+        made = int(tok.get("created_ts") or 0)
+        when = int(at or time.time())
+    except (TypeError, ValueError):
+        made = 0
+    if made and when > made:
+        age = kit.dur(when - made)
+        if age:
+            out.append(f"token {age.split(' ')[0]} old")
+    vol = tok.get("volume24h")
+    try:
+        if vol is not None and float(vol) > 0:
+            out.append(f"24h vol {_r_money(float(vol))}")
+    except (TypeError, ValueError):
+        pass
+    return out
+
+
+def _buy_market(tok: dict, price, ch: dict, *, context=()) -> str | None:
     """`📊 MC $109k · Liq $38.0k · avg entry MC $95k`: the cap at the buy's
     OWN price (price x supply) -- today's, said as "now", only for a buy
     with no price; the pool's liquidity when a reading carried it, never a
     default; and for BUY MORE the bag's average entry cap over its PRICED
-    part (`avg_entry_after`)."""
+    part (`avg_entry_after`). `context` (a full-tier card's token age and
+    24h volume, `_market_context`) rides last, each tail only while the
+    line fits."""
     mc = _mc_at(price, tok) if price else None
     now = tok.get("mcap") or None
     liq = f"Liq {_r_money(tok['liquidity'])}" if tok.get("liquidity") else None
@@ -850,10 +891,321 @@ def _buy_market(tok: dict, price, ch: dict) -> str | None:
     entry = f"avg entry MC {_r_money(avg)}" if avg else None
     if mc:
         return kit.with_tails(f"📊 MC {_r_money(mc)}", liq, entry,
-                              _moved_cap(mc, now))
+                              _moved_cap(mc, now), *context)
     if now:
-        return kit.with_tails(f"📊 MC {_r_money(now)} now", liq, entry)
+        return kit.with_tails(f"📊 MC {_r_money(now)} now", liq, entry,
+                              *context)
     return None
+
+
+# ---------------------------------------------- SIZE-TIERED BUY CARDS --
+#
+# Owner, 2026-10-21: "the alerts which I get on telegram, the cards. They
+# are so small. so meaning less. If a wallet aped 1k, it should pop a decent
+# alert with decent history, if its 500, it should be okayish for now if its
+# 1k-5k, a lot detailed, if its 5k+ ... detailed analysis of that alert and
+# simultaneosly use the wallet intellligence to judge if that wallet is good
+# potential wallet etc. even if it has less trading history. I want my
+# dormant wallets to be handled with care."
+#
+#   compact   under $500, unpriced, or a floor: the trade card exactly
+#   standard  $500-999: + "🧠 {the potential verdict}", the stored row only
+#   detailed  $1k-4,999, or a DORMANT wallet at any size: + a "Wallet" box
+#             (at most 5 rows, each only when KNOWN) and ONE 🧭 verdict line
+#   full      $5k+: + the token's age and 24h volume on 📊 and a "Signals"
+#             box (its first funder, early-buyer record, stored worth)
+#
+# `cardkit.size_tier` is the one decider (via `buy_tier`); the extra facts
+# are `services/alert_brief`'s stored, indexed, LIMITed reads, taken ONCE a
+# leg in one thread hop by `app.evaluate` before the per-room loop; the
+# judgement is `services/wallet_potential.potential` -- one verdict for
+# both alert paths, honest on thin history. A read that failed leaves its
+# row OUT: the card says less, never "none".
+
+
+def verdict_dormant(v: dict | None) -> bool:
+    """Dormancy evidence for THIS buy that costs no read: the stored verdict
+    (read anyway for the 👤 word) last found the wallet DORMANT -- quiet
+    against its OWN rhythm (`wallet_quality.activity_state`), the wallet
+    this product exists to catch waking. It only lifts how much the card
+    says (`cardkit.size_tier(dormant=)`); what the card CLAIMS about the
+    silence comes from the wallet's recorded trades (`_activity_row`)."""
+    return (v or {}).get("activity_state") == "DORMANT"
+
+
+def buy_tier(usd, *, floor: bool = False, verdict: dict | None = None) -> str:
+    """How much card a tracked buy earns -- `cardkit.size_tier`, the ONE
+    decider: unpriced (None) or a FLOOR (`flows.usd_floor`) is compact
+    whatever its figure, a dormant wallet at least detailed."""
+    return kit.size_tier(usd, floor=floor, dormant=verdict_dormant(verdict))
+
+
+def _ordinal(n: int) -> str:
+    n = int(n)
+    tail = "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(
+        n % 10, "th")
+    return f"{n}{tail}"
+
+
+def _drow(label: str, value_html: str | None, *tails,
+          qualifier: str | None = None) -> str | None:
+    """One row of a size-tiered box: `Label <b>value</b>[ qualifier]` with
+    each tail added only while the row fits LINE_MAX (`render._with_tails`:
+    a tail may be a tuple of alternatives). A lead that is itself too wide
+    is no row at all -- dropped, never wrapped, never cut."""
+    r = kit.row(label, value_html, qualifier=qualifier)
+    if not r or kit.width(r) > kit.LINE_MAX:
+        return None
+    return _render._with_tails(r, *tails)
+
+
+def _gap_words(seconds) -> str | None:
+    """"41d", "5h": the leading unit of `cardkit.dur` -- a silence is said
+    in its biggest unit."""
+    words = kit.dur(seconds) if seconds else None
+    return words.split(" ")[0] if words else None
+
+
+def _win_tails(v: dict) -> list:
+    """The stored win rates, each WITH its sample: lifetime ("61% of 44
+    won", short "61% won") and the 90 days beside it when measured ("90d
+    55% of 12 won"). A refused or too-thin rate is NULL in the store and
+    is no tail -- never 0%."""
+    out = []
+    pct, n = v.get("win_rate_pct"), v.get("graded_positions")
+    if isinstance(pct, (int, float)):
+        out.append((f"{pct:.0f}% of {int(n)} won", f"{pct:.0f}% won")
+                   if isinstance(n, (int, float)) and n else
+                   (f"{pct:.0f}% won",))
+    p90, n90 = v.get("win_rate_90d_pct"), v.get("graded_90d")
+    if isinstance(p90, (int, float)):
+        out.append((f"90d {p90:.0f}% of {int(n90)} won", f"90d {p90:.0f}% won")
+                   if isinstance(n90, (int, float)) and n90 else
+                   (f"90d {p90:.0f}% won",))
+    return out
+
+
+def _record_row(v: dict | None) -> str | None:
+    """`Record +$42.6k realised · 61% of 44 won · 90d 55% of 12 won`: the
+    STORED lifetime realised (a partly priced record says "priced sells
+    only" -- it is not the wallet's P&L) and the win rates with their
+    samples. Unknown realised is no figure, never $0; nothing measured is
+    no row."""
+    v = v or {}
+    money = (kit.usd_signed(v.get("realised_usd"))
+             if v.get("realised_usd") is not None else None)
+    wins = _win_tails(v)
+    partial = ("priced sells only" if money
+               and v.get("realised_state") == "partial" else None)
+    if money:
+        return _drow("Record", money, partial, *wins, qualifier="realised")
+    if wins:
+        lead = wins[0][0] if isinstance(wins[0], tuple) else wins[0]
+        return _drow("Record", kit.esc(lead), *wins[1:])
+    return None
+
+
+_FORM_WORDS = {"STRONG": "strong", "GOOD": "good", "FLAT": "flat",
+               "WEAK": "weak", "QUIET": "quiet"}
+
+
+def _form_row(v: dict | None) -> str | None:
+    """`Form good over 90d · lifetime proven`: the 90-day word and the
+    LIFETIME word apart (intel.md: lifetime is not recent form). An unread
+    90 days says nothing, and "unproven" is not said -- it is "nothing to
+    judge yet", which the 🧭 line already words as "too early"."""
+    v = v or {}
+    form = _FORM_WORDS.get(str(v.get("recent_form") or ""))
+    life = v.get("lifetime_quality")
+    # A DO NOT FOLLOW / poor record carries no good word (H13): "lifetime
+    # proven" beside the veto reads as the endorsement the 👤 word refutes.
+    vetoed = _trade_quality(v) in ("poor record", "do not follow")
+    life = (f"lifetime {str(life).lower()}"
+            if life and life != "UNPROVEN" and not vetoed else None)
+    if form:
+        return _drow("Form", f"{form} over 90d", life)
+    if life:
+        return _drow("Form", life)
+    return None
+
+
+def _roster_row(v: dict | None) -> str | None:
+    """`Roster on Good wallets · proven dormant` (meeting the rule, its
+    label), `on Good wallets · under the rule now` (a member kept with its
+    warning: membership is permanent), `not on Good wallets` -- the last
+    ONLY when the verdict read carried the roster join (`for_alert`): an
+    unknown membership is said by nothing."""
+    v = v or {}
+    if v.get("roster_label"):
+        return _drow("Roster", "on Good wallets",
+                     kit.esc(str(v["roster_label"]).lower()))
+    if v.get("roster_lapsed_at") is not None:
+        return _drow("Roster", "on Good wallets", "under the rule now")
+    if "roster_label" in v or "roster_lapsed_at" in v:
+        return _drow("Roster", "not on Good wallets")
+    return None
+
+
+def _dormant_now(v: dict | None, brief: dict | None) -> bool:
+    """Is this buy a waking? The stored verdict says DORMANT, or the
+    wallet's recorded trades do (`dormancy.assess`, its own rhythm)."""
+    a = (brief or {}).get("activity") or {}
+    return verdict_dormant(v) or a.get("classification") == "dormant"
+
+
+def _activity_row(brief: dict | None, v: dict | None) -> str | None:
+    """The wallet's silence before this buy against its OWN rhythm, from
+    its RECORDED trades (`alert_brief.activity`; only what RayTrack stored,
+    so "no trade during the gap" is never said from it).
+
+    A waking wallet (dormant care, owner 2026-10-21): `Silent 41d · usually
+    6d · dormancy verified` (`· verified · woke 2x` when it has woken
+    before) -- `dormancy.verdict_for`'s word, the ONE vocabulary; on THIN
+    history (fewer than MIN_GAPS prior gaps, or under a week visible)
+    "dormancy unverified · thin history, N prior gaps" -- missing evidence
+    is low confidence, never "not dormant for it". Prior wake-ups only when
+    stored (watch EVENTS, never rooms). Any other wallet: `Activity last
+    recorded trade 5h before this buy`. Trades not read: no row."""
+    b = brief or {}
+    a = b.get("activity")
+    if not a:
+        return None
+    gap = a.get("gap_sec")
+    if gap is None:
+        # `prior_trades` counts what the read returned: none stored before
+        # this buy is a fact about RayTrack's record, said as one.
+        return (_drow("Activity", "no earlier trade on record")
+                if not a.get("prior_trades") else None)
+    gap_w = _gap_words(gap)
+    if not gap_w:
+        return None
+    if not _dormant_now(v, b):
+        # RECORDED trades only (a tracked wallet's webhook legs and any
+        # history read): said as what RayTrack recorded.
+        return _drow("Activity",
+                     f"last recorded trade {gap_w} before this buy")
+    # A waking: the `Silent` row, every tail only while the row fits
+    # (alternatives longest first) -- the confidence word before the
+    # wake-ups, so a tight row keeps what qualifies the claim.
+    wakes = int(b.get("wakeups") or 0)
+    woke = ((f"woke {wakes}x before", f"woke {wakes}x") if wakes > 0
+            else None)
+    if a.get("thin"):
+        n = int(a.get("gaps") or 0)
+        gaps = f"{n} prior gap{'' if n == 1 else 's'}"
+        return _drow("Silent", gap_w, "dormancy unverified",
+                     (f"thin history, {gaps}", f"{gaps} only",
+                      "thin history"), woke)
+    usual = _gap_words(a.get("median_gap_sec"))
+    word = a.get("verdict")
+    says = ((f"dormancy {word}", word)
+            if word in ("verified", "probable", "weak")
+            else ("within its own rhythm", "usual for it")
+            if word == "contradicted" else None)
+    if woke and says:
+        says = says[1:]               # the short word, so the wake-ups fit
+    return _drow("Silent", gap_w, f"usually {usual}" if usual else None,
+                 says, woke)
+
+
+def _token_row(brief: dict | None) -> str | None:
+    """`Token 3rd buy on record`: how many buys of THIS token the ledger's
+    bag holds, this one included (`app.evaluate` hands the bag already
+    read -- zero reads). "first buy" is never claimed: the ledger is what
+    RayTrack recorded, so it is "1st buy on record"."""
+    n = (brief or {}).get("token_buys")
+    if not isinstance(n, int) or n < 1:
+        return None
+    return _drow("Token", f"{_ordinal(n)} buy on record")
+
+
+def _age_row(brief: dict | None) -> str | None:
+    """`Age 3d · 41 txs` from the stored `wallets` row: an exact count and
+    its first transaction, or "at least" when the history was read only in
+    part (a partial read's first transaction is not the wallet's first)."""
+    b = brief or {}
+    w = b.get("wallet_row") or {}
+    first, at = w.get("first_tx_ts"), b.get("at")
+    if not first or not at or at <= first:
+        return None
+    age = _gap_words(at - first)
+    if not age:
+        return None
+    if w.get("tx_count_exact") and w.get("tx_count"):
+        return _drow("Age", age, f"{int(w['tx_count']):,} txs")
+    return _drow("Age", f"at least {age}")
+
+
+def _calls_row(brief: dict | None) -> str | None:
+    """`Calls 12 tracked buys · 5 reached 2x · median peak 1.8x`
+    (`wallet_potential.calls_line` over `tracked_performance.calls_summary`,
+    the count the Tracked performance page shares). Only with entries."""
+    from services import wallet_potential as P
+    line = P.calls_line((brief or {}).get("calls"))
+    if not line:
+        return None
+    lead, *tails = line.split(" · ")
+    return _drow("Calls", kit.esc(lead), *[kit.esc(t) for t in tails])
+
+
+_FUNDER_WORDS = {"EXCHANGE": "an exchange", "PROGRAM": "a program",
+                 "DISTRIBUTOR": "a distributor", "CROWD": "a mass funder",
+                 "WALLET": "a wallet"}
+
+
+def _signal_rows(brief: dict | None) -> list:
+    """A full-tier card's Signals box, each row only when STORED:
+    `Funded {first funder} · an exchange · 40d ago` (the first funding
+    edge on record and its funder's STORED kind -- never classified here;
+    no kind on record is no kind word), `Early buyer in 2 winners`
+    (excavated `winner_buyers`), `Worth $84k · 3d ago` (the wallet's worth
+    as its own watch alert stored it, "at least" when that was a floor)."""
+    b = brief or {}
+    rows = []
+    f = b.get("funder")
+    if f and f.get("address"):
+        when = _gap_words(int(b["at"]) - int(f["ts"])) \
+            if f.get("ts") and b.get("at") and b["at"] > f["ts"] else None
+        rows.append(_drow("Funded",
+                          kit.wallet_link("solana", f["address"]),
+                          _FUNDER_WORDS.get(f.get("kind") or ""),
+                          f"{when} ago" if when else None))
+    n = int(b.get("early_winners") or 0)
+    if n > 0:
+        rows.append(_drow("Early", f"buyer in {n} winner{'' if n == 1 else 's'}"))
+    w = b.get("worth")
+    if w and w.get("usd"):
+        when = _gap_words(int(b["at"]) - int(w["ts"])) \
+            if w.get("ts") and b.get("at") and b["at"] > w["ts"] else None
+        worth = _r_money(float(w["usd"]))
+        rows.append(_drow("Worth",
+                          f"at least {worth}" if w.get("floor") else worth,
+                          f"read {when} ago" if when else None))
+    return [r for r in rows if r]
+
+
+def _potential(v: dict | None, read_ok: bool, brief: dict | None,
+               dormant: bool) -> tuple:
+    """(word, reason): `wallet_potential.potential`, the ONE verdict, over
+    the stored row, the wallet's tracked calls and its stored signals. A
+    verdict read that FAILED is not "no record": the card says it was not
+    read, and judges nothing."""
+    from services import wallet_potential as P
+    if v is None and not read_ok:
+        return "Not judged", "its stored record could not be read"
+    b = brief or {}
+    return P.potential(v, b.get("calls"),
+                       {"early_winners": b.get("early_winners"),
+                        "dormant": dormant})
+
+
+def _brain_line(word: str, reason: str | None) -> str:
+    """`🧠 Good wallet · proven dormant · +$42.6k realised`: a standard
+    buy's one line of judgement, the reason's parts added in order only
+    while the line fits."""
+    return kit.with_tails(f"🧠 {kit.esc(word)}",
+                          *[kit.esc(p) for p in str(reason or "").split(" · ")
+                            if p.strip()])
 
 
 def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
@@ -862,7 +1214,9 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
              verdict: dict | None | bool = False, *,
              change: dict | None = None, sig: str | None = None,
              stable: float = 0.0, stable_sym: str | None = None,
-             note: str | None = None) -> str:
+             note: str | None = None, tier: str | None = None,
+             usd_floor: bool = False, brief: dict | None = None,
+             verdict_read: bool = True) -> str:
     """A tracked wallet's buy, as the owner's reference reads (2026-10-14):
 
         🟢 BUY $Tailing on PumpSwap          (BUY MORE onto a held bag)
@@ -886,14 +1240,23 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     `stored_verdict(wallet)`, read here when left out: the ONE quality word.
     `pos`, `seen_ts`, `sol_px` and `record` are no longer printed: the
     legacy SOL-only view misread every stablecoin buy, and the wallet's
-    record is its quality word here and its page on the dashboard."""
+    record is its quality word here and its page on the dashboard.
+
+    SIZE TIERS (owner, 2026-10-21; the block above `verdict_dormant`):
+    `tier` is `buy_tier`'s (decided here when left out), `usd_floor` says
+    `usd` is "at least" (`flows.usd_floor`: compact, no figure), `brief` is
+    `services/alert_brief.gather`'s stored facts for a detailed / full card
+    (None: nothing read, and the box says only what the verdict row does),
+    and `verdict_read` False says the verdict read FAILED -- not "no
+    record". The foot carries the buyer's full address in `<code>`."""
     mint = tok.get("mint") or ""
     sym = tok.get("symbol")
     ch = change or {}
     held, qty = float(held or 0.0), float(qty or 0.0)
     # The trade's OWN price; none when it was unpriced -- the current price
-    # would print today's cap as the entry.
-    price = (float(usd) / qty) if (usd and qty) else None
+    # would print today's cap as the entry. A FLOOR (the SOL side unpriced,
+    # the stables alone) is no price either: it would understate the fill.
+    price = (float(usd) / qty) if (usd and qty and not usd_floor) else None
     # A LIVE card's market reading more than MARKET_DISAGREE x off the buy's
     # own fill is another pool or a stale read, not the market moving in the
     # seconds since (owner, 2026-10-16, $USC on Raydium Launchlab: "MC $26.2k
@@ -908,11 +1271,20 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         tok = {k: val for k, val in tok.items() if k not in ("price_usd", "mcap")}
         if sup:
             tok["supply"] = sup
-    v = stored_verdict(wallet) if verdict is False else verdict
+    if verdict is False:
+        v, read_ok = read_verdict(wallet)
+    else:
+        v, read_ok = verdict, bool(verdict_read)
+    # The ONE size decider when the caller did not decide (`app.evaluate`
+    # always does, with the same function): a fixture or a test that leaves
+    # it out gets the card production would send for this size.
+    tier = buy_tier(usd, floor=usd_floor, verdict=v) if tier is None else tier
+    big = tier in ("detailed", "full")
     before = _held_before(held, qty, ch)
     got = kit.qty(qty, sym) if qty else "an unknown amount"
     sentence = _sentence(_trade_name(wallet), "swapped",
-                         _money_words(sol, stable, stable_sym, usd),
+                         _money_words(sol, stable, stable_sym, usd,
+                                      floor=usd_floor),
                          f"for {got}", optional=_price_words(price))
     if held > 0:
         share = _supply_share(held, tok)
@@ -920,21 +1292,60 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
                                                     else "")
     else:
         holds = "✊ Holds <i>balance unread</i>"
+    # No uPnL over a FLOOR: the ledger costs the leg at the stables alone, so
+    # the bag's cost is understated and any profit on it overstated.
     holds = kit.with_tails(
         holds, f"was {kit.amount(before)} before" if before else None,
-        _upnl_words(ch, tok))
+        None if usd_floor else _upnl_words(ch, tok))
+    context = (_market_context(tok, ch.get("at") or (brief or {}).get("at"))
+               if tier == "full" else ())
+    body = [sentence, holds, _buy_market(tok, price, ch, context=context),
+            # `note` (`trade_note`): why a BUY MORE fired -- "Heavy DCA ·
+            # 3rd buy in 7d" is not something BUY MORE says on its own.
+            f"💡 {kit.esc(note)}" if note else None]
+    sections, verdict_html = [], None
+    if tier != "compact":
+        dormant = _dormant_now(v, brief)
+        word, reason = _potential(v, read_ok, brief, dormant)
+        if not big:
+            # Standard: the judgement as ONE body line from the row already
+            # read -- no box, no new read. A failed verdict read is no line:
+            # "no record yet" would be a finding made from our own failure.
+            if v is not None or read_ok:
+                body.append(_brain_line(word, reason))
+        else:
+            # Detailed / full: the facts in a box, the judgement ONCE as the
+            # 🧭 line (it IS standard's 🧠 line, with the calls and signals
+            # this card read -- said twice it is noise). A dormant wallet's
+            # box LEADS with its silence (dormant care); otherwise the
+            # record leads. At most SECTION_ROWS known rows, in this order.
+            act = _activity_row(brief, v)
+            rows = ([act] if dormant else []) + [
+                _record_row(v), _form_row(v), _roster_row(v),
+                _calls_row(brief)] + ([] if dormant else [act]) + [
+                _token_row(brief), _age_row(brief)]
+            sections.append(kit.detail_section("Wallet", *rows))
+            if tier == "full":
+                sections.append(kit.detail_section(
+                    "Signals", *_signal_rows(brief)[:4]))
+            verdict_html = kit.verdict_line(word, reason)
+    # Line 1 carries the buy's size once it earns a bigger card ("🟢 BUY
+    # $1.1k · $BOCCA") -- a known total only: an unpriced buy or a floor is
+    # never a figure there.
+    fig = (kit.money(usd) if tier != "compact" and usd and not usd_floor
+           else None)
     return kit.trade_card(
-        kit.trade_head("buy", "BUY MORE" if before else "BUY", chain="solana",
-                       mint=mint, symbol=sym, venue=venue),
-        _trade_who(wallet, v),
-        # `note` (`trade_note`): why a BUY MORE fired -- "Heavy DCA · 3rd
-        # buy in 7d" is not something BUY MORE says on its own.
-        [sentence, holds, _buy_market(tok, price, ch),
-         f"💡 {kit.esc(note)}" if note else None],
+        kit.trade_head("buy", "BUY MORE" if before else "BUY", fig,
+                       chain="solana", mint=mint, symbol=sym, venue=venue),
+        _trade_who(wallet, v), body,
+        sections=[s for s in sections if s], verdict_html=verdict_html,
         links_html=kit.trade_links("solana", mint, sym, sig,
                                    dashboard=dashboard_url(wallet=wallet)),
-        mint=mint,
-        late_html=_late_line(ch.get("at")), cap=ALERT_CAP, name="buy_card")
+        # The buyer's full address, tap to copy (owner, 2026-10-21: "Cant
+        # even copy buyers address but only meme ca").
+        mint=mint, wallet=wallet,
+        late_html=_late_line(ch.get("at")), cap=ALERT_CAP, name="buy_card",
+        budget=kit.TRADE if tier == "compact" else kit.TRADE_DETAIL)
 
 
 def trade_note(signals: dict | None) -> str | None:
@@ -1112,7 +1523,8 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         _trade_who(wallet, v), [sentence, *body],
         links_html=kit.trade_links("solana", mint, sym, sig,
                                    dashboard=dashboard_url(wallet=wallet)),
-        mint=mint,
+        # The seller's full address, tap to copy (owner, 2026-10-21).
+        mint=mint, wallet=wallet,
         late_html=_late_line(ch.get("at")), cap=ALERT_CAP, name="sell_card")
 
 
@@ -1191,7 +1603,8 @@ def transfer_card(wallet: str, tok: dict, qty: float, share: float,
         _trade_who(wallet, v), [sentence, kept, cost],
         links_html=kit.trade_links("solana", mint, sym, sig,
                                    dashboard=dashboard_url(wallet=wallet)),
-        mint=mint,
+        # The mover's full address, tap to copy (owner, 2026-10-21).
+        mint=mint, wallet=wallet,
         late_html=_late_line(at), cap=ALERT_CAP, name="transfer_card")
 
 

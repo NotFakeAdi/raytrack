@@ -1,4 +1,5 @@
 """Token metadata, price, holdings and trade links, via Helius."""
+import asyncio
 import time, httpx
 from config import HELIUS_KEY
 
@@ -72,11 +73,19 @@ async def _rpc(client: httpx.AsyncClient, method: str, params):
 SOL_PRICE_USABLE = 1800
 
 #: After a failed SOL price read, the next is not asked for this long: a
-#: Helius outage must not cost every webhook leg a 20-second timeout.
-SOL_RETRY_S = 30
+#: Helius outage must not cost every webhook leg a 20-second timeout. TTL,
+#: not less: the old code cached a failure as 0.0 for TTL, and a shorter
+#: backoff re-asked a failing Helius four times as often on the webhook path
+#: (second review of the 2026-10-20 accuracy branch).
+SOL_RETRY_S = TTL
 
 #: When the last SOL price read FAILED (0.0 = none since a good one).
 _sol_failed = [0.0]
+
+#: The ONE SOL price read in flight, per event loop: every leg that arrives
+#: while it runs (up to its 20-second timeout) waits for it instead of
+#: starting its own Helius RPC (the same review). Removed when it finishes.
+_sol_inflight: dict = {}
 
 
 def _last_sol_price() -> float:
@@ -100,12 +109,30 @@ async def sol_price(client: httpx.AsyncClient) -> float:
     read and `put_wallet` to overwrite a good price with a failed one. A
     failed read now answers the last good price while it is usable (the
     ledger values the leg with that same price), and is not asked again for
-    SOL_RETRY_S."""
+    SOL_RETRY_S. One read at a time (`_sol_inflight`): the legs arriving
+    while it runs share it."""
     hit = _cache.get("__sol__")
     if hit and hit[1].get("p") and time.time() - hit[0] < TTL:
         return hit[1]["p"]
     if time.time() - _sol_failed[0] < SOL_RETRY_S:
         return _last_sol_price()
+    loop = asyncio.get_running_loop()
+    task = _sol_inflight.get(loop)
+    if task is None or task.done():
+        task = loop.create_task(_read_sol_price(client))
+        _sol_inflight[loop] = task
+
+        def _done(t, lp=loop):
+            if _sol_inflight.get(lp) is t:
+                _sol_inflight.pop(lp, None)
+        task.add_done_callback(_done)
+    # Shielded: a caller cancelled mid-wait leaves the shared read running
+    # for the others.
+    return await asyncio.shield(task)
+
+
+async def _read_sol_price(client: httpx.AsyncClient) -> float:
+    """The one Helius read behind `sol_price` (single-flight there)."""
     p = 0.0
     try:
         j = await _rpc(client, "getAsset",

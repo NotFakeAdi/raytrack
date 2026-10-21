@@ -5502,6 +5502,46 @@ def test_owner_tracked_card_a_failed_sol_price_read_never_unprices_the_next_trad
         rig.restore()
 
 
+def test_owner_one_sol_price_read_in_flight_and_no_faster_retry_than_before():
+    """Second review of the 2026-10-20 accuracy branch: `enrich.sol_price`
+    re-asked a failed read every SOL_RETRY_S (30s) where the old code held
+    the failure for TTL (120s), and with no single-flight every leg that
+    arrived during an in-flight read (up to its 20s timeout) started its
+    own Helius RPC -- more calls on the webhook path, not fewer. Through
+    the CALL: legs arriving together share ONE read, and a failure is held
+    for TTL at least."""
+    import asyncio
+    import enrich
+    saved = (enrich._rpc, enrich._cache.get("__sol__"), enrich._sol_failed[0])
+    calls = {"n": 0}
+
+    async def slow(client, method, params):
+        calls["n"] += 1
+        await asyncio.sleep(0.05)
+        return {"result": {"token_info": {"price_info": {
+            "price_per_token": 151.0}}}}
+
+    async def legs():
+        return await asyncio.gather(*(enrich.sol_price(None)
+                                      for _ in range(6)))
+    try:
+        enrich._rpc = slow
+        enrich._cache.pop("__sol__", None)
+        enrich._sol_failed[0] = 0.0
+        got = asyncio.run(legs())
+        check("six legs at once: one Helius read, one price for all",
+              (calls["n"], set(got), enrich._sol_inflight), (1, {151.0}, {}))
+        check("a failed read is held at least as long as the old cache",
+              enrich.SOL_RETRY_S >= enrich.TTL, True)
+    finally:
+        enrich._rpc = saved[0]
+        if saved[1] is None:
+            enrich._cache.pop("__sol__", None)
+        else:
+            enrich._cache["__sol__"] = saved[1]
+        enrich._sol_failed[0] = saved[2]
+
+
 def test_a_first_tracked_buy_never_counts_itself_as_the_wallets_record():
     """Every first tracked BUY read "Record 1 trade · 1 token": the webhook
     ingests the leg (`app._record_leg`) BEFORE the card is built, and

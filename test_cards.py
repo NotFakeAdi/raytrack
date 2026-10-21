@@ -50,8 +50,13 @@ async def main():
     check("wallet copyable",
           alerts.alert_buttons(-1, MINT, A)["inline_keyboard"][0][0][
               "copy_text"]["text"] == A, card)
-    check("mint copyable", card.splitlines()[-1] == f"<code>{MINT}</code>",
+    # CHANGED (owner, 2026-10-21: "Cant even copy buyers address but only
+    # meme ca" -- the 📋 button is copy_text, which not every client has):
+    # the buyer's full address in <code>, labelled, under the CA.
+    check("mint copyable", card.splitlines()[-2] == f"<code>{MINT}</code>",
           card)
+    check("wallet copyable on every client, labelled",
+          card.splitlines()[-1] == f"Wallet <code>{A}</code>", card)
     check("what happened, as a sentence",
           " swapped 1.64 SOL ($163) for 16M $OSAMA @ $0.0000102" in card, card)
     check("holdings shown", "✊ Holds 15.3M $OSAMA" in card, card)

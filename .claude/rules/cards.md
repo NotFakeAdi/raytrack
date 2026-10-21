@@ -127,7 +127,9 @@ tracked single wallet's own trade -- `alerts.buy_card` / `sell_card` /
 panel: line 1 `{🟢|🔴|📤} <b>{BUY|BUY MORE|SELL n%|SOLD ALL|MOVED OUT n%}</b>
 {ticker}[ on {venue}]`, `👤 {wallet link}[ · ONE quality word]`, a SENTENCE
 ("… swapped 2.98 SOL ($318) for 23.3M $X @ $0.0000136"), ✊/💸/📊 lines, then
-`💊 $X | DS | GMGN | PH | BE | Tx`, `<code>CA</code>` and `<i>⏱ 5h 53m
+`💊 $X | DS | GMGN | PH | BE | Tx`, `<code>CA</code>`, `Wallet <code>{full
+wallet}</code>` (owner 2026-10-21: "Cant even copy buyers address" --
+`copy_text` fails on some clients, `<code>` never) and `<i>⏱ 5h 53m
 late</i>` only when late. No quote box, no record line, no "⛔ Do not
 follow" line (it is the 👤 word), and `deliver` adds NOTHING to it -- no
 room, no DYOR; the Dashboard is the last link on the 💊 line (crowd cards keep v3 + DYOR). TAKE PROFIT /
@@ -186,6 +188,33 @@ is the base, printed on the card as "now". The review's rules
   than before the last-good-price fix.
 - USD1 and Phantom's CASH are in every stablecoin list; CASH by ADDRESS
   only (a memecoin's name).
+
+**SIZE-TIERED CARDS (owner 2026-10-21, "the cards. They are so small. so
+meaning less").** `cardkit.size_tier(usd, floor=, dormant=)` is the ONE size
+decider -- compact < `SIZE_STANDARD` 500 <= standard < `SIZE_DETAILED` 1000
+<= detailed < `SIZE_FULL` 5000 <= full; unpriced or a floor is compact, a
+dormant buy at least detailed; `ai/tiers.BIG_BUY_USD` READS `SIZE_FULL`.
+Bigger cards are `TRADE_DETAIL` (trade card + up to 2 titled sections +
+ONE `🧭` verdict line, 🧠 body line) and `DETAIL` (v3 card + the same);
+every checker reads `cardkit.BUDGETS` (fixtures, gallery), so a new budget
+is measured or raises. The verdict is `services/wallet_potential.potential`
+(pure; thin history is "Too early to judge", never weak/bad). `💡` is a
+trade body icon: a BUY MORE's `trade_note` logged a budget breach until
+2026-10-21 because no fixture passed `note=`. The tracked BUY card's tiers
+(`alerts.buy_card`, doc section 10.1): `app.evaluate` reads the verdict
+ONCE (`alerts.read_verdict`: a failed read is not "no row") and runs
+`services/alert_brief.gather` in ONE `asyncio.to_thread` hop for detailed /
+full only -- never per room, never on the loop; a fixture builds the brief
+through `alert_brief.brief_from` over production row shapes. The review's
+rules (2026-10-21, `test_review_tiered_*`): the brief's gap is RECORDED
+trades only, so it never makes a waking alone -- `alerts._waking` needs the
+STORED verdict DORMANT and a recorded silence that agrees (a stale DORMANT
+led "Silent 12m"); a LIMITed read is a floor ("last 20 tracked buys",
+"woke at least 3x"); no verdict row is "not assessed yet"; the 🧭 reason
+drops what the box shows (`_box_facts` -> `potential(shown=)`); a floor has no avg entry either;
+`received_card` carries the Wallet `<code>` line too. Only the tracked BUY
+card is tiered: the watch cards are not (LIMITATION), and `DETAIL` is a
+contract no renderer builds yet.
 
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local

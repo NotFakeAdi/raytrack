@@ -224,6 +224,11 @@ def for_alert(chain: str, wallets) -> dict:
     the roster since membership is permanent) carries NO roster label: an
     alert's good headline says what the wallet is TODAY, and a member
     under the rule is not "Lifetime proven" on a card.
+
+    `roster_lapsed_at` / `roster_lapsed_why` are that member's stored
+    warning (None for a non-member or a member meeting the rule), from the
+    SAME join -- the potential verdict's "Good wallet · under the rule now"
+    (`services/wallet_potential`) costs no second read.
     """
     ch = (chain or "").strip().lower()
     addrs = _addrs(ch, wallets)
@@ -234,7 +239,8 @@ def for_alert(chain: str, wallets) -> dict:
         marks = ",".join("?" for _ in part)
         for r in engine.query(
                 f"SELECT {cols}, CASE WHEN r.lapsed_at IS NULL THEN r.label "
-                f"END AS roster_label FROM wallet_verdicts v "
+                f"END AS roster_label, r.lapsed_at AS roster_lapsed_at, "
+                f"r.lapsed_why AS roster_lapsed_why FROM wallet_verdicts v "
                 f"LEFT JOIN wallet_roster r ON r.chain = v.chain "
                 f"AND r.wallet = v.wallet "
                 f"WHERE v.chain=? AND v.wallet IN ({marks})",

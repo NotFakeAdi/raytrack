@@ -32,6 +32,14 @@ wallet line, a sentence of what happened, ✊/💸/📊 lines, the links and the
 CA, no quote box -- measured by `TRADE` (section "trade cards" below, and
 section 10 of the doc).
 
+SIZE TIERS (owner, 2026-10-21: "If a wallet aped 1k, it should pop a decent
+alert with decent history"): `size_tier` is the ONE decider of how much card
+a buy earns -- compact / standard / detailed / full at SIZE_STANDARD,
+SIZE_DETAILED, SIZE_FULL -- and the bigger cards are measured by
+`TRADE_DETAIL` (a trade card plus up to two titled sections and one 🧭
+verdict line) and `DETAIL` (a v3 card plus the same). Below $500 nothing
+changes.
+
 IMPORTS: only the standard library and `audit.chains`, so `audit/` still
 imports nothing from data/, intel/, ai/ or services/, and nothing top-level.
 `render.py` imports this module and re-exports `esc`, `money`, `signed`,
@@ -113,6 +121,89 @@ LIST = Budget("list", None, 3600, LIST_BOXES + 1, 1)
 # A tracked wallet's own trade (owner 2026-10-14, `trade_card`): no quote
 # box at all -- `exact` with zero quotes, so a panel creeping back fails.
 TRADE = Budget("trade", 10, 900, 0, 0, True)
+# The SIZE-TIERED cards (owner, 2026-10-21: "the cards. They are so small.
+# so meaning less. If a wallet aped 1k, it should pop a decent alert with
+# decent history ... 5k+ ... detailed analysis"). Below SIZE_STANDARD the
+# cards stay TRADE / ALERT exactly; from it they are measured here:
+#   TRADE_DETAIL  a tracked trade card at standard / detailed / full: the
+#                 trade skeleton plus up to two titled sections (no emoji
+#                 inside, `Label value` rows) and ONE 🧭 verdict line before
+#                 the foot (`_trade_problems(detail=True)`);
+#   DETAIL        the CONTRACT for a v3 (watch) card that grows the same
+#                 way: TOP, the PANEL, up to two titled sections, the 🧭
+#                 line, FOOT (`_detail_problems`). NO renderer builds one
+#                 yet -- the watch cards are untiered (review, 2026-10-21:
+#                 this said "a watch card at detailed / full", which no code
+#                 does); the tests hold the contract so the first that does
+#                 is measured from its first card.
+# Still no fold on an alert (the owner rejected folds, .185).
+#
+# TRADE_DETAIL's 22 lines are the largest card `buy_card` can build: a full
+# BUY MORE (head, 👤, sentence, ✊, 📊, 💡) + a 5-row Wallet box and a
+# 3-row Signals box, each with its title, + 🧭 + 💊, CA, Wallet, ⏱ late
+# = 21 (review, 2026-10-21: 20 logged "[card budget] buy_card: 21 lines >
+# 20" and raised under strict mode); one to spare, measured by the fixture
+# "tracked buy more tier · full, late, with its 💡 note".
+TRADE_DETAIL = Budget("trade_detail", 22, 1500, 2, 0)
+DETAIL = Budget("detail", 20, 1500, 3, 0)
+
+#: Every budget by its name -- the ONE map the fixtures' skeleton check and
+#: the gallery read, so a budget added here is a budget they measure (each
+#: kept its own dict, and a name missing from one raised KeyError there or,
+#: worse, was measured by nothing).
+BUDGETS: dict[str, Budget] = {b.name: b for b in (
+    ALERT, DIGEST, OPS, PANEL, LIST, TRADE, TRADE_DETAIL, DETAIL)}
+
+#: The titled boxes a DETAIL / TRADE_DETAIL card may add, and the rows each.
+SECTIONS_MAX, SECTION_ROWS = 2, 5
+
+
+# ------------------------------------------------------------- size tiers --
+#
+# ONE size decider for every alert card (owner, 2026-10-21: "if its 500, it
+# should be okayish for now if its 1k-5k, a lot detailed, if its 5k+ any type
+# of wallet i.e. whale dormant freshie. It should give detailed analysis").
+# No second threshold anywhere: `ai/tiers.BIG_BUY_USD` READS `SIZE_FULL`.
+
+SIZE_STANDARD, SIZE_DETAILED, SIZE_FULL = 500, 1000, 5000
+SIZE_TIERS = ("compact", "standard", "detailed", "full")
+_SIZE_RANK = {t: i for i, t in enumerate(SIZE_TIERS)}
+
+
+def size_tier(usd, *, floor: bool = False, dormant: bool = False) -> str:
+    """How much card a buy earns: "compact" (under SIZE_STANDARD, today's
+    card exactly), "standard" ($500-999), "detailed" ($1k-4,999) or "full"
+    ($5k+).
+
+    The size must be KNOWN to earn a tier: an unpriced buy (None, never $0)
+    and a FLOOR (`floor=True` -- `flows.usd_floor`: the SOL side unpriced,
+    the stables summed alone; "at least $X" is not $X) are "compact".
+    `dormant=True` (the stored verdict says DORMANT, `alerts.buy_tier`)
+    lifts the tier to at least "detailed" -- the owner's "I want my dormant
+    wallets to be handled with care" -- and never lowers one.
+
+    ONE caller: the tracked buy card (`alerts.buy_tier`). No room setting
+    moves these bars or turns the bigger cards off -- the `bars=` /
+    `enabled=` parameters that claimed one were removed (review,
+    2026-10-21: nothing passed them; the "tick the box" quote they cited
+    is the Track modal's, .493). The watch cards are not tiered yet."""
+    std, det, full = SIZE_STANDARD, SIZE_DETAILED, SIZE_FULL
+    tier = "compact"
+    try:
+        v = None if usd is None or isinstance(usd, bool) else float(usd)
+    except (TypeError, ValueError):
+        v = None
+    # NaN fails every comparison and inf is no size anybody paid: unknown.
+    if v is not None and not floor and v == v and v != float("inf"):
+        if v >= full:
+            tier = "full"
+        elif v >= det:
+            tier = "detailed"
+        elif v >= std:
+            tier = "standard"
+    if dormant and _SIZE_RANK[tier] < _SIZE_RANK["detailed"]:
+        tier = "detailed"
+    return tier
 
 
 class CardBudgetError(AssertionError):
@@ -201,6 +292,10 @@ LABELS: frozenset[str] = frozenset({
     "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry",
     "FDV",
     "From",     # who sent a received token (alerts.received_card)
+    # The size-tiered cards' section rows (owner, 2026-10-21): the wallet's
+    # record, form, roster place, activity, its calls; the signals.
+    "Form", "Roster", "Activity", "Calls", "Age", "Silent", "Linked",
+    "Early",
 })
 
 #: CAPS words that may appear below line 1 (units and acronyms).
@@ -872,7 +967,8 @@ def fit(lines, cap: int = CAP, note: str | None = None) -> str:
 
 
 def card(head_html: str, *, top=(), panel_html: str | None = None,
-         sections=(), fold_html: str | None = None, foot=(),
+         sections=(), fold_html: str | None = None,
+         verdict_html: str | None = None, foot=(),
          budget: Budget = ALERT, cap: int = CAP, name: str = "") -> str:
     """The ONE way a card is assembled: TOP, PANEL, SECTIONS, FOLD, FOOT,
     one blank line between blocks and none inside, joined by `fit()` (every
@@ -882,7 +978,8 @@ def card(head_html: str, *, top=(), panel_html: str | None = None,
     breach raises CardBudgetError; in production it prints "[card budget]"
     and the card still goes. A style breach never holds back an alert.
     PANEL renderers pre-trim their lists ("and N more"): fit drops from the
-    end."""
+    end. A DETAIL card over `cap` loses its LAST section whole first
+    (`_shed`), so the foot -- the CA -- is never what `fit` drops."""
     blocks: list[list[str]] = []
     top_lines = [x for x in [head_html, *top] if x]
     if top_lines:
@@ -890,23 +987,17 @@ def card(head_html: str, *, top=(), panel_html: str | None = None,
     for q in [panel_html, *sections, fold_html]:
         if q:
             blocks.append([q])
+    # A DETAIL card's one 🧭 line (`verdict_line`): its own block, the last
+    # before the foot -- straight under the box above it, a blank line
+    # before the foot.
+    if verdict_html:
+        blocks.append([verdict_html])
     foot_lines = [x for x in foot if x]
     if foot_lines:
         blocks.append(foot_lines)
-    elements: list[str] = []
-    for i, blk in enumerate(blocks):
-        if i:
-            prev = blocks[i - 1][-1]
-            nxt = blk[0]
-            # Text against a box needs no blank line (the box's margin is
-            # the gap); two boxes keep one, or Telegram stacks them into
-            # what reads as one long box.
-            beside_quote = (prev.endswith("</blockquote>")
-                            != nxt.startswith("<blockquote"))
-            if not (beside_quote and QUOTE_GAP == "\n"):
-                elements.append("")
-        elements.extend(blk)
-    text = fit(elements, cap)
+    if budget.name == DETAIL.name:
+        blocks = _shed(blocks, cap)
+    text = fit(_join_blocks(blocks), cap)
     problems = violations(text, budget)
     if problems:
         msg = f"[card budget] {name or budget.name}: " + "; ".join(problems)
@@ -914,6 +1005,51 @@ def card(head_html: str, *, top=(), panel_html: str | None = None,
             raise CardBudgetError(msg)
         print(msg)
     return text
+
+
+def _join_blocks(blocks: list[list[str]]) -> list[str]:
+    """The elements `fit` joins: one blank line between blocks, none inside
+    one -- and none between text and a box (the box's margin is the gap);
+    two boxes keep one, or Telegram stacks them into what reads as one long
+    box. Empty blocks are skipped."""
+    elements: list[str] = []
+    prev = None
+    for blk in blocks:
+        if not blk:
+            continue
+        if prev is not None:
+            beside_quote = (prev.endswith("</blockquote>")
+                            != blk[0].startswith("<blockquote"))
+            if not (beside_quote and QUOTE_GAP == "\n"):
+                elements.append("")
+        elements.extend(blk)
+        prev = blk[-1]
+    return elements
+
+
+def _shed(blocks: list[list[str]], cap: int) -> list[list[str]]:
+    """The size-tiered cards' guard (spec 2026-10-21: "an oversized section
+    takes the CA line with it"): `fit` drops whole lines from the END, so a
+    card over `cap` would lose its foot -- the CA, the links -- before the
+    section that pushed it over. While the joined card would not fit, the
+    LAST titled section (a single-element quote block, never the first
+    quote: that is the panel on a DETAIL card) is dropped whole. Renderers
+    still bound every section before building it; this only keeps a miss
+    from costing the CA."""
+    out = [list(b) for b in blocks if b]
+    room = cap - 40          # `fit`'s own margin for its note
+
+    def size(bs):
+        return sum(len(x) + 1 for x in _join_blocks(bs))
+
+    while size(out) > room:
+        quotes = [i for i, b in enumerate(out)
+                  if len(b) == 1 and b[0].startswith("<blockquote>")
+                  and b[0].split("\n", 1)[0].startswith("<blockquote><b>")]
+        if not quotes:
+            break
+        out.pop(quotes[-1])
+    return out
 
 
 def for_room(text: str, *bits, dyor: bool = False) -> str:
@@ -968,6 +1104,7 @@ def for_room(text: str, *bits, dyor: bool = False) -> str:
 #
 #     FOOT   💊 $X | DS | GMGN | PH | BE | Tx
 #            <code>{full CA}</code>
+#            Wallet <code>{full wallet}</code>           (tap to copy, 2026-10-21)
 #            <i>⏱ 5h 53m late</i>                      (only when it is)
 #
 # Nothing about the room: the body is the same everywhere and `alerts.
@@ -983,8 +1120,20 @@ TRADE_SENTENCE_MAX = 96
 TRADE_ICON = {"buy": "🟢", "sell": "🔴", "moved": "📤"}
 WHO_ICON, LINKS_ICON, LATE_ICON = "👤", "💊", "⏱"
 #: The only icons a body line may open with: what it holds, the money the
-#: event made (or did not), the market.
-BODY_ICONS = ("✊", "💸", "📊")
+#: event made (or did not), the market -- and 💡, why a buy alerted when the
+#: event word cannot say it (`alerts.trade_note`, "Heavy DCA · 4th buy in
+#: 7d"). 💡 was missing here while `buy_card` printed it, so every BUY MORE
+#: with a category note logged "[card budget] buy_card: body line without
+#: one known icon" in production (and would have raised under the tests,
+#: had a fixture passed `note=`).
+BODY_ICONS = ("✊", "💸", "📊", "💡")
+#: A size-tiered trade card's body adds the 🧠 line: the wallet's record in
+#: words, from the stored verdict (owner, 2026-10-21).
+DETAIL_BODY_ICONS = (*BODY_ICONS, "🧠")
+#: The one verdict line of a size-tiered card, the last line before the
+#: foot: `🧭 {Word} — {reason}` (`verdict_line`). Not 🎯 (retired, F4).
+VERDICT_ICON = "🧭"
+TRADE_BODY_MAX, DETAIL_TRADE_BODY_MAX = 4, 5
 #: The trading sites a trade card links per chain beyond the chain's own
 #: chart and explorer (`url`). A chain with no row gets DS and Tx only:
 #: a link that does not exist for a chain is a dead link on a true card.
@@ -1071,31 +1220,69 @@ def late_line(seconds) -> str | None:
     return f"<i>{LATE_ICON} {words} late</i>" if words else None
 
 
+def verdict_line(word: str | None, reason: str | None = None, *,
+                 limit: int = TRADE_LINE_MAX) -> str | None:
+    """`🧭 {Word} — {reason}`: a size-tiered card's ONE verdict line (the
+    potential verdict, `services/wallet_potential.potential`). PLAIN text,
+    escaped here. The reason's " · " parts are added in order only while
+    the line stays inside `limit` and stop at the first that would not fit
+    -- dropped whole, never cut, never wrapped. No word, no line."""
+    if not word or not str(word).strip():
+        return None
+    out = f"{VERDICT_ICON} {esc(str(word).strip())}"
+    parts = [p.strip() for p in str(reason or "").split(" · ") if p.strip()]
+    for i, p in enumerate(parts):
+        nxt = f"{out}{' — ' if i == 0 else ' · '}{esc(p)}"
+        if width(nxt) > limit:
+            break
+        out = nxt
+    return out
+
+
+def detail_section(title: str, *rows) -> str | None:
+    """A size-tiered card's titled box: `section` over at most SECTION_ROWS
+    rows, the known ones in the caller's order (a None row is a value not
+    known -- left out, never printed as nothing). No rows, no box."""
+    kept = [r for r in _flat(rows) if r][:SECTION_ROWS]
+    return section(title, *kept) if kept else None
+
+
 def trade_card(head_html: str, who_html: str | None, body=(), *,
-               links_html: str | None = None, mint=None,
+               sections=(), verdict_html: str | None = None,
+               links_html: str | None = None, mint=None, wallet=None,
                late_html: str | None = None, cap: int = CAP,
-               name: str = "") -> str:
+               name: str = "", budget: Budget = TRADE) -> str:
     """The ONE way a tracked trade card is assembled: HEAD + WHO, a blank
     line, the BODY (2-4 lines), a blank line, the FOOT (links, the CA in
-    <code>, the late line when there is one). Joined by `fit()` -- every
-    line is balanced on its own, so it can drop but never cut -- and
-    measured against TRADE exactly as `card` measures the v3 budgets."""
+    <code>, `Wallet <code>{full address}</code>`, the late line when there
+    is one). Joined by `fit()` -- every line is balanced on its own, so it
+    can drop but never cut -- and measured against `budget` (TRADE) exactly
+    as `card` measures the v3 budgets.
+
+    `wallet` is the trading wallet's FULL address, on its own `<code>` line
+    under the CA (owner, 2026-10-21, on a live card: "Cant even copy buyers
+    address but only meme ca"): the 📋 Copy wallet button is `copy_text`,
+    which not every Telegram client supports, while a `<code>` span copies
+    on a tap everywhere -- the CA already did.
+
+    A size-tiered card (owner, 2026-10-21; `budget=TRADE_DETAIL`) adds up
+    to SECTIONS_MAX titled boxes (`detail_section`) straight after the body
+    -- no blank line beside a box, as `card` -- and ONE verdict line
+    (`verdict_line`) before the foot. Over `cap`, the last section goes
+    whole before `fit` could reach the CA (`_shed`). With neither, the card
+    is byte-for-byte the TRADE card."""
     blocks = [[x for x in (head_html, who_html) if x],
               [x for x in body if x],
+              *[[q] for q in sections if q],
+              [verdict_html] if verdict_html else [],
               [x for x in (links_html,
                            f"<code>{esc(mint)}</code>" if mint else None,
-                           late_html) if x]]
-    elements: list[str] = []
-    for blk in blocks:
-        if not blk:
-            continue
-        if elements:
-            elements.append("")
-        elements.extend(blk)
-    text = fit(elements, cap)
-    problems = violations(text, TRADE)
+                           wallet_line(wallet), late_html) if x]]
+    blocks = _shed(blocks, cap)
+    text = fit(_join_blocks(blocks), cap)
+    problems = violations(text, budget)
     if problems:
-        msg = f"[card budget] {name or TRADE.name}: " + "; ".join(problems)
+        msg = f"[card budget] {name or budget.name}: " + "; ".join(problems)
         if _strict():
             raise CardBudgetError(msg)
         print(msg)
@@ -1103,16 +1290,138 @@ def trade_card(head_html: str, who_html: str | None, body=(), *,
 
 
 _TRADE_CODE = re.compile(r"^<code>[^<]+</code>$")
+#: The trading wallet's full address under the CA (`wallet_line`), the one
+#: other line a trade card's foot may carry (owner, 2026-10-21).
+_TRADE_WALLET = re.compile(r"^Wallet <code>[^<]+</code>$")
 _TRADE_LATE = re.compile(r"^<i>" + re.escape(LATE_ICON) + r" [^<]+ late</i>$")
 
 
-def _trade_problems(s: dict) -> list[str]:
-    """The trade skeleton's own rules (the v3 panel rules do not apply)."""
+def _is_quote_block(blk: list[str]) -> bool:
+    return bool(blk) and blk[0].startswith("<blockquote>")
+
+
+def _is_verdict_block(blk: list[str]) -> bool:
+    return len(blk) == 1 and blk[0].startswith(VERDICT_ICON + " ")
+
+
+def _section_problems(blk: list[str], *, label: str = "section") -> list[str]:
+    """One titled box of a size-tiered card: `<b>{Title}</b>` -- ONE
+    Title-case word -- then 1 to SECTION_ROWS rows, each opening with a
+    known LABEL, inside LINE_MAX, no emoji anywhere in the box, no box
+    inside it (Telegram refuses a nested quote, the WHOLE message)."""
+    out: list[str] = []
+    body = "\n".join(blk)
+    inner = body[len("<blockquote>"):]
+    if inner.endswith("</blockquote>"):
+        inner = inner[:-len("</blockquote>")]
+    if "<blockquote" in inner or "</blockquote>" in inner:
+        return [f"{label}: a quote inside a quote"]
+    lines = inner.split("\n")
+    m = re.fullmatch(r"<b>([A-Z][a-z]+)</b>", lines[0])
+    if not m:
+        out.append(f"{label} does not open with one bold Title-case word: "
+                   f"{visible(lines[0])[:24]!r}")
+    title = m.group(1) if m else visible(lines[0])[:16]
+    rows = lines[1:]
+    if not 1 <= len(rows) <= SECTION_ROWS:
+        out.append(f"{label} {title!r} has {len(rows)} rows, want 1 to "
+                   f"{SECTION_ROWS}")
+    if emoji_count(body):
+        out.append(f"emoji inside the {title!r} {label}")
+    for r in rows:
+        lab = visible(r)
+        if not any(lab.startswith(x + " ") for x in LABELS):
+            out.append(f"{title!r} row without a known label: {lab[:24]!r}")
+        if width(r) > LINE_MAX:
+            out.append(f"{title!r} row {width(r)} wide > {LINE_MAX}: "
+                       f"{lab[:30]}")
+    return out
+
+
+def _verdict_problems(blk: list[str], limit: int) -> list[str]:
+    """The one 🧭 line: its icon and nothing else of the kind."""
+    line = blk[0]
+    out = []
+    if emoji_count(line) != 1:
+        out.append(f"{emoji_count(line)} emoji on the verdict line, want 1")
+    if width(line) > limit:
+        out.append(f"verdict line {width(line)} wide > {limit}")
+    return out
+
+
+def _detail_problems(s: dict) -> list[str]:
+    """A DETAIL watch card (owner, 2026-10-21): TOP / PANEL / up to
+    SECTIONS_MAX titled sections / at most ONE 🧭 verdict line / FOOT --
+    in that order. The panel rows are `violations`' own checks."""
     out: list[str] = []
     blocks = s["blocks"]
-    if len(blocks) != 3:
+    if len(blocks) < 3:
+        return [f"{len(blocks)} blocks, want top, panel, [sections, "
+                f"verdict,] foot"]
+    top, rest, foot = blocks[0], blocks[1:-1], blocks[-1]
+    if _is_quote_block(top) or _is_quote_block(foot):
+        out.append("the card does not open with its top and close with "
+                   "its foot")
+    if not _is_quote_block(rest[0]):
+        out.append("the panel is not the box after the top")
+    middle = rest[1:]
+    verdicts = [b for b in middle if _is_verdict_block(b)]
+    sections = [b for b in middle if _is_quote_block(b)]
+    if len(verdicts) > 1:
+        out.append(f"{len(verdicts)} verdict lines, want at most 1")
+    if verdicts and middle[-1] is not verdicts[-1]:
+        out.append("the verdict line is not the last line before the foot")
+    if len(sections) > SECTIONS_MAX:
+        out.append(f"{len(sections)} sections > {SECTIONS_MAX}")
+    for b in middle:
+        if not (_is_verdict_block(b) or _is_quote_block(b)):
+            out.append(f"a stray block between the panel and the foot: "
+                       f"{visible(b[0])[:24]!r}")
+    for b in sections:
+        out += _section_problems(b)
+    for b in verdicts[:1]:
+        out += _verdict_problems(b, LINE_MAX)
+    return out
+
+
+def _trade_problems(s: dict, detail: bool = False) -> list[str]:
+    """The trade skeleton's own rules (the v3 panel rules do not apply).
+    `detail` is TRADE_DETAIL's variant (owner, 2026-10-21): head 2 / body 2
+    to DETAIL_TRADE_BODY_MAX lines (✊ 💸 📊 💡 🧠) / up to SECTIONS_MAX
+    titled sections / ONE 🧭 verdict line (required beside a section, never
+    in a quote) / the same foot."""
+    out: list[str] = []
+    blocks = s["blocks"]
+    if not detail and len(blocks) != 3:
         return [f"{len(blocks)} blocks, want 3 (head, body, foot)"]
+    if detail:
+        if len(blocks) < 3:
+            return [f"{len(blocks)} blocks, want head, body, [sections, "
+                    f"verdict,] foot"]
+        middle = blocks[2:-1]
+        sections = [b for b in middle if _is_quote_block(b)]
+        verdicts = [b for b in middle if _is_verdict_block(b)]
+        for b in middle:
+            if not (_is_verdict_block(b) or _is_quote_block(b)):
+                out.append(f"a stray block between the body and the foot: "
+                           f"{visible(b[0])[:24]!r}")
+        if len(sections) > SECTIONS_MAX:
+            out.append(f"{len(sections)} sections > {SECTIONS_MAX}")
+        if len(verdicts) > 1:
+            out.append(f"{len(verdicts)} verdict lines, want at most 1")
+        if sections and not verdicts:
+            out.append("sections without the verdict line")
+        if verdicts and middle[-1] is not verdicts[-1]:
+            out.append("the verdict line is not the last line before the "
+                       "foot")
+        for b in sections:
+            out += _section_problems(b)
+        for b in verdicts[:1]:
+            out += _verdict_problems(b, TRADE_LINE_MAX)
+        blocks = [blocks[0], blocks[1], blocks[-1]]
     top, body, foot = blocks
+    icons = DETAIL_BODY_ICONS if detail else BODY_ICONS
+    body_max = DETAIL_TRADE_BODY_MAX if detail else TRADE_BODY_MAX
     if len(top) != 2:
         out.append(f"head block has {len(top)} lines, want 2")
     if not top[0].startswith(tuple(f"{i} <b>" for i in TRADE_ICON.values())):
@@ -1126,8 +1435,10 @@ def _trade_problems(s: dict) -> list[str]:
             out.append(f"{emoji_count(top[1])} emoji on the wallet line")
         if width(top[1]) > LINE_MAX:
             out.append(f"wallet line {width(top[1])} wide > {LINE_MAX}")
-    if not 2 <= len(body) <= 4:
-        out.append(f"{len(body)} body lines, want 2 to 4")
+    if _is_quote_block(body):
+        out.append("a box where the body should be")
+    if not 2 <= len(body) <= body_max:
+        out.append(f"{len(body)} body lines, want 2 to {body_max}")
     for i, line in enumerate(body):
         cap = TRADE_SENTENCE_MAX if i == 0 else TRADE_LINE_MAX
         if width(line) > cap:
@@ -1137,14 +1448,20 @@ def _trade_problems(s: dict) -> list[str]:
         if i == 0:
             if n:
                 out.append("emoji in the sentence")
-        elif not line.startswith(tuple(f"{b} " for b in BODY_ICONS)) or n != 1:
+        elif not line.startswith(tuple(f"{b} " for b in icons)) or n != 1:
             out.append(f"body line without one known icon: {visible(line)[:24]!r}")
-    # Exactly: the links, the CA, and the late line only when it is late --
-    # "group list as …", "Dashboard" and "DYOR" were the clutter that hid it.
-    if not (len(foot) in (2, 3) and foot[0].startswith(LINKS_ICON + " ")
+    # Exactly: the links, the CA, the wallet's full address in <code> (owner,
+    # 2026-10-21: "Cant even copy buyers address"), and the late line only
+    # when it is late -- "group list as …", "Dashboard" and "DYOR" were the
+    # clutter that hid it. Nothing else, and each at most once.
+    rest = foot[2:]
+    if rest and _TRADE_WALLET.match(rest[0]):
+        rest = rest[1:]
+    if not (2 <= len(foot) <= 4 and foot[0].startswith(LINKS_ICON + " ")
             and emoji_count(foot[0]) == 1 and _TRADE_CODE.match(foot[1])
-            and (len(foot) == 2 or _TRADE_LATE.match(foot[2]))):
-        out.append("the foot is not the links, the CA, and ⏱ late when late")
+            and (not rest or (len(rest) == 1 and _TRADE_LATE.match(rest[0])))):
+        out.append("the foot is not the links, the CA, the wallet, and ⏱ "
+                   "late when late")
     return out
 
 
@@ -1251,18 +1568,24 @@ def violations(text: str, budget: Budget) -> list[str]:
             out.append(f"quote spacing: {bad!r}")
     if width(s["head"]) > HEAD_MAX:
         out.append(f"line 1 is {width(s['head'])} wide > {HEAD_MAX}")
-    if budget.name == "trade":
+    if budget.name == TRADE.name:
         out += _trade_problems(s)
-    if budget.name in ("alert", "digest", "ops"):
+    if budget.name == TRADE_DETAIL.name:
+        out += _trade_problems(s, detail=True)
+    if budget.name in ("alert", "digest", "ops", DETAIL.name):
         top = s["blocks"][0] if s["blocks"] else []
+        if budget.name == DETAIL.name and len(top) > 4:
+            out.append(f"top block has {len(top)} lines > 4")
         for l in top[1:]:
             if width(l) > LINE_MAX:
                 out.append(f"top line {width(l)} wide > {LINE_MAX}: {visible(l)[:30]}")
         if s["emoji"]["top"] > 2:
             out.append(f"{s['emoji']['top']} emoji in the top block > 2")
-    if budget.name in ("alert", "digest"):
+    if budget.name == DETAIL.name:
+        out += _detail_problems(s)
+    if budget.name in ("alert", "digest", DETAIL.name):
         rows = s["panel_lines"]
-        if budget.name == "alert" and len(rows) > PANEL_ROWS:
+        if budget.name in ("alert", DETAIL.name) and len(rows) > PANEL_ROWS:
             out.append(f"{len(rows)} panel rows > {PANEL_ROWS}")
         if budget.name == "digest" and len(rows) > 2 * ENTRIES + 1:
             out.append(f"{len(rows)} panel lines > {2 * ENTRIES + 1}")
@@ -1280,8 +1603,16 @@ def violations(text: str, budget: Budget) -> list[str]:
                 out.append(f"panel row {width(l)} wide > {LINE_MAX}: {lab[:30]}")
             if emoji_count(l):
                 out.append(f"emoji inside a panel row: {lab[:24]!r}")
-        if s["emoji"]["elsewhere"]:
-            out.append(f"{s['emoji']['elsewhere']} emoji outside the top/panel")
+        stray = s["emoji"]["elsewhere"]
+        if budget.name == DETAIL.name:
+            # The one 🧭 line is the DETAIL card's own; its emoji is its icon.
+            # A section's emoji is `_section_problems`' to name.
+            stray -= sum(emoji_count(b[0]) for b in s["blocks"][1:]
+                         if _is_verdict_block(b))
+            stray -= sum(emoji_count("\n".join(b)) for b in s["blocks"][2:]
+                         if _is_quote_block(b))
+        if stray:
+            out.append(f"{stray} emoji outside the top/panel")
     return out
 
 

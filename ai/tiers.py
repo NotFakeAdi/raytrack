@@ -25,6 +25,8 @@ still fail, and the alert goes out regardless.
 """
 from __future__ import annotations
 
+from audit import cardkit as _cardkit
+
 L0, L1, L2, L3, L4, L5 = 0, 1, 2, 3, 4, 5
 
 NAMES = {0: "ignore", 1: "normal", 2: "interesting", 3: "high value",
@@ -32,8 +34,12 @@ NAMES = {0: "ignore", 1: "normal", 2: "interesting", 3: "high value",
 
 # Dollar thresholds for the size half of the judgement. Deliberately well above
 # the watch floor: a $300 buy from a dormant wallet is a real alert and a
-# perfectly ordinary one.
-BIG_BUY_USD = 5_000
+# perfectly ordinary one. BIG_BUY_USD is the card's FULL tier, READ from
+# `cardkit.size_tier`'s own bar (owner, 2026-10-21: one size decider, no
+# second threshold): the buy that earns L3 here is the buy that earns the
+# full card, and moving one moves the other. ai/ may import audit/; audit/
+# never imports ai/.
+BIG_BUY_USD = _cardkit.SIZE_FULL
 HUGE_BUY_USD = 25_000
 
 # What the model layer is allowed to cost, per tier.

@@ -369,6 +369,7 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
         return entry_cards
 
     landed = []
+    landed_kind = None              # the card kind of the first room it reached
     for r in recipients:
         to = r["deliver_to"]
         sub = f"{r['chat_id']}:{r['user_id']}"
@@ -496,6 +497,7 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                 db.notify_sent(nid)
                 mid = (resp.json().get("result") or {}).get("message_id")
                 landed.append((to, mid))
+                landed_kind = landed_kind or ck
                 settle("SENT", message_id=mid, reply_to=reply_to)
             else:
                 why = f"telegram {resp.status_code}: {resp.text[:120]}"
@@ -504,7 +506,24 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
         except Exception as e:
             db.notify_suppressed(nid, f"{type(e).__name__}")
             settle("FAILED", why=type(e).__name__)
+    # The dashboard's live feed: ONE event for the card however many rooms
+    # it reached, from what it already knew (`rec`) -- no read, no await. A
+    # crowd card is published by `app._confluence`, which holds the token
+    # and every member.
+    if landed and wallet and not members:
+        _pulse_card(chain, mint, wallet, landed_kind or kind, event_id, rec)
     return landed
+
+
+def _pulse_card(chain: str, mint: str, wallet: str, card_kind: str,
+                event_id: str, rec: dict) -> None:
+    """`services.pulse.tracked_card`, wrapped: the Pulse is a window onto
+    the bot and can never cost a card (an O(1) append; never raises)."""
+    try:
+        from services import pulse
+        pulse.tracked_card(chain, mint, wallet, card_kind, event_id, rec)
+    except Exception:                                        # noqa: BLE001
+        pass
 
 
 def _mc_at(price: float, tok: dict) -> float | None:

@@ -4467,3 +4467,13 @@ def chains_registry(authorization: str | None = Header(default=None)):
         for c in _chains.ALL],
         "features": _coverage.FEATURES,
         "states": _coverage.FEATURE_STATES}
+
+
+# THE NEXT-LEVEL LANES: each lane's routes live in its own module, included
+# here with one line, so two lanes never edit the same handler. A lane that
+# cannot import costs the rest of the admin API nothing.
+try:
+    from dashboard.routes_pulse import router as _pulse_router  # noqa: E402
+    router.include_router(_pulse_router)
+except Exception as _e:                                      # noqa: BLE001
+    print("[admin] pulse routes unavailable:", type(_e).__name__, str(_e)[:120])

@@ -154,6 +154,8 @@
   --dur-base: 160ms;    /* drawer/modal/palette enter, result fade, toast */
   --dur-slow: 200ms;    /* route transition, mobile nav drawer */
   --dur-reveal: 220ms;  /* scroll reveal */
+  --dur-tick: 600ms;    /* a live figure counting to its new value (useTicker) */
+  --dur-flash: 900ms;   /* a live figure's one flash when it moves (useFlash) */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
 
@@ -5416,3 +5418,180 @@ html[data-theme-switching] *::after { transition: none !important; }
 .bulk-row > .primary { margin-left: auto; }
 .bulk-force { display: inline-flex; align-items: center; gap: 4px; }
 .bulk-now { margin: 0 0 var(--sp-2); }
+
+/* THE LIVE KIT (components/Live.tsx, lib/motion.ts's useTicker / useFlash /
+   useArrivals): the pieces every live page shares. A figure counts, a
+   moved figure flashes once, the connection light ripples while a stream is
+   open. The global reduced-motion guard (above) stops each of them: the
+   ripple's last frame is invisible and a flash ends at once. */
+.ticker { font-variant-numeric: tabular-nums; }
+.flash { border-radius: var(--r-sm); }
+.flash[data-flash] { animation: flash-in var(--dur-flash) var(--ease-out); }
+@keyframes flash-in {
+  from { background-color: var(--selected); box-shadow: 0 0 0 4px var(--selected); }
+}
+.live-dot { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0;
+  font-size: var(--fs-sm); font-weight: var(--fw-semibold); color: var(--dim); }
+.live-dot > .dot { position: relative; }
+.live-dot[data-state="live"] > .dot::after { content: ""; position: absolute; inset: -5px;
+  border-radius: 50%; border: 2px solid var(--ok); opacity: 0;
+  animation: live-ring 1.8s var(--ease-out) infinite; }
+@keyframes live-ring {
+  0% { transform: scale(0.5); opacity: 0.8; }
+  100% { transform: scale(1.6); opacity: 0; }
+}
+.live-dot[data-state="connecting"] > .dot,
+.live-dot[data-state="retrying"] > .dot { animation: dotpulse 1.2s ease-in-out infinite; }
+.live-word { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* THE PULSE (owner, 2026-10-21: "I dont think the website will look
+   lively"; pages/Pulse.tsx). A trading terminal: a slim live strip, ONE
+   segmented filter, then the TAPE -- one panel of event rows on a time
+   rail, newest first -- beside two short summaries from the same read.
+   Category hues are text + outline only (the glyph ring, the top-tier
+   edge, the "Top" pill); money is green/red; the rest is the token set. A
+   row that ARRIVED slides in once and glows (`data-new`, `useArrivals`),
+   a top one rings its glyph twice. */
+.pulse-strip { display: grid; grid-template-columns: minmax(180px, 1.4fr) repeat(4, minmax(0, 1fr));
+  background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-lg);
+  box-shadow: var(--shadow); margin-bottom: var(--sp-4); overflow: hidden; }
+.ps-cell { display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  min-width: 0; padding: var(--sp-3) var(--sp-5); border-left: 1px solid var(--line-soft); }
+.ps-cell:first-child { border-left: 0; }
+.ps-cell > em { font-style: normal; font-size: var(--fs-sm); color: var(--muted);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ps-cell > b { font-family: var(--font-mono); font-size: var(--fs-xl); font-weight: var(--fw-bold);
+  color: var(--text); line-height: 1.25; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ps-cell > b.up { color: var(--up); }
+.ps-state { flex-direction: row; align-items: center; justify-content: flex-start;
+  gap: var(--sp-3); background: var(--panel-2); }
+.ps-state > span:last-child { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.ps-state b { font-size: var(--fs-base); font-weight: var(--fw-semibold); color: var(--text); }
+.ps-state em { font-style: normal; font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.ps-state .live-dot > .dot { width: 10px; height: 10px; }
+
+.pulse-filter { display: flex; align-items: center; gap: var(--sp-3); min-width: 0;
+  margin-bottom: var(--sp-4); }
+.seg-n-wrap { display: inline-flex; align-items: center; gap: 6px; }
+.seg-n { min-width: 20px; padding: 0 6px; border-radius: var(--r-pill); background: var(--panel-2);
+  font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 18px; text-align: center;
+  color: var(--muted); font-variant-numeric: tabular-nums; }
+.tabs button.active .seg-n { background: var(--accent-soft); color: var(--text); }
+
+.pulse-grid { align-items: start; }
+.pulse-main { min-width: 0; }
+.pulse-feed { --pe-pad: var(--sp-5); --pe-time: 62px; --pe-glyph: 38px;
+  list-style: none; margin: 0; padding: var(--sp-1) 0; position: relative; overflow: hidden;
+  background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-lg);
+  box-shadow: var(--shadow); }
+/* The time rail, down the glyph column; each glyph sits on it. */
+.pulse-feed::before { content: ""; position: absolute; top: 0; bottom: 0; width: 2px;
+  left: calc(var(--pe-pad) + var(--pe-time) + var(--sp-4) + var(--pe-glyph) / 2 - 1px);
+  background: var(--line); }
+.pulse-ev { --hue: var(--faint);
+  display: grid; grid-template-columns: var(--pe-time) var(--pe-glyph) minmax(0, 1fr) auto;
+  column-gap: var(--sp-4); align-items: center; position: relative;
+  padding: var(--sp-3) var(--pe-pad); border-top: 1px solid var(--line-soft);
+  transition: background-color var(--dur-fast) var(--ease-out); }
+.pulse-ev:first-child { border-top: 0; }
+.pulse-ev:hover { background-color: var(--hover); }
+.pulse-ev[data-cat="dormant"] { --hue: var(--dormant); }
+.pulse-ev[data-cat="good"] { --hue: var(--smart); }
+.pulse-ev[data-cat="confluence"] { --hue: var(--whale); }
+.pulse-ev[data-cat="win"] { --hue: var(--up); }
+.pulse-ev[data-tier="top"] { box-shadow: inset 3px 0 0 var(--hue); }
+.pulse-ev[data-new] { animation: pulse-in var(--dur-slow) var(--ease-out) backwards,
+  pulse-glow 2.4s var(--ease-out); }
+@keyframes pulse-in { from { opacity: 0; transform: translateY(-12px); } }
+@keyframes pulse-glow { from { background-color: var(--selected); } }
+.pe-time { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pe-time > b { font-family: var(--font-mono); font-size: var(--fs-md); font-weight: var(--fw-semibold);
+  color: var(--text); font-variant-numeric: tabular-nums; }
+.pe-time > span { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.pe-glyph { position: relative; z-index: 1; display: grid; place-items: center;
+  width: var(--pe-glyph); height: var(--pe-glyph); border-radius: 50%;
+  border: 1.5px solid var(--hue); color: var(--hue); background: var(--panel); }
+.pulse-ev[data-tier="top"] .pe-glyph { border-width: 2px; }
+.pulse-ev[data-new][data-tier="top"] .pe-glyph { animation: glyph-ping 1.1s var(--ease-out) 2; }
+@keyframes glyph-ping {
+  from { outline: 2px solid var(--hue); outline-offset: 0; }
+  to { outline: 2px solid transparent; outline-offset: 10px; }
+}
+.pe-body { display: flex; flex-direction: column; gap: var(--sp-1); min-width: 0; }
+.pe-title { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-2);
+  min-width: 0; font-size: var(--fs-base); font-weight: var(--fw-semibold); line-height: var(--lh-tight); }
+.pulse-ev[data-tier="top"] .pe-title { font-size: var(--fs-lg); }
+.pe-title > a, .pe-title > span { color: var(--text); overflow-wrap: anywhere; }
+.pe-title > a:hover { color: var(--accent); }
+.pe-top { font-size: var(--fs-tag); font-weight: var(--fw-bold);
+  color: var(--hue); border: 1px solid currentColor;
+  border-radius: var(--r-pill); padding: 0 7px; line-height: 17px; }
+.pe-who { display: inline-flex; align-items: baseline; gap: 2px; min-width: 0; }
+.pe-meta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--sp-1) var(--sp-3);
+  min-width: 0; font-size: var(--fs-sm); color: var(--muted); }
+.pe-sub { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 46ch; }
+.pe-fig { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; min-width: 104px;
+  text-align: right; }
+.pe-money { font-family: var(--font-mono); font-size: var(--fs-xl); font-weight: var(--fw-bold);
+  color: var(--text); line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pulse-ev[data-tier="top"] .pe-money { font-size: var(--fs-num); }
+.pe-money.up { color: var(--up); }
+.pe-money-sub { font-size: var(--fs-xs); color: var(--muted); white-space: nowrap; }
+.pe-out { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: var(--r-pill);
+  font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: var(--fw-semibold);
+  white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pe-out.up { color: var(--up); background: var(--ok-soft); }
+.pe-out.down { color: var(--down); background: var(--bad-soft); }
+.pe-out.none { font-family: var(--font); font-size: var(--fs-xs); font-weight: var(--fw-medium);
+  color: var(--muted); padding: 0; }
+
+.pulse-aside { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+.pulse-aside > .card { margin-bottom: 0; }
+.pl-list, .pb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.pl-list > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--line-soft); }
+.pl-list > li:first-child, .pb-list > li:first-child { border-top: 0; }
+.pl-sym { font-family: var(--font-mono); font-weight: var(--fw-semibold); color: var(--text);
+  white-space: nowrap; }
+.pl-what { font-size: var(--fs-sm); color: var(--muted); overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.pl-x { font-family: var(--font-mono); font-size: var(--fs-sm); font-weight: var(--fw-bold);
+  white-space: nowrap; }
+.pl-x.up { color: var(--up); }
+.pl-x.down { color: var(--down); }
+.pb-list > li { display: grid; grid-template-columns: 76px minmax(0, 1fr) 28px; align-items: center;
+  gap: var(--sp-3); padding: var(--sp-2) 0; border-top: 1px solid var(--line-soft); }
+.pb-list > li > b { font-family: var(--font-mono); text-align: right; color: var(--text); }
+.pb-bar { display: block; height: 6px; border-radius: var(--r-pill); background: var(--well);
+  overflow: hidden; }
+.pb-bar > i { display: block; height: 100%; border-radius: var(--r-pill); background: var(--accent);
+  transform-origin: left; transition: transform var(--dur-reveal) var(--ease-out); }
+.pl-basis { margin: var(--sp-3) 0 0; font-size: var(--fs-xs); color: var(--muted); }
+
+@container page (max-width: 760px) {
+  .pulse-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ps-cell { border-left: 0; border-top: 1px solid var(--line-soft); padding: var(--sp-2) var(--sp-4); }
+  .ps-cell:nth-child(odd):not(.ps-state) { border-left: 1px solid var(--line-soft); }
+  .ps-state { grid-column: 1 / -1; border-top: 0; }
+  .ps-cell > b { font-size: var(--fs-lg); }
+}
+@container page (max-width: 640px) {
+  .pulse-feed { --pe-pad: var(--sp-3); --pe-glyph: 32px; }
+  .pulse-feed::before { left: calc(var(--pe-pad) + var(--pe-glyph) / 2 - 1px); }
+  .pulse-ev { grid-template-columns: var(--pe-glyph) minmax(0, 1fr) auto;
+    grid-template-areas: "glyph body fig" "glyph time fig"; column-gap: var(--sp-3); row-gap: 2px;
+    align-items: start; }
+  .pe-glyph { grid-area: glyph; }
+  .pe-body { grid-area: body; }
+  .pe-time { grid-area: time; flex-direction: row; align-items: baseline; gap: var(--sp-1h); }
+  .pe-time > b { font-size: var(--fs-xs); }
+  .pe-fig { grid-area: fig; min-width: 0; }
+  .pe-money, .pulse-ev[data-tier="top"] .pe-money { font-size: var(--fs-lg); }
+  .pulse-ev[data-tier="top"] .pe-title { font-size: var(--fs-base); }
+  .pe-sub { white-space: normal; max-width: none; }
+  /* Five segments with counts run off a phone, and a hidden overflow reads
+     as missing filters: they wrap instead (the glide follows on both axes). */
+  .pulse-filter .filter-group > label { display: none; }
+  .pulse-filter .filter-group { min-width: 0; }
+  .pulse-filter .tabs { flex-wrap: wrap; overflow: visible; border-radius: var(--r-lg); }
+}

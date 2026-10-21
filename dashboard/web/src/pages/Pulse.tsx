@@ -1,0 +1,488 @@
+// THE PULSE (owner, 2026-10-21: "even after doing this I dont think the
+// website will look lively ... you are only working on functionality not
+// actual visuals"). The landing page after login: a trading-terminal feed
+// of what the bot just DID -- a dormant wallet waking, a good wallet
+// buying, two or more tracked wallets on one token, a tracked buy crossing
+// 2x / 5x, every watch alert -- each card with what the token did since.
+//
+// One decision list (the feed), ONE compact segmented filter, a slim live
+// strip above it, and two small summaries beside it drawn from the same
+// read. No toggle walls: sound and desktop alerts are two quiet switches,
+// OFF until pressed, remembered in this browser only.
+//
+// WHERE IT COMES FROM (services/pulse.py): every event is published from a
+// path that already ran -- a card Telegram accepted, a rung reply that
+// landed -- as an O(1) append to an in-memory ring; nothing on the alert
+// path reads or awaits for it. The page reads the ring once and every 30s
+// (`/pulse`, built in a worker thread, each event's outcome since folded
+// from the newest STORED price in one batched read) and the live stream
+// adds what happens in between (`lib/pulse.ts`: fetch + the Bearer header,
+// never an EventSource with a token in its URL).
+//
+// HONEST FIGURES: an outcome is drawn only when both prices are known and
+// the stored one is newer than the event ("▲ 3.1x since"); otherwise the
+// reason, in words. A peak is "at least". The ring starts at the process's
+// boot, replayed from the record of the day before it, so a count that
+// cannot cover the whole day says "since 14:02" instead of "today".
+
+import { useCallback, useMemo, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import { PageHeader } from "../components/PageHeader";
+import { Segmented, type SegOption } from "../components/Segmented";
+import { EmptyBlock, PartialBlock } from "../components/StateBlock";
+import { Flash, LiveDot, Ticker, type LiveState } from "../components/Live";
+import { Body, StaleNote, WalletLink, ago, price, usd } from "../lib/ui";
+import { Icon, type IconName } from "../lib/icons";
+import { REFRESH, useLive } from "../lib/refresh";
+import { useUrlState } from "../lib/urlstate";
+import { useArrivals } from "../lib/motion";
+import { useSecondTick } from "../lib/ticker";
+import {
+  NOTIFY_KEY, SOUND_KEY, askNotify, chime, desktop, feed, forgetOtherBoots, inCat,
+  pulseKey, remember, usePref, usePulseStream, type PulseEvent, type PulsePage,
+} from "../lib/pulse";
+
+/** The segments before the first answer only; the server's `cats` (the ONE
+ *  vocabulary, `services/pulse.CATS`) replace them, counts and all. */
+const FALLBACK_CATS: [string, string][] = [
+  ["all", "All"], ["dormant", "Dormant"], ["good", "Good wallets"],
+  ["confluence", "Confluence"], ["win", "Wins"],
+];
+const CAT_KEYS = FALLBACK_CATS.map(([k]) => k);
+const SHOWN_MAX = 150;
+const SIDE_ROWS = 5;
+
+const STATE_HEAD: Record<LiveState, string> = {
+  live: "Live", connecting: "Connecting", retrying: "Reconnecting",
+  busy: "Not live", closed: "Not live",
+};
+const STATE_WORD: Record<LiveState, string> = {
+  live: "stream open",
+  connecting: "opening the stream…",
+  retrying: "stream dropped, reopening…",
+  busy: "every stream slot taken · refreshing every 30s",
+  closed: "refreshing every 30s",
+};
+
+const GLYPH: Record<PulseEvent["cat"], IconName> = {
+  dormant: "moon", good: "trophy", confluence: "users", win: "chart", other: "eye",
+};
+
+function glyphOf(e: PulseEvent): IconName {
+  if (e.cat !== "other") return GLYPH[e.cat];
+  return e.kind === "trade" ? "wallet" : "eye";
+}
+
+/** "14:02" in the viewer's clock, 24-hour: the terminal's time gutter
+ *  (a 12-hour "04:05 PM" wrapped the gutter onto two lines). */
+function hhmm(ts: number): string {
+  return new Date(ts * 1000).toLocaleTimeString([], {
+    hour: "2-digit", minute: "2-digit", hour12: false });
+}
+
+/** An outcome as a trader reads it: 3.1x from 2x up, a percentage under. */
+function fmtX(x: number): string {
+  if (x >= 2) return `${x >= 10 ? x.toFixed(0) : x.toFixed(1)}x`;
+  const p = (x - 1) * 100;
+  return `${p >= 0 ? "+" : "−"}${Math.abs(p).toFixed(0)}%`;
+}
+
+/** The big figure on a card, and the one word under it saying what it is. */
+function figureOf(e: PulseEvent): { main: string; sub: string | null; up?: boolean } {
+  if (e.kind === "multiple" && e.rung) {
+    return { main: `${e.rung}x`, sub: e.mcap ? `MC ${usd(e.mcap)}` : "since the buy", up: true };
+  }
+  if (e.usd !== undefined && e.usd !== null) {
+    const main = `${e.usd_floor ? "≥ " : ""}${usd(e.usd)}`;
+    const sub = e.kind === "crowd" ? "combined"
+      : e.side === "sell" ? "sold for"
+      : e.kind === "watch" || e.side === "buy" ? "bought" : null;
+    return { main, sub };
+  }
+  if (e.value_usd) return { main: `≈${usd(e.value_usd)}`, sub: "value, not proceeds" };
+  return { main: "—", sub: e.kind === "trade" || e.kind === "watch" ? "unpriced" : null };
+}
+
+function Outcome({ e }: { e: PulseEvent }) {
+  const o = e.outcome;
+  if (!o) return null;
+  if (o.x === null || o.x === undefined) {
+    // The server always says why (`services/pulse._fold`); nothing to say,
+    // nothing drawn -- never a word of our own for a missing number.
+    return o.why ? <span className="pe-out none">{o.why}</span> : null;
+  }
+  const up = o.x >= 1;
+  const tip = `${o.basis ?? ""} · ${price(o.price)} read ${ago(o.at)} ago`;
+  return (
+    <Flash value={o.x} className={`pe-out ${up ? "up" : "down"}`}>
+      <span title={tip}>
+        <b aria-hidden="true">{up ? "▲" : "▼"}</b>{" "}
+        <Ticker value={o.x} format={fmtX} />{" "}
+        {e.ref_basis === "entry" ? "since entry" : "since"}
+      </span>
+    </Flash>
+  );
+}
+
+function Who({ e }: { e: PulseEvent }) {
+  const chain = e.chain ?? "solana";
+  if (e.kind === "crowd" && e.members?.length) {
+    // `members` is the first few; `members_n` is how many in all (a floor
+    // when `members_floor`), never the length of the list carried.
+    const more = (e.members_n ?? e.members.length) - 1;
+    return (
+      <span className="pe-who">
+        <WalletLink chain={chain} address={e.members[0]} edit={false} />
+        {more > 0 && (
+          <span className="muted"> +{more}{e.members_floor ? " or more" : ""}</span>
+        )}
+      </span>
+    );
+  }
+  if (!e.wallet) return null;
+  return (
+    <span className="pe-who">
+      <WalletLink chain={chain} address={e.wallet} edit={false} from="pulse" />
+    </span>
+  );
+}
+
+function PulseCard({ e, fresh }: { e: PulseEvent; fresh: boolean }) {
+  const fig = figureOf(e);
+  const tokenHref = e.token && e.chain ? `/admin/tokens/${e.chain}/${e.token}` : null;
+  return (
+    <li className="pulse-ev" data-cat={e.cat} data-tier={e.tier}
+        data-new={fresh || undefined}>
+      <div className="pe-time" title={new Date(e.ts * 1000).toLocaleString()}>
+        <b>{hhmm(e.ts)}</b>
+        <span>{ago(e.ts)} ago</span>
+      </div>
+      <span className="pe-glyph" aria-hidden="true">
+        <Icon name={glyphOf(e)} size={18} />
+      </span>
+      <div className="pe-body">
+        <div className="pe-title">
+          {tokenHref ? <Link to={tokenHref}>{e.title}</Link> : <span>{e.title}</span>}
+          {e.tier === "top" && <span className="pe-top">Top</span>}
+        </div>
+        <div className="pe-meta">
+          <Who e={e} />
+          {e.chain && <span className={`chip chain-${e.chain}`}>{e.chain}</span>}
+          {e.subtitle && <span className="pe-sub">{e.subtitle}</span>}
+        </div>
+      </div>
+      <div className="pe-fig">
+        <span className={`pe-money${fig.up ? " up" : ""}`}>{fig.main}</span>
+        {fig.sub && <span className="pe-money-sub">{fig.sub}</span>}
+        <Outcome e={e} />
+      </div>
+    </li>
+  );
+}
+
+/** The slim live strip: connection, the day's counts, the last event. */
+function Strip({ state, today, newest }: {
+  state: LiveState;
+  today: { label: string; events: number; wins: number; top: number; atLeast: boolean } | null;
+  newest: number | null;
+}) {
+  useSecondTick();
+  const n = (v: number) => Math.round(v).toLocaleString();
+  return (
+    <div className="pulse-strip" role="group" aria-label="Live summary">
+      <div className="ps-cell ps-state">
+        <LiveDot state={state} />
+        <span>
+          <b>{STATE_HEAD[state]}</b>
+          <em>{STATE_WORD[state]}</em>
+        </span>
+      </div>
+      <div className="ps-cell">
+        <em>Events {today?.label ?? "today"}</em>
+        <b>{today?.atLeast ? "≥ " : ""}<Ticker value={today?.events ?? null} format={n} /></b>
+      </div>
+      <div className="ps-cell">
+        <em>Wins</em>
+        <b className="up"><Ticker value={today?.wins ?? null} format={n} /></b>
+      </div>
+      <div className="ps-cell">
+        <em>Top events</em>
+        <b><Ticker value={today?.top ?? null} format={n} /></b>
+      </div>
+      <div className="ps-cell">
+        <em>Last event</em>
+        <b>{newest ? `${ago(newest)} ago` : "—"}</b>
+      </div>
+    </div>
+  );
+}
+
+function Leaders({ rows }: { rows: PulseEvent[] }) {
+  // Since the ALERT only: a rung's figure is measured from the wallet's
+  // entry, a different claim, and it is on its own card.
+  // One row per TOKEN, its best card: three cards on one token are one
+  // move, and five rows of $ZORP would hide every other token.
+  const byToken = new Map<string, PulseEvent>();
+  for (const e of rows) {
+    if (typeof e.outcome?.x !== "number" || !e.token || e.ref_basis === "entry") continue;
+    const k = `${e.chain}:${e.token}`;
+    const had = byToken.get(k);
+    if (!had || (e.outcome.x as number) > (had.outcome!.x as number)) byToken.set(k, e);
+  }
+  const best = [...byToken.values()]
+    .sort((a, b) => (b.outcome!.x as number) - (a.outcome!.x as number))
+    .slice(0, SIDE_ROWS);
+  return (
+    <section className="card">
+      <div className="card-head"><h2 className="card-title">Best since the alert</h2></div>
+      {best.length ? (
+        <ol className="pl-list">
+          {best.map((e) => (
+            <li key={pulseKey(e)}>
+              <Link to={`/admin/tokens/${e.chain}/${e.token}`} className="pl-sym">
+                {e.symbol ? `$${e.symbol}` : "token"}
+              </Link>
+              <span className="pl-what">{e.title}</span>
+              <span className={`pl-x ${(e.outcome!.x as number) >= 1 ? "up" : "down"}`}>
+                {(e.outcome!.x as number) >= 1 ? "▲" : "▼"} {fmtX(e.outcome!.x as number)}
+              </span>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="muted small">No event here has a stored price since it yet.</p>
+      )}
+      <p className="pl-basis">Newest stored price against the price each card carried.</p>
+    </section>
+  );
+}
+
+function Busiest({ rows }: { rows: PulseEvent[] }) {
+  const by = new Map<string, { e: PulseEvent; n: number }>();
+  for (const e of rows) {
+    if (!e.token) continue;
+    const k = `${e.chain}:${e.token}`;
+    const got = by.get(k);
+    if (got) got.n += 1;
+    else by.set(k, { e, n: 1 });
+  }
+  const top = [...by.values()].sort((a, b) => b.n - a.n).slice(0, SIDE_ROWS);
+  const max = top[0]?.n ?? 1;
+  return (
+    <section className="card">
+      <div className="card-head"><h2 className="card-title">Busiest tokens</h2></div>
+      {top.length ? (
+        <ol className="pb-list">
+          {top.map(({ e, n }) => (
+            <li key={`${e.chain}:${e.token}`}>
+              <Link to={`/admin/tokens/${e.chain}/${e.token}`} className="pl-sym">
+                {e.symbol ? `$${e.symbol}` : "token"}
+              </Link>
+              <span className="pb-bar" aria-hidden="true">
+                <i style={{ transform: `scaleX(${n / max})` }} />
+              </span>
+              <b>{n}</b>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="muted small">No token in this view yet.</p>
+      )}
+      <p className="pl-basis">Events per token in the feed shown.</p>
+    </section>
+  );
+}
+
+export default function Pulse() {
+  const [cat, setCat] = useUrlState<string>("cat", "all", CAT_KEYS);
+  // "Today" is the viewer's day: the offset in minutes east of UTC.
+  const tz = -new Date().getTimezoneOffset();
+  const live = useLive<PulsePage>(
+    `/pulse?cat=${encodeURIComponent(cat)}&limit=100&tz=${tz}`,
+    { interval: REFRESH.active });
+  const page = live.data;
+
+  // Sound and desktop alerts: OFF until pressed, remembered in this browser.
+  const [sound, setSound] = usePref(SOUND_KEY);
+  const [notify, setNotify] = usePref(NOTIFY_KEY);
+  const soundRef = useRef(sound);
+  const notifyRef = useRef(notify);
+  soundRef.current = sound;
+  notifyRef.current = notify;
+  // Keyed (boot, id) like every event here (`pulseKey`): ids restart with
+  // every server process.
+  const told = useRef<Set<string>>(new Set());
+
+  // What the stream delivered since the page's read, keyed (boot, id); the
+  // server's copy replaces a held one whole (`lib/pulsefeed.ts`).
+  const [streamed, setStreamed] = useState<Map<string, PulseEvent>>(() => new Map());
+  const onEvent = useCallback((e: PulseEvent, fresh: boolean) => {
+    setStreamed((m) => remember(m, e));
+    const k = pulseKey(e);
+    if (fresh && e.tier === "top" && e.source === "live" && !told.current.has(k)) {
+      told.current.add(k);
+      if (soundRef.current) chime();
+      if (notifyRef.current) {
+        desktop(e, [e.subtitle, e.symbol ? `$${e.symbol}` : null, e.chain]
+          .filter(Boolean).join(" · "));
+      }
+    }
+  }, []);
+  // A restart (every push): the old process's ids name other events now,
+  // and the page's read is the old process's -- read the new one at once
+  // rather than at the next tick.
+  const reloadRef = useRef(live.reload);
+  reloadRef.current = live.reload;
+  const onBoot = useCallback((boot: number) => {
+    setStreamed((m) => forgetOtherBoots(m, boot));
+    told.current = new Set();
+    reloadRef.current();
+  }, []);
+  const stream = usePulseStream(onEvent, onBoot);
+
+  // The feed, and the live events newer than the read the counts were built
+  // from (same process only).
+  const { rows, extra } = useMemo(() => feed(page, streamed, cat, SHOWN_MAX),
+                                  [page, streamed, cat]);
+  const isNew = useArrivals(rows.map(pulseKey), page !== null, cat);
+
+  const today = useMemo(() => {
+    if (!page) return null;
+    const t = page.today;
+    const more = extra.filter((e) => e.ts >= t.from);
+    return {
+      label: t.complete ? "today" : `since ${hhmm(t.from)}`,
+      events: t.events + more.length,
+      wins: t.wins + more.filter((e) => e.cat === "win").length,
+      top: t.top + more.filter((e) => e.tier === "top").length,
+      atLeast: !!page.warm?.truncated,
+    };
+  }, [page, extra]);
+  const newest = useMemo(() => {
+    const boot = page?.ring.boot ?? null;
+    const all = [...(page?.events ?? []),
+                 ...[...streamed.values()].filter((e) => boot === null || (e.boot ?? 0) >= boot)];
+    return all.length ? Math.max(...all.map((e) => e.ts)) : null;
+  }, [page, streamed]);
+
+  const options: SegOption[] = (page?.cats ?? FALLBACK_CATS.map(([key, label]) =>
+    ({ key, label, n: null as number | null }))).map((c) => {
+    const n = c.n === null ? null : c.n + extra.filter((e) => inCat(e, c.key)).length;
+    return [c.key, <span className="seg-n-wrap" key={c.key}>
+      {c.label}{n !== null && <span className="seg-n">{n}</span>}
+    </span>];
+  });
+
+  const boot = page?.ring.boot ?? null;
+  const warmFailed = page && page.warm && page.warm.ok === false;
+  // Inside the backoff a reload cannot re-read the record (the server holds
+  // it to `retry_at`): no Retry that does nothing. Past it, a press reads it.
+  const warmRetryable = !page?.warm.retry_at || Date.now() / 1000 >= page.warm.retry_at;
+  // A failed read is said as one, never as a finding: an unread roster is
+  // not "Good wallets 0" (the server sends that count as null), and an
+  // unread price is not "no price since".
+  const rosterFailed = !!page && (!page.good_known || !!page.good_error);
+  const pricesFailed = !!page && !!page.outcome_error;
+  const failedReads = [
+    rosterFailed && (page?.good_known
+      ? "the good-wallet roster (its last good read is used)"
+      : "the good-wallet roster"),
+    pricesFailed && "the stored prices since each card",
+  ].filter((x): x is string => !!x);
+  const failedWhy = [page?.good_error && `roster: ${page.good_error}`,
+                     page?.outcome_error && `prices: ${page.outcome_error}`]
+    .filter((x): x is string => !!x).join(" · ") || null;
+
+  return (
+    <div className="page">
+      <PageHeader
+        note={
+          <>
+            Each card is something the bot already did: a card it sent, a
+            rung it replied with. The outcome is the token&apos;s newest
+            stored price against the price the card carried, drawn only when
+            both are known. The feed holds what happened since the last
+            restart{boot ? ` (${hhmm(boot)})` : ""}, replayed from the record
+            of the day before it. Sound and desktop alerts fire for top
+            events only, and are off until you switch them on.
+          </>
+        }
+        actions={
+          <>
+            <button type="button" className={`tiny${sound ? " active" : ""}`}
+                    aria-pressed={sound} title="Chime on a top event (this browser only)"
+                    onClick={() => {
+                      setSound(!sound);
+                      if (!sound) chime();
+                    }}>
+              <Icon name="volume" size={14} /> Sound {sound ? "on" : "off"}
+            </button>
+            <button type="button" className={`tiny${notify ? " active" : ""}`}
+                    aria-pressed={notify}
+                    title="A desktop notification on a top event (this browser only)"
+                    onClick={async () => {
+                      if (notify) {
+                        setNotify(false);
+                        return;
+                      }
+                      setNotify(await askNotify());
+                    }}>
+              <Icon name="bell" size={14} /> Desktop {notify ? "on" : "off"}
+            </button>
+          </>
+        }
+      />
+
+      <Strip state={stream.state} today={today} newest={newest} />
+
+      <div className="pulse-filter">
+        <Segmented label="Show" value={cat} onChange={setCat} options={options} />
+      </div>
+
+      <StaleNote reads={[{ what: "the feed", state: live.state, updatedAt: live.updatedAt,
+                           error: live.error, cause: live.cause, reload: live.reload }]} />
+      {warmFailed && (
+        <PartialBlock title="Only events since the last restart are shown"
+                      read={[`events since ${boot ? hhmm(boot) : "the restart"}`]}
+                      failed={["the record of the day before it"]}
+                      note={page?.warm.retry_at
+                        ? `The record is read again on the first refresh after ${hhmm(page.warm.retry_at)}.`
+                        : undefined}
+                      details={page?.warm.why ?? null}
+                      onRetry={warmRetryable ? live.reload : undefined} />
+      )}
+      {failedReads.length > 0 && (
+        <PartialBlock title="Part of the feed could not be read"
+                      read={["the events themselves"]}
+                      failed={failedReads}
+                      note={page && !page.good_known
+                        ? "Until the roster reads, no event is called a good wallet's and Good wallets shows no count."
+                        : undefined}
+                      details={failedWhy} onRetry={live.reload} />
+      )}
+
+      <div className="page-grid with-side pulse-grid">
+        <div className="pulse-main">
+          <Body live={live} what="the feed" rows={8}>
+            {() => rows.length ? (
+              <ol className="pulse-feed" aria-live="polite" aria-relevant="additions">
+                {rows.map((e) => (
+                  <PulseCard key={pulseKey(e)} e={e} fresh={isNew(pulseKey(e))} />
+                ))}
+              </ol>
+            ) : (
+              <EmptyBlock
+                title={cat === "all" ? "Nothing has happened yet." : "Nothing in this view yet."}
+                checked={`the live feed since ${boot ? hhmm(boot) : "the last restart"} and the record of the day before it`}
+                why="An event appears here the moment the bot sends its card." />
+            )}
+          </Body>
+        </div>
+        <aside className="pulse-aside">
+          <Leaders rows={rows} />
+          <Busiest rows={rows} />
+        </aside>
+      </div>
+    </div>
+  );
+}

@@ -944,6 +944,17 @@ def _room_rung(milestones: dict, first_at) -> int:
     return best
 
 
+def _pulse_rung(r: dict, rung: int, t: int) -> None:
+    """The dashboard's live feed for a rung reply that LANDED: one event per
+    entry and rung however many rooms got it, from the entry row this pass
+    already read -- an O(1) append, no read, never raises."""
+    try:
+        from services import pulse
+        pulse.rung(r, rung, t)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
 async def multiples_pass(send, rows: list | None = None, *,
                          now: int | None = None) -> dict:
     """Reply to the buy card when an entry crosses a higher rung.
@@ -1069,6 +1080,7 @@ async def multiples_pass(send, rows: list | None = None, *,
                               message_id=((res.get("result") or {})
                                           .get("message_id")))
                     out["sent"] += 1
+                    _pulse_rung(r, rung, t)
                 else:
                     TA.settle(rid, TA.FAILED, why=str(
                         (res or {}).get("description")

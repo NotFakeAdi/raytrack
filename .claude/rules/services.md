@@ -1342,3 +1342,58 @@ any, or it took profits, or transferred".
   (`kinds_on`, limited to what is offered) and the Track modal pre-fills
   from it -- pre-filled from the raw `alerts_on`, saving an old list for a
   rename turned its follow-ups off.
+
+### The Pulse: the dashboard's live feed (`services/pulse.py`, 2026-10-21)
+
+An in-memory ring (`RING_MAX` 500, a `deque`) of what the bot ALREADY did,
+read by GET `/admin/api/pulse` and the stream `/admin/api/pulse/stream`
+(`dashboard/routes_pulse.py`, newline-delimited JSON, Bearer header only).
+- **`publish` is an O(1) append that reads, writes and awaits nothing and
+  never raises** (the 2026-10-21 outage came from store work on a hot
+  path). It is called ONLY after a send landed, each through a wrapped hook
+  that swallows everything: `alerts.deliver` (a tracked card, once per card
+  however many rooms; a crowd card is NOT published there), `app._pulse_watch`
+  inside `app._send_watch_card` (the ONE delivery of all three watch paths)
+  after `datarecord.watch_alert`, with the card's enrichment,
+  `app._pulse_crowd` when the home copy reached a room or a room's own
+  confluence card landed (a later room MERGES into the shown event), and
+  `tracked_outcomes._pulse_rung` after a rung reply landed.
+- **The adversarial review's rules (each with a `test_review_pulse_*`):**
+  - A watch event wears the CARD's WHO badges (`render.hit_tiers` /
+    `who_tiers`, one rule for the card and the feed): a whale only over
+    money the card can show (`worth.is_whale`), the dormant badge swapped
+    when the wallet's own rhythm says Re-entry. A quiet-window top-up
+    (`kind` "dca") is "topped up" -- never a second wake, never top. The
+    warm replay decides the same from the stored rows (`_stored_badges`:
+    worth exact/floor, `alert_intel.dormancy_class`, `payload.kind`), and a
+    sighting's rooms are ONE event (same wallet, token, kind, size within
+    `WARM_SAME_SIGHTING_S`; only the first room's row has the event id).
+  - A crowd keeps ONE card's facts together (`CARD_FACTS`: independent,
+    card_n, usd, usd_floor -- the card that said the most, live and warm);
+    "linked ones counted once" only from that card's own wallets vs its
+    count, never members merged across rooms; `members_n` is the union's
+    whole count (`members_floor` past `MEMBERS_KEEP`: "at least").
+  - Ids are the PROCESS's counter: the page keys every event (boot, id)
+    (`lib/pulsefeed.ts`), drops an older boot's live copies, REPLACES a held
+    copy whole (never a spread-merge: an unpriced buy inherited another
+    token's "$31.5K"), forgets `told` and re-reads on a new `hello.boot`;
+    the stream ignores an `after` sent with another boot.
+  - An unread roster is `cats.good.n` None and said (`good_error`), an
+    unread price `outcome_error`; a failed `warm_up` retries after
+    `WARM_RETRY_S` (`retry_at`, said), and the page offers Retry only past
+    it. Readers copy each event under `_LOCK` (`_merge` writes on the loop).
+    The chain is `_chain_of` (`chains.chain_for`), never `x or "solana"`.
+- **Every read is in the GET's worker thread** (`asyncio.to_thread`):
+  `warm_up` (the record of the day before boot, two
+  newest-first LIMITed reads, "at least" when cut), `good_set` (the roster,
+  cached `GOOD_TTL_S`; unreadable = None, never "nobody is good"), and
+  `_fold` -- ONE batched `repo.latest_snapshots` (called through
+  `__wrapped__` so a failed read is SAID, not the @safe `{}` that would read
+  as "no price since"). The stream reads nothing: it presents with the
+  CACHED roster set.
+- **`present` is the ONE wording** (category, tier, title, subtitle) for
+  live and record events; `CATS` is the page's segment vocabulary. An
+  outcome is a number only when both prices are known and the stored one is
+  NEWER than the event; a rung's is "since entry" (the wallet's fill),
+  everything else "since" the alert's price. "Today" is the viewer's day
+  (`tz`), and a ring that cannot cover it says "since hh:mm".

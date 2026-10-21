@@ -713,15 +713,46 @@ async def _warm_sol_price() -> None:
         print("[sol price]", type(e).__name__)
 
 
+def _pulse_watch(hit: dict, intel: dict | None = None) -> None:
+    """The dashboard's live feed (`services/pulse.py`) for a watch card
+    Telegram ACCEPTED -- called on all three send paths right after
+    `datarecord.watch_alert`, once per room; the feed keeps one event per
+    sighting. An O(1) append of the hit the card was drawn from AND the
+    enrichment the card read (`intel`): the feed's dormant / whale words are
+    the card's own (`render.hit_tiers`) -- given the bare hit it called a
+    Re-entry "Dormant wallet woke" and woke a wallet again on its top-up.
+    No read, no await, never raises."""
+    try:
+        from services import pulse
+        pulse.watch_hit(hit, intel)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def _pulse_crowd(conf: dict, tok: dict, now: int) -> None:
+    """The live feed for a confluence / distribution card that went out
+    (the home copy reached a room, or a room's own card landed): one event
+    per token and window, a later room's card merged in. No read."""
+    try:
+        from services import pulse
+        pulse.crowd(conf, tok, now)
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
 def _crowd_record(conf: dict, tok: dict) -> dict:
     """The measured fields a confluence row stores: the combined USD (None
-    when nothing in it was priced -- never $0), the counts."""
+    when nothing in it was priced -- never $0), whether the card printed it
+    as "AT LEAST" (a member with some trades unpriced; the Pulse's replay
+    says the same), the counts."""
     return {"symbol": tok.get("symbol") or None,
             "usd": conf.get("combined_usd"),
             "detail": {"wallets": len(conf.get("wallets") or []),
                        "independent": conf.get("independent"),
                        "tier": conf.get("tier"), "trades": conf.get("trades"),
-                       "side": conf.get("side")}}
+                       "side": conf.get("side"),
+                       "usd_floor": any(m.get("unpriced")
+                                        for m in conf.get("wallets") or [])}}
 
 
 def _record_home_crowd(conf: dict, got: dict, mint: str, side: str,
@@ -861,6 +892,8 @@ async def _confluence(leg: dict) -> set:
             reached = set(got.get("reached") or ())
             cooling = set(got.get("cooling") or ())
             _record_home_crowd(home, got, mint, side, tok, now)
+            if reached:
+                _pulse_crowd(home, tok, now)
             if CF.member(home, wallet):
                 covered |= reached
 
@@ -904,6 +937,8 @@ async def _confluence(leg: dict) -> set:
                 members=ws, record=_crowd_record(conf, tok))
             if landed and CF.member(conf, wallet):
                 covered.add(to)
+            if landed:
+                _pulse_crowd(conf, tok, now)
             if landed and side == "buy":
                 _schedule(landed, mint, "confluence", tok, None, 0.0)
     except Exception as e:                                   # noqa: BLE001
@@ -3338,6 +3373,11 @@ async def _send_watch_card(hit: dict, chat_id, extra, tag: str) -> bool:
             intel=extra)
     except Exception as e:                                   # noqa: BLE001
         print(f"[{tag}] delivered, not recorded:", type(e).__name__)
+    # The dashboard's live feed: a card Telegram ACCEPTED, with the
+    # enrichment it was drawn from (its WHO badges are the card's own). After
+    # the row, never instead of it; an O(1) append that reads nothing. Here,
+    # in the ONE place all three watch paths deliver, so no path can forget.
+    _pulse_watch(hit, extra)
     return True
 
 

@@ -588,3 +588,106 @@ export function useLeave(onClose: () => void, ms: number = EXIT_MS): {
   }, [ms]);
   return { leaving, leave };
 }
+
+// --------------------------------------------------------------- live kit --
+//
+// The pieces a LIVE page is made of (the next-level brief, 2026-10-21: "it
+// should feel like a trading terminal"), shared by every page that moves:
+//
+//   useTicker     a figure COUNTS to its new value instead of jumping
+//                 (`--dur-tick`, ease-out); a hidden tab jumps, since rAF
+//                 never fires there
+//   useFlash      true for one `--dur-flash` after a value CHANGES -- never
+//                 on mount, so a reload does not flash every figure
+//   useArrivals   which keyed items arrived AFTER the first answer, so only
+//                 those slide in: a refresh or a remount never replays the
+//                 whole list
+//
+// Their components -- `Ticker`, `Flash`, `LiveDot` -- are in
+// components/Live.tsx. Every one obeys the reduced-motion switch: the figure
+// jumps, nothing flashes, nothing slides (and the stylesheet's global guard
+// stops the keyframes as well).
+
+/** The number to DRAW for `target`: a tween from the last drawn value. */
+export function useTicker(target: number | null | undefined, ms?: number): number | null {
+  const [shown, setShown] = useState<number | null>(target ?? null);
+  const from = useRef<number | null>(target ?? null);
+  useEffect(() => {
+    if (target === null || target === undefined || !Number.isFinite(target)) {
+      from.current = null;
+      setShown(null);
+      return;
+    }
+    const start = from.current;
+    if (start === null || start === target || reducedMotion()
+        || (typeof document !== "undefined" && document.hidden)) {
+      from.current = target;
+      setShown(target);
+      return;
+    }
+    const dur = ms ?? motionMs("--dur-tick", 600);
+    const t0 = performance.now();
+    let raf = 0;
+    const step = (now: number) => {
+      const k = Math.min(1, (now - t0) / dur);
+      const v = start + (target - start) * (1 - Math.pow(1 - k, 3));
+      from.current = k < 1 ? v : target;
+      setShown(k < 1 ? v : target);
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [target, ms]);
+  return shown;
+}
+
+/** True for one flash after `value` changes (not on the first render). */
+export function useFlash(value: unknown, ms?: number): boolean {
+  const [on, setOn] = useState(false);
+  const prev = useRef<{ v: unknown } | null>(null);
+  useEffect(() => {
+    if (prev.current === null) {
+      prev.current = { v: value };
+      return;
+    }
+    if (Object.is(prev.current.v, value)) return;
+    prev.current = { v: value };
+    if (reducedMotion()) return;
+    setOn(true);
+    const t = window.setTimeout(() => setOn(false), ms ?? motionMs("--dur-flash", 900));
+    return () => window.clearTimeout(t);
+  }, [value, ms]);
+  return on;
+}
+
+/**
+ * `isNew(id)`: did this item arrive after the list's first answer? Pass
+ * `ready` once the first answer is in, so an empty first answer still
+ * counts as the baseline and the first live item slides in. A changed
+ * `scope` (a filter) takes a new baseline: rows a filter reveals did not
+ * ARRIVE. Items keep their flag for the life of the page; the CSS entrance
+ * plays once, on the element's mount.
+ */
+export function useArrivals(ids: readonly (string | number)[], ready: boolean,
+                            scope: string = ""): (id: string | number) => boolean {
+  const seen = useRef<Set<string | number> | null>(null);
+  const fresh = useRef<Set<string | number>>(new Set());
+  const was = useRef(scope);
+  if (was.current !== scope) {
+    was.current = scope;
+    seen.current = null;
+    fresh.current = new Set();
+  }
+  if (ready && seen.current === null) {
+    seen.current = new Set(ids);
+  } else if (seen.current !== null) {
+    for (const id of ids) {
+      if (!seen.current.has(id)) {
+        seen.current.add(id);
+        fresh.current.add(id);
+      }
+    }
+    if (fresh.current.size > 2000) fresh.current.clear();
+  }
+  return useCallback((id: string | number) => fresh.current.has(id), []);
+}

@@ -46456,12 +46456,19 @@ def test_owner_next_level_wallet_replay_draws_trades_on_stored_candles_off_the_l
         first = client.get(f"{url}?token={A}&stake=250", headers=h).json()
         time.sleep(0.8)
         WR.build = real_build
-        second = client.get(f"{url}?token={A}&stake=250", headers=h).json()
+        builds = WR._STATE["base_builds"]
+        # The review: a cold rebuild of this seed is well under WAIT_S, so
+        # "ready" alone would pass even if the first build never cached.
+        # The second ask must be answered from what the FIRST build left.
+        with _pulse_counting() as cached:
+            second = client.get(f"{url}?token={A}&stake=250", headers=h).json()
     finally:
         WR.WAIT_S, WR.build = real_wait, real_build
     check("a build slower than the wait is 'computing', then ready from the cache",
           (first["state"], second["state"], second["sim"]["stake"]),
           ("computing", "ready", 250.0))
+    check("... the cache the shielded first build filled: no rebuild, no store read",
+          (WR._STATE["base_builds"] - builds, cached["n"]), (0, 0))
     check("the Bearer header is the only way in",
           (client.get(url).status_code,
            client.get(f"{url}?token=finalize-token").status_code), (401, 401))
@@ -46478,9 +46485,11 @@ def test_owner_next_level_follow_simulator_copies_priced_trades_and_says_its_gap
     each priced sell, what is still held marked at the newest stored price
     under 24h. What it cannot follow is counted and said, never zeroed: an
     unpriced buy is not copied, an unpriced sell is not followed (that
-    share stays in the bag), a transfer out is not a sale, and a token
-    still held with no stored price is left out WHOLE with its stake. The
-    ledger's replay is folded with snapshots=False."""
+    share stays in the bag), a transfer out is not a sale, and a bag the
+    follower would still hold with no stored price counts at $0 -- the
+    headline a FLOOR, "at least" (the review: leaving it out whole biased
+    the headline upward). The curve is valued at copied trades and now, and
+    the card says so. The ledger's replay is folded with snapshots=False."""
     import time
     from data import repo
     from data.models import Trade
@@ -46523,33 +46532,48 @@ def test_owner_next_level_follow_simulator_copies_priced_trades_and_says_its_gap
     # X: 100 + 50 tokens for $200; half sold @ $4 (+$200), the rest @ $3
     # (+$125): +$325, a closed winning round trip. Y: 100 tokens for $100,
     # the unpriced sell not followed, marked at the stored $0.50: -$50, open.
-    check("the money: staked, P&L, return, worth",
-          (s["staked_usd"], s["pnl_usd"], round(s["return_pct"], 2), s["value_usd"]),
-          (300.0, 275.0, 91.67, 575.0))
+    # Z: 100 tokens for $100, still held, no stored price: counted at $0,
+    # -$100 -- the floor.
+    check("the money: staked, P&L, return, worth -- every token entered, a floor",
+          (s["staked_usd"], s["pnl_usd"], round(s["return_pct"], 2), s["value_usd"],
+           s["floor"]),
+          (400.0, 175.0, 43.75, 575.0, True))
     check("the curve: open bags marked at the last fill, the end at the stored "
-          "price; drawdown peak to trough",
+          "price (Z at $0); drawdown over those points",
           ([p["pnl"] for p in s["curve"]], s["max_drawdown_usd"],
-           round(s["max_drawdown_pct"], 2)),
-          ([0.0, 100.0, 400.0, 400.0, 325.0, 275.0], 125.0, 41.67))
+           round(s["max_drawdown_pct"], 2), s["curve"][-1].get("floor")),
+          ([0.0, 100.0, 400.0, 400.0, 400.0, 325.0, 175.0], 225.0, 56.25, True))
     check("the win rate is over CLOSED copied round trips only, with its count",
-          (s["win_rate"], s["wins"], s["closed"], s["open_marked"]), (100.0, 1, 1, 1))
-    check("a token still held with no stored price is left out whole, with its stake",
-          [(x["symbol"], x["staked"]) for x in s["left_out"]], [("ZZZ", 100.0)])
+          (s["win_rate"], s["wins"], s["closed"], s["open_marked"], s["open_floor"]),
+          (100.0, 1, 1, 1, 1))
+    check("a bag the follower would still hold with no stored price counts at $0, "
+          "named with its cost -- never left out",
+          ([(x["symbol"], x["cost"]) for x in s["unvalued"]], s["floor_cost_usd"],
+           [(b["symbol"], b["pnl"], b["floor"]) for b in s["by_token"]
+            if b["symbol"] == "ZZZ"]),
+          ([("ZZZ", 100.0)], 100.0, [("ZZZ", -100.0, True)]))
     check("what it could not follow is counted",
           (s["gaps"], s["never_entered"]),
           ({"unpriced_buys": 1, "unpriced_sells": 1, "transfers_out": 0,
-            "sells_nothing_held": 0}, 1))
+            "sells_nothing_held": 0, "sells_after_exit": 0}, 1))
     words = " · ".join(s["lines"]["left_out"])
-    check("and SAID: the basis and every gap, in the service's words",
+    check("and SAID: the basis, the floor, the drawdown's basis and every gap, in "
+          "the service's words",
           ("the same share of the bag sold" in s["lines"]["basis"],
+           "counted at $0 when there is none" in s["lines"]["basis"],
            "No fees, slippage or delay" in s["lines"]["basis"],
            "1 unpriced buy not copied" in words, "1 unpriced sell not followed" in words,
-           "1 token left out whole ($100 staked)" in words,
-           "1 token never entered" in words), (True,) * 6)
+           "1 token never entered" in words, "left out whole" in words,
+           "1 bag the follower would still hold has no stored price under 24h. "
+           "It counts at $0 ($100 of cost)" in (s["lines"]["floor"] or ""),
+           "at least" in (s["lines"]["floor"] or ""),
+           "Between trades an open bag is valued at its last fill" in s["lines"]["drawdown"],
+           "count at $0 at the end" in s["lines"]["drawdown"]),
+          (True, True, True, True, True, True, False, True, True, True, True))
     WR.reset_for_tests()
     s2 = WR.build("solana", W, None, 200)["sim"]
     check("the stake scales the follower, not the wallet", (s2["staked_usd"], s2["pnl_usd"]),
-          (600.0, 550.0))
+          (800.0, 350.0))
     nothing = WR.simulate({"books": {}, "market": {}, "symbols": {}, "trades": 0}, 100)
     check("nothing followable is a state with its why, never $0",
           (nothing["state"], "pnl_usd" in nothing, bool(nothing["why"])), ("none", False, True))
@@ -46563,6 +46587,198 @@ def test_owner_next_level_follow_simulator_copies_priced_trades_and_says_its_gap
     check("a transfer is not followed; the wallet's exit still empties the follower",
           (f["gaps"]["transfers_out"], f["qty"], f["trips"], round(f["realised"], 2)),
           (1, 0.0, [100.0], 100.0))
+    WR.reset_for_tests()
+
+
+def test_owner_next_level_follow_simulator_counts_dead_and_moon_bags_at_zero():
+    """The replay lane's adversarial review (high): the simulator dropped
+    every token the follower would still hold with no stored price under
+    24h -- mostly dead bags and rugs nothing samples, plus moon bags -- so
+    Return, Worth, Win rate and Drawdown were computed over the survivors
+    and biased UPWARD. The probe: a wallet that sold 99% of its only token
+    for $9,900 (keeping 1%, above EXIT_DUST) got no simulation at all, "every
+    token is still held". Now no token is dropped: its realised P&L and its
+    stake stay in, the open remainder counts at $0, and the headline is a
+    FLOOR that says "at least". The sell after the follower already sold out
+    is worded as the wallet's crumbs, never "no priced buy before it"."""
+    import time
+    from data import repo
+    from data.models import Trade
+    from intel import positions as P
+    from services import wallet_replay as WR
+    _fresh_store()
+    WR.reset_for_tests()
+    now = int(time.time())
+    D = 86400
+    W, ONLY = "FlrW" + "w" * 40, "FlrO" + "o" * 40
+    M, DEAD, M2 = "FlrM" + "m" * 40, "FlrD" + "d" * 40, "FlrN" + "n" * 40
+    for t, sym in ((M, "MOON"), (DEAD, "DEAD"), (M2, "MOON2")):
+        repo.upsert_token("solana", t, symbol=sym)
+    for tx, wal, tok, side, qty, usd, ts in (
+            # The moon bag: bought @ $1, 99% sold @ $10, 1% kept, no price.
+            ("fm1", W, M, "buy", 1000.0, 1000.0, now - 9 * D),
+            ("fm2", W, M, "sell", 990.0, 9900.0, now - 5 * D),
+            # The dead bag: bought, never sold, nothing samples it.
+            ("fd1", W, DEAD, "buy", 500.0, 500.0, now - 8 * D),
+            # The review's probe, alone on its wallet.
+            ("fo1", ONLY, M2, "buy", 1000.0, 1000.0, now - 9 * D),
+            ("fo2", ONLY, M2, "sell", 990.0, 9900.0, now - 5 * D)):
+        repo.ingest_trade(Trade(chain="solana", tx_hash=tx, wallet=wal, token=tok,
+                                side=side, qty=qty, usd=usd, ts=ts, source="t"))
+    s = WR.build("solana", W, None, 100)["sim"]
+    # MOON: 100 tokens for $100, 99 sold @ $10 (+$891), 1 kept at $0 (-$1):
+    # +$890. DEAD: 100 tokens for $100 at $0: -$100.
+    check("both bags stay in: realised kept, the open remainder at $0, a floor",
+          (s["state"], s["staked_usd"], s["pnl_usd"], round(s["return_pct"], 2),
+           s["value_usd"], s["floor"], s["open_floor"], s["floor_cost_usd"]),
+          ("ok", 200.0, 790.0, 395.0, 990.0, True, 2, 101.0))
+    check("each bag's row is a floor too, named with its cost",
+          (sorted((b["symbol"], b["pnl"], b["floor"]) for b in s["by_token"]),
+           sorted((x["symbol"], x["cost"]) for x in s["unvalued"])),
+          ([("DEAD", -100.0, True), ("MOON", 890.0, True)],
+           [("DEAD", 100.0), ("MOON", 1.0)]))
+    check("the card says it is a floor, in the service's words",
+          ("2 bags the follower would still hold have no stored price under 24h. "
+           "They count at $0 ($101 of cost), so P&L, Return and Worth are floors"
+           in (s["lines"]["floor"] or ""), " · ".join(s["lines"]["left_out"])),
+          (True, ""))
+    o = WR.build("solana", ONLY, None, 100)["sim"]
+    check("the probe: a wallet that sold 99% of its only token is simulated, "
+          "never 'every token is still held'",
+          (o["state"], o["pnl_usd"], round(o["return_pct"], 1), o["floor"],
+           "still held" in (o.get("why") or "")),
+          ("ok", 890.0, 890.0, True, False))
+    # Nothing priced at all: the one none-state left, in its own words.
+    none = WR.simulate({"books": {"t": {"events": P.replay(
+        [{"tx_hash": "u1", "ts": 1, "side": "buy", "qty": 10.0, "usd": None}],
+        snapshots=False)}}, "market": {}, "symbols": {}, "trades": 1}, 100)
+    check("no priced buy is the only 'nothing followed' state",
+          (none["state"], none["why"], "pnl_usd" in none),
+          ("none", "no token could be followed: no buy carried a price", False))
+
+    # The crumbs: buy, sell 99.95% (a full exit for the follower), sell the
+    # last 0.5 tokens. That sell came AFTER a priced buy.
+    ev = P.replay([{"tx_hash": "c1", "ts": 1, "side": "buy", "qty": 1000.0, "usd": 1000.0},
+                   {"tx_hash": "c2", "ts": 2, "side": "sell", "qty": 999.5, "usd": 1999.0},
+                   {"tx_hash": "c3", "ts": 3, "side": "sell", "qty": 0.5, "usd": 1.0}],
+                  snapshots=False)
+    f = WR._follow(ev, 100.0)
+    check("a sell of the wallet's crumbs after the follower sold out is its own count",
+          (f["gaps"]["sells_after_exit"], f["gaps"]["sells_nothing_held"], f["trips"]),
+          (1, 0, [100.0]))
+    ev2 = P.replay([{"tx_hash": "n0", "ts": 0, "side": "sell", "qty": 5.0, "usd": 5.0},
+                    {"tx_hash": "n1", "ts": 1, "side": "buy", "qty": 100.0, "usd": 100.0},
+                    {"tx_hash": "n2", "ts": 2, "side": "sell", "qty": 100.0, "usd": 150.0},
+                    {"tx_hash": "n3", "ts": 3, "side": "buy", "qty": 50.0, "usd": None},
+                    {"tx_hash": "n4", "ts": 4, "side": "sell", "qty": 50.0, "usd": 80.0}],
+                   snapshots=False)
+    f2 = WR._follow(ev2, 100.0)
+    check("a sell before any buy, and one after an UNPRICED re-entry, have no priced "
+          "buy before them in that bag",
+          (f2["gaps"]["sells_nothing_held"], f2["gaps"]["sells_after_exit"]), (2, 0))
+    words = " · ".join(WR._lines(100.0, {**dict.fromkeys(WR.GAP_KEYS, 0),
+                                         "sells_after_exit": 1, "sells_nothing_held": 2},
+                                 [], 0.0, 0, {"trades": 5})["left_out"])
+    check("each worded for itself",
+          ("1 sell of the wallet's last crumbs after the follower had already sold out"
+           in words, "2 sells with nothing to mirror (no priced buy before it in that bag)"
+           in words), (True, True))
+    WR.reset_for_tests()
+
+
+def test_owner_next_level_wallet_replay_reads_prices_past_the_market_reads_cap():
+    """The replay lane's adversarial review (medium): `_build_base` handed
+    every token to ONE `market_map` and ONE `symbols` call, and each keeps
+    only its first `wallet_ledger.MAX_TOKENS`. Tokens are in first-trade
+    order, so on a wallet past the cap the NEWEST tokens -- the ones most
+    likely still held -- lost their stored price, supply and symbol: "no
+    stored price", no symbol in the picker, "no supply on record". The
+    reads are chunked like `wallet_ledger.ledgers`. (The cap is lowered to
+    2 here: the same code path as 400 with a 405-token wallet.)"""
+    import time
+    from data import repo
+    from data.models import Trade
+    from services import wallet_ledger as WL
+    from services import wallet_replay as WR
+    _fresh_store()
+    WR.reset_for_tests()
+    now = int(time.time())
+    W = "CapW" + "w" * 40
+    toks = [f"Cap{i}" + "t" * 40 for i in range(3)]
+    for i, t in enumerate(toks):
+        repo.upsert_token("solana", t, symbol=f"CAP{i}", supply=1_000_000.0)
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"cap{i}", wallet=W, token=t,
+                                side="buy", qty=100.0, usd=100.0,
+                                ts=now - (10 - i) * 86400, source="t"))
+    # Only the NEWEST token has a stored price -- the one past the cap.
+    repo.snapshot_token("solana", toks[2], price_usd=3.0)
+    sizes = []
+    real_cap, real_map = WL.MAX_TOKENS, WL.market_map
+
+    def spy(chain, tokens):
+        sizes.append(len(tokens))
+        return real_map(chain, tokens)
+    WL.MAX_TOKENS, WL.market_map = 2, spy
+    try:
+        d = WR.build("solana", W, toks[2], 100)
+    finally:
+        WL.MAX_TOKENS, WL.market_map = real_cap, real_map
+    sim = {b["symbol"]: b for b in d["sim"]["by_token"]}
+    check("the market read is chunked by the cap, every token read",
+          sorted(sizes, reverse=True), [2, 1])
+    check("the token past the cap keeps its stored price, symbol and supply",
+          ({t["token"]: t["symbol"] for t in d["tokens"]}[toks[2]],
+           d["chart"]["price_now"]["usd"] if d["chart"]["price_now"] else None,
+           d["chart"]["supply"] is not None),
+          ("CAP2", 3.0, True))
+    check("so the simulator marks it at that price, never counts it at $0",
+          (sim["CAP2"]["floor"], sim["CAP2"]["pnl"], d["sim"]["open_marked"],
+           d["sim"]["open_floor"]),
+          (False, 200.0, 1, 2))
+    WR.reset_for_tests()
+
+
+def test_owner_next_level_wallet_replay_counts_what_its_chart_draws():
+    """The replay lane's adversarial review (low): the legend's "N unpriced on
+    the time rail" was counted BEFORE the marker cap, which drops unpriced
+    markers first (no USD sorts as 0), so it could name markers that were
+    not drawn; and transfers out had no cap at all (a distributor wallet's
+    token drew thousands of diamonds). Counted over what is drawn now, with
+    what the cut left off said per kind."""
+    import time
+    from intel import positions as P
+    from services import token_candles as TC
+    from services import wallet_replay as WR
+    _fresh_store()
+    WR.reset_for_tests()
+    now = int(time.time())
+    T = "CutT" + "t" * 40
+    ev = P.replay([
+        {"tx_hash": "k1", "ts": now - 5 * 86400, "side": "buy", "qty": 100.0, "usd": 100.0},
+        {"tx_hash": "k2", "ts": now - 4 * 86400, "side": "buy", "qty": 50.0, "usd": None},
+        {"tx_hash": "k3", "ts": now - 3 * 86400, "side": "transfer_out", "qty": 10.0, "usd": None},
+        {"tx_hash": "k4", "ts": now - 3 * 86400 + 60, "side": "transfer_out", "qty": 20.0,
+         "usd": None},
+        {"tx_hash": "k5", "ts": now - 2 * 86400, "side": "sell", "qty": 30.0, "usd": 60.0},
+        {"tx_hash": "k6", "ts": now - 86400, "side": "sell", "qty": 10.0, "usd": None}],
+        snapshots=False)
+    base = {"books": {T: {"events": ev, "position": ev[-1]["position"]}},
+            "market": {}, "symbols": {}, "trades": 4}
+    real = (WR.MARKERS_MAX, WR.MOVES_MAX)
+    WR.MARKERS_MAX, WR.MOVES_MAX = 2, 1
+    try:
+        c = WR.chart("solana", "CutW" + "w" * 40, base, T, now=now)
+    finally:
+        WR.MARKERS_MAX, WR.MOVES_MAX = real
+        TC._want.clear()
+    check("the two largest (priced) trades are drawn; the unpriced count is of "
+          "those DRAWN, the cut ones said apart",
+          ([m["usd"] for m in c["markers"]], c["unpriced"], c["unpriced_dropped"],
+           c["markers_dropped"]),
+          ([100.0, 60.0], 0, 2, 2))
+    check("transfers out are capped too, the largest kept, the rest counted",
+          ([m["qty"] for m in c["moves"]], c["moves_total"], c["moves_dropped"]),
+          ([20.0], 2, 1))
     WR.reset_for_tests()
 
 
@@ -46591,8 +46807,35 @@ def test_owner_next_level_wallet_replay_is_the_main_columns_lead_card():
            "EventSource" in card, "sessionStorage" in card),
           (True, True, False, False))
     check("asked again only while computing or fetching",
-          ("{ interval: 2, skip: !computing }" in card, "{ interval: 20, skip: !waiting }" in card),
-          (True, True))
+          ("{ interval: 2, skip: !computing }" in card,
+           "{ interval: pollEvery, skip: !waiting || stalled }" in card), (True, True))
+    # The review: "partial" (a NO_POOL token with part coverage) and a refused
+    # fetch that keeps retrying were polled every 20s for as long as the tab
+    # stayed open, each answer past BASE_TTL rebuilding the wallet's replay.
+    wait = card[card.index("const waiting ="):card.index("useLive<unknown>(path, { interval: pollEvery")]
+    check("... only for the want-list's states, backed off per unchanged answer, then "
+          "stopped",
+          ('ch.state === "fetching" || ch.state === "queue_full"' in wait,
+           "partial" in wait, "coverage" in wait.split("const sig")[0],
+           "POLL_BACKOFF_S[Math.min(unchanged" in wait,
+           "unchanged >= POLL_GIVE_UP" in wait, "[live.updatedAt, sig]" in wait),
+          (True, False, False, True, True, True))
+    check("a clipped read is shaded and said; a part-covered chart says how much, "
+          "never 'No candles' over drawn candles",
+          ("c.clipped_from != null" in card, "earlier candles not drawn" in card,
+           "the earlier part of the window is not drawn" in card,
+           "Stored candles cover only ${drawn} of this window" in card,
+           "wr-state-under" in card, ".wr-clip > rect" in css,
+           ".wr-state.wr-state-under" in css), (True,) * 7)
+    check("the legend counts what is drawn, and what the caps left off",
+          ("c.unpriced_dropped" in card, "c.moves_total ?? c.moves.length" in card,
+           "c.moves_dropped" in card), (True, True, True))
+    check("a floor says 'at least' on the money tiles; the drawdown says its basis",
+          ('s.floor ? <span className="wr-atl">at least</span> : null' in card,
+           card.count("{atLeast}"), "Max drawdown at trades" in card,
+           "{s.lines.drawdown}" in card, "{s.lines.floor}" in card,
+           "peak to trough" in card, "b.floor" in card),
+          (True, 2, True, True, True, False, True))
     check("the stake reaches the read after a pause",
           "window.setTimeout(() => setStake(" in card, True)
     check("markers: buys green, sells red, sized by USD; the unpriced on the rail",

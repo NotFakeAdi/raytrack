@@ -556,7 +556,9 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
   const most = Math.max(1, ...best.map((b) => Math.abs(b.pnl)));
   // A bag with no stored price counts at $0: the money tiles are floors.
   const atLeast = s.floor ? <span className="wr-atl">at least</span> : null;
-  const stillOpen = (s.open_marked ?? 0) + (s.open_floor ?? 0);
+  // Both counts ride every "ok" answer; one missing is unknown (NaN), and
+  // then nothing is said -- never a 0 standing in for it.
+  const stillOpen = Number(s.open_marked) + Number(s.open_floor);
   return (
     <div className="wr-sim">
       <div className="wr-sim-head">
@@ -600,7 +602,7 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
                 : <span className="wr-v">—</span>}
               <span className="wr-b">{s.closed
                 ? `${num(s.wins)} of ${num(s.closed)} closed round trips`
-                : "no copied round trip has closed yet"}{stillOpen ? ` · ${num(stillOpen)} still open` : ""}</span>
+                : "no copied round trip has closed yet"}{stillOpen > 0 ? ` · ${num(stillOpen)} still open` : ""}</span>
             </div>
             <div className="wr-kpi" title={s.lines.drawdown}>
               <span className="wr-k">Max drawdown at trades</span>

@@ -118,6 +118,8 @@ export interface TrackBody {
   alerts_on?: string[];
   thresholds?: Record<string, number>;
   tracking?: boolean;
+  /** Remove from this room's list (its record is kept). */
+  remove?: boolean;
 }
 
 /** The family a chain belongs to: Solana is streamed, the rest are EVM. */

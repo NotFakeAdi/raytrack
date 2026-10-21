@@ -38380,7 +38380,8 @@ def test_owner_tracked_performance_groups_buys_under_each_wallet_with_a_verdict_
     dlg = page.split("function RemoveDialog(", 1)[1].split("\nexport default", 1)[0]
     check("Remove asks where, then untracks through Track's route",
           ("Remove wallet" in page, "setRemoving(w)" in page,
-           "api.post(path, { tracking: false, room })" in dlg,
+           # CHANGED (owner, 2026-10-21: removed must leave the category).
+           "api.post(path, { remove: true, room })" in dlg,
            "/wallets/${w.chain}/${w.wallet}/track" in dlg, "createPortal(" in dlg),
           (True, True, True, True, True))
 
@@ -69660,6 +69661,81 @@ def test_every_wallet_export_carries_the_nickname_column():
         check("and the XLSX too",
               [c.value for c in wb.active[1]] + [c.value for c in wb.active[2]],
               ["wallet", "nickname", A, "Alpha One"])
+
+
+@_restores_admin_env
+def test_owner_a_removed_tracked_wallet_leaves_the_category_and_reads_not_tracked():
+    """Owner, 2026-10-21, on Tracked Wallets: "I removed this elon good wallet
+    from tracking list on the dashboard but it still shows me there", then
+    "if tracked wallet is removed, then it should be removed from the
+    category as well and it should be reflected if its tracked or not in
+    good wallets section based on prev judgement". Remove posted
+    {tracking: false}, which kept the entry, and the page listed every one
+    of the owner's entries. Now Remove takes the entry out of that room's
+    list (its record kept), the Tracked page lists only streamed Solana
+    wallets, Tracked performance drops it at once (not at the next 4-hourly
+    rebuild), and Good wallets' tracked flag reads the live lists."""
+    import io
+    import time
+    import commands
+    from services import tracked_performance as TP
+    from services import tracked_wallets as tw
+    HOME, ADMIN = -100747474, 7474
+    W, KEEP, OLD = "Ewon" + "w" * 40, "Keep" + "k" * 40, "Stop" + "s" * 40
+    cl, H = _admin_client("track-remove.db")
+    restore_env = _tracking_env(HOME, ADMIN)
+    personal, saved = _personal_sandbox()
+    real_sync = commands.sync_webhook
+
+    async def no_sync(client):
+        return "synced"
+    commands.sync_webhook = no_sync
+    keep = dict(TP._STATE)
+    try:
+        for a in (W, KEEP, OLD):
+            r = cl.post(f"/admin/api/wallets/solana/{a}/track", headers=H,
+                        json={"room": str(HOME), "alerts_on": ["buy"]})
+            check(f"tracked {a[:4]}", r.status_code, 200)
+        # An entry stopped under the old Remove (tracking off, kept).
+        personal.set_state(HOME, ADMIN, OLD, tracking=False)
+        TP._STATE.update(built_at=int(time.time()), error=None, building=False,
+                         rows=[{"wallet": W, "token": "T" * 44, "id": 1},
+                               {"wallet": KEEP, "token": "U" * 44, "id": 2}],
+                         wallets=[{"wallet": W}, {"wallet": KEEP}],
+                         tracked=sorted([W, KEEP]))
+        r = cl.post(f"/admin/api/wallets/solana/{W}/track", headers=H,
+                    json={"room": str(HOME), "remove": True})
+        check("Remove takes it out of that room's list",
+              (r.status_code, r.json().get("outcome"),
+               personal.get(HOME, ADMIN, W)), (200, "removed", None))
+        tw.forget_cache()
+        listed = {w.get("address") for w in
+                  (tw.performance("solana", "mine") or {}).get("rows") or []}
+        check("the Tracked page lists only streamed wallets",
+              (W in listed, OLD in listed, KEEP in listed), (False, False, True))
+        pay = TP._payload()
+        check("Tracked performance drops it at once, not at the next rebuild",
+              ([w["wallet"] for w in pay["wallets"]], [x["wallet"] for x in pay["rows"]],
+               pay["tracked"]), ([KEEP], [KEEP], 1))
+        check("Good wallets' tracked flag reads the live lists",
+              (W in personal.tracked_addresses(None),
+               KEEP in personal.tracked_addresses(None)), (False, True))
+        again = cl.post(f"/admin/api/wallets/solana/{W}/track", headers=H,
+                        json={"room": str(HOME), "remove": True})
+        check("a second Remove says it is not there", again.status_code, 404)
+    finally:
+        TP._STATE.clear()
+        TP._STATE.update(keep)
+        commands.sync_webhook = real_sync
+        _personal_restore(saved)
+        restore_env()
+    modal = io.open("dashboard/web/src/components/TrackWalletModal.tsx",
+                    encoding="utf-8").read()
+    page = io.open("dashboard/web/src/pages/TrackedPerformance.tsx",
+                   encoding="utf-8").read()
+    check("both Remove controls remove, not merely stop",
+          ("{ room, remove: true }" in modal, "{ remove: true, room }" in page),
+          (True, True))
 
 
 @_restores_admin_env

@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.494",
+        "headline": "Removing a tracked wallet removes it",
+        "fixed": [
+            "Removing a wallet from tracking on the dashboard now takes it off that room's list, so it disappears from Tracked Wallets and Tracked performance straight away. Before, it only switched tracking off and the wallet stayed listed as \"tracking off\". Wallets already removed that way are no longer listed either.",
+            "Everything recorded about a removed wallet is kept. Good wallets still judges it on its record and now shows it as not tracked.",
+        ],
+    },
+    {
         "version": "2026.09.25.493",
         "headline": "Tracked wallet alerts follow your ticks exactly, and fake multiples are blocked",
         "fixed": [

@@ -166,8 +166,9 @@ export function TrackWalletModal({
       if (Number.isFinite(n) && n >= 0) thresholds[k] = n;
     }
     const named = !stop && !!nickname.trim();
+    // Remove = gone from the list (owner, 2026-10-21); its record is kept.
     const body: TrackBody = stop
-      ? { room, tracking: false }
+      ? { room, remove: true }
       : { room, nickname: nickname.trim() || undefined,
           alerts_on: evm ? [] : ticked, thresholds };
     try {
@@ -362,11 +363,11 @@ export function TrackWalletModal({
                 armStop ? (
                   <button type="button" className="danger" disabled={busy}
                           onClick={() => void go(true)}>
-                    Stop streaming it in {existing.room_label}
+                    Remove it from {existing.room_label}
                   </button>
                 ) : (
                   <button type="button" className="ghost" onClick={() => setArmStop(true)}>
-                    Stop tracking…
+                    Remove from tracking…
                   </button>
                 )
               )}

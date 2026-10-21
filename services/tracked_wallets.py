@@ -478,6 +478,22 @@ def untrack(address: str, *, scope, user_id) -> dict:
             "webhook_changed": personal.tracked_addresses("solana") != before}
 
 
+def remove(address: str, *, scope, user_id) -> dict:
+    """REMOVE from this room's list (owner, 2026-10-21: "if tracked wallet is
+    removed, then it should be removed from the category as well"): the
+    entry goes, so the Tracked pages stop listing it and Good wallets reads
+    it as not tracked. Everything RayTrack recorded about the wallet --
+    trades, verdicts, roster membership -- is kept; only the list entry goes.
+    `untrack` (stop streaming, keep the entry) stays for the Telegram list."""
+    addr = personal.norm(address)
+    before = personal.tracked_addresses("solana")
+    if not personal.remove(scope, user_id, addr):
+        return {"ok": False, "outcome": "not in this list"}
+    return {"ok": True, "outcome": "removed", "address": addr,
+            "scope": scope, "entry": None,
+            "webhook_changed": personal.tracked_addresses("solana") != before}
+
+
 def get(address: str, *, scope, user_id) -> dict | None:
     return describe(address, personal.get(scope, user_id, address),
                     chat_id=scope)
@@ -725,6 +741,12 @@ def _build(chain: str | None, who: str, now: int) -> dict:
         if not mine and not e.get("tracking"):
             continue
         fam = e.get("chain") or personal.chain_of(e["address"]) or "solana"
+        # A STOPPED Solana wallet is not tracked, and the Tracked page is the
+        # tracked ones (owner, 2026-10-21: removed, "it still shows me
+        # there"). EVM wallets are saved with tracking off by design (nothing
+        # streams them), so they stay listed.
+        if fam == "solana" and not e.get("tracking"):
+            continue
         if chain and (("solana" if chain == "solana" else "evm") != fam):
             continue
         row = by_addr.setdefault(e["address"], {

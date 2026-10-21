@@ -1989,7 +1989,12 @@ async def wallet_track(chain: str, address: str, request: Request,
         raise HTTPException(400, f"not a {chain} wallet address")
     body = await _track_body(request)
     scope, owner = _track_room_or_400(body)
-    if body.get("tracking") is False:
+    if body.get("remove") is True:
+        # Remove = gone from the list (2026-10-21), its record kept.
+        got = _tw.remove(address, scope=scope, user_id=owner)
+        if not got.get("ok"):
+            raise HTTPException(404, "this wallet is not in that room's list")
+    elif body.get("tracking") is False:
         got = _tw.untrack(address, scope=scope, user_id=owner)
         if not got.get("ok"):
             raise HTTPException(404, "this wallet is not tracked in that room")
@@ -2004,6 +2009,18 @@ async def wallet_track(chain: str, address: str, request: Request,
     webhook = (await _resync_webhook() if got.get("webhook_changed")
                else "unchanged")
     _tw.forget_cache()
+    # Every cached page naming the wallet re-reads whether it is tracked
+    # (the wallet page, Good wallets' row, All wallets' list) -- owner,
+    # 2026-10-21: a removed wallet must read "not tracked" everywhere.
+    names = {a.lower() for a in (address, got.get("address")) if a}
+    for k in [k for k in list(_RESPONSE_CACHE)
+              if any(a in str(k).lower() for a in names)]:
+        _RESPONSE_CACHE.pop(k, None)
+    try:
+        from services import wallet_discovery as _wd
+        _wd._DISCOVERED_CACHE.clear()
+    except Exception:                                        # noqa: BLE001
+        pass
     labels = {r["id"]: r["label"] for r in _personal.tracking_rooms()}
     # The canonical nickname as STORED after this Track (trimmed, capped), so
     # the modal can say what every wallet row now shows. None when the store

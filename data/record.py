@@ -254,7 +254,9 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
         watch_event_id=event_id, trigger_price=price, trigger_mcap=mcap,
         trigger_liquidity=liq, wallets=wallets, chat_id=chat_id,
         message_id=message_id,
-        payload={"kind": hit.get("kind"), "reasons": (hit.get("reasons") or [])[:4]})
+        payload={"kind": hit.get("kind"),
+                 "reasons": (hit.get("reasons") or [])[:4],
+                 **_own_buy(hit)})
 
     # The alert-time evidence, written from inside rather than by the caller.
     # Two call sites in app.py record alerts; a snapshot the caller has to
@@ -286,10 +288,20 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
     # moment of execution. The wallet page prints the basis beside the number,
     # because "MC at entry" and "the cap when we noticed" are the two figures
     # §25 forbids substituting for one another.
-    if hit.get("sig") and wallet and hit.get("buyUsd"):
-        # Not beside a FLOOR. A top-up's qty sums every held clip, priced or
-        # not, while a floor's usd leaves the unpriced clips out: usd / qty
-        # would store a price, and a cost per token, below what was paid.
+    if wallet and hit.get("kind") == "dca":
+        # A top-up is the window's CLIPS, each under its own signature and
+        # chain time. It was one row: the window's summed usd and qty under
+        # its LAST signature, at the note's clock time -- and the per-
+        # signature writers (the tracked feed, the history backfill) then
+        # added the window's other clips under theirs, so both were in
+        # `trades`: the ledger's bag and every follow-up's "ADDED" counted
+        # them twice ($Dacity, 2026-10-21: "ADDED $12.5k · Buys 3" for three
+        # $2.5k buys). `buyUsd` stays the card's sum; it is never a row.
+        _clip_trades(hit, chain, token, wallet, mcap, liq)
+    elif hit.get("sig") and wallet and hit.get("buyUsd"):
+        # Not beside a FLOOR: a floor's usd leaves an unpriced part out while
+        # its qty does not, so usd / qty would store a price below what was
+        # paid. (Top-ups, where floors came from, are the branch above.)
         qty = None if hit.get("buyUsdIsFloor") else hit.get("qty")
         # Nor beside clips that went to DIFFERENT places (`recipientMixed`:
         # some delivered to another wallet, some not): how much of the sum
@@ -325,6 +337,119 @@ def watch_alert(hit: dict, *, chat_id=None, message_id=None,
             # prints: a key in an exception message must not reach a log.
             print("[record.on_alert]", type(e).__name__, redact(e)[:120])
     return alert_id
+
+
+def _window_clips(hit: dict) -> tuple[list[dict], int]:
+    """A top-up's clips that carry a signature -- the swaps it can store as
+    trades and the swaps its card can be said to have told -- and how many
+    of the window's swaps have no such clip.
+
+    The LAST clip of a window held before clips carried a signature is
+    provably the note's own `sig` (`watch._hold` appends the clip and sets
+    `lastSig` together) whenever the list was not cut (as many clips as
+    `buys`). Every other unsigned clip, and every clip cut past
+    `watch.CLIPS_KEPT`, is a swap the top-up stores NO row for: on an
+    untracked wallet nothing else may store it either, so a follow-up whose
+    period holds this window says "at least" (`clips_unstored`)."""
+    clips = [c for c in (hit.get("clips") or []) if isinstance(c, dict)]
+    if (clips and not clips[-1].get("sig") and hit.get("sig")
+            and len(clips) == int(hit.get("buys") or 0)):
+        clips[-1] = {**clips[-1], "sig": hit["sig"]}
+    signed = [c for c in clips if c.get("sig")]
+    held = max(int(hit.get("buys") or 0),
+               len(clips) + int(hit.get("clipsCut") or 0))
+    return signed, max(0, held - len(signed))
+
+
+def _own_buy(hit: dict) -> dict:
+    """The alert's OWN buy, frozen on the alert row (`alerts.payload`), so
+    its follow-ups read it from the alert and never guess it from the
+    trades near the alert's time.
+
+    `buy_qty`: what the card's buy got -- a first buy's swap, a top-up's
+    whole window (every clip, the cut ones too; None when any clip's
+    quantity was unknown). `data.followup` measures the share sold from it.
+    It read "the latest buy stamped at or before the alert", which was the
+    window's sum while a top-up was one row and is only its LAST clip now
+    that each clip is a trade at its chain time: a 300k sell after a
+    three-clip top-up read "SOLD 168%" where 56% was true.
+
+    `told_sigs`: the swaps the card told -- a first buy's signature, a
+    top-up's clips'. An OLDER alert's follow-up in the same room leaves
+    exactly those out of its news, never every buy after this card
+    (`data.followup._told`).
+
+    `clips_unstored`: the window's swaps with no row from the top-up (see
+    `_window_clips`); an older alert's ADDED is then a floor."""
+    sigs, out = [], {"buy_qty": hit.get("qty")}
+    if hit.get("kind") == "dca":
+        signed, unstored = _window_clips(hit)
+        sigs = [c["sig"] for c in signed]
+        if unstored:
+            out["clips_unstored"] = unstored
+    if hit.get("sig"):
+        sigs.append(hit["sig"])
+    out["told_sigs"] = list(dict.fromkeys(sigs))
+    return out
+
+
+def _clip_trades(hit: dict, chain: str, token: str, wallet: str,
+                 mcap, liq) -> int:
+    """A top-up's clips as trades: one row per transaction, under its own
+    signature.
+
+    The same key every per-signature writer uses (chain, tx_hash, wallet,
+    token, side), so whichever writer lands first owns the row and the
+    others are no-ops -- never a window sum beside the swaps it summed.
+    A clip nobody could price is a trade with an UNKNOWN value (usd None,
+    quantity kept), never a free purchase. A clip with no signature (a
+    window held before clips carried one) gets no row from here: the
+    per-signature writers own it, and nothing is stored twice -- except
+    the LAST clip of such a window, which is provably the note's own `sig`
+    (`_hold` appends the clip and sets `lastSig` together) whenever the
+    list was not cut (as many clips as `buys`).
+
+    The market reading is the note's, stamped with the note's time
+    (`market_ts`): readers decide how near a buy it is (`forward_returns.
+    entry_context`, `repo._hook_market`), never this.
+    """
+    signed, _ = _window_clips(hit)
+    # ONE row per transaction, the store's key: an EVM buy routed through
+    # two watched pools is two pool logs -- two clips -- under one hash, and
+    # a row per clip would keep the first and drop the second as a
+    # duplicate. Summed per signature; a part nobody priced (or sized)
+    # makes that transaction's figure unknown, never a smaller one.
+    by_sig: dict = {}
+    for c in signed:
+        # A clip held unpriced, or a zero nobody flagged, is an UNKNOWN
+        # value -- a stored 0 would be a free purchase in every position.
+        usd = None if c.get("unpriced") else (c.get("usd") or None)
+        q = c.get("qty")
+        ts = int(c.get("ts") or hit.get("ts") or 0)
+        got = by_sig.get(c["sig"])
+        if got is None:
+            by_sig[c["sig"]] = {"usd": usd, "qty": q, "ts": ts}
+            continue
+        got["usd"] = (got["usd"] + usd if got["usd"] is not None
+                      and usd is not None else None)
+        got["qty"] = (got["qty"] + q if got["qty"] is not None
+                      and q is not None else None)
+        got["ts"] = min(got["ts"], ts) if got["ts"] and ts else got["ts"] or ts
+    trades = []
+    for sig, t in by_sig.items():
+        usd, q = t["usd"], t["qty"]
+        trades.append(Trade(
+            chain=chain, tx_hash=sig, wallet=wallet, token=token,
+            side="buy", qty=q, usd=usd,
+            price_usd=(usd / q if usd and q else None),
+            ts=t["ts"], quote_symbol=hit.get("nativeSymbol"),
+            source="watch"))
+    if not trades:
+        return 0
+    return repo.ingest_trades(
+        trades, mcap_usd=mcap, liq_usd=liq,
+        market_ts=hit.get("ts") or repo._now(),
+        market_basis="read_at_detection", usd_basis="alert_card")
 
 
 # How many holdings of an alert-time portfolio read are kept. The read already
@@ -375,6 +500,10 @@ def _buy_evidence(hit: dict, price, mcap, liq, misread=None) -> dict:
         "mcap_at_watch": hit.get("mcapAtWatch"),
         "venue": hit.get("venue"),
         "kind": hit.get("kind"),
+        # A top-up's swaps: stored as their own trades, and how many the
+        # window held past the kept list (no row from the top-up for those).
+        "clips": len(hit.get("clips") or []) or None,
+        "clips_cut": hit.get("clipsCut") or None,
         "reasons": [r[:160] for r in (hit.get("reasons") or [])[:4]] or None,
         "first_tx_ts": hit.get("firstTxTs"),
         "last_tx_ts": hit.get("lastTxTs"),

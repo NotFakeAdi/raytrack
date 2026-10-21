@@ -1128,6 +1128,14 @@ ALERT_FIXTURES += [
        kind="followup", traits=_WATCH_REPLY, wallet=HEEHAW_BUYER, mint=HEEHAW,
        group="5A Follow-ups", renderer="render.followup",
        reply_to="🟢 BUY $4.2k · $HeeHaw"),
+    # $Dacity (owner, 2026-10-21): buys nobody priced make ADDED a floor --
+    # "AT LEAST", and the Buys row says how many were unpriced.
+    _f("watch follow-up 1h · added, one buy unpriced (reply)",
+       lambda: _followup("added", added_usd=5_000.0, buys_since=3,
+                         detail={"buys_since": 3, "unpriced_buys": 1}),
+       kind="followup", traits=_WATCH_REPLY, wallet=HEEHAW_BUYER, mint=HEEHAW,
+       group="5A Follow-ups", renderer="render.followup",
+       reply_to="🟢 BUY $4.2k · $HeeHaw", note="a floor says at least"),
     _f("watch follow-up 1h · sold 93% (reply)", lambda: _followup("reduced"),
        kind="followup", traits=_WATCH_REPLY, wallet=HEEHAW_BUYER, mint=HEEHAW,
        group="5A Follow-ups", renderer="render.followup",

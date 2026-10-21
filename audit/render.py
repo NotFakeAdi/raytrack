@@ -4746,15 +4746,45 @@ def followup(step: dict) -> str:
         return detail.get(key) if detail is not None else step.get(key)
 
     share_pct = fact("sold_share_pct")
+    # A share is at most the whole: over 100% the wallet sold tokens the
+    # alert never measured, and "SOLD 168%" is a figure the data cannot
+    # support ($Dacity top-up, 2026-10-21). `observe` stores None for it;
+    # a row stored before that is said "share unknown" here too.
+    if share_pct is not None and float(share_pct) > 100.0:
+        share_pct = None
     sold, added = step.get("sold_usd"), step.get("added_usd")
     buys = step.get("buys_since") or fact("buys_since")
     sells = step.get("sells_since") or fact("sells_since")
+    # Buys nobody priced add nothing to `added`: it is then a FLOOR, said
+    # "AT LEAST" like a top-up's own figure (`_buy_figure`). "ADDED $5.0k ·
+    # Buys 3" over two priced buys read as the whole of three ($Dacity,
+    # 2026-10-21). So are swaps a top-up held and stored no trade for.
+    unpriced = int(fact("unpriced_buys") or 0)
+    uncounted = int(fact("uncounted_buys") or 0)
+    floor = bool(unpriced or uncounted)
+    floor_tail = (f"<i>{unpriced} unpriced</i>" if unpriced else
+                  f"<i>{uncounted} more not recorded</i>" if uncounted
+                  else None)
+    # The NEWS, when the room already heard part of it: a 24h checkpoint
+    # printed the whole since the alert, "ADDED $7.65k", over $150 of new
+    # buys -- read as $7.65k bought again (the same thread). Line 1 names
+    # what is new; the panel keeps the whole since the alert.
+    new_usd, new_n = fact("added_new_usd"), fact("new_buys")
+    told_some = (state == "added" and bool(added) and new_n is not None
+                 and int(new_n) < int(buys or 0))
+    new_floor = bool(int(fact("new_unpriced") or 0) or uncounted)
+    if told_some and new_usd:
+        added_fig = (f"AT LEAST {money(new_usd)} MORE" if new_floor
+                     else f"{money(new_usd)} MORE")
+    else:
+        added_fig = (f"AT LEAST {money(added)}" if floor else money(added)
+                     ) if added else None
 
     # Line 1's event. The SHARE sold is by quantity: proceeds over cost is a
     # return, not a share, and printing it as one produced "sold 240% of
     # what it put in" about a wallet that sold most of a position after the
     # token tripled.
-    tag, figure = {"added": ("ADDED", money(added) if added else None),
+    tag, figure = {"added": ("ADDED", added_fig),
                    "reduced": ("SOLD", cardkit.share(share_pct)
                                if share_pct is not None
                                else money(sold) if sold else None),
@@ -4781,8 +4811,17 @@ def followup(step: dict) -> str:
             rows.append(cardkit.row("Buys", str(buys), "<i>unpriced</i>",
                                     qualifier="since the alert") if buys
                         else cardkit.row("Buys", missing="unpriced"))
-        elif (buys or 0) > 1:
-            rows.append(cardkit.row("Buys", str(buys),
+        elif told_some:
+            # Line 1 is the news; this is the whole the stored trades add
+            # up to since the alert, so the two never read as one figure.
+            # The floor rides in the total itself ("at least"), so it is
+            # said even when the unpriced count does not fit the line.
+            rows.append(_with_tails(
+                cardkit.row("Buys", str(buys), qualifier="since the alert"),
+                (f"at least {money(added)} in all" if floor
+                 else f"{money(added)} in all"), floor_tail))
+        elif (buys or 0) > 1 or floor:
+            rows.append(cardkit.row("Buys", str(buys), floor_tail,
                                     qualifier="since the alert"))
     if state in ("reduced", "exited"):
         n = f"{sells} sells" if (sells or 0) > 1 else None
@@ -4836,10 +4875,18 @@ def followup(step: dict) -> str:
         rows.insert(1 if entry else 0, cardkit.row(
             "Worth", money(worth), qualifier="at the alert"))
         worth_shown = True
+    slot = _token_slot(chain, step.get("token"), step.get("symbol"))
+    head = cardkit.head("followup", figure, tag=f"{hz} · {tag}" if hz else tag,
+                        slot_html=slot)
+    if (figure and figure.endswith(" MORE")
+            and cardkit.width(head) > cardkit.HEAD_MAX):
+        # Line 1 never wraps: the word goes, never the floor. The panel's
+        # "Added ... since the alert" row still says this is not the whole.
+        head = cardkit.head("followup", figure[:-len(" MORE")],
+                            tag=f"{hz} · {tag}" if hz else tag,
+                            slot_html=slot)
     return cardkit.card(
-        cardkit.head("followup", figure, tag=f"{hz} · {tag}" if hz else tag,
-                     slot_html=_token_slot(chain, step.get("token"),
-                                           step.get("symbol"))),
+        head,
         top=[cardkit.who(chain=chain, wallet=wallet, name=nickname(wallet),
                          phrase=phrase, money_shown=worth_shown)],
         panel_html=cardkit.panel(*rows[:cardkit.PANEL_ROWS]),

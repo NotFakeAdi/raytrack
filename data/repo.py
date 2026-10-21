@@ -221,19 +221,25 @@ def record_trade(trade, **extra) -> int:
     whenever a cursor write loses a race.
     """
     _trade_chain(trade, "record_trade")
-    cols = [k for k in TRADE_EXTRAS if extra.get(k) is not None]
-    tail = "".join(f",{c}" for c in cols)
-    marks = "".join(",?" for _ in cols)
     # affected(), not execute(): 1 means this trade is NEW and 0 means it was
     # already stored. Callers fold a trade into a position only when it is new,
     # so the difference is the difference between a correct position and one
     # that counts a redelivered webhook twice.
+    return engine.affected(*_trade_insert(trade, extra))
+
+
+def _trade_insert(trade, extra: dict) -> tuple[str, tuple]:
+    """The one INSERT a trade is stored with: `record_trade` runs it alone,
+    `record_trades` runs several in one transaction."""
+    cols = [k for k in TRADE_EXTRAS if extra.get(k) is not None]
+    tail = "".join(f",{c}" for c in cols)
+    marks = "".join(",?" for _ in cols)
     # `observed_ts` is stamped HERE and only here. DO NOTHING on conflict
     # means a redelivered webhook cannot move it forward, so it is genuinely
     # when this bot FIRST stored the trade -- which is the boundary a
     # backtest needs and `ts` cannot give, because the history backfill
     # writes months-old trades today.
-    return engine.affected(
+    return (
         f"INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
         f"quote_symbol,ts,venue,source,observed_ts{tail}) "
         f"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?{marks}) "
@@ -242,6 +248,33 @@ def record_trade(trade, **extra) -> int:
          trade.qty, trade.usd, trade.price_usd, trade.quote_symbol,
          trade.ts, trade.venue, trade.source, _now(),
          *[extra[c] for c in cols]))
+
+
+@safe(None)
+def record_trades(trades, **extra) -> list[bool] | None:
+    """Several trades, idempotently, in ONE transaction: which were new.
+
+    A top-up's clips (`data.record._clip_trades`). The note is sent from
+    the webhook's own judge as well as the sweep, so its write must cost
+    what the one summed row it replaces cost -- one commit -- however many
+    swaps the window held. None when the store refused (nothing written:
+    the transaction is rolled back whole)."""
+    stmts = []
+    for t in trades:
+        _trade_chain(t, "record_trades")
+        stmts.append(_trade_insert(t, extra))
+    if not stmts:
+        return []
+    with engine.cursor(write=True) as cur:
+        if cur is None:
+            return None
+        new = []
+        for sql, params in stmts:
+            cur.execute(engine._q(sql), params)
+            n = cur.rowcount
+            # sqlite3's -1 ("cannot count") is one row, as in `affected`.
+            new.append(bool(n if n is not None and n >= 0 else 1))
+        return new
 
 
 @safe(0)
@@ -620,6 +653,47 @@ def _pair_trades(chain, wallet, token) -> list:
     return out
 
 
+@safe(0)
+def ingest_trades(trades, **extra) -> int:
+    """`ingest_trade` for several trades of ONE (chain, wallet, token) --
+    a top-up's clips -- with the position rebuilt once, not once per row.
+
+    Each row is recorded idempotently on its own key; the position is
+    rebuilt from all its trades when any row was new; `on_trade` sees each
+    NEW trade once, in time order, as `ingest_trade` would have shown it.
+    Returns how many rows were new."""
+    trades = sorted(trades or [], key=lambda t: int(t.ts or 0))
+    if not trades:
+        return 0
+    new = record_trades(trades, **extra)
+    if not new:
+        return 0
+    fresh = [t for t, n in zip(trades, new) if n]
+    # One rebuild per position from ALL its trades -- what `ingest_trade`'s
+    # fold reaches one row at a time. Where the rebuild cannot run, the
+    # fallback folds each new sized trade, as `ingest_trade` would have.
+    # CAPPED like `ingest_trade` (the integration of the top-up and
+    # loop-stall lanes): the note is sent from the webhook's judge, ON the
+    # event loop, so a busy pair is MARKED for the worker rather than
+    # rebuilt here, and `_due_lock` is never taken here --
+    # `rebuild_position` takes it, and the loop would wait on a worker pass.
+    for key in dict.fromkeys((t.chain, t.wallet, t.token)
+                             for t in fresh if t.qty):
+        if not _rebuild_live(*key, LIVE_REBUILD_MAX_ROWS, _now()):
+            for t in fresh:
+                if t.qty and (t.chain, t.wallet, t.token) == key:
+                    apply_trade_to_position(
+                        t, max_rows=LIVE_REBUILD_MAX_ROWS)
+    if on_trade is not None:
+        for t in fresh:
+            try:
+                on_trade(t, market=_hook_market(extra, t),
+                         tags=extra.get("tags"))
+            except Exception as e:                           # noqa: BLE001
+                print("[on_trade]", type(e).__name__, str(e)[:120])
+    return len(fresh)
+
+
 def _rebuild_position(chain, wallet, token, now=None) -> None:
     """One (wallet, token) position rebuilt from ALL its stored trades by
     `intel.positions.build`. Raises on failure: the caller decides whether
@@ -679,6 +753,25 @@ def _defer_if_busy(chain, wallet, token, max_rows: int, now: int) -> bool:
     return engine.affected(
         "UPDATE positions SET rebuild_due=? WHERE chain=? AND wallet=? "
         "AND token=?", (now, chain, wallet, token)) > 0
+
+
+def _rebuild_live(chain, wallet, token, max_rows, now) -> bool:
+    """The live path's one decision for a pair a new trade touched: marked
+    for the worker past `max_rows` (`_defer_if_busy`), else rebuilt here.
+    True when that is done; False when it raised, and the caller folds.
+
+    ONE decider for `apply_trade_to_position` (one trade) and
+    `ingest_trades` (a top-up's clips), both on the event loop: neither
+    takes `_due_lock`."""
+    try:
+        if max_rows is not None and _defer_if_busy(
+                chain, wallet, token, max_rows, now):
+            return True
+        _rebuild_position(chain, wallet, token, now)
+        return True
+    except Exception as e:                                   # noqa: BLE001
+        print("[position rebuild]", type(e).__name__, str(e)[:120])
+        return False
 
 
 @safe(dict)
@@ -758,14 +851,8 @@ def apply_trade_to_position(trade, *, max_rows: int | None = None) -> None:
     if not trade.qty:
         return
     now = _now()
-    try:
-        if max_rows is not None and _defer_if_busy(
-                trade.chain, trade.wallet, trade.token, max_rows, now):
-            return
-        _rebuild_position(trade.chain, trade.wallet, trade.token, now)
+    if _rebuild_live(trade.chain, trade.wallet, trade.token, max_rows, now):
         return
-    except Exception as e:                                   # noqa: BLE001
-        print("[position rebuild]", type(e).__name__, str(e)[:120])
 
     row = engine.one(
         "SELECT qty, cost_usd, realised_usd, buys, sells, opened_ts FROM "

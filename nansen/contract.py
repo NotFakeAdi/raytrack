@@ -199,7 +199,9 @@ WIRED = frozenset({
     "smart_money_netflow",      # nansen/enrich.py
     # historical_top_holders is registered and NOT wired: its only caller,
     # `nansen.enrich.historical_holders`, was deleted as dead code (281fbc54)
-    # and the page went on calling it "in use".
+    # and the page went on calling it "in use". The test that greps for
+    # callers passed only where it also read older copies of the repo under
+    # `.claude/worktrees/`.
 })
 
 

@@ -5595,3 +5595,202 @@ html[data-theme-switching] *::after { transition: none !important; }
   .pulse-filter .filter-group { min-width: 0; }
   .pulse-filter .tabs { flex-wrap: wrap; overflow: visible; border-radius: var(--r-lg); }
 }
+
+/* THE SMART-MONEY MAP (the token page's centrepiece, the next-level plan
+   of 2026-10-21; components/SmartMoneyMap.tsx). A figure strip, then the
+   BUBBLE MAP beside "Who is in". A wallet's category is the hue of its
+   rings (text + outline only, never a fill: good = --smart, tracked = the
+   accent, dormant = --dormant); its STATE is the line -- solid holding, a
+   gap cut out for the share it sold, dotted where exits are not visible,
+   dashed and hollow once out. Money is green / red. Bubbles pop in once on
+   mount, links draw after them, a bag opened in the last day ripples; the
+   reduced-motion guard stills all of it. Everything is scoped under .smm. */
+.card.smm { padding-bottom: var(--sp-4); }
+.smm .cat-good { --hue: var(--smart); }
+.smm .cat-tracked { --hue: var(--accent); }
+.smm .cat-dormant { --hue: var(--dormant); }
+.smm-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-4); margin-bottom: var(--sp-4); min-width: 0; }
+.smm-titles { min-width: 0; }
+.smm-over { margin: 0; font-size: var(--fs-xs); font-weight: var(--fw-semibold); color: var(--muted);
+  text-transform: uppercase; letter-spacing: var(--ls-overline); }
+.smm-title { margin: 2px 0 0; font-size: var(--fs-num); font-weight: var(--fw-bold); color: var(--text);
+  letter-spacing: var(--ls-title); line-height: var(--lh-tight); overflow-wrap: anywhere; }
+.smm-sum { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-1h) var(--sp-2);
+  margin: var(--sp-2) 0 0; font-size: var(--fs-sm); }
+.smm-count, .smm-tag { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px;
+  border-radius: var(--r-pill); border: 1px solid var(--line);
+  border-color: color-mix(in srgb, currentColor 45%, transparent);
+  color: var(--hue, var(--dim)); font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  line-height: 18px; white-space: nowrap; }
+.smm-tag { font-weight: var(--fw-medium); }
+.smm-tag.warn { color: var(--warn); }
+
+.smm-figs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: var(--sp-4);
+  background: var(--panel-2); border: 1px solid var(--line-soft); border-radius: var(--r-md);
+  overflow: hidden; }
+.smm-fig { display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: var(--sp-3) var(--sp-4); border-left: 1px solid var(--line-soft); }
+.smm-fig:first-child { border-left: 0; }
+.smm-fig > em { font-style: normal; font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; }
+.smm-fig > b { font-family: var(--font-mono); font-size: var(--fs-num); font-weight: var(--fw-bold);
+  color: var(--text); line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.smm-fig > b.up { color: var(--up); }
+.smm-fig > b.down { color: var(--down); }
+.smm-fig > span { font-size: var(--fs-xs); color: var(--muted); min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.smm-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  gap: var(--gap); align-items: start; }
+.smm-mapcol, .smm-listcol { min-width: 0; }
+.smm-figure { position: relative; min-width: 0; border: 1px solid var(--line-soft);
+  border-radius: var(--r-md);
+  background: radial-gradient(ellipse at 50% 44%, var(--panel-2) 0%, var(--well) 74%); }
+.smm-svg { display: block; max-width: 100%; height: auto; overflow: visible; }
+
+/* A bubble. The outer group carries the layout (a transform that glides
+   to a new place when the payload moves it); the inner one pops in. */
+.smm-node { cursor: pointer; outline: none;
+  transition: transform var(--dur-reveal) var(--ease-out), opacity var(--dur-fast) var(--ease-out); }
+.smm-node[data-dim], .smm-fnode[data-dim] { opacity: 0.2; }
+.smm-pop { transform-box: fill-box; transform-origin: center;
+  animation: smm-pop 420ms var(--ease-out) backwards;
+  animation-delay: calc(var(--i, 0) * 38ms); }
+@keyframes smm-pop { from { transform: scale(0.2); opacity: 0; } }
+.smm-disc { fill: var(--panel-2); stroke: var(--hue, var(--muted)); stroke-width: 2.5;
+  transition: stroke-width var(--dur-fast) var(--ease-out); }
+.smm-ring { fill: none; stroke: var(--hue, var(--muted)); stroke-width: 1.6; }
+/* The share SOLD is cut out of the ring: a gap in the line, as long as
+   the share, so "trimmed 40%" reads as 40% of the outline missing. */
+.smm-sold { fill: none; stroke: var(--well); stroke-width: 6; }
+.smm-glyph .smm-sold { stroke: var(--panel); stroke-width: 5; }
+.smm-card .smm-glyph .smm-sold { stroke: var(--raise); }
+.smm [data-status="bought"] .smm-disc, .smm [data-status="held_at_scan"] .smm-disc {
+  fill: var(--panel); stroke-dasharray: 1.5 3.5; stroke-linecap: round; }
+.smm [data-status="exited"] .smm-disc, .smm [data-status="moved_out"] .smm-disc {
+  fill: var(--well); stroke-dasharray: 6 4; }
+.smm-node[data-status="exited"] .smm-pop, .smm-node[data-status="moved_out"] .smm-pop { opacity: 0.72; }
+.smm-node:hover .smm-disc, .smm-node[data-focus] .smm-disc { stroke-width: 4; }
+.smm-node:focus-visible .smm-disc { stroke-width: 4.5; }
+.smm-node text, .smm-fnode rect { pointer-events: none; }
+.smm-node text { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.smm .smm-x { fill: var(--text); font-size: var(--fs-sm); font-weight: var(--fw-bold); }
+.smm .smm-x.up { fill: var(--up); color: var(--up); }
+.smm .smm-x.down { fill: var(--down); color: var(--down); }
+.smm-sub { fill: var(--muted); font-size: var(--fs-tag); }
+.smm-ping { fill: none; stroke: var(--up); stroke-width: 2; opacity: 0; pointer-events: none;
+  transform-box: fill-box; transform-origin: center;
+  animation: smm-ping 2.6s var(--ease-out) infinite; }
+@keyframes smm-ping {
+  0% { transform: scale(1); opacity: 0.7; }
+  80%, 100% { transform: scale(1.6); opacity: 0; }
+}
+/* A shared funder: a small diamond, its lines drawn after the bubbles. */
+.smm-fnode { cursor: help; transition: opacity var(--dur-fast) var(--ease-out); }
+.smm-fnode rect { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
+.smm-fnode:hover rect { stroke: var(--accent); }
+.smm-link { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 1; stroke-dashoffset: 1;
+  animation: smm-draw 640ms var(--ease-out) forwards;
+  animation-delay: calc(320ms + var(--i, 0) * 30ms);
+  transition: opacity var(--dur-fast) var(--ease-out), stroke var(--dur-fast) var(--ease-out); }
+@keyframes smm-draw { to { stroke-dashoffset: 0; } }
+.smm-link[data-lit] { stroke: var(--accent); stroke-width: 2; }
+.smm-link[data-dim] { opacity: 0.12; }
+
+/* The card over a bubble: inside the figure (not a scroll box), placed
+   above or below the bubble so it never covers it. */
+.smm-card { position: absolute; z-index: var(--z-popover); padding: var(--sp-3) var(--sp-4);
+  background: var(--raise); border: 1px solid var(--line-strong); border-radius: var(--r-pop);
+  box-shadow: var(--shadow-pop); animation: smm-card-in var(--dur-fast) var(--ease-out); }
+@keyframes smm-card-in { from { opacity: 0; } }
+.smm-card-head { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.smm-card-head > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.smm-card-rows { margin: var(--sp-3) 0 0; display: grid; gap: 5px; }
+.smm-card-rows > div { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: var(--sp-2);
+  align-items: baseline; font-size: var(--fs-sm); }
+.smm-card-rows dt { color: var(--muted); }
+.smm-card-rows dd { margin: 0; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
+.smm-card-rows .smm-pnl { align-items: flex-start; text-align: left; }
+.smm-card-why { margin: var(--sp-2) 0 0; font-size: var(--fs-xs); color: var(--muted); }
+.smm-card-open { display: inline-block; margin-top: var(--sp-2); font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold); }
+
+.smm-legend { list-style: none; margin: var(--sp-3) 0 0; padding: 0; display: flex; flex-wrap: wrap;
+  gap: var(--sp-1h) var(--sp-4); font-size: var(--fs-xs); color: var(--muted); }
+.smm-legend > li { display: inline-flex; align-items: center; gap: 6px; }
+.lg-ring { display: inline-block; width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid var(--hue, var(--dim)); }
+.lg-ring.dotted { border-style: dotted; }
+.lg-ring.dashed { border-style: dashed; }
+.lg-funder { display: inline-block; width: 9px; height: 9px; border-radius: 2px;
+  border: 1.5px solid var(--muted); transform: rotate(45deg); }
+.lg-ping { display: inline-block; width: 12px; height: 12px; border-radius: 50%;
+  border: 2px solid var(--up); }
+
+.smm-listcol { display: flex; flex-direction: column; }
+.smm-list-title { margin: 0 0 var(--sp-2); font-size: var(--fs-base); font-weight: var(--fw-semibold);
+  color: var(--text); }
+.smm-list-title > .muted { font-weight: var(--fw-regular); font-size: var(--fs-sm); }
+.smm-list { list-style: none; margin: 0; padding: 0; max-height: 520px; overflow-y: auto;
+  border: 1px solid var(--line-soft); border-radius: var(--r-md); }
+.smm-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto;
+  grid-template-areas: "glyph who pnl" "glyph line line"; column-gap: var(--sp-3); row-gap: 5px;
+  align-items: center; padding: var(--sp-2) var(--sp-3); border-top: 1px solid var(--line-soft);
+  transition: background-color var(--dur-fast) var(--ease-out); }
+.smm-row:first-child { border-top: 0; }
+.smm-row:hover, .smm-row[data-focus] { background-color: var(--selected); }
+.smm-glyph { display: block; width: 30px; height: 30px; flex: none; overflow: visible; }
+.smm-row > .smm-glyph { grid-area: glyph; }
+.smm-who { grid-area: who; display: flex; flex-wrap: wrap; align-items: center; gap: 4px var(--sp-2);
+  min-width: 0; }
+.smm-row > .smm-pnl { grid-area: pnl; }
+.smm-line { grid-area: line; display: flex; flex-wrap: wrap; align-items: center;
+  gap: 4px var(--sp-3); min-width: 0; font-size: var(--fs-sm); color: var(--dim); }
+.smm-tags { display: inline-flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.smm-pnl { display: flex; flex-direction: column; align-items: flex-end; text-align: right; min-width: 0; }
+.smm-pnl > b { font-family: var(--font-mono); font-size: var(--fs-md); font-weight: var(--fw-bold);
+  color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.smm-pnl > b.up { color: var(--up); }
+.smm-pnl > b.down { color: var(--down); }
+.smm-pnl > b.muted { color: var(--muted); }
+.smm-pnl > small { font-size: var(--fs-xs); color: var(--muted); max-width: 26ch;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.smm-move { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; min-width: 0;
+  font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.smm-move.muted { font-family: var(--font); }
+.smm-cap { color: var(--dim); white-space: nowrap; }
+.smm-arrow { color: var(--muted); }
+.smm-move > .smm-x { font-weight: var(--fw-bold); color: var(--text); white-space: nowrap; }
+.smm-st { display: inline-flex; align-items: center; min-height: 20px; padding: 0 8px;
+  border-radius: var(--r-sm); background: var(--panel-2); color: var(--dim);
+  font-family: var(--font); font-size: var(--fs-xs); font-weight: var(--fw-semibold); white-space: nowrap; }
+.smm-st[data-status="holding"] { background: var(--ok-soft); color: var(--ok); }
+.smm-st[data-status="trimmed"] { background: var(--warn-soft); color: var(--warn); }
+.smm-st[data-status="exited"], .smm-st[data-status="moved_out"] { color: var(--muted); }
+.smm-st[data-status="bought"], .smm-st[data-status="held_at_scan"] {
+  background: transparent; border: 1px dashed var(--line-strong); }
+.smm-new { display: inline-flex; align-items: center; padding: 0 6px; border-radius: var(--r-pill);
+  border: 1px solid currentColor; color: var(--up); font-size: var(--fs-tag);
+  font-weight: var(--fw-bold); text-transform: uppercase; letter-spacing: var(--ls-tag); line-height: 16px; }
+
+.smm-foot { display: flex; flex-direction: column; gap: 4px; margin-top: var(--sp-4);
+  padding-top: var(--sp-3); border-top: 1px solid var(--line-soft); }
+.smm-foot-line { margin: 0; font-size: var(--fs-xs); color: var(--dim); }
+.smm-foot-line.muted { color: var(--muted); }
+
+@container page (max-width: 1080px) {
+  .smm-grid { grid-template-columns: minmax(0, 1fr); }
+  .smm-list { max-height: none; }
+}
+@container page (max-width: 640px) {
+  .smm-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .smm-fig:nth-child(3) { border-left: 0; }
+  .smm-fig:nth-child(n+3) { border-top: 1px solid var(--line-soft); }
+  .smm-fig { padding: var(--sp-2) var(--sp-3); }
+  .smm-fig > b { font-size: var(--fs-xl); }
+  .smm-title { font-size: var(--fs-xl); }
+  .smm-row { grid-template-columns: 26px minmax(0, 1fr) auto; column-gap: var(--sp-2);
+    padding: var(--sp-2); }
+  .smm-glyph { width: 26px; height: 26px; }
+  .smm-card-rows > div { grid-template-columns: 78px minmax(0, 1fr); }
+}

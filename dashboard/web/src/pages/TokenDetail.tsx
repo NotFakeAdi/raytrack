@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { LineChart } from "../lib/charts";
 import { TrackingPanel, type TrackingState } from "../components/TrackingPanel";
 import { TokenWallets } from "../components/TokenWallets";
+import SmartMoneyMap from "../components/SmartMoneyMap";
 import {
   ConsensusPanel, EarlyCohortsPanel, type Consensus, type EarlyCohorts,
 } from "../components/TokenIntelPanels";
@@ -584,6 +585,15 @@ export default function TokenDetail() {
                 measured and not who did it.
               </NoticeBlock>
             )}
+
+            {/* THE CENTREPIECE (the next-level plan, 2026-10-21): who that
+                matters is in this token -- good, tracked and dormant
+                wallets as a bubble map linked by shared funders, beside
+                the list of them, entry -> now and what each still holds.
+                Its own read and clock (`services/token_map.py`, cached
+                per token on the server), so the page's 30-second detail
+                read is untouched. */}
+            <SmartMoneyMap chain={d.chain} token={d.token} symbol={sym} />
             {/* NOTHING MEASURED AT ANY MOMENT is ONE state, not six tiles
                 each saying NOT MEASURED (the redesign override: "remove
                 ... excessive labels"). The finding the tiles carried --

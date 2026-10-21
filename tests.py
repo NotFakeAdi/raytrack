@@ -87742,6 +87742,278 @@ def test_review_watchlist_the_active_watches_hint_can_say_none():
           (False, True, True, True))
 
 
+def _map_seed(now: int) -> dict:
+    """A token with every kind of wallet the smart-money map draws, written
+    through the real writers (trades, roster, dormancy, funding, kinds, a
+    holder scan). The caller sandboxes `personal` first."""
+    import personal
+    from data import registry, repo
+    from data.models import Trade
+    from intel import funder_kind as FK
+    from services import scan_diff
+    T = "MapTok" + "t" * 38
+    W = {k: f"Map{k}" + k[0].lower() * (41 - len(k)) for k in
+         ("Good", "Buyer", "Dorm", "Xother", "Holder")}
+    F1, F3 = "MapFundA" + "a" * 36, "MapFundC" + "c" * 36
+    BINANCE = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
+    repo.upsert_token("solana", T, symbol="MAPT")
+    repo.snapshot_token("solana", T, price_usd=3.0, mcap_usd=3_000_000.0,
+                        source="geckoterminal")
+    n = [0]
+
+    def tr(w, side, usd, qty, ts):
+        n[0] += 1
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"map{n[0]}", wallet=w,
+                                token=T, side=side, qty=qty, usd=usd,
+                                price_usd=(usd / qty) if usd else None,
+                                ts=ts, source="webhook"))
+    # Good + tracked: two buys at $1, a quarter sold at $3 -> trimmed 25%.
+    tr(W["Good"], "buy", 100.0, 100.0, now - 3 * 86400)
+    tr(W["Good"], "buy", 100.0, 100.0, now - 2 * 86400)
+    tr(W["Good"], "sell", 150.0, 50.0, now - 86400)
+    # Good, alerted buys only: bought at $2, no exit is visible.
+    tr(W["Buyer"], "buy", 200.0, 100.0, now - 3600)
+    # Dormant + tracked: a buy, then a sale nobody priced -> exited, P&L unknown.
+    tr(W["Dorm"], "buy", 300.0, 300.0, now - 5 * 86400)
+    tr(W["Dorm"], "sell", None, 300.0, now - 4 * 86400)
+    # Nobody this map draws.
+    tr(W["Xother"], "buy", 900.0, 300.0, now - 600)
+    repo.roster_join("solana", W["Good"], now - 30 * 86400, "CONSISTENT", "r")
+    repo.roster_join("solana", W["Buyer"], now - 30 * 86400, "PROVEN", "r")
+    for w in (W["Dorm"], W["Holder"]):
+        registry.observe("solana", w, source="WATCH_ALERT", token="MapOld" + "o" * 38,
+                         alert_type="dormant", observed_at=now - 120 * 86400)
+    for w in (W["Good"], W["Dorm"]):
+        personal.add(-100, 1, w, None)
+        personal.set_state(-100, 1, w, tracking=True, alerts=True)
+    for i, (src, dst) in enumerate(((F1, "Good"), (F1, "Buyer"),
+                                    (BINANCE, "Good"), (BINANCE, "Dorm"),
+                                    (F3, "Buyer"), (F3, "Dorm"))):
+        repo.record_funding("solana", {"src": src, "dst": W[dst], "sig": f"mf{i}",
+                                       "asset": "SOL", "amount": 1.0,
+                                       "ts": now - 40 * 86400})
+    FK.save("solana", {F1: {"kind": FK.WALLET, "rule": "wallet", "fan_out": 2,
+                            "why": "no distributor evidence stored"}}, now=now)
+    scan_diff.capture({"holders": [{"owner": W["Holder"], "positionUsd": 5000.0,
+                                    "uiAmount": 1000.0, "labels": ["dormant_200d"]}],
+                       "market": {}, "stats": {}, "token": {"symbol": "MAPT"}},
+                      chat_id=-100, chain="solana", token=T)
+    return {"T": T, "W": W, "F1": F1, "F3": F3, "BINANCE": BINANCE}
+
+
+def test_owner_next_level_map_who_is_in_from_the_ledger_linked_only_by_wallet_funders():
+    """The owner's plan (2026-10-21, "do it all"): a SMART-MONEY MAP on the
+    token page -- "which good / tracked / dormant wallets hold it, entry vs
+    now, still holding or trimming, and a bubble map of wallets linked by a
+    shared funder". `services/token_map.build`, from stored rows only:
+      * only good-roster, tracked and dormant wallets are drawn;
+      * each book is the ONE ledger's on this token: trimmed is a QUANTITY
+        share, "holding" only where exits are visible -- alerted buys only
+        is "bought", its open P&L "if still held" -- and a sale nobody
+        priced is an UNKNOWN P&L with its why, never $0;
+      * a scan's holder RayTrack has no trade for is "held at scan";
+      * a link only through a funder whose STORED kind is a wallet: an
+        exchange and an unclassified funder are listed, never drawn;
+      * bounded reads, and nothing written."""
+    import time
+    from data import registry
+    from services import token_map
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    try:
+        now = int(time.time())
+        s = _map_seed(now)
+        W = s["W"]
+        token_map.forget()
+        with _pulse_counting() as c:
+            out = token_map.build("solana", s["T"], now=now)
+        rows = {r["wallet"]: r for r in out["wallets"]}
+        check("the map answers", out["ok"], True)
+        check("only good, tracked and dormant wallets are on it",
+              sorted(rows), sorted([W["Good"], W["Buyer"], W["Dorm"], W["Holder"]]))
+        check("each says every category it is in",
+              [rows[W[k]]["cats"] for k in ("Good", "Buyer", "Dorm", "Holder")],
+              [["good", "tracked"], ["good"], ["tracked", "dormant"], ["dormant"]])
+        g, b, d, h = (rows[W[k]] for k in ("Good", "Buyer", "Dorm", "Holder"))
+        check("trimmed is the quantity share sold, its exits visible",
+              (g["status"], g["sold_pct"], g["verified"], g["coverage"]),
+              ("trimmed", 25.0, True, "tracked"))
+        check("its P&L is the ledger's: realised plus the open bag",
+              (g["realised_usd"], g["unrealised_usd"], g["pnl_usd"], g["pnl_basis"]),
+              (100.0, 300.0, 400.0, "realised + open"))
+        check("entry vs now, and what its sales fetched, as price ratios",
+              (g["x_now"], g["x_exit"]), (3.0, 3.0))
+        check("alerted buys only: bought, never 'holding', valued if still held",
+              (b["status"], b["verified"], b["pnl_basis"], b["x_now"]),
+              ("bought", False, "if still held", 1.5))
+        check("a sale nobody priced: exited, its P&L unknown with why -- never $0",
+              (d["status"], d["pnl_usd"], bool(d["pnl_why"])), ("exited", None, True))
+        check("a holder with no recorded trade is the scan's",
+              (h["status"], h["size_usd"], h["size_basis"]),
+              ("held_at_scan", 5000.0, "at the scan"))
+        f = {x["address"]: x for x in out["funders"]}
+        check("a shared funder stored as a wallet links its wallets",
+              (f[s["F1"]]["counted"], f[s["F1"]]["wallets"], g["funders"], b["funders"]),
+              (True, sorted([W["Good"], W["Buyer"]]), [s["F1"]], [s["F1"]]))
+        check("an exchange and an unclassified funder are listed, never drawn",
+              ((f[s["BINANCE"]]["kind"], f[s["BINANCE"]]["counted"]),
+               (f[s["F3"]]["kind"], f[s["F3"]]["counted"]), d["funders"]),
+              (("EXCHANGE", False), (None, False), []))
+        check("the counts and what was checked travel with it",
+              (out["counts"]["good"], out["counts"]["tracked"], out["counts"]["dormant"],
+               out["checked"]["traders"], out["checked"]["holders"], out["unread"]),
+              (2, 2, 2, 4, 1, []))
+        # 21 measured: traders, the scan, the roster (traders + holders),
+        # tracked, the six dormant sources, this token's trades, the market
+        # (3), symbols, transfers out, coverage (2), funding, stored kinds.
+        check("a bounded number of store reads, and no write",
+              (c["n"] <= 22, [q for q in c["sql"]
+                              if q.split()[0].upper() in ("INSERT", "UPDATE", "DELETE")]),
+              (True, []))
+        real = registry.dormant_among
+        registry.dormant_among = lambda *a, **k: None
+        try:
+            bad = token_map.build("solana", s["T"], now=now)
+        finally:
+            registry.dormant_among = real
+        check("an unread dormant record is SAID, and never decides who is out",
+              (bad["unread"], sorted(r["wallet"] for r in bad["wallets"])),
+              (["the dormant record"], sorted([W["Good"], W["Buyer"], W["Dorm"]])))
+    finally:
+        _personal_restore(saved)
+        token_map.forget()
+
+
+@_restores_admin_env
+def test_owner_next_level_map_route_builds_off_the_loop_once_per_ttl():
+    """GET /admin/api/tokens/{chain}/{token}/smart-money: built in a worker
+    thread (`asyncio.to_thread(token_map.get, ...)`), cached per token, a
+    second caller during a build waits for THAT build, never a provider
+    call, and the Bearer header is the only way in."""
+    import inspect
+    import threading
+    import time
+    from dashboard import api as dapi
+    from dashboard import routes_map
+    from services import token_map
+    client, hd = _admin_client("map.db")
+    personal, saved = _personal_sandbox()
+    try:
+        now = int(time.time())
+        s = _map_seed(now)
+        token_map.forget()
+        path = f"/admin/api/tokens/solana/{s['T']}/smart-money"
+        builds = []
+        real = token_map.build
+
+        def counted(*a, **k):
+            builds.append(a)
+            return real(*a, **k)
+        token_map.build = counted
+        # The NETWORK transports refuse (the test client has its own): a
+        # provider call anywhere in the build would fail it.
+        import httpx
+        sent = (httpx.HTTPTransport.handle_request,
+                httpx.AsyncHTTPTransport.handle_async_request)
+        net = []
+
+        def no_net(*a, **k):
+            net.append(1)
+            raise AssertionError("a provider was called")
+        httpx.HTTPTransport.handle_request = no_net
+        httpx.AsyncHTTPTransport.handle_async_request = no_net
+        try:
+            r1 = client.get(path, headers=hd)
+            client.get(path, headers=hd)
+        finally:
+            (httpx.HTTPTransport.handle_request,
+             httpx.AsyncHTTPTransport.handle_async_request) = sent
+            token_map.build = real
+        check("no provider was called", net, [])
+        check("the route answers the map, with no provider call",
+              (r1.status_code, r1.json()["ok"], len(r1.json()["wallets"])), (200, True, 4))
+        check("a second read inside the TTL is the cached build", len(builds), 1)
+        check("it is on the admin API (one include line)",
+              "routes_map import router as _map_router" in inspect.getsource(dapi), True)
+        check("the GET builds in a worker thread, never on the event loop",
+              "await asyncio.to_thread(token_map.get" in
+              inspect.getsource(routes_map.token_smart_money), True)
+        check("the Bearer header is the only way in",
+              (client.get(path).status_code,
+               client.get(path + "?token=finalize-token").status_code), (401, 401))
+        # Two callers at once: one build, the second waits for it.
+        token_map.forget()
+        calls = []
+
+        def slow(*a, **k):
+            calls.append(1)
+            time.sleep(0.3)
+            return {"ok": True, "wallets": []}
+        token_map.build = slow
+        try:
+            got = []
+            ts = [threading.Thread(target=lambda: got.append(token_map.get("solana", s["T"])))
+                  for _ in range(3)]
+            for t in ts:
+                t.start()
+            for t in ts:
+                t.join()
+        finally:
+            token_map.build = real
+        check("concurrent readers share ONE build", (len(calls), len(got)), (1, 3))
+    finally:
+        _personal_restore(saved)
+        token_map.forget()
+
+
+def test_owner_next_level_map_is_the_token_pages_centrepiece():
+    """The map is the token page's centrepiece -- straight under the hero,
+    before the market tiles and the tabs -- drawn from its OWN read (the
+    page's 30-second detail read untouched), as an SVG bubble map written
+    here (no dependency), laid out deterministically (a minute's refresh
+    never reshuffles it), in the token set's category hues, with its motion
+    under the reduced-motion guard."""
+    import re
+    web = "dashboard/web/src"
+    td = _tsx_code(f"{web}/pages/TokenDetail.tsx")
+    smm = _tsx_code(f"{web}/components/SmartMoneyMap.tsx")
+    bm = _tsx_code(f"{web}/lib/bubblemap.ts")
+    css = _css_code()
+    at = td.find("<SmartMoneyMap")
+    check("the token page draws the map under the hero, before the market and tabs",
+          (at > td.find('className="card td-hero"') > 0,
+           0 < at < td.find("<MarketRow"), at < td.find("<Segmented value={tab}")),
+          (True, True, True))
+    check("from its own read of the smart-money route, on its own clock",
+          ("useLive<MapPayload>(`/tokens/${chain}/${token}/smart-money`" in smm,
+           "interval: MAP_INTERVAL_S" in smm), (True, True))
+    check("an SVG drawn here, laid out by a seeded layout (no Math.random)",
+          ("<svg" in smm, "Math.random" in bm, "hash01" in bm), (True, False, True))
+    pkg = open("dashboard/web/package.json", encoding="utf-8").read()
+    check("no graph library was added", any(x in pkg for x in ("d3", "force-graph",
+                                                                  "vis-network", "cytoscape")),
+          False)
+    block = css[css.find(".card.smm {"):]
+    check("category hues are the token set's (good = smart, tracked = accent, "
+          "dormant = dormant), as outlines",
+          (".smm .cat-good { --hue: var(--smart); }" in block,
+           ".smm .cat-tracked { --hue: var(--accent); }" in block,
+           ".smm .cat-dormant { --hue: var(--dormant); }" in block,
+           "stroke: var(--hue" in block), (True, True, True, True))
+    check("no literal colour in the map's rules",
+          re.findall(r"(?<![\w-])#[0-9a-fA-F]{3,8}\b|rgba?\(", block), [])
+    check("its motion is keyframes the global reduced-motion guard stills",
+          all(k in block for k in ("@keyframes smm-pop", "@keyframes smm-ping",
+                                   "@keyframes smm-draw")), True)
+    check("an unknown figure is a dash with its why, never 0: a row's P&L, "
+          "and the strip's total when nothing is priced",
+          ('w.pnl_why ?? "not priced"' in smm,
+           "const total = priced.length ? priced.reduce" in smm,
+           ': null;\n  const ifHeld' in smm), (True, True, True))
+    check("a shared funder is never called common ownership",
+          "shared funding is not common ownership" in smm, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

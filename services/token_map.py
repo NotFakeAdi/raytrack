@@ -359,7 +359,8 @@ def _row(w: str, cats: list, b: dict | None, cov: str | None,
         # the scan read is all there is, said as the scan's.
         row.update(status=AT_SCAN, coverage="scan",
                    status_why="held at the newest holder scan -- RayTrack "
-                              "recorded no trade of it in this token")
+                              "recorded no trade of it in this token",
+                   pnl_why="no trade recorded here")
         if row["scan_usd"] is not None:
             row.update(size_usd=row["scan_usd"], size_basis="at the scan")
         row["last_ts"] = scan_ts

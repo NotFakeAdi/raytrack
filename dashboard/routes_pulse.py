@@ -55,10 +55,13 @@ async def pulse_page(cat: str = "all", limit: int = Query(100, ge=1, le=200),
 
 @router.get("/pulse/stream")
 async def pulse_stream(request: Request, after: int | None = None,
+                       boot: int | None = None,
                        authorization: str | None = Header(default=None)):
     """Live events as newline-delimited JSON, until the stream recycles.
-    A 429 past `STREAM_MAX` open streams: the page then keeps its slow
-    refresh and says it is not live."""
+    `boot` is the process the page's `after` came from: ids restart with
+    every process, so an `after` from another boot is ignored. A 429 past
+    `STREAM_MAX` open streams: the page then keeps its slow refresh and
+    says it is not live."""
     _auth(authorization)
     if not pulse.capacity():
         raise HTTPException(status_code=429,
@@ -68,7 +71,7 @@ async def pulse_stream(request: Request, after: int | None = None,
         return await request.is_disconnected()
 
     return StreamingResponse(
-        pulse.stream(after, is_gone=gone),
+        pulse.stream(after, boot=boot, is_gone=gone),
         media_type="application/x-ndjson",
         # `Content-Encoding: identity` keeps app.py's GZipMiddleware out:
         # it buffers a streamed body inside its compressor, so a beat or an

@@ -3612,22 +3612,15 @@ def watch_alert(hit: dict) -> str:
     """
     addr = hit.get("owner") or hit.get("address")
     chain = chains.chain_for(hit.get("mint") or addr, hit.get("chain"))
-    labels = list(hit.get("labels") or [])
     # A whale badge is a claim about money, so it stands exactly as long as the
-    # card can show money. Not "as long as the index answered": a wallet whose
-    # index lookup failed but which demonstrably holds $92k is a whale, and the
-    # card can say so and show the $92k. What it may not do is wear the badge
-    # over a row that says nothing is known.
+    # card can show money (`hit_tiers`, below).
     read = _worth.reading(hit, hit.get("position"), hit.get("symbol"))
-    if "whale" in labels and not _worth.is_whale(hit, hit.get("position")):
-        labels.remove("whale")
-        if not labels:
-            labels = ["buyer"]
     # The WHO follows the EVIDENCE, not the label: a dormant label whose
     # historical check says the gap is ordinary FOR THIS WALLET must not say
-    # dormant. The alert still fires and the judge is untouched.
+    # dormant. The alert still fires and the judge is untouched. ONE rule
+    # (`hit_tiers`), read by the dashboard's Pulse too.
     intel = hit.get("intel") or {}
-    tiers = _reclassify(_badges(labels), intel)
+    tiers = hit_tiers(hit, topup=False)
     verdict = intel.get("verdict") or None
     shown = read["kind"] in ("exact", "floor")
     phrase = cardkit.subject(badges=tiers, verdict_word=_good_word(verdict),
@@ -3724,17 +3717,9 @@ def watch_dca(hit: dict) -> str:
     chain = chains.chain_for(hit.get("mint") or hit.get("owner"), hit.get("chain"))
     addr = hit.get("owner")
     # The badge is a claim about money, gated exactly as on the first-buy
-    # card: the first buy's "whale" label rode into every top-up unchecked.
-    labels = list(hit.get("labels") or [])
-    if "whale" in labels and not _worth.is_whale(hit, hit.get("position")):
-        labels.remove("whale")
-    # The WHO follows the first buy's own dormancy check (`ai.enrich` hands
-    # it in as `first_buy_dormancy`): a parent card reclassified to Re-entry
-    # was followed, in the same thread, by "Dormant wallet". Not `dormancy`:
-    # a top-up has no gap of its own, and that key is the 💤 line's.
-    tiers = _reclassify(_badges(labels),
-                        {"dormancy": intel.get("first_buy_dormancy")}) \
-        or ["NOTABLE"]
+    # card, and the WHO follows the first buy's own dormancy check -- both
+    # in `hit_tiers` (the ONE rule; the Pulse reads it too).
+    tiers = hit_tiers(hit, topup=True)
     verdict = intel.get("verdict") or None
     holds, shown = _holds_row(hit, intel)
     phrase = cardkit.subject(badges=tiers, verdict_word=_good_word(verdict),
@@ -4573,6 +4558,48 @@ def _reclassify(tiers: list[str], intel: dict) -> list[str]:
         return tiers
     swapped = [head if t.upper() in _DORMANT_BADGES else t for t in tiers]
     return swapped or [head]
+
+
+def who_tiers(labels, *, whale_ok: bool, dormancy: dict | None,
+              topup: bool) -> list[str]:
+    """THE badges a watch card's WHO wears, from the judge's labels, whether
+    the card can stand behind a whale's money, and the dormancy check the
+    card reads. ONE rule for the first-buy card, the top-up card and the
+    dashboard's Pulse: the Pulse decided "Dormant wallet woke" from the raw
+    labels while the card for the same hit said Re-entry, and a top-up note
+    (carrying the first buy's labels) woke the same wallet twice.
+
+    A whale badge is a claim about money, so it stands exactly as long as
+    the card can show money -- not "as long as the index answered": a wallet
+    whose index lookup failed but which demonstrably holds $92k is a whale.
+    Withdrawn from a first buy with nothing left, something still names the
+    alert (BUYER); a top-up with nothing left is NOTABLE."""
+    labels = list(labels or [])
+    if "whale" in labels and not whale_ok:
+        labels.remove("whale")
+        if not labels and not topup:
+            labels = ["buyer"]
+    tiers = _reclassify(_badges(labels), {"dormancy": dormancy})
+    return (tiers or ["NOTABLE"]) if topup else tiers
+
+
+def hit_tiers(hit: dict, *, topup: bool | None = None) -> list[str]:
+    """`who_tiers` for a judged hit, from exactly what its card is drawn
+    from (`hit["intel"]` is the enrichment). A top-up (`kind` "dca", the
+    `alert_card` dispatch) follows the FIRST buy's own dormancy check
+    (`ai.enrich` hands it in as `first_buy_dormancy`): a parent card
+    reclassified to Re-entry was followed, in the same thread, by "Dormant
+    wallet". Not `dormancy`: a top-up has no gap of its own, and that key
+    is the 💤 line's."""
+    intel = hit.get("intel") or {}
+    if topup is None:
+        topup = hit.get("kind") == "dca"
+    labels = hit.get("labels") or []
+    whale_ok = ("whale" not in labels
+                or _worth.is_whale(hit, hit.get("position")))
+    return who_tiers(labels, whale_ok=whale_ok, topup=topup,
+                     dormancy=intel.get("first_buy_dormancy" if topup
+                                        else "dormancy"))
 
 
 # ---------------------------------------------------------------------------

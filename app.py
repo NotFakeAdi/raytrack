@@ -630,15 +630,18 @@ async def _warm_sol_price() -> None:
         print("[sol price]", type(e).__name__)
 
 
-def _pulse_watch(hit: dict) -> None:
+def _pulse_watch(hit: dict, intel: dict | None = None) -> None:
     """The dashboard's live feed (`services/pulse.py`) for a watch card
     Telegram ACCEPTED -- called on all three send paths right after
     `datarecord.watch_alert`, once per room; the feed keeps one event per
-    sighting. An O(1) append of the hit the card was drawn from: no read,
-    no await, never raises."""
+    sighting. An O(1) append of the hit the card was drawn from AND the
+    enrichment the card read (`intel`): the feed's dormant / whale words are
+    the card's own (`render.hit_tiers`) -- given the bare hit it called a
+    Re-entry "Dormant wallet woke" and woke a wallet again on its top-up.
+    No read, no await, never raises."""
     try:
         from services import pulse
-        pulse.watch_hit(hit)
+        pulse.watch_hit(hit, intel)
     except Exception:                                        # noqa: BLE001
         pass
 
@@ -656,13 +659,17 @@ def _pulse_crowd(conf: dict, tok: dict, now: int) -> None:
 
 def _crowd_record(conf: dict, tok: dict) -> dict:
     """The measured fields a confluence row stores: the combined USD (None
-    when nothing in it was priced -- never $0), the counts."""
+    when nothing in it was priced -- never $0), whether the card printed it
+    as "AT LEAST" (a member with some trades unpriced; the Pulse's replay
+    says the same), the counts."""
     return {"symbol": tok.get("symbol") or None,
             "usd": conf.get("combined_usd"),
             "detail": {"wallets": len(conf.get("wallets") or []),
                        "independent": conf.get("independent"),
                        "tier": conf.get("tier"), "trades": conf.get("trades"),
-                       "side": conf.get("side")}}
+                       "side": conf.get("side"),
+                       "usd_floor": any(m.get("unpriced")
+                                        for m in conf.get("wallets") or [])}}
 
 
 def _record_home_crowd(conf: dict, got: dict, mint: str, side: str,
@@ -2760,7 +2767,7 @@ async def followup_worker() -> None:
                                 note, chat_id=chat_id,
                                 message_id=(sent.get("result") or {}).get("message_id"),
                                 intel=extra)
-                            _pulse_watch(note)
+                            _pulse_watch(note, extra)
                     except Exception as e:
                         print("[watch note]", type(e).__name__, e)
         except asyncio.CancelledError:
@@ -3091,7 +3098,7 @@ async def base_sweep() -> None:
                         hit, chat_id=chat_id,
                         message_id=(sent.get("result") or {}).get("message_id"),
                         intel=extra)
-                    _pulse_watch(hit)
+                    _pulse_watch(hit, extra)
             except Exception as e:
                 print("[base send]", type(e).__name__, e)
 
@@ -3137,7 +3144,7 @@ async def watch_buys(tx: dict) -> None:
                         hit, chat_id=chat_id,
                         message_id=(sent.get("result") or {}).get("message_id"),
                         intel=extra)
-                    _pulse_watch(hit)
+                    _pulse_watch(hit, extra)
             except Exception as e:
                 print("[watch send]", type(e).__name__, e)
 

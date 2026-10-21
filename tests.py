@@ -31280,14 +31280,21 @@ def test_every_card_renderer_is_reachable_from_production():
     # CARD SYSTEM v3 (owner 2026-10-10) builds both alert cards with
     # `cardkit.card` from one helper per row. Each is asserted CALLED by the
     # card it belongs to, not merely present.
-    for fn in ("_reclassify", "_market_rows", "_got_row", "_worth_row",
+    for fn in ("hit_tiers", "_market_rows", "_got_row", "_worth_row",
                "_why_line", "_record_row", "_watch_meta", "cardkit.card",
                "cardkit.who", "cardkit.ca"):
         check(f"{fn} is used by the first-buy card", f"{fn}(" in watch_alert,
               True)
-    for fn in ("_market_rows", "_holds_row", "_buys_row", "_why_line",
-               "_record_row", "_watch_meta", "cardkit.card", "cardkit.ca"):
+    for fn in ("hit_tiers", "_market_rows", "_holds_row", "_buys_row",
+               "_why_line", "_record_row", "_watch_meta", "cardkit.card",
+               "cardkit.ca"):
         check(f"{fn} is used by the top-up card", f"{fn}(" in watch_dca, True)
+    # The WHO badges moved into ONE rule both cards (and the Pulse) read.
+    who = inspect.getsource(render.who_tiers)
+    check("the badge rule reclassifies dormancy and gates the whale",
+          ("_reclassify(" in who, "who_tiers(" in inspect.getsource(
+              render.hit_tiers), "_worth.is_whale(" in inspect.getsource(
+              render.hit_tiers)), (True, True, True))
     check("the worth row is the one worth statement",
           ("_history_bits(" in inspect.getsource(render._worth_row),
            "worth_line(" in inspect.getsource(render._worth_row)), (True, True))

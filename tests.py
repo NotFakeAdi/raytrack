@@ -82912,8 +82912,9 @@ def test_owner_buy_more_with_a_category_note_keeps_the_trade_contract():
 
 
 def test_owner_potential_verdict_is_honest_on_thin_history():
-    """`services/wallet_potential.potential` -- ONE pure function, both
-    alert paths: Good wallets (or a member under the rule) first, then a
+    """`services/wallet_potential.potential` -- ONE pure function (its one
+    caller today is the tracked buy card; the watch cards are not tiered,
+    review 2026-10-21): Good wallets (or a member under the rule) first, then a
     veto ON THE RECORD (never the "not yet" one), worth watching by the
     roster's own rule, thin history as "Too early to judge" with what IS
     stored, else the record's own word. Never good or bad from thin data

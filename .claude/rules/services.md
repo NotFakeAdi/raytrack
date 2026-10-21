@@ -54,6 +54,18 @@ of what it put in" about a wallet that sold most of a position after the token
 tripled — that figure is a return, not a share. `tracking_service` computes it
 the same way for the same reason.
 
+**A follow-up never re-tells a buy (the $Dacity "ADDED" cards, 2026-10-21:
+"looks like it's not reading the right buys").** `observe` judges the add
+on the buys the room was NOT already told (`_told`): none when a LATER card
+about the same wallet on the same token reached the same room (every top-up
+is its own card; it and its follow-ups carry the story on), else only trades
+STORED (`observed_ts`) after this alert's last SENT checkpoint -- a 24h
+re-sent the 1h's "ADDED" for the same buys. The figure stays the whole
+since the alert (what the stored trades add up to); buys nobody priced make
+it "AT LEAST" with "N unpriced" on the Buys row (`unpriced_buys`). Sells are
+still judged on the whole (an EXITED is re-sent at 24h -- not yet fixed).
+`test_owner_dacity_added_*`.
+
 **And nothing is sent to a room that did not ask.** `due()` joins `tracking`;
 `observe()` does not. That split is the whole of the change made on
 2026-09-09: every checkpoint is still recorded for every alert, so the history

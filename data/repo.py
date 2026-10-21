@@ -220,19 +220,25 @@ def record_trade(trade, **extra) -> int:
     whenever a cursor write loses a race.
     """
     _trade_chain(trade, "record_trade")
-    cols = [k for k in TRADE_EXTRAS if extra.get(k) is not None]
-    tail = "".join(f",{c}" for c in cols)
-    marks = "".join(",?" for _ in cols)
     # affected(), not execute(): 1 means this trade is NEW and 0 means it was
     # already stored. Callers fold a trade into a position only when it is new,
     # so the difference is the difference between a correct position and one
     # that counts a redelivered webhook twice.
+    return engine.affected(*_trade_insert(trade, extra))
+
+
+def _trade_insert(trade, extra: dict) -> tuple[str, tuple]:
+    """The one INSERT a trade is stored with: `record_trade` runs it alone,
+    `record_trades` runs several in one transaction."""
+    cols = [k for k in TRADE_EXTRAS if extra.get(k) is not None]
+    tail = "".join(f",{c}" for c in cols)
+    marks = "".join(",?" for _ in cols)
     # `observed_ts` is stamped HERE and only here. DO NOTHING on conflict
     # means a redelivered webhook cannot move it forward, so it is genuinely
     # when this bot FIRST stored the trade -- which is the boundary a
     # backtest needs and `ts` cannot give, because the history backfill
     # writes months-old trades today.
-    return engine.affected(
+    return (
         f"INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,price_usd,"
         f"quote_symbol,ts,venue,source,observed_ts{tail}) "
         f"VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?{marks}) "
@@ -241,6 +247,33 @@ def record_trade(trade, **extra) -> int:
          trade.qty, trade.usd, trade.price_usd, trade.quote_symbol,
          trade.ts, trade.venue, trade.source, _now(),
          *[extra[c] for c in cols]))
+
+
+@safe(None)
+def record_trades(trades, **extra) -> list[bool] | None:
+    """Several trades, idempotently, in ONE transaction: which were new.
+
+    A top-up's clips (`data.record._clip_trades`). The note is sent from
+    the webhook's own judge as well as the sweep, so its write must cost
+    what the one summed row it replaces cost -- one commit -- however many
+    swaps the window held. None when the store refused (nothing written:
+    the transaction is rolled back whole)."""
+    stmts = []
+    for t in trades:
+        _trade_chain(t, "record_trades")
+        stmts.append(_trade_insert(t, extra))
+    if not stmts:
+        return []
+    with engine.cursor(write=True) as cur:
+        if cur is None:
+            return None
+        new = []
+        for sql, params in stmts:
+            cur.execute(engine._q(sql), params)
+            n = cur.rowcount
+            # sqlite3's -1 ("cannot count") is one row, as in `affected`.
+            new.append(bool(n if n is not None and n >= 0 else 1))
+        return new
 
 
 @safe(0)
@@ -500,6 +533,41 @@ def ingest_trade(trade, **extra) -> int:
                 # cost us the row we just wrote.
                 print("[on_trade]", type(e).__name__, str(e)[:120])
     return n
+
+
+@safe(0)
+def ingest_trades(trades, **extra) -> int:
+    """`ingest_trade` for several trades of ONE (chain, wallet, token) --
+    a top-up's clips -- with the position rebuilt once, not once per row.
+
+    Each row is recorded idempotently on its own key; the position is
+    rebuilt from all its trades when any row was new; `on_trade` sees each
+    NEW trade once, in time order, as `ingest_trade` would have shown it.
+    Returns how many rows were new."""
+    trades = sorted(trades or [], key=lambda t: int(t.ts or 0))
+    if not trades:
+        return 0
+    new = record_trades(trades, **extra)
+    if not new:
+        return 0
+    fresh = [t for t, n in zip(trades, new) if n]
+    # One rebuild per position from ALL its trades -- what `ingest_trade`'s
+    # fold reaches one row at a time. Where the rebuild cannot run, the
+    # fallback folds each new sized trade, as `ingest_trade` would have.
+    for key in dict.fromkeys((t.chain, t.wallet, t.token)
+                             for t in fresh if t.qty):
+        if not rebuild_position(*key):
+            for t in fresh:
+                if t.qty and (t.chain, t.wallet, t.token) == key:
+                    apply_trade_to_position(t)
+    if on_trade is not None:
+        for t in fresh:
+            try:
+                on_trade(t, market=_hook_market(extra, t),
+                         tags=extra.get("tags"))
+            except Exception as e:                           # noqa: BLE001
+                print("[on_trade]", type(e).__name__, str(e)[:120])
+    return len(fresh)
 
 
 def _rebuild_position(chain, wallet, token, now=None) -> None:

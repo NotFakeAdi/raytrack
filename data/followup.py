@@ -60,7 +60,7 @@ def observe(alert_id: int, horizon: str) -> dict | None:
     """
     a = engine.one(
         "SELECT id, chain, token, symbol, triggered_at, trigger_price, "
-        "trigger_mcap FROM alerts WHERE id=?", (alert_id,))
+        "trigger_mcap, chat_id FROM alerts WHERE id=?", (alert_id,))
     if not a:
         return None
     w = engine.one(
@@ -75,12 +75,31 @@ def observe(alert_id: int, horizon: str) -> dict | None:
     # Everything this wallet did with this token AFTER the alert. Trades are
     # what the bot recorded; nothing is fetched.
     rows = engine.query(
-        "SELECT side, qty, usd, ts FROM trades WHERE chain=? AND wallet=? "
-        "AND token=? AND ts>? ORDER BY ts", (chain, wallet, token, since))
+        "SELECT side, qty, usd, ts, observed_ts FROM trades WHERE chain=? "
+        "AND wallet=? AND token=? AND ts>? ORDER BY ts",
+        (chain, wallet, token, since))
     buys = [r for r in rows if r["side"] == "buy"]
     sells = [r for r in rows if r["side"] == "sell"]
     added = sum(float(r["usd"] or 0) for r in buys) or None
     sold = sum(float(r["usd"] or 0) for r in sells) or None
+    # A buy nobody priced adds nothing to `added`, which makes it a FLOOR:
+    # "ADDED $5.0k · Buys 3" over two priced buys and an unpriced one read
+    # as the whole of three ($Dacity, 2026-10-21). Counted, so the card can
+    # say "at least". A stored 0 is the same unknown (no writer prices a
+    # buy at nothing on purpose).
+    unpriced_buys = sum(1 for r in buys if not r["usd"])
+
+    # What the room has ALREADY been told, so a checkpoint is sent for news
+    # and never re-counts it ($Dacity: "ADDED $12.5k" then "ADDED $10.0k"
+    # for one wallet). Two ways a buy was told: a later card about this
+    # wallet on this token reached this room (every top-up is its own card,
+    # and its own follow-ups take the story on from there), or an earlier
+    # checkpoint of THIS alert was sent and the buy was stored before it.
+    told = _told(alert_id, a, wallet)
+    new_buys = ([] if told["newer_card"] else
+                [r for r in buys if told["sent_at"] is None
+                 or int(r.get("observed_ts") or 0) > told["sent_at"]])
+    added_new = sum(float(r["usd"] or 0) for r in new_buys) or None
 
     # How much it held going in, so a share can be a share. Read before the
     # arithmetic that uses it -- @safe would have swallowed the NameError and
@@ -116,13 +135,22 @@ def observe(alert_id: int, horizon: str) -> dict | None:
         "symbol": a.get("symbol"),
         "buys_since": len(buys),
         "sells_since": len(sells),
+        # How many of `buys_since` nobody priced: `added_usd` is then a
+        # floor, and the card says "at least".
+        "unpriced_buys": unpriced_buys,
+        # The buys this checkpoint may send as news (see `_told`).
+        "new_buys": len(new_buys),
+        "newer_card": told["newer_card"],
         "closed": bool(pos and pos.get("closed_ts")),
         "realised_usd": (pos or {}).get("realised_usd"),
         # A share of the position, by quantity. None when either side was
         # unpriced or unsized -- never estimated from dollars.
         "sold_share_pct": round(sold_share, 1) if sold_share is not None else None,
     }
-    sig = significant(state, added, sold, entry, sold_share)
+    # Judged on the buys the room has NOT been told; `added_usd` stays the
+    # whole since the alert -- what the card prints beside "since the
+    # alert", and what the stored trades add up to.
+    sig = significant(state, added_new, sold, entry, sold_share)
 
     engine.execute(
         "INSERT INTO alert_followups(alert_id,horizon,chain,token,wallet,"
@@ -140,6 +168,43 @@ def observe(alert_id: int, horizon: str) -> dict | None:
             "state": state, "basis": basis, "added_usd": added,
             "sold_usd": sold, "entry_usd": entry, "market_pct": market_pct,
             "significant": sig, **detail}
+
+
+def _told(alert_id: int, a: dict, wallet: str) -> dict:
+    """What this alert's room was already told about the wallet's buys.
+
+    `sent_at`: when the latest checkpoint of THIS alert that was SENT was
+    observed -- a buy stored before it (`trades.observed_ts`) was counted
+    in that message. A 24h checkpoint re-sent the 1h one's "ADDED" for the
+    same buys, as if the wallet had bought again.
+
+    `newer_card`: a later alert about the same wallet on the same token
+    went to the same room. Every top-up the watch sees is a card of its
+    own ("ADD $5.0k"), and that card and its own follow-ups carry the
+    wallet's buys from there; this alert's follow-up counting them too is
+    the same buys told twice -- the $Dacity thread's "ADDED $12.5k" under
+    the first buy and "ADDED $10.0k" under the top-up.
+
+    Two indexed reads (the follow-up key; `ix_alerts_token`), in the
+    follow-up sweep -- never the webhook path. A read that fails is
+    "nothing told": the checkpoint is judged as before, never dropped."""
+    out = {"sent_at": None, "newer_card": False}
+    try:
+        sent = engine.scalar(
+            "SELECT MAX(observed_at) AS t FROM alert_followups WHERE chain=? "
+            "AND alert_id=? AND notified=1", (a["chain"], alert_id))
+        out["sent_at"] = int(sent) if sent is not None else None
+        if a.get("chat_id") is not None:
+            out["newer_card"] = engine.scalar(
+                "SELECT 1 AS x FROM alerts a2 JOIN alert_wallets w2 "
+                "ON w2.alert_id=a2.id AND w2.chain=a2.chain "
+                "WHERE a2.chain=? AND a2.token=? AND a2.triggered_at>=? "
+                "AND a2.id>? AND a2.chat_id=? AND w2.wallet=? LIMIT 1",
+                (a["chain"], a["token"], int(a["triggered_at"] or 0),
+                 alert_id, a["chat_id"], wallet)) is not None
+    except Exception as e:                                   # noqa: BLE001
+        print("[followup.told]", type(e).__name__, str(e)[:90])
+    return out
 
 
 def _classify(pos, buys, sells, chain: str) -> tuple[str, str]:

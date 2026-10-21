@@ -907,7 +907,7 @@ def test_the_history_check_is_mandatory():
 
 
 def _run_note(chain, cached, clips, *, labels=("dormant_10d",), walk=None,
-              sig="s"):
+              sig="s", ts0=100):
     """`watch._note` for one wallet's held top-up clips, every provider
     stubbed: the token snapshot, the Solana position walk and the wallet
     cache (both recorded). `clips` is [(usd, qty)]; a clip at $0 is held
@@ -941,7 +941,7 @@ def _run_note(chain, cached, clips, *, labels=("dormant_10d",), walk=None,
     watch.store.get_wallet = _cache
     try:
         for i, (usd, qty) in enumerate(clips):
-            watch._hold(rec, usd, {"sig": f"{sig}{i}", "ts": 100 + i,
+            watch._hold(rec, usd, {"sig": f"{sig}{i}", "ts": ts0 + i,
                                    "qty": qty}, usd > 0)
         hit = asyncio.run(watch._note(None, mint, wallet))
     finally:
@@ -12460,11 +12460,18 @@ def test_a_fully_unpriced_top_up_says_how_much_it_got():
                                [(548.0, 500_000.0), (0.0, 400_000.0)])
     check("a floor carries its flag and the whole quantity",
           (floor["buyUsdIsFloor"], floor["qty"]), (True, 900_000.0))
+    # CHANGED (owner, 2026-10-21, the $Dacity "ADDED" cards): a top-up
+    # stores ONE TRADE PER CLIP under the clip's own signature, never the
+    # window's sum under its last one -- so the floor's unpriced clip is its
+    # own row with an UNKNOWN value, and the priced clip keeps its own price.
     datarecord.watch_alert(floor, chat_id=-100, message_id=5, intel={})
-    row = ds.engine.one("SELECT usd, price_usd FROM trades WHERE tx_hash=?",
-                        (floor["sig"],)) or {}
+    rows = {r["tx_hash"]: (r["usd"], r["qty"], r["price_usd"])
+            for r in ds.engine.query(
+                "SELECT tx_hash, usd, qty, price_usd FROM trades "
+                "WHERE wallet=?", (floor["owner"],))}
     check("no price is derived from a floor over the whole quantity",
-          (row.get("usd"), row.get("price_usd")), (548.0, None))
+          rows, {"s0": (548.0, 500_000.0, 548.0 / 500_000.0),
+                 "s1": (None, 400_000.0, None)})
     whole, _, _, _ = _run_note("solana", None,
                                [(500.0, 500_000.0), (400.0, 400_000.0)],
                                sig="whole")
@@ -12526,9 +12533,17 @@ def test_a_first_buy_is_claimed_before_anything_is_awaited():
     check("and the buy count following along", prior_rec["buys"], 3)
 
     # Capped, so a wallet doing this all day does not grow without bound.
-    for i in range(30):
+    # CHANGED (owner, 2026-10-21: "these 'added' 10k or 5k messages looks
+    # like it's not reading the right buys"): the clips are the top-up's
+    # TRADES now -- one row per swap, under its own signature -- so the cap
+    # is `watch.CLIPS_KEPT` (it was 12, a card's list) and what it leaves
+    # out is counted, never silently lost.
+    for i in range(watch.CLIPS_KEPT + 10):
         watch._hold(prior_rec, 10.0, {"sig": f"x{i}", "ts": 4})
-    check("the clip list is capped", len(prior_rec["pendingClips"]), 12)
+    check("the clip list is capped", len(prior_rec["pendingClips"]),
+          watch.CLIPS_KEPT)
+    check("and what the cap left out is counted",
+          prior_rec["pendingClipsCut"], 12)
 
 
 def test_both_judges_apply_the_same_three_label_rules():
@@ -53769,8 +53784,13 @@ def test_the_provider_numbers_describe_what_was_actually_asked():
     called = set()
     for root, _dirs, files in os.walk("."):
         rp = root.replace(os.sep, "/")
+        # CHANGED (2026-10-21): `.claude` left out too. It holds other
+        # sessions' worktrees -- older copies of this repo -- and their
+        # callers kept `historical_top_holders` "called" in the main
+        # checkout long after its one caller was deleted (281fbc54); an
+        # isolated worktree failed the same test.
         if any(x in rp for x in ("node_modules", ".git", "/dist",
-                                 "__pycache__", "/research")):
+                                 "__pycache__", "/research", "/.claude")):
             continue
         for f in files:
             if not f.endswith(".py") or f == "tests.py":
@@ -81593,12 +81613,20 @@ def _cube_hit(chain=None, *, mint=_CUBE, owner=_CUBE_BUYER, sig=None,
               kind="dca", usd=1900.0, qty=1.5e6):
     """A top-up hit in the shape `watch._note` returns (`chain` absent when
     None, like an old registry row's note)."""
+    sig = sig or ("0x" + "5" * 64)
     hit = {"kind": kind, "mint": mint, "owner": owner, "labels": ["whale"],
-           "buyUsd": usd, "qty": qty, "sig": sig or ("0x" + "5" * 64),
+           "buyUsd": usd, "qty": qty, "sig": sig,
            "symbol": "CUBE", "token": {"mcap": 569000.0, "price": 0.00057,
                                        "liquidity": 41000.0},
            "usdKnown": True, "usdTotal": 9275.0, "ts": 1_700_000_000,
            "buyTs": 1_700_000_000}
+    if kind == "dca":
+        # CHANGED (owner, 2026-10-21, the $Dacity "ADDED" cards): `_note`
+        # sends the window's clips, each under its own signature -- the
+        # trades the recorder stores; `buyUsd` is only the card's sum. One
+        # clip here: the whole window this note reports.
+        hit.update(buys=1, clips=[{"usd": usd, "ts": 1_700_000_000,
+                                   "sig": sig, "qty": qty}])
     if chain is not None:
         hit["chain"] = chain
     return hit
@@ -82726,6 +82754,381 @@ def test_cube_twice_every_reader_lists_a_stray_once_and_never_as_solana():
         watch._db = saved
     check("the watch list shows CUBE once, under Base",
           [(w["chain"], w["source"]) for w in listed], [("base", "engine")])
+
+
+# --- the $Dacity "ADDED" cards (owner, 2026-10-21) ---------------------------
+# "these 'added' 10k or 5k messages looks like it's not reading the right
+# buys": the follow-ups under wallet AEtL29...U8Dk read "ADDED $12.5k" and
+# "ADDED $10.0k" over "Entry $5.0k · Buys 3 since the alert".
+
+_DAC_CLIP_USD, _DAC_CLIP_QTY = 2_500.0, 178_000.0
+
+
+def _dacity_first_buy(now, chat, *, sig="dacfirst"):
+    """The thread's first card: a $5.0k buy on a ~$14M token, sent 15
+    minutes before the top-up, recorded by the real recorder for `chat`.
+    Mint and wallet are `_run_note`'s, so the top-up lands on the same pair."""
+    from data import record as datarecord, repo
+    mint, wallet = "NoteRigMint" + "1" * 33, "NoteRigWa11et" + "1" * 31
+    first = {"kind": "major", "chain": "solana", "mint": mint,
+             "owner": wallet, "sig": sig, "ts": now - 900,
+             "buyTs": now - 900, "symbol": "Dacity",
+             "labels": ["smart_money"], "buyUsd": 5_000.0, "qty": 357_000.0,
+             "mcap": 14e6, "token": {"mcap": 14e6, "price": 0.014,
+                                     "liquidity": 706_000.0}}
+    saved = repo._now
+    repo._now = lambda: now - 900
+    try:
+        aid = datarecord.watch_alert(first, chat_id=chat, message_id=1,
+                                     intel={})
+    finally:
+        repo._now = saved
+    return aid, mint, wallet
+
+
+def _dacity_top_up(now, chat):
+    """The top-up: one quiet window of three $2.5k clips (chain time ten
+    minutes ago), through `watch._hold` -> `watch._note` -> the real
+    recorder, exactly as the sweep sends it."""
+    from data import record as datarecord
+    note, _, _, _ = _run_note("solana", None,
+                              [(_DAC_CLIP_USD, _DAC_CLIP_QTY)] * 3,
+                              labels=("smart_money",), sig="dac",
+                              ts0=now - 600)
+    return datarecord.watch_alert(note, chat_id=chat, message_id=2,
+                                  intel={}), note
+
+
+def _dacity_backfill(wallet, mint, legs):
+    """The per-signature writer that lands LATER: the history backfill
+    (`wallet_backfill.write`, then its one rebuild per token). `legs` is
+    [(sig, chain ts, usd or None, qty)]."""
+    from services import wallet_backfill as WB
+    WB.write("solana", wallet, {"legs": [
+        {"sig": s, "mint": mint, "side": "buy", "qty": q, "ts": ts,
+         **({"usd_quote": usd} if usd else {"unpriced": True})}
+        for s, ts, usd, q in legs]}, source="backfill")
+    WB.rebuild_positions("solana", wallet, {mint})
+
+
+def test_owner_dacity_added_a_top_up_window_is_stored_as_its_clips_never_their_sum():
+    """"ADDED $12.5k · Buys 3 since the alert" for three $2.5k buys. The
+    top-up stored ONE trade -- the window's summed usd and qty -- under its
+    LAST signature at the note's clock time. When the history backfill (or
+    the tracked feed) later wrote the window's swaps under their own
+    signatures, the last was a no-op against the sum and the other two were
+    new: $7.5k + $2.5k + $2.5k in `trades`, in the ledger's bag and in every
+    follow-up's ADDED. One trade per clip now, under its own signature, so
+    whichever writer lands first owns each row -- written in ONE transaction
+    (the note is also sent from the webhook's judge)."""
+    import time as _t
+    from audit import render
+    from data import followup
+    from data import repo
+    from data import store as ds
+    now = int(_t.time())
+    _fresh_store()
+    aid, mint, wallet = _dacity_first_buy(now, -100)
+
+    calls = {"record_trades": [], "record_trade": 0}
+    real_many, real_one = repo.record_trades, repo.record_trade
+
+    def many(trades, **extra):
+        calls["record_trades"].append(len(trades))
+        return real_many(trades, **extra)
+
+    def one(trade, **extra):
+        calls["record_trade"] += 1
+        return real_one(trade, **extra)
+    repo.record_trades, repo.record_trade = many, one
+    try:
+        top_id, note = _dacity_top_up(now, -100)
+    finally:
+        repo.record_trades, repo.record_trade = real_many, real_one
+    check("the note carries each clip's own signature",
+          [c.get("sig") for c in note["clips"]], ["dac0", "dac1", "dac2"])
+    check("its figure is the window's sum -- a card figure",
+          (note["buyUsd"], note["buys"]), (7_500.0, 3))
+    check("the clips are written together, in one transaction",
+          (calls["record_trades"], calls["record_trade"]), ([3], 0))
+
+    def stored():
+        return sorted((r["tx_hash"], r["usd"]) for r in ds.engine.query(
+            "SELECT tx_hash, usd FROM trades WHERE wallet=? AND token=? "
+            "AND side='buy' AND tx_hash<>'dacfirst'", (wallet, mint)))
+    want = [("dac0", 2_500.0), ("dac1", 2_500.0), ("dac2", 2_500.0)]
+    check("the top-up stored one trade per clip, never the sum",
+          stored(), want)
+    _dacity_backfill(wallet, mint, [(f"dac{i}", now - 600 + i,
+                                     _DAC_CLIP_USD, _DAC_CLIP_QTY)
+                                    for i in range(3)])
+    check("the backfill's copies of the same swaps add nothing",
+          stored(), want)
+    pos = ds.repo.get_position("solana", wallet, mint) or {}
+    check("the ledger's bag is the first buy and the three clips, once each",
+          round(pos.get("cost_usd") or 0, 2), 12_500.0)
+
+    step = followup.observe(aid, "1h")
+    check("the first buy's follow-up adds the three clips once",
+          (step["added_usd"], step["buys_since"]), (7_500.0, 3))
+    card = render.followup(step)
+    check("and its card reads $7.5k, never $12.5k",
+          ("ADDED $7.5k" in card, "$12.5k" in card), (True, False))
+
+
+def test_owner_dacity_added_a_clip_the_tracked_feed_stored_first_is_not_stored_again():
+    """The other order: a TRACKED wallet's swaps reach `trades` from the
+    webhook (`app._record_leg`) as they land, and the top-up note comes
+    minutes later. Its clips are no-ops row for row, and the follow-up
+    counts each swap once."""
+    import time as _t
+    import app
+    from data import followup
+    from data import store as ds
+    now = int(_t.time())
+    _fresh_store()
+    aid, mint, wallet = _dacity_first_buy(now, -100)
+    for i in range(3):
+        app._record_leg({"sig": f"dac{i}", "wallet": wallet, "mint": mint,
+                         "side": "buy", "usd_quote": _DAC_CLIP_USD,
+                         "qty": _DAC_CLIP_QTY, "ts": now - 600 + i})
+    _dacity_top_up(now, -100)
+    rows = ds.engine.query(
+        "SELECT tx_hash, usd, source FROM trades WHERE wallet=? AND token=? "
+        "AND tx_hash<>'dacfirst' ORDER BY tx_hash", (wallet, mint))
+    check("each swap is one row, the feed's",
+          [(r["tx_hash"], r["usd"], r["source"]) for r in rows],
+          [(f"dac{i}", 2_500.0, "helius_webhook") for i in range(3)])
+    check("the follow-up's ADDED is the three swaps",
+          (followup.observe(aid, "1h") or {}).get("added_usd"), 7_500.0)
+
+
+def test_owner_dacity_added_a_window_held_across_the_deploy_stores_only_what_it_proves():
+    """A quiet window held BEFORE this release kept clips with no signature
+    (watches.json outlives a deploy). Its earlier clips get no row from the
+    note -- the per-signature writers own them, never a guessed one -- and
+    its LAST clip is provably the note's own `sig` (`_hold` appends a clip
+    and sets `lastSig` together) while none were cut."""
+    import time as _t
+    from data import record as datarecord
+    from data import store as ds
+    now = int(_t.time())
+    _fresh_store()
+    mint, wallet = "NoteRigMint" + "1" * 33, "NoteRigWa11et" + "1" * 31
+    legacy = {"kind": "dca", "chain": "solana", "mint": mint,
+              "owner": wallet, "labels": ["smart_money"],
+              "buyUsd": 5_000.0, "buys": 2,
+              "clips": [{"usd": 2_500.0, "ts": now - 200},
+                        {"usd": 2_500.0, "ts": now - 100}],
+              "sig": "legacy-last", "ts": now, "mcap": 14e6,
+              "token": {"mcap": 14e6, "price": 0.014,
+                        "liquidity": 706_000.0}}
+    datarecord.watch_alert(legacy, chat_id=-100, message_id=3, intel={})
+    check("only the last clip is stored, under the note's own signature",
+          [(r["tx_hash"], r["usd"], r["ts"]) for r in ds.engine.query(
+              "SELECT tx_hash, usd, ts FROM trades WHERE wallet=?",
+              (wallet,))], [("legacy-last", 2_500.0, now - 100)])
+    datarecord.watch_alert(dict(legacy, buys=14, sig="legacy-cut"),
+                           chat_id=-100, message_id=4, intel={})
+    check("a cut list proves nothing: no row from it",
+          ds.engine.scalar("SELECT COUNT(*) AS n FROM trades WHERE "
+                           "tx_hash=?", ("legacy-cut",)), 0)
+
+
+def test_owner_dacity_added_counts_only_this_wallets_buys_of_this_token_after_its_alert():
+    """Whether ADDED reads the wrong buys: another wallet's buy of the
+    token, this wallet's buy of ANOTHER token, its buy before the alert and
+    the alert's own buy all stay out; and a top-up's own clips (chain time
+    before its card) are never its own follow-up's "added"."""
+    import time as _t
+    from data import followup
+    from data import store as ds
+    from data.models import Trade
+    now = int(_t.time())
+    _fresh_store()
+    aid, mint, wallet = _dacity_first_buy(now, -100)
+    other_wallet = "OtherWa11et" + "2" * 33
+    other_mint = "OtherMint" + "3" * 35
+    for tx, w, m, ts, usd in (
+            ("x-other-wallet", other_wallet, mint, now - 300, 9_000.0),
+            ("x-other-token", wallet, other_mint, now - 300, 8_000.0),
+            ("x-before", wallet, mint, now - 1_200, 7_000.0),
+            ("x-real-add", wallet, mint, now - 300, 1_000.0)):
+        ds.repo.ingest_trade(Trade(chain="solana", tx_hash=tx, wallet=w,
+                                   token=m, side="buy", qty=1_000.0,
+                                   usd=usd, ts=ts, source="backfill"))
+    step = followup.observe(aid, "1h")
+    check("only this wallet's own add of this token after the alert counts",
+          (step["added_usd"], step["buys_since"]), (1_000.0, 1))
+    top_id, _ = _dacity_top_up(now, -200)
+    mine = followup.observe(top_id, "1h")
+    check("a top-up's own clips are not its own follow-up's adds",
+          (mine["added_usd"], mine["buys_since"], mine["state"]),
+          (None, 0, "holding"))
+
+
+def test_owner_dacity_added_with_an_unpriced_buy_says_at_least():
+    """"ADDED $5.0k · Buys 3" over two priced buys and one nobody could
+    price: the figure was a floor printed as the whole of three. It says
+    AT LEAST now, and the Buys row says how many were unpriced -- through
+    the real sender's pieces (sweep -> due -> render)."""
+    import time as _t
+    from audit import render
+    from data import followup
+    from data import store as ds
+    from services import tracking_service
+    now = int(_t.time())
+    _fresh_store()
+    aid, mint, wallet = _dacity_first_buy(now, -100)
+    _dacity_backfill(wallet, mint, [
+        ("p1", now - 300, _DAC_CLIP_USD, _DAC_CLIP_QTY),
+        ("p2", now - 200, _DAC_CLIP_USD, _DAC_CLIP_QTY),
+        ("u3", now - 100, None, _DAC_CLIP_QTY)])
+    tracking_service.enable(-100, "solana", mint, intervals=["1h"],
+                            events=["dca"])
+    ds.repo.record_performance(aid, "1h", mcap_usd=15e6, trigger_mcap=14e6)
+    followup.sweep()
+    due = followup.due()
+    check("the add is due once", len(due), 1)
+    step = dict(due[0])
+    step["detail"] = ds.engine.decode(step.get("detail"))
+    card = render.followup(step)
+    check("the figure is a floor, and says so",
+          ("ADDED AT LEAST $5.0k" in card, "ADDED $5.0k" in card),
+          (True, False))
+    check("and the Buys row says which part nobody priced",
+          "Buys <b>3</b> since the alert · <i>1 unpriced</i>" in card, True)
+
+
+def test_owner_dacity_added_a_later_checkpoint_never_resends_the_same_buys():
+    """A 24h checkpoint re-sent the 1h one's "ADDED" for the same buys, as
+    if the wallet had bought again: `significant` judged the whole since the
+    alert at every horizon. It judges what was stored after the last
+    checkpoint the room was SENT; the figure stays the whole since the
+    alert, which is what the stored trades add up to."""
+    import time as _t
+    from data import followup
+    from data import store as ds
+    from services import tracking_service
+    now = int(_t.time())
+    _fresh_store()
+    aid, mint, wallet = _dacity_first_buy(now, -100)
+    _dacity_backfill(wallet, mint, [
+        ("p1", now - 600, _DAC_CLIP_USD, _DAC_CLIP_QTY),
+        ("p2", now - 500, _DAC_CLIP_USD, _DAC_CLIP_QTY)])
+    # Stored well before the 1h checkpoint, as they would have been.
+    ds.engine.execute("UPDATE trades SET observed_ts=? WHERE wallet=?",
+                      (now - 600, wallet), write=True)
+    tracking_service.enable(-100, "solana", mint, intervals=["1h"],
+                            events=["dca"])
+    ds.repo.record_performance(aid, "1h", mcap_usd=15e6, trigger_mcap=14e6)
+    followup.sweep()
+    check("the 1h checkpoint is sent with both adds",
+          [(d["horizon"], d["added_usd"], d["buys_since"])
+           for d in followup.due()], [("1h", 5_000.0, 2)])
+    followup.mark_sent(aid, "1h", "solana")
+    ds.engine.execute("UPDATE alert_followups SET observed_at=? WHERE "
+                      "alert_id=?", (now - 60, aid), write=True)
+
+    ds.repo.record_performance(aid, "24h", mcap_usd=16e6, trigger_mcap=14e6)
+    followup.sweep()
+    later = {r["horizon"]: r for r in followup.timeline(aid)}
+    check("the 24h checkpoint is recorded with the whole since the alert",
+          (later["24h"]["added_usd"], later["24h"]["buys_since"]),
+          (5_000.0, 2))
+    check("but nothing was stored since the 1h message: it is not re-sent",
+          (bool(later["24h"]["significant"]), len(followup.due())),
+          (False, 0))
+
+    # A buy stored after the 1h message is news, and the 24h says so.
+    _dacity_backfill(wallet, mint, [("p3", now - 30, _DAC_CLIP_USD,
+                                     _DAC_CLIP_QTY)])
+    ds.engine.execute("DELETE FROM alert_followups WHERE alert_id=? AND "
+                      "horizon='24h'", (aid,), write=True)
+    followup.sweep()
+    check("a buy since the 1h message is sent, its figure the whole",
+          [(d["horizon"], d["added_usd"], d["buys_since"])
+           for d in followup.due()], [("24h", 7_500.0, 3)])
+
+
+def test_owner_dacity_added_a_top_up_card_is_not_retold_by_the_first_buys_followup():
+    """The $Dacity thread: "ADD $5.0k" (the top-up's own card), then under
+    the first buy "ADDED $12.5k ... Buys 3" -- the same clips told again --
+    and under the top-up "ADDED $10.0k". Every top-up the watch sees is a
+    card of its own, and that card and its own follow-ups carry the
+    wallet's buys from there: an older alert's follow-up in the SAME room no
+    longer re-counts them (recorded, never sent). A room the top-up card did
+    not reach still hears them from the first buy's follow-up."""
+    import time as _t
+    from data import followup
+    from data import store as ds
+    from services import tracking_service
+    now = int(_t.time())
+    _fresh_store()
+    aid, mint, wallet = _dacity_first_buy(now, -100)
+    other, _, _ = _dacity_first_buy(now, -200)
+    top_id, _ = _dacity_top_up(now, -100)      # the top-up reached -100 only
+    for chat in (-100, -200):
+        tracking_service.enable(chat, "solana", mint, intervals=["1h"],
+                                events=["dca"])
+    for a in (aid, other):
+        ds.repo.record_performance(a, "1h", mcap_usd=15e6, trigger_mcap=14e6)
+    followup.sweep()
+    due = {(d["chat_id"], d["alert_id"]): d for d in followup.due()}
+    check("the room that got the top-up card is not told its clips again",
+          (-100, aid) in due, False)
+    first = {r["horizon"]: r for r in followup.timeline(aid)}["1h"]
+    check("the checkpoint is still recorded, with the whole since the alert",
+          (first["added_usd"], first["buys_since"],
+           bool(first["significant"])), (7_500.0, 3, False))
+    there = due.get((-200, other)) or {}
+    check("the room the top-up never reached hears the clips, once",
+          (there.get("added_usd"), there.get("buys_since")), (7_500.0, 3))
+
+    # After the top-up, its own follow-up tells what came next.
+    _dacity_backfill(wallet, mint, [("after", now + 60, 1_000.0, 70_000.0)])
+    ds.repo.record_performance(top_id, "1h", mcap_usd=6e6, trigger_mcap=5.4e6)
+    followup.sweep()
+    check("the top-up's own follow-up tells the next buy",
+          [(d["alert_id"], d["added_usd"]) for d in followup.due()
+           if d["chat_id"] == -100], [(top_id, 1_000.0)])
+
+
+def test_owner_dacity_added_a_routed_evm_buy_in_a_top_up_is_one_row_with_both_legs():
+    """One row per TRANSACTION, the store's key. An EVM buy routed through
+    two watched pools is two pool logs -- two held clips -- under one hash;
+    a row per clip kept the first leg and dropped the second as a duplicate.
+    Summed per signature, and a leg nobody priced makes that transaction's
+    figure unknown, never the smaller priced part."""
+    from data import record as datarecord
+    from data import store as ds
+    _fresh_store()
+    mint, wallet = "0x" + "d4" * 20, "0x" + "e5" * 20
+    tx, other = "0x" + "a1" * 32, "0x" + "b2" * 32
+    hit = {"kind": "dca", "chain": "base", "mint": mint, "owner": wallet,
+           "labels": ["whale"], "buyUsd": 3_000.0, "buys": 3, "sig": other,
+           "ts": 1_700_000_100, "mcap": 9e6,
+           "token": {"mcap": 9e6, "price": 0.009, "liquidity": 400_000.0},
+           "clips": [{"usd": 1_200.0, "ts": 1_700_000_000, "sig": tx,
+                      "qty": 130_000.0},
+                     {"usd": 800.0, "ts": 1_700_000_000, "sig": tx,
+                      "qty": 90_000.0},
+                     {"usd": 1_000.0, "ts": 1_700_000_050, "sig": other,
+                      "qty": 110_000.0}]}
+    datarecord.watch_alert(hit, chat_id=-100, message_id=5, intel={})
+    rows = {r["tx_hash"]: (r["usd"], r["qty"]) for r in ds.engine.query(
+        "SELECT tx_hash, usd, qty FROM trades WHERE wallet=?", (wallet,))}
+    check("both legs of the routed buy are one row, summed",
+          rows, {tx: (2_000.0, 220_000.0), other: (1_000.0, 110_000.0)})
+
+    _fresh_store()
+    part = dict(hit, clips=[dict(hit["clips"][0]),
+                            dict(hit["clips"][1], usd=0.0, unpriced=True)])
+    datarecord.watch_alert(part, chat_id=-100, message_id=6, intel={})
+    check("a leg nobody priced makes the transaction's figure unknown",
+          [(r["usd"], r["qty"]) for r in ds.engine.query(
+              "SELECT usd, qty FROM trades WHERE wallet=?", (wallet,))],
+          [(None, 220_000.0)])
 
 
 if __name__ == "__main__":

@@ -4658,12 +4658,18 @@ def followup(step: dict) -> str:
     sold, added = step.get("sold_usd"), step.get("added_usd")
     buys = step.get("buys_since") or fact("buys_since")
     sells = step.get("sells_since") or fact("sells_since")
+    # Buys nobody priced add nothing to `added`: it is then a FLOOR, said
+    # "AT LEAST" like a top-up's own figure (`_buy_figure`). "ADDED $5.0k ·
+    # Buys 3" over two priced buys read as the whole of three ($Dacity,
+    # 2026-10-21).
+    unpriced = int(fact("unpriced_buys") or 0)
 
     # Line 1's event. The SHARE sold is by quantity: proceeds over cost is a
     # return, not a share, and printing it as one produced "sold 240% of
     # what it put in" about a wallet that sold most of a position after the
     # token tripled.
-    tag, figure = {"added": ("ADDED", money(added) if added else None),
+    tag, figure = {"added": ("ADDED", (f"AT LEAST {money(added)}" if unpriced
+                                       else money(added)) if added else None),
                    "reduced": ("SOLD", cardkit.share(share_pct)
                                if share_pct is not None
                                else money(sold) if sold else None),
@@ -4692,6 +4698,8 @@ def followup(step: dict) -> str:
                         else cardkit.row("Buys", missing="unpriced"))
         elif (buys or 0) > 1:
             rows.append(cardkit.row("Buys", str(buys),
+                                    f"<i>{unpriced} unpriced</i>"
+                                    if unpriced else None,
                                     qualifier="since the alert"))
     if state in ("reduced", "exited"):
         n = f"{sells} sells" if (sells or 0) > 1 else None

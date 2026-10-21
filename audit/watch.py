@@ -99,6 +99,16 @@ MAX_POSITION_TXS = 2000
 # adding to its position went unmentioned.
 MIN_DCA_USD = float(os.getenv("WATCH_MIN_DCA_USD", "100"))
 
+# How many of one quiet window's clips are kept, each under its OWN signature.
+# They are the trades the top-up records (`data.record.watch_alert`), one row
+# per swap -- not the window's sum under its last signature ($Dacity,
+# 2026-10-21: "these 'added' 10k or 5k messages looks like it's not reading
+# the right buys"). The window lasts DCA_COOLDOWN, so this only binds on a
+# program buying every few seconds; a clip past it gets no row from the top-up
+# and is left to the per-signature writers (the tracked feed, the history
+# backfill) -- less recorded, never a row counted twice.
+CLIPS_KEPT = 50
+
 # A ceiling on how many wallets a single token may put through enrichment per
 # hour. A token going vertical can produce qualifying buys faster than they can
 # be judged, and the quota is shared with every scan and every other watch.
@@ -1522,10 +1532,20 @@ def _hold(rec: dict, usd: float, leg: dict, sized: bool = True) -> None:
         rec["pendingQty"] += q
     else:
         rec["pendingQty"] = None
+    # Each clip keeps its own signature, chain time and quantity: the top-up
+    # stores ONE TRADE PER CLIP from these. It stored the window's sum under
+    # `lastSig` instead, at the note's clock time, and when the history
+    # backfill or the tracked feed later wrote the window's other clips under
+    # their own signatures, the sum and the clips were both in `trades`: the
+    # $Dacity follow-up read "ADDED $12.5k · Buys 3" for three $2.5k buys.
     clips = rec.setdefault("pendingClips", [])
-    if len(clips) < 12:
+    if len(clips) < CLIPS_KEPT:
         clips.append({"usd": round(usd, 2), "ts": leg["ts"],
+                      "sig": leg.get("sig"),
+                      **({"qty": q} if q is not None else {}),
                       **({} if sized else {"unpriced": True})})
+    else:
+        rec["pendingClipsCut"] = (rec.get("pendingClipsCut") or 0) + 1
 
 
 _LAST_SOL_PRICE = 210.0
@@ -1560,11 +1580,13 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
 
     usd, count = rec.get("pendingUsd") or 0.0, rec.get("pendingBuys") or 1
     clips = rec.get("pendingClips") or []
+    clips_cut = int(rec.get("pendingClipsCut") or 0)
     floor = bool(rec.get("pendingFloor"))
     qty = rec.get("pendingQty")
     rec["pendingUsd"] = 0.0
     rec["pendingBuys"] = 0
     rec["pendingClips"] = []
+    rec["pendingClipsCut"] = 0
     rec["pendingFloor"] = False
     # Popped, not zeroed: `_hold` starts the next window's sum from the
     # first clip it sees, and a 0 left here would read as a known quantity.
@@ -1605,7 +1627,10 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
              } if w else {}
     return {"kind": "dca", "chain": chain, "owner": wallet,
             "labels": rec.get("labels") or [],
-            "buyUsd": usd, "buys": count, "clips": clips,
+            "buyUsd": usd, "buys": count,
+            # The window's swaps, each with its own signature: the trades the
+            # recorder stores. `buyUsd` is the CARD's sum of them, never a row.
+            "clips": clips, "clipsCut": clips_cut,
             "buyUsdIsFloor": floor,
             # What every clip got, summed, or None when any clip's quantity
             # was unknown: the Got row's only measure of an unpriced add.

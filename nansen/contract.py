@@ -197,7 +197,10 @@ WIRED = frozenset({
     "token_holders",            # nansen/enrich.py
     "token_flow",               # flows.py, nansen/enrich.py
     "smart_money_netflow",      # nansen/enrich.py
-    "historical_top_holders",   # nansen/enrich.py
+    # Not "historical_top_holders": its only caller,
+    # `nansen.enrich.historical_holders`, went in the 2026-10-15 cleanup
+    # (281fbc54), and the test that greps for callers passed only where
+    # it also read older copies of the repo under `.claude/worktrees/`.
 })
 
 

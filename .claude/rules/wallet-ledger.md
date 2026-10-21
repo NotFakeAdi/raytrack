@@ -59,6 +59,21 @@ wallet somebody investigated (`services/wallet_backfill.py`,
 `.claude/rules/providers.md`). Its mode is `backfilled`, and its periods
 are judged only over the window it read.
 
+**A trade is ONE swap under its OWN signature -- never a sum** (the $Dacity
+"ADDED $12.5k · Buys 3" for three $2.5k buys, 2026-10-21). A watch top-up
+stored its quiet window's summed usd/qty under the LAST clip's signature;
+the backfill or tracked feed then wrote the window's swaps under theirs,
+the last a no-op against the sum and the others new: $7.5k + $2.5k + $2.5k
+in the ledger and every follow-up. `watch._hold` keeps each clip's `sig`,
+chain `ts` and `qty` (`CLIPS_KEPT`, the rest counted as `clipsCut`);
+`record._clip_trades` writes one row per TRANSACTION (an EVM buy routed
+through two pools is two clips under one hash, summed; a part unpriced makes
+it unknown) through `repo.ingest_trades` -> `record_trades` (ONE commit:
+the note is also sent from the webhook's judge); `buyUsd` is a card figure
+only. Every per-signature writer shares
+the key, so whichever lands first owns the row. Rows already summed are
+NOT repaired: a sum cannot be split back into its swaps (LIMITATION).
+
 So bot scores are always `None`, and win rate / realised PnL / hold time /
 profit capture are structurally unavailable rather than merely sparse. The
 scorers are right to say "not enough evidence"; what was missing was any way to

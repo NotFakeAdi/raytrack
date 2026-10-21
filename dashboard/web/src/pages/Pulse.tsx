@@ -370,6 +370,9 @@ export default function Pulse() {
 
   const boot = page?.ring.boot ?? null;
   const warmFailed = page && page.warm && page.warm.ok === false;
+  // Inside the backoff a reload cannot re-read the record (the server holds
+  // it to `retry_at`): no Retry that does nothing. Past it, a press reads it.
+  const warmRetryable = !page?.warm.retry_at || Date.now() / 1000 >= page.warm.retry_at;
   // A failed read is said as one, never as a finding: an unread roster is
   // not "Good wallets 0" (the server sends that count as null), and an
   // unread price is not "no price since".
@@ -440,7 +443,8 @@ export default function Pulse() {
                       note={page?.warm.retry_at
                         ? `The record is read again on the first refresh after ${hhmm(page.warm.retry_at)}.`
                         : undefined}
-                      details={page?.warm.why ?? null} onRetry={live.reload} />
+                      details={page?.warm.why ?? null}
+                      onRetry={warmRetryable ? live.reload : undefined} />
       )}
       {failedReads.length > 0 && (
         <PartialBlock title="Part of the feed could not be read"

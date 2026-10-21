@@ -83671,6 +83671,10 @@ def test_review_pulse_an_unread_roster_is_said_never_counted_as_zero():
           (w1["ok"], w1["retry_at"], n_inside, w3["ok"], w3["done"]),
           (False, now + pulse.WARM_RETRY_S, 1, True, True))
     check("and the page says when", "page.warm.retry_at" in page, True)
+    check("and offers no Retry inside the backoff, where a reload cannot "
+          "re-read the record (a press that does nothing)",
+          ("onRetry={warmRetryable ? live.reload : undefined}" in page,
+           "Date.now() / 1000 >= page.warm.retry_at" in page), (True, True))
     # Readers present copies taken under the lock.
     pulse.reset_for_tests()
     pulse.publish("crowd", key="c1", chain="solana", token="Tk" + "c" * 42,

@@ -212,6 +212,15 @@ Current numbers live in `dex_pools`, and `dex_pools.market_at` (not
 Venue writes go through `repo.graduated_venue_sql()`: graduation is
 one-way in every writer.
 
+**`token_transfers` has a NULL-SAFE key (2026-10-25).** Its UNIQUE key
+holds the nullable `from_address` / `to_address`, so a transfer with an
+unknown counterparty was inserted on every re-delivery (203 extra rows).
+`migrate.dedupe_token_transfers` folds each group into its earliest row
+(NULL columns filled from later copies) BEFORE the indexes, then
+`ux_transfers_nullsafe` (COALESCE(..., '')) keeps it at zero; both writers
+use a target-less `ON CONFLICT DO NOTHING` so that index fires. The
+columns stay NULL (readers draw a missing counterparty as a dash).
+
 **`@safe(default)` builds the default fresh on each failure (`.383`).**
 `@safe(list)` used to return the `list` TYPE (truthy, so `f() or []`
 crashed the caller), and `@safe({})` shared one dict across failures.

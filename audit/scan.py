@@ -61,13 +61,16 @@ async def _map_limit(items, limit, fn):
     return out
 
 
-async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None) -> dict:
+async def run_scan(mint: str, raw_params: dict | None = None, on_progress=None,
+                   api_key: str | None = None) -> dict:
     params = normalise_params(raw_params)
     started = time.time()
     progress = on_progress or (lambda **_: None)
     cache_hits = 0
 
-    async with Helius(os.getenv("HELIUS_API_KEY", "")) as h, httpx.AsyncClient(
+    # `api_key`: the queue's holder scans pass the HISTORY key so a bulk
+    # paste never spends the webhook's key (live alerts are billed to it).
+    async with Helius(api_key or os.getenv("HELIUS_API_KEY", "")) as h, httpx.AsyncClient(
             timeout=httpx.Timeout(20.0, connect=8.0),
             transport=httpx.AsyncHTTPTransport(retries=2)) as web:
         sol = SolanaAdapter(h)

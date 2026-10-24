@@ -15697,7 +15697,7 @@ def test_owner_every_scan_has_a_distinguishable_outcome_and_helius_is_named_only
     mint = "Mint" + "m" * 40
     raised = {"exc": None, "n": 0}
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         raised["n"] += 1
         exc = raised["exc"]
         if exc == "hang":
@@ -16039,7 +16039,7 @@ def _trackd_keeps_the_last_good_result():
     tok = "0x" + "ab" * 20
     state = {"raise": None, "payload": _trackd_evm_payload(tok, now)}
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         if state["raise"] is not None:
             raise state["raise"]
         return wd.rows_from_scan(state["payload"])
@@ -16250,7 +16250,7 @@ def test_owner_malformed_paged_and_unsaved_scans_get_an_honest_outcome_never_suc
     state = {"raise": None,
              "payload": _trackd_evm_payload(tok, now, partial=page.partial_why)}
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         if state["raise"] is not None:
             raise state["raise"]
         return wd.rows_from_scan(state["payload"])
@@ -16798,7 +16798,7 @@ def test_review_trackd_a_store_that_refused_the_write_is_not_saved_not_our_bug()
     now = int(time.time())
     tok = "0x" + "5a" * 20
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         return wd.rows_from_scan(_trackd_evm_payload(tok, now))
     state = {"exc": sqlite3.OperationalError("database is locked")}
 
@@ -19374,7 +19374,7 @@ def test_review_discovery_an_evm_explorer_refusal_is_never_filed_as_an_invalid_a
           "not a token" in SO._INVALID, False)
     tok = "0x" + "4" * 40
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         raise refusal
     real = wd.read_holders_and_token
     wd.read_holders_and_token = fake_read
@@ -19488,7 +19488,7 @@ def test_review_discovery_a_provider_5xx_is_a_refusal_and_a_missing_contract_is_
           ("INTERNAL_ERROR", "INTERNAL_ERROR"))
     tok = "0x" + "5" * 40
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         raise got["token_missing"]
     real = wd.read_holders_and_token
     wd.read_holders_and_token = fake_read
@@ -19910,7 +19910,7 @@ def test_review_discovery_an_empty_that_says_ask_again_is_never_reliable():
         "worth asking again."),
         "solana": ValueError("No holders found. Check the mint address.")}
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         raise words[chain]
     real = wd.read_holders_and_token
     wd.read_holders_and_token = fake_read
@@ -21755,8 +21755,9 @@ def test_the_background_queue_does_not_promise_work_it_will_not_do():
     # invokes is the trap this file exists to catch.
     import inspect
     src = inspect.getsource(WB.worker)
+    # CHANGED (2026-10-25): the cap scales with the hour's allowance.
     check("the sweep is gated on depth where it is called",
-          "queued_background() < BACKGROUND_QUEUE_CAP" in src, True)
+          "queued_background() < background_queue_cap()" in src, True)
 
     # AND IN `request` ITSELF, because the sweeps are not the only
     # producer: a discovery RUN queues its own top wallets directly.
@@ -22248,7 +22249,7 @@ def _scan_modes_discovery():
         asked.append(k)
         return real_req(*a, **k)
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         return wd.rows_from_scan(payload)
     wd.request_top_traders, wd.read_holders_and_token = spy, fake_read
     tt.SPAWN = lambda coro: spawned.append(coro)
@@ -23243,7 +23244,7 @@ def test_the_scan_paths_ask_for_scan_reads():
 
     payload = _st_scan_result("ScanAsk" + "s" * 37, now)
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         return wd.rows_from_scan(payload)
 
     real_read, real_tt = wd.read_holders_and_token, wd.request_top_traders
@@ -41505,6 +41506,285 @@ def test_owner_one_spent_helius_key_never_blocks_a_read_the_pool_can_serve():
           {k: ("all_blocked(" in s, bool(_re.search(r"HQ\.blocked\(", s)))
            for k, s in srcs.items()},
           {k: (True, False) for k in srcs})
+
+
+def test_owner_duplicate_transfers_are_folded_and_the_key_is_null_safe():
+    """Oct 15 open item ("67 duplicate token-transfer rows"; 203 in 162
+    groups by 2026-10-25): from_address / to_address are nullable and in the
+    UNIQUE key, NULLs are distinct there, so a transfer with no known
+    counterparty was inserted on every re-delivery. The migration folds each
+    group into its EARLIEST row (a NULL column filled from a later copy),
+    then a NULL-safe unique index keeps it at zero; the writers' target-less
+    ON CONFLICT is what lets that index fire."""
+    import inspect
+    from data import engine, migrate, repo
+    _fresh_store()
+    tok, w = "DupTok" + "t" * 38, "DupWa11et" + "w" * 35
+    row = {"sig": "DUP1", "token": tok, "wallet": w, "direction": "out",
+           "counterparty": None, "qty": 2.0, "ts": 100, "kind": "transfer_out"}
+    first, again = repo.record_flow("solana", row), repo.record_flow("solana", row)
+    check("with the index: the second identical transfer is refused",
+          (first, again), (1, 0))
+    engine.execute("DROP INDEX ux_transfers_nullsafe", write=True)
+    for _ in range(2):
+        engine.execute(
+            "INSERT INTO token_transfers(chain,tx_hash,log_index,token,from_address,"
+            "to_address,amount_ui,ts) VALUES('solana','DUP1',-1,?,?,NULL,2.0,100)",
+            (tok, w), write=True)
+    engine.execute("UPDATE token_transfers SET kind=NULL WHERE id=(SELECT MIN(id) "
+                   "FROM token_transfers)", write=True)
+    engine.execute("UPDATE token_transfers SET kind='transfer_out' WHERE id=(SELECT "
+                   "MAX(id) FROM token_transfers)", write=True)
+    removed = migrate.dedupe_token_transfers()
+    left = engine.query("SELECT id, kind FROM token_transfers") or []
+    check("three copies fold into the earliest, its blank kind filled from a later copy",
+          (removed, len(left), left[0]["kind"], left[0]["id"]), (2, 1, "transfer_out", 1))
+    migrate.migrate()
+    check("migrate rebuilds the NULL-safe index; a re-run removes nothing",
+          (bool(engine.scalar("SELECT COUNT(*) AS n FROM sqlite_master WHERE "
+                              "name='ux_transfers_nullsafe'", default=0)),
+           migrate.dedupe_token_transfers(), repo.record_flow("solana", row)),
+          (True, 0, 0))
+    src = inspect.getsource(repo.record_transfer) + inspect.getsource(repo.record_flow)
+    check("both writers use the target-less conflict clause",
+          (src.count('"ON CONFLICT "'), "ON CONFLICT (chain,tx_hash" in src), (2, False))
+
+
+def test_owner_the_history_queue_scales_with_the_helius_read_speed():
+    """Oct 15 open item: "raise the history queue limit to match the new
+    read speed". BACKGROUND_QUEUE_CAP was a fixed 60 (ninety minutes at the
+    shared key's 40 pages an hour); with HELIUS_BACKFILL_API_KEY's 120 it is
+    180, like the scan line. /health says the hour's pages and the cap."""
+    import inspect
+    import os
+    from services import wallet_backfill as WB
+    keep = os.environ.get("BACKFILL_SOLANA_PAGES_PER_HOUR")
+    try:
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "120"
+        fast = WB.background_queue_cap()
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "40"
+        shared = WB.background_queue_cap()
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "10"
+        low = WB.background_queue_cap()
+    finally:
+        if keep is None:
+            os.environ.pop("BACKFILL_SOLANA_PAGES_PER_HOUR", None)
+        else:
+            os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = keep
+    check("120 pages an hour -> 180 queued; 40 -> 60; never under 60",
+          (fast, shared, low), (180, 60, 60))
+    src = inspect.getsource(WB)
+    check("no reader of the cap uses the constant directly",
+          [l.strip() for l in src.splitlines()
+           if "BACKGROUND_QUEUE_CAP" in l and not l.strip().startswith(("#", "BACKGROUND_QUEUE_CAP ="))
+           and "max(BACKGROUND_QUEUE_CAP" not in l and "BACKGROUND_QUEUE_CAP * solana" not in l
+           and "BACKGROUND_QUEUE_CAP is about" not in l],
+          [])
+    _fresh_store()
+    h = WB.metrics()
+    check("/health carries the hour's capacity and the re-read",
+          all(k in h for k in ("pages_per_hour", "pages_last_hour", "queue_cap", "evm_reread")),
+          True)
+
+
+def test_owner_bulk_scans_never_spend_the_live_alert_key():
+    """The quota tiers (owner, 2026-10-25): live tracked alerts and
+    confluence ride HELIUS_API_KEY, whose account the webhook's deliveries
+    are billed to. A holder scan the QUEUE runs (a bulk paste, Rescan all)
+    reads on the history ring, which never falls onto that key; a person's
+    single scan keeps it. The queue's blocker is that ring's."""
+    import inspect
+    import os
+    import app
+    from audit import helius_quota as HQ
+    from audit import scan as S
+    from services import scan_outcome as SO
+    from services import wallet_discovery as WD
+    rp, rh = inspect.getsource(WD.run_pipeline), inspect.getsource(WD.read_holders_and_token)
+    worker = inspect.getsource(app.discovery_queue_worker)
+    check("the queue worker asks for the history ring; a person's scan does not",
+          ("background=True" in worker, 'SO.helius_block("queue")' in worker,
+           "background: bool = False" in rp, '{"background": True} if background else {}' in rp,
+           "_sh._key()" in rh, "api_key=key" in rh,
+           "api_key or os.getenv(\"HELIUS_API_KEY\"" in inspect.getsource(S.run_scan)),
+          (True,) * 7)
+    names = ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS")
+    keep = {n: os.environ.get(n) for n in names}
+    try:
+        os.environ.update({"HELIUS_API_KEY": "AlertKey" + "a" * 28,
+                           "HELIUS_BACKFILL_API_KEY": "BackKey0" + "b" * 28})
+        os.environ.pop("HELIUS_API_KEYS", None)
+        HQ.reset_for_tests()
+        HQ.trip(HQ.ALERT, "max usage reached")
+        # A person's scan fails over to the other keys (its ring); the
+        # queue never needed the alert key in the first place.
+        alert_out = (SO.helius_block("holders") is None,
+                     SO.helius_block("queue") is None)
+        HQ.reset_for_tests()
+        HQ.trip(HQ.BACKFILL, "max usage reached")
+        hist_out = (SO.helius_block("holders") is None,
+                    SO.helius_block("queue") is not None)
+    finally:
+        HQ.reset_for_tests()
+        for n, v in keep.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
+    check("the alert key spent: neither waits (a person's scan fails over, "
+          "the queue never used it); the history ring spent: the queue waits "
+          "though the alert key is fine -- it never falls onto it",
+          (alert_out, hist_out), ((True, True), (True, True)))
+
+
+def _bulk_job(engine, now, n_queued=2):
+    jid = engine.returning_id(
+        "INSERT INTO discovery_jobs(kind,state,requested_by,created_at,asked,total,mode,meta) "
+        "VALUES('BULK','ACTIVE','owner',?,?,?,'both',?)",
+        (now, n_queued, n_queued, engine.encode({"chat_id": -100777})))
+    for i in range(n_queued):
+        engine.execute(
+            "INSERT INTO discovery_queue(chain,token,state,requested_at,job_id) "
+            "VALUES('solana',?,'QUEUED',?,?)", (f"BulkTok{i}" + "q" * 36, now, jid),
+            write=True)
+    return int(jid)
+
+
+def test_owner_a_bulk_scan_cancels_from_the_dashboard_and_telegram():
+    """Owner, 2026-10-25: a Cancel Batch control on BulkScan, a
+    POST /discovery/cancel-batch and /cancelscan in Telegram. One service
+    (`cancel_batch`): no id = the newest running bulk job; the waiting
+    contracts are CANCELLED (kept), the one in flight finishes. A Rescan-all
+    job is not a paste's to stop."""
+    import inspect
+    import commands
+    import time
+    from data import engine
+    from dashboard import api
+    from services import discovery_queue as Q
+    _fresh_store()
+    now = int(time.time())
+    jid = _bulk_job(engine, now)
+    out = Q.cancel_batch()
+    again = Q.cancel_batch(jid)
+    rows = engine.query("SELECT state FROM discovery_queue WHERE job_id=?", (jid,)) or []
+    rescan = engine.returning_id(
+        "INSERT INTO discovery_jobs(kind,state,requested_by,created_at) "
+        "VALUES('RESCAN','ACTIVE','owner',?)", (now,))
+    check("the newest bulk job cancelled, its rows kept as CANCELLED; twice is refused; "
+          "a Rescan job is not a bulk scan",
+          (out.get("ok"), out.get("batch_id"), out.get("cancelled"),
+           sorted({r["state"] for r in rows}), again.get("ok"),
+           Q.cancel_batch(int(rescan)).get("error")),
+          (True, jid, 2, ["CANCELLED"], False, "no such bulk scan"))
+    check("the route, the Telegram command (admin-only) and the button share it",
+          ('@router.post("/discovery/cancel-batch")' in inspect.getsource(api),
+           "discovery_queue.cancel_batch" in inspect.getsource(api.discovery_cancel_batch),
+           "cancelscan" in commands.ADMIN_ONLY,
+           'elif cmd == "cancelscan":' in inspect.getsource(commands),
+           '"/discovery/cancel-batch"' in _tsx_code("dashboard/web/src/components/BulkScan.tsx")),
+          (True,) * 5)
+
+
+def test_owner_a_bulk_scanned_token_a_good_or_tracked_wallet_holds_is_pinged_at_once():
+    """Owner, 2026-10-25: if a token in a bulk batch is held by a Good-wallet
+    member or a tracked wallet, say so the moment its scan lands -- to the
+    chat that pasted it (else the home group) -- not only in the summary.
+    Holding = among the holders the run read; a lapsed member is not Good
+    today; once per token per batch."""
+    import inspect
+    import time
+    import app
+    from data import engine
+    from services import discovery_queue as Q
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    real = personal.tracked_addresses
+    try:
+        now = int(time.time())
+        jid = _bulk_job(engine, now, 1)
+        tok = "BulkTok0" + "q" * 36
+        good, lapsed, trk, other = ("Good" + "g" * 40, "Laps" + "l" * 40,
+                                    "Trak" + "t" * 40, "Othr" + "o" * 40)
+        rid = engine.returning_id(
+            "INSERT INTO discovery_runs(chain,token,symbol,started_at,status) "
+            "VALUES('solana',?,'BTOK',?,'done')", (tok, now))
+        for w in (good, lapsed, trk, other):
+            engine.execute("INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,"
+                           "observed_at) VALUES(?,?,?,0,?)", (rid, "solana", w, now),
+                           write=True)
+        engine.execute("INSERT INTO wallet_roster(chain,wallet,entered_at,updated_at,label) "
+                       "VALUES('solana',?,?,?,'CONSISTENT')", (good, now, now), write=True)
+        engine.execute("INSERT INTO wallet_roster(chain,wallet,entered_at,updated_at,label,"
+                       "lapsed_at) VALUES('solana',?,?,?,'CONSISTENT',?)",
+                       (lapsed, now, now, now), write=True)
+        personal.tracked_addresses = lambda chain="solana": {trk}
+        hit = Q.bulk_alpha_hit(jid, rid)
+        second = Q.bulk_alpha_hit(jid, rid)
+        check("the Good member (not the lapsed one) and the tracked wallet; to the "
+              "pasting chat; said once",
+              ([g["wallet"] for g in (hit or {}).get("good", [])],
+               [t["wallet"] for t in (hit or {}).get("tracked", [])],
+               (hit or {}).get("chat_id"), second),
+              ([good], [trk], -100777, None))
+        nobody = engine.returning_id(
+            "INSERT INTO discovery_runs(chain,token,started_at,status) "
+            "VALUES('solana','NoOne' || ?,?,'done')", ("x" * 39, now))
+        check("a token nobody you follow holds sends nothing", Q.bulk_alpha_hit(jid, nobody), None)
+    finally:
+        personal.tracked_addresses = real
+        _personal_restore(saved)
+    worker = inspect.getsource(app.discovery_queue_worker)
+    ping = inspect.getsource(app._bulk_alpha_ping)
+    check("the worker pings right after a bulk row finishes; the card is the kit's",
+          ("await _bulk_alpha_ping(client, int(job[\"job_id\"])" in worker,
+           "R.bulk_alpha_ping(hit)" in ping, "WA.home_chats()" in ping),
+          (True, True, True))
+
+
+def test_owner_older_evm_scan_wallets_are_re_read_once():
+    """Oct 15 open item: "re-read older Ethereum, Base and BNB scan
+    wallets". A scan-kept EVM wallet whose history was read before the Oct
+    15 cut is reopened ONCE from its newest transaction (stored trades are
+    insert-if-new, so only what the old read missed is added), in batches,
+    under the half-cap gate; Solana and newer reads are left alone; the pass
+    reads DONE at the end."""
+    import time
+    from data import engine
+    from services import wallet_backfill as WB
+    _fresh_store()
+    now = int(time.time())
+    old = WB.EVM_REREAD_BEFORE - 86400
+    wallets = {"ethereum": "0x" + "1" * 40, "base": "0x" + "2" * 40,
+               "solana": "Sol" + "s" * 41}
+    rid = engine.returning_id(
+        "INSERT INTO discovery_runs(chain,token,started_at,status) VALUES('ethereum','0xt',?,'done')",
+        (old,))
+    for ch, w in wallets.items():
+        engine.execute("INSERT INTO wallet_backfills(chain,wallet,state,priority,requested_ts,"
+                       "finished_ts,pages,newest_ref) VALUES(?,?,'COMPLETE',3,?,?,12,'mark')",
+                       (ch, w, old, old), write=True)
+        engine.execute("INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,"
+                       "observed_at) VALUES(?,?,?,0,?)", (rid, ch, w, old), write=True)
+    fresh = "0x" + "3" * 40
+    engine.execute("INSERT INTO wallet_backfills(chain,wallet,state,priority,requested_ts,"
+                   "finished_ts,pages) VALUES('ethereum',?,'COMPLETE',3,?,?,5)",
+                   (fresh, now, now), write=True)
+    engine.execute("INSERT INTO discovery_wallets(run_id,chain,wallet,excluded,"
+                   "observed_at) VALUES(?,'ethereum',?,0,?)", (rid, fresh, now), write=True)
+    n = WB.evm_reread_sweep(now=now)
+    rows = {r["wallet"]: r for r in engine.query(
+        "SELECT wallet, state, requested_by, newest_ref, pages, priority FROM wallet_backfills") or []}
+    check("the two old EVM reads reopened from the top (mark cleared, pages from 0, "
+          "background priority); Solana and the fresh read untouched",
+          (n, rows[wallets["ethereum"]]["state"], rows[wallets["base"]]["requested_by"],
+           rows[wallets["ethereum"]]["newest_ref"], rows[wallets["ethereum"]]["pages"],
+           rows[wallets["base"]]["priority"], rows[wallets["solana"]]["state"],
+           rows[fresh]["state"]),
+          (2, "PARTIAL", "evm_reread", None, 0, 4, "COMPLETE", "COMPLETE"))
+    check("the next pass finds nothing past its cursor and reads DONE; then it is free",
+          (WB.evm_reread_sweep(now=now), WB.evm_reread_status()["state"],
+           WB.evm_reread_sweep(now=now)), (0, "done", 0))
 
 
 def test_qa_a_failed_scan_never_claims_it_predates_the_walks():
@@ -77967,6 +78247,10 @@ def test_a_transfer_stored_twice_through_a_null_key_moves_the_bag_once():
     A = "Dup" + "A" * 41
     T = "DupTok" + "t" * 38
     _q_trade(A, T, "buy", 100.0, now - 9 * d, 1)
+    # CHANGED (2026-10-25): the NULL-safe key (`ux_transfers_nullsafe`) now
+    # refuses the copy at write time; dropped here to seed the LEGACY rows
+    # the reader must still tolerate (stores from before the dedupe).
+    engine.execute("DROP INDEX IF EXISTS ux_transfers_nullsafe", write=True)
     for _ in range(2):
         engine.execute("INSERT INTO token_transfers(chain,tx_hash,log_index,"
                        "token,from_address,to_address,amount_ui,ts,kind) "
@@ -78378,7 +78662,7 @@ def test_owner_discovery_ca_checks_both_top_holders_and_top_traders():
         asked.append(k.get("source"))
         return real_req(*a, **k)
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         return wd.rows_from_scan(payload)
     wd.request_top_traders, wd.read_holders_and_token = spy, fake_read
     tt.SPAWN = lambda coro: spawned.append(coro)
@@ -87574,7 +87858,7 @@ def test_owner_every_pass_moved_off_the_loop_keeps_the_loop_ticking():
     tok = "0x" + "cd" * 20
     keep = (wd.read_holders_and_token, wd.analyse)
 
-    async def fake_read(chain, token, *, client=None):
+    async def fake_read(chain, token, *, client=None, **_kw):
         return [], {}
     try:
         wd.read_holders_and_token = fake_read

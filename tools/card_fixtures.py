@@ -3871,6 +3871,20 @@ def _bulk(final: bool):
     return render.bulk_scan_card(rep, dashboard="https://example.test/admin/discovery"), None
 
 
+def _bulk_hit() -> tuple[str, None]:
+    """A bulk-scanned token Good and tracked wallets hold (owner,
+    2026-10-25: the instant ping), in the payload `bulk_alpha_hit` returns:
+    four Good (one shown by address, one past the cap) and one tracked."""
+    from audit import render
+    hit = {"batch_id": 12, "chain": "solana", "token": HIGGS, "symbol": "HIGGS",
+           "good": [{"wallet": UNCLE, "name": "Uncle", "label": "CONSISTENT"},
+                    {"wallet": "Gd2" + "g" * 41, "name": None, "label": "PROVEN"},
+                    {"wallet": "Gd3" + "h" * 41, "name": "Sniper K", "label": "CONSISTENT"},
+                    {"wallet": "Gd4" + "k" * 41, "name": "Early Bird", "label": "PROVEN"}],
+           "tracked": [{"wallet": UNCLE, "name": "Uncle"}], "chat_id": None}
+    return render.bulk_alpha_ping(hit), None
+
+
 def _c(name, build, renderer, kind, *, group="5D Commands", traits=(),
        wallet=None, mint=None, note="") -> Fixture:
     return _f(name, build, budget="panel", kind=kind, traits=set(traits),
@@ -3943,6 +3957,8 @@ COMMAND_FIXTURES: list[Fixture] = [
        "render.bulk_scan_card", "scan"),
     _c("bulk scan · complete", lambda: _bulk(True), "render.bulk_scan_card",
        "scan"),
+    _c("bulk scan · a token Good and tracked wallets hold", _bulk_hit,
+       "render.bulk_alpha_ping", "scan", traits=TOKEN, mint=HIGGS),
     _c("dormant picker", lambda: _panel("dormant_picker"),
        "render.dormant_picker", "dormant"),
     _c("dormant buyers", lambda: _panel("dormant"), "render.dormant_card",

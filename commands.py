@@ -1796,6 +1796,8 @@ ADMIN_ONLY = {"lockdown", "newcode", "chats", "lock", "terminatebot", "selftest"
               # non-admin changing it would change other people's rooms.
               "notifications", "notify", "routing", "ops", "opsstatus",
               "qa", "dashboardqa",
+              # Stops a bulk scan an admin started (bulk scans are admin-only).
+              "cancelscan",
               # The ONE nickname every card, list and file shows (section
               # 38). A member's own name stays in their own list (/add).
               "nick"}
@@ -3327,6 +3329,30 @@ async def handle(client: httpx.AsyncClient, msg: dict) -> None:
     elif cmd == "nick":
         # Admin only (ADMIN_ONLY refuses everybody else above).
         await reply(client, chat_id, _nick_command(args, uid), mid)
+        return
+
+    elif cmd == "cancelscan":
+        # Cancel a bulk scan (owner, 2026-10-25): `/cancelscan` stops the
+        # newest one running, `/cancelscan <id>` a named one. The contract
+        # being scanned finishes; the waiting ones are cancelled and kept.
+        from services import discovery_queue as Q
+        want = None
+        if args:
+            if not args[0].lstrip("#").isdigit():
+                await reply(client, chat_id,
+                            "usage: <code>/cancelscan [batch number]</code>", mid)
+                return
+            want = int(args[0].lstrip("#"))
+        out = await asyncio.to_thread(Q.cancel_batch, want)
+        if not out.get("ok"):
+            await reply(client, chat_id, html.escape(
+                (out.get("error") or "Nothing to cancel.").capitalize() + "."), mid)
+            return
+        n = int(out.get("cancelled") or 0)
+        await reply(client, chat_id,
+                    f"Bulk scan #{out['batch_id']} cancelled: {n} waiting "
+                    f"contract{'' if n == 1 else 's'} will not be scanned. "
+                    "One being scanned right now finishes and is kept.", mid)
         return
 
     elif cmd == "toptraders":

@@ -38,6 +38,7 @@ export default function BulkScan({ onQueued }: { onQueued: () => void }) {
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
   const [last, setLast] = useState<BulkAnswer | null>(null);
+  const [stopped, setStopped] = useState<number | null>(null);
   const n = useMemo(() => countAddresses(text), [text]);
 
   const submit = async () => {
@@ -53,6 +54,26 @@ export default function BulkScan({ onQueued }: { onQueued: () => void }) {
       } else {
         toast.err("Nothing new to scan in that paste");
       }
+      onQueued();
+    } catch (e) {
+      toast.err(e instanceof ApiError ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // CANCEL BATCH (owner, 2026-10-25): the waiting contracts of the paste just
+  // queued are cancelled (kept, with the reason); the one being scanned
+  // finishes. The same service as Telegram's /cancelscan and the job card's
+  // Cancel (`discovery_queue.cancel_batch`).
+  const cancelBatch = async () => {
+    if (!last?.batch_id) return;
+    setBusy(true);
+    try {
+      const got = await api.post<{ cancelled: number }>("/discovery/cancel-batch",
+                                                       { batch_id: last.batch_id });
+      setStopped(last.batch_id);
+      toast.ok(`Bulk scan #${last.batch_id} cancelled: ${got.cancelled} waiting contract${got.cancelled === 1 ? "" : "s"} will not be scanned`);
       onQueued();
     } catch (e) {
       toast.err(e instanceof ApiError ? e.message : String(e));
@@ -89,11 +110,19 @@ export default function BulkScan({ onQueued }: { onQueued: () => void }) {
           <button className="primary" disabled={busy || n === 0} onClick={() => void submit()}>
             {busy ? "Queueing…" : `Scan all (${num(n)} detected)`}
           </button>
+          {last?.batch_id && stopped !== last.batch_id && (
+            <button className="ghost" disabled={busy} onClick={() => void cancelBatch()}
+                    title="Stop this paste: the waiting contracts are cancelled; the one being scanned finishes">
+              Cancel queued scans
+            </button>
+          )}
         </div>
         <p className="muted small">
           Scanned one at a time in the background, a pause between each, so no
-          provider is hit in a burst. Everything a scan finds is saved as a
-          single scan saves it.
+          provider is hit in a burst. Each address is scanned on its own chain:
+          Solana mints on Solana, an 0x contract on the EVM chain it lives on.
+          A token a Good or tracked wallet holds is flagged in Telegram as soon
+          as its scan lands.
         </p>
         {last && (last.skipped_count > 0 || !last.batch_id) && (
           <p className="muted small">

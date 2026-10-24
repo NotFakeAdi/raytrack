@@ -16,6 +16,22 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.514",
+        "headline": "Bulk scans protect live alerts, can be cancelled, and flag tokens your Good or tracked wallets hold; duplicate transfers cleaned up",
+        "added": [
+            "Bulk scan: a Cancel queued scans button on the dashboard and /cancelscan in Telegram stop the waiting contracts of a paste (the one being scanned finishes and is kept).",
+            "Bulk scan: as soon as a pasted token's scan finds a Good wallet or a tracked wallet among its holders, a short message names them, in the chat that sent the paste (or the home group for a dashboard paste).",
+            "Older Ethereum, Base and BNB wallets found by scans before the October fixes are re-read once in the background, a few at a time, so their records use the corrected readings.",
+        ],
+        "changed": [
+            "Bulk scans and Rescan all now read through your history Helius keys instead of the main key, so a large batch can never use up the credits that keep live tracked-wallet alerts arriving. A single scan you run yourself still uses the main key.",
+            "The history reading queue now holds up to 180 wallets, matching the 120 pages an hour the second Helius key allows (it was sized for 40). Health shows the hour's capacity, pages read and the queue limit.",
+        ],
+        "fixed": [
+            "Token transfers with an unknown sender or receiver could be saved twice (203 extra rows). They are merged into one, keeping the earliest, and a new safeguard stops it happening again.",
+        ],
+    },
+    {
         "version": "2026.09.25.513",
         "headline": "Pulse: the \"today\" figures no longer look like they contradict their bars",
         "fixed": [

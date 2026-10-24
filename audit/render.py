@@ -3087,6 +3087,31 @@ def bulk_scan_card(rep: dict, *, dashboard: str | None = None) -> str:
                         name="bulk_scan_card")
 
 
+def bulk_alpha_ping(hit: dict, *, names_max: int = 3) -> str:
+    """THE INSTANT PING of a bulk scan (owner, 2026-10-25): a token in the
+    paste that a Good-wallet member or a tracked wallet holds, said as soon
+    as its scan lands. Counts first, then up to `names_max` names a kind
+    (the rest counted), the CA last. Holding = among the holders the scan
+    read; never a claim about size or entry it did not read."""
+    def who(rows):
+        shown = [esc(r.get("name") or (r["wallet"][:4] + "…" + r["wallet"][-4:]))
+                 for r in rows[:names_max]]
+        more = len(rows) - len(shown)
+        return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
+    good, tracked = hit.get("good") or [], hit.get("tracked") or []
+    sym = f"${esc(hit['symbol'])}" if hit.get("symbol") else "This token"
+    rows = []
+    if good:
+        rows.append(f"Good wallets holding: <b>{len(good)}</b> · {who(good)}")
+    if tracked:
+        rows.append(f"Tracked wallets holding: <b>{len(tracked)}</b> · {who(tracked)}")
+    return cardkit.card(
+        cardkit.head("scan", f"#{int(hit.get('batch_id') or 0)}", tag="BULK SCAN HIT"),
+        top=[f"{sym} is held by wallets you follow"],
+        panel_html=cardkit.panel(*rows), foot=[cardkit.ca(hit.get("token"))],
+        budget=cardkit.PANEL, name="bulk_alpha_ping")
+
+
 def bulk_scan_refused(out: dict) -> str:
     """A paste with nothing to queue: every address skipped, by reason."""
     why = out.get("skipped_by_reason") or {}

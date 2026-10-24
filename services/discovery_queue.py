@@ -1032,6 +1032,88 @@ def cancel(job_id: int) -> dict:
     return {"ok": True, "cancelled": n}
 
 
+#: Names a ping lists per kind before "and N more".
+ALPHA_NAMES = 3
+
+
+def bulk_alpha_hit(job_id: int, run_id: int | None) -> dict | None:
+    """THE INSTANT PING (owner, 2026-10-25): a token a bulk paste just
+    scanned that a Good-wallet member or a tracked wallet HOLDS, said the
+    moment its scan lands rather than in the end-of-batch summary.
+
+    Holding = among the holders THIS run read (`discovery_wallets`, kept or
+    not). Good = on the roster and meeting the rule today (`lapsed_at IS
+    NULL`: a card says what a wallet is now); tracked = somebody tracks it
+    (`personal.tracked_addresses`). None when neither, when the job is not a
+    bulk paste, when the store did not answer, or when this token was
+    already pinged for this job (a retried row says it once). Records the
+    ping in the job's meta before returning, so a crash after it can only
+    under-say, never repeat."""
+    if not run_id:
+        return None
+    job = _job(int(job_id))
+    if not job or job.get("kind") != JOB_BULK:
+        return None
+    run = engine.one("SELECT chain, token, symbol FROM discovery_runs WHERE id=?",
+                     (int(run_id),))
+    if not run:
+        return None
+    chain, token = run["chain"], run["token"]
+    meta = engine.decode(job.get("meta")) or {}
+    said = set(meta.get("alpha_pinged") or [])
+    if f"{chain}:{token}" in said:
+        return None
+    holders = {r["wallet"] for r in engine.query(
+        "SELECT wallet FROM discovery_wallets WHERE run_id=?", (int(run_id),)) or []}
+    if not holders:
+        return None
+    marks = ",".join("?" for _ in holders)
+    good = engine.query(
+        f"SELECT wallet, label FROM wallet_roster WHERE chain=? AND "
+        f"lapsed_at IS NULL AND wallet IN ({marks})", (chain, *holders)) or []
+    try:
+        import personal
+        tracked = sorted(holders & set(personal.tracked_addresses(chain) or ()))
+    except Exception:                                        # noqa: BLE001
+        tracked = []
+    if not good and not tracked:
+        return None
+    set_job_meta(int(job_id), alpha_pinged=sorted(said | {f"{chain}:{token}"}))
+    try:
+        from services import tracked_feed
+        names = tracked_feed.names([g["wallet"] for g in good] + tracked) or {}
+    except Exception:                                        # noqa: BLE001
+        names = {}
+    return {"batch_id": int(job_id), "chain": chain, "token": token,
+            "symbol": run.get("symbol"),
+            "good": [{"wallet": g["wallet"], "name": names.get(g["wallet"]),
+                      "label": g.get("label")} for g in good],
+            "tracked": [{"wallet": w, "name": names.get(w)} for w in tracked],
+            "chat_id": meta.get("chat_id")}
+
+
+def cancel_batch(job_id: int | None = None) -> dict:
+    """CANCEL A BULK SCAN (owner, 2026-10-25: a Cancel Batch button and
+    /cancelscan). `job_id` names it; none = the newest bulk job still
+    running. Only a BULK job -- Rescan all has its own Cancel on its card
+    and is not stopped by a paste's control. The same `cancel` underneath:
+    waiting contracts are CANCELLED (kept, with the reason), the one being
+    scanned finishes and is recorded."""
+    if job_id is not None:
+        job = _job(int(job_id))
+        if not job or job.get("kind") != JOB_BULK:
+            return {"ok": False, "error": "no such bulk scan"}
+    else:
+        job = active_job(kinds=(JOB_BULK,))
+        if not job:
+            return {"ok": False, "error": "no bulk scan is running"}
+    if job.get("state") != JOB_ACTIVE:
+        return {"ok": False, "error": "that bulk scan has already ended",
+                "batch_id": int(job["id"])}
+    out = cancel(int(job["id"]))
+    return {**out, "batch_id": int(job["id"])}
+
+
 def _partition_partial(rows: list) -> tuple[list, list]:
     """The job's DONE rows that are PARTIAL, split by WHAT is missing:
     (holder rows -- the holder read itself was partial: read the holders
@@ -1294,7 +1376,7 @@ def job_status(job: dict | None) -> dict | None:
     # then a row waiting out a backoff, then a chain held by a provider's
     # cooldown.
     blocker = None
-    hb = SO.helius_block("holders") if queued_solana else None
+    hb = SO.helius_block("queue") if queued_solana else None
     wb = SO.helius_block("walk") if pending_walks else None
     # The contracts held behind a cooling provider (`cooling_chains`): they
     # wait on the same refusal as a row backing off -- or on a contract

@@ -4137,6 +4137,30 @@ async def discovery_queue_add(request: Request,
     return {**out, **(await _aio.to_thread(discovery_queue.status))}
 
 
+@router.post("/discovery/cancel-batch")
+async def discovery_cancel_batch(request: Request,
+                                 authorization: str | None = Header(default=None)):
+    """Cancel a bulk scan's waiting contracts: `{"batch_id": N}`, or the
+    newest running bulk scan with no body (`discovery_queue.cancel_batch`,
+    shared with Telegram's /cancelscan). 409 when there is none to stop."""
+    _auth(authorization)
+    import asyncio
+    from services import discovery_queue
+    try:
+        body = await request.json()
+    except Exception:                                        # noqa: BLE001
+        body = {}
+    raw = (body or {}).get("batch_id") if isinstance(body, dict) else None
+    try:
+        job_id = int(raw) if raw not in (None, "") else None
+    except (TypeError, ValueError):
+        raise HTTPException(400, "batch_id must be a number")
+    out = await asyncio.to_thread(discovery_queue.cancel_batch, job_id)
+    if not out.get("ok"):
+        raise HTTPException(409, out.get("error") or "nothing to cancel")
+    return out
+
+
 @router.post("/discovery/jobs/{job_id}/cancel")
 def discovery_job_cancel(job_id: int,
                          authorization: str | None = Header(default=None)):

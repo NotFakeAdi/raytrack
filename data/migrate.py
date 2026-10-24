@@ -402,6 +402,15 @@ def migrate(verbose: bool = False) -> dict:
     # the index was the one deploy without it, and the error was in a list
     # nobody reads.
 
+    # BEFORE the indexes: the NULL-safe transfer key (`schema.INDEXES`,
+    # `ux_transfers_nullsafe`) cannot be built over the duplicates it
+    # forbids.
+    try:
+        done["transfers_deduped"] = dedupe_token_transfers()
+    except Exception as e:                                   # noqa: BLE001
+        done["errors"].append(
+            f"dedupe transfers: {type(e).__name__}: {redact(e)[:120]}")
+
     for sql in schema.INDEXES:
         try:
             engine.execute(sql, write=True)
@@ -455,6 +464,65 @@ def migrate(verbose: bool = False) -> dict:
     _stamp("schema_version", str(schema.SCHEMA_VERSION))
     _stamp("last_migration", str(engine.now()))
     return done
+
+
+#: Every column a duplicate may carry that its keeper lacks (the base row
+#: from `record_transfer`, the classification from `record_flow`).
+_TRANSFER_FILL = ("amount", "amount_ui", "ts", "kind", "tx_type", "source",
+                  "signer", "usd", "note", "confidence", "recipients")
+_DEDUPE_GROUPS_MAX = 20_000
+
+
+def dedupe_token_transfers() -> int:
+    """Fold the token-transfer rows a NULL let past the unique key (the Oct
+    15 open item, "67 duplicate token-transfer rows"; 203 extra rows in 162
+    groups by 2026-10-25). `from_address` / `to_address` are nullable and in
+    the table's UNIQUE key, and NULLs are distinct in a unique key on both
+    backends (`ops.md`), so `ON CONFLICT` never fired for a transfer with an
+    unknown counterparty and every re-delivery inserted again.
+
+    Each group (the key with NULL read as '') keeps its EARLIEST row; a NULL
+    column on it is filled from the later copies (oldest first -- the
+    classification may have arrived on the second write), then the copies
+    are deleted. Idempotent: a store with no duplicates reads one GROUP BY
+    and changes nothing. Returns the rows removed. The NULL-safe unique
+    index that keeps it at zero is built right after (`ux_transfers_nullsafe`).
+    """
+    groups = engine.query(
+        "SELECT chain, tx_hash, log_index, token, COALESCE(from_address,'') AS f, "
+        "COALESCE(to_address,'') AS t, MIN(id) AS keep FROM token_transfers "
+        "WHERE from_address IS NULL OR to_address IS NULL "
+        "GROUP BY chain, tx_hash, log_index, token, COALESCE(from_address,''), "
+        "COALESCE(to_address,'') HAVING COUNT(*) > 1 LIMIT ?",
+        (_DEDUPE_GROUPS_MAX,)) or []
+    removed = 0
+    cols = ",".join(_TRANSFER_FILL)
+    for g in groups:
+        rows = engine.query(
+            f"SELECT id,{cols} FROM token_transfers WHERE chain=? AND tx_hash=? "
+            "AND log_index=? AND token=? AND COALESCE(from_address,'')=? "
+            "AND COALESCE(to_address,'')=? ORDER BY id",
+            (g["chain"], g["tx_hash"], g["log_index"], g["token"], g["f"],
+             g["t"])) or []
+        if len(rows) < 2:
+            continue
+        keep, rest = rows[0], rows[1:]
+        fill = {}
+        for c in _TRANSFER_FILL:
+            if keep.get(c) is None:
+                got = next((r[c] for r in rest if r.get(c) is not None), None)
+                if got is not None:
+                    fill[c] = got
+        if fill:
+            engine.execute(
+                "UPDATE token_transfers SET "
+                + ",".join(f"{c}=?" for c in fill) + " WHERE id=?",
+                (*fill.values(), keep["id"]), write=True)
+        ids = [r["id"] for r in rest]
+        removed += engine.affected(
+            "DELETE FROM token_transfers WHERE id IN ("
+            + ",".join("?" for _ in ids) + ")", tuple(ids)) or 0
+    return removed
 
 
 def _stamped(key: str) -> bool:

@@ -2868,6 +2868,15 @@ INDEXES = [
     # busy wallet's every transfer of every token, ~2 s a leg on the event
     # loop (the loop watchdog, 2026-10-21, while the site stopped answering).
     "CREATE INDEX IF NOT EXISTS ix_transfers_from_token ON token_transfers(chain, from_address, token, ts)",
+    # NULL-SAFE TRANSFER KEY (2026-10-25): the table's UNIQUE key holds two
+    # nullable columns, and NULLs are distinct in a unique key, so a
+    # transfer with an unknown counterparty was inserted on every
+    # re-delivery (203 extra rows). This one reads NULL as ''; the writers
+    # use a target-less ON CONFLICT DO NOTHING so it is the one that fires.
+    # Built after `migrate.dedupe_token_transfers` folds what got in.
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_transfers_nullsafe ON token_transfers("
+    "chain, tx_hash, log_index, token, (COALESCE(from_address, '')), "
+    "(COALESCE(to_address, '')))",
     # "who funded this wallet, newest first". The existing pair stops at the
     # address, so the ordering was a sort of everything that address ever did.
     "CREATE INDEX IF NOT EXISTS ix_funding_dst_ts ON funding_edges(chain, dst, ts)",

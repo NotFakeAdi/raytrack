@@ -337,6 +337,20 @@ watch's own state (`watch_state`) apart from `market_state`.
     `claim_next`'s order (people first) and its why is the quota while
     `helius_block("walk")`.
 
+### Bulk scan: chains, cancel, the instant ping (2026-10-25)
+
+A paste resolves its chain PER ADDRESS (`discovery_queue.bulk_chain`:
+base58 is Solana whatever the hint; an 0x address takes what
+`audit.evm.resolve_chain` read, else an EVM hint, else stored evidence).
+`cancel_batch(job_id=None)` is THE cancel of a paste (no id = the newest
+running BULK job; never a Rescan job): POST `/discovery/cancel-batch`,
+Telegram `/cancelscan [id]` (admin-only, like bulk scans) and BulkScan's
+"Cancel queued scans". `bulk_alpha_hit` -> `app._bulk_alpha_ping`: a
+bulk-scanned token a Good member (meeting the rule today) or a tracked
+wallet holds -- among the holders THAT run read -- is said at once to
+the pasting chat, else the home group, once per token per batch (recorded
+in the job meta first); `render.bulk_alpha_ping`.
+
 ### Winner excavation (`.394`)
 
 `wallet_import.excavation_pass` runs on the wallet-alpha clock: a watch at

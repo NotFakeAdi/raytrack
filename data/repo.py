@@ -309,7 +309,7 @@ def record_transfer(t) -> int:
     return engine.affected(
         "INSERT INTO token_transfers(chain,tx_hash,log_index,token,"
         "from_address,to_address,amount,amount_ui,ts) VALUES(?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT (chain,tx_hash,log_index,token,from_address,to_address) "
+        "ON CONFLICT "
         "DO NOTHING",
         (t.chain, t.tx_hash, t.log_index, t.token, t.from_address,
          t.to_address, t.amount, t.amount_ui, t.ts))
@@ -342,7 +342,7 @@ def record_flow(chain: str, row: dict) -> int:
         "from_address,to_address,amount,amount_ui,ts,kind,tx_type,source,"
         "signer,usd,note,confidence,recipients) "
         "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT (chain,tx_hash,log_index,token,from_address,to_address) "
+        "ON CONFLICT "
         "DO NOTHING",
         (chain, row["sig"], -1, token,
          other if inbound else wallet, wallet if inbound else other,

@@ -93,6 +93,17 @@ SWEEP_BATCH = 8                   # wallets queued per sweep, at most
 #: waits rather than lengthening a line nobody reaches the end of.
 BACKGROUND_QUEUE_CAP = 60
 
+
+def background_queue_cap() -> int:
+    """The cap at THIS key's rate: BACKGROUND_QUEUE_CAP is about ninety
+    minutes at the shared key's 40 pages an hour, so it scales with the
+    hour's allowance like `scan_line_max` -- 180 with
+    HELIUS_BACKFILL_API_KEY's 120 (the Oct 15 open item: "raise the history
+    queue limit to match the new read speed"). Every reader of the cap calls
+    this, never the constant."""
+    return max(BACKGROUND_QUEUE_CAP,
+               BACKGROUND_QUEUE_CAP * solana_background_pages_per_hour() // 40)
+
 # Discovery's top wallets are read in full over time (.186, asked with a
 # screenshot of a run's table: "I need all entries filled dig deep. fix it
 # for all ca's in future and past scanned"). Every top wallet of every run is
@@ -470,7 +481,7 @@ def registry_sweep(limit: int = REGISTRY_SWEEP_BATCH) -> int:
     -- an exchange is not a trader, and its history is the one read that
     would cost the most and tell us the least.
     """
-    room = BACKGROUND_QUEUE_CAP // 2
+    room = background_queue_cap() // 2
     if queued_background() >= room:
         return 0
     try:
@@ -726,7 +737,7 @@ def dormant_sweep(limit: int = DORMANT_SWEEP_BATCH,
         measured_at=t, marked=marked,
         coverage={"population": sum(len(m) for m in by_chain.values()),
                   **counts})
-    room = BACKGROUND_QUEUE_CAP // 2
+    room = background_queue_cap() // 2
     n = 0
     if queued_background() >= room:
         _dormant_state.update(queued=0, reopened=0, resumed=0, retried=0,
@@ -958,6 +969,102 @@ def _promising_kind(row: dict | None) -> str:
     return "failed"
 
 
+# THE EVM RE-READ (the Oct 15 open item: "re-read older Ethereum, Base and
+# BNB scan wallets"). Wallets a scan kept on those chains whose history was
+# read BEFORE the EVM and stablecoin-pool fixes (.401, Oct 8, through the
+# Oct 15 cut) carry a read made by the older code: a stopped or "complete"
+# read is never walked again, so the fixes never reached them. Each is
+# reopened ONCE from its newest transaction -- stored trades are natural-key
+# rows (insert-if-new), so the re-walk only ADDS what the old read missed,
+# and the verdict is re-judged when the read lands (`_verdict_after`).
+# Bounded like every sweep: EVM_REREAD_BATCH a pass on its own clock, only
+# under half the background cap, at the counterparty priority, so Zerion's
+# day and the hour's pages stay governed as before. Resumable: the cursor
+# (`schema_meta`) is the last (chain, wallet) it reached, in that order
+# (the table's own key -- it has no id); at the end it reads DONE and costs
+# one row read a pass.
+EVM_REREAD_BEFORE = 1792022400           # 2026-10-15 00:00 UTC
+EVM_REREAD_CHAINS = ("ethereum", "base", "bnb")
+EVM_REREAD_BATCH = 8
+EVM_REREAD_EVERY = 30 * 60
+EVM_REREAD_BY = "evm_reread"
+_EVM_REREAD_KEY = "evm_reread_v1"
+
+
+def _meta(key: str) -> str | None:
+    row = engine.one("SELECT value FROM schema_meta WHERE key=?", (key,))
+    return (row or {}).get("value")
+
+
+def _set_meta(key: str, value: str) -> None:
+    engine.execute(
+        "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+        "ON CONFLICT(key) DO UPDATE SET value=excluded.value, "
+        "updated_at=excluded.updated_at", (key, value, _now()), write=True)
+
+
+@safe(0)
+def evm_reread_sweep(limit: int = EVM_REREAD_BATCH, now: int | None = None) -> int:
+    """Reopen the next `limit` older EVM scan wallets (see above). Returns
+    how many were put back in the line; 0 once DONE, or while the line is
+    over half its cap."""
+    if (_meta(_EVM_REREAD_KEY) or "") == "done":
+        return 0
+    if queued_background() >= background_queue_cap() // 2:
+        return 0
+    t = int(now or _now())
+    ac, _, aw = (_meta(_EVM_REREAD_KEY + ":cursor") or "|").partition("|")
+    marks = ",".join("?" for _ in EVM_REREAD_CHAINS)
+    rows = engine.query(
+        f"SELECT b.chain, b.wallet, b.priority, b.pages, b.newest_ts, b.detail "
+        f"FROM wallet_backfills b WHERE (b.chain > ? OR (b.chain = ? AND b.wallet > ?)) "
+        f"AND b.chain IN ({marks}) AND b.state IN (?,?,?) "
+        f"AND COALESCE(b.finished_ts, 0) < ? "
+        f"AND EXISTS (SELECT 1 FROM discovery_wallets dw WHERE dw.chain = b.chain "
+        f"AND dw.wallet = b.wallet AND dw.excluded = 0) "
+        f"ORDER BY b.chain, b.wallet LIMIT ?",
+        (ac, ac, aw, *EVM_REREAD_CHAINS, COMPLETE, PARTIAL, FAILED,
+         EVM_REREAD_BEFORE, int(limit))) or []
+    if not rows:
+        _set_meta(_EVM_REREAD_KEY, "done")
+        return 0
+    n = 0
+    for r in rows:
+        detail = engine.decode(r.get("detail")) or {}
+        for k in ("stopped", "more_history", "resume"):
+            detail.pop(k, None)
+        detail["reopened"] = {"at": t, "why": "EVM re-read after the Oct 15 fixes",
+                              "base_pages": int(r.get("pages") or 0),
+                              "newest_ts": r.get("newest_ts")}
+        # PARTIAL with a turn, pages from 0: a re-walk from the newest
+        # transaction, counted against the ceilings like a fresh read (the
+        # pages it read before are re-read first, never charged twice).
+        n += int(bool(engine.affected(
+            "UPDATE wallet_backfills SET state=?, priority=?, requested_by=?, "
+            "requested_ts=?, next_run_ts=?, reached_start=0, pages=0, "
+            "cursor=NULL, newest_ref=NULL, newest_ts=NULL, attempts=0, "
+            "error=NULL, detail=? WHERE chain=? AND wallet=? AND state<>?",
+            (PARTIAL, max(int(r.get("priority") or 5), 4), EVM_REREAD_BY, t, t,
+             engine.encode(detail), r["chain"], r["wallet"], RUNNING))))
+    _set_meta(_EVM_REREAD_KEY + ":cursor", f"{rows[-1]['chain']}|{rows[-1]['wallet']}")
+    return n
+
+
+@safe(dict)
+def evm_reread_status() -> dict:
+    """/health: where the one-time EVM re-read is (`done`, or the cursor and
+    how many it has reopened that are still waiting)."""
+    marks = ",".join("?" for _ in EVM_REREAD_CHAINS)
+    waiting = int(engine.scalar(
+        f"SELECT COUNT(*) AS n FROM wallet_backfills WHERE requested_by=? "
+        f"AND chain IN ({marks}) AND state IN (?,?)",
+        (EVM_REREAD_BY, *EVM_REREAD_CHAINS, QUEUED, PARTIAL), default=0) or 0)
+    return {"state": "done" if _meta(_EVM_REREAD_KEY) == "done" else "running",
+            "cursor": _meta(_EVM_REREAD_KEY + ":cursor"),
+            "waiting": waiting, "read_before": EVM_REREAD_BEFORE,
+            "batch": EVM_REREAD_BATCH, "every_s": EVM_REREAD_EVERY}
+
+
 def promising_sweep(limit: int = PROMISING_SWEEP_BATCH,
                     now: int | None = None) -> int:
     """Mark, resume and queue promising wallets' history reads (see above),
@@ -1021,7 +1128,7 @@ def promising_sweep(limit: int = PROMISING_SWEEP_BATCH,
     _promising_state.update(
         measured_at=t, cut=cut, demoted=demoted, dormant_cleared=undormant,
         population={"promising": len(rows), **counts})
-    room = BACKGROUND_QUEUE_CAP // 2
+    room = background_queue_cap() // 2
     done = {"never_read": 0, "mark": 0, "resume": 0}
     why = None
     n = 0
@@ -1728,7 +1835,7 @@ def request(chain: str, wallet: str, *, priority: int = 5,
             # Never both: a dormant read keeps the dormant rule
             # (`is_promising_job`).
             requested_by = None
-    cap = BACKGROUND_QUEUE_CAP * (2 if dormant else 1)
+    cap = background_queue_cap() * (2 if dormant else 1)
     # THE CAP LIVES HERE, SO EVERY PRODUCER OBEYS IT.
     #
     # Gating the sweeps one at a time left the one that is not a sweep:
@@ -3217,6 +3324,20 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                 resume_at = now + RESUME_AFTER
                 detail["resume"] = ("continues automatically (promising: "
                                     "read deeper)")
+        elif row.get("requested_by") == EVM_REREAD_BY and priority > RESUME_UP_TO_PRIORITY:
+            # The one-time EVM re-read walks back as deep as the read it
+            # replaces (`detail.reopened.base_pages`), at least a Discovery
+            # wallet's ceiling -- one bounded pass would re-read only the
+            # newest pages and never reach what the old code mis-read.
+            ceiling = max(discovery_max_total_pages(), int(
+                (detail.get("reopened") or {}).get("base_pages") or 0))
+            detail["more_history"] = "exists"
+            if total_pages >= ceiling:
+                detail["resume"] = (f"re-read to the depth of the earlier read "
+                                    f"({ceiling} pages); opening it reads further")
+            else:
+                resume_at = now + RESUME_AFTER
+                detail["resume"] = "continues automatically (EVM re-read)"
         elif row.get("requested_by") == "discovery" and priority > RESUME_UP_TO_PRIORITY:
             # A Discovery top wallet keeps reading, older each pass, until its
             # history covers the longest record window (the age bound) or it
@@ -3313,6 +3434,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     last_refresh = 0.0
     last_dormant = 0.0
     last_promising = 0.0
+    last_evm_reread = 0.0
     try:
         if n := await supply_catchup():
             print(f"[backfill] recorded supply for {n} tokens")
@@ -3362,6 +3484,15 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[backfill dormant sweep]", type(e).__name__,
                       str(e)[:100])
+        # The one-time EVM re-read (EVM_REREAD_EVERY), its own clock, in a
+        # thread, under the half-cap gate inside it.
+        if time.time() - last_evm_reread >= EVM_REREAD_EVERY:
+            last_evm_reread = time.time()
+            try:
+                if queued := await asyncio.to_thread(evm_reread_sweep):
+                    print(f"[backfill] EVM re-read reopened {queued}")
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill evm re-read]", type(e).__name__, str(e)[:100])
         # Promising wallets read deeper (PROMISING_SWEEP_EVERY), on their
         # own clock, in a thread: one read of the stored verdicts.
         if time.time() - last_promising >= PROMISING_SWEEP_EVERY:
@@ -3415,7 +3546,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             # identical reason. Without it this was the half that grew the
             # queue past anything the allowance could reach.
             if (time.time() - last_sweep >= SWEEP_EVERY
-                    and queued_background() < BACKGROUND_QUEUE_CAP):
+                    and queued_background() < background_queue_cap()):
                 last_sweep = time.time()
                 try:
                     if queued := sweep():
@@ -3637,7 +3768,15 @@ def metrics(window: int = 86400) -> dict:
     stale = engine.one("SELECT COUNT(*) AS n FROM wallet_backfills WHERE "
                        "state=? AND started_ts<?", (RUNNING,
                                                     now - STALE_RUNNING)) or {}
+    hour_cut = now - 3600
     return {
+        # THE HOUR'S CAPACITY (the Oct 15 open item): the background
+        # allowance, the queue's cap at that rate, and the pages the
+        # background has read in the last hour (this process's count).
+        "pages_per_hour": solana_background_pages_per_hour(),
+        "pages_last_hour": sum(n for t, n in list(_bg_pages) if t >= hour_cut),
+        "queue_cap": background_queue_cap(),
+        "evm_reread": evm_reread_status(),
         "queue_depth": by_state.get(QUEUED, 0),
         "queued_by_priority": {PRIORITIES.get(k, str(k)): v
                                for k, v in sorted(by_priority.items())},

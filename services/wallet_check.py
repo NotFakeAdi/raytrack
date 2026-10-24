@@ -140,7 +140,7 @@ def queue_never_read(limit: int = QUEUE_MAX) -> dict:
     # sightings were read before every wallet a real /scan had queued, the
     # next scan then evicted THOSE, and 200 rows held the background cap
     # shut for half a day -- stalling the reads of alerted EVM wallets.
-    room = max(0, bf.BACKGROUND_QUEUE_CAP - bf.queued_background())
+    room = max(0, bf.background_queue_cap() - bf.queued_background())
     take = max(0, min(int(limit), room))
     queued = refused = services = 0
     if take:
@@ -170,7 +170,7 @@ def queue_never_read(limit: int = QUEUE_MAX) -> dict:
     return {"queued": queued, "already_queued": waiting,
             "never_read": never, "left_unqueued": max(0, never - queued),
             "skipped_services": services, "refused": refused,
-            "line_room": room, "line_max": bf.BACKGROUND_QUEUE_CAP,
+            "line_room": room, "line_max": bf.background_queue_cap(),
             "limit": int(limit)}
 
 

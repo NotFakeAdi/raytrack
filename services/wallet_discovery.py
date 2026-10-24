@@ -3498,7 +3498,7 @@ def chain_supported(chain: str) -> tuple[bool, str | None]:
 async def run_pipeline(chain: str, token: str, *, symbol=None,
                        requested_by=None, token_context=None,
                        source: str = "DASHBOARD",
-                       mode: str = "both") -> dict:
+                       mode: str = "both", background: bool = False) -> dict:
     """One contract, start to finish. THE one implementation.
 
     `mode` "both" (the default: today's run) reads the holders and asks
@@ -3545,7 +3545,7 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
                 "outcome": SO.outcome(SO.INVALID_ADDRESS, bad,
                                       retryable=False)}
     if not ch.is_evm:
-        block = SO.helius_block("holders")
+        block = SO.helius_block("queue" if background else "holders")
         if block:
             return {"ok": False, "status": 503,
                     "error": f"{block['why']}. {SO.HELIUS_MESSAGE}",
@@ -3571,7 +3571,10 @@ async def run_pipeline(chain: str, token: str, *, symbol=None,
         # never answers left the run RUNNING and the button spinning; the
         # Telegram /scan has had its HARD_TIMEOUT all along.
         holders, summary = await asyncio.wait_for(
-            read_holders_and_token(ch.key, token), timeout=scan_timeout_s())
+            # Asked only when true: a person's scan calls exactly as before.
+            read_holders_and_token(ch.key, token,
+                                   **({"background": True} if background else {})),
+            timeout=scan_timeout_s())
     except Exception as e:                                   # noqa: BLE001
         oc = SO.classify(e)
         if oc["code"] == SO.EMPTY:
@@ -3846,7 +3849,7 @@ def running_scans(limit: int = 5) -> list:
 
 
 async def read_holders_and_token(chain: str, token: str, *,
-                                 client=None) -> tuple[list, dict]:
+                                 client=None, background: bool = False) -> tuple[list, dict]:
     """The one step that touches a provider: who holds this contract.
 
     Reuses the scanner the Telegram `/scan` already runs rather than a second
@@ -3875,7 +3878,17 @@ async def read_holders_and_token(chain: str, token: str, *,
         result = await run_scan_evm(token, chain=ch) or {}
     else:
         from audit.scan import run_scan
-        result = await run_scan(token) or {}
+        # THE QUOTA TIERS (owner, 2026-10-25): live tracked alerts and
+        # confluence ride HELIUS_API_KEY -- the webhook's deliveries are
+        # billed to its account -- so a holder scan the QUEUE runs (a bulk
+        # paste, Rescan all) reads on the history ring, which never falls
+        # onto that key (`helius_quota.ring`). A person's single scan keeps
+        # the alert key, as it always has.
+        key = None
+        if background:
+            from providers import solana_history as _sh
+            key = _sh._key() or None
+        result = await run_scan(token, api_key=key) or {}
     return rows_from_scan(result)
 
 

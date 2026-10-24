@@ -364,6 +364,24 @@ checkup, the winner excavation, `helius_block`; never `blocked(one key)`
 them refused as used up). /health `helius_quota.pool` counts usable
 keys; the webhook stays on `HELIUS_API_KEY`.
 
+**Quota tiers (2026-10-25).** (1) live tracked alerts and confluence ride
+`HELIUS_API_KEY` -- the webhook's deliveries are billed to its account --
+so (2) a holder scan the QUEUE runs (a bulk paste, Rescan all) reads on
+the HISTORY ring (`run_pipeline(background=True)` ->
+`read_holders_and_token` -> `run_scan(api_key=SH._key())`, blocker
+`helius_block("queue")`), which never falls onto that key; a person's
+single /scan keeps the alert key. (3) walks and (4) the backfill share the
+history ring under the hour's allowance as before. **The queue cap scales
+with that allowance** (`background_queue_cap()`: 60 at 40 pages, 180 at
+120); every reader calls it, never `BACKGROUND_QUEUE_CAP`. /health
+`providers.backfill` says `pages_per_hour`, `pages_last_hour`, `queue_cap`.
+**The one-time EVM re-read** (`evm_reread_sweep`, the Oct 15 open item):
+scan-kept ETH / Base / BNB wallets read before `EVM_REREAD_BEFORE` are
+reopened once from their newest transaction (rows are insert-if-new),
+`EVM_REREAD_BATCH` a pass under the half-cap gate, resuming to the old
+read's depth; cursor `(chain, wallet)` in `schema_meta`, DONE at the end;
+/health `providers.backfill.evm_reread`.
+
 **Never swap it in as `HELIUS_API_KEY`.** The webhook is registered on the
 main key's Helius account. Both names are in `audit/redact.SECRET_ENV`.
 

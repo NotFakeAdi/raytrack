@@ -3831,6 +3831,31 @@ async def _bulk_reports(client) -> None:
         await asyncio.to_thread(Q.set_job_meta, job_id, **fields)
 
 
+async def _bulk_alpha_ping(client, job_id: int, run_id) -> None:
+    """THE INSTANT PING (owner, 2026-10-25): a bulk-scanned token a Good or
+    tracked wallet holds is said the moment its scan lands -- to the chat
+    that pasted the batch, else the home group (a dashboard paste is the
+    owner's ask too). One message per token per batch
+    (`discovery_queue.bulk_alpha_hit` records it first). Never raises into
+    the worker: a failed send is printed and the batch goes on."""
+    if client is None:
+        return
+    try:
+        from services import discovery_queue as Q
+        from services import wallet_alpha_alerts as WA
+        from audit import render as R
+        hit = await asyncio.to_thread(Q.bulk_alpha_hit, job_id, run_id)
+        if not hit:
+            return
+        rooms = [hit["chat_id"]] if hit.get("chat_id") else WA.home_chats()[:1]
+        text = R.bulk_alpha_ping(hit)
+        for room in rooms:
+            await commands.tg(client, "sendMessage", chat_id=room, text=text,
+                              parse_mode="HTML", disable_web_page_preview=True)
+    except Exception as e:                                   # noqa: BLE001
+        print("[bulk alpha ping]", type(e).__name__, str(e)[:120])
+
+
 async def discovery_queue_worker(client=None) -> None:
     """Drain the re-scan queue, ONE contract at a time.
 
@@ -3877,7 +3902,9 @@ async def discovery_queue_worker(client=None) -> None:
                 await _bulk_reports(client)
             except Exception as e:                           # noqa: BLE001
                 print("[bulk scan report]", type(e).__name__, str(e)[:100])
-            held = ("solana",) if SO.helius_block("holders") else ()
+            # The queue's scans read on the history ring (`background`), so
+            # it is THAT ring's allowance that holds its Solana rows.
+            held = ("solana",) if SO.helius_block("queue") else ()
             job = Q.claim_next(skip_chains=held)
             if not job:
                 # In a thread: `finalize` reads every row of the job and its
@@ -3929,7 +3956,8 @@ async def discovery_queue_worker(client=None) -> None:
                                    if rescan else None),
                     source=(wallet_discovery.RESCAN_SOURCE if rescan
                             else "QUEUE"),
-                    mode=("notable" if row_mode == "notable" else "both"))
+                    mode=("notable" if row_mode == "notable" else "both"),
+                    background=True)
                 counts = out.get("counts") or {}
                 # The reason travels onto the row. A queue entry that just
                 # says FAILED sends somebody to the logs.
@@ -3939,6 +3967,9 @@ async def discovery_queue_worker(client=None) -> None:
                                 else str(out.get("error") or "failed")),
                          holders=counts.get("notable"),
                          holders_read=counts.get("holders_read"))
+                if out.get("ok") and job.get("job_id"):
+                    await _bulk_alpha_ping(client, int(job["job_id"]),
+                                           out.get("run_id"))
             except asyncio.CancelledError:
                 raise
             except Exception as e:                           # noqa: BLE001

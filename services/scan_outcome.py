@@ -671,9 +671,11 @@ def with_sentence(oc: dict | None, **ctx) -> dict | None:
 
 def helius_block(kind: str = "holders") -> dict | None:
     """The CURRENT Helius blocker for one kind of read, or None. "holders"
-    = a Solana holder scan (the alert key, `HELIUS_API_KEY`); "walk" = a
-    top-traders walk (the history key: `HELIUS_BACKFILL_API_KEY` when set,
-    else the alert key). Reads the quota state only -- never a request,
+    = a person's Solana holder scan (the alert key, `HELIUS_API_KEY`);
+    "walk" = a top-traders walk, and "queue" = a holder scan the queue runs
+    (a bulk paste, Rescan all) -- both on the HISTORY ring
+    (`HELIUS_BACKFILL_API_KEY` when set, then the pool; never the alert key
+    -- `wallet_discovery.read_holders_and_token(background=)`). Reads the quota state only -- never a request,
     never the probe (`helius_quota.blocked` changes nothing).
 
     A MISSING key is not a blocker here: the scan's own client refuses at
@@ -682,7 +684,7 @@ def helius_block(kind: str = "holders") -> dict | None:
     try:
         from audit import helius_quota as HQ
         import os as _os
-        if kind == "walk":
+        if kind in ("walk", "queue"):
             try:
                 from providers import solana_history as _sh
                 value = _sh._key()

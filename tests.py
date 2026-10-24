@@ -41381,6 +41381,43 @@ def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():
           ("last active " in text, "14:21" in text), (True, False))
 
 
+def test_owner_the_providers_page_names_the_helius_pool():
+    """Owner, 2026-10-21, on the Providers page after setting HELIUS_API_KEYS:
+    the Helius row listed HELIUS_API_KEY and HELIUS_BACKFILL_API_KEY only, so
+    the pool looked unread. It is named (only while set) with the count of
+    keys -- every other provider's row already did this -- and no value."""
+    import os
+    from providers import registry
+    names = ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS")
+    keep = {n: os.environ.get(n) for n in names}
+    A, C, D = "AlertKey" + "a" * 28, "PoolOne0" + "c" * 28, "PoolTwo0" + "d" * 28
+
+    def row():
+        return next(r for r in registry.status()["providers"]
+                    if r["provider"] == "helius")
+    try:
+        os.environ.pop("HELIUS_BACKFILL_API_KEY", None)
+        os.environ["HELIUS_API_KEY"] = A
+        os.environ.pop("HELIUS_API_KEYS", None)
+        bare = row()
+        # The alert key repeated in the pool is counted once.
+        os.environ["HELIUS_API_KEYS"] = f"{C}, {D}, {A}"
+        pooled = row()
+        check("the pool is named only while set, with its key count",
+              (bare["env"], bare["keys"], pooled["env"], pooled["keys"]),
+              (["HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY"], 1,
+               ["HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS"],
+               3))
+        check("no key value anywhere in the row",
+              any(k in repr(pooled) for k in (A, C, D)), False)
+    finally:
+        for n, v in keep.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
+
+
 def test_owner_helius_key_pool_one_stops_the_next_takes_over():
     """Owner, 2026-10-20: "I want to add 4 keys ... I want them to read
     everything basically, one stops the other one takes over". HELIUS_API_KEYS

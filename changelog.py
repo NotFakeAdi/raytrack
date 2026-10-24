@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.500",
+        "headline": "The Providers page now shows your Helius key pool",
+        "fixed": [
+            "The Helius row on the Providers page names HELIUS_API_KEYS when it is set and counts every Helius key in use, like the other providers. No key is ever shown.",
+        ],
+    },
+    {
         "version": "2026.09.25.499",
         "headline": "Three new dashboard views: a Signal Scoreboard, a smart-money map on every token, and a trade replay with a follow simulator on every wallet",
         "added": [

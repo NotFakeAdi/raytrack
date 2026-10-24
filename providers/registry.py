@@ -144,8 +144,21 @@ def status() -> dict:
     # provider this bot genuinely meters was the one with nothing in those
     # columns, while `usage.py` has been counting its credits all along.
     dedicated = bool((os.environ.get("HELIUS_BACKFILL_API_KEY") or "").strip())
+    # The pool is named like every other provider's (`Provider.status`):
+    # the owner set HELIUS_API_KEYS and the Providers page still listed the
+    # two single keys only. A NAME and a COUNT, never a value.
+    try:
+        from audit import helius_quota as _hq
+        pool = len(_hq.pool_values())
+        pool_env = _hq.POOL_ENV
+    except Exception:                                        # noqa: BLE001
+        pool, pool_env = 0, "HELIUS_API_KEYS"
+    named = sum(1 for n in ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY")
+                if (os.environ.get(n) or "").strip())
     helius = {"provider": "helius", "configured": helius_configured(),
-              "env": ["HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY"],
+              "env": ["HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY"]
+              + ([pool_env] if pool else []),
+              "keys": named + pool,
               # Which key history reads spend -- a NAME, never a value. The
               # numbers below are the webhook key's month only; history calls
               # on their own key are metered as `helius_backfill`.

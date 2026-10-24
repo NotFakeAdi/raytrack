@@ -4625,6 +4625,17 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 /* The lead chart under the KPI row (2026-10-24): one card, the line tall. */
 .tw-chart { margin: var(--sp-5) 0; }
 .gw-chart, .tok-chart { margin: var(--sp-5) 0; }
+/* Tokens' folded filters: a quiet disclosure under the toolbar. */
+.tok-more { margin: var(--sp-2) 0 var(--sp-4); }
+.tok-more > summary { display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--dim);
+  padding: 4px 10px; border-radius: var(--r-pill); border: 1px solid var(--line); }
+.tok-more > summary:hover { color: var(--text); background: var(--hover); }
+.tok-more[open] > summary { margin-bottom: var(--sp-3); }
+.set-never > summary { cursor: pointer; font-size: var(--fs-sm); color: var(--dim);
+  font-weight: var(--fw-medium); }
+.set-never > summary:hover { color: var(--text); }
+.set-never[open] > summary { margin-bottom: var(--sp-3); }
 .tw-chart .chart svg { height: 200px; }
 @container twkpi (max-width: 820px) {
   .tw-kpis .sum-value { font-size: var(--fs-num); }
@@ -5075,6 +5086,11 @@ button.gw-th.on .sort-mark { color: inherit; }
 .gw-reason { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font-size: var(--fs-sm); color: var(--dim); }
 .gw-why .gw-warn { flex: 1 1 0; min-width: 0; max-width: none; -webkit-line-clamp: 1; }
+/* On a Good row the warning is said, quietly (2026-10-24): its head in the
+   warning colour, the reason muted -- a sentence of bold amber on every
+   lapsed row out-shouted the figures the row is for. */
+.gw-why .gw-warn { color: var(--muted); }
+.gw-why .gw-warn > b { color: var(--warn); font-weight: var(--fw-semibold); }
 
 /* Track (the row's one primary action), Open, Remove: a fixed first slot,
    so Open and Remove line up whether the first is Track or "tracked". */

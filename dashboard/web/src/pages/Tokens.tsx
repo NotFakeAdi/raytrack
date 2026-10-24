@@ -394,6 +394,7 @@ export default function Tokens() {
   const [offset, setOffset] = useUrlNumber("offset", 0);
   const [order, setOrder] = useUrlState<string>("sort", "latest");
   const [minAlerts, setMinAlerts] = useUrlState<string>("min_alerts", "1");
+  const moreSet = [watch, activity, minAlerts !== "1" ? "x" : ""].filter(Boolean).length;
   const [q, setQ] = useUrlState<string>("q", "");
   // Typed into a local box and written to the URL once typing pauses. Written
   // per keystroke, every letter of a contract address was a new request.
@@ -597,28 +598,37 @@ export default function Tokens() {
             <span>Chain</span>
             <ChainTabs />
           </div>
-          <div className="lfield tok-wide">
-            <span>Monitoring</span>
-            <UrlSegmented urlKey="watch"
-                          options={[["", "All"], ["watching", "Watching"], ["unwatched", "Not watching"]]} />
-          </div>
-          <label className="lfield" title="All alerted: every token here. Alerted in 24h: its newest alert fired in the last day. New in 24h: its FIRST alert did.">
-            <span>Activity</span>
-            <select value={activity} onChange={(e) => setActivity(e.target.value)}>
-              <option value="">All alerted</option>
-              <option value="active">Alerted in 24h</option>
-              <option value="new">New in 24h</option>
-            </select>
-          </label>
-          <label className="lfield">
-            <span>Alerts</span>
-            <select value={minAlerts} onChange={(e) => setMinAlerts(e.target.value)}>
-              <option value="1">Any</option>
-              <option value="2">2 or more</option>
-              <option value="5">5 or more</option>
-            </select>
-          </label>
         </div>
+        {/* THE SECONDARY FILTERS fold away (owner, 2026-10-24, the
+            references: one toolbar -- search, chain, order -- over the
+            table). Open by themselves while one is set, never closed by
+            code (a set filter is never hidden). */}
+        <details className="tok-more" open={moreSet > 0 || undefined}>
+          <summary>More filters{moreSet ? ` · ${moreSet} set` : ""}</summary>
+          <div className="lfields tok-fields">
+          <div className="lfield tok-wide">
+              <span>Monitoring</span>
+              <UrlSegmented urlKey="watch"
+                            options={[["", "All"], ["watching", "Watching"], ["unwatched", "Not watching"]]} />
+            </div>
+            <label className="lfield" title="All alerted: every token here. Alerted in 24h: its newest alert fired in the last day. New in 24h: its FIRST alert did.">
+              <span>Activity</span>
+              <select value={activity} onChange={(e) => setActivity(e.target.value)}>
+                <option value="">All alerted</option>
+                <option value="active">Alerted in 24h</option>
+                <option value="new">New in 24h</option>
+              </select>
+            </label>
+            <label className="lfield">
+              <span>Alerts</span>
+              <select value={minAlerts} onChange={(e) => setMinAlerts(e.target.value)}>
+                <option value="1">Any</option>
+                <option value="2">2 or more</option>
+                <option value="5">5 or more</option>
+              </select>
+            </label>
+          </div>
+        </details>
         <ClearFilters keys={FILTER_KEYS}
                       labels={{ min_alerts: "min alerts", q: "search", watch: "monitoring" }} />
 

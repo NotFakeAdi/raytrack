@@ -217,12 +217,19 @@ export default function Settings() {
           <Panel title="What never happens"
                  note="At any setting, including every switch set to 1">
             <Body live={live} what="what never happens">
+              {/* Folded (owner, 2026-10-24: "keep technical configuration
+                  accessible without letting internal system details
+                  dominate"): the guarantees are one press away, a count
+                  says how many. */}
               {(d) => (
-                <ul className="set-list">
-                  {Object.entries(d.human_boundary.never).map(([k, v]) => (
-                    <SetRow key={k} name={said(k)} what={v} />
-                  ))}
-                </ul>
+                <details className="set-never">
+                  <summary>{Object.keys(d.human_boundary.never).length} guarantees, at every setting</summary>
+                  <ul className="set-list">
+                    {Object.entries(d.human_boundary.never).map(([k, v]) => (
+                      <SetRow key={k} name={said(k)} what={v} />
+                    ))}
+                  </ul>
+                </details>
               )}
             </Body>
           </Panel>

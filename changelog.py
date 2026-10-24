@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.511",
+        "headline": "Redesign, part 4: one-line filter toolbar on Tokens, quieter warnings on Good wallets, a calmer Settings page",
+        "changed": [
+            "Tokens: search, chain and sort sit on one toolbar above the list; monitoring, activity and alert-count filters fold into More filters, which opens by itself and shows how many are set.",
+            "Good wallets: a lapsed member's warning keeps its \"Under the rule since…\" heading in amber, with the reason in muted text, so the row's figures stay readable.",
+            "Settings: the list of things RayTrack never does is folded into one line you can open.",
+        ],
+    },
+    {
         "version": "2026.09.25.510",
         "headline": "Redesign, part 3: the Pulse page you land on is now a live dashboard",
         "changed": [

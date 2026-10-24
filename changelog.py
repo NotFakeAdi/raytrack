@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.512",
+        "headline": "Redesign, part 5: Tracked performance uses the same clean rows as every other list",
+        "changed": [
+            "Tracked performance lists each wallet as a clean row; an opened wallet is highlighted so its buys read as part of it.",
+        ],
+    },
+    {
         "version": "2026.09.25.511",
         "headline": "Redesign, part 4: one-line filter toolbar on Tokens, quieter warnings on Good wallets, a calmer Settings page",
         "changed": [

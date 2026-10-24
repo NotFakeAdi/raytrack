@@ -5541,10 +5541,13 @@ a.entity:hover { border-bottom-color: var(--accent); }
    who, the verdict on its alerts, its figures -- and a click opens its buys
    (`pages/TrackedPerformance.tsx`). A details/summary row, so it needs no
    state and the keyboard opens it. */
-.tp-list { display: grid; gap: var(--sp-2); }
-.tp-wallet { border: 1px solid var(--line-soft); border-radius: var(--r-md);
-  background: var(--panel-2); }
-.tp-wallet[open] { border-color: var(--line); }
+/* Hairline rows like every list since the 2026-10-24 redesign; an open
+   wallet takes the hover fill so its buys read as part of it. */
+.tp-list { display: grid; gap: 0; }
+.tp-wallet { border-bottom: 1px solid var(--line-soft); }
+.tp-wallet:last-child { border-bottom: 0; }
+.tp-wallet > summary:hover, .tp-wallet[open] { background: var(--btn-hover); }
+.tp-wallet[open] { border-radius: var(--r-md); }
 .tp-wallet > summary { list-style: none; cursor: pointer; display: grid;
   grid-template-columns: minmax(170px, 1.1fr) minmax(170px, 1.2fr) minmax(0, 3fr);
   gap: var(--sp-2) var(--sp-4); align-items: center; padding: var(--sp-3) var(--sp-4); }

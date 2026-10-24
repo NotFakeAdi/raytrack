@@ -54345,12 +54345,18 @@ def test_visual_qa_feeds_alerts_per_day_and_signal_performance_read_at_every_wid
     # beside the list): the chart and Signal performance are the side
     # column's own cards, each at the column's width -- never a squeezed
     # pair -- and Signal performance reads DOWN a tile per signal.
-    side = al.split('<aside className="feed-side">', 1)[1].split("</aside>", 1)[0]
-    check("the chart and Signal performance are the side column's cards, never a half-width pair",
-          ('<Panel title={`Alerts per day · last ${days} days`}>' in side,
-           '<Panel title="Signal performance"' in side, 'className="grid two"' in side,
-           side.index("Alerts per day") < side.index('"Signal performance"')),
-          (True, True, False, True))
+    # CHANGED (owner, 2026-10-24, the SIEM / Option Tracker references: a
+    # page LEADS with its chart): Alerts over time is the lead row's wide
+    # card beside By type, its note naming the window; Signal performance
+    # is the side column beside the list. Never a squeezed half-width pair.
+    chart_open = '<Panel title="Alerts over time" note={`Every wallet alert per day over the last ${days} days, by type.`}>'
+    lead = al.split('<div className="page-grid with-side">', 1)[1].split('<div className="page-grid with-side">', 1)[0]
+    side2 = al.split('<aside className="feed-side">')[2].split("</aside>", 1)[0]
+    check("the chart leads, wide, beside By type; Signal performance sits beside the list",
+          (chart_open in lead, '<Breakdown title="By type"' in lead,
+           '<Panel title="Signal performance"' in side2, 'className="grid two"' in al,
+           al.index(chart_open) < al.index("<EventList")),
+          (True, True, True, False, True))
     sig = al.split('<Panel title="Signal performance"', 1)[1].split("</Panel>", 1)[0]
     tiles = al.split("function SignalTiles(", 1)[1].split("\n}\n", 1)[0]
     check("every reading per signal: the multiples one reading, best and worst one range",
@@ -54359,7 +54365,7 @@ def test_visual_qa_feeds_alerts_per_day_and_signal_performance_read_at_every_wid
            all(f"r.{k}" in tiles for k in ("median_roi", "avg_roi", "positive_rate", "x2_rate",
                                            "x5_rate", "x10_rate", "best", "worst"))),
           (True,) * 5)
-    per = al.split('<Panel title={`Alerts per day · last ${days} days`}>', 1)[1].split("</Panel>", 1)[0]
+    per = al.split(chart_open, 1)[1].split("</Panel>", 1)[0]
     check("every day of the window is a column, the series one colour per meaning",
           ("for (let d = first; d <= today; d += DAY) byDay.set(d, {});" in per,
            "const g = seriesOf(r.kind);" in per, "legend={Object.fromEntries(SERIES)}" in per,

@@ -45,7 +45,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { download } from "../lib/api";
-import { Spark } from "../lib/charts";
+import { LineChart, Spark } from "../lib/charts";
 import { Icon } from "../lib/icons";
 import { scrollBehavior } from "../lib/motion";
 import { useNickname } from "../lib/nicknames";
@@ -195,6 +195,58 @@ function PerfSpark({ days }: { days: PerfDay[] | undefined }) {
           title={`${useTotal ? "Total" : "Realised"} P&L per day, last ${rows.length} stored days`}>
       <Spark points={pts} width={160} height={36} tone={tone} />
     </span>
+  );
+}
+
+/** THE LEAD CHART (owner, 2026-10-24, the Option Tracker reference: a
+ *  portfolio page leads with its performance). Realised P&L summed over the
+ *  wallets in view, per stored day, from each card's `series_30d` (the same
+ *  read -- no new clock). A wallet counts from its OWN first stored day
+ *  (before it, it was not being snapshotted); after that, a day it has no
+ *  row for is a gap for the whole line -- never a sum of the wallets that
+ *  happened to be read. The day a wallet joins is a marker: its realised
+ *  total arrives as a step, which is not money made that day. A wallet
+ *  with no realised result that day adds nothing (unknown is not $0).
+ *  Realised only: a total would mix priced and unpriced open bags. */
+function PortfolioChart({ rows }: { rows: TrackedRowWithHistory[] }) {
+  const series = rows.map((r) => r.series_30d ?? []).filter((d) => d.length > 0);
+  if (series.length === 0) return null;
+  const maps = series.map((d) => new Map(d.map((x) => [x.day, x])));
+  const starts = series.map((d) => d[0].day);
+  const first = Math.min(...starts);
+  const last = Math.max(...series.map((d) => d[d.length - 1].day));
+  const points: { x: number; y: number | null }[] = [];
+  for (let day = first; day <= last; day += 86400) {
+    let sum = 0;
+    let known = 0;
+    let missing = false;
+    maps.forEach((m, i) => {
+      if (day < starts[i]) return;
+      const d = m.get(day);
+      if (!d) { missing = true; return; }
+      if (d.realised_usd != null) { sum += d.realised_usd; known += 1; }
+    });
+    points.push({ x: day, y: missing || known === 0 ? null : sum });
+  }
+  const days = points.filter((p) => p.y !== null).length;
+  const named = rows.filter((r) => (r.series_30d ?? []).length > 0);
+  const markers = named
+    .map((r, i) => ({ x: starts[i], label: `${r.nickname || short(r.address)} joined the line (its realised total arrives at once)`, kind: "join" }))
+    .filter((m) => m.x > first);
+  return (
+    <section className="card tw-chart">
+      <div className="card-head">
+        <h2 className="card-title">Realised P&amp;L over time</h2>
+        <span className="muted small">
+          {series.length} wallet{series.length === 1 ? "" : "s"} · {days} stored day{days === 1 ? "" : "s"}
+        </span>
+      </div>
+      <LineChart points={points} height={200} area grid zeroLine markers={markers}
+                 format={(v) => usd(v)}
+                 xLabel={(x) => new Date(x * 1000).toLocaleDateString(undefined,
+                   { timeZone: "UTC", month: "short", day: "numeric" })}
+                 note="Needs two stored days to draw: one snapshot is taken a day." />
+    </section>
   );
 }
 
@@ -1002,6 +1054,7 @@ export default function TrackedWallets() {
                   (`?wallet=`) it would sum wallets the page is not showing,
                   and the card carries that wallet's own figures. */}
               {rows.length > 0 && !only && <SummaryTiles s={d.summary} onRetry={live.reload} />}
+              {rows.length > 0 && !only && <PortfolioChart rows={rows} />}
               {only && shown.length > 0 && (
                 <div className="tw-built muted small">
                   One wallet.{" "}

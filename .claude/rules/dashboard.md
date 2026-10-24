@@ -184,6 +184,17 @@ holds one `<Suspense>` around the keyed `.route-view`.
 new page is added in that form. A chunk a deploy deleted reloads the tab
 once (`reloadForNewBuild` in `ErrorBoundary.tsx`, plus `vite:preloadError`).
 
+**A main page LEADS WITH A CHART (owner, 2026-10-24, references re-shared:
+SIEM, Option Tracker, Mission Control, Definest, DataFlow).** Wallet
+Alerts: Alerts over time (wide) beside By type, then the list beside
+Signal performance. Tracked wallets: Realised P&L over time under the KPI
+row -- summed per stored day over the wallets in view, each counted from
+its OWN first day, a day it misses a gap, its join a marker (`PortfolioChart`).
+Pulse: Activity by hour first in its side column. `LineChart`'s opt-in
+`area` / `grid` / `xLabel` (fills per RUN, never across a gap; tick
+values in HTML, not stretched SVG text) are on the wallet and token lines
+too. A new chart is drawn from a read the page already makes.
+
 **The top bar is health, Live and ONE Status menu (2026-10-24).** The
 alerting watches, the store and its latency, both clocks, the refresh
 speed and refresh-now are rows of `StatusBar`'s `status-menu` popover

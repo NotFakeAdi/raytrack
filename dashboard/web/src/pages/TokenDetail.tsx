@@ -708,6 +708,9 @@ export default function TokenDetail() {
                             }))}
                             format={(v) => usd(v)}
                             markers={markers}
+                            area grid height={180}
+                            xLabel={(x) => new Date(x * 1000).toLocaleDateString(undefined,
+                              { month: "short", day: "numeric" })}
                             note={`No market snapshots stored in this range. They are written as alert horizons are measured.`}
                           />
                           {markers.length > 0 && (

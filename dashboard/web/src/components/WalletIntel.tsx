@@ -544,7 +544,7 @@ export function Performance({ p, horizon, onHorizon }: {
       <LineChart
         points={(p.series ?? []).map((s) => ({ x: s.ts, y: s.realised_usd }))}
         format={(v) => usd(v)}
-        zeroLine
+        zeroLine area grid
         note="No priced sell has been recorded, so there is no realised line to draw."
       />
 

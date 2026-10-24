@@ -140,6 +140,9 @@ export function LineChart({
   zeroLine = false,
   note,
   markers = [],
+  area = false,
+  grid = false,
+  xLabel,
 }: {
   points: Point[];
   height?: number;
@@ -149,6 +152,14 @@ export function LineChart({
   /** Vertical ticks at moments that really happened (an alert, a detection).
    *  Only drawn inside the plotted range; nothing is interpolated. */
   markers?: { x: number; label: string; kind?: string }[];
+  /** A soft fill under each RUN of the line (the DataFlow reference's area
+   *  chart, 2026-10-24) -- a gap stays a gap: no fill bridges it. */
+  area?: boolean;
+  /** Three quiet gridlines with their values on the left edge (the Option
+   *  Tracker reference's scale), so the line reads as an amount. */
+  grid?: boolean;
+  /** The first and last x in words under the chart ("Sep 25" .. "Oct 24"). */
+  xLabel?: (x: number) => string;
 }) {
   const svg = useRedraw(sigOf(points));
   const real = points.filter((p) => p.y !== null) as { x: number; y: number }[];
@@ -172,28 +183,55 @@ export function LineChart({
     pad.t + (1 - (y - lo) / (hi - lo)) * (H - pad.t - pad.b);
 
   const runs: string[] = [];
+  const fills: string[] = [];
+  const base = py(zeroLine && lo < 0 && hi > 0 ? 0 : lo);
   let cur: string[] = [];
+  let curX: number[] = [];
+  const flush = () => {
+    if (cur.length > 1) {
+      runs.push(cur.join(" "));
+      fills.push(`${cur.join(" ")} L${curX[curX.length - 1].toFixed(1)},${base.toFixed(1)} L${curX[0].toFixed(1)},${base.toFixed(1)} Z`);
+    }
+    cur = [];
+    curX = [];
+  };
   points.forEach((p) => {
     if (p.y === null) {
-      if (cur.length > 1) runs.push(cur.join(" "));
-      cur = [];
+      flush();
       return;
     }
     cur.push(`${cur.length ? "L" : "M"}${px(p.x).toFixed(1)},${py(p.y).toFixed(1)}`);
+    curX.push(px(p.x));
   });
-  if (cur.length > 1) runs.push(cur.join(" "));
+  flush();
+  // The scale: top, middle, bottom of the plotted range.
+  const ticks = grid ? [hi, (hi + lo) / 2, lo] : [];
 
   const last = real[real.length - 1];
   const rising = last.y >= real[0].y;
 
   return (
-    <div className="chart">
+    <div className={`chart${grid ? " chart-grid" : ""}`}>
+      {grid && (
+        <div className="chart-ticks" aria-hidden="true">
+          {ticks.map((t, i) => (
+            <span key={i} style={{ top: `${(py(t) / H) * 100}%` }}>{format(t)}</span>
+          ))}
+        </div>
+      )}
       <svg viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" ref={svg}
            className={rising ? "line-up" : "line-down"}>
+        {ticks.map((t, i) => (
+          <line key={`g${i}`} x1={pad.l} x2={W - pad.r} y1={py(t)} y2={py(t)}
+                className="gridline" />
+        ))}
         {zeroLine && lo < 0 && hi > 0 && (
           <line x1={pad.l} x2={W - pad.r} y1={py(0)} y2={py(0)}
                 className="axis" />
         )}
+        {area && fills.map((d, i) => (
+          <path key={`a${i}`} d={d} className="series-area" />
+        ))}
         {runs.map((d, i) => (
           <path key={i} d={d} fill="none" strokeWidth="1.8" className="series" />
         ))}
@@ -205,8 +243,8 @@ export function LineChart({
         ))}
       </svg>
       <div className="chart-legend">
-        <span className="muted">{format(real[0].y)}</span>
-        <span className={rising ? "ok" : "bad"}>{format(last.y)}</span>
+        <span className="muted">{xLabel ? `${xLabel(real[0].x)} · ` : ""}{format(real[0].y)}</span>
+        <span className={rising ? "ok" : "bad"}>{xLabel ? `${xLabel(last.x)} · ` : ""}{format(last.y)}</span>
       </div>
     </div>
   );

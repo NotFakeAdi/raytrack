@@ -366,6 +366,56 @@ export default function Alerts() {
         </div>
       </div>
 
+      {/* THE LEAD ROW (owner, 2026-10-24, the SIEM / Option Tracker
+          references: a page leads with its chart). Alerts over time, full
+          width beside the type distribution -- which is also the Type
+          filter. It sat under "By type" in the side column, below the
+          fold. */}
+      <div className="page-grid with-side">
+        <div>
+          <Panel title="Alerts over time" note={`Every wallet alert per day over the last ${days} days, by type.`}>
+            <Body live={series} what="the alerts per day" empty="No alerts in this window."
+                  checked={`every stored wallet alert over the last ${days} days${onChain}`}>
+              {(s) => {
+                // Every day of the window is a column: a day with no alert
+                // is a count of none (the store was read), so one day of
+                // data is one bar at the end -- it was a full-width block of
+                // colour labelled "10/14/2026 … 10/14/2026".
+                const today = Math.floor(Date.now() / 1000 / DAY) * DAY;
+                const rows = s.series ?? [];
+                const first = Math.min(today - (days - 1) * DAY, ...rows.map((r) => r.day));
+                const byDay = new Map<number, Record<string, number>>();
+                for (let d = first; d <= today; d += DAY) byDay.set(d, {});
+                for (const r of rows) {
+                  const v = byDay.get(r.day) ?? {};
+                  const g = seriesOf(r.kind);
+                  v[g] = (v[g] ?? 0) + r.n;
+                  byDay.set(r.day, v);
+                }
+                const keys = SERIES.map(([k]) => k)
+                  .filter((k) => rows.some((r) => seriesOf(r.kind) === k));
+                return (
+                  <StackedBars
+                    height={190}
+                    buckets={[...byDay.entries()].sort((a, b) => a[0] - b[0])
+                      .map(([x, values]) => ({ x, values }))}
+                    keys={keys}
+                    legend={Object.fromEntries(SERIES)}
+                    peak={(n) => `Busiest day: ${n} alert${n === 1 ? "" : "s"}`}
+                    label={(x) => new Date(x * 1000).toLocaleDateString(undefined,
+                      { timeZone: "UTC", month: "short", day: "numeric" })}
+                  />
+                );
+              }}
+            </Body>
+          </Panel>
+        </div>
+        <aside className="feed-side">
+          <Breakdown title="By type" {...typeGroup}
+                     foot={t ? `Over ${t.types_total.toLocaleString()} alert${t.types_total === 1 ? "" : "s"} in this window; one alert can count under several types.` : undefined} />
+        </aside>
+      </div>
+
       <div className="page-grid with-side">
         <div>
           {/* No live pill here: the page head's is the one for this read
@@ -449,50 +499,9 @@ export default function Alerts() {
           </Panel>
         </div>
 
-        {/* THE SIDE COLUMN (the SIEM reference's charts beside the list):
-            the type distribution, which is also the Type filter; the alerts
-            per day; and how each signal did. Stacked under the list when
-            the content column is narrow (`page-grid`, a container query). */}
+        {/* How each signal did, beside the list it measures. Stacked under
+            the list when the content column is narrow (a container query). */}
         <aside className="feed-side">
-          <Breakdown title="By type" {...typeGroup}
-                     foot={t ? `Over ${t.types_total.toLocaleString()} alert${t.types_total === 1 ? "" : "s"} in this window; one alert can count under several types.` : undefined} />
-
-          <Panel title={`Alerts per day · last ${days} days`}>
-            <Body live={series} what="the alerts per day" empty="No alerts in this window."
-                  checked={`every stored wallet alert over the last ${days} days${onChain}`}>
-              {(s) => {
-                // Every day of the window is a column: a day with no alert
-                // is a count of none (the store was read), so one day of
-                // data is one bar at the end -- it was a full-width block of
-                // colour labelled "10/14/2026 … 10/14/2026".
-                const today = Math.floor(Date.now() / 1000 / DAY) * DAY;
-                const rows = s.series ?? [];
-                const first = Math.min(today - (days - 1) * DAY, ...rows.map((r) => r.day));
-                const byDay = new Map<number, Record<string, number>>();
-                for (let d = first; d <= today; d += DAY) byDay.set(d, {});
-                for (const r of rows) {
-                  const v = byDay.get(r.day) ?? {};
-                  const g = seriesOf(r.kind);
-                  v[g] = (v[g] ?? 0) + r.n;
-                  byDay.set(r.day, v);
-                }
-                const keys = SERIES.map(([k]) => k)
-                  .filter((k) => rows.some((r) => seriesOf(r.kind) === k));
-                return (
-                  <StackedBars
-                    buckets={[...byDay.entries()].sort((a, b) => a[0] - b[0])
-                      .map(([x, values]) => ({ x, values }))}
-                    keys={keys}
-                    legend={Object.fromEntries(SERIES)}
-                    peak={(n) => `Busiest day: ${n} alert${n === 1 ? "" : "s"}`}
-                    label={(x) => new Date(x * 1000).toLocaleDateString(undefined,
-                      { timeZone: "UTC", month: "short", day: "numeric" })}
-                  />
-                );
-              }}
-            </Body>
-          </Panel>
-
           {/* Seven readings per signal, read DOWN a tile instead of across a
               table: the multiples one reading ("how often it went 2x / 5x /
               10x"), best and worst one range. The side column holds it at

@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.505",
+        "headline": "Pages now lead with a chart: alerts over time, your tracked wallets' P&amp;L over time, and the day's activity on Pulse",
+        "added": [
+            "Wallet Alerts opens with a wide Alerts over time chart beside the breakdown by type; the alert list and signal performance follow.",
+            "Tracked wallets shows Realised P&amp;L over time for the wallets in view, under the summary figures. Each wallet counts from the day it started being tracked; a missing day is a gap, never a guess.",
+            "Pulse shows Activity by hour for the day beside the feed.",
+            "The wallet and token charts get a soft area fill, a value scale and dates at each end.",
+        ],
+    },
+    {
         "version": "2026.09.25.504",
         "headline": "The Signal Scoreboard moves into Wallet Alerts, next to Outcomes",
         "changed": [

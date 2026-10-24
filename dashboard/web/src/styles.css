@@ -1170,6 +1170,20 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
 .chart .line-up .series { stroke: var(--up); }
 .chart .line-down .series { stroke: var(--down); }
 .chart .axis { stroke: var(--chart-grid); stroke-dasharray: 3 3; }
+/* The area and scale a LineChart opts into (2026-10-24, the DataFlow and
+   Option Tracker references): the fill takes the line's own colour at the
+   theme's area strength; the values sit in HTML over the left edge (an SVG
+   text in a stretched viewBox would be squashed). */
+.chart .series-area { fill: var(--chart-1); fill-opacity: var(--chart-area-alpha); stroke: none; }
+.chart .line-up .series-area { fill: var(--up); }
+.chart .line-down .series-area { fill: var(--down); }
+.chart .gridline { stroke: var(--chart-grid); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.chart-grid { position: relative; }
+.chart-grid svg { margin-left: 0; }
+.chart-ticks { position: absolute; inset: 0 auto 0 0; pointer-events: none; }
+.chart-ticks span { position: absolute; left: 0; transform: translateY(-110%);
+  font-size: var(--fs-tag); color: var(--muted); font-variant-numeric: tabular-nums;
+  white-space: nowrap; }
 .chart-legend { display: flex; justify-content: space-between; font-size: var(--fs-xs);
   margin-top: 4px; color: var(--muted); }
 .chart-empty { color: var(--muted); font-size: 12.5px; padding: 16px 0;
@@ -4606,6 +4620,9 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
    figures are a size smaller and the cards' sides a step tighter, so a
    figure keeps its line in a 160px card (the review, L1). */
 .tw-kpis { container: twkpi / inline-size; }
+/* The lead chart under the KPI row (2026-10-24): one card, the line tall. */
+.tw-chart { margin: var(--sp-5) 0; }
+.tw-chart .chart svg { height: 200px; }
 @container twkpi (max-width: 820px) {
   .tw-kpis .sum-value { font-size: var(--fs-num); }
   .tw-kpis .sum-tile { padding-inline: var(--sp-4); }
@@ -5574,6 +5591,8 @@ html[data-theme-switching] *::after { transition: none !important; }
   color: var(--muted); padding: 0; }
 
 .pulse-aside { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
+/* The day hour by hour, first in the side column (2026-10-24). */
+.pulse-activity .chart svg { height: 110px; }
 .pulse-aside > .card { margin-bottom: 0; }
 .pl-list, .pb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .pl-list > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;

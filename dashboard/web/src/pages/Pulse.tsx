@@ -33,6 +33,7 @@ import { EmptyBlock, PartialBlock } from "../components/StateBlock";
 import { Flash, LiveDot, Ticker, type LiveState } from "../components/Live";
 import { Body, StaleNote, WalletLink, ago, price, usd } from "../lib/ui";
 import { Icon, type IconName } from "../lib/icons";
+import { LineChart } from "../lib/charts";
 import { REFRESH, useLive } from "../lib/refresh";
 import { useUrlState } from "../lib/urlstate";
 import { useArrivals } from "../lib/motion";
@@ -253,6 +254,46 @@ function Leaders({ rows }: { rows: PulseEvent[] }) {
         <p className="muted small">No event here has a stored price since it yet.</p>
       )}
       <p className="pl-basis">Newest stored price against the price each card carried.</p>
+    </section>
+  );
+}
+
+/** TODAY, HOUR BY HOUR (owner, 2026-10-24, the DataFlow reference's area
+ *  chart): how many events the feed holds in each hour since the day's
+ *  start (or since the ring's first event when it cannot cover the day --
+ *  `from`, the same start the strip says). Counted from the events this
+ *  page HOLDS in the current view; when it holds fewer than the day's
+ *  count, the head says "at least". An hour with nothing is 0: the feed was
+ *  live and nothing happened -- unlike a gap, which this chart has none of
+ *  because the ring covers every hour since `from`. */
+function ActivityToday({ events, from, total }: {
+  events: PulseEvent[]; from: number; total: number | null;
+}) {
+  useSecondTick();
+  const now = Math.floor(Date.now() / 1000);
+  const start = Math.floor(from / 3600) * 3600;
+  const counts = new Map<number, number>();
+  for (let h = start; h <= now; h += 3600) counts.set(h, 0);
+  let held = 0;
+  for (const e of events) {
+    if (e.ts < from) continue;
+    const h = Math.floor(e.ts / 3600) * 3600;
+    if (!counts.has(h)) continue;
+    counts.set(h, (counts.get(h) ?? 0) + 1);
+    held += 1;
+  }
+  const floor = total !== null && held < total;
+  const points = [...counts.entries()].map(([x, y]) => ({ x, y }));
+  return (
+    <section className="card pulse-activity">
+      <div className="card-head">
+        <h2 className="card-title">Activity by hour</h2>
+        <span className="muted small">{floor ? "at least " : ""}{held} event{held === 1 ? "" : "s"}</span>
+      </div>
+      <LineChart points={points} height={110} area
+                 format={(v) => `${Math.round(v)}`}
+                 xLabel={(x) => hhmm(x)}
+                 note="Needs two hours of the feed to draw." />
     </section>
   );
 }
@@ -479,6 +520,12 @@ export default function Pulse() {
           </Body>
         </div>
         <aside className="pulse-aside">
+          {page && (
+            <ActivityToday
+              events={[...page.events, ...extra]}
+              from={page.today.from}
+              total={cat === "all" ? (today?.events ?? null) : null} />
+          )}
           <Leaders rows={rows} />
           <Busiest rows={rows} />
         </aside>

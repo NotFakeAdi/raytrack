@@ -643,7 +643,7 @@ export function WalletWindows({ p }: { p: Intel["performance"] | undefined }) {
       {line && (
         <div className="wd-perf-chart">
           <p className="wd-perf-k">Realised P&amp;L over time</p>
-          <LineChart points={points} zeroLine height={150} format={(v) => usd(v)} />
+          <LineChart points={points} zeroLine area grid height={150} format={(v) => usd(v)} />
         </div>
       )}
       {!!rows.length && (

@@ -164,8 +164,11 @@ export default function PageNav() {
   const here = loc.pathname + loc.search;
   const place = describe(loc.pathname, loc.search);
   if (!place.page) return null;
-  // The command centre is home; a trail of one word helps nobody.
-  if (place.page.path === "" && !place.detail) return null;
+  // A trail is for a DETAIL page, where Back and the way up matter. On a
+  // list page "Home / Wallets" repeated the sidebar's lit row, the
+  // workspace tabs and the page's own title -- three names for one place
+  // above the content (owner, 2026-10-24: "a clear visual hierarchy").
+  if (!place.detail) return null;
 
   const parent = place.page;
   const stack = advance(readJson<string[]>(STACK_KEY, []), here);

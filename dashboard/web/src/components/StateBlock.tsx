@@ -177,7 +177,7 @@ export function EmptyBlock({ title, checked, why, action, at, details }: {
       {why && <p className="sb-line">{why}</p>}
       {!checked && !why && (
         <p className="sb-line sb-hint">
-          {at ? `Checked at ${clockOf(at)}: ` : ""}the read succeeded and returned nothing.
+          {at ? `Checked at ${clockOf(at)}` : "Checked just now"} — nothing to show yet.
         </p>
       )}
     </Block>

@@ -62081,9 +62081,14 @@ def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
 
     web = "dashboard/web/src"
     sb = _tsx_code(f"{web}/components/StatusBar.tsx")
+    # CHANGED (owner, 2026-10-24: the bar "exposes raw backend values"):
+    # every signal is kept, but only health and Live sit in the bar -- the
+    # watches, the store, the clocks, the speed and refresh-now are rows of
+    # ONE Status menu (`status-menu`), one press away.
     check("the cluster keeps every signal it always showed",
           all(s in sb for s in ('to="/admin/health"', 'to="/admin/live"', 'to="/admin/database"',
-                                "status-item clock", "setPaused(!paused)", "setSpeed(", "refreshNow")),
+                                "UTC", "setPaused(!paused)", "setSpeed(", "refreshNow",
+                                'className="row-menu-pop status-menu"')),
           True)
     check("and says the server's word in sentence case, unchanged otherwise",
           ("said(d.overall)" in sb, '"UNREACHABLE"' in sb, " LIVE</>" in sb), (True, False, False))
@@ -84911,8 +84916,11 @@ def test_ux_every_page_shares_one_header_one_set_of_state_blocks_tiles_and_bars(
           (True, False))
     check("insufficient evidence draws no conclusion",
           '"Not enough evidence to conclude"' in sb, True)
+    # CHANGED (owner, 2026-10-24: "unexplained technical terminology"): the
+    # success is said as a CHECK with its time ("Checked at 13:24 -- nothing
+    # to show yet"), still never a failure's words.
     check("empty says what was checked, or that the read SUCCEEDED with nothing",
-          ("the read succeeded and returned nothing." in sb,
+          ("— nothing to show yet." in sb and '"Checked just now"' in sb,
            '<span className="sb-key">Checked</span> {checked}' in sb,
            'className="sb-empty empty"' in sb), (True, True, True))
     # Every block but the skeleton folds its raw text the same way.

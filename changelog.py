@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.503",
+        "headline": "A calmer top bar and less clutter above every page",
+        "changed": [
+            "The top bar now shows only system health and Live. Watches, the database and its speed, the clocks, refresh speed and \"refresh everything now\" moved into one Status menu (the ··· button). A warning such as the Solana feed being down still appears in the bar.",
+            "List pages no longer repeat \"Home / Page\" above their tabs and title. The trail and its Back button stay on detail pages, where they help.",
+            "Empty lists say \"Checked just now — nothing to show yet\" instead of a technical sentence.",
+            "On a phone the top bar fits on one row again.",
+        ],
+    },
+    {
         "version": "2026.09.25.502",
         "headline": "One used-up Helius key no longer stops Recent Checkup, history reads or winner digs while your other keys still work",
         "fixed": [

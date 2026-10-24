@@ -183,6 +183,14 @@ holds one `<Suspense>` around the keyed `.route-view`.
 new page is added in that form. A chunk a deploy deleted reloads the tab
 once (`reloadForNewBuild` in `ErrorBoundary.tsx`, plus `vite:preloadError`).
 
+**The top bar is health, Live and ONE Status menu (2026-10-24).** The
+alerting watches, the store and its latency, both clocks, the refresh
+speed and refresh-now are rows of `StatusBar`'s `status-menu` popover
+(`useAnchorPopover`), never items in the bar; only a WARNING (the Solana
+feed down, an outdated tab) earns a pill there. The breadcrumb trail is
+drawn on DETAIL pages only (`PageNav`): on a list page it repeated the
+sidebar, the tabs and the title.
+
 The shell (`App.tsx`): the RayTrack mark is a router `Link` home with
 `aria-label="RayTrack Command Centre"`; the sidebar is four groups (Home,
 Monitor, Intelligence, System) and collapses to an icon rail; `PageNav` (in `Breadcrumbs.tsx`) renders the Home-first

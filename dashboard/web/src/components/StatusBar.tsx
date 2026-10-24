@@ -10,7 +10,7 @@
 import { Link } from "react-router-dom";
 import { useAgeSeconds, useLive, useRefresh } from "../lib/refresh";
 import { useSecondTick } from "../lib/ticker";
-import { Dot } from "../lib/ui";
+import { Dot, useAnchorPopover } from "../lib/ui";
 import { Icon } from "../lib/icons";
 
 interface Health {
@@ -59,6 +59,7 @@ export default function StatusBar() {
     useRefresh();
   const h = useLive<Health>("/health", { interval: 20 });
   const now = useClock();
+  const menu = useAnchorPopover();
   const age = useAgeSeconds(lastRefresh);
   const d = h.data;
   if (d?.release && !loadedRelease) loadedRelease = d.release;
@@ -109,43 +110,14 @@ export default function StatusBar() {
         )}
       </Link>
 
-      {/* ONE HONEST COUNT (owner, 2026-10-21: "it feels like the watchlist
-          is rigged"). It said "N watching" over every registry seat --
-          BNB and Robinhood ones that can never alert included -- and linked
-          to a board that also listed the engine's watches. Now the alerting
-          seats, the same rows the Watchboard opens on. */}
-      {/* A Solana seat is "alerting" by its chain; whether the webhook
-          took the push that carries its mint is a separate fact, said
-          here when it failed (the watchlist review, 2026-10-21). */}
-      <Link className={`status-item status-pill hide-mid${solanaFeedDown ? " warn" : ""}`}
-            to="/admin/live"
-            title={d?.watches
-              ? `Watches that can send a buyer alert${d.watches.cannot_alert
-                  ? ` · ${d.watches.cannot_alert} more placed where nothing can alert` : ""}. Engine watches (no buyer alerts) are on the Watchboard.${solanaFeedDown
-                  ? " The Solana webhook's last push failed: a Solana watch started since may hear no buys until it syncs." : ""}`
-              : "Alerting watches"}>
-        <b>{d?.watches ? (d.watches.alerting ?? d.watches.active) : "—"}</b>&nbsp;
-        {d?.watches && d.watches.alerting == null ? "watching" : "alerting"}
-        {solanaFeedDown && <em className="muted"> · Solana feed down</em>}
-      </Link>
-
-      <Link
-        className="status-item status-pill hide-mid"
-        to="/admin/database"
-        title={`schema v${d?.store?.schema_version ?? "?"}`}
-      >
-        <Dot tone={d ? (d.store?.connected ? "ok" : "bad") : "off"} />
-        {d?.store?.backend ?? "store"}
-        {d?.db_latency_ms != null && <em className="muted"> {d.db_latency_ms}ms</em>}
-      </Link>
-
-      <span className="status-sep hide-narrow" />
-
-      <span className="status-item clock hide-narrow"
-            title={`Local ${now.toLocaleString()} · ${paused ? "auto-refresh paused" : age === null ? "nothing refreshed yet" : `last refresh ${age}s ago`}`}>
-        <b>{utc} UTC</b>
-        <span>{local} local · {paused ? "paused" : age === null ? "—" : `↻ ${age}s`}</span>
-      </span>
+      {/* The Solana feed failing is a WARNING, so it stays in the bar;
+          everything else that used to sit here is in the Status menu. */}
+      {solanaFeedDown && (
+        <Link className="status-item status-pill warn" to="/admin/live"
+              title="The Solana webhook's last push failed: a Solana watch started since may hear no buys until it syncs.">
+          Solana feed down
+        </Link>
+      )}
 
       <div className="refresh-controls">
         <button
@@ -157,22 +129,70 @@ export default function StatusBar() {
           {paused ? <><Icon name="play" size={13} /> Paused</>
                   : <><span className="dot ok pulse" /> Live</>}
         </button>
-        <select
-          className="hide-mid"
-          value={speed}
-          onChange={(e) => setSpeed(Number(e.target.value))}
-          title="Multiplier on every panel's refresh interval"
-          aria-label="Refresh speed"
-        >
-          <option value={0.5}>fast</option>
-          <option value={1}>normal</option>
-          <option value={3}>slow</option>
-        </select>
-        <button className="icon-btn" onClick={refreshNow}
-                title="Refresh everything on screen now" aria-label="Refresh now">
-          <Icon name="refresh" size={15} />
+        {/* ONE MENU for the detail (owner, 2026-10-24: the bar "exposes raw
+            backend values"): the alerting watches, the store and its
+            latency, both clocks, the refresh speed and refresh-now were
+            eight items on every page. Same links, same figures, one press
+            away. */}
+        <button ref={menu.anchor} className="icon-btn" title="Status details"
+                aria-label="Status details" aria-haspopup="menu" aria-expanded={menu.open}
+                onMouseDown={menu.mark} onClick={menu.toggle}>
+          <Icon name="more" size={15} />
         </button>
       </div>
+      {menu.portal(
+        <div className="row-menu-pop status-menu" role="menu" aria-label="Status details"
+             style={menu.at ?? undefined} onMouseDown={menu.mark}>
+          {/* ONE HONEST COUNT (owner, 2026-10-21: "it feels like the
+              watchlist is rigged"): the alerting seats, the same rows the
+              Watchboard opens on. A Solana seat is "alerting" by its chain;
+              whether the webhook took the push that carries its mint is a
+              separate fact, said here when it failed. */}
+          <Link className={`status-row${solanaFeedDown ? " warn" : ""}`} to="/admin/live"
+                onClick={() => menu.close()}
+                title={d?.watches
+                  ? `Watches that can send a buyer alert${d.watches.cannot_alert
+                      ? ` · ${d.watches.cannot_alert} more placed where nothing can alert` : ""}. Engine watches (no buyer alerts) are on the Watchboard.`
+                  : "Alerting watches"}>
+            <span>Watches</span>
+            <span><b>{d?.watches ? (d.watches.alerting ?? d.watches.active) : "—"}</b>&nbsp;
+              {d?.watches && d.watches.alerting == null ? "watching" : "alerting"}
+              {solanaFeedDown && <em className="muted"> · Solana feed down</em>}</span>
+          </Link>
+          <Link className="status-row" to="/admin/database" onClick={() => menu.close()}
+                title={`schema v${d?.store?.schema_version ?? "?"}`}>
+            <span>Database</span>
+            <span><Dot tone={d ? (d.store?.connected ? "ok" : "bad") : "off"} />
+              {d?.store?.backend ?? "store"}
+              {d?.db_latency_ms != null && <em className="muted"> {d.db_latency_ms}ms</em>}</span>
+          </Link>
+          <div className="status-row" title={`Local ${now.toLocaleString()}`}>
+            <span>Time</span>
+            <span><b>{utc} UTC</b> · {local} local</span>
+          </div>
+          <div className="status-row">
+            <span>Last refresh</span>
+            <span>{paused ? "auto-refresh paused" : age === null ? "—" : `${age}s ago`}</span>
+          </div>
+          <label className="status-row">
+            <span>Refresh speed</span>
+            <select
+              value={speed}
+              onChange={(e) => setSpeed(Number(e.target.value))}
+              title="Multiplier on every panel's refresh interval"
+              aria-label="Refresh speed"
+            >
+              <option value={0.5}>fast</option>
+              <option value={1}>normal</option>
+              <option value={3}>slow</option>
+            </select>
+          </label>
+          <button className="status-row status-refresh" onClick={() => { refreshNow(); menu.close(); }}
+                  title="Refresh everything on screen now">
+            <span>Refresh everything now</span><Icon name="refresh" size={14} />
+          </button>
+        </div>,
+      )}
     </div>
   );
 }

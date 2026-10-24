@@ -20,6 +20,18 @@ Railway, so a source change nobody rebuilt is a source change nobody deployed.
 ```bash
 cd dashboard/web && npm run build   # tsc -b && vite build
 ```
+
+**The build says what it was built from (2026-10-24).** `vite.config.ts`
+writes `dist/build.json` (entry chunk, release, a CONTENT hash of `src/` +
+`build_info.SOURCE_FILES`, CRLF folded) and defines `__RAYTRACK_SRC_HASH__`;
+`dashboard/build_info` hashes the deployed source the same way. The
+Health page's Build card and /health `state.build` say verified / mismatch
+/ unknown from that comparison, the host's commit (`RAILWAY_GIT_COMMIT_SHA`)
+and the PROCESS start (Railway gives no deploy time); "This tab" flags a
+tab running an older bundle. A stale dist/ fails the gate
+(`test_the_committed_dashboard_build_is_built_from_the_committed_source`):
+rebuild after ANY change under dashboard/web, the two hash functions are
+one rule.
 
 | File | What it owns |
 |---|---|

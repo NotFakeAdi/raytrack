@@ -4395,6 +4395,15 @@ async def scan_chart(key: str):
 _HEALTH_TTL = 3.0
 _health_cache: dict = {"at": 0.0, "doc": None}
 
+
+def _build_status() -> dict | None:
+    try:
+        from dashboard import build_info
+        return build_info.status(changelog.RELEASES[0]["version"]
+                                 if changelog.RELEASES else None)
+    except Exception:                                        # noqa: BLE001
+        return None
+
 
 @app.get("/health")
 async def health():
@@ -4491,6 +4500,10 @@ def _health_doc():
     # chat but the home one" became a guess rather than a lookup.
     state = {
         "release":     changelog.RELEASES[0]["version"] if changelog.RELEASES else None,
+        # The served dashboard against the source deployed beside it, the
+        # commit and the process start (`dashboard/build_info`): whether the
+        # interface a person sees IS this release. Ids only, nothing secret.
+        "build":       _build_status(),
         "lockdown":    access.lockdown_on(),
         # Cards Telegram refused (reason, method, length -- never the text).
         # A refused card is repaired and resent formatted, so this is how the

@@ -162,6 +162,7 @@ backticks exists.
 | Path | Owns |
 |---|---|
 | `dashboard/api.py` | Admin API under `/admin/api`; fails closed without `ADMIN_API_TOKEN`. `/intel/foundation` and `/intel/repair/*` are the Data Foundation reads and forced repairs |
+| `dashboard/build_info.py` | What is SERVED: the bundle's build record (build.json, written into dist by `vite.config.ts`) against a content hash of the deployed `dashboard/web` source -> verified / mismatch / unknown, plus the host's commit and the process start. On /health `state.build` and the Health page's Build card |
 | `dashboard/web/src/lib/api.ts`, `dashboard/web/src/lib/refresh.tsx` | The only data access; the one live-data store (`useLive`) |
 | `dashboard/web/src/lib/nav.ts`, `dashboard/web/src/lib/urlstate.ts` | Page registry; URL state (`useUrlState`) |
 | `dashboard/web/src/pages/` | One file per page (`WalletDetail.tsx`, `Overview.tsx`, `Tokens.tsx`, ...). Wallets workspace: `Wallets.tsx` (All wallets, via `DiscoveredWallets.tsx`), `GoodWallets.tsx` (roster only, 30/60/90D win rate, `WalletSetTable.tsx` `layout="good"`), `TrackedWallets.tsx`; More holds the research views (`Dormant.tsx`, `Freshies.tsx`, `Whales.tsx`, `WorthWatching.tsx`), the P&L leaderboard and Candidates; the rest are `hidden` in `nav.ts` |

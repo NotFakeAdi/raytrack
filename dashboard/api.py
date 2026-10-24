@@ -1197,6 +1197,14 @@ def _release() -> str | None:
         return None
 
 
+def _build_info() -> dict | None:
+    try:
+        from dashboard import build_info
+        return build_info.status(_release())
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 @router.get("/health")
 def health(authorization: str | None = Header(default=None)):
     _auth(authorization)
@@ -1271,6 +1279,10 @@ def health(authorization: str | None = Header(default=None)):
         # the server: a tab kept open across a deploy runs the old bundle
         # until reloaded, and looked like the new release had not shipped.
         "release": _release(),
+        # What is SERVED: the bundle's own build record against the source
+        # deployed beside it, the commit and the process start
+        # (`dashboard/build_info`; hashed once per process).
+        "build": _build_info(),
         "db_latency_ms": db_ms,
         "db_error": db_error,
         "explorers": evm.explorer_health(),

@@ -36006,6 +36006,84 @@ def test_the_research_api_is_reachable_and_fails_closed():
                  json={"action": "start"}).status_code, 401)
 
 
+def test_the_committed_dashboard_build_is_built_from_the_committed_source():
+    """Owner, 2026-10-24: "source code and release notes describe
+    improvements, but the live interface sometimes appears almost
+    unchanged". dist/ is committed and served as-is, so a source change
+    nobody rebuilt never deploys. The build records a content hash of the
+    source (`vite.config.ts`); `dashboard/build_info` hashes the deployed
+    source the same way. This fails the gate on a stale dist/, and the
+    Health page / /health say verified / mismatch / unknown from the same
+    comparison -- never a hardcoded label."""
+    import os
+    import shutil
+    import tempfile
+    from dashboard import build_info as B
+    rec = B.bundle_record() or {}
+    check("the committed bundle was built from the committed source "
+          "(rebuild dashboard/web if this fails)",
+          (bool(rec.get("src_hash")), rec.get("src_hash") == B.source_hash()),
+          (True, True))
+    check("its record names the entry chunk index.html loads",
+          bool(rec.get("entry")) and os.path.basename(rec["entry"]) in open(
+              os.path.join(B.WEB, "dist", "index.html"), encoding="utf-8").read(),
+          True)
+
+    tmp = tempfile.mkdtemp()
+    try:
+        web = os.path.join(tmp, "web")
+        os.makedirs(os.path.join(web, "src"))
+        with open(os.path.join(web, "src", "a.tsx"), "wb") as fh:
+            fh.write(b"one\r\ntwo\r\n")
+        crlf = B.source_hash(web)
+        with open(os.path.join(web, "src", "a.tsx"), "wb") as fh:
+            fh.write(b"one\ntwo\n")
+        check("Windows and Linux checkouts hash alike", B.source_hash(web), crlf)
+        with open(os.path.join(web, "src", "a.tsx"), "wb") as fh:
+            fh.write(b"one\nthree\n")
+        check("a source change changes the hash", B.source_hash(web) != crlf, True)
+        check("no source is None, never a hash of nothing",
+              B.source_hash(os.path.join(tmp, "nowhere")), None)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    saved = dict(B._CACHE)
+    keep = {n: os.environ.get(n) for n in ("RAILWAY_GIT_COMMIT_SHA",
+                                            "RAILWAY_DEPLOYMENT_ID")}
+    try:
+        os.environ["RAILWAY_GIT_COMMIT_SHA"] = "abcdef0123456789abcdef"
+        os.environ.pop("RAILWAY_DEPLOYMENT_ID", None)
+        B._CACHE.clear()
+        B._CACHE.update(source="aaaa", bundle={"src_hash": "bbbb", "entry": "x"})
+        stale = B.status("R1")
+        B._CACHE.update(bundle={})
+        unrecorded = B.status("R1")
+        B._CACHE.update(bundle={"src_hash": "aaaa"})
+        ok = B.status("R1")
+        check("mismatch, unknown and verified each from the comparison",
+              (stale["compatibility"], unrecorded["compatibility"],
+               ok["compatibility"]), ("mismatch", "unknown", "verified"))
+        check("the commit is the host's, shortened; an unset id is None",
+              (ok["backend"]["commit"], ok["backend"]["deployment"],
+               ok["backend"]["release"]), ("abcdef012345", None, "R1"))
+    finally:
+        B._CACHE.clear()
+        B._CACHE.update(saved)
+        for n, v in keep.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
+
+    import app
+    import inspect
+    from dashboard import api
+    check("both health routes carry it",
+          ('"build":' in inspect.getsource(app._health_doc),
+           '"build": _build_info()' in inspect.getsource(api.health)),
+          (True, True))
+
+
 def test_the_dashboard_reaches_every_new_feature():
     """§40: do not declare complete because backend endpoints exist.
 

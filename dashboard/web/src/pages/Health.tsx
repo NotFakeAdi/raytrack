@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { REFRESH, liveResources, liveStats, useLive } from "../lib/refresh";
 import { navSamples, navSummary } from "../lib/perf";
 import {
-  Badge, Body, Chain, Dot, Freshly, Missing, Panel, Table, num,
+  Badge, Body, Chain, Dot, Freshly, Missing, Panel, Table, ago, num,
 } from "../lib/ui";
 import { PageHeader } from "../components/PageHeader";
 import { EmptyBlock } from "../components/StateBlock";
@@ -47,6 +47,68 @@ interface H {
                   kb_avg?: number | null }[];
   uptime_seconds: number;
   providers?: { helius_quota?: HeliusQuota };
+  /** What is SERVED (`dashboard/build_info`): null when it could not be read. */
+  build?: BuildInfo | null;
+}
+
+interface BuildInfo {
+  frontend: { entry: string | null; built_at: number | null;
+              release_at_build: string | null; src_hash: string | null };
+  backend: { release: string | null; commit: string | null; branch: string | null;
+             deployment: string | null; process_started_at: number };
+  source_hash: string | null;
+  compatibility: "verified" | "mismatch" | "unknown";
+  why: string;
+}
+
+const COMPAT_TONE = { verified: "ok", mismatch: "bad", unknown: "warn" } as const;
+
+/** THE BUILD (owner, 2026-10-24: the live interface looked unchanged while
+ *  the notes said otherwise). Every line is runtime metadata: the bundle's
+ *  own build record, the backend's release and Railway's commit, and
+ *  whether the bundle was built from the source deployed beside it. "This
+ *  tab" compares the bundle THIS page loaded with the one the server holds,
+ *  so a tab kept open across a deploy says so instead of looking unshipped. */
+function BuildCard({ b }: { b: BuildInfo | null | undefined }) {
+  if (!b) {
+    return (
+      <section className="card">
+        <div className="card-head"><h2 className="card-title">Build</h2></div>
+        <p className="muted">The server did not say what it is serving.</p>
+      </section>
+    );
+  }
+  const f = b.frontend, be = b.backend;
+  const tabStale = !!f.src_hash && f.src_hash !== __RAYTRACK_SRC_HASH__;
+  return (
+    <section className="card">
+      <div className="card-head">
+        <h2 className="card-title">Build</h2>
+        <Badge tone={COMPAT_TONE[b.compatibility]}>
+          {b.compatibility === "verified" ? "Verified" : b.compatibility === "mismatch" ? "Mismatch" : "Unknown"}
+        </Badge>
+      </div>
+      <dl className="kv-list">
+        <div><dt>Frontend build</dt>
+          <dd><code>{f.entry ?? "no build record"}</code>
+            {f.built_at ? <> · built {ago(f.built_at)} ago</> : null}</dd></div>
+        <div><dt>Backend release</dt>
+          <dd>{be.release ?? "unknown"}
+            {f.release_at_build && f.release_at_build !== be.release
+              ? <> · bundle built at {f.release_at_build}</> : null}</dd></div>
+        <div><dt>Commit</dt>
+          <dd>{be.commit ? <code>{be.commit}</code> : "not reported by the host"}
+            {be.branch ? <> · {be.branch}</> : null}</dd></div>
+        <div><dt>Process started</dt>
+          <dd>{ago(be.process_started_at)} ago{be.deployment ? <> · deployment <code>{be.deployment}</code></> : null}</dd></div>
+        <div><dt>Compatibility</dt><dd>{b.why}</dd></div>
+        <div><dt>This tab</dt>
+          <dd>{tabStale
+            ? <span className="warn">runs an older bundle — reload the page</span>
+            : "runs the bundle the server holds"}</dd></div>
+      </dl>
+    </section>
+  );
 }
 
 /** Problems first: BLOCKED, then DEGRADED (and a LIMITED chain), then
@@ -451,6 +513,7 @@ export default function Health() {
                     </ul>
                   )}
                 </section>
+                <BuildCard b={d.build} />
                 <section className="card">
                   <div className="card-head"><h2 className="card-title">Runtime</h2></div>
                   <dl className="kv-list">

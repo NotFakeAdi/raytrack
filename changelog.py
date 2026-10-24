@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.501",
+        "headline": "The Health page shows exactly what is being served: frontend build, backend release, commit, and whether they match",
+        "added": [
+            "A Build card on the Health page: the dashboard bundle's own build ID and time, the backend release, the commit Railway deployed and when the process started.",
+            "Build compatibility says Verified only when the served dashboard was built from exactly the source deployed beside it; otherwise Mismatch or Unknown, with the reason. It also tells you when your open tab is running an older bundle and needs a reload.",
+            "A stale dashboard build now fails the release checks, so a design change can no longer ship in the source without reaching the screen.",
+        ],
+    },
+    {
         "version": "2026.09.25.500",
         "headline": "The Providers page now shows your Helius key pool",
         "fixed": [

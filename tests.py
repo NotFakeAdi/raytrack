@@ -9745,6 +9745,27 @@ def test_the_wake_up_line_cannot_claim_a_minute_the_judge_would_not():
           "_left(r['wokeSec'])" in inspect.getsource(render.dormant_card), False)
 
 
+def _restores_watch_registry(fn):
+    """Put the watch registry (`watch._db`) and its file write
+    (`watch._save`) back as they were, whatever the test does. Four tests
+    stubbed `_save` and never restored it, so in a full run
+    `test_owner_watchlist_a_failed_registry_save_is_logged_and_on_health`
+    tested their lambda: it failed in order and passed alone (the
+    scoreboard review, 2026-10-21)."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*a, **k):
+        from audit import watch
+        saved = (watch._db, watch._save)
+        try:
+            return fn(*a, **k)
+        finally:
+            watch._db, watch._save = saved
+    return run
+
+
+@_restores_watch_registry
 def test_a_missing_sleep_length_is_recoverable_not_a_shrug():
     """Reported with a screenshot of 27 rows all reading "for how long is no
     longer on record". The alert HAD said it -- "silent for 15 days before
@@ -9841,6 +9862,7 @@ def test_a_missing_sleep_length_is_recoverable_not_a_shrug():
     check("and bounded per press", "[:limit]" in src, True)
 
 
+@_restores_watch_registry
 def test_a_whole_watchlist_can_be_cleared_in_two_presses():
     """Asked for: an unwatch-all button on the /watchlist card. Clearing eight
     watches by typing /unwatch eight times is the kind of chore people stop
@@ -32984,6 +33006,7 @@ def test_a_subscription_survives_a_restart():
           tracking_service.next_due(start, ["1h"], after=late), start + 7200)
 
 
+@_restores_watch_registry
 def test_manual_actions_never_create_tracking_silently():
     """SS28's last two lines, and SS19's distinction.
 
@@ -36767,6 +36790,7 @@ def test_repeated_discovery_keeps_both_runs_and_the_rank_change():
         "SELECT COUNT(*) n FROM discovery_wallets", default=0), before)
 
 
+@_restores_watch_registry
 def test_discovery_survives_the_token_being_unwatched():
     """SS47, the mandatory retention test.
 
@@ -85933,6 +85957,364 @@ def test_owner_next_level_scoreboard_is_one_lazy_page_one_read_one_window():
     check("and the BUILT bundle has the page and its read",
           ("/scoreboard" in js, "Signal Scoreboard" in _tsx_code(f"{web}/lib/nav.ts")),
           (True, True))
+
+
+# --- the Signal Scoreboard's adversarial review (2026-10-21) ----------------
+#
+# Each test is one finding of the review, asserted through the build the
+# GET serves (`/admin/api/scoreboard`).
+
+def _scb_alert(now, sym, typ, wallets, days, reads, price=1.0, mcap=500_000.0):
+    """A watch alert through `repo.record_alert` naming `wallets` -- a list
+    of (wallet, buy_usd) -- and its horizons through `record_performance`,
+    each written at its own time. `reads` is [(horizon, secs, kwargs)]: the
+    reading as the measuring pass hands it to the writer."""
+    from data import repo
+    t = now - int(days * 86400)
+    real = repo._now
+    try:
+        repo._now = lambda: t
+        aid = repo.record_alert("solana", f"Sc{sym}" + "t" * (42 - len(sym)), typ,
+                                symbol=sym, trigger_price=price, trigger_mcap=mcap,
+                                wallets=[{"wallet": w, "buy_usd": u} for w, u in wallets])
+        top = max((u for _w, u in wallets if u is not None), default=None)
+        for horizon, secs, kw in reads:
+            repo._now = lambda: t + secs
+            repo.record_performance(aid, horizon, trigger_price=price,
+                                    trigger_mcap=mcap, buy_usd=top, **kw)
+    finally:
+        repo._now = real
+    return aid
+
+
+def _scb_x(x, price=1.0, mcap=500_000.0):
+    """A reading at `x` times the trigger, price and cap both."""
+    return {"price_usd": price * x, "mcap_usd": mcap * x}
+
+
+@_restores_admin_env
+def test_review_scoreboard_every_wallet_an_alert_named_is_credited_and_best_is_never_weak():
+    """Review (medium): the ranking credited only an alert's LARGEST buyer
+    while the page said a wallet's signals are "the alerts that named it" --
+    four whale alerts naming W0 $900, W1 $800 and W2 $700, all at 3x,
+    ranked W0 and gave W1 and W2 nothing. Review (low): with 16 or fewer
+    ranked wallets every one was Best or Weakest, split at #8, so an 18%
+    "weak" wallet sat in Best. Every named wallet is credited (an alert is
+    still ONE signal, sized by its largest buy); Best is the STRONG / MIXED
+    records, Weakest the WEAK ones."""
+    import time
+    from services import pulse
+    from services import scoreboard as SB
+    client, h = _admin_client("scb_review_wallets.db")
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+    now = int(time.time())
+    W0, W1, W2, W3 = (f"Sw{i}" + "c" * 41 for i in range(4))
+    for i in range(4):
+        _scb_alert(now, f"WH{i}", "whale", [(W0, 900.0), (W1, 800.0), (W2, 700.0)],
+                   1 + i, [("24h", 86400, _scb_x(3.0))])
+    for i in range(3):
+        _scb_alert(now, f"WK{i}", "fresh", [(W3, 300.0)], 2 + i,
+                   [("24h", 86400, _scb_x(0.5))])
+    d = client.get("/admin/api/scoreboard", headers=h).json()
+    w = d["windows"]["30d"]
+    ws = w["wallets"]
+    rows = {x["wallet"]: (x["measured"], x["watch"], x["rates"]["2"], x["verdict"])
+            for x in ws["best"] + ws["worst"]}
+    check("every wallet the whale alerts named is credited with all four -- "
+          "not only the largest buyer",
+          [rows.get(k) for k in (W0, W1, W2)], [(4, 4, 100.0, "STRONG")] * 3)
+    tiers = {s["tier"]: s["signals"] for s in w["sizes"]["tiers"]}
+    check("an alert is still ONE signal, in ONE size tier (its largest buy)",
+          (w["totals"]["signals"], tiers["500_1k"], tiers["lt500"], w["sizes"]["unsized"]),
+          (7, 4, 3, 0))
+    check("a WEAK record is never Best, even with four ranked wallets; "
+          "Weakest is the weak ones",
+          ([x["wallet"] for x in ws["worst"]], W3 in [x["wallet"] for x in ws["best"]],
+           sorted({x["verdict"] for x in ws["best"]}),
+           (ws["ranked"], ws["best_of"], ws["weak_of"])),
+          ([W3], False, ["STRONG"], (4, 3, 1)))
+    page = _tsx_code("dashboard/web/src/pages/Scoreboard.tsx")
+    check("the page says the split and the crediting, and a Best with no "
+          "strong record says so",
+          ("strong or mixed record" in page, "weak record, weakest first" in page,
+           "every alert that named it, not only" in page,
+           "No ranked wallet has a strong or mixed record in this window." in page),
+          (True, True, True, True))
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+
+
+@_restores_admin_env
+def test_review_scoreboard_a_row_cap_is_said_and_bounds_the_read():
+    """Review (medium): the wallet read stopped at MAX_ALERTS*2 rows over
+    the whole window, silently -- 15,000 alerts of three wallets read the
+    wallets of 13,339, and the other 1,661 printed as "had no priced size",
+    out of the ranking, with no notice. Review (low): the alerts read's
+    LIMIT came after a GROUP BY over every alert of the window, all under
+    the store's one lock. The newest alerts are picked FIRST on
+    `ix_alerts_ts` and only theirs joined; a cap reached on any read is
+    said (`read.caps`, `capped_from`) and every window counts only the
+    signals from that edge on -- never a signal whose wallets went unread."""
+    import time
+    from data import engine as _e
+    from services import pulse
+    from services import scoreboard as SB
+    client, h = _admin_client("scb_review_caps.db")
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+    now = int(time.time())
+    W = [f"Sk{i}" + "d" * 41 for i in range(3)]
+    ts = {}
+    for i in range(4):
+        _scb_alert(now, f"CP{i}", "whale", [(W[0], 900.0), (W[1], 800.0), (W[2], 700.0)],
+                   1 + i, [("24h", 86400, _scb_x(2.5))])
+        ts[i] = now - (1 + i) * 86400
+    keep = (SB.MAX_ALERTS, SB.MAX_ALERT_WALLETS)
+    seen = []
+    real_q = _e.query
+
+    def spy(sql, *a, **k):
+        seen.append((sql, a[0] if a else k.get("params")))
+        return real_q(sql, *a, **k)
+    try:
+        # Seven wallet rows: two alerts whole, the third cut through.
+        SB.MAX_ALERT_WALLETS = 7
+        _e.query = spy
+        d = client.get("/admin/api/scoreboard", headers=h).json()
+        _e.query = real_q
+        w = d["windows"]["30d"]
+        check("a wallet read cut short is said, and the window counts from the "
+              "oldest alert read whole -- the cut alert is never 'no priced size'",
+              (d["read"]["alert_wallets"], d["read"]["alert_wallets_capped"],
+               d["read"]["caps"], w["capped_from"], w["totals"]["signals"],
+               w["sizes"]["unsized"], w["sizes"]["unread"]),
+              (7, True, ["alert_wallets"], ts[1], 2, 0, 0))
+        alerts_sql = [(s, p) for s, p in seen if "FROM alerts WHERE triggered_at" in s
+                      and "alert_performance" in s]
+        plan = " ".join(str(dict(r)) for r in real_q(
+            "EXPLAIN QUERY PLAN " + alerts_sql[0][0], alerts_sql[0][1]))
+        check("the alerts read picks the newest alerts on ix_alerts_ts FIRST: no "
+              "sort of the whole window before the LIMIT",
+              (len(alerts_sql), "ix_alerts_ts" in plan, "FOR ORDER BY" in plan,
+               "ORDER BY triggered_at DESC, id DESC LIMIT ?) a" in alerts_sql[0][0]),
+              (1, True, False, True))
+
+        SB.reset_for_tests()
+        SB.MAX_ALERT_WALLETS = keep[1]
+        SB.MAX_ALERTS = 3
+        d = client.get("/admin/api/scoreboard", headers=h).json()
+        w = d["windows"]["30d"]
+        check("an alerts read at its cap is said the same way",
+              (d["read"]["alerts"], d["read"]["alerts_capped"], d["read"]["caps"],
+               w["capped_from"], w["totals"]["signals"], d["windows"]["7d"]["capped_from"]),
+              (3, True, ["alerts"], ts[2], 3, ts[2]))
+    finally:
+        _e.query = real_q
+        SB.MAX_ALERTS, SB.MAX_ALERT_WALLETS = keep
+    page = _tsx_code("dashboard/web/src/pages/Scoreboard.tsx")
+    words = page[page.index("const CAP_WORDS"):]
+    words = words[:words.index("};")]
+    check("the page names the read that stopped, for every cap the build "
+          "can report",
+          ([k for k in ("alerts", "alert_wallets", "entries") if f"{k}:" in words],
+           "<PartialBlock title=\"Only the newest signals are counted\"" in page),
+          (["alerts", "alert_wallets", "entries"], True))
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+
+
+@_restores_admin_env
+def test_review_scoreboard_a_tracked_buy_counts_when_carded_and_waits_only_while_followed():
+    """Review (medium): "Tracked buy" counted every tracked_entry_outcomes
+    row -- entries rebuilt from backfilled history and buys under every
+    room's bar, none of which produced a card -- in an ALERT hit rate and in
+    "Under $500". Review (medium): a priced buy with no sample was "still
+    measuring" at any age, though the sampling follows an entry only
+    SAMPLE_MAX_AGE after the buy and FOLLOW_AFTER_EXIT after its exit. Only
+    a buy with a SENT entry card counts (closed entries: up to the exit +
+    CARD_LAG, the rung replies' bound); an unsampled buy waits only while
+    `tracked_outcomes.still_followed`, held here to `followed()`."""
+    import time
+    from data import engine as _e
+    from data import entry_outcomes as EO
+    from services import pulse
+    from services import scoreboard as SB
+    from services import tracked_outcomes as TO
+    client, h = _admin_client("scb_review_tracked.db")
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+    now = int(time.time())
+    W = "St1" + "e" * 41
+    tok = "ScTrk" + "t" * 39
+    day = 86400
+    priced = {"entry_price_usd": 0.001, "entry_mcap_usd": 1_000_000.0}
+    entries = (
+        # (tx, entry age, card, row)
+        ("c1", 3 * day, "SENT", {**priced, "cost_usd": 1500.0, "peak_multiple": 3.0,
+                                 "samples": 4}),
+        # Never carded (backfilled, or under every room's bar): not an alert.
+        ("n1", 3 * day, None, {**priced, "cost_usd": 200.0, "peak_multiple": 6.0,
+                               "samples": 4}),
+        ("s1", 2 * day, "SUPPRESSED", {**priced, "cost_usd": 200.0,
+                                       "peak_multiple": 8.0, "samples": 4}),
+        # Young, priced, not sampled yet: still being measured.
+        ("y1", 2 * 3600, "SENT", {**priced, "cost_usd": 700.0, "samples": 0}),
+        # Past SAMPLE_MAX_AGE with no sample: it never will be.
+        ("o1", 60 * day, "SENT", {**priced, "cost_usd": 700.0, "samples": 0}),
+        # Exited three days ago, never sampled: no longer followed.
+        ("x1", 5 * day, "SENT", {**priced, "cost_usd": 700.0, "samples": 0,
+                                 "state": "EXITED", "exited_at": now - 3 * day}),
+        # Exited yesterday: followed for FOLLOW_AFTER_EXIT after the exit.
+        ("x2", 2 * day, "SENT", {**priced, "cost_usd": 700.0, "samples": 0,
+                                 "state": "EXITED", "exited_at": now - day}),
+    )
+    for tx, age, card, row in entries:
+        t = now - age
+        EO.upsert({"chain": "solana", "wallet": W, "token": f"{tok[:-2]}{tx}",
+                   "entry_tx": tx, "entry_ts": t, "state": "HOLDING", **row})
+        if card:
+            _scoreboard_card(W, f"{tok[:-2]}{tx}", tx, t + 5, state=card)
+    # A closed entry whose only card came long after its exit (the NEXT
+    # entry's card): not this entry's.
+    t = now - 25 * day
+    EO.upsert({"chain": "solana", "wallet": W, "token": f"{tok[:-2]}lt",
+               "entry_tx": "lt", "entry_ts": t, "state": "EXITED",
+               "exited_at": now - 20 * day, **priced, "cost_usd": 200.0,
+               "peak_multiple": 9.0, "samples": 4})
+    _scoreboard_card(W, f"{tok[:-2]}lt", "lt-next", now - 10 * day)
+
+    d = client.get("/admin/api/scoreboard", headers=h).json()
+    tr = d["windows"]["30d"]["sources"]["tracked"]
+    check("only carded buys count: never a backfilled or under-the-bar buy, "
+          "a suppressed card, or a card after the entry's exit",
+          (tr["signals"], tr["measured"], tr["best"]["x"]), (4, 1, 3.0))
+    check("unsampled buys wait only while followed; past it they could not be "
+          "measured, in their own words",
+          (tr["pending"], tr["unmeasured"], tr["why"]),
+          (2, 1, {"no_sample": 2, "never_sampled": 1}))
+    t90 = d["windows"]["90d"]["sources"]["tracked"]
+    check("the 60-day-old unsampled buy is never 'still measuring'",
+          (t90["signals"], t90["pending"], t90["why"].get("never_sampled")), (5, 2, 2))
+    tiers = {s["tier"]: s["signals"] for s in d["windows"]["30d"]["sizes"]["tiers"]}
+    check("no uncarded buy lands in 'Under $500'", tiers["lt500"], 0)
+    check("the reason has the reader's words",
+          d["why_words"]["never_sampled"], "no price was stored while the buy was followed")
+
+    rows = _e.query("SELECT * FROM tracked_entry_outcomes")
+    check("still_followed is followed()'s rule, row for row",
+          sorted(r["entry_tx"] for r in rows if TO.still_followed(r, now)),
+          sorted(r["entry_tx"] for r in TO.followed(now)))
+    page = _tsx_code("dashboard/web/src/pages/Scoreboard.tsx")
+    check("an old period's chart hint never says 'yet'; the source line says "
+          "these are cards",
+          ("none measured yet" in page, "still being measured" in page,
+           "could not be measured" in page, 'line("Tracked buy cards"' in page),
+          (False, True, True, True))
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+
+
+@_restores_admin_env
+def test_review_scoreboard_says_each_unknown_in_its_own_words():
+    """Review (low) x3: a MEASURED reading with no multiple (a price-only
+    reading against a cap-only trigger) was "no index could price it",
+    though an index had; an unreadable roster drew no Good chip, exactly
+    like a wallet that is not on it, with the payload's `good_known` never
+    shown; and the page said "rebuilt every 30 minutes" when a build starts
+    only on the first read after 30 minutes -- with `health()` called by
+    nothing."""
+    import time
+    from services import pulse
+    from services import scoreboard as SB
+    client, h = _admin_client("scb_review_words.db")
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+    now = int(time.time())
+    W = "Su1" + "f" * 41
+    # A cap-only trigger read with a price only: the store took it, and
+    # nothing could compare the two.
+    _scb_alert(now, "UC", "whale", [(W, 900.0)], 2,
+               [("1h", 3600, {"price_usd": 0.5}), ("24h", 86400, {"price_usd": 0.4})],
+               price=None)
+    _scb_alert(now, "UR", "whale", [(W, 900.0)], 3,
+               [("1h", 3600, {}), ("24h", 86400, {})])
+    for i in range(3):
+        _scb_alert(now, f"OK{i}", "whale", [(W, 900.0)], 4 + i,
+                   [("24h", 86400, _scb_x(2.5))])
+    real = pulse.good_set
+    pulse.good_set = lambda now=None: (None, "OperationalError")
+    try:
+        d = client.get("/admin/api/scoreboard", headers=h).json()
+    finally:
+        pulse.good_set = real
+    t = d["windows"]["30d"]["totals"]
+    check("a reading that could not be compared has its own reason, apart "
+          "from one no index priced",
+          (t["why"], d["why_words"]["uncomparable"]),
+          ({"uncomparable": 1, "unreadable": 1},
+           "the reading could not be compared with the alert's price"))
+    best = d["windows"]["30d"]["wallets"]["best"]
+    check("an unreadable roster is unknown on the payload and on every row",
+          (d["good_known"], d["good_error"], [x["good"] for x in best]),
+          (False, "OperationalError", [None]))
+    page = _tsx_code("dashboard/web/src/pages/Scoreboard.tsx")
+    check("the page says once that the roster could not be read",
+          ("<Wallets w={w} goodKnown={d.good_known} />" in page,
+           "if (known !== false) return null;" in page,
+           "<RosterUnread known={goodKnown} />" in page,
+           "The good-wallet roster could not be read" in page),
+          (True, True, True, True))
+    import inspect
+    rules = open(".claude/rules/dashboard.md", encoding="utf-8").read()
+    check("'rebuilt on the first read after 30 minutes', never 'every 30 "
+          "minutes'; no status read nothing calls",
+          ("rebuilt on" in page and "the first read after 30 minutes" in page,
+           "every 30 min" in page, "every 30 min" in rules,
+           "every 30 min" in inspect.getsource(SB), hasattr(SB, "health")),
+          (True, False, False, False, False))
+    SB.reset_for_tests()
+    pulse.reset_for_tests()
+
+
+def test_review_a_test_that_stubs_the_watch_save_puts_it_back():
+    """Review (low): `python tests.py` was not ALL PASS --
+    test_owner_watchlist_a_failed_registry_save_is_logged_and_on_health
+    failed in order and passed alone, because four earlier tests stubbed
+    `watch._save` and never put it back. Every test that stubs it restores
+    it: `@_restores_watch_registry`, or its own put-back."""
+    import ast
+    src = open(__file__, encoding="utf-8").read()
+
+    def is_save(t):
+        return (isinstance(t, ast.Attribute) and t.attr == "_save"
+                and getattr(t.value, "id", None) == "watch")
+
+    def assigns(fn):
+        """(stubbed, put back): a lambda assigned to watch._save, and any
+        other value assigned to it (alone or inside a tuple target)."""
+        stub = back = False
+        for n in ast.walk(fn):
+            if not isinstance(n, ast.Assign):
+                continue
+            for t in n.targets:
+                parts = t.elts if isinstance(t, ast.Tuple) else [t]
+                if any(is_save(p) for p in parts):
+                    if isinstance(n.value, ast.Lambda):
+                        stub = True
+                    else:
+                        back = True
+        return stub, back
+    leaks = []
+    for node in ast.parse(src).body:
+        if not isinstance(node, ast.FunctionDef) or not node.name.startswith("test_"):
+            continue
+        stub, back = assigns(node)
+        decorated = any(getattr(d, "id", None) == "_restores_watch_registry"
+                        for d in node.decorator_list)
+        if stub and not (back or decorated):
+            leaks.append(node.name)
+    check("no test leaves watch._save stubbed", leaks, [])
 
 
 # ----------------------------------------------- the watchlist, 2026-10-21 --

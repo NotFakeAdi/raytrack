@@ -84,16 +84,34 @@ nested columns, 2x outermost, `--rung-2/5/10` in both themes, an empty
 period a dashed gap with a dash), by alert type and by size (bars on ONE
 scale, `niceTop`), and the best / weakest wallets (`tracked_performance.
 verdict`, ranked from `VERDICT_MIN` measured). Backend `services/
-scoreboard.py`: three bounded indexed reads (`alerts` LEFT JOIN
-`alert_performance` through `repo.measured_sql()` -- a refused baseline
-never counts; `alert_wallets`; `tracked_entry_outcomes` on `ix_entryout_ts`,
-`credible_entry` applied) plus `pulse.good_set`, built in a daemon thread
-every 30 min; the GET copies the table out (`asyncio.to_thread`), only a
-table-less first read waits (`FIRST_WAIT_S`); a failed build keeps the old
-table and waits `RETRY_S`. A peak is "≥" (sampled); rates are over
-MEASURED signals and every unmeasured one is counted with its why
-(`scoreboard.WHY`), never a miss; a group under `MEANINGFUL_SAMPLE` says
-"small sample". Class prefix `scb-` (`sb-` is StateBlock's).
+scoreboard.py`: three bounded indexed reads (the newest `MAX_ALERTS`
+alerts picked FIRST on `ix_alerts_ts`, then joined to `alert_performance`
+through `repo.measured_sql()` -- a refused baseline never counts; the SAME
+alerts' `alert_wallets`; `tracked_entry_outcomes` on `ix_entryout_ts` with
+an EXISTS on a SENT entry card in `tracked_alerts`, `credible_entry`
+applied) plus `pulse.good_set`. Rebuilt on the first read after 30 minutes
+(a daemon thread behind that read; no clock rebuilds a table nobody reads);
+the GET copies the table out (`asyncio.to_thread`), only a table-less
+first read waits (`FIRST_WAIT_S`); a failed build keeps the old table and
+waits `RETRY_S`. A peak is "≥" (sampled); rates are over MEASURED signals
+and every unmeasured one is counted with its why (`scoreboard.WHY`), never
+a miss; a group under `MEANINGFUL_SAMPLE` says "small sample". The
+adversarial review's rules (each a `test_review_scoreboard_*`):
+- A wallet's signals are EVERY alert that named it, never only the largest
+  buyer; an alert is still ONE signal, sized by its largest buy.
+- "Tracked buy" is a buy the bot SENT a card for (a closed entry's card up
+  to its exit + `CARD_LAG`); a backfilled or under-the-bar buy is not an
+  alert. An unsampled buy is "still measuring" only while
+  `tracked_outcomes.still_followed` (held to `followed()`), else
+  `never_sampled`.
+- A measured reading with no multiple is `uncomparable`, never
+  "unreadable". Best = STRONG / MIXED verdicts, Weakest = WEAK; never one
+  ranking cut at #8. An unreadable roster (`good_known` false) is said once
+  above the wallet lists.
+- A row cap on any read is said (`read.caps`, `capped_from`) and every
+  window counts only the signals from that edge on -- never a signal whose
+  wallets went unread printed as "no priced size".
+Class prefix `scb-` (`sb-` is StateBlock's).
 
 **Every page but the Command Centre is its own chunk.** `main.tsx` declares
 each as `const X = lazy(() => import("./pages/X"));` -- the SAME identifier

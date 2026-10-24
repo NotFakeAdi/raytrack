@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.515",
+        "headline": "Health now shows the history reading capacity and the EVM re-read progress",
+        "fixed": [
+            "The new history figures (pages an hour, pages read in the last hour, queue limit) and the progress of the one-time Ethereum, Base and BNB re-read were computed but not shown on /health. They are now.",
+        ],
+    },
+    {
         "version": "2026.09.25.514",
         "headline": "Bulk scans protect live alerts, can be cancelled, and flag tokens your Good or tracked wallets hold; duplicate transfers cleaned up",
         "added": [

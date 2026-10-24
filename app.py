@@ -4373,7 +4373,11 @@ def _provider_health() -> dict:
                 ("queue_depth", "waiting_by_tier", "scan_line",
                  "oldest_queued_s", "by_state", "run_p50_s", "run_p95_s",
                  "failure_rate_24h", "stale_running", "dormant",
-                 "promising")}
+                 "promising",
+                 # The hour's capacity and the one-time EVM re-read
+                 # (2026-10-25): metrics() had them, this list did not.
+                 "pages_per_hour", "pages_last_hour", "queue_cap",
+                 "evm_reread")}
         # The tracked wallets' newest-page refresh: its clock and its page
         # cost beside the hourly background allowance it is not counted in.
         back["tracked_refresh"] = wallet_backfill.tracked_refresh_health()

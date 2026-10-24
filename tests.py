@@ -41582,9 +41582,14 @@ def test_owner_the_history_queue_scales_with_the_helius_read_speed():
           [])
     _fresh_store()
     h = WB.metrics()
+    import app
+    # THE CALL, not the helper: /health copies chosen keys from metrics(),
+    # and the first cut of this release added them to metrics() only.
+    route = (app._provider_health() or {}).get("backfill") or {}
     check("/health carries the hour's capacity and the re-read",
-          all(k in h for k in ("pages_per_hour", "pages_last_hour", "queue_cap", "evm_reread")),
-          True)
+          (all(k in h for k in ("pages_per_hour", "pages_last_hour", "queue_cap", "evm_reread")),
+           all(k in route for k in ("pages_per_hour", "pages_last_hour", "queue_cap", "evm_reread"))),
+          (True, True))
 
 
 def test_owner_bulk_scans_never_spend_the_live_alert_key():

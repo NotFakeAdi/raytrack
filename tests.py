@@ -88961,6 +88961,24 @@ console.log(JSON.stringify(out));
           ({"members": 2, "x": 2}, {"members": 3}))
 
 
+def test_owner_pulse_today_figure_never_reads_as_the_12_hour_bars():
+    """Owner, 2026-10-25, at 00:29 in Kolkata: "Events today 0 / Wins 0 /
+    Top events 0" over bars of yesterday evening, "last 12 hours" printed
+    under each 0 -- it read as nothing in 12 hours beside bars that said
+    otherwise. The figure is the viewer's day; the bars are the last 12
+    hours. Each card now says its bars' OWN count and fades the hours before
+    the day began, from the page's own day start."""
+    page = _tsx_code("dashboard/web/src/pages/Pulse.tsx")
+    css = _css_code()
+    check("the bars know the day start, fade what is before it, and say their own count",
+          ("from: number | null): { counts: number[]; before: number; total: number }" in page,
+           "data-before={i < before || undefined}" in page,
+           "from={page?.today.from ?? null}" in page,
+           page.count("<span className=\"pk-foot\">{barsWord(") == 3,
+           '"last {HOURS} hours"' in page, ".mini-bars > i[data-before]" in css),
+          (True, True, True, True, False, True))
+
+
 def test_review_pulse_an_unread_roster_is_said_never_counted_as_zero():
     """A failed read is not a finding. With the roster unreadable the page
     said "Good wallets 0" and good wallets' buys became plain rows with

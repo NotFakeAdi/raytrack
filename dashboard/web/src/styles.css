@@ -5723,6 +5723,9 @@ a.entity:hover { border-bottom-color: var(--accent); }
 .mini-bars > i { flex: 1; border-radius: 2px 2px 0 0; background: var(--chart-1); opacity: 0.85; }
 .mini-bars.up > i { background: var(--up); }
 .mini-bars > i[data-zero] { opacity: 0.25; }
+/* Hours before the viewer's day began: faded, so a "today" figure beside
+   them is never read as covering them. */
+.mini-bars > i[data-before] { opacity: 0.35; }
 .pulse-aside > .card { margin-bottom: 0; }
 .pl-list, .pb-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .pl-list > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;

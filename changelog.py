@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.513",
+        "headline": "Pulse: the \"today\" figures no longer look like they contradict their bars",
+        "fixed": [
+            "Just after midnight, Pulse showed Events today 0, Wins 0 and Top events 0 beside bars from yesterday evening, with \"last 12 hours\" under each 0, so it looked like nothing had happened in 12 hours. The big figure is still today's count, but each card now gives its bars' own count (for example \"9 in 12h\") and fades the hours from before today.",
+        ],
+    },
+    {
         "version": "2026.09.25.512",
         "headline": "Redesign, part 5: Tracked performance uses the same clean rows as every other list",
         "changed": [

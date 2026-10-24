@@ -184,27 +184,48 @@ function PulseCard({ e, fresh }: { e: PulseEvent; fresh: boolean }) {
 /** The slim live strip: connection, the day's counts, the last event. */
 /** The last `HOURS` hours of `events` (those `pick` keeps), one count an
  *  hour, oldest first -- a KPI card's mini bars. An hour with nothing is 0:
- *  the feed was live and nothing of that kind happened. */
+ *  the feed was live and nothing of that kind happened. `before`: how many
+ *  of the bars are hours wholly before `from` (the viewer's day start), so
+ *  the card can tell them apart from today's (owner, 2026-10-25, at 00:29
+ *  in Kolkata: "Events today 0" sat over bars of yesterday evening, with
+ *  "last 12 hours" under the 0 -- it read as nothing in 12 hours). */
 const HOURS = 12;
-function hourly(events: PulseEvent[], pick: (e: PulseEvent) => boolean): number[] {
+function hourly(events: PulseEvent[], pick: (e: PulseEvent) => boolean,
+                from: number | null): { counts: number[]; before: number; total: number } {
   const now = Math.floor(Date.now() / 1000 / 3600);
-  const out = new Array<number>(HOURS).fill(0);
+  const counts = new Array<number>(HOURS).fill(0);
+  let total = 0;
   for (const e of events) {
     if (!pick(e)) continue;
     const back = now - Math.floor(e.ts / 3600);
-    if (back >= 0 && back < HOURS) out[HOURS - 1 - back] += 1;
+    if (back >= 0 && back < HOURS) { counts[HOURS - 1 - back] += 1; total += 1; }
   }
-  return out;
+  let before = 0;
+  if (from != null) {
+    for (let i = 0; i < HOURS; i += 1) {
+      const hourEnd = (now - (HOURS - 1 - i) + 1) * 3600;
+      if (hourEnd <= from) before = i + 1;
+    }
+  }
+  return { counts, before, total };
+}
+
+/** The card's own words for its bars: how many in the last 12 hours, and
+ *  that the faded ones are before today when some are -- so a "today"
+ *  figure of 0 beside tall bars is never a contradiction. */
+function barsWord(h: { before: number; total: number }): string {
+  return `${h.total.toLocaleString()} in ${HOURS}h${h.before ? " · faded: before today" : ""}`;
 }
 
 /** Bars, each its share of the busiest hour; decoration for the figure
  *  above it, so hidden from a screen reader (the figure is the fact). */
-function MiniBars({ counts, tone }: { counts: number[]; tone?: "up" | "accent" }) {
+function MiniBars({ counts, before = 0, tone }: { counts: number[]; before?: number; tone?: "up" | "accent" }) {
   const max = Math.max(...counts, 1);
   return (
     <span className={`mini-bars${tone ? ` ${tone}` : ""}`} aria-hidden="true">
       {counts.map((c, i) => (
-        <i key={i} style={{ height: `${Math.max(6, (c / max) * 100)}%` }} data-zero={c === 0 || undefined} />
+        <i key={i} style={{ height: `${Math.max(6, (c / max) * 100)}%` }}
+           data-zero={c === 0 || undefined} data-before={i < before || undefined} />
       ))}
     </span>
   );
@@ -215,33 +236,37 @@ function MiniBars({ counts, tone }: { counts: number[]; tone?: "up" | "accent" }
  *  last 12 hours as bars -- counted from the events this page holds -- and
  *  the stream's state with the last event. The figures are the server's
  *  day counts (`today`), unchanged. */
-function Strip({ state, today, newest, events }: {
+function Strip({ state, today, newest, events, from }: {
   state: LiveState;
   today: { label: string; events: number; wins: number; top: number; atLeast: boolean } | null;
   newest: number | null;
   events: PulseEvent[];
+  from: number | null;
 }) {
   useSecondTick();
+  const all = hourly(events, () => true, from);
+  const wins = hourly(events, (e) => e.cat === "win", from);
+  const top = hourly(events, (e) => e.tier === "top", from);
   const n = (v: number) => Math.round(v).toLocaleString();
   return (
     <div className="pulse-kpis" role="group" aria-label="Live summary">
       <div className="pk-card">
         <span className="pk-label">Events {today?.label ?? "today"}</span>
         <b className="pk-fig">{today?.atLeast ? "≥ " : ""}<Ticker value={today?.events ?? null} format={n} /></b>
-        <MiniBars counts={hourly(events, () => true)} tone="accent" />
-        <span className="pk-foot">last {HOURS} hours</span>
+        <MiniBars counts={all.counts} before={all.before} tone="accent" />
+        <span className="pk-foot">{barsWord(all)}</span>
       </div>
       <div className="pk-card">
         <span className="pk-label">Wins</span>
         <b className="pk-fig up"><Ticker value={today?.wins ?? null} format={n} /></b>
-        <MiniBars counts={hourly(events, (e) => e.cat === "win")} tone="up" />
-        <span className="pk-foot">tokens that ran after the card</span>
+        <MiniBars counts={wins.counts} before={wins.before} tone="up" />
+        <span className="pk-foot">{barsWord(wins)}</span>
       </div>
       <div className="pk-card">
         <span className="pk-label">Top events</span>
         <b className="pk-fig"><Ticker value={today?.top ?? null} format={n} /></b>
-        <MiniBars counts={hourly(events, (e) => e.tier === "top")} tone="accent" />
-        <span className="pk-foot">the ones worth interrupting for</span>
+        <MiniBars counts={top.counts} before={top.before} tone="accent" />
+        <span className="pk-foot">{barsWord(top)}</span>
       </div>
       <div className="pk-card pk-state">
         <span className="pk-label"><LiveDot state={state} /> {STATE_HEAD[state]}</span>
@@ -510,7 +535,8 @@ export default function Pulse() {
       />
 
       <Strip state={stream.state} today={today} newest={newest}
-             events={page ? [...page.events, ...extra] : []} />
+             events={page ? [...page.events, ...extra] : []}
+             from={page?.today.from ?? null} />
 
       {/* THE LEAD ROW: the day's activity, wide, beside where it went. */}
       {page && (

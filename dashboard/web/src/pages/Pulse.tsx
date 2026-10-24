@@ -182,37 +182,71 @@ function PulseCard({ e, fresh }: { e: PulseEvent; fresh: boolean }) {
 }
 
 /** The slim live strip: connection, the day's counts, the last event. */
-function Strip({ state, today, newest }: {
+/** The last `HOURS` hours of `events` (those `pick` keeps), one count an
+ *  hour, oldest first -- a KPI card's mini bars. An hour with nothing is 0:
+ *  the feed was live and nothing of that kind happened. */
+const HOURS = 12;
+function hourly(events: PulseEvent[], pick: (e: PulseEvent) => boolean): number[] {
+  const now = Math.floor(Date.now() / 1000 / 3600);
+  const out = new Array<number>(HOURS).fill(0);
+  for (const e of events) {
+    if (!pick(e)) continue;
+    const back = now - Math.floor(e.ts / 3600);
+    if (back >= 0 && back < HOURS) out[HOURS - 1 - back] += 1;
+  }
+  return out;
+}
+
+/** Bars, each its share of the busiest hour; decoration for the figure
+ *  above it, so hidden from a screen reader (the figure is the fact). */
+function MiniBars({ counts, tone }: { counts: number[]; tone?: "up" | "accent" }) {
+  const max = Math.max(...counts, 1);
+  return (
+    <span className={`mini-bars${tone ? ` ${tone}` : ""}`} aria-hidden="true">
+      {counts.map((c, i) => (
+        <i key={i} style={{ height: `${Math.max(6, (c / max) * 100)}%` }} data-zero={c === 0 || undefined} />
+      ))}
+    </span>
+  );
+}
+
+/** THE KPI ROW (owner, 2026-10-24, the "Pulse" dashboard reference: figure
+ *  cards each carrying a small chart). Events, wins and top events with the
+ *  last 12 hours as bars -- counted from the events this page holds -- and
+ *  the stream's state with the last event. The figures are the server's
+ *  day counts (`today`), unchanged. */
+function Strip({ state, today, newest, events }: {
   state: LiveState;
   today: { label: string; events: number; wins: number; top: number; atLeast: boolean } | null;
   newest: number | null;
+  events: PulseEvent[];
 }) {
   useSecondTick();
   const n = (v: number) => Math.round(v).toLocaleString();
   return (
-    <div className="pulse-strip" role="group" aria-label="Live summary">
-      <div className="ps-cell ps-state">
-        <LiveDot state={state} />
-        <span>
-          <b>{STATE_HEAD[state]}</b>
-          <em>{STATE_WORD[state]}</em>
-        </span>
+    <div className="pulse-kpis" role="group" aria-label="Live summary">
+      <div className="pk-card">
+        <span className="pk-label">Events {today?.label ?? "today"}</span>
+        <b className="pk-fig">{today?.atLeast ? "≥ " : ""}<Ticker value={today?.events ?? null} format={n} /></b>
+        <MiniBars counts={hourly(events, () => true)} tone="accent" />
+        <span className="pk-foot">last {HOURS} hours</span>
       </div>
-      <div className="ps-cell">
-        <em>Events {today?.label ?? "today"}</em>
-        <b>{today?.atLeast ? "≥ " : ""}<Ticker value={today?.events ?? null} format={n} /></b>
+      <div className="pk-card">
+        <span className="pk-label">Wins</span>
+        <b className="pk-fig up"><Ticker value={today?.wins ?? null} format={n} /></b>
+        <MiniBars counts={hourly(events, (e) => e.cat === "win")} tone="up" />
+        <span className="pk-foot">tokens that ran after the card</span>
       </div>
-      <div className="ps-cell">
-        <em>Wins</em>
-        <b className="up"><Ticker value={today?.wins ?? null} format={n} /></b>
+      <div className="pk-card">
+        <span className="pk-label">Top events</span>
+        <b className="pk-fig"><Ticker value={today?.top ?? null} format={n} /></b>
+        <MiniBars counts={hourly(events, (e) => e.tier === "top")} tone="accent" />
+        <span className="pk-foot">the ones worth interrupting for</span>
       </div>
-      <div className="ps-cell">
-        <em>Top events</em>
-        <b><Ticker value={today?.top ?? null} format={n} /></b>
-      </div>
-      <div className="ps-cell">
-        <em>Last event</em>
-        <b>{newest ? `${ago(newest)} ago` : "—"}</b>
+      <div className="pk-card pk-state">
+        <span className="pk-label"><LiveDot state={state} /> {STATE_HEAD[state]}</span>
+        <b className="pk-fig">{newest ? `${ago(newest)} ago` : "—"}</b>
+        <span className="pk-foot">last event · {STATE_WORD[state]}</span>
       </div>
     </div>
   );
@@ -290,9 +324,10 @@ function ActivityToday({ events, from, total }: {
         <h2 className="card-title">Activity by hour</h2>
         <span className="muted small">{floor ? "at least " : ""}{held} event{held === 1 ? "" : "s"}</span>
       </div>
-      <LineChart points={points} height={110} area
-                 format={(v) => `${Math.round(v)}`}
-                 xLabel={(x) => hhmm(x)}
+      <LineChart points={points} height={190} area grid
+                 format={(v) => (Number.isInteger(v) ? `${v}` : v.toFixed(1))}
+                 xLabel={(x) => new Date(x * 1000).toLocaleString(undefined,
+                   { weekday: "short", hour: "2-digit", minute: "2-digit" })}
                  note="Needs two hours of the feed to draw." />
     </section>
   );
@@ -474,7 +509,19 @@ export default function Pulse() {
         }
       />
 
-      <Strip state={stream.state} today={today} newest={newest} />
+      <Strip state={stream.state} today={today} newest={newest}
+             events={page ? [...page.events, ...extra] : []} />
+
+      {/* THE LEAD ROW: the day's activity, wide, beside where it went. */}
+      {page && (
+        <div className="page-grid with-side pulse-lead">
+          <ActivityToday
+            events={[...page.events, ...extra]}
+            from={page.today.from}
+            total={cat === "all" ? (today?.events ?? null) : null} />
+          <Busiest rows={rows} />
+        </div>
+      )}
 
       <div className="pulse-filter">
         <Segmented label="Show" value={cat} onChange={setCat} options={options} />
@@ -520,14 +567,7 @@ export default function Pulse() {
           </Body>
         </div>
         <aside className="pulse-aside">
-          {page && (
-            <ActivityToday
-              events={[...page.events, ...extra]}
-              from={page.today.from}
-              total={cat === "all" ? (today?.events ?? null) : null} />
-          )}
           <Leaders rows={rows} />
-          <Busiest rows={rows} />
         </aside>
       </div>
     </div>

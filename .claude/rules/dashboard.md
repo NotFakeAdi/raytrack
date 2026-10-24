@@ -199,7 +199,10 @@ Alerts: Alerts over time (wide) beside By type, then the list beside
 Signal performance. Tracked wallets: Realised P&L over time under the KPI
 row -- summed per stored day over the wallets in view, each counted from
 its OWN first day, a day it misses a gap, its join a marker (`PortfolioChart`).
-Pulse: Activity by hour first in its side column. `LineChart`'s opt-in
+Pulse (redesign part 3): a KPI row (`Strip` -> `.pulse-kpis`, four
+cards, the server's day counts with the last 12 hours as `MiniBars`
+counted from the events held), then a lead row of Activity by hour (wide)
+beside Busiest tokens, then the feed beside Best since the alert. `LineChart`'s opt-in
 `area` / `grid` / `xLabel` (fills per RUN, never across a gap; tick
 values in HTML, not stretched SVG text) are on the wallet and token lines
 too. Good wallets: Win rate by wallet (`WinRateChart`, the window's

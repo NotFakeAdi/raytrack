@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.510",
+        "headline": "Redesign, part 3: the Pulse page you land on is now a live dashboard",
+        "changed": [
+            "Pulse opens with four figure cards (events today, wins, top events, and when the last event came in), each with the last 12 hours as small bars.",
+            "Below them, a wide Activity by hour chart sits beside Busiest tokens, then the live feed beside Best since the alert.",
+        ],
+    },
+    {
         "version": "2026.09.25.509",
         "headline": "Redesign, part 2: system status moves into the sidebar; the top bar is just search, notifications, theme and your account",
         "changed": [

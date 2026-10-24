@@ -554,8 +554,14 @@ def _wallet_chunks(addrs: list, size: int = 100):
 TRANSFER_CHUNK = 200
 
 
-def transfers_out(chain: str, wallets: list) -> dict | None:
+def transfers_out(chain: str, wallets: list, *,
+                  token: str | None = None) -> dict | None:
     """Every token each wallet SENT that was not a sale: {wallet: [rows]}.
+
+    `token` narrows the read to ONE token (`ix_transfers_from_token`), for
+    a caller that books only that token (the smart-money map): without it
+    the map read every transfer of 150 wallets across all their tokens to
+    keep one token's, a read that grew with the wallets' histories.
 
     Section 31, reconstruction accuracy. `flows.read` classifies a movement
     that was not a trade (`kind='transfer_out'`) and the webhook and the
@@ -579,6 +585,7 @@ def transfers_out(chain: str, wallets: list) -> dict | None:
     # .397: 49 groups, 61 extra rows). Read twice, one send would take the
     # bag down twice; the natural key here keeps the first copy only.
     seen: set = set()
+    one_token = "AND token=? " if token else ""
     try:
         for i in range(0, len(addrs), TRANSFER_CHUNK):
             part = addrs[i:i + TRANSFER_CHUNK]
@@ -587,8 +594,10 @@ def transfers_out(chain: str, wallets: list) -> dict | None:
                     f"SELECT from_address, to_address, tx_hash, log_index, "
                     f"token, amount_ui, ts FROM token_transfers WHERE chain=? "
                     f"AND kind='transfer_out' AND from_address IN ({marks}) "
+                    f"{one_token}"
                     f"AND amount_ui IS NOT NULL AND amount_ui > 0 "
-                    f"ORDER BY ts ASC, id ASC", (chain, *part)) or []:
+                    f"ORDER BY ts ASC, id ASC",
+                    (chain, *part, *((token,) if token else ()))) or []:
                 key = (r["from_address"], r["tx_hash"], r.get("log_index"),
                        r["token"], r.get("to_address"))
                 if key in seen:

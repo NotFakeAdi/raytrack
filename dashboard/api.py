@@ -4482,3 +4482,8 @@ try:
     router.include_router(_replay_router)
 except Exception as _e:                                      # noqa: BLE001
     print("[admin] replay routes unavailable:", type(_e).__name__, str(_e)[:120])
+try:
+    from dashboard.routes_map import router as _map_router  # noqa: E402
+    router.include_router(_map_router)
+except Exception as _e:                                      # noqa: BLE001
+    print("[admin] smart-money map routes unavailable:", type(_e).__name__, str(_e)[:120])

@@ -214,13 +214,19 @@ function WalletHistory({ chain, wallet }: { chain: string; wallet: string }) {
               <Table
                 dense
                 empty="No entry recorded for this wallet yet."
-                head={["Token", "Entered", "Entry MC", "Cost", "Now", "Peak",
+                head={["Token", "Entered", "Entry MC", "Cost", "+1h", "+6h", "+24h", "Now", "Peak",
                        "Milestones", "Wallet", "Realised"]}
                 rows={h.entries.map((e) => [
                   <TokenLink key="t" chain={h.chain} token={e.token} symbol={e.symbol} />,
                   <span key="w" title={stamp(e.entry_ts)}>{ago(e.entry_ts)} ago</span>,
                   <span key="m" title={e.entry_market_basis ?? undefined}>{usd(e.entry_mcap_usd)}</span>,
                   usd(e.cost_usd),
+                  ...(["x_1h", "x_6h", "x_24h"] as const).map((k) => (
+                    <span key={k} title={e.multiple_why ?? (e[k] == null
+                      ? "no price sample landed near this time" : "price at this time over the entry")}>
+                      {times(e[k] ?? null)}
+                    </span>
+                  )),
                   <span key="n" title={e.multiple_why ?? (e.last_price_ts ? `read ${ago(e.last_price_ts)} ago` : "not priced since the buy")}>
                     {times(e.multiple_now)}
                   </span>,

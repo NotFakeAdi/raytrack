@@ -665,8 +665,21 @@ def entry_view(r: dict) -> dict:
     printed it as the best peak. Pure; the row is copied, never changed."""
     if not isinstance(r, dict) or credible_entry(r):
         return r
+    hz = r.get("horizons") if isinstance(r.get("horizons"), dict) else None
     return {**r, **{k: None for k in ENTRY_MULTIPLES},
+            "horizons": ({k: {**(v or {}), "x": None} for k, v in hz.items()}
+                         if hz else hz),
             "multiple_why": not_credible_why(r.get("entry_mcap_usd"))}
+
+
+def horizon_x(view: dict) -> dict:
+    """{"x_1h", "x_6h", "x_24h"} from an `entry_view`: the multiple at each
+    horizon, None where no sample landed in tolerance (or no credible
+    base) -- never 1x for want of a sample."""
+    from services import forward_returns as FR
+    hz = view.get("horizons") if isinstance(view.get("horizons"), dict) else {}
+    return {f"x_{lab}": (hz.get(lab) or {}).get("x")
+            for lab in FR.ENTRY_HORIZONS}
 
 
 def _median(xs: list):
@@ -814,6 +827,19 @@ def _fold(r: dict, new: list, near: list | None = None) -> dict:
     else:
         unknown["multiple"] = ("the entry was not priced, so no multiple is "
                                "claimed")
+    # +1h / +6h / +24h by the wallet page's ONE rule (`forward_returns.
+    # horizon_marks` -> `horizon_point`): the nearest sample inside each
+    # horizon's tolerance, an earlier pass's mark competing with these. x
+    # over the same credible base as every multiple here; no base, no x.
+    from services import forward_returns as FR
+    marks = FR.horizon_marks(
+        int(r.get("entry_ts") or 0),
+        [(int(s["ts"]), float(s["price_usd"])) for s in new],
+        prior=r.get("horizons") if isinstance(r.get("horizons"), dict) else None)
+    if marks:
+        upd["horizons"] = {lab: {"ts": ts, "price": p,
+                                 "x": round(p / entry, 4) if entry else None}
+                           for lab, (ts, p) in marks.items()}
     upd["unknown"] = unknown
     return upd
 

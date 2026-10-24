@@ -71,9 +71,19 @@ HORIZONS: tuple = (
     ("30m", 30 * 60, 10 * 60),
     ("1h", 3600, 15 * 60),
     ("4h", 4 * 3600, 40 * 60),
+    # +6h (owner, 2026-10-25: "+1h, +6h, +24h ... one canonical helper"):
+    # ±1h, so it never meets the +4h window (which ends at 4h40m).
+    ("6h", 6 * 3600, 60 * 60),
     ("24h", 24 * 3600, 3 * 3600),
 )
 HORIZON_LABELS = tuple(h[0] for h in HORIZONS)
+_HORIZON = {lab: (off, tol) for lab, off, tol in HORIZONS}
+
+#: The horizons a TRACKED ENTRY carries (`tracked_outcomes._fold`), read by
+#: the same `horizon_point` as every buy's forward returns -- one window,
+#: one tolerance, one nearest-sample rule for the wallet page and Tracked
+#: Alerts.
+ENTRY_HORIZONS = ("1h", "6h", "24h")
 
 #: The window MFE, MAE, time to peak, followability and the first move are
 #: read over: (buy, buy + 24h].
@@ -218,6 +228,35 @@ def nearest(snaps: list, target: int, tol: int, *, after: int):
     return best
 
 
+def horizon_point(snaps: list, buy_ts: int, label: str):
+    """THE price at +`label` after a buy: the (ts, price) sample nearest
+    buy + offset inside the horizon's tolerance (`HORIZONS`), or None.
+    Pure. `measure` (the wallet page's forward returns) and the tracked
+    entries (`horizon_marks`) both read it, so the two can never answer
+    +6h from different samples."""
+    off, tol = _HORIZON[label]
+    return nearest(snaps, int(buy_ts) + off, tol, after=int(buy_ts))
+
+
+def horizon_marks(buy_ts: int, snaps: list, prior: dict | None = None,
+                  labels: tuple = ENTRY_HORIZONS) -> dict:
+    """{label: (ts, price)} for an entry folded in passes: `snaps` are the
+    new (ts, price) samples, `prior` the marks an earlier pass kept
+    ({label: {"ts", "price"}}), and they compete on the same rule -- a
+    later, closer sample replaces an earlier one. A label with nothing in
+    tolerance is absent, never a zero."""
+    out: dict = {}
+    for lab in labels:
+        pool = list(snaps)
+        old = (prior or {}).get(lab) or {}
+        if old.get("ts") is not None and old.get("price") is not None:
+            pool.append((int(old["ts"]), float(old["price"])))
+        got = horizon_point(pool, buy_ts, lab)
+        if got is not None:
+            out[lab] = got
+    return out
+
+
 def measure(entry: float, buy_ts: int, snaps: list) -> dict:
     """Every forward figure for ONE buy, from (ts, price) samples. Pure.
 
@@ -234,7 +273,7 @@ def measure(entry: float, buy_ts: int, snaps: list) -> dict:
     out: dict = {"returns": {}, "unknown": {}, "coverage": 0}
     p24 = None
     for label, off, tol in HORIZONS:
-        got = nearest(s, buy_ts + off, tol, after=buy_ts)
+        got = horizon_point(s, buy_ts, label)
         if got is not None and label == HORIZONS[-1][0]:
             p24 = got[1]
         if got is None:
@@ -623,7 +662,8 @@ def _capture_for(chain: str, buy: dict, entry: float, snaps: list) -> dict:
 _COLS = ("chain", "wallet", "token", "tx_hash", "trade_id", "buy_ts",
          "entry_price_usd", "entry_usd",
          "ret_5m_pct", "ret_15m_pct", "ret_30m_pct", "ret_1h_pct",
-         "ret_4h_pct", "ret_24h_pct", "samples_24h", "mfe_pct", "mae_pct",
+         "ret_4h_pct", "ret_6h_pct", "ret_24h_pct", "samples_24h",
+         "mfe_pct", "mae_pct",
          "time_to_peak_sec", "peak_price_usd", "follow_1m", "follow_5m",
          "follow_15m", "time_to_move_sec", "capture_state", "peak_capture",
          "exit_price_usd", "capture_checked_at", "unknown", "coverage",
@@ -931,7 +971,7 @@ def refresh_stale(limit: int = STALE_PER_PASS, *,
 
 _ROW_COLS = ("tx_hash, token, trade_id, buy_ts, entry_price_usd, entry_usd, "
              "ret_5m_pct, ret_15m_pct, ret_30m_pct, ret_1h_pct, ret_4h_pct, "
-             "ret_24h_pct, samples_24h, mfe_pct, mae_pct, time_to_peak_sec, "
+             "ret_6h_pct, ret_24h_pct, samples_24h, mfe_pct, mae_pct, time_to_peak_sec, "
              "peak_price_usd, follow_1m, follow_5m, follow_15m, "
              "time_to_move_sec, capture_state, peak_capture, exit_price_usd, "
              "unknown, coverage, computed_at, entry_mcap_usd, entry_liq_usd, "

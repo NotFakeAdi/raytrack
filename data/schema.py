@@ -802,6 +802,7 @@ CREATE TABLE IF NOT EXISTS buy_forward_returns (
   ret_30m_pct        REAL_,
   ret_1h_pct         REAL_,
   ret_4h_pct         REAL_,
+  ret_6h_pct         REAL_,
   ret_24h_pct        REAL_,
   samples_24h        INT_,
   mfe_pct            REAL_,
@@ -929,6 +930,11 @@ CREATE TABLE IF NOT EXISTS tracked_entry_outcomes (
   peak_multiple       REAL_,
   milestones          JSON_,
   milestone_top       REAL_,
+  -- {"1h"|"6h"|"24h": {"ts", "price", "x"}}: the sample nearest each
+  -- horizon inside its tolerance (`forward_returns.horizon_point`, the
+  -- wallet page's rule), x over the entry's credible base. A horizon with
+  -- no sample in tolerance is absent, never 0.
+  horizons            JSON_,
   qty_sold            REAL_,
   qty_transferred_out REAL_,
   sold_share          REAL_,

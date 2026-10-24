@@ -39,10 +39,11 @@ FIELDS = ("symbol", "entry_price_usd", "entry_mcap_usd", "entry_market_basis",
           "cost_usd", "qty_bought", "buys", "last_price_usd", "last_mcap_usd",
           "last_price_ts", "multiple_now", "peak_price_usd", "peak_mcap_usd",
           "peak_ts", "peak_multiple", "milestones", "milestone_top",
+          "horizons",
           "qty_sold", "qty_transferred_out", "sold_share", "realised_usd",
           "first_sell_ts", "exited_at", "exit_multiple", "unknown")
 
-_JSON = ("milestones", "unknown")
+_JSON = ("milestones", "unknown", "horizons")
 
 _COLS = ("chain", "wallet", "token", "entry_tx", "entry_ts", *FIELDS,
          "state", "samples", "created_at", "updated_at")

@@ -241,6 +241,10 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # ---- metrics ---- entry quality per buy (section 14), persistence
     # (17), exit efficiency, and the aggregate's version; see the schema.
     ("buy_forward_returns", "ADD COLUMN entry_mcap_usd REAL_"),
+    # +6h (2026-10-25): NULL on rows measured before it, never backfilled
+    # (their samples may be pruned; a median over fewer is said by its n).
+    ("buy_forward_returns", "ADD COLUMN ret_6h_pct REAL_"),
+    ("tracked_entry_outcomes", "ADD COLUMN horizons JSON_"),
     ("buy_forward_returns", "ADD COLUMN entry_liq_usd REAL_"),
     ("buy_forward_returns", "ADD COLUMN entry_market_basis TEXT_"),
     ("buy_forward_returns", "ADD COLUMN token_age_sec INT_"),

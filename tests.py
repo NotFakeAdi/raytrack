@@ -63821,7 +63821,11 @@ def test_forward_returns_take_the_nearest_snapshot_in_tolerance_and_a_gap_is_unk
           "nearest 13m away" in m["unknown"]["30m"], True)
     check("+4h sits in a gap between two samples: UNKNOWN, not interpolated",
           (r["4h"], "±40m" in m["unknown"]["4h"]), (None, True))
-    check("coverage counts the horizons actually measured", m["coverage"], 4)
+    # CHANGED (owner, 2026-10-25: "+1h, +6h, +24h"): the 5h sample sits on
+    # the edge of +6h's ±1h, so it IS +6h now -- a fifth measured horizon.
+    check("+6h is the 5h sample, an hour off and inside its ±1h",
+          round(r["6h"], 6), -20.0)
+    check("coverage counts the horizons actually measured", m["coverage"], 5)
     check("sampled MFE, MAE and time to peak",
           (m["mfe_pct"], m["mae_pct"], m["time_to_peak_sec"]),
           (200.0, -50.0, 10800))
@@ -96666,6 +96670,55 @@ def test_owner_tracked_alerts_and_tracked_performance_show_one_outcome():
           (st["best_peak"], st["hit_2x"], st["unmeasured"],
            st["priced"], st["hit_2x"], st["median_peak"]))
     check("and the best peak is the credible 3x", st["best_peak"], 3.0)
+
+
+def test_owner_plus_1h_6h_24h_come_from_one_rule_on_the_wallet_page_and_tracked_alerts():
+    """The owner (2026-10-25): post-entry horizons (+1h, +6h, +24h) go
+    through ONE canonical helper so the wallet page and Tracked Alerts never
+    disagree. `forward_returns.horizon_point` is that helper: `measure` (the
+    wallet page's forward returns, now with +6h) and a tracked entry's fold
+    (`tracked_outcomes._fold` -> `horizon_marks`) read the SAME sample for
+    the same horizon, an earlier pass's mark competing with a later, closer
+    one; a refused fill shows no horizon multiple anywhere."""
+    from services import forward_returns as FR, tracked_feed as TF
+    from services import tracked_outcomes as TO
+    check("+6h is a forward-return horizon, ±1h, clear of +4h's window",
+          ("6h" in FR.HORIZON_LABELS, FR.ENTRY_HORIZONS,
+           FR._HORIZON["6h"][0] - FR._HORIZON["6h"][1]
+           > FR._HORIZON["4h"][0] + FR._HORIZON["4h"][1]),
+          (True, ("1h", "6h", "24h"), True))
+    t0 = 1_760_000_000
+    r = {"chain": "solana", "wallet": "W" * 44, "token": "T" * 44,
+         "entry_tx": "tx1", "entry_ts": t0, "state": "HOLDING",
+         "entry_price_usd": 1.0, "entry_mcap_usd": 500_000.0,
+         "cost_usd": 500.0, "buys": 1}
+    first = [{"ts": t0 + 3600 + 60, "price_usd": 2.0},
+             {"ts": t0 + 4 * 3600 + 50 * 60, "price_usd": 9.0},
+             {"ts": t0 + 6 * 3600 - 20 * 60, "price_usd": 3.0}]
+    up = TO._fold(r, first)
+    check("the fold keeps the nearest sample per horizon, x over the entry",
+          {k: v["x"] for k, v in up["horizons"].items()},
+          {"1h": 2.0, "6h": 3.0})
+    snaps = [(s["ts"], s["price_usd"]) for s in first]
+    m = FR.measure(1.0, t0, snaps)
+    check("the wallet page's forward returns read the same samples",
+          (m["returns"]["1h"], m["returns"]["6h"], m["returns"]["24h"]),
+          (100.0, 200.0, None))
+    later = TO._fold({**r, "horizons": up["horizons"],
+                      "last_price_ts": t0 + 6 * 3600 - 20 * 60},
+                     [{"ts": t0 + 6 * 3600 + 30, "price_usd": 4.0},
+                      {"ts": t0 + 24 * 3600 + 600, "price_usd": 0.5}])
+    check("a later, closer sample takes the horizon; the earlier one stays "
+          "where nothing closer came",
+          {k: v["x"] for k, v in later["horizons"].items()},
+          {"1h": 2.0, "6h": 4.0, "24h": 0.5})
+    row = TF.entry_row({**r, "horizons": later["horizons"]})
+    check("Tracked Alerts' row carries them",
+          (row["x_1h"], row["x_6h"], row["x_24h"]), (2.0, 4.0, 0.5))
+    junk = TF.entry_row({**r, "entry_mcap_usd": 0.5,
+                         "horizons": later["horizons"]})
+    check("and a refused fill shows none of them",
+          (junk["x_1h"], junk["x_6h"], junk["x_24h"]), (None, None, None))
 
 
 if __name__ == "__main__":

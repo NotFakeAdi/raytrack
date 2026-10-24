@@ -797,6 +797,7 @@ def entry_row(e: dict, sym: str | None = None) -> dict:
         "exit_multiple": e.get("exit_multiple"),
         "exited_at": e.get("exited_at"),
         "multiple_why": e.get("multiple_why"),
+        **TO.horizon_x(e),
     }
 
 

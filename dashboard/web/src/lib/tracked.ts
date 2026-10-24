@@ -420,6 +420,12 @@ export interface TrackedEntry {
   /** Why this entry has no multiple (`tracked_outcomes.entry_view`: the
    *  fill's own cap failed the credibility test), else null. */
   multiple_why?: string | null;
+  /** The multiple at +1h / +6h / +24h: the sample nearest each inside its
+   *  tolerance, by the wallet page's forward-return rule
+   *  (`forward_returns.horizon_point`). Null = no sample landed there. */
+  x_1h?: number | null;
+  x_6h?: number | null;
+  x_24h?: number | null;
 }
 
 export interface TrackedHistory {

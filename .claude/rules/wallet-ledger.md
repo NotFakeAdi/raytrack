@@ -369,9 +369,14 @@ the bag -- and "make a database of its performance over time".
   what EVERY surface shows: `tracked_feed.entry_row` / `entry_summary`
   (Tracked Alerts, Tracked Wallets cards), `tracked_performance._view` /
   `calls_summary`, the daily table. Tracked Alerts printed a 213,371x best
-  peak Tracked Performance hid. LIMITATION: entries store no +1h / +6h /
-  +24h figure; the wallet page's forward returns (`forward_returns`,
-  1h / 4h / 24h over sampled snapshots) are a different population.
+  peak Tracked Performance hid. +1h / +6h / +24h: ONE rule,
+  `forward_returns.horizon_point` (nearest sample inside `HORIZONS`'
+  tolerance; +6h is ±1h, clear of +4h's window). `measure` (the wallet
+  page's forward returns, `ret_6h_pct`) and `_fold` (`horizon_marks` ->
+  `tracked_entry_outcomes.horizons`, an earlier pass's mark competing with
+  a closer later one, x over the credible base) both read it;
+  `horizon_x` serves `x_1h` / `x_6h` / `x_24h`. Rows measured before
+  `.517` have no +6h (never backfilled).
 - **Daily table** (`wallet_perf_daily`, `tracked_wallets.snapshot_daily`):
   once per UTC day from `performance(who="all", fresh=True)` + stored
   verdict + entry counts. Unknown money stays NULL beside the unvalued count.

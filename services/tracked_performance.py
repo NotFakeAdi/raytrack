@@ -117,6 +117,7 @@ def _view(rows: list) -> list:
             "peak_multiple": r.get("peak_multiple"),
             "peak_mcap_usd": r.get("peak_mcap_usd"), "peak_ts": r.get("peak_ts"),
             "milestone_top": r.get("milestone_top"),
+            **TO.horizon_x(r),
             "state": r.get("state"), "sold_share": r.get("sold_share"),
             "realised_usd": r.get("realised_usd"),
             "exited_at": r.get("exited_at"),

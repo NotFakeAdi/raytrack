@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.517",
+        "headline": "Tracked Alerts shows what each buy did +1h, +6h and +24h later, counted the same way as the wallet page",
+        "added": [
+            "Tracked Alerts: each tracked buy now shows its multiple 1 hour, 6 hours and 24 hours after the buy, from the price sample nearest each time. No sample near that time shows a dash, never 1x.",
+            "The wallet page's after-the-buy returns gain a +6h figure beside +1h, +4h and +24h.",
+        ],
+        "changed": [
+            "Both pages read these figures through one shared rule (same time window, same nearest sample), so they can no longer disagree about the same buy.",
+        ],
+        "known": [
+            "Buys measured before this release have no +6h figure; it fills in for new buys from now on.",
+        ],
+    },
+    {
         "version": "2026.09.25.516",
         "headline": "Stricter Good wallet promotion (no lottery wallets, scalpers or airdrop dumpers) and a warning for wallets in a cold two weeks",
         "added": [

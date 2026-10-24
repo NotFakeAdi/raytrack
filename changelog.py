@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.498",
+        "headline": "GeckoTerminal rate limits fall back to your CoinGecko keys: prices, charts and candles keep coming when the free host says slow down",
+        "added": [
+            "When GeckoTerminal's free host refuses (429), the same request goes to CoinGecko's onchain API with COINGECKO_API_KEY, then each key in COINGECKO_API_KEYS, in order.",
+            "A key that hits its own limit cools down and the next key takes over; with every key cooling, the free host is asked again, so reads only slow down, never stop.",
+            "/health shows the fallback by key slot and env var name (never a key).",
+        ],
+        "known": [
+            "With no CoinGecko key set, behaviour is exactly as before.",
+        ],
+    },
+    {
         "version": "2026.09.25.497",
         "headline": "Watch cards grow with the buy: bigger buys get the wallet's record, signals and a verdict; dormant wallets handled with care; the buyer's address is tap-to-copy",
         "added": [

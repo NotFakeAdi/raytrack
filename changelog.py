@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.507",
+        "headline": "Good wallets and Tokens get their own charts; a failed Discovery scan no longer gives a wrong reason",
+        "added": [
+            "Good wallets shows Win rate by wallet for the selected 30D / 60D / 90D window, on a fixed 0–100% scale, using only wallets with a measured record.",
+            "Tokens shows the Biggest 24h moves among the listed tokens, green up and red down, using only tokens whose reading carried a 24h change.",
+        ],
+        "fixed": [
+            "A Discovery scan that was refused (for example with no Helius key) said its top traders were missing because \"this run was recorded before scans walked their top traders\". It now says the holder scan did not run, so nothing was walked.",
+        ],
+    },
+    {
         "version": "2026.09.25.506",
         "headline": "Good wallets says why no win rate is measured yet",
         "fixed": [

@@ -57,6 +57,7 @@ import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { type CheckStatus } from "../components/WalletCheck";
 import WalletSetTable, { type SetPayload, WalletAvatar } from "../components/WalletSetTable";
 import { PageHeader } from "../components/PageHeader";
+import { HBars } from "../lib/charts";
 import { REFRESH, type Live, useLive } from "../lib/refresh";
 import { Badge, Body, Chain, Panel, StaleNote, WalletLink, ago, num } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
@@ -153,6 +154,39 @@ function median(xs: number[]): number | null {
  * A refused roster read is the shared block, with the server's reason and a
  * Retry; the rebuild after a rules change is said under the figures.
  */
+/** THE LEAD CHART (owner, 2026-10-24, the references lead with a chart):
+ *  the selected window's win rate per wallet on this page, on a FIXED 0-100
+ *  scale, best first -- MEASURED records only, from the list the page
+ *  already read (no new request). Drawn only with two or more measured: one
+ *  bar is a figure the row already shows. A wallet not measured is left
+ *  out, never drawn as 0%. */
+function WinRateChart({ rows, recs, H }: {
+  rows: SetPayload["rows"]; recs: (WindowRecordLike | null | undefined)[]; H: string;
+}) {
+  const bars = rows.map((r, i) => ({ r, rec: recs[i] }))
+    .filter((x) => x.rec?.state === "measured" && x.rec.win_rate != null)
+    .sort((a, b) => (b.rec!.win_rate! - a.rec!.win_rate!))
+    .slice(0, 10)
+    .map(({ r, rec }) => ({
+      label: r.nickname || `${r.wallet.slice(0, 4)}…${r.wallet.slice(-4)}`,
+      value: rec!.win_rate!,
+      hint: rec!.graded != null ? `${rec!.winning ?? "?"} of ${rec!.graded}` : undefined,
+    }));
+  if (bars.length < 2) return null;
+  return (
+    <section className="card gw-chart">
+      <div className="card-head">
+        <h2 className="card-title">Win rate by wallet · {H}</h2>
+        <span className="muted small">measured wallets on this page, best first</span>
+      </div>
+      <HBars rows={bars} max={100} format={(v) => `${v.toFixed(0)}%`} />
+    </section>
+  );
+}
+
+type WindowRecordLike = { state?: string; win_rate?: number | null; graded?: number | null;
+                          winning?: number | null; why?: string | null };
+
 function RosterFigures({ live, list, horizon }: {
   live: Live<Roster>; list: SetPayload | null; horizon: string;
 }) {
@@ -215,6 +249,7 @@ function RosterFigures({ live, list, horizon }: {
                      term={`Half the measured wallets won more often than this, over trades that closed in the last ${H}. A wallet with fewer than ${list?.win_rate_min ?? "the minimum"} graded trades in the window is not measured — never counted as 0%.`} />
       </SummaryRow>
       </div>
+      <WinRateChart rows={rows} recs={recs} H={H} />
       {d && d.baseline && d.baseline !== "LIVE" && (
         <p className="gw-rebuild muted small">
           The list is being rebuilt after a rules change

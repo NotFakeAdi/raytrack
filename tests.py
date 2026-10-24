@@ -41507,6 +41507,24 @@ def test_owner_one_spent_helius_key_never_blocks_a_read_the_pool_can_serve():
           {k: (True, False) for k in srcs})
 
 
+def test_qa_a_failed_scan_never_claims_it_predates_the_walks():
+    """QA, 2026-10-24: a Solana scan refused a second ago ("HELIUS_API_KEY is
+    not set") showed "top traders unavailable: this run was recorded before
+    scans walked their token's top traders (.399)" -- false: the walk is
+    asked after the holder read, which never happened. Only a FINISHED run
+    with no walk link is that history."""
+    from services import wallet_discovery as WD
+    _fresh_store()
+    failed = WD._walk_status_of(990001, {"status": WD.FAILED, "stages": {}})
+    running = WD._walk_status_of(990002, {"status": WD.RUNNING, "stages": {}})
+    old = WD._walk_status_of(990003, {"status": WD.DONE, "stages": {}})
+    check("failed / running / an old finished run each say what is true",
+          (failed["why"], running["why"], "(.399)" in old["why"],
+           "(.399)" in failed["why"]),
+          ("the holder scan did not run, so its top traders were not walked",
+           "the walk is asked once the holder scan finishes", True, False))
+
+
 def test_owner_the_providers_page_names_the_helius_pool():
     """Owner, 2026-10-21, on the Providers page after setting HELIUS_API_KEYS:
     the Helius row listed HELIUS_API_KEY and HELIUS_BACKFILL_API_KEY only, so

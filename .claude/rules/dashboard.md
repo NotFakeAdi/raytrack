@@ -193,7 +193,11 @@ its OWN first day, a day it misses a gap, its join a marker (`PortfolioChart`).
 Pulse: Activity by hour first in its side column. `LineChart`'s opt-in
 `area` / `grid` / `xLabel` (fills per RUN, never across a gap; tick
 values in HTML, not stretched SVG text) are on the wallet and token lines
-too. A new chart is drawn from a read the page already makes.
+too. Good wallets: Win rate by wallet (`WinRateChart`, the window's
+MEASURED records only, `HBars max={100}`: a rate on a fixed scale, never
+stretched to fill). Tokens: Biggest 24h moves (`TopMovers`, rows whose
+reading carried a change only). Both drawn only with two or more. A new
+chart is drawn from a read the page already makes.
 
 **The top bar is health, Live and ONE Status menu (2026-10-24).** The
 alerting watches, the store and its latency, both clocks, the refresh

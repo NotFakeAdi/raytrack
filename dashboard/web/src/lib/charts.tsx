@@ -523,17 +523,21 @@ export function HBars({
   rows,
   format = (v: number) => v.toFixed(0),
   note,
+  max: fixedMax,
 }: {
   rows: { label: string; value: number | null; hint?: string }[];
   format?: (v: number) => string;
   note?: string;
+  /** A FIXED scale (100 for a rate): without it the longest bar fills the
+   *  track, so 60% would read as full. */
+  max?: number;
 }) {
   const real = rows.filter((r) => r.value !== null) as {
     label: string;
     value: number;
     hint?: string;
   }[];
-  const max = Math.max(...real.map((r) => Math.abs(r.value)), 1);
+  const max = fixedMax ?? Math.max(...real.map((r) => Math.abs(r.value)), 1);
   const anyNegative = real.some((r) => r.value < 0);
   const width = (v: number) => (Math.abs(v) / max) * (anyNegative ? 50 : 100);
   // The side is part of the key: a bar that crossed zero grows on its new

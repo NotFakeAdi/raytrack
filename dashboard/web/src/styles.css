@@ -4622,6 +4622,7 @@ button.nick-edit.labelled { margin-left: 10px; vertical-align: middle; font-fami
 .tw-kpis { container: twkpi / inline-size; }
 /* The lead chart under the KPI row (2026-10-24): one card, the line tall. */
 .tw-chart { margin: var(--sp-5) 0; }
+.gw-chart, .tok-chart { margin: var(--sp-5) 0; }
 .tw-chart .chart svg { height: 200px; }
 @container twkpi (max-width: 820px) {
   .tw-kpis .sum-value { font-size: var(--fs-num); }

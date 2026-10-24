@@ -35,6 +35,7 @@ import {
 } from "../lib/ui";
 import { HeadCount, PageHeader } from "../components/PageHeader";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
+import { HBars } from "../lib/charts";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
@@ -361,6 +362,29 @@ function TokenCards({ rows, onOpen }: { rows: T[]; onOpen: (t: T) => void }) {
   );
 }
 
+/** THE LEAD CHART (owner, 2026-10-24, the references lead with a chart):
+ *  the biggest 24h moves among the tokens listed -- only rows whose own
+ *  reading carried a 24h change (null is unknown, never 0%), largest move
+ *  first either way, green up / red down. From the list the page already
+ *  read; drawn only with two or more. */
+function TopMovers({ rows }: { rows: T[] }) {
+  const moved = rows.filter((t) => t.change24h != null)
+    .sort((a, b) => Math.abs(b.change24h!) - Math.abs(a.change24h!))
+    .slice(0, 8)
+    .map((t) => ({ label: t.symbol ? `$${t.symbol}` : `${t.token.slice(0, 4)}…${t.token.slice(-4)}`,
+                   value: t.change24h! }));
+  if (moved.length < 2) return null;
+  return (
+    <section className="card tok-chart">
+      <div className="card-head">
+        <h2 className="card-title">Biggest 24h moves</h2>
+        <span className="muted small">tokens on this page whose reading carried a 24h change</span>
+      </div>
+      <HBars rows={moved} format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}%`} />
+    </section>
+  );
+}
+
 export default function Tokens() {
   const [, peek] = usePeek();
   // In the URL: a refresh, a copied link and Back reopen the same list.
@@ -532,6 +556,8 @@ export default function Tokens() {
                      basis={rows ? `of ${num(rows.length)} ${where} · ${num(unread)} never read` : undefined}
                      term="Tokens whose newest market reading is older than the live window, so their figures are last-known values. Counted over the rows the list shows, not every alerted token." />
       </SummaryRow>
+
+      {rows && <TopMovers rows={rows} />}
 
       <section className="card tok-work" ref={cardRef}>
         <div className="card-head">

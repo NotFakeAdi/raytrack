@@ -1606,6 +1606,18 @@ def _walk_status_of(run_id: int, r: dict) -> dict:
     out = {"walk_run_id": walk_id, "pool": pool if isinstance(pool, dict)
            else None}
     if not link and not req:
+        # A run that FAILED never reached the walk (the request is made after
+        # the holder read): saying "recorded before scans walked (.399)"
+        # over a scan refused a second ago was false (QA, 2026-10-24). Only
+        # a finished run with no link is the pre-.399 history.
+        status = str(r.get("status") or "").lower()
+        if status == FAILED:
+            return {**out, "state": "not_requested",
+                    "why": "the holder scan did not run, so its top traders "
+                           "were not walked"}
+        if status == RUNNING:
+            return {**out, "state": "not_requested",
+                    "why": "the walk is asked once the holder scan finishes"}
         return {**out, "state": "not_requested",
                 "why": "this run was recorded before scans walked their "
                        "token's top traders (.399)"}

@@ -129,13 +129,9 @@ TRADE = Budget("trade", 10, 900, 0, 0, True)
 #                 trade skeleton plus up to two titled sections (no emoji
 #                 inside, `Label value` rows) and ONE 🧭 verdict line before
 #                 the foot (`_trade_problems(detail=True)`);
-#   DETAIL        the CONTRACT for a v3 (watch) card that grows the same
-#                 way: TOP, the PANEL, up to two titled sections, the 🧭
-#                 line, FOOT (`_detail_problems`). NO renderer builds one
-#                 yet -- the watch cards are untiered (review, 2026-10-21:
-#                 this said "a watch card at detailed / full", which no code
-#                 does); the tests hold the contract so the first that does
-#                 is measured from its first card.
+#   DETAIL        a watch card at detailed / full (or a dormant first
+#                 buy, `render.watch_tier`): TOP, the PANEL, up to two
+#                 titled sections, the 🧭 line, FOOT (`_detail_problems`).
 # Still no fold on an alert (the owner rejected folds, .185).
 #
 # TRADE_DETAIL's 22 lines are the largest card `buy_card` can build: a full
@@ -304,7 +300,10 @@ CAPS_OK = frozenset({"CA", "MC", "UTC", "DYOR", "KOL", "FDV", "SOL", "ETH",
                      "DCA", "PNL", "NFT", "LP",
                      # Phantom's stablecoin, a unit like USDC ($FTR report:
                      # "swapped 2.5k CASH for ...").
-                     "CASH"})
+                     "CASH",
+                     # The 30-day record's source, named beside it on a
+                     # big buy's Record row ("+$1.2k in 30d · GMGN").
+                     "GMGN"})
 
 
 # --------------------------------------------------------------- escaping --
@@ -1468,6 +1467,8 @@ def _trade_problems(s: dict, detail: bool = False) -> list[str]:
 _ROW_START = re.compile(r"^(?:\d+\.|" + "|".join(
     re.escape(m) for m in MARKER.values()) + r")\s")
 _CODE_ONLY = re.compile(r"^<code>[^<]*</code>$")
+#: The buyer's full address in an alert card's foot (`wallet_line`).
+_WALLET_CODE = re.compile(r"^Wallet <code>[^<]+</code>$")
 _MORE = re.compile(r"^<i>and \d+ more .*</i>$")
 
 
@@ -1541,8 +1542,26 @@ def shape(text: str) -> dict:
                   "panel": panel_n, "elsewhere": total - top_n - panel_n},
         "meta": last if re.fullmatch(r"<i>.*</i>", last) else None,
         "ca_lines": sum(1 for l in all_lines if l.startswith("CA <code>")),
+        "wallet_lines": sum(1 for l in all_lines if _WALLET_CODE.match(l)),
+        "foot_wallet": _foot_wallet(blocks),
         "panel_lines": [l for l in panel_lines if l],
     }
+
+
+def _foot_wallet(blocks: list[list[str]]) -> str | None:
+    """The ONE `Wallet <code>{full}</code>` line in a card's foot (the last
+    block, after its CA line), or None. An alert card's buyer copy (owner,
+    2026-10-21: "Cant even copy buyers address but only meme ca" -- the 📋
+    Copy wallet button's copy_text does not work on every Telegram client;
+    a <code> line copies on all of them)."""
+    foot = blocks[-1] if blocks else []
+    got = [l for l in foot if _WALLET_CODE.match(l)]
+    if len(got) != 1:
+        return None
+    at = foot.index(got[0])
+    if not any(l.startswith("CA <code>") for l in foot[:at]):
+        return None
+    return got[0]
 
 
 def violations(text: str, budget: Budget) -> list[str]:
@@ -1550,10 +1569,21 @@ def violations(text: str, budget: Budget) -> list[str]:
     `card` raises on these in strict mode; the gallery prints them."""
     s = shape(text)
     out = []
-    if budget.lines is not None and s["lines"] > budget.lines:
-        out.append(f"{s['lines']} lines > {budget.lines}")
-    if s["chars"] > budget.chars:
-        out.append(f"{s['chars']} chars > {budget.chars}")
+    # An alert's buyer copy line rides OUTSIDE the line and character
+    # budgets -- exactly that one line, in the foot under the CA (owner,
+    # 2026-10-21): it is the address a person copies, not a fact to read,
+    # and nine lines of content stay nine.
+    spare_lines = spare_chars = 0
+    if budget.name in (ALERT.name, DETAIL.name) and s["foot_wallet"]:
+        spare_lines, spare_chars = 1, len(visible(s["foot_wallet"])) + 1
+    if budget.lines is not None and s["lines"] > budget.lines + spare_lines:
+        out.append(f"{s['lines'] - spare_lines} lines > {budget.lines}")
+    if s["chars"] - spare_chars > budget.chars:
+        out.append(f"{s['chars'] - spare_chars} chars > {budget.chars}")
+    if budget.name in (ALERT.name, DETAIL.name) and s["wallet_lines"] \
+            and not s["foot_wallet"]:
+        out.append("a Wallet <code> line that is not once, in the foot, "
+                   "under the CA")
     if budget.exact and s["quotes"] != budget.quotes:
         out.append(f"{s['quotes']} panel quotes, want exactly {budget.quotes}")
     elif s["quotes"] > budget.quotes:

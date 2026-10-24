@@ -66,7 +66,8 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
     """
     out: dict = {}
     try:
-        chain = hit.get("chain") or "solana"
+        # The one chain decider (`_chain_of`), as `for_big_buy` and the card.
+        chain = _chain_of(hit)
         wallet = hit.get("owner") or ""
         labels = list(hit.get("labels") or [])
         if not wallet or not significance:
@@ -91,14 +92,28 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
         #     the wallet-alpha clock wrote; never `wallet_quality.assess` and
         #     never a ledger here -- building a verdict replays every trade.
         #     No row -> no key, and the card reads exactly as before.
+        #
+        #     Read UNWRAPPED (`__wrapped__`, the same one query): `for_alert`
+        #     is @safe({}), so a refused read and a wallet nobody assessed
+        #     both came back {}. The potential verdict below says "no record
+        #     in RayTrack yet" only when the read ANSWERED -- a failed lookup
+        #     is not a finding.
         if _ready():
             try:
                 from data import wallet_verdicts as _wv
-                v = (_wv.for_alert(chain, [wallet]) or {})
-                from data.models import norm_address as _na
-                got = v.get(_na(chain, wallet))
-                if got:
-                    out["verdict"] = got
+                read = getattr(_wv.for_alert, "__wrapped__", _wv.for_alert)
+                # `strict`: None when the store did not answer -- it can drop
+                # between `_ready()` and this read, and `engine.query`'s []
+                # then read as "nobody assessed it" (the review).
+                v = read(chain, [wallet], strict=True)
+                if v is not None:
+                    # Carried for `for_big_buy`, which runs later in its own
+                    # thread hop and must tell "no row" from "no answer".
+                    out["verdict_read"] = True
+                    from data.models import norm_address as _na
+                    got = v.get(_na(chain, wallet))
+                    if got:
+                        out["verdict"] = got
             except Exception as e:
                 print("[enrich verdict]", type(e).__name__, str(e)[:80])
 
@@ -118,14 +133,7 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
         # visible" -- a failed check that never ran -- and stored 'unknown' in
         # alert_intel. Absent is NULL there: unknown, not a finding.
         if dormancy and _is_dormant(labels) and hit.get("kind") != "dca":
-            out["dormancy"] = dormancy.assess(
-                hit.get("recentTs") or [], hit.get("ts") or 0,
-                gap_sec=hit.get("dormantGapSec"),
-                trades_in_gap=_trades_in_gap(hit),
-                history_unknown=bool(hit.get("historyUnknown")),
-                tx_count=hit.get("txCount"),
-                tx_count_exact=hit.get("txCountExact"),
-                first_tx_ts=hit.get("firstTxTs"))
+            out["dormancy"] = dormancy_of(hit, _trades_in_gap(hit))
 
         # 2c. A top-up's WHO follows its FIRST buy's check, read back rather
         #     than re-run: the parent card reclassified to Re-entry was being
@@ -142,13 +150,27 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
                 row = datarepo.alert_dormancy_for(chain, hit.get("mint") or "",
                                                   wallet)
                 if row:
+                    cls = row.get("dormancy_class")
                     out["first_buy_dormancy"] = {
-                        "classification": row.get("dormancy_class"),
+                        "classification": cls,
                         "confidence": row.get("dormancy_confidence"),
                         "verdict": row.get("dormancy_verdict"),
                         "gap_sec": row.get("gap_sec"),
                         "headline": dormancy.headline(
-                            {"classification": row.get("dormancy_class")})}
+                            {"classification": cls})}
+                    # A thin first-buy check -- too few past gaps, or under
+                    # a week visible -- said "Dormancy unverified", so its
+                    # top-up must not say "Re-entry" (owner, 2026-10-21:
+                    # dormant wallets "handled with care"). The stored words
+                    # (`dormancy_thin`) cover both branches; the span branch
+                    # stores a ratio, so a NULL ratio beside a re_entry only
+                    # answers for rows written before the column.
+                    thin = row.get("dormancy_thin")
+                    if not thin and cls == dormancy.RE_ENTRY \
+                            and row.get("gap_ratio") is None:
+                        thin = dormancy.thin_words()
+                    if thin:
+                        out["first_buy_dormancy"]["thin_history"] = thin
             except Exception as e:
                 print("[enrich first-buy dormancy]", type(e).__name__,
                       str(e)[:80])
@@ -216,6 +238,12 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
                     chain, wallet, first_tx_ts=hit.get("firstTxTs"),
                     tx_count=hit.get("txCount"))
 
+        # 5. A BIG or DORMANT buy's card reads its past in `for_big_buy`,
+        #    NOT here: this function runs ON the event loop (`app._enrich`),
+        #    and 2026-10-21's outage was store work there. The caller runs
+        #    it in one thread hop per detailed / full alert
+        #    (`app._enrich_big`); a compact card never pays for it.
+
         # 4. The model's brief -- and ONLY when a model is going to read it.
         #
         # `context.build` reaches `tools.get_wallet_summary`, which falls back
@@ -254,9 +282,161 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
 
 DORMANT_LABELS = ("dormant_7d", "dormant_10d")
 
+#: The card sizes that read the wallet's past (`for_big_buy`).
+BIG_SIZES = ("detailed", "full")
+#: Tracked entries read for the potential verdict's calls -- the Tracked
+#: page's own cut (`entry_outcomes.for_wallets`' default).
+CALLS_ROWS = 50
+
 
 def _is_dormant(labels: list) -> bool:
     return any(l in DORMANT_LABELS for l in (labels or []))
+
+
+def _chain_of(hit: dict) -> str:
+    """The hit's chain by the ONE decider the card uses
+    (`chains.chain_for(mint or owner, chain)`), never `x or "solana"`: a
+    Base note without `chain` read the past, calls and verdict of a Solana
+    identity that does not exist (CLAUDE.md, data-store.md)."""
+    from audit import chains
+    return chains.chain_for(hit.get("mint") or hit.get("owner"),
+                            hit.get("chain"))
+
+
+def dormancy_of(hit: dict, trades_in_gap: int | None) -> dict:
+    """`for_alert`'s dormancy check, PURE over the judge's own `recentTs`
+    (the one store read, `trades_in_gap`, is the caller's). Separate so the
+    card fixtures build their 💤 line and Activity row through this very
+    code: a fixture that hand-wrote "longest gap 9d" beside a 33d silence
+    showed what production cannot print, and hid what it did (the review).
+
+    `prior_max_gap_sec` is its own key, never `stats.max_gap_sec`: that one
+    counts THIS silence, and the Activity row printed it as an earlier one
+    ("💤 Silent 41d" over "longest gap 40d")."""
+    recent, ts = hit.get("recentTs") or [], hit.get("ts") or 0
+    got = dormancy.assess(
+        recent, ts, gap_sec=hit.get("dormantGapSec"),
+        trades_in_gap=trades_in_gap,
+        history_unknown=bool(hit.get("historyUnknown")),
+        tx_count=hit.get("txCount"),
+        tx_count_exact=hit.get("txCountExact"),
+        first_tx_ts=hit.get("firstTxTs"))
+    got["prior_max_gap_sec"] = dormancy.longest_before(
+        recent, ts, got.get("gap_sec"))
+    return got
+
+
+def watch_size(hit: dict) -> str:
+    """The card size this hit earns: `audit.render.watch_tier`, the ONE
+    decider the card reads too -- never a second threshold here (ai/ may
+    import audit/; audit/ never imports ai/). "compact" if it cannot say."""
+    try:
+        from audit import render as _render
+        return _render.watch_tier(hit)
+    except Exception as e:                              # pragma: no cover
+        print("[enrich size]", type(e).__name__, str(e)[:80])
+        return "compact"
+
+
+def _dormant_now(hit: dict, out: dict) -> bool:
+    """Dormancy evidence for THIS buy, as the potential verdict's
+    `signals["dormant"]` reads it: a first buy the judge called dormant
+    whose own check did not refute it (dormant, unread, or thin history --
+    missing evidence is not a refutation)."""
+    if hit.get("kind") == "dca" or not _is_dormant(hit.get("labels")):
+        return False
+    d = out.get("dormancy") or {}
+    return bool(d.get("thin_history")) or d.get("classification") in (
+        None, "dormant", "unknown")
+
+
+def for_big_buy(hit: dict, intel: dict) -> dict:
+    """What a DETAILED or FULL watch card adds to the payload (owner,
+    2026-10-21: "if its 1k-5k, a lot detailed, if its 5k+ ... detailed
+    analysis of that alert and simultaneosly use the wallet intellligence
+    to judge if that wallet is good potential wallet etc. even if it has
+    less trading history. I want my dormant wallets to be handled with
+    care"), READ never built (intel.md):
+
+      past       its earlier alerted buys, wake-ups and early winners --
+                 `repo.wallet_past`, ONE round trip;
+      calls      its tracked entries, `tracked_performance.calls_summary`
+                 over `entry_outcomes.for_wallets`, ONE round trip, and
+      calls_line the card's Calls row (`wallet_potential.calls_line`);
+      potential  the verdict (`services.wallet_potential.potential`, pure).
+
+    Two named, indexed, LIMITed reads and nothing else: no provider, no
+    ledger, no `assess`, never `stored_record`. Run by `app._enrich_big` in
+    ONE `asyncio.to_thread` hop per alert, before any room is sent to --
+    never on the event loop, never per room -- and only when `watch_size`
+    says detailed or full. `intel` is `for_alert`'s result, read and never
+    modified. A failed read leaves its key out (unknown, never zero), and
+    the potential verdict is computed only when `for_alert`'s verdict read
+    ANSWERED (`verdict_read`), so "not assessed yet" is never a
+    failed lookup."""
+    try:
+        if not _ready():
+            return {}
+        chain = _chain_of(hit)
+        wallet = hit.get("owner") or ""
+        if not wallet:
+            return {}
+        past = calls = None
+        try:
+            from data import repo as datarepo
+            # Never this token, never this wake-up: a top-up's own first-buy
+            # alert is already stored ("alerted on 1 token" of itself), and
+            # a second watched leg of the same tx would read the first's
+            # fresh alert as "woke 1x before" (the review, 2026-10-21).
+            ts = hit.get("ts")
+            woke = hit.get("wokeSec") if hit.get("kind") != "dca" else 0
+            past = datarepo.wallet_past(
+                chain, wallet, token=hit.get("mint") or None,
+                before=(int(ts) - int(woke or 0)) if ts else None)
+        except Exception as e:
+            print("[enrich past]", type(e).__name__, str(e)[:80])
+        try:
+            from data import entry_outcomes as EO
+            from data.models import norm_address as _na
+            from services import tracked_performance as TP
+            rows = EO.for_wallets(chain, [wallet], limit_each=CALLS_ROWS)
+            if rows is not None:
+                calls = TP.calls_summary(rows.get(_na(chain, wallet)) or [])
+        except Exception as e:
+            print("[enrich calls]", type(e).__name__, str(e)[:80])
+        return big_payload(hit, intel or {}, past, calls)
+    except Exception as e:
+        print("[enrich big]", type(e).__name__, str(e)[:80])
+        return {}
+
+
+def big_payload(hit: dict, intel: dict, past: dict | None,
+                calls: dict | None) -> dict:
+    """`for_big_buy`'s PURE half, over what its two reads returned (None =
+    the read failed): the keys a DETAIL card reads. Separate so the card
+    gallery's fixtures build their payload through this very function --
+    a fixture carrying a key production never sends looks finished where
+    the live card does not (owner, cards judged on live Telegram).
+
+    `potential` only when `for_alert`'s verdict read ANSWERED
+    (`verdict_read`): with no answer, "not assessed yet" would be
+    a failed lookup printed as a finding."""
+    from services import wallet_potential as WP
+    got: dict = {}
+    if past is not None:
+        got["past"] = past
+    if calls is not None:
+        got["calls"] = calls
+        line = WP.calls_line(calls)
+        if line:
+            got["calls_line"] = line
+    if (intel or {}).get("verdict_read"):
+        signals = {"dormant": _dormant_now(hit, intel)}
+        if past is not None:
+            signals["early_winners"] = past.get("early_winners")
+        word, reason = WP.potential(intel.get("verdict"), calls, signals)
+        got["potential"] = {"word": word, "reason": reason}
+    return got
 
 
 def _trades_in_gap(hit: dict) -> int | None:
@@ -271,7 +451,7 @@ def _trades_in_gap(hit: dict) -> int | None:
     on, and collapsing them here would undo it.
     """
     gap = hit.get("dormantGapSec")
-    wallet, chain = hit.get("owner"), hit.get("chain") or "solana"
+    wallet, chain = hit.get("owner"), _chain_of(hit)
     entry = hit.get("ts")
     if not (gap and wallet and entry) or not _ready():
         return None

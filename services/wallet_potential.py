@@ -22,10 +22,9 @@ already read --
     realised figure the caller read elsewhere), `dormant` (dormancy evidence
     for THIS buy: the STORED verdict, `alerts._waking`), `shown` (what a
     boxed card already prints, `SHOWN` -- left out of the reason).
-ONE caller today: the size-tiered tracked BUY card (`alerts.buy_card`, its
-🧠 / 🧭 line). The watch cards (`render.watch_alert`) are not tiered and do
-not read it (review, 2026-10-21: this said `ai/enrich` called it; nothing
-does). A watch card that grows reads it here, never a second verdict.
+Two callers, one verdict: the size-tiered tracked BUY card (`alerts.buy_card`,
+its 🧠 / 🧭 line) and a detailed / full WATCH card (`ai/enrich`, carried
+in the payload to `render._potential_line`; `audit/` imports no service).
 
 THE ORDER (spec section 4), first match wins:
   1. On Good wallets and meeting the rule -> "Good wallet" + its roster

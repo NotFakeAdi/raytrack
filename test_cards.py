@@ -116,19 +116,37 @@ async def main():
                                   "stats": {"median_gap_sec": 7200}},
                      "buy": {"score": 54}, "signal": {"score": 59},
                      "quality": {"available": True}}}
-    for name, card in (("first buy", render.watch_alert(hit)),
-                       ("top-up", render.watch_dca({**hit, "kind": "dca",
-                                                    "nth": 36}))):
+    # CHANGED (owner, 2026-10-21: "If a wallet aped 1k, it should pop a
+    # decent alert with decent history ... if its 1k-5k, a lot detailed",
+    # and "Cant even copy buyers address but only meme ca"): under $1k and
+    # awake, the v3 glance -- nine lines and the buyer's Wallet <code> copy
+    # line, ONE quote; this $1k dormant buy (and its $1k top-up) is a
+    # DETAIL card -- still no fold, at most twenty lines, the panel and up
+    # to two titled boxes. Every one hands over the buyer whole.
+    small = {**hit, "buyUsd": 640.0, "labels": ["whale"],
+             "intel": {k: v for k, v in hit["intel"].items()
+                       if k != "dormancy"}}
+    for name, card, most, quotes in (
+            ("first buy", render.watch_alert(small), 10, (1,)),
+            ("top-up", render.watch_dca({**small, "kind": "dca",
+                                         "nth": 36}), 10, (1,)),
+            ("$1k dormant first buy", render.watch_alert(hit), 21,
+             (1, 2, 3)),
+            ("$1k top-up", render.watch_dca({**hit, "kind": "dca",
+                                             "nth": 36}), 21, (1, 2, 3))):
         shown = re.sub(r"<[^>]+>", "", card)
         print(shown)
         rows = [l for l in shown.split("\n") if l.strip()]
-        check(f"{name}: a glance ({len(rows)} lines)", len(rows) <= 9, card)
+        check(f"{name}: a glance ({len(rows)} lines)", len(rows) <= most,
+              card)
         check(f"{name}: the buyer linked on line 2",
               A[:6] in card.splitlines()[1], card)
         check(f"{name}: the CA whole", f"CA <code>{MINT}</code>" in card, card)
+        check(f"{name}: the buyer whole, to copy",
+              f"Wallet <code>{A}</code>" in card, card)
         check(f"{name}: no fold, one quote of numbers",
               ("<blockquote expandable" not in card,
-               card.count("<blockquote>")) == (True, 1), card)
+               card.count("<blockquote>") in quotes) == (True, True), card)
     check("the dormancy is the why line",
           "💤 Silent 33d (usually 2h) · verified"
           in render.watch_alert(hit), render.watch_alert(hit))

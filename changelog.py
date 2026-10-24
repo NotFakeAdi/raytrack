@@ -16,6 +16,29 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.497",
+        "headline": "Watch cards grow with the buy: bigger buys get the wallet's record, signals and a verdict; dormant wallets handled with care; the buyer's address is tap-to-copy",
+        "added": [
+            "Watch alerts are size-tiered like tracked alerts: from $1k a Wallet box (its record with the win-rate sample, 90-day form, our tracked calls) and a verdict line; from $5k a Signals box too (funder, links, earlier winners).",
+            "A dormant wallet's first buy always gets at least the detailed card, whatever its size.",
+            "Every watch card ends with the buyer's full address as a tap-to-copy line under the token's CA.",
+        ],
+        "fixed": [
+            "Dormancy the bot cannot verify from thin history now reads \"Dormancy unverified\", never refuted, and a top-up keeps the first card's wording.",
+            "A wallet with no assessment says \"not assessed yet\", not \"no record\", since the card shows records beside it.",
+            "Past calls count tokens, not rooms, and never the token being alerted.",
+        ],
+    },
+    {
+        "version": "2026.09.25.496",
+        "headline": "Bigger tracked-wallet cards by buy size, the Pulse live feed, and accurate figures",
+        "fixed": [
+            "Tracked buy and sell cards show market caps on one supply, compare the follow-up against the buy's own fill, and recognise USD1 and CASH as stablecoins.",
+            "ADDED follow-ups count only the wallet's own new buys since the alert, never the same buys twice.",
+            "Background jobs that held up the server (old-data cleanup, position rebuilds for very busy wallets and the every-minute wallet passes) now run without blocking it.",
+        ],
+    },
+    {
         "version": "2026.09.25.495",
         "headline": "The watchlist alerts again, fake market caps are gone, and delivered-swap buys count",
         "fixed": [

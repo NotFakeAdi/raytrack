@@ -357,8 +357,11 @@ with no request; a "max usage reached" refusal is asked again on the next
 key (`Helius._next_key`; the request URL is rebuilt with the new key, or
 every key is tripped by the first one's refusal -- a test holds it). Each
 pool key has its own state (`pool1`..), its own `env_name`, its own meter
-(`helius_pool`), and is a secret of its own in `redact`. "Blocked" is EVERY
-key in the ring (`all_blocked`); /health `helius_quota.pool` counts usable
+(`helius_pool`), and is a secret of its own in `redact`. "Blocked" is EVERY key in the ring (`all_blocked(SH._key())`) at EVERY
+caller deciding whether to start -- the backfill's `read_blocker`, the
+checkup, the winner excavation, `helius_block`; never `blocked(one key)`
+(2026-10-24: the dedicated key spent, the pool serving, and three of
+them refused as used up). /health `helius_quota.pool` counts usable
 keys; the webhook stays on `HELIUS_API_KEY`.
 
 **Never swap it in as `HELIUS_API_KEY`.** The webhook is registered on the

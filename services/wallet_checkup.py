@@ -440,7 +440,12 @@ async def _fetch(chain: str, wallet: str, t: int,
         mine = (engine.decode((row or {}).get("detail")) or {}).get(
             "provider")
         helius_mark = bool(row and row.get("newest_ref") and mine == "helius")
-        if HQ.blocked(hkey) and (not others or helius_mark):
+        # The whole RING, never the one key (2026-10-24: the dedicated key
+        # spent, three HELIUS_API_KEYS answering, and every checkup came
+        # back BLOCKED without asking -- `scan_outcome.helius_block`'s
+        # pool rule, which this sibling missed).
+        from providers import solana_history as SH
+        if HQ.all_blocked(SH._key()) and (not others or helius_mark):
             why = HQ.reason(hkey)
             if others:
                 why += (f"; {', '.join(others)} cannot read on from the "

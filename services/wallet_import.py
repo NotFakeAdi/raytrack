@@ -370,7 +370,11 @@ async def excavate_winner(chain: str, token: str, *,
         from audit import helius_quota as HQ
         from providers import solana_history as SH
         qk = HQ.label_for(SH._key())
-        if HQ.blocked(qk):
+        # Every key the walk can fail over to, never its first alone: with
+        # the dedicated key spent and the pool answering (production,
+        # 2026-10-24) every winner was skipped as QUOTA while the walk
+        # would have run on the pool.
+        if HQ.all_blocked(SH._key()):
             # The Helius allowance is used up. Not an outcome either: a
             # refused walk would be recorded and wait EXCAVATE_RETRY_S (6h)
             # past the key's recovery, so nothing is tried or recorded and

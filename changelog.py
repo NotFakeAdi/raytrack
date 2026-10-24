@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.502",
+        "headline": "One used-up Helius key no longer stops Recent Checkup, history reads or winner digs while your other keys still work",
+        "fixed": [
+            "Recent Checkup said \"blocked\" whenever the dedicated history key had used up its credits, even with other Helius keys in HELIUS_API_KEYS ready to read. It now checks every key it can switch to, and only says blocked when all of them are spent.",
+            "The same fix for the wallet history status line and for digging the early buyers of 5x winners, which had been skipping every winner since the history key ran dry.",
+        ],
+    },
+    {
         "version": "2026.09.25.501",
         "headline": "The Health page shows exactly what is being served: frontend build, backend release, commit, and whether they match",
         "added": [

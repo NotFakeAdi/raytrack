@@ -1386,7 +1386,13 @@ def read_blocker(chain: str) -> str | None:
     if all(p.get("provider") == "helius" for p in usable):
         try:
             from audit import helius_quota as HQ
-            if HQ.blocked(HQ.BACKFILL if HQ.dedicated() else HQ.ALERT):
+            from providers import solana_history as SH
+            # EVERY key the history read can fail over to (`all_blocked`:
+            # its own, then HELIUS_API_KEYS), the rule `scan_outcome.
+            # helius_block` already followed: on 2026-10-24 production had
+            # the dedicated key spent and three pool keys answering, and
+            # this said "used up" over reads that were still landing.
+            if HQ.all_blocked(SH._key()):
                 return "the Helius allowance is used up"
         except Exception:                                    # noqa: BLE001
             return None

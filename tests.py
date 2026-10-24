@@ -41459,6 +41459,54 @@ def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():
           ("last active " in text, "14:21" in text), (True, False))
 
 
+def test_owner_one_spent_helius_key_never_blocks_a_read_the_pool_can_serve():
+    """Production, 2026-10-24: HELIUS_BACKFILL_API_KEY "max usage reached"
+    while three HELIUS_API_KEYS answered. `scan_outcome.helius_block` asked
+    the whole ring (`all_blocked`), but three siblings asked the ONE key:
+    the backfill's read blocker said "used up", every Recent checkup came
+    back BLOCKED without asking, and the winner excavation skipped every
+    winner as QUOTA -- all over reads the pool was serving. A blocker is
+    EVERY key the read can fail over to."""
+    import inspect
+    import os
+    import re as _re
+    from audit import helius_quota as HQ
+    from services import wallet_backfill as WB
+    from services import wallet_checkup as WC
+    from services import wallet_import as WI
+    names = ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS",
+             "SOLSCAN_API_KEY", "ZERION_API_KEY")
+    keep = {n: os.environ.get(n) for n in names}
+    try:
+        for n in ("SOLSCAN_API_KEY", "ZERION_API_KEY"):
+            os.environ.pop(n, None)
+        os.environ.update({"HELIUS_API_KEY": "AlertKey" + "a" * 28,
+                           "HELIUS_BACKFILL_API_KEY": "BackKey0" + "b" * 28,
+                           "HELIUS_API_KEYS": "PoolOne0" + "c" * 28})
+        HQ.reset_for_tests()
+        HQ.trip(HQ.BACKFILL, "max usage reached")
+        one = WB.read_blocker("solana")
+        HQ.trip("pool1", "max usage reached")
+        every = WB.read_blocker("solana")
+        check("the dedicated key spent, the pool answering: not blocked; "
+              "every history key spent: blocked",
+              (one, every), (None, "the Helius allowance is used up"))
+    finally:
+        HQ.reset_for_tests()
+        for n, v in keep.items():
+            if v is None:
+                os.environ.pop(n, None)
+            else:
+                os.environ[n] = v
+    srcs = {"wallet_backfill.read_blocker": inspect.getsource(WB.read_blocker),
+            "wallet_checkup": inspect.getsource(WC),
+            "wallet_import.excavate_winner": inspect.getsource(WI.excavate_winner)}
+    check("each sibling asks the ring, and none asks one key",
+          {k: ("all_blocked(" in s, bool(_re.search(r"HQ\.blocked\(", s)))
+           for k, s in srcs.items()},
+          {k: (True, False) for k in srcs})
+
+
 def test_owner_the_providers_page_names_the_helius_pool():
     """Owner, 2026-10-21, on the Providers page after setting HELIUS_API_KEYS:
     the Helius row listed HELIUS_API_KEY and HELIUS_BACKFILL_API_KEY only, so

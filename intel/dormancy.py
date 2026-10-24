@@ -145,6 +145,24 @@ def stats(recent_ts: list[int], now: int) -> dict:
     }
 
 
+def longest_before(recent_ts: list[int], entry_ts: int,
+                   gap_sec: int | None) -> int | None:
+    """The longest quiet this wallet showed BEFORE the current one.
+
+    `stats(recent_ts, entry_ts)` counts the current wake too, so its
+    `max_gap_sec` is usually THIS silence: a big buy's card printed
+    "💤 Silent 41d (usually 2d) · verified" over "Activity longest gap 40d"
+    -- the current silence shown as an earlier one, which reads "it has
+    been this quiet before" and undercut the line above it (the review,
+    2026-10-21). Cut at the last transaction before the silence (`entry_ts
+    - gap_sec`, `audit.solana.dormancy_gap`'s own measure) and only the
+    earlier gaps remain. None when there is no gap, or fewer than two
+    earlier episodes: unknown, never zero."""
+    if not gap_sec or not entry_ts:
+        return None
+    return stats(recent_ts, int(entry_ts) - int(gap_sec))["max_gap_sec"]
+
+
 def assess(recent_ts: list[int], entry_ts: int, *,
            gap_sec: int | None = None,
            trades_in_gap: int | None = None,
@@ -222,8 +240,20 @@ def assess(recent_ts: list[int], entry_ts: int, *,
         # Deliberately middling and capped. A thin history is not evidence of
         # dormancy and is not evidence against it either.
         out["confidence"] = 35.0
-        say(f"only {s['gaps']} previous quiet period"
-            f"{'' if s['gaps'] == 1 else 's'} are visible, which is not enough "
+        # Said as MISSING evidence, never as a refutation (owner, 2026-10-21:
+        # "I want my dormant wallets to be handled with care"). The card read
+        # this branch's RE_ENTRY as "Silent 33d · not dormant for it" and
+        # swapped the WHO to Re-entry -- an absence of history printed as a
+        # finding against the wallet. `thin_history` is the card's words.
+        # Counted BEFORE this silence: `s` holds the current wake too, so
+        # its `gaps` include the gap being judged, and "3 past gaps" with
+        # two before it overstated the history (the review's Activity
+        # finding: the current silence shown as an earlier one). The
+        # MIN_GAPS cut above is unchanged.
+        earlier = stats(recent_ts, now - int(gap))["gaps"]
+        out["thin_history"] = thin_words(gaps=earlier)
+        say(f"only {earlier} previous quiet period"
+            f"{' is' if earlier == 1 else 's are'} visible, which is not enough "
             f"to know what is normal for this wallet", "?")
         if tx_count and not tx_count_exact:
             say(f"the wallet has at least {tx_count:,} transactions but its "
@@ -231,7 +261,14 @@ def assess(recent_ts: list[int], entry_ts: int, *,
         return out
 
     median = s["median_gap_sec"] or 0
-    longest = s["max_gap_sec"] or 0
+    # The longest gap BEFORE this one (`longest_before`), never
+    # `s["max_gap_sec"]`: `s` holds the current wake, so its max is usually
+    # THIS silence, and a silence measured from the start of a longer burst
+    # beat the judge's own gap -- "it has been quiet this long before
+    # (longest seen 30d)" of a 30d silence, 14 points off, a DORMANT turned
+    # RE-ENTRY by comparing the gap with itself (the review's Activity
+    # finding, 2026-10-21; same root as the card's row).
+    longest = longest_before(recent_ts, now, gap) or 0
     ratio = (gap / median) if median else None
     out["ratio"] = round(ratio, 2) if ratio else None
 
@@ -295,6 +332,9 @@ def assess(recent_ts: list[int], entry_ts: int, *,
         score = min(score, 40.0)
         say(f"only {_span(s['span_sec'])} of history is visible, so its normal "
             f"rhythm is not established", "?")
+        # The same missing evidence as too few gaps: whatever the cap leaves
+        # it called, a rhythm under a week long refutes nothing.
+        out["thin_history"] = thin_words(span_sec=s["span_sec"])
 
     score = max(0.0, min(100.0, score))
     out["confidence"] = round(score, 1)
@@ -346,6 +386,23 @@ def verdict_for(score) -> str:
         if v >= edge:
             return name
     return "contradicted"
+
+
+def thin_words(*, gaps: int | None = None,
+               span_sec: int | None = None) -> str:
+    """Why a dormancy check could not judge THIS wallet, in the card's
+    words: "thin history, 2 past gaps" / "thin history, 3d visible". Short
+    on purpose -- the card prints "💤 Dormancy unverified · " before it
+    inside one 50-wide line. Owned here, beside MIN_GAPS and the span rule
+    that decide it, so render.py carries no threshold of its own."""
+    if span_sec is not None:
+        return f"thin history, {_span(span_sec)} visible"
+    if gaps is None:                 # a stored check: how thin was not kept
+        return "thin history"
+    n = int(gaps)
+    if n <= 0:
+        return "thin history, no past gap"
+    return f"thin history, {n} past gap{'' if n == 1 else 's'}"
 
 
 def label(assessment: dict) -> tuple[str, str, str]:

@@ -532,6 +532,22 @@ def run_all() -> dict:
 #: than this store can dirty, while each individual pause stays short.
 RECLAIM_MB_PER_PASS = 64
 
+#: Pages one `incremental_vacuum` step frees under the store's lock (1 MB at
+#: 4 KB pages), and the pause between steps OUTSIDE it -- `threading.RLock`
+#: is not fair, and a thread that lets go and takes it straight back can
+#: keep the waiting event loop out for the whole pass (`db.STEP_PAUSE_S`).
+RECLAIM_STEP_PAGES = 256
+STEP_PAUSE_S = 0.002
+
+
+def _page_count(cur) -> int | None:
+    """The file's size in pages, read on the cursor holding the lock."""
+    row = cur.execute("PRAGMA page_count").fetchone()
+    if row is None:
+        return None
+    v = row[0] if not isinstance(row, dict) else next(iter(row.values()))
+    return None if v is None else int(v)
+
 
 @safe(0.0)
 def incremental_reclaim(mb: int = RECLAIM_MB_PER_PASS) -> float:
@@ -561,25 +577,41 @@ def incremental_reclaim(mb: int = RECLAIM_MB_PER_PASS) -> float:
     if not size or not free:
         return 0.0
     pages = min(free, max(1, int(mb) * 1048576 // size))
-    # FETCHED, NOT JUST EXECUTED, and this is the whole trick. SQLite frees
-    # ONE page per step of this pragma, so `cur.execute` on its own returns
-    # a prepared statement nobody drove and the file does not move -- it
-    # looks like a working call that reclaims nothing. Measured: 1052 free
-    # pages, execute() alone left 1052, the same statement with fetchall()
-    # left 52.
-    with engine.cursor(write=True) as cur:
-        if cur is None:
-            return 0.0
-        cur.execute(f"PRAGMA incremental_vacuum({pages})").fetchall()
-    # NOT `scalar(...) or free`. A fully drained freelist reads as 0, and
-    # `0 or free` is `free` -- so the one pass that reclaimed EVERYTHING
-    # reported reclaiming nothing. Measured: 1052 pages freed, 0.0 MB
-    # announced. `or` is the right spelling for a missing row and the
-    # wrong one for a real zero, which is this store's own
-    # unknown-is-not-zero rule read from the other end.
-    after = engine.scalar("PRAGMA freelist_count", default=None)
-    after = free if after is None else int(after)
-    got = round(max(0, free - after) * size / 1048576, 1)
+    # A STEP of pages per hold of the store's lock (`RECLAIM_STEP_PAGES`),
+    # the lock let go between steps: this runs in a thread now (`offloop`,
+    # 2026-10-21), and 64 MB in one pragma under the one lock was the
+    # webhook's every store call waiting for all of it, thread or not.
+    #
+    # MEASURED PER HOLD. The freelist read before the first step and after
+    # the last is no measure once the lock is let go between steps: the
+    # loop's inserts reuse free pages in between (the report grew by them
+    # -- MB "returned to the volume" that never left the file) and its
+    # deletes add some (the report shrank, to 0). Nothing else writes while
+    # one hold lasts, so the file's own page count either side of each step
+    # is exactly what that step handed back (the review, 2026-10-21).
+    left, freed = pages, 0
+    while left > 0:
+        n = min(left, RECLAIM_STEP_PAGES)
+        # FETCHED, NOT JUST EXECUTED, and this is the whole trick. SQLite
+        # frees ONE page per step of this pragma, so `cur.execute` on its
+        # own returns a prepared statement nobody drove and the file does
+        # not move -- it looks like a working call that reclaims nothing.
+        # Measured: 1052 free pages, execute() alone left 1052, the same
+        # statement with fetchall() left 52.
+        with engine.cursor(write=True) as cur:
+            if cur is None:
+                break                   # what the steps so far freed stands
+            before = _page_count(cur)
+            cur.execute(f"PRAGMA incremental_vacuum({n})").fetchall()
+            after = _page_count(cur)
+        # `is None`, never `or`: a page count is never 0 on a real file, but
+        # an unread one must not be read as one.
+        if before is not None and after is not None:
+            freed += max(0, before - after)
+        left -= n
+        if left:
+            time.sleep(STEP_PAUSE_S)
+    got = round(freed * size / 1048576, 1)
     # Same WAL rule as `vacuum()`: the pages are given up inside the log
     # and the file on the volume does not shrink until the log is folded
     # back. Only when something was actually reclaimed -- a TRUNCATE

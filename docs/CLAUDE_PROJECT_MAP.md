@@ -14,7 +14,8 @@ backticks exists.
 | `config.py` | Environment and thresholds. Never hardcode secrets |
 | `flows.py` | One webhook transaction becomes trades, transfers and funding. Pure: no clock, no price, no DB |
 | `store.py` | The system registry of records (`wallets.json`, 84 rows): /list, /top and the /health counts. NOT the webhook set — `personal.py` is (`.154`) |
-| `db.py` | Legacy SQLite: dedup, cooldowns, follow-ups, events (pruned after 7 days) |
+| `db.py` | Legacy SQLite: dedup, cooldowns, follow-ups, events (pruned after 7 days, a rowid step per hold of its lock) |
+| `offloop.py`, `loop_watch.py` | A worker's store pass in a thread (`offloop.run`: one copy per pass, a bounded pool); the event-loop stall watchdog (/health `state.loop`) |
 | `repairs.py` | Failed reads remembered and retried |
 | `usage.py`, `quota.py` | Helius spend, daily ceilings on paid commands |
 
@@ -28,6 +29,7 @@ backticks exists.
 | `audit/evm.py`, `audit/evm_record.py` | Base and Ethereum: RPC, Blockscout, swap logs, EVM trading record |
 | `audit/chains.py` | Chain registry and per-chain capabilities (`EVM_CHAINS` vs `EVM_WATCHABLE`) |
 | `audit/market.py` | Market data: `market_for` = DexScreener, then Jupiter, then GeckoTerminal. Use it, not `get_market` |
+| `audit/gecko.py` | Every GeckoTerminal GET: the public host, then CoinGecko onchain with `COINGECKO_API_KEY(S)` on its 429 |
 | `audit/gmgn.py` | GMGN trading records (Solana) |
 | `audit/store.py`, `data/cache.py` | In-process caches, and the durable TTL cache that survives redeploys |
 | `enrich.py`, `holders.py` | Token metadata via Helius, holder counts |
@@ -48,6 +50,8 @@ backticks exists.
 | `data/followup.py`, `services/tracking_service.py` | What the wallet did after the alert, and who asked to hear it |
 | `services/tracked_wallets.py` | THE Track: `/add`, the dashboard Track modal and Candidates all call `track()`; rooms are Home + Godfather only (`personal.tracking_rooms`); `performance()` feeds Tracked Wallet Performance |
 | `services/confluence.py` | Tracked-wallet confluence (2+ independent wallets buying one token in a window) and distribution (3+ selling): one detector over live `trades`, one card per tier |
+| `services/alert_brief.py` | The stored reads behind a size-tiered tracked BUY card: `plan(tier)` names them (none below detailed; entries/trades/facts, +intel for a dormant wallet, +funder at full; <= `MAX_READS` 5), `gather` runs them in `app.evaluate`'s ONE `asyncio.to_thread` hop a leg, `derive`/`brief_from` are pure (the fixtures call them). A failed read is named in `failed` and leaves nothing |
+| `services/wallet_potential.py` | THE potential verdict on an alert's wallet (`potential(verdict_row, calls, signals)` -> (word, reason)): pure, no store read; Good wallet / under the rule now / Poor record / Not a trader / Worth watching / Too early to judge / the record's word. `calls_line` is the card's Calls row over `tracked_performance.calls_summary` |
 | `services/wallet_roster.py` | THE definition of a good wallet (`is_good`, stored verdict columns), the `wallet_roster` category, its change log, the silent baseline, and the Home-group "Good wallets update" (`digest_pass`): promoted / demoted / went quiet (`went_quiet`) / newly judged from scans and plays (`discovered`, `first_assessed_at`) on ONE card |
 | `services/roster_funnel.py` | WHY the roster is the size it is: every stored verdict at EARLY_EVIDENCE+ replayed (`iter_wallets`) and judged condition by condition by `wallet_quality`'s own `_check` / gate tables -- funnel, per-condition and first fails, vetoes, history, dormancy, counterfactuals on gate COPIES. Daily daemon thread (`kick`); /health `state.roster_funnel` + GET `/wallets/roster/funnel`, counts only |
 | `services/wallet_check.py` | Run check now (POST `/wallets/check`: never-read observed Solana wallets into the scan line's free room + one verdict sweep, 10-min cooldown) and the "how wallets get checked" status (GET, also on `/wallets/roster`) |
@@ -59,7 +63,7 @@ backticks exists.
 |---|---|
 | `commands.py` | Telegram routing, every command, every callback prefix |
 | `audit/render.py` | Every card and all user-facing wording. Always end a card with `render.fit()` |
-| `audit/cardkit.py` | CARD SYSTEM v3: the one skeleton, vocabulary, number words, budgets and keyboards every card is built from (`cardkit.card`); spec `docs/CARD_SYSTEM_V3.md` |
+| `audit/cardkit.py` | CARD SYSTEM v3: the one skeleton, vocabulary, number words, budgets and keyboards every card is built from (`cardkit.card`); `size_tier` (compact / standard / detailed / full, the ONE size decider) and the TRADE_DETAIL / DETAIL budgets of the size-tiered cards; spec `docs/CARD_SYSTEM_V3.md` |
 | `tools/card_fixtures.py`, `tools/card_gallery.py` | Every card from fixture payloads + the S1-S10 skeleton checker; the offline HTML gallery that draws them as Telegram does |
 | `audit/sample_alert.py` | The /testalert payload in `watch.judge`'s key set; read by the command and the gallery |
 | `audit/command.py`, `audit/scan.py`, `audit/scan_evm.py`, `audit/quote.py` | `/scan` bridge, scan orchestration (Solana, EVM), quick quote |

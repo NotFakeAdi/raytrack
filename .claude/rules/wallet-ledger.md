@@ -59,6 +59,21 @@ wallet somebody investigated (`services/wallet_backfill.py`,
 `.claude/rules/providers.md`). Its mode is `backfilled`, and its periods
 are judged only over the window it read.
 
+**A trade is ONE swap under its OWN signature -- never a sum** (the $Dacity
+"ADDED $12.5k · Buys 3" for three $2.5k buys, 2026-10-21). A watch top-up
+stored its quiet window's summed usd/qty under the LAST clip's signature;
+the backfill or tracked feed then wrote the window's swaps under theirs,
+the last a no-op against the sum and the others new: $7.5k + $2.5k + $2.5k
+in the ledger and every follow-up. `watch._hold` keeps each clip's `sig`,
+chain `ts` and `qty` (`CLIPS_KEPT`, the rest counted as `clipsCut`);
+`record._clip_trades` writes one row per TRANSACTION (an EVM buy routed
+through two pools is two clips under one hash, summed; a part unpriced makes
+it unknown) through `repo.ingest_trades` -> `record_trades` (ONE commit:
+the note is also sent from the webhook's judge); `buyUsd` is a card figure
+only. Every per-signature writer shares
+the key, so whichever lands first owns the row. Rows already summed are
+NOT repaired: a sum cannot be split back into its swaps (LIMITATION).
+
 So bot scores are always `None`, and win rate / realised PnL / hold time /
 profit capture are structurally unavailable rather than merely sparse. The
 scorers are right to say "not enough evidence"; what was missing was any way to
@@ -72,6 +87,31 @@ Do not "fix" a blank column by defaulting it. Check the Coverage page first.
 - `services/wallet_ledger.py` is the ONLY place trades become money;
   `repo.apply_trade_to_position` rebuilds through `intel.positions.build`
   so the stored row and the page are one arithmetic.
+- **A busy pair is rebuilt by the worker, never per leg** (the loop
+  watchdog, 2026-10-21: ~2 s a leg on the event loop). Past
+  `repo.LIVE_REBUILD_MAX_ROWS` (1000, = `wallet_ledger.LIVE_BAG_MAX_ROWS`)
+  `ingest_trade` MARKS the row (`positions.rebuild_due`, one statement with
+  the cap probe) -- and so does `ingest_trades` (a top-up's clips, sent from
+  the webhook's judge; one decider, `repo._rebuild_live`, which never takes
+  `_due_lock`) -- and `repo.rebuild_due_positions` rebuilds it in a thread
+  (`offloop`, before the tracking checks), paged (`_pair_trades`, keyset on
+  (ts, id)), by the same `build`. A mark made after a rebuild STARTED
+  survives it; a marked row stays the worker's even back under the cap
+  (`_due_lock` around every full rebuild off the loop). A marked row is
+  UNKNOWN to every ALERT-path reader -- `app._ledger_position`, confluence
+  `_positions`, tracking `_trade_events` / `_position_cross` -- never a
+  figure one leg behind. A reader that STORES what it read rebuilds the
+  pair first, in its own thread: `data.followup._settled_position` (the
+  checkpoint is insert-once -- a stale bag recorded "reduced" for good; a
+  failed rebuild records nothing and the sweep retries). LIMITATION: the
+  descriptive readers (`query_service.wallet_detail`, `wallet_perf`,
+  `token_intel.early_cohorts`, the other `positions` reads) show the row
+  as of its last rebuild (`updated_ts`), unsaid. For a busy wallet the
+  alert path is unknown on EVERY leg, so its light trims count toward a
+  sell confluence (an unknown share always counts) and its buys are never
+  "first on record". Its sell card says the bag was "not read live"
+  (`ledger_busy`, the cap), never "could not be read". A pair with no row
+  yet is built inline, once.
 - 30D and 60D are both shown and never substituted. A horizon longer
   than RayTrack's view of the wallet (`observed_from`) is refused with
   the days it covers, never answered from a shorter one.
@@ -235,7 +275,11 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   trade row alone. Every SELECT feeding `replay` must carry `recipient`
   (`_TRADE_COLS`, `ledgers`, `bag_around`, `_rebuild_position`,
   `intel/profile.build`, `intel/incremental.apply_trade`); every
-  writer passes it (`app._record_leg`, the backfill, `record.watch_alert`).
+  writer passes it (`app._record_leg`, the backfill, `record.watch_alert`
+  -- a top-up's clips too, `_clip_trades`, each under its own signature;
+  a `recipientMixed` window's clips store NO quantity, main's one-row
+  rule per clip: the wf/integrate-3 merge dropped both and the payer held
+  2,000 tokens it never had).
   No `token_transfers` row is written for it. The stored row's `closed_ts`
   is `Position.closed_ts` (the later of the last sale and the last
   transfer out): `last_exit_ts` alone left a delivered bag qty 0 and
@@ -289,7 +333,14 @@ the bag -- and "make a database of its performance over time".
 - **Multiples are PRICE ratios** against the wallet's own fill, folded from
   stored snapshots newer than `last_price_ts` (`sample_pass`). A rung counts
   from the first SAMPLE at or past it; the peak is "at least" the sampled
-  max. An unpriced entry has no multiple, ever.
+  max. An unpriced entry has no multiple, ever. Nor has one whose own cap
+  `credible_cap` refuses (a stored zero, under `cardkit.
+  MIN_CREDIBLE_CAP_USD`, or under twice the buy -- all `cardkit.cap_fits`,
+  the one rule); the note names which test it failed
+  (`not_credible_why`, ONE sentence for `_fold` and the page).
+  LIMITATION: a real launch snipe (30 SOL on a fresh pump.fun curve, an
+  ~$8.4k fill cap against 2 x $4.5k) is refused too -- a false negative
+  kept on purpose, since the card's cap rule and the multiples are one.
 - **Sampling** (`watch_passes.entry_snapshot_pass`): every followed entry's
   token, not only `wallet_universe` watches -- GeckoTerminal `tokens/multi`
   (30 a call), <=60 tokens a pass, 5 min while an entry is under 72h, 30 min

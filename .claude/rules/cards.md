@@ -127,7 +127,9 @@ tracked single wallet's own trade -- `alerts.buy_card` / `sell_card` /
 panel: line 1 `{🟢|🔴|📤} <b>{BUY|BUY MORE|SELL n%|SOLD ALL|MOVED OUT n%}</b>
 {ticker}[ on {venue}]`, `👤 {wallet link}[ · ONE quality word]`, a SENTENCE
 ("… swapped 2.98 SOL ($318) for 23.3M $X @ $0.0000136"), ✊/💸/📊 lines, then
-`💊 $X | DS | GMGN | PH | BE | Tx`, `<code>CA</code>` and `<i>⏱ 5h 53m
+`💊 $X | DS | GMGN | PH | BE | Tx`, `<code>CA</code>`, `Wallet <code>{full
+wallet}</code>` (owner 2026-10-21: "Cant even copy buyers address" --
+`copy_text` fails on some clients, `<code>` never) and `<i>⏱ 5h 53m
 late</i>` only when late. No quote box, no record line, no "⛔ Do not
 follow" line (it is the 👤 word), and `deliver` adds NOTHING to it -- no
 room, no DYOR; the Dashboard is the last link on the 💊 line (crowd cards keep v3 + DYOR). TAKE PROFIT /
@@ -135,6 +137,107 @@ TRIM are not headline words ("✂️ TRIM −$21" read as a $21 trade for a 99%
 sale). Budget `cardkit.TRADE`, contract `_trade_problems` + fixtures'
 `_trade_skeleton`; fixtures carry `budget="trade"`. Full spec:
 `docs/CARD_SYSTEM_V3.md` section 10.
+
+**Tracked trade card figures (owner 2026-10-20, "not accuracy in market
+cap bought, sold, held").** Every cap on a trade card is on ONE supply:
+the fill's is `_mc_at` (price x the supply on record) and "now" is
+`_now_cap` (the reading's PRICE on that supply) -- never `tok["mcap"]`,
+which `enrich.token` takes from an index on a CIRCULATING supply ("MC
+$1.8M · now $720k" on a token that had not moved). `_live_reading` is the
+`.479` rule for BOTH `buy_card` and `sell_card`. The ✊ uPnL is the
+ledger's bag and is dropped when the chain balance it sits beside differs
+from that bag past `wallet_ledger.QTY_TOLERANCE` (tokens from before
+tracking). A follow-up of a tracked buy counts from `alerts.
+followup_basis`: the MC its buy card PRINTED. On a live card that refused
+the reading (`_reading_refused`, past MARKET_DISAGREE -- the predicate
+`_live_reading` applies) that is the fill's cap, and the reading rides as
+read0 only; otherwise `tracked_outcomes.credible_base` (the multiples' ONE
+rule, `credible_cap` for a reading too) -- a reading 1.5-2x above the fill
+is the base, printed on the card as "now". The review's rules
+(`test_owner_a_*`, 2026-10-21):
+- The reading at the alert rides beside the base (`followups.read0`); a
+  fill it disagreed with is measured an hour later only within
+  MARKET_DISAGREE of the fill AND on the far side of the fill from read0
+  (both bases agree on the direction; the fill's figure the smaller).
+  Otherwise NO move -- "Basis no reading matches the buy's fill" -- never
+  fill against another pool ("RUGGED ▼ 63%", "▼ 49%" while the source rose
+  39%, "+150%" off a thin fill under a flat market).
+- `confluence_card`'s MC is `_now_cap`, the figure its follow-up stores.
+- `flows.value_leg` never hands a floor as the whole: a real SOL side
+  with no SOL price leaves a SOL+stable leg UNPRICED. Beside stables the
+  SOL side is a payment only from `FEE_CEILING_SOL` (0.02; rent + priority
+  fee + tip below it), alone from `MIN_TRADE_SOL` -- both defined in
+  `audit.watch`, whose `_leg_usd` leaves a SOL side with no SOL price
+  unsized too (token-side value, else unknown), and `_money_words` prints
+  by the same pair.
+- A sale the chain READ as leaving nothing prints NO headline share
+  ("SELL" over "✊ Holds none now"); the ledger's share stays on the record.
+- `_holding_bigger` is ONE rule for a move's cost ("Cost partly not on
+  record") and a sale's realised ("Realised +$X · cost partly not on
+  record", `detail.cost_partial`): the balance read after the event plus
+  what left, past `QTY_TOLERANCE` over the ledger's bag.
+- A token's quantity is where the wallet ENDED UP (`flows._ended_up`,
+  `watch.buys`): a Token-2022 transfer fee is withheld at the recipient.
+- A trade's recorded cap is the cached reading's only while its price is
+  within `app.LEG_MARKET_PRICE_TOL` of the fill (`_leg_market`).
+- A sale the chain READ as leaving nothing says "Holds none now", never
+  the ledger's "Kept N%"; a transfer from a holding bigger than the
+  ledger's bag says "Cost partly not on record", never the bag's cost.
+- `enrich.sol_price` keeps ONE read in flight (`_sol_inflight`) and holds a
+  failure SOL_RETRY_S = TTL: the webhook path never asks Helius more often
+  than before the last-good-price fix.
+- USD1 and Phantom's CASH are in every stablecoin list; CASH by ADDRESS
+  only (a memecoin's name).
+
+**SIZE-TIERED CARDS (owner 2026-10-21, "the cards. They are so small. so
+meaning less").** `cardkit.size_tier(usd, floor=, dormant=)` is the ONE size
+decider -- compact < `SIZE_STANDARD` 500 <= standard < `SIZE_DETAILED` 1000
+<= detailed < `SIZE_FULL` 5000 <= full; unpriced or a floor is compact, a
+dormant buy at least detailed (`flows.usd_floor` reads `value_leg`'s own
+`FEE_CEILING_SOL` line -- at MIN_TRADE_SOL a USDC buy's rent + priority
+fee was a "floor" again; `value_leg` now leaves an unpriced SOL side
+unpriced whole, so a tracked leg is unpriced, never a floor); `ai/tiers.BIG_BUY_USD` READS `SIZE_FULL`.
+Bigger cards are `TRADE_DETAIL` (trade card + up to 2 titled sections +
+ONE `🧭` verdict line, 🧠 body line) and `DETAIL` (v3 card + the same);
+every checker reads `cardkit.BUDGETS` (fixtures, gallery), so a new budget
+is measured or raises. The verdict is `services/wallet_potential.potential`
+(pure; thin history is "Too early to judge", never weak/bad). `💡` is a
+trade body icon: a BUY MORE's `trade_note` logged a budget breach until
+2026-10-21 because no fixture passed `note=`. The tracked BUY card's tiers
+(`alerts.buy_card`, doc section 10.1): `app.evaluate` reads the verdict
+ONCE (`alerts.read_verdict`: a failed read is not "no row") and runs
+`services/alert_brief.gather` in ONE `asyncio.to_thread` hop for detailed /
+full only -- never per room, never on the loop; a fixture builds the brief
+through `alert_brief.brief_from` over production row shapes. The review's
+rules (2026-10-21, `test_review_tiered_*`): the brief's gap is RECORDED
+trades only, so it never makes a waking alone -- `alerts._waking` needs the
+STORED verdict DORMANT and a recorded silence that agrees (a stale DORMANT
+led "Silent 12m"); a LIMITed read is a floor ("last 20 tracked buys",
+"woke at least 3x"); no verdict row is "not assessed yet"; the 🧭 reason
+drops what the box shows (`_box_facts` -> `potential(shown=)`); a floor has no avg entry either;
+`received_card` carries the Wallet `<code>` line too. The watch cards are
+tiered too (below).
+
+WATCH cards at those sizes: `render.watch_tier` (size_tier over `buyUsd`,
+a dormant FIRST buy lifted; a top-up never, it carries no gap) is read by
+the card AND `ai.enrich.watch_size` -- one decision. DETAIL = TOP + PANEL
+(the record moves to the box) + "Wallet" box + at $5k "Signals" + 🧭.
+`for_alert` runs ON the event loop and gained NO read: a big card's two
+reads (`repo.wallet_past`, `entry_outcomes.for_wallets`) are
+`enrich.for_big_buy`, run by `app._enrich_big` in ONE `asyncio.to_thread`
+hop per alert before the rooms; fixtures build its keys through the same
+pure `enrich.big_payload`. Alert rows are PER ROOM and `watch_event_id` is
+NULL on the 2nd room's row (ON CONFLICT DO NOTHING; `engine.returning_id`
+no longer hands SQLite's stale lastrowid), so `wallet_past` counts TOKENS
+-- never the carded token, never this wake-up (`token=`, `before=`), newest
+first on `ix_alertwallets_wallet_id`. Every watch card's foot is
+`_watch_foot`: CA, the buyer's `Wallet <code>`, meta. A vetoed record shows
+a loss, never a profit. Thin dormancy history is "Dormancy unverified",
+never refuted; its words are stored (`alert_intel.dormancy_thin`) for the
+top-up. The Activity row's gap is `prior_max_gap_sec` (`enrich.dormancy_of`,
+gaps BEFORE this silence), never `stats.max_gap_sec`, which counts it. A
+win rate is printed WITH its sample (`render._won`; EVM: its `closed`);
+"Linked N" is `found_total`, the count before the cut to five.
 
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local

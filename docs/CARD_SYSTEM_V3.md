@@ -49,7 +49,10 @@ Short address -> wallet page. "Tx" -> transaction. "Dashboard" -> dashboard.
 No row of links, and no button that repeats a link.
 
 **P6. Every address on a trade card can be copied.** One wallet: the
-`📋 Copy wallet` button, first in the keyboard. Several wallets: each in
+`📋 Copy wallet` button, first in the keyboard -- and, on a tracked trade
+card, `Wallet <code>{full}</code>` under the CA (owner, 2026-10-21: "Cant
+even copy buyers address but only meme ca": `copy_text` does not work on
+every client, `<code>` does). Several wallets: each in
 `<code>` on its own line. The CA: a `CA <code>` line on every token card,
 plus `📋 Copy CA`. A shortened address is never inside `<code>` (copying it
 would give a broken address).
@@ -550,7 +553,11 @@ fixture)` is the one checker the tests and the gallery share.
 - S6 PANEL rows start with a LABEL, an entry marker / "1.", or are `<code>`
   only or "and N more"; <= LINE_MAX; no emoji inside rows; <= 4 rows.
 - S7 the CA line once, in the FOOT; the meta last, no emoji; DYOR once and
-  last on tracked / crowd cards.
+  last on tracked / crowd cards. A watch card (first buy, top-up, home
+  copy) also prints the buyer once as `Wallet <code>{full}</code>` under
+  the CA (owner 2026-10-21: "Cant even copy buyers address but only meme
+  ca" -- the copy button fails on some clients); that one line rides
+  outside the line and character budgets, and any other is refused.
 - S8 keyboard row 0 copies the wallet (single-wallet) and the CA (token).
 - S9 <= 3 rows; no row truncates; callbacks <= 64 bytes; no Chart/Dashboard
   url button; 🛑 only on a tracking update, alone; the watching room's /
@@ -713,6 +720,7 @@ HBLvNQ…rRJm sold 8.4M $Jandi for $288        the SENTENCE, before any number
 
 💊 $Jandi | DS | GMGN | PH | BE | Tx          each a link; only the sites the chain has
 Qb7fGETNkskcgJPNVqfbYz8H8SpNrNknH1B6faomXJG   the CA in <code>
+Wallet HBLvNQ7wDk3mPq9XzR2sYt5uVb8nC4eF6gH1jK2LrRJm   the wallet in <code> (2026-10-21)
 ⏱ 5h 53m late                                italic, only when >= 10 min after the trade
 ```
 
@@ -726,6 +734,7 @@ mitchalt swapped 2.98 SOL ($318) for 23.3M $Tailing @ $0.0000136
 
 💊 $Tailing | DS | GMGN | PH | BE | Tx
 HsrJz1Crk8cNWiFu9eRMYgvnVu8zzti3Rz7rWRNkpump
+Wallet 7mtcHaLt9xQwErTyUiOpAsDfGhJkLzXcVbNm4321Qw8e
 ```
 
 **Event words.** 🟢 `BUY` (a new position) / `BUY MORE` (the chain read
@@ -771,9 +780,79 @@ record", "do not follow", the rung) and its dashboard page.
 exactly 0 quotes, no fold) and `cardkit._trade_problems`: 3 blocks (head +
 👤 line / 2-4 body lines / links + CA + optional late line), one icon per
 line, the sentence without emoji (it may wrap, to 96), other body lines <= 72, the foot exactly
-links, CA, and "⏱ … late" when late. `tools/card_fixtures._trade_skeleton`
+links, CA, `Wallet <code>…</code>` (2026-10-21; T6 requires it once), and
+"⏱ … late" when late. `tools/card_fixtures._trade_skeleton`
 (T1-T8) adds the event words, the wallet link, the sentence's verb, no room
 clutter and the v3 keyboard rules; every TRADE fixture is in
 `ALERT_FIXTURES` with `budget="trade"`. Tests:
 `test_a_tracked_sell_reads_like_the_owners_reference_not_a_ratio_wall`,
 `test_a_tracked_buy_reads_like_the_owners_reference_with_venue_and_upnl_only_when_known`.
+
+### 10.1 Size tiers on the tracked BUY card (owner 2026-10-21)
+
+Owner: "the cards. They are so small. so meaning less. If a wallet aped 1k,
+it should pop a decent alert with decent history, if its 500, it should be
+okayish for now if its 1k-5k, a lot detailed, if its 5k+ ... detailed
+analysis ... I want my dormant wallets to be handled with care."
+`alerts.buy_tier` -> `cardkit.size_tier` (the one decider) picks the card;
+`app.evaluate` reads the verdict once and, for detailed / full, runs
+`services/alert_brief.gather` in ONE `asyncio.to_thread` hop before the
+per-room loop (3 reads detailed, +1 for a dormant wallet's prior wake-ups,
+5 full; none below). The judgement is `services/wallet_potential.potential`.
+
+```
+compact  < $500, unpriced, or a floor    the card above, exactly
+standard $500-999                        BUY $750 · $X on line 1, + 🧠 {potential}
+detailed $1k-4,999, or a DORMANT wallet  + a Wallet box (<= 5 known rows:
+                                           Silent (a waking leads) / Record /
+                                           Form / Roster / Calls / Activity /
+                                           Token / Age) + ONE 🧭 {potential}
+full     $5k+                            + token age and 24h vol on 📊
+                                           + a Signals box (Funded / Early /
+                                           Worth)
+```
+
+```
+🟢 BUY $700 · $BOCCA on PumpSwap
+👤 UncleWhale · consistent
+
+UncleWhale swapped 4.67 SOL ($700) for 10.1M $BOCCA @ $0.0000694
+✊ Holds 10.1M $BOCCA (1.01% of supply) · uPnL +$399
+📊 MC $69.4k · now $109k
+▌Wallet
+▌Silent 45d · usually 3d · verified · woke 2x
+▌Record +$18.2k realised · 58% of 31 won
+▌Form quiet over 90d · lifetime proven
+▌Roster on Good wallets · proven dormant
+▌Calls 6 tracked buys · 2 reached 2x
+🧭 Good wallet
+
+💊 $BOCCA | DS | GMGN | PH | BE | Tx | Dashboard
+BoCCa7sW1pQm3n8FzD2yTqk9XvR4LcJhUe6GtYb5pump
+Wallet EhSeHYLmrU26EAPd43G4TtqoGUBQpByLijPxhembo7Wt
+```
+
+Honesty: every row only when its value was READ (a failed read is named in
+the brief and leaves its row out); a failed verdict read is "🧭 Not judged",
+never "no record"; thin history is "Too early to judge" / "dormancy
+unverified · thin history", never weak, bad or refuted; the dormancy word is
+`intel.dormancy.verdict_for`'s; prior wake-ups count watch EVENTS, never
+rooms, "at least" when the read of them hit its LIMIT; "1st buy on
+record", never "first buy"; a floor is "at least $X", no figure on line
+1, no uPnL, no avg entry. The review's rules (2026-10-21): a waking (the
+`Silent` row leading, dormancy handed to the verdict) needs the STORED
+verdict DORMANT and a recorded silence that agrees (`alerts._waking`:
+longer than `ACTIVE_DAYS`, dormant against a rhythm long enough to
+judge) -- RayTrack's recorded trades alone have holes, and a stale
+DORMANT outlives the waking; the 🧭 reason leaves out what the box
+above shows (`alerts._box_facts` -> `potential(shown=)`), so the example's line is the word
+alone; the Calls read is the newest 20, "last 20 tracked buys" when
+full; no verdict row is "not assessed yet", never "no record".
+Contract `cardkit.TRADE_DETAIL` (22 lines: the largest full BUY MORE is
+21) with
+`_trade_problems(detail=True)`; fixtures `5A Tracked wallets · size tiers`.
+Tests: `test_owner_tracked_buy_cards_grow_with_the_size_they_know`,
+`test_owner_tracked_buy_path_store_round_trips_per_tier`,
+`test_owner_dormant_tracked_buy_is_handled_with_care`,
+`test_owner_a_failed_read_is_never_a_finding_on_a_tiered_card`,
+`test_owner_the_buyer_address_is_tap_to_copy`.

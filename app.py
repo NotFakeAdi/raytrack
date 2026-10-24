@@ -25,6 +25,7 @@ import config, db, alerts, enrich, store, commands
 import personal
 import trackprefs
 import flows
+import offloop
 
 # Before anything can log: every secret in the environment is masked out of
 # stdout and stderr (see audit/redact.install_log_redaction).
@@ -412,20 +413,40 @@ def _record_tx(tx: dict) -> None:
 
 # A SOL price the bot read this recently is used to value a webhook leg;
 # older, and the leg is stored unpriced rather than priced from a stale number.
-LEG_PRICE_MAX_AGE = 1800
+# ONE number with the card's (`enrich.sol_price` answers the last good price
+# this old when a read fails), so the card and the ledger value a leg alike.
+LEG_PRICE_MAX_AGE = enrich.SOL_PRICE_USABLE
 
 # A market reading this old still describes the trade. Past it the leg keeps
 # its quantity and its price and carries NO market cap, because a cap from
 # hours earlier stamped on a memecoin trade is a number nobody measured.
 LEG_MARKET_MAX_AGE = 900
 
+# A cached reading's CAP is the trade's only while the reading's price is
+# within this of the trade's own fill. Past it the cap is left NULL and the
+# ledger derives the trade's cap from its own price x the supply
+# (`wallet_ledger._trade_market`), labelled derived.
+LEG_MARKET_PRICE_TOL = 0.10
 
-def _leg_market(mint: str) -> dict:
+
+def _leg_market(mint: str, fill: float | None = None) -> dict:
     """The last market reading the bot took for this mint, if it is recent.
 
     Read from the in-process market cache only. Nothing here fetches: the
     webhook path must not grow a provider call, and a leg with no cap is a leg
     with no cap.
+
+    `fill` is the trade's own price per token (None unpriced). A reading up
+    to LEG_MARKET_MAX_AGE old is a memecoin's market up to fifteen minutes
+    before the trade: its cap was stored as the trade's RECORDED cap, a
+    measurement at the trade -- a buy at 5x the reading's price got the
+    reading's cap, the entry MC on the wallet page, the tracked entry's cap
+    (and the credibility floor that reads it), and the supply the ledger
+    infers from recorded caps (cap / the trade's price) all 5x low (review
+    of the 2026-10-20 accuracy branch). So the cap is kept only while the
+    reading's price is within LEG_MARKET_PRICE_TOL of the fill; liquidity
+    and the reading's time are kept either way. Nothing is derived here
+    (`data/migrate.py` v24: a derivation belongs beside its inputs).
     """
     try:
         from audit import market as _market
@@ -433,7 +454,21 @@ def _leg_market(mint: str) -> dict:
         if not hit or time.time() - hit[0] > LEG_MARKET_MAX_AGE:
             return {}
         row = hit[1] or {}
-        return {"mcap": row.get("marketCap"), "liq": row.get("liquidityUsd"),
+        mcap = row.get("marketCap")
+        try:
+            px = float(row.get("priceUsd") or 0.0)
+            if fill and (not px or abs(px / float(fill) - 1)
+                         > LEG_MARKET_PRICE_TOL):
+                mcap = None
+        except (TypeError, ValueError, ZeroDivisionError):
+            mcap = None
+        # `vol` and `created` (the token's EARLIEST pool, ms -> s) ride for
+        # a full-tier buy card's 📊 line (owner, 2026-10-21: "5k+ ...
+        # detailed analysis"): the same cached reading, never a fetch.
+        made = row.get("earliestPairCreatedAt") or row.get("pairCreatedAt")
+        return {"mcap": mcap, "liq": row.get("liquidityUsd"),
+                "vol": row.get("volume24h"),
+                "created": int(float(made) / 1000) if made else None,
                 "ts": int(hit[0]), "basis": "cached_reading"}
     except Exception:                                        # noqa: BLE001
         return {}
@@ -480,7 +515,8 @@ def _record_leg(leg: dict) -> None:
         sol_usd = (usd - stable) if (usd is not None and basis in (
             "sol_price", "sol_price+stablecoin")) else None
         qty = leg.get("qty")
-        market = _leg_market(leg["mint"])
+        market = _leg_market(leg["mint"],
+                             (usd / qty) if usd and qty else None)
         _repo.ingest_trade(Trade(
             chain="solana", tx_hash=leg["sig"], wallet=leg["wallet"],
             token=leg["mint"], side=leg["side"], qty=qty, usd=usd,
@@ -583,12 +619,27 @@ def cooling(mint: str, recips: list, size_usd: float | None) -> list:
     return out
 
 
-def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None):
+def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None,
+              fill=(None, None), at=None):
     """Queue the outcome check, but only for rooms that asked to be told.
 
     `usd_spent` is the buy's dollar size (`flows.value_leg`) or None when it
     could not be priced; `sol_spent` is kept for a purely SOL-paid leg only
     (`_followup_sizes`), so a USDC buy's fee can never be sized as the buy.
+
+    `fill` is the buy's own (usd, qty): the follow-up counts from the BUY
+    CARD's entry (`alerts.followup_basis` -- the fill and its cap, or the
+    market reading above a thin fill), never the reading alone. It stored
+    `tok["price_usd"]` / `tok["mcap"]`: on $USC (fill $26.3k, a reading at
+    $9.7k) a 20% fall read "▲ 117%" under a card that said "MC $26.3k"
+    (review of the owner's 2026-10-20 report). A confluence has no one
+    fill: the reading. The reading at the alert is stored beside the base
+    (`read0`): a fill the reading did not describe is compared an hour
+    later only with a reading that does (`alerts.followup_card`). `at` is
+    the trade's chain time: a LIVE buy card that refused the reading
+    printed the fill's cap alone, and the follow-up counts from that. `usd`
+    is the WHOLE buy or None -- `flows.value_leg` never hands a floor
+    (the stables of a SOL+stable leg with no SOL price) as the buy.
 
     This used to queue one unconditionally for every chat the card reached,
     which meant an automatic re-price and an automatic Telegram reply per alert
@@ -606,13 +657,14 @@ def _schedule(landed, mint, kind, tok, wallet, sol_spent, usd_spent=None):
     if config.FOLLOWUP_MIN <= 0:
         return
     chain = audit_chains.chain_for(mint, (tok or {}).get("chain"))
+    price0, mcap0, read0 = alerts.followup_basis(tok or {}, *fill, at=at)
     for chat_id, mid in landed:
         if mid and tracking_service.wants(chat_id, chain, mint):
             db.schedule_followup(mint, chat_id, mid, kind,
                                  tok.get("symbol") or None,
-                                 wallet, tok.get("price_usd"), tok.get("mcap"),
+                                 wallet, price0, mcap0,
                                  sol_spent, config.FOLLOWUP_MIN,
-                                 usd_spent=usd_spent)
+                                 usd_spent=usd_spent, read0=read0)
 
 
 def _followup_sizes(leg: dict, usd, basis) -> tuple[float, float | None]:
@@ -624,12 +676,15 @@ def _followup_sizes(leg: dict, usd, basis) -> tuple[float, float | None]:
     and its card read "Followed +<$1 · on 0.00205 SOL" beside a $14,000 buy;
     a SOL+USDC buy kept only its SOL part. So the SOL figure is kept only for
     a purely SOL-paid leg (it is the fallback when no SOL price was read),
-    and the dollar figure is the one valuation rule's (`flows.value_leg`) --
-    except where that rule had to leave a real SOL side unpriced and summed
-    the stables alone, which is a floor, not the buy: then None (unpriced)."""
+    and the dollar figure is the one valuation rule's (`flows.value_leg`),
+    which never hands a floor as the buy: a real SOL side it cannot price
+    leaves the whole leg unpriced (None), the stables beside it included.
+    `basis` is that rule's word for it, kept for the call's shape."""
     sol = float(leg.get("sol") or 0.0)
     pure_sol = not leg.get("usd_quote") and not leg.get("unpriced")
-    floor = basis == "stablecoin" and sol >= flows.MIN_TRADE_SOL
+    # The ONE floor rule (`flows.usd_floor`), shared with the card's size
+    # tier: a floor is never tiered as a total there, nor stored as one here.
+    floor = flows.usd_floor(leg, basis)
     return (sol if pure_sol else 0.0), (None if floor else usd)
 
 
@@ -893,10 +948,17 @@ async def _confluence(leg: dict) -> set:
 
 def _ledger_position(leg: dict) -> dict | None:
     """The ledger's `positions` row for this leg's wallet and token, or None
-    when the store cannot answer. One primary-key read, wrapped."""
+    when the store cannot answer. One primary-key read, wrapped.
+
+    None too for a row marked `rebuild_due`: a busy pair's position is
+    rebuilt by the worker, not on this leg (`repo.LIVE_REBUILD_MAX_ROWS`),
+    so the row does not hold the leg just recorded -- read as the bag
+    AFTER it, a buy card's cost and average entry would leave this buy out.
+    Unknown, never a figure that is one leg behind."""
     try:
         from data import repo as _repo
-        return _repo.get_position("solana", leg["wallet"], leg["mint"])
+        row = _repo.get_position("solana", leg["wallet"], leg["mint"])
+        return None if (row or {}).get("rebuild_due") is not None else row
     except Exception:                                        # noqa: BLE001
         return None
 
@@ -924,11 +986,19 @@ def _ledger_bag(wallet: str, mint: str, sig: str | None) -> dict | None:
     the first buy EVER, so a MOVED OUT reply went to a room whose only buy
     card was for a position closed months before. "Before" is every other
     row, so a trade a history backfill stored seconds earlier is never
-    read as its own "before"."""
+    read as its own "before".
+
+    A pair past `LIVE_BAG_MAX_ROWS` is NOT read here (`bag_around`'s None,
+    which only the cap returns -- a store that will not answer raises):
+    {"before": None, "after": None, "busy": the cap}, so the card says why
+    the bag is unknown instead of "the ledger could not be read" for a read
+    nobody tried (the loop-stalls review, 2026-10-21)."""
     try:
         from services.wallet_ledger import LIVE_BAG_MAX_ROWS, bag_around
-        return bag_around(wallet, mint, sig, chain="solana",
-                          max_rows=LIVE_BAG_MAX_ROWS)
+        got = bag_around(wallet, mint, sig, chain="solana",
+                         max_rows=LIVE_BAG_MAX_ROWS)
+        return got if got is not None else {"before": None, "after": None,
+                                            "busy": LIVE_BAG_MAX_ROWS}
     except Exception as e:                                   # noqa: BLE001
         print("[ledger bag]", type(e).__name__, str(e)[:120])
         return None
@@ -1040,6 +1110,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         side, qty=qty, usd=usd, held=balance, before=leg.get("pos_before"),
         after=leg.get("pos_after"), at=ts,
         ledger_unread=bool(leg.get("ledger_unread")),
+        ledger_busy=leg.get("ledger_busy"),
         # Delivered elsewhere: a BUY, never an add to the payer's own bag.
         recipient=leg.get("recipient"))
     if side == "sell" and change.get("kind") != "exit":
@@ -1064,10 +1135,44 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         text = alerts.sell_card(wallet, tok, sol, usd, qty, vname, pos, held,
                                 None, px, **paid)
     else:
+        # SIZE TIERS (owner, 2026-10-21: "If a wallet aped 1k, it should pop
+        # a decent alert with decent history"). The stored verdict is read
+        # ONCE here (it was read inside `buy_card`, the same one read) so its
+        # dormancy can lift the tier; `cardkit.size_tier` is the one decider,
+        # a floor is never a total (`flows.usd_floor`), and the tier only
+        # decides how much the card SAYS -- never whether it is sent: every
+        # room's ticked categories and bars still decide that in `deliver`.
+        verdict, verdict_read = alerts.read_verdict(wallet)
+        floor = flows.usd_floor(leg, basis)
+        tier = alerts.buy_tier(usd, floor=floor, verdict=verdict)
+        brief = None
+        if tier in ("detailed", "full"):
+            # ONE thread hop for every new read of this leg, before the
+            # per-room loop: never per read, never per room (the alert path
+            # reads, never builds -- `services/alert_brief`).
+            from services import alert_brief
+            try:
+                brief = await asyncio.to_thread(
+                    alert_brief.gather, wallet, mint, tier=tier, at=ts,
+                    dormant=alerts.verdict_dormant(verdict))
+            except Exception as e:                           # noqa: BLE001
+                print("[alert brief]", type(e).__name__, str(e)[:120])
+            # What the ledger's bag already says (zero reads): how many buys
+            # of this token are on record, this one included.
+            if brief is not None and not leg.get("ledger_unread"):
+                brief["token_buys"] = (leg.get("pos_after") or {}).get("buys")
+            if tier == "full":
+                m = _leg_market(mint)
+                tok = {**tok, **{k: v for k, v in (
+                    ("volume24h", m.get("vol")),
+                    ("created_ts", m.get("created"))) if v}}
         # Why a buy alerted when BUY MORE cannot say it ("Heavy DCA · 3rd
         # buy in 7d"): the category note, one line, the same in every room.
         text = alerts.buy_card(wallet, tok, sol, usd, qty, vname, pos, held,
-                               None, px, note=alerts.trade_note(sigs),
+                               None, px, verdict=verdict,
+                               note=alerts.trade_note(sigs), tier=tier,
+                               usd_floor=floor, brief=brief,
+                               verdict_read=verdict_read,
                                recipient=leg.get("recipient"), **paid)
     record = alerts.trade_record(tok, leg.get("sig"), usd, qty, vname, sol,
                                  held, change)
@@ -1083,7 +1188,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         db.log_alert(mint, side, 1)
         sol_spent, usd_spent = _followup_sizes(leg, usd, basis)
         _schedule(landed, mint, "buy", tok, wallet, sol_spent,
-                  usd_spent=usd_spent)
+                  usd_spent=usd_spent, fill=(usd, qty), at=ts)
 
 
 async def _transfer_alerts(read: dict) -> None:
@@ -1897,7 +2002,17 @@ async def refresh_watch_markets(client, market_for, *, now: float | None = None,
             if (w.get("seconds_left") or 0) > 0 or (w.get("until") or 0) > now]
     if not rows:
         return {"due": 0, "stored": 0, "failed": 0}
-    snaps = _repo.latest_snapshots([(w["chain"], w["mint"]) for w in rows]) or {}
+    # In a thread (`offloop`): every running watch's newest reading, a read
+    # per group over the snapshot table, every few minutes on the loop until
+    # 2026-10-21. A read that is still running (a `wait_for` gave up on it)
+    # leaves this pass with nothing due -- never every watch "never read",
+    # which would re-read the whole board.
+    snaps = await offloop.run(
+        "watch_market_snapshots", _repo.latest_snapshots,
+        [(w["chain"], w["mint"]) for w in rows], busy=None)
+    if snaps is None:
+        return {"due": 0, "stored": 0, "failed": 0, "busy": True}
+    snaps = snaps or {}
     from data.models import norm_address as _norm
 
     def last(w):
@@ -2261,6 +2376,67 @@ async def _daily_reports() -> None:
             print("[daily-report]", chat_id, type(e).__name__, e)
 
 
+async def _legacy_upkeep() -> None:
+    """db.py's prune every pass and its reclaim hourly, IN A THREAD.
+
+    The loop watchdog (2026-10-21) caught `db.prune`'s DELETEs holding the
+    event loop 11-13 s after every boot. A thread alone is not the fix:
+    every webhook event takes `db._lock` on the loop, so a long hold in a
+    thread stalls it just the same. Both walk in short steps, the lock
+    held per step (`db.PRUNE_STEP_ROWS`, `db.RECLAIM_STEP_PAGES`).
+    `db._lock` is a leaf -- db.py calls nothing that takes another lock --
+    so a thread holding it cannot wait on anything the loop holds.
+    """
+    try:
+        await offloop.run("legacy_prune", db.prune)
+    except Exception as e:                                   # noqa: BLE001
+        print("[db] legacy prune failed", type(e).__name__, str(e)[:90])
+    # AND GIVE THE SPACE BACK. `prune` empties a week of pages every pass
+    # and the legacy file never returned one: 158MB on production with no
+    # way to tell live rows from emptied pages. Hourly, bounded, and a
+    # one-time rebuild into incremental mode only when enough is free to be
+    # worth the pause.
+    if time.time() - _legacy_reclaimed[0] > 3600:
+        _legacy_reclaimed[0] = time.time()
+        try:
+            got = await offloop.run("legacy_reclaim", db.reclaim, busy={})
+            if got.get("freed_mb") or got.get("error"):
+                print("[db] legacy reclaim", got)
+        except Exception as e:                               # noqa: BLE001
+            print("[db] legacy reclaim failed", type(e).__name__,
+                  str(e)[:90])
+
+
+async def _rebuild_due_positions() -> dict:
+    """The worker's half of `repo.LIVE_REBUILD_MAX_ROWS`, IN A THREAD.
+
+    One worker, awaited, on `offloop`'s bounded pool, so one rebuild runs at
+    a time: no burst of webhook legs can turn into a burst of threads (a leg
+    only MARKS its pair). It takes `repo._due_lock`, then the store's lock
+    page by page (`repo.REBUILD_PAGE_ROWS`)."""
+    try:
+        from data import repo as _repo
+        got = await offloop.run("positions_rebuild",
+                                _repo.rebuild_due_positions,
+                                busy={"busy": True}) or {}
+        if got.get("rebuilt") or got.get("failed"):
+            print("[positions] deferred rebuilds", got)
+        return got
+    except Exception as e:                                   # noqa: BLE001
+        print("[positions] deferred rebuilds failed", type(e).__name__,
+              str(e)[:90])
+        return {"error": type(e).__name__}
+
+
+def _followup_sweep_due() -> list:
+    """`data.followup`'s sweep, then the steps due to send: the worker runs
+    this in a thread (`offloop`) and sends on the loop. Both read and write
+    the store only -- a checkpoint per alert horizon, on the event loop
+    every minute until 2026-10-21 (the loop watchdog)."""
+    datafollowup.sweep()
+    return datafollowup.due() or []
+
+
 async def followup_worker() -> None:
     """Re-price alerted tokens once their follow-up falls due."""
     await asyncio.sleep(10)
@@ -2355,21 +2531,7 @@ async def followup_worker() -> None:
                     print(f"[followup] id={fid} mint={f['mint'][:10]} "
                           f"chat={f['chat_id']} attempt={attempts} {state}: "
                           f"{type(e).__name__} {str(e)[:120]}")
-            db.prune()
-            # AND GIVE THE SPACE BACK. `prune` empties a week of pages every
-            # pass and the legacy file never returned one: 158MB on
-            # production with no way to tell live rows from emptied pages.
-            # Hourly, bounded, and a one-time rebuild into incremental mode
-            # only when enough is free to be worth the pause.
-            if time.time() - _legacy_reclaimed[0] > 3600:
-                _legacy_reclaimed[0] = time.time()
-                try:
-                    got = db.reclaim()
-                    if got.get("freed_mb") or got.get("error"):
-                        print("[db] legacy reclaim", got)
-                except Exception as e:                       # noqa: BLE001
-                    print("[db] legacy reclaim failed", type(e).__name__,
-                          str(e)[:90])
+            await _legacy_upkeep()
             # The OTHER prune. `db.prune` above is db.py's, over
             # follow-ups; this one is the retention policy on
             # `api_usage`, which nothing called for the table's
@@ -2383,15 +2545,26 @@ async def followup_worker() -> None:
                     # would be a silent swap of one writer for another.
                     from data import retention as dataretention
                     from data import store as _ds
-                    done = dataretention.run_all()
-                    if any(done.values()):
-                        print("[worker] retention", done)
-                    # ONTO /health, not only into a log. "Is retention
-                    # running" was unanswerable from outside, and guessing
-                    # at it cost a wrong hypothesis about query speed --
-                    # the query is fast; what was missing was the report.
-                    _ds.note_reclaim({"retention_last": done,
-                                      "retention_at": int(time.time())})
+                    # IN A THREAD (`offloop`), as boot's reclaim already
+                    # runs it: a DELETE per policy over the store's biggest
+                    # tables, then the file trim, all on the event loop
+                    # every hour until 2026-10-21 (the loop watchdog).
+                    done = await offloop.run("retention", dataretention.run_all,
+                                             busy=None)
+                    if done is None:
+                        # The last pass's thread is still going: neither a
+                        # failure nor a result, so /health keeps the last.
+                        print("[worker] retention: the last pass is still running")
+                    else:
+                        if any(done.values()):
+                            print("[worker] retention", done)
+                        # ONTO /health, not only into a log. "Is retention
+                        # running" was unanswerable from outside, and
+                        # guessing at it cost a wrong hypothesis about query
+                        # speed -- the query is fast; what was missing was
+                        # the report.
+                        _ds.note_reclaim({"retention_last": done,
+                                          "retention_at": int(time.time())})
                     # THE STORAGE AUDIT, DAILY. It ran only at boot, so on
                     # a bot that stays up a week the biggest-table ranking
                     # and the duplicate-key count described the volume as
@@ -2417,6 +2590,13 @@ async def followup_worker() -> None:
                     dataperf.measure_due(client, audit_market.market_for), 45)
             except Exception as e:
                 print("[perf]", type(e).__name__, str(e)[:90])
+
+            # The busy pairs' positions the webhook left to us (a wallet with
+            # more than `repo.LIVE_REBUILD_MAX_ROWS` trades in the token is
+            # not rebuilt per leg on the loop), rebuilt in a thread -- BEFORE
+            # the tracking checks below, which compare the stored bag with
+            # the trades since their last check.
+            await _rebuild_due_positions()
 
             # Tracking: the only recurring PAID work left in the bot, and it
             # only happens for tokens somebody explicitly asked about. A pass
@@ -2510,8 +2690,22 @@ async def followup_worker() -> None:
             # feature exists, is tested, and never runs. Bounded and
             # staleness-filtered so it cannot grow into the most expensive
             # thing the bot does; it reads stored rows only.
+            #
+            # These three IN A THREAD (`offloop`): a hundred and fifty
+            # rescores, the co-trading pair join and the funding slice are
+            # hundreds of store statements a minute, all of them on the
+            # event loop until 2026-10-21 (the loop watchdog). A thread does
+            # not shorten a statement: the store's one lock is held for each
+            # whole one, and the loop's store calls wait for it. Co-trading's
+            # opening read was ONE statement over every token (a 6.7 s hold
+            # on a seeded 1M-observation store) and is paged now
+            # (`wallet_intel._quiet_tokens`, 56 ms there). The rescoring and
+            # the funding slice are per-wallet / per-slice statements, NOT
+            # measured at production size (the review, 2026-10-21).
             try:
-                if (n := wallet_intel.refresh_all_discovery(limit=150)):
+                if (n := await offloop.run(
+                        "discovery_rescore", wallet_intel.refresh_all_discovery,
+                        limit=150, busy=0)):
                     print(f"[discovery] rescored {n} wallet(s)")
             except Exception as e:
                 print("[discovery]", type(e).__name__, str(e)[:90])
@@ -2520,7 +2714,8 @@ async def followup_worker() -> None:
             # against relating everyone to everyone -- see derive_cotrading
             # for the three thresholds.
             try:
-                if (n := wallet_intel.derive_cotrading()):
+                if (n := await offloop.run(
+                        "cotrading", wallet_intel.derive_cotrading, busy=0)):
                     print(f"[relations] {n} co-trading pair(s)")
             except Exception as e:
                 print("[relations]", type(e).__name__, str(e)[:90])
@@ -2531,7 +2726,9 @@ async def followup_worker() -> None:
             # edge excluded from the relationship graph. Bounded, resumable,
             # and it stops once it has caught up.
             try:
-                got = wallet_intel.reconcile_funding_pass()
+                got = await offloop.run("funding_reconcile",
+                                        wallet_intel.reconcile_funding_pass,
+                                        busy={}) or {}
                 if got.get("changed"):
                     print(f"[funding] reconciled {got['changed']} flag(s), "
                           f"{got.get('cleared', 0)} edge(s) released")
@@ -2588,8 +2785,8 @@ async def followup_worker() -> None:
             # and the dashboard timeline are unaffected; `due` now returns only
             # the rooms that turned tracking on, so nothing is sent unasked.
             try:
-                datafollowup.sweep()
-                for step in datafollowup.due():
+                for step in await offloop.run("followup_sweep",
+                                              _followup_sweep_due, busy=[]):
                     try:
                         step["detail"] = datastore.engine.decode(step.get("detail"))
                         step["dashboardUrl"] = audit_render.dashboard_wallet_url(
@@ -2827,7 +3024,7 @@ async def followup_worker() -> None:
                 # which is the drift §33 names -- and the sweep is the path
                 # that sends a top-up from a wallet that added twice and
                 # stopped, so it was the half most likely to be seen.
-                extra = _enrich(note)
+                extra = await _enrich_big(note, _enrich(note))
                 for chat_id in watch.chats_for(note["mint"]):
                     # One place decides which card a hit gets and how it is
                     # sent, recorded and counted, so the sweep and the live
@@ -2868,11 +3065,15 @@ async def _on_leg(leg: dict) -> None:
     # that cannot answer leaves the stored row after the leg and no
     # "before", so nothing is claimed about what it held.
     bag = _ledger_bag(leg["wallet"], leg["mint"], leg.get("sig"))
-    if bag is None:
+    if bag is None or bag.get("busy"):
+        busy = (bag or {}).get("busy")
         bag = {"before": None, "after": _ledger_position(leg)}
-        # Said on the card: a sell with no bag before is then a failed
-        # read, never "no open bag on record" (`alerts.sell_card`).
+        # Said on the card: a sell with no bag before is then a read that
+        # failed -- or, for a busy pair, one not made live (`busy`, the
+        # cap) -- never "no open bag on record" (`alerts.sell_card`).
         leg["ledger_unread"] = True
+        if busy:
+            leg["ledger_busy"] = busy
     leg["pos_before"], leg["pos_after"] = bag["before"], bag["after"]
     covered = await _confluence(leg)
     try:
@@ -3087,6 +3288,26 @@ def _enrich(hit: dict) -> dict:
         return {}
 
 
+async def _enrich_big(hit: dict, extra: dict) -> dict:
+    """A DETAILED or FULL watch card's reads (owner, 2026-10-21: "if its
+    1k-5k, a lot detailed, if its 5k+ ... detailed analysis"): the wallet's
+    past, its tracked calls and the potential verdict (`ai.enrich.
+    for_big_buy`, two indexed LIMITed reads), in ONE thread hop per alert
+    -- never on the event loop (2026-10-21's outage was store work there)
+    and never per room. A compact card is no hop and no read: the size is
+    `enrich.watch_size`, the decider the card itself reads. Wrapped like
+    `_enrich`: a failure leaves the card as the enrichment had it."""
+    try:
+        from ai import enrich as ai_enrich
+        if ai_enrich.watch_size(hit) not in ai_enrich.BIG_SIZES:
+            return extra
+        got = await asyncio.to_thread(ai_enrich.for_big_buy, hit, extra)
+    except Exception as e:
+        print("[enrich big]", type(e).__name__, str(e)[:100])
+        return extra
+    return {**extra, **got} if got else extra
+
+
 # What a Base swap was paid in, priced. WETH and the two stables cover very
 # nearly every pool on the chain, and one lookup each serves every pool that
 # quotes in them.
@@ -3220,7 +3441,7 @@ async def base_sweep() -> None:
     for leg, hit in hits:
         if not hit:
             continue
-        extra = _enrich(hit)
+        extra = await _enrich_big(hit, _enrich(hit))
         for chat_id in watch.chats_for(leg["mint"]):
             # Per room, never raising: a render failure here used to drop
             # every later hit and room, their wallets already marked alerted.
@@ -3277,7 +3498,7 @@ async def watch_buys(tx: dict) -> None:
         # Optional enrichment, computed once for the wallet rather than per
         # room. Everything above this line already decided the alert; nothing
         # below it can stop the card going out.
-        extra = _enrich(hit)
+        extra = await _enrich_big(hit, _enrich(hit))
         for chat_id in watch.chats_for(leg["mint"]):
             # Per room: a card that will not render for one room used to
             # skip every room after it. Decided and not delivered is counted

@@ -162,6 +162,7 @@ DROPPED_TABLES = (
 DROPPED_INDEXES = (
     "ix_funding_dst",           # superseded by ix_funding_dst_ts
     "ix_funding_src",           # superseded by ix_funding_src_ts
+    "ix_alertwallets_wallet",   # superseded by ix_alertwallets_wallet_id
 )
 
 
@@ -326,6 +327,10 @@ CREATE TABLE IF NOT EXISTS positions (
   opened_ts    INT_,
   closed_ts    INT_,
   updated_ts   INT_,
+  -- When a new trade found this pair too busy to rebuild on the event loop
+  -- (`repo.LIVE_REBUILD_MAX_ROWS`); NULL = up to date. The worker rebuilds
+  -- it in a thread and clears it (`repo.rebuild_due_positions`).
+  rebuild_due  INT_,
   PRIMARY KEY (chain, wallet, token)
 )"""
 
@@ -537,6 +542,9 @@ CREATE TABLE IF NOT EXISTS alert_intel (
   gap_ratio           REAL_,
   active_days_90d     INT_,
   trades_in_gap       INT_,
+  -- `assess`'s thin_history words when the check could not judge (too few
+  -- past gaps, or under a week visible); NULL when it could, or never ran.
+  dormancy_thin       TEXT_,
   -- What the ADD did to the position, frozen like everything else here. A
   -- wallet that buys again tomorrow must not change what this alert claimed.
   conviction_score    REAL_,
@@ -2865,7 +2873,11 @@ INDEXES = [
     # "every alert this wallet has been in". The primary key is
     # (alert_id, chain, wallet), so asking by wallet read the whole table --
     # on a page that also asks for its trades, its transfers and its funding.
-    "CREATE INDEX IF NOT EXISTS ix_alertwallets_wallet ON alert_wallets(chain, wallet)",
+    # With alert_id last (2026-10-21, the review): `repo.wallet_past` reads
+    # a wallet's newest alerts by id, and on (chain, wallet) alone its
+    # LIMIT came after joining and sorting EVERY row of a busy wallet (one
+    # per room) under the store lock. Supersedes ix_alertwallets_wallet.
+    "CREATE INDEX IF NOT EXISTS ix_alertwallets_wallet_id ON alert_wallets(chain, wallet, alert_id)",
     # "how many transactions of this wallet have we actually seen", which is
     # what the coverage panel reports rather than guessing from trades.
     "CREATE INDEX IF NOT EXISTS ix_tx_signer ON transactions(chain, signer, ts)",
@@ -2942,6 +2954,11 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wscores_kind ON wallet_scores(kind, score)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_first_seen ON wallets(first_observed_ts)",
     "CREATE INDEX IF NOT EXISTS ix_wallets_disc_count ON wallets(discovery_count)",
+    # The worker's deferred rebuilds (`repo.rebuild_due_positions`) find
+    # the few marked rows without a pass over every position. Partial: only
+    # a marked row is in it (both backends take the WHERE).
+    "CREATE INDEX IF NOT EXISTS ix_positions_rebuild_due "
+    "ON positions(rebuild_due) WHERE rebuild_due IS NOT NULL",
 ]
 
 

@@ -584,36 +584,113 @@ BASE_DISAGREE = 1.5
 #: $Dacity), never a second constant here.
 
 
+def _single_buy_usd(r: dict) -> float | None:
+    """The entry's ONE buy in dollars: `cost_usd` while the cycle has a
+    single buy, else None -- a DCA'd cycle's cost is several buys, and
+    against the FIRST fill's cap it would call a real entry implausible."""
+    try:
+        return _num(r.get("cost_usd")) if int(r.get("buys") or 0) == 1 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def credible_cap(cap, buy_usd) -> bool:
+    """Can `cap` be the token's market cap at a buy of `buy_usd`? Not when
+    it is KNOWN and either a stored zero, under `cardkit.
+    MIN_CREDIBLE_CAP_USD` ($SAPLING's 213,371x) or too small to hold the
+    buy itself ($Dacity's "$5.0k at $3.5k MC"). Unknown is not
+    implausible. ONE test for a fill's cap and for a market reading's
+    (`credible_base`, `alerts.followup_basis`), and its rule is
+    `cardkit.cap_fits` -- the merge (wf/integrate-3) dropped this lane's
+    own MIN_CREDIBLE_ENTRY_MC, the floor main had already moved into
+    `cap_fits` so there is no second constant."""
+    mc = _num(cap)
+    if mc is None:
+        return True
+    return mc > 0 and _cap_fits(mc, buy_usd)
+
+
+def not_credible_why(entry_mcap) -> str:
+    """Why an entry `credible_entry` refused has no multiple, naming WHICH
+    test it failed -- under `cardkit.MIN_CREDIBLE_CAP_USD`, or a cap under
+    twice the buy (`cardkit.cap_fits`). ONE sentence for `_fold`'s stored
+    note and the Tracked performance page (second review of the 2026-10-20
+    accuracy branch: the page said "implies a $8,400 market cap -- not a
+    credible fill" of a launch snipe refused for being under twice its
+    buy)."""
+    mc = _num(entry_mcap)
+    return (("the buy's own price implies a market cap under "
+             f"${MIN_CREDIBLE_CAP_USD:,.0f}" if mc is None
+             or mc < MIN_CREDIBLE_CAP_USD else
+             f"the buy's own price implies a ${mc:,.0f} market cap, under "
+             "twice the buy itself")
+            + " -- not a credible fill, so no multiple is claimed")
+
+
 def credible_entry(r: dict) -> bool:
-    """False when the entry's own cap is KNOWN and fails `cap_fits` (or is
-    a stored zero); an unknown cap is not judged (unknown is not
-    implausible)."""
-    mc = _num(r.get("entry_mcap_usd"))
-    return mc is None or (mc > 0 and _cap_fits(mc))
+    """False when the entry's own cap is KNOWN and not credible
+    (`credible_cap`); an unknown cap is not judged (unknown is not
+    implausible). The buy it must hold is the entry's single buy only."""
+    return credible_cap(r.get("entry_mcap_usd"), _single_buy_usd(r))
 
 
-def _base(r: dict, near: list) -> tuple:
-    """(price multiples count from, how far the fill sat under the market
-    or None). `near`: the token's snapshots around the entry."""
-    fill = _num(r.get("entry_price_usd"))
-    e = int(r.get("entry_ts") or 0)
-    close = [s for s in near or []
-             if -BASE_BEFORE <= int(s["ts"]) - e <= BASE_AFTER]
-    if not fill or not close:
+def entry_base(fill, market) -> tuple:
+    """(the price a move since a buy counts from, how far the fill sat
+    under the market or None): the fill, unless the market reading AT the
+    buy is more than BASE_DISAGREE above it -- then that reading. Pure;
+    the half of `credible_base` that picks the base."""
+    fill, mkt = _num(fill), _num(market)
+    if not fill or not mkt:
         return fill, None
-    mkt = float(min(close, key=lambda s: abs(int(s["ts"]) - e))["price_usd"])
     if mkt > fill * BASE_DISAGREE:
         return mkt, mkt / fill
     return fill, None
 
 
-def _credible_base(r: dict, near: list) -> tuple:
-    """`_base`, except that a fill under MIN_CREDIBLE_CAP_USD with no market
-    reading to count from gives NO base: no multiple, never one of 213,371x."""
-    entry, off = _base(r, near)
-    if off is None and not credible_entry(r):
+def credible_base(fill, market, fill_cap=None, buy_usd=None) -> tuple:
+    """THE rule for what a move since a tracked buy counts from: (base,
+    how far the fill sat under the market or None), or (None, None) when
+    nothing credible is left to count from. Pure. `entry_base` picks the
+    base; a base whose cap is not credible (`credible_cap`, against the
+    buy's own `buy_usd`) gives none -- no multiple, never 213,371x or
+    3,919x. The base's cap is the fill's (`fill_cap`, on the token's
+    supply) moved to the base on that supply: a market base above a thin
+    fill is the market's own (`.472`), and is judged as the market's cap,
+    so a fill that was not credible does not veto a reading that is.
+
+    Called by the multiples (`_credible_base`) AND by the follow-up of a
+    tracked BUY card (`alerts.followup_basis`), so one buy can never be "2x
+    since buy" in one reply and "▲ 400%" in the other. Reported (review of
+    the 2026-10-20 accuracy branch): the follow-up called `entry_base`
+    alone while the multiples refused a sub-$1,000 fill, so a dust-priced
+    leg the multiples called "not a credible fill" still had a follow-up
+    counted from it."""
+    base, off = entry_base(fill, market)
+    cap = _num(fill_cap)
+    if base and cap is not None and off is not None:
+        cap = cap * off                      # the same supply, at the base
+    if base and not credible_cap(cap, buy_usd):
         return None, None
-    return entry, off
+    return base, off
+
+
+def _market_at_entry(r: dict, near: list) -> float | None:
+    """The reading nearest the entry inside the lopsided window, or None.
+    `near`: the token's snapshots around the entry."""
+    e = int(r.get("entry_ts") or 0)
+    close = [s for s in near or []
+             if -BASE_BEFORE <= int(s["ts"]) - e <= BASE_AFTER]
+    if not close:
+        return None
+    return float(min(close, key=lambda s: abs(int(s["ts"]) - e))["price_usd"])
+
+
+def _credible_base(r: dict, near: list) -> tuple:
+    """`credible_base` for a stored entry: its fill, the reading nearest
+    it, its own cap and its single buy (`_single_buy_usd`)."""
+    return credible_base(_num(r.get("entry_price_usd")),
+                         _market_at_entry(r, near), r.get("entry_mcap_usd"),
+                         _single_buy_usd(r))
 
 
 def _fold(r: dict, new: list, near: list | None = None) -> dict:
@@ -673,9 +750,7 @@ def _fold(r: dict, new: list, near: list | None = None) -> dict:
             upd["milestone_top"] = float(max(tops)) if tops else None
         unknown.pop("multiple", None)
     elif _num(r.get("entry_price_usd")):
-        unknown["multiple"] = ("the buy's own price implies a market cap under "
-                               f"${MIN_CREDIBLE_CAP_USD:,.0f} -- not a credible "
-                               "fill, so no multiple is claimed")
+        unknown["multiple"] = not_credible_why(r.get("entry_mcap_usd"))
     else:
         unknown["multiple"] = ("the entry was not priced, so no multiple is "
                                "claimed")

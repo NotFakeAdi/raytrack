@@ -13,6 +13,7 @@ import time
 import httpx
 
 from . import chains as _chains
+from . import gecko as _gecko
 
 DEX = "https://api.dexscreener.com/latest/dex/tokens/{}"
 JUP = "https://lite-api.jup.ag/tokens/v2/search"
@@ -183,7 +184,11 @@ def dex_health() -> dict:
     return {"cooling_for": round(dex_cooling(), 1),
             "cooldown_seconds": DEX_COOLDOWN_SECONDS,
             "calls_skipped": DEX_SKIPPED["skipped"],
-            "cooldowns_entered": DEX_SKIPPED["cooldowns"]}
+            "cooldowns_entered": DEX_SKIPPED["cooldowns"],
+            # GeckoTerminal's route (owner, 2026-10-21): public calls and
+            # 429s, CoinGecko onchain calls and 429s per key SLOT -- counts
+            # and env var names only, never a key (`audit/gecko.health`).
+            "geckoterminal": _gecko.health()}
 
 
 async def _single(flights: dict, key: str, make):
@@ -499,7 +504,9 @@ async def market_for(client: httpx.AsyncClient, mint: str) -> dict | None:
     return g or m
 
 
-GECKO = "https://api.geckoterminal.com/api/v2/networks/{}/tokens/{}/pools"
+# A PATH, not a URL: `audit/gecko.get` asks the public host and, on its
+# 429, CoinGecko onchain with the owner's keys (2026-10-21).
+GECKO = "/networks/{}/tokens/{}/pools"
 
 
 def _is_evm(address: str) -> bool:
@@ -537,9 +544,11 @@ async def gecko_market(client: httpx.AsyncClient, mint: str, chain=None) -> dict
             else ([c.gecko for c in _chains.EVM_CHAINS] if _is_evm(mint)
                   else ["solana"]))
     rows = []
+    src = _gecko.SOURCE
     for net in nets:
         try:
-            r = await client.get(GECKO.format(net, mint), timeout=TIMEOUT)
+            r, src = await _gecko.get(client, GECKO.format(net, mint),
+                                      timeout=TIMEOUT)
             if r.status_code != 200:
                 continue
             rows = (r.json() or {}).get("data") or []
@@ -609,7 +618,9 @@ async def gecko_market(client: httpx.AsyncClient, mint: str, chain=None) -> dict
         "pools": [p.get("attributes", {}).get("address") for p in rows[:POOLS_WATCHED]
                   if liq(p) >= POOL_FLOOR and p.get("attributes", {}).get("address")],
         "pairCreatedAt": None,
-        "source": "geckoterminal",
+        # "coingecko onchain" when the keyed fallback answered: the same
+        # index on another host (`gecko.index_of` treats them as one).
+        "source": src,
     }
     # Say when "marketCap" is the FDV standing in for a cap GeckoTerminal
     # did not report: a card labels it FDV, and a tracking baseline is not
@@ -621,7 +632,7 @@ async def gecko_market(client: httpx.AsyncClient, mint: str, chain=None) -> dict
 
 
 # One entry per token, up to thirty, per network.
-GECKO_MULTI = "https://api.geckoterminal.com/api/v2/networks/{}/tokens/multi/{}"
+GECKO_MULTI = "/networks/{}/tokens/multi/{}"      # a path: `gecko.get`
 GECKO_MULTI_MAX = 30
 
 
@@ -705,8 +716,9 @@ async def gecko_batch(client: httpx.AsyncClient, mints: list,
             # result is keyed the way the caller spelled it.
             asked = {m.lower(): m for m in chunk}
             try:
-                r = await client.get(GECKO_MULTI.format(net, ",".join(chunk)),
-                                     timeout=TIMEOUT)
+                r, src = await _gecko.get(
+                    client, GECKO_MULTI.format(net, ",".join(chunk)),
+                    timeout=TIMEOUT)
                 if r.status_code != 200:
                     _note("gecko", False)
                     continue
@@ -729,7 +741,7 @@ async def gecko_batch(client: httpx.AsyncClient, mints: list,
                        "liquidityUsd": num(a.get("total_reserve_in_usd")),
                        "priceUsd": num(a.get("price_usd")),
                        "volume24h": num((a.get("volume_usd") or {}).get("h24")),
-                       "source": "geckoterminal"}
+                       "source": src}
                 if any(row[k] is not None for k in
                        ("marketCap", "fdv", "liquidityUsd", "priceUsd")):
                     out[asked[addr]] = row

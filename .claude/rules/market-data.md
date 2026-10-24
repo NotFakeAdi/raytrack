@@ -3,6 +3,8 @@ paths:
   - "audit/market.py"
   - "audit/store.py"
   - "audit/prices.py"
+  - "audit/gecko.py"
+  - "audit/chart.py"
   - "audit/quote.py"
   - "enrich.py"
   - "holders.py"
@@ -46,6 +48,16 @@ one entry per token, up to 30, no pair budget, and it agreed with DexScreener
 on BONK to within 0.05%. That is the one to reach for, bearing in mind it is a
 different index from the one the cards read first.
 
+**`enrich.token`'s Jupiter half is a SEARCH.** Only the entry whose `id`
+is the mint is read (it took `data[0]`, whatever token it was); the
+DexScreener half keeps base-token pools only. **A failed SOL price read
+never replaces a good one** (`enrich.sol_price`): it answers the last good
+price while usable (`SOL_PRICE_USABLE` = `app.LEG_PRICE_MAX_AGE`), else
+None -- unread, never 0.0 -- and is not re-asked for `SOL_RETRY_S` (the
+failure is remembered apart, `_cache["__sol_fail__"]`; one read in flight).
+Caching the failure as 0.0 stored every tracked leg for 15 minutes with no
+cost basis, for good, and valued a watched SOL-paid buy at a known $0.
+
 ### A scan's entry price (`.189`)
 
 Candles first (`audit/prices.entry_prices`: the deepest pool, then the
@@ -57,3 +69,30 @@ fee included), and `scan._price_entries` values the SOL at that hour from
 A wallet whose first acquisition was not a trade is `entryHow` "airdrop"
 (one tx to 3+ wallets) or "transfer" (with `entryFrom`), and has NO entry
 price -- said as what it was, never "no entry priced".
+
+### GeckoTerminal through one door (owner, 2026-10-21)
+
+**Every GeckoTerminal GET goes through `audit/gecko.get`** (geckoterminal
+"Rate limited", 103 calls/h, and three CoinGecko keys). The public host is keyless and limited PER IP (~30/min, one IP for the
+whole bot); CoinGecko serves the same index at `/api/v3/onchain` + the SAME
+path and parameters, limited per KEY. A public 429 (or its running cooldown,
+60s doubling to 5 min) retries on `COINGECKO_API_KEY`, then each of
+`COINGECKO_API_KEYS`; a key's 429 cools THAT key (60s doubling to 1h, a 401
+the full hour) and moves on -- one strike per window, so a concurrent
+burst is one refusal, not a doubling each; every key cooling asks the
+public host again.
+`COINGECKO_PRO=1` is the pro host and header. Only the three documented
+paths route (`tokens/{a}/pools`, `tokens/multi/{a,b}` -- 30 on demo,
+`pools/{p}/ohlcv/day|hour|minute` -- six months on demo); anything else keeps
+the public answer. No key = today's behaviour exactly. Callers keep their
+own status handling (a refusal is still None, never []); a row the fallback
+answered says `source: "coingecko onchain"`, and `gecko.index_of` treats it
+as GeckoTerminal's index (the misread re-ask, tracking's same-index basis).
+`attempts=` counts every request, so a fallback call spends the candle
+pass's `CALLS_PER_PASS`. /health `market_cooldown.geckoterminal`: counts
+per key SLOT and env NAMES, never a key. No module but `audit/gecko.py`
+(and `validate_chains.py`'s probe) may build an api.geckoterminal.com URL --
+a test greps. LIMITATIONS: usage rows still file a fallback call under
+`geckoterminal`; the watch sampler's `calls` is per chunk, not per request;
+these key cooldowns are not shared with `providers/coingecko.py`'s; and the
+demo plan's monthly credit cap (unmeasured here) is shared by both.

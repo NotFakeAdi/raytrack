@@ -99,14 +99,14 @@ def _view(rows: list) -> list:
     out = []
     for r in rows:
         unknown = r.get("unknown") if isinstance(r.get("unknown"), dict) else {}
-        # A fill whose own cap is under the floor: its stored multiples are
-        # fiction (213,371x), so none is shown and the note says why.
+        # A fill whose own cap is under the floor, or under twice its buy:
+        # its stored multiples are fiction (213,371x), so none is shown and
+        # the note says which test it failed (`not_credible_why`, `_fold`'s).
         if not TO.credible_entry(r):
             r = {**r, "multiple_now": None, "peak_multiple": None,
                  "milestone_top": None}
-            unknown = {**unknown, "multiple": (
-                f"the buy's own price implies a ${float(r['entry_mcap_usd']):,.0f} "
-                "market cap -- not a credible fill, so no multiple is claimed")}
+            unknown = {**unknown,
+                       "multiple": TO.not_credible_why(r.get("entry_mcap_usd"))}
         out.append({
             "id": r.get("id"), "chain": r.get("chain"), "wallet": r.get("wallet"),
             "name": names.get(r.get("wallet")), "token": r.get("token"),
@@ -145,6 +145,24 @@ def _median(xs: list) -> float | None:
     return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
 
 
+def calls_summary(rows: list) -> dict:
+    """{entries, priced, hit_2x, median_peak} over ONE wallet's tracked
+    entries (`tracked_entry_outcomes` rows) -- the counts `verdict` judges,
+    for this page (`_wallets`, every entry) and for an alert card's Calls
+    line and its potential verdict (`services/wallet_potential`, the newest
+    `alert_brief.ENTRIES_LIMIT`, said as "last N" when the read was full),
+    so the two never count by different rules. Priced = a sampled peak on a CREDIBLE fill
+    (`tracked_outcomes.credible_entry`: a fill whose own cap is under the
+    floor has fictional multiples); the peak is "at least" (sampled)."""
+    from services import tracked_outcomes as TO
+    rows = [r for r in (rows or []) if isinstance(r, dict)]
+    peaks = [float(r["peak_multiple"]) for r in rows
+             if r.get("peak_multiple") is not None and TO.credible_entry(r)]
+    return {"entries": len(rows), "priced": len(peaks),
+            "hit_2x": sum(1 for p in peaks if p >= 2),
+            "median_peak": _median(peaks)}
+
+
 def verdict(priced: int, hits: int, median_peak: float | None) -> tuple:
     """(STRONG | MIXED | WEAK | TOO_FEW, the sentence) over a wallet's
     priced alerts -- the one place this is decided."""
@@ -172,13 +190,15 @@ def _wallets(rows: list, tracked: list | None = None) -> list:
         by.setdefault((r["chain"], r["wallet"]), []).append(r)
     out = []
     for (chain, wallet), rs in by.items():
+        # `_view` already blanked a non-credible fill's multiples, so these
+        # are the rows `calls_summary` counts -- ONE count for the page and
+        # an alert card's Calls line.
         priced = [r for r in rs if r.get("peak_multiple") is not None]
-        peaks = [r["peak_multiple"] for r in priced]
-        hits = sum(1 for p in peaks if p >= 2)
-        med = _median(peaks)
+        calls = calls_summary(rs)
+        hits, med = calls["hit_2x"], calls["median_peak"]
         real = [r["realised_usd"] for r in rs if r.get("realised_usd") is not None]
         sold = [r for r in rs if r.get("exited_at") or (r.get("sold_share") or 0) > 0]
-        word, why = verdict(len(priced), hits, med)
+        word, why = verdict(calls["priced"], hits, med)
         best = max(priced, key=lambda r: r["peak_multiple"]) if priced else None
         out.append({
             "chain": chain, "wallet": wallet, "name": rs[0].get("name"),

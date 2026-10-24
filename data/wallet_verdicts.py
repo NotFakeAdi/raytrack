@@ -207,8 +207,12 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
 
 
 @safe({})
-def for_alert(chain: str, wallets) -> dict:
+def for_alert(chain: str, wallets, *, strict: bool = False) -> dict | None:
     """{wallet: verdict} for the wallets one alert names. ONE indexed read.
+
+    `strict`: None when the store did not ANSWER (`engine.answered`), never
+    the {} of "nobody assessed it" -- `ai.enrich` reads it unwrapped so its
+    potential verdict says "not assessed yet" only off an answer.
 
     The primary key (chain, wallet) answers it; no ledger, no `assess`, no
     provider. A wallet with no row is simply absent, and the card then reads
@@ -224,21 +228,31 @@ def for_alert(chain: str, wallets) -> dict:
     the roster since membership is permanent) carries NO roster label: an
     alert's good headline says what the wallet is TODAY, and a member
     under the rule is not "Lifetime proven" on a card.
+
+    `roster_lapsed_at` / `roster_lapsed_why` are that member's stored
+    warning (None for a non-member or a member meeting the rule), from the
+    SAME join -- the potential verdict's "Good wallet · under the rule now"
+    (`services/wallet_potential`) costs no second read.
     """
     ch = (chain or "").strip().lower()
     addrs = _addrs(ch, wallets)
     out: dict = {}
     cols = ",".join(f"v.{c}" for c in ALERT_COLUMNS)
+    read = engine.answered if strict else engine.query
     for i in range(0, len(addrs), _CHUNK):
         part = addrs[i:i + _CHUNK]
         marks = ",".join("?" for _ in part)
-        for r in engine.query(
-                f"SELECT {cols}, CASE WHEN r.lapsed_at IS NULL THEN r.label "
-                f"END AS roster_label FROM wallet_verdicts v "
-                f"LEFT JOIN wallet_roster r ON r.chain = v.chain "
-                f"AND r.wallet = v.wallet "
-                f"WHERE v.chain=? AND v.wallet IN ({marks})",
-                (ch, *part)) or []:
+        rows = read(
+            f"SELECT {cols}, CASE WHEN r.lapsed_at IS NULL THEN r.label "
+            f"END AS roster_label, r.lapsed_at AS roster_lapsed_at, "
+            f"r.lapsed_why AS roster_lapsed_why FROM wallet_verdicts v "
+            f"LEFT JOIN wallet_roster r ON r.chain = v.chain "
+            f"AND r.wallet = v.wallet "
+            f"WHERE v.chain=? AND v.wallet IN ({marks})",
+            (ch, *part))
+        if rows is None:
+            return None
+        for r in rows:
             row = dict(r)
             row["characteristics"] = _decode_list(row.get("characteristics"))
             row["concerns"] = _decode_list(row.get("concerns"))

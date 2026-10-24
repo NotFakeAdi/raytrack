@@ -48,8 +48,12 @@ STABLES = {"USDC", "USDT", "DAI", "USDE", "PYUSD", "FDUSD", "USDS", "USDC.E",
            "USDBC", "USD1", "BUSD"}
 # And by ADDRESS where the ticker is not reserved: Phantom's CASH on Solana
 # (the $FTR report paid in it). "CASH" is a common memecoin name, so never
-# by its symbol. The mint `audit.watch.STABLE_MINTS` prices at $1.
-STABLE_ADDRESSES = {"solana": {"CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH"}}
+# by its symbol. The mints `audit.watch.STABLE_MINTS` prices at $1 -- USD1
+# too, by mint (the 2026-10-20 accuracy review), so an EVM token called
+# "CASH" is never a dollar. One table: the accuracy lane's
+# SOLANA_STABLE_MINTS said the same and was folded in here.
+STABLE_ADDRESSES = {"solana": {"USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB",
+                               "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH"}}
 
 
 def _headers() -> dict:

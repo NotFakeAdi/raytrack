@@ -20,14 +20,17 @@ HOLDINGS_KEPT = 200             # the whole priced list, for reconciliation
 
 # Dollar-pegged symbols, used only to say how much of a wallet is sitting in
 # stables rather than in something that can go to zero overnight.
-STABLES = {"USDC", "USDT", "USDS", "USDE", "USDY", "PYUSD", "DAI", "FDUSD", "USDH", "UXD"}
+STABLES = {"USDC", "USDT", "USDS", "USDE", "USDY", "PYUSD", "DAI", "FDUSD", "USDH", "UXD",
+           "USD1"}      # USD1 (WLFI): audit.watch.STABLE_MINTS
 # And by MINT, for a stable whose ticker is not reserved: Phantom's CASH (the
 # $FTR report's buyer held and paid in it). "CASH" is a common memecoin
-# name, so the ticker alone would count a memecoin as dollars. The same
+# name, and unlike a spoofed "USDC" (priced ~0) a real memecoin's bag
+# carries a real price -- by symbol it would be counted as dollars. The same
 # mints `audit.watch.STABLE_MINTS` prices at $1 (a test holds them equal;
 # not imported -- audit.watch imports this module).
 STABLE_MINTS = {"EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",   # USDC
                 "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB",   # USDT
+                "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB",   # USD1
                 "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH"}   # CASH
 
 MAX_SIG_PAGES = 3

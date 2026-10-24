@@ -12,6 +12,11 @@ points for ranges up to 90 days, and refuses anything older than 365 days
 365 days"). A trade older than that stays UNPRICED unless Alchemy has it.
 Demo keys use api.coingecko.com with `x-cg-demo-api-key`; a Pro key is
 recognised by COINGECKO_PRO=1 and goes to pro-api.coingecko.com.
+
+The SAME keys (COINGECKO_API_KEY, then COINGECKO_API_KEYS) also answer
+GeckoTerminal's 429s through CoinGecko's `/onchain` copy of that index --
+`audit/gecko.py`, which keeps its own per-key cooldowns (audit/ does not
+import this package). Both spend one plan's allowance.
 """
 from __future__ import annotations
 

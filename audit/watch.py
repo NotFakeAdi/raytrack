@@ -39,6 +39,7 @@ import flags
 import repairs
 
 from . import chains
+from . import gecko as _gecko
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
 from .cardkit import cap_fits
@@ -72,6 +73,17 @@ WSOL = "So11111111111111111111111111111111111111112"
 STABLE_MINTS = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": 1.0,   # USDC
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": 1.0,   # USDT
+    # World Liberty Financial's USD1: the quote of LetsBonk / Raydium's USD1
+    # pairs. Missing, a USD1-paid buy was token-for-token -- unpriced, and a
+    # SELL of the USD1 stored beside it (review of the owner's 2026-10-20
+    # "not accuracy in market cap bought, sold"). Also in config.QUOTE_MINTS.
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": 1.0,   # USD1
+    # Phantom's CASH (Bridge / Stripe Open Issuance), the dollar of Phantom
+    # Cash accounts and swaps -- the same hole as USD1 (review of the
+    # 2026-10-20 accuracy branch). Every stablecoin list carries both:
+    # STABLE_SYMBOLS below (flows imports it), config.QUOTE_MINTS,
+    # wallet_ledger.CASH_*, audit.solana.STABLE_MINTS, providers.solscan.
+    # STABLES, providers.zerion.STABLE_ADDRESSES.
     "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": 1.0,   # CASH
 }
 # How a card names each one. Beside the table it describes, so a stable
@@ -80,8 +92,31 @@ STABLE_MINTS = {
 STABLE_SYMBOLS = {
     "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v": "USDC",
     "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB": "USDT",
+    "USD1ttGY1N17NEEHLmELoaybftRBUSErhqYiQzvEmuB": "USD1",
     "CASHx9KJUStyftLFWGvEVf59SGeG9sh5FfcnZMVPCASH": "CASH",
 }
+
+# When a buy's native side is a PAYMENT, not the fee. Defined here because
+# `flows` imports this module (flows.MIN_TRADE_SOL / flows.FEE_CEILING_SOL are
+# these two): the watch judge (`_leg_usd`) and the tracked valuation
+# (`flows.value_leg`) decide that one fact by one pair of numbers.
+#
+# Below MIN_TRADE_SOL a "payment" is the network fee and the rent for an
+# associated token account (0.00204 SOL), not a purchase. A claim that creates
+# an ATA spends real lamports and would otherwise be recorded as a buy of
+# whatever it claimed -- at a cost basis of about thirty cents, which then
+# reads as a 1000x when the token is sold.
+MIN_TRADE_SOL = 0.003
+# A leg paid in STABLES still carries the fee payer's own lamports: the network
+# fee, the ATA rent (0.00204 SOL), a priority fee or a Jito tip, and a pump.fun
+# volume account -- together up to about 0.015 SOL on a bot's "turbo" setting.
+# That is not a SOL payment beside the stables. The second review of the
+# 2026-10-20 accuracy branch: judged against MIN_TRADE_SOL, a $14,000 USDC
+# first buy carrying 0.003244 SOL (rent + base fee + a 0.0012 priority fee)
+# with no SOL price read was UNPRICED -- "USD unpriced" on the card and NO
+# cost basis in the ledger, for good. Read only for a leg that also paid in
+# stables; a pure-SOL leg's SOL IS the payment.
+FEE_CEILING_SOL = 0.02
 
 # What the size floor turned away and could not price. Reported through
 # `lookup_health`, because a buy nobody could size is a buy nobody looked at,
@@ -127,6 +162,21 @@ MAX_POSITION_TXS = 2000
 # more is worth reporting. Applying the big floor to both is why a fresh wallet
 # adding to its position went unmentioned.
 MIN_DCA_USD = float(os.getenv("WATCH_MIN_DCA_USD", "100"))
+
+# How many of one quiet window's clips are kept, each under its OWN signature.
+# They are the trades the top-up records (`data.record.watch_alert`), one row
+# per swap -- not the window's sum under its last signature ($Dacity,
+# 2026-10-21: "these 'added' 10k or 5k messages looks like it's not reading
+# the right buys"). The window lasts DCA_COOLDOWN (five minutes), so this
+# binds only on a program buying every second or so; a clip past it gets no
+# row from the top-up and is left to the per-signature writers (the tracked
+# feed, the history backfill) -- less recorded, never a row counted twice.
+# Most watched wallets are UNTRACKED, so neither of those may ever store it:
+# the cut is counted (`clipsCut`, frozen on the alert as `clips_unstored`)
+# and every follow-up whose period holds that window says "AT LEAST". Was 50:
+# compact entries (usd, ts, sig, qty), so a much higher cap costs a few KB
+# in watches.json for the rare wallet that reaches it.
+CLIPS_KEPT = 250
 
 # A ceiling on how many wallets a single token may put through enrichment per
 # hour. A token going vertical can produce qualifying buys faster than they can
@@ -1076,7 +1126,10 @@ async def _market_reading(client, mint: str, buy_usd=None) -> dict:
                  "quoteSide": snap.get("quoteSide"),
                  "buyUsd": buy_usd or None}
                 if cap else None)
-    asked = {snap.get("source")} if snap.get("source") else set()
+    # By INDEX: a row CoinGecko onchain answered (`gecko.FALLBACK_SOURCE`)
+    # is GeckoTerminal's, and asking gecko_market again re-reads that row.
+    asked = {_gecko.index_of(snap.get("source"))} if snap.get("source") \
+        else set()
     for name, ask in (("jupiter", jupiter_market),
                       ("geckoterminal", gecko_market)):
         if name in asked or (name == "jupiter"
@@ -1914,6 +1967,14 @@ def buys(tx: dict, watched: set[str]) -> list[dict]:
         # and that residue was announced as a $3.9k buy of nothing.
         if qty <= 1e-9 * _gross:
             continue
+        # What the wallet GOT is its balance change, when the payload weighed
+        # it: a Token-2022 mint with a transfer fee withholds the fee in the
+        # recipient's account, so the transfer says more than arrived. The
+        # same rule as `flows._ended_up` (the tracked path; flows imports
+        # this module, so it is not imported here).
+        got_net = balances.get((wallet, mint)) if weighed else None
+        if got_net and got_net > 0:
+            qty = got_net
         spent = -native.get(wallet, 0.0)
         paid_usd, unpriced = 0.0, False
         if wallet == payer:
@@ -1977,6 +2038,15 @@ async def _leg_usd(client, leg: dict, sol_price: float) -> tuple[float, bool]:
     caller lets it through to the enrichment budget, and the card says the size
     is unknown rather than printing a zero.
 
+    A real SOL side with no SOL price read is UNPRICED too, never a known
+    figure: `sol * 0` returned a SOL+stable buy at its stables (a floor taken
+    as the size) and a pure-SOL buy at a KNOWN $0.00 -- under the size floor,
+    dropped. The second review of the 2026-10-20 accuracy branch (the
+    sibling of `flows.value_leg`'s rule, by the same two numbers: a native
+    side under FEE_CEILING_SOL beside stables is the fee, under MIN_TRADE_SOL
+    alone the fee). It is valued from the token side like a third-token
+    payment; failing that, unknown, its stables only a floor (`_hold`).
+
     **An unread SOL price is not a free buy** (the 2026-10-21 watchlist
     audit). `enrich.sol_price` answered 0.0 for two minutes after any failed
     read -- a quota refusal included -- and a SOL-paid leg was then valued at
@@ -1987,7 +2057,11 @@ async def _leg_usd(client, leg: dict, sol_price: float) -> tuple[float, bool]:
     """
     sol = float(leg.get("sol") or 0.0)
     stable = float(leg.get("usd") or 0.0)
-    sol_unread = sol > 0 and not sol_price
+    # ONE decider for "the SOL side is an unread PAYMENT" (wf/integrate-3:
+    # the watchlist lane read any SOL > 0, the accuracy lane only a side
+    # past the fee). The fee, rent and a tip are no payment priced or not.
+    sol_unread = not (sol_price and sol_price > 0) and sol >= (
+        FEE_CEILING_SOL if stable > 0 else MIN_TRADE_SOL)
     if sol_unread:
         funnel("sol_price_unread", leg.get("mint"))
         usd = stable
@@ -2058,10 +2132,43 @@ def _hold(rec: dict, usd: float, leg: dict, sized: bool = True) -> None:
         rec["pendingSentTo"] = sent
     elif rec["pendingSentTo"] != sent:
         rec["pendingSentTo"] = False
+    # Each clip keeps its own signature, chain time and quantity: the top-up
+    # stores ONE TRADE PER CLIP from these. It stored the window's sum under
+    # `lastSig` instead, at the note's clock time, and when the history
+    # backfill or the tracked feed later wrote the window's other clips under
+    # their own signatures, the sum and the clips were both in `trades`: the
+    # $Dacity follow-up read "ADDED $12.5k · Buys 3" for three $2.5k buys.
     clips = rec.setdefault("pendingClips", [])
-    if len(clips) < 12:
+    if len(clips) < CLIPS_KEPT:
         clips.append({"usd": round(usd, 2), "ts": leg["ts"],
+                      "sig": leg.get("sig"),
+                      **({"qty": q} if q is not None else {}),
                       **({} if sized else {"unpriced": True})})
+    else:
+        rec["pendingClipsCut"] = (rec.get("pendingClipsCut") or 0) + 1
+
+
+def _clear_window(rec: dict) -> None:
+    """Empty a wallet's held top-up window: every key `_hold` writes, in ONE
+    place. `_note` calls it once it has read the window; the three paths
+    that DECLINE a wallet (`judge`'s and `judge_base`'s no-label, `judge`'s
+    evidence check) drop the window with the verdict.
+
+    Each path reset its own subset, and they drifted: a decline kept the
+    cut count and where the clips went, so the NEXT window's top-up said
+    "N more not recorded" / "at least" and named (or refused to name) a
+    recipient from clips a declined window had held (the wf/integrate-3
+    review; one decline path had been fixed, two had not)."""
+    rec["pendingUsd"] = 0.0
+    rec["pendingBuys"] = 0
+    rec["pendingClips"] = []
+    rec["pendingClipsCut"] = 0
+    rec["pendingFloor"] = False
+    # Popped, not zeroed: `_hold` starts the next window's sum and its
+    # recipient from the first clip it sees, and a 0 or a None left here
+    # would read as a known quantity and a decided "delivered nowhere".
+    rec.pop("pendingQty", None)
+    rec.pop("pendingSentTo", None)
 
 
 _LAST_SOL_PRICE = 210.0
@@ -2102,16 +2209,11 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
 
     usd, count = rec.get("pendingUsd") or 0.0, rec.get("pendingBuys") or 1
     clips = rec.get("pendingClips") or []
+    clips_cut = int(rec.get("pendingClipsCut") or 0)
     floor = bool(rec.get("pendingFloor"))
     qty = rec.get("pendingQty")
-    rec["pendingUsd"] = 0.0
-    rec["pendingBuys"] = 0
-    rec["pendingClips"] = []
-    rec["pendingFloor"] = False
-    # Popped, not zeroed: `_hold` starts the next window's sum from the
-    # first clip it sees, and a 0 left here would read as a known quantity.
-    rec.pop("pendingQty", None)
-    sent = rec.pop("pendingSentTo", None)
+    sent = rec.get("pendingSentTo")
+    _clear_window(rec)
     rec["lastNote"] = int(time.time())
     _save(force=False)
 
@@ -2155,7 +2257,10 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
              } if w else {}
     return {"kind": "dca", "chain": chain, "owner": wallet,
             "labels": rec.get("labels") or [],
-            "buyUsd": usd, "buys": count, "clips": clips,
+            "buyUsd": usd, "buys": count,
+            # The window's swaps, each with its own signature: the trades the
+            # recorder stores. `buyUsd` is the CARD's sum of them, never a row.
+            "clips": clips, "clipsCut": clips_cut,
             "buyUsdIsFloor": floor,
             # What every clip got, summed, or None when any clip's quantity
             # was unknown: the Got row's only measure of an unpriced add.
@@ -2694,8 +2799,8 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
         labels, reasons = _supported(w, record, labels, reasons)
         if not labels:
             rec = _owned(entry, wallet, cid)
-            rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
-                        "pendingBuys": 0, "pendingClips": []})
+            rec.update({"claimed": False, "labels": []})
+            _clear_window(rec)    # the held window goes with the verdict
             _save(force=False)
             funnel("judged_no_label", mint)
             return None
@@ -2749,6 +2854,11 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
                 "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
                 "dormantGapSec": gap, "wokeSec": woke,
                 "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
+                # Whether the history walk reached the wallet's FIRST
+                # transaction: without it `firstTxTs` is only the oldest one
+                # SEEN, and a big buy's card says "Age at least 1.9y", never
+                # an age the walk did not reach (owner, 2026-10-21).
+                "txCountExact": w.get("txCountExact"),
                 # Carried so the dormancy assessment can tell "we read the history
                 # and it was quiet" from "we could not read the history". Without
                 # it an unreadable wallet looks like a silent one, which is the
@@ -3050,15 +3160,14 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             # Remembered as looked-at-and-passed, so its next buy costs nothing to
             # dismiss instead of paying for the same enrichment again.
             rec = _owned(entry, leg["wallet"], cid)
-            rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
-                        "pendingBuys": 0, "pendingClips": [],
+            rec.update({"claimed": False, "labels": [],
                         # When this verdict was reached, and whether it rests on a
                         # portfolio that actually priced. Without the second field
                         # a rate limit is indistinguishable from an ordinary
                         # wallet, and `_relook` cannot tell them apart later.
                         "passAt": int(time.time()),
                         "passUnpriced": not w.get("usdKnown")})
-            rec.pop("pendingSentTo", None)    # dropped with the clips it named
+            _clear_window(rec)    # the held window goes with the verdict
             _save(force=False)
             funnel("judged_no_label", leg["mint"])
             return None
@@ -3201,10 +3310,9 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
             # -- "NOTABLE" by the renderer's fallback -- for a wallet the
             # judge had just declined.
             rec = _owned(entry, leg["wallet"], cid)
-            rec.update({"claimed": False, "labels": [], "pendingUsd": 0.0,
-                        "pendingBuys": 0, "pendingClips": [],
+            rec.update({"claimed": False, "labels": [],
                         "passAt": int(time.time())})
-            rec.pop("pendingQty", None)
+            _clear_window(rec)    # the held window goes with the verdict
             _save(force=False)
             print(f"[watch] {leg['wallet'][:8]}: nothing left after the evidence "
                   f"check, not alerting")
@@ -3287,6 +3395,11 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
                 "dormantGapSec": gap, "wokeSec": woke,
                 "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
+                # Whether the history walk reached the wallet's FIRST
+                # transaction: without it `firstTxTs` is only the oldest one
+                # SEEN, and a big buy's card says "Age at least 1.9y", never
+                # an age the walk did not reach (owner, 2026-10-21).
+                "txCountExact": w.get("txCountExact"),
                 # Carried so the dormancy assessment can tell "we read the history
                 # and it was quiet" from "we could not read the history". Without
                 # it an unreadable wallet looks like a silent one, which is the

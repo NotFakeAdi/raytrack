@@ -21,13 +21,17 @@ import time
 
 import httpx
 
+from . import gecko as _gecko
+
 # Matplotlib writes a font cache on first use and warns loudly if it cannot.
 os.environ.setdefault("MPLCONFIGDIR", os.path.join(tempfile.gettempdir(), "mpl"))
 
 # Every chain GeckoTerminal indexes (`chains.Chain.gecko`), not Solana alone:
 # the /scan card carries a chart on the EVM chains too (.184).
-GT = "https://api.geckoterminal.com/api/v2/networks"
-HOST = f"{GT}/solana/pools"
+#
+# A PATH, not a URL (2026-10-21): `audit/gecko.get` asks the public host,
+# and CoinGecko onchain with the owner's keys when it answers 429.
+GT = "/networks"
 TIMEOUT = 8.0
 CANDLES = 120          # a readable number of candles at any width
 
@@ -56,10 +60,11 @@ async def candles(client: httpx.AsyncClient, pool: str, age,
     """Up to CANDLES full OHLCV rows, oldest first."""
     tf, aggregate, label = _step(age)
     try:
-        r = await client.get(f"{GT}/{network}/pools/{pool}/ohlcv/{tf}",
-                             params={"aggregate": aggregate, "limit": CANDLES,
-                                     "currency": "usd"},
-                             headers={"accept": "application/json"}, timeout=TIMEOUT)
+        r, _src = await _gecko.get(
+            client, f"{GT}/{network}/pools/{pool}/ohlcv/{tf}",
+            params={"aggregate": aggregate, "limit": CANDLES,
+                    "currency": "usd"},
+            headers={"accept": "application/json"}, timeout=TIMEOUT)
         if r.status_code != 200:
             return [], label
         rows = (((r.json() or {}).get("data") or {})
@@ -95,16 +100,20 @@ async def top_pool(client: httpx.AsyncClient, mint: str,
 
 
 async def pools(client: httpx.AsyncClient, mint: str,
-                network: str = "solana") -> list | None:
+                network: str = "solana", *,
+                attempts: list | None = None) -> list | None:
     """The token's pools, deepest first: [{address, liq_usd, created_ts}].
 
     [] when the index answered and lists none (a finding), None when it
     refused or the call failed (not one) -- the stored-candle pass records
     the first and retries the second. `top_pool` is the first of these.
+    `attempts` gets one entry per HTTP request (`gecko.get`), so a budget
+    counts a CoinGecko fallback call as the call it is.
     """
     try:
-        r = await client.get(
-            f"{GT}/{network}/tokens/{mint}/pools", params={"page": 1},
+        r, _src = await _gecko.get(
+            client, f"{GT}/{network}/tokens/{mint}/pools", attempts=attempts,
+            params={"page": 1},
             headers={"accept": "application/json"}, timeout=TIMEOUT)
         if r.status_code == 404:
             return []

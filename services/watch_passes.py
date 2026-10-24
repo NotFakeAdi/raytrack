@@ -227,8 +227,14 @@ async def snapshot_pass(limit: int = SNAPSHOT_PER_PASS, *, client=None,
     out = await _sample(limit, client=client, batch=batch, now=now)
     if measure:
         try:
+            import offloop
             from services import forward_returns
-            out["forward"] = forward_returns.forward_pass(now=now)
+            # IN A THREAD (`offloop`): the loop watchdog caught it holding
+            # the event loop 3.9 s (2026-10-21). A cursor pass, so one at a
+            # time -- a second copy beside it would measure the same buys.
+            out["forward"] = await offloop.run(
+                "forward_pass", forward_returns.forward_pass, now=now,
+                busy={"busy": True, "why": "the last pass is still running"})
         except Exception as e:                               # noqa: BLE001
             out["forward"] = {"error": type(e).__name__}
     return out

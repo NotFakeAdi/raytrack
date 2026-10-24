@@ -184,6 +184,15 @@ holds one `<Suspense>` around the keyed `.route-view`.
 new page is added in that form. A chunk a deploy deleted reloads the tab
 once (`reloadForNewBuild` in `ErrorBoundary.tsx`, plus `vite:preloadError`).
 
+**THE 2026-10-24 REDESIGN block (end of styles.css) SUPERSEDES the row-card
+look** (references 218-221): `table.row-cards`, the wide Good list and the
+feeds (`.ev-list`) are a grey header band over transparent hairline rows,
+one OPAQUE hover fill (`--btn-hover`, sticky cells too); identity marks are
+round; `a.entity` has no dotted rule; the live pill is "Live · Ns" with a
+dot (stale / error stay loud); sidebar section labels are small capitals
+and the active page is the accent. Edit an ORIGINAL rule rather than
+redefining a bare class (`test_no_class_is_defined_twice_...`).
+
 **A main page LEADS WITH A CHART (owner, 2026-10-24, references re-shared:
 SIEM, Option Tracker, Mission Control, Definest, DataFlow).** Wallet
 Alerts: Alerts over time (wide) beside By type, then the list beside

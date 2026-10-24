@@ -576,8 +576,8 @@ export function Freshly({
   if (state === "empty")
     return <span className="fresh empty">● no rows yet</span>;
   return (
-    <span className="fresh live">
-      ● live — updated {age === null ? "just now" : `${age}s ago`}
+    <span className="fresh live" title={`Live — updated ${age === null ? "just now" : `${age}s ago`}`}>
+      <i className="fresh-dot" aria-hidden="true" />Live · {age === null ? "now" : `${age}s`}
     </span>
   );
 }

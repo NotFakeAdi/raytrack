@@ -462,10 +462,12 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
   font-weight: var(--fw-medium); margin-top: 3px; color: var(--muted); }
 .ray-mark { flex: none; }
 .nav-scroll { flex: 1; overflow-y: auto; padding: 4px 14px 16px; }
-.nav-group { margin-bottom: 20px; }
-/* --muted, not --faint: a group title is a word people read (2.0:1 was).
-   A calm sentence-case word, smaller than the items it heads. */
-.nav-title { padding: 4px 12px 8px; white-space: nowrap; font-size: var(--fs-xs); }
+.nav-group { margin-bottom: 22px; }
+/* --muted, not --faint: a group title is a word people read. Small
+   tracked capitals since 2026-10-24 (the references' "MAIN MENU"). */
+.nav-title { padding: 6px 12px 8px; white-space: nowrap; font-size: var(--fs-tag);
+  text-transform: uppercase; letter-spacing: 0.08em; font-weight: var(--fw-semibold);
+  color: var(--muted); }
 .sidenav .nav-group a { display: flex; align-items: center; gap: 12px; height: 40px;
   padding: 0 12px; color: var(--dim); border-radius: var(--r-md); font-size: var(--fs-base);
   font-weight: var(--fw-medium); position: relative; white-space: nowrap; margin: 2px 0; }
@@ -1613,7 +1615,7 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
    action (`aux-overlay`, Tracked's hover "only") has none. */
 .ev-feed { container: evlist / inline-size; }
 .ev-list { list-style: none; padding: 0; margin: 0; display: grid;
-  row-gap: var(--sp-2); column-gap: var(--sp-4); --ev-deliv: 212px;
+  row-gap: 0; column-gap: var(--sp-4); --ev-deliv: 212px;
   grid-template-columns: [main] minmax(0, 1fr) [deliv] fit-content(var(--ev-deliv)) [aux] auto [end]; }
 .ev-list.no-deliv { grid-template-columns: [main] minmax(0, 1fr) [aux] auto [end]; }
 .ev-list:is(.no-aux, .aux-overlay) {
@@ -6272,3 +6274,82 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
   .rc-axis > span[data-tick] > b { max-width: none; overflow: visible; }
   .scb-legend { margin-left: 0; }
 }
+
+/* ==========================================================================
+   THE 2026-10-24 REDESIGN (owner: "a redesign, not another visual polish
+   pass"; references 218-221 of the session -- an analytics workspace, a
+   portfolio app, a trading terminal, a SaaS dashboard). Late in the sheet ON
+   PURPOSE: each rule restates an older one at the same specificity, so the
+   old composition is replaced, not layered over.
+   ========================================================================== */
+
+/* TABLES: a quiet header band and hairline rows (the portfolio app's
+   holdings, the dashboard's billing table) -- never a filled box per row.
+   Sticky cells keep an opaque surface (the card's), hover is one tint. */
+table.row-cards { border-spacing: 0; margin-top: 0; }
+table.row-cards th { background: var(--panel-2); border-bottom: 0; padding-block: 10px;
+  font-size: var(--fs-sm); font-weight: var(--fw-medium); color: var(--muted); }
+table.row-cards th:first-child { border-radius: var(--r-md) 0 0 var(--r-md); }
+table.row-cards th:last-child { border-radius: 0 var(--r-md) var(--r-md) 0; }
+table.row-cards td { background: transparent; border-bottom: 1px solid var(--line-soft); }
+table.row-cards td:first-child, table.row-cards td:last-child { border-radius: 0; }
+table.row-cards tbody tr:last-child > td { border-bottom: 0; }
+.table-wrap table.row-cards td.sticky-col,
+.table-wrap table.row-cards td.sticky-pick { background: var(--panel); }
+/* One OPAQUE hover fill for every cell, sticky ones included (a
+   translucent tint over a sticky cell's own surface read as two colours). */
+table.row-cards tbody tr:hover > td,
+table.row-cards tbody tr:focus-within > td,
+.table-wrap table.row-cards tbody tr:hover > .sticky-col,
+.table-wrap table.row-cards tbody tr:hover > .sticky-pick { background: var(--btn-hover); }
+.table-wrap table.row-cards thead th.sticky-col,
+.table-wrap table.row-cards thead th.sticky-pick { background: var(--panel-2); }
+
+/* THE GOOD LIST, wide: the same band and hairlines. Narrower modes keep
+   their cards -- a card per wallet is what a phone reads. */
+.gw-list[data-mode="wide"],
+.gw-list[data-mode="wide"] .gw-group,
+.gw-list[data-mode="wide"] .gw-rows { gap: 0; }
+.gw-list[data-mode="wide"] .gw-head { background: var(--panel-2); border-radius: var(--r-md);
+  padding: 10px 14px; margin-bottom: var(--sp-1); align-items: center; }
+.gw-list[data-mode="wide"] .gw-row { background: transparent; border: 0; border-radius: 0;
+  border-bottom: 1px solid var(--line-soft); padding: 14px; }
+.gw-list[data-mode="wide"] .gw-rows > .gw-row:last-child { border-bottom: 0; }
+.gw-list[data-mode="wide"] .gw-row:hover,
+.gw-list[data-mode="wide"] .gw-row.open { background: var(--hover); }
+.gw-list[data-mode="wide"] .gw-group-title { margin: var(--sp-4) 0 var(--sp-1); }
+
+/* IDENTITY MARKS ARE ROUND (every reference draws an asset or a person as a
+   circle; a rounded square read as a button). */
+.gw-avatar, .gw-avatar.sm, .dw-mark, .wd-avatar { border-radius: 50%; }
+
+/* A NAME IS NOT A FOOTNOTE: no dotted rule under every wallet and token
+   link -- the weight says it is a link, the hover says where it goes. */
+a.entity { border-bottom-color: transparent; }
+a.entity:hover { border-bottom-color: var(--accent); }
+
+/* THE SIDEBAR: the references' section labels (small, tracked capitals)
+   and an active page in the accent, not just a tint. */
+.sidenav .nav-group a { height: 38px; }
+.sidenav .nav-group a.active { color: var(--accent); background: var(--accent-soft); }
+
+/* THE LIVE PILL is a quiet word with a dot, its age on hover: a green pill
+   on every panel was the loudest thing on most pages. Stale and error stay
+   loud -- they are warnings. */
+.fresh.live { background: transparent; border-color: transparent; color: var(--muted);
+  padding-inline: 4px; }
+.fresh.live .fresh-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--ok);
+  box-shadow: 0 0 0 3px var(--ok-soft); }
+
+/* THE FEEDS (Wallet Alerts, Tracked, Alpha) take the same band and
+   hairlines: the head is the band, each event a row under a rule. */
+.ev-list > li { background: transparent; border-radius: 0; border-bottom: 1px solid var(--line-soft); }
+.ev-list > li:last-child { border-bottom: 0; }
+.ev-list > .ev-list-head { background: var(--panel-2); border-radius: var(--r-md); border-bottom: 0;
+  padding-block: 10px; margin-bottom: var(--sp-1); }
+.ev-list > .ev-item:hover { background: var(--btn-hover); }
+
+/* Two rows of a page (a lead chart row, then the list row) are spaced like
+   the cards inside them. */
+.page-grid + .page-grid { margin-top: var(--gap); }
+

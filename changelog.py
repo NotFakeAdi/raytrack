@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.508",
+        "headline": "Redesign, part 1: clean tables, a calmer sidebar and quieter live labels on every page",
+        "changed": [
+            "Every table and feed (All wallets, Good wallets, Tokens, Wallet Alerts, Tracked, Alpha) now uses clean rows under a light header band instead of a filled box per row.",
+            "Wallet and token avatars are round, and names no longer carry a dotted underline.",
+            "The sidebar has small capital section labels and shows the page you are on in the accent colour.",
+            "The green \"live — updated 2s ago\" pill on every panel is now a small \"Live · 2s\" with a dot. Stale and error warnings stay prominent.",
+        ],
+    },
+    {
         "version": "2026.09.25.507",
         "headline": "Good wallets and Tokens get their own charts; a failed Discovery scan no longer gives a wrong reason",
         "added": [

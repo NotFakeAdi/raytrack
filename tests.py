@@ -62084,8 +62084,10 @@ def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
     # named here, so a new micro-label is a decision, not an accident.
     shouting = sorted({" ".join(m.group(1).split()) for m in
                        re.finditer(r"([^{}]*)\{[^}]*text-transform: uppercase", css)})
-    check("only the tiny pills are uppercase",
-          shouting, sorted([".band", ".chip.chain-bnb", ".ws-kind, .hit-kind"]))
+    # CHANGED (owner, 2026-10-24, references 218-221: the sidebar's section
+    # labels are small tracked capitals -- "MAIN MENU", "OVERVIEW").
+    check("only the tiny pills and the sidebar's section labels are uppercase",
+          shouting, sorted([".band", ".chip.chain-bnb", ".nav-title", ".ws-kind, .hit-kind"]))
 
     check("the card: a 16px radius, a hairline at most, a soft shadow",
           ("border: 1px solid var(--line-soft); border-radius: var(--r-lg);" in rule(".panel"),

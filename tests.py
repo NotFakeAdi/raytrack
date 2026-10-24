@@ -46832,7 +46832,7 @@ def test_owner_next_level_wallet_replay_is_the_main_columns_lead_card():
            "c.moves_dropped" in card), (True, True, True))
     check("a floor says 'at least' on the money tiles; the drawdown says its basis",
           ('s.floor ? <span className="wr-atl">at least</span> : null' in card,
-           card.count("{atLeast}"), "Max drawdown at trades" in card,
+           card.count("{atLeast}"), "Drawdown at trades" in card,
            "{s.lines.drawdown}" in card, "{s.lines.floor}" in card,
            "peak to trough" in card, "b.floor" in card),
           (True, 2, True, True, True, False, True))

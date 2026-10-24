@@ -582,17 +582,17 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
         <>
           <div className="wr-kpis">
             <div className="wr-kpi wr-kpi-lead">
-              <span className="wr-k">Return</span>
-              <span className="wr-vrow">{atLeast}
-                <Ticker className={`wr-v ${ret == null ? "" : ret >= 0 ? "up" : "down"}`}
-                        value={ret} format={(v) => pct(v)} /></span>
+              {/* The word rides the label line, so every tile's figure
+                  stays on one baseline. */}
+              <span className="wr-k">Return{atLeast}</span>
+              <Ticker className={`wr-v ${ret == null ? "" : ret >= 0 ? "up" : "down"}`}
+                      value={ret} format={(v) => pct(v)} />
               <span className="wr-b">{usd(s.pnl_usd)} on {usd(s.staked_usd)} staked{s.open_floor
                 ? ` · ${num(s.open_floor)} bag${s.open_floor === 1 ? "" : "s"} with no price at $0` : ""}</span>
             </div>
             <div className="wr-kpi">
-              <span className="wr-k">Worth now</span>
-              <span className="wr-vrow">{atLeast}
-                <Ticker className="wr-v" value={s.value_usd} format={(v) => usd(v)} /></span>
+              <span className="wr-k">Worth now{atLeast}</span>
+              <Ticker className="wr-v" value={s.value_usd} format={(v) => usd(v)} />
               <span className="wr-b">{num(s.buys_followed)} buys copied · {num(s.tokens_followed)} tokens</span>
             </div>
             <div className="wr-kpi">
@@ -605,7 +605,7 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
                 : "no copied round trip has closed yet"}{stillOpen > 0 ? ` · ${num(stillOpen)} still open` : ""}</span>
             </div>
             <div className="wr-kpi" title={s.lines.drawdown}>
-              <span className="wr-k">Max drawdown at trades</span>
+              <span className="wr-k">Drawdown at trades</span>
               <Ticker className={`wr-v${s.max_drawdown_usd != null && s.max_drawdown_usd > 0 ? " down" : ""}`}
                       value={s.max_drawdown_usd != null ? -s.max_drawdown_usd : null}
                       format={(v) => usd(v)} />
@@ -621,7 +621,7 @@ function SimPanel({ s, stakeText, setStakeText, width }: {
                 {best.map((b) => (
                   <li key={b.token}>
                     <span className="wr-best-sym">{symOf(b)}{b.floor
-                      ? <i title="the follower would still hold it; no stored price under 24h, so it counts at $0">no price</i>
+                      ? <i title="the follower would still hold it; no stored price under 24h, so it counts at $0">at $0</i>
                       : b.open && <i title="still held: marked at the newest stored price">open</i>}</span>
                     <span className="wr-best-bar" data-side={b.pnl >= 0 ? "up" : "down"}>
                       <i style={{ transform: `scaleX(${Math.abs(b.pnl) / most})` }} />

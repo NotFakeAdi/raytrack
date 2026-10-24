@@ -80,7 +80,10 @@ words. Backend: `services/pulse.py` (`services.md`).
 `components/WalletReplay.tsx`, `<section id="replay">` first in `.wd-main`).**
 ONE read of the replay route (`services/wallet_replay.py`, see
 `services.md`) through `useLive`, asked again only while the build says
-`computing` (2s) or the chart's candles are being fetched (20s); a token
+`computing` (2s) or the chart's candles are on the want-list (`fetching` /
+`queue_full`, never `partial`): 20s, slower per unchanged answer
+(`POLL_BACKOFF_S`), stopped after `POLL_GIVE_UP` -- a refused fetch retries
+for 30 min and every answer past `BASE_TTL` rebuilt the replay; a token
 chip writes `rt` to the URL, the stake reaches the read after a pause, and
 the last answer stays on screen (`data-switching`) until the next lands.
 The chart is SVG we draw: stored candles merged to what the card's width
@@ -89,7 +92,11 @@ sqrt(USD), an unpriced trade on the dashed time rail (it has no price to
 sit at), a transfer out as a whale-outlined diamond, avg entry / exit as
 dashed levels whose label flips sides away from a marker, the newest
 STORED price as the axis tag only when usable. A window not stored says
-"being fetched" over the fills -- never a line between them. The
+"being fetched" over the fills -- never a line between them; beside drawn
+candles a state note sits UNDER the chart and says how much of the window
+they cover (never "No candles" over candles), and a clipped read's
+undrawn start is shaded and said. The money tiles say "at least" on a
+floor (`sim.floor`); the drawdown tile is "at trades" with its basis. The
 simulator's basis, history and every gap are the SERVICE's words
 (`lines`), printed every time; a win rate is "N of M closed round trips"
 or a dash. No trades: no card. `drop-shadow` is banned stylesheet-wide

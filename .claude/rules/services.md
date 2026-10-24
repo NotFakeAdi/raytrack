@@ -1349,10 +1349,30 @@ GET `/admin/api/wallets/{chain}/{address}/replay?token=&stake=`
   COUNTED: unpriced buys, unpriced sells (that share stays), transfers out
   (not a sale -- the next sell's share is of the smaller bag, so the
   follower still leaves when the wallet does), sells with nothing to
-  mirror; a token still held with no usable stored price is left out WHOLE
-  with its stake. Win rate over closed copied round trips only (None with
-  none); drawdown peak to trough of the P&L line, also as a share of all
-  staked. `_lines` is the one place the basis and gaps are worded.
+  mirror (no priced buy before it in that bag) and the wallet's crumbs
+  sold after the follower already sold out (`sells_after_exit`), each
+  worded for itself. Win rate over closed copied round trips only (None
+  with none). `_lines` is the one place the basis and gaps are worded.
+- **The review's rules (each with a `test_owner_next_level_*`).**
+  - **No token is dropped for a missing price.** A bag the follower would
+    still hold with no stored price under 24h keeps its realised P&L and
+    its stake and counts at $0: P&L / Return / Worth are FLOORS (`floor`,
+    `open_floor`, `floor_cost_usd`, `lines.floor`; the tiles say "at
+    least", the by-token row `floor`). Leaving it out whole biased the
+    headline upward -- those bags are mostly dead bags nothing samples --
+    and a wallet that sold 99% of its only token got no simulation.
+  - **The drawdown says its basis** (`lines.drawdown`, the tile "Drawdown
+    at trades"): the curve is valued at copied trades and now,
+    open bags at their last fill between them, so a fall while held is
+    not seen.
+  - The market and symbol reads are CHUNKED by `wallet_ledger.MAX_TOKENS`
+    (each keeps its first 400; the newest tokens lost their price). The
+    single-wallet `wallet_ledger.ledger` still slices to the cap
+    (LIMITATION, its own fix).
+  - The chart counts what it DRAWS: `unpriced` after the `MARKERS_MAX`
+    cut (`unpriced_dropped` apart), transfers out capped at `MOVES_MAX`
+    (`moves_total`, `moves_dropped`); a clipped finer read
+    (`clipped_from`) is shaded and said on the page.
 
 ### The Pulse: the dashboard's live feed (`services/pulse.py`, 2026-10-21)
 

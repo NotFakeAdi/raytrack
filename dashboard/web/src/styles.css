@@ -5749,8 +5749,10 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
   font-variant-numeric: tabular-nums; letter-spacing: var(--ls-tight); white-space: nowrap; }
 .wr-kpi-lead .wr-v { font-size: var(--fs-num-lg); }
 /* "at least": a floor (a bag with no stored price counted at $0). */
-.wr-vrow { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--sp-1h); min-width: 0; }
-.wr-atl { font-size: var(--fs-label); font-weight: var(--fw-semibold); color: var(--warn); white-space: nowrap; }
+/* In the tile's label line (never beside the figure: it wrapped under the
+   lead tile's larger figure and knocked the row's figures off one line). */
+.wr-k > .wr-atl { margin-left: var(--sp-1h); font-weight: var(--fw-semibold); color: var(--warn);
+  white-space: nowrap; }
 .wr-v.up { color: var(--up); }
 .wr-v.down { color: var(--down); }
 .wr-b { font-size: var(--fs-xs); color: var(--muted); line-height: 1.4; }

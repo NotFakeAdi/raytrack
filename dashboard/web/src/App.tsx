@@ -217,6 +217,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
           ))}
         </div>
         <div className="nav-foot">
+          <StatusBar place="side" />
           <button className="collapse-btn icon-btn"
                   onClick={() => setCollapsed(narrow ? "0" : "1")}
                   aria-label={narrow ? "Expand sidebar" : "Collapse sidebar"}

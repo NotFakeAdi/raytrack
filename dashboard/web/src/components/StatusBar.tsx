@@ -54,7 +54,13 @@ const OVERALL_TONE: Record<string, "ok" | "warn" | "bad"> = {
   BLOCKED: "bad",
 };
 
-export default function StatusBar() {
+/** `place`: "top" -- the pills in the top bar (a phone: the sidebar is a
+ *  drawer there); "side" -- the same signals as the quiet status card at the
+ *  foot of the sidebar (owner, 2026-10-24, the references: the top bar is
+ *  search, notifications, theme and the account; status sits in the
+ *  sidebar). The stylesheet shows ONE of the two per width, so the app
+ *  never says its health twice. Same read (`/health`), same clock. */
+export default function StatusBar({ place = "top" }: { place?: "top" | "side" }) {
   const { paused, setPaused, refreshNow, speed, setSpeed, lastRefresh } =
     useRefresh();
   const h = useLive<Health>("/health", { interval: 20 });
@@ -81,7 +87,7 @@ export default function StatusBar() {
   const local = now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
   return (
-    <div className="statusbar">
+    <div className={`statusbar at-${place}`}>
       {outdated && (
         <button className="status-item status-pill warn" onClick={() => window.location.reload()}
                 title={`This tab runs ${loadedRelease}; the server is on ${d?.release}.`}>

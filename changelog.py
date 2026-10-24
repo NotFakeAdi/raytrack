@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.509",
+        "headline": "Redesign, part 2: system status moves into the sidebar; the top bar is just search, notifications, theme and your account",
+        "changed": [
+            "On a computer, system health, Live and the Status menu sit together in a small card at the bottom of the sidebar, and the top bar keeps only search, notifications, theme and your account.",
+            "On a phone, where the sidebar is a slide-out menu, the health and Live controls stay in the top bar.",
+        ],
+    },
+    {
         "version": "2026.09.25.508",
         "headline": "Redesign, part 1: clean tables, a calmer sidebar and quieter live labels on every page",
         "changed": [

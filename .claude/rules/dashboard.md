@@ -208,7 +208,13 @@ stretched to fill). Tokens: Biggest 24h moves (`TopMovers`, rows whose
 reading carried a change only). Both drawn only with two or more. A new
 chart is drawn from a read the page already makes.
 
-**The top bar is health, Live and ONE Status menu (2026-10-24).** The
+**Status lives in a sidebar card on desktop (2026-10-24, part 2).**
+`<StatusBar place="side" />` in `.nav-foot` draws the health pill, Live
+and the Status menu as one quiet card; the top bar's `place="top"` copy
+shows only at <= 900px (the drawer width), so ONE is visible at a time
+(the icon rail keeps the health dot). The redesign block sits ABOVE the
+reduced-motion guard, which must stay the stylesheet's last media block.
+Before that: **The top bar is health, Live and ONE Status menu (2026-10-24).** The
 alerting watches, the store and its latency, both clocks, the refresh
 speed and refresh-now are rows of `StatusBar`'s `status-menu` popover
 (`useAnchorPopover`), never items in the bar; only a WARNING (the Solana

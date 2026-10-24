@@ -215,9 +215,29 @@ STORED verdict DORMANT and a recorded silence that agrees (a stale DORMANT
 led "Silent 12m"); a LIMITed read is a floor ("last 20 tracked buys",
 "woke at least 3x"); no verdict row is "not assessed yet"; the 🧭 reason
 drops what the box shows (`_box_facts` -> `potential(shown=)`); a floor has no avg entry either;
-`received_card` carries the Wallet `<code>` line too. Only the tracked BUY
-card is tiered: the watch cards are not (LIMITATION), and `DETAIL` is a
-contract no renderer builds yet.
+`received_card` carries the Wallet `<code>` line too. The watch cards are
+tiered too (below).
+
+WATCH cards at those sizes: `render.watch_tier` (size_tier over `buyUsd`,
+a dormant FIRST buy lifted; a top-up never, it carries no gap) is read by
+the card AND `ai.enrich.watch_size` -- one decision. DETAIL = TOP + PANEL
+(the record moves to the box) + "Wallet" box + at $5k "Signals" + 🧭.
+`for_alert` runs ON the event loop and gained NO read: a big card's two
+reads (`repo.wallet_past`, `entry_outcomes.for_wallets`) are
+`enrich.for_big_buy`, run by `app._enrich_big` in ONE `asyncio.to_thread`
+hop per alert before the rooms; fixtures build its keys through the same
+pure `enrich.big_payload`. Alert rows are PER ROOM and `watch_event_id` is
+NULL on the 2nd room's row (ON CONFLICT DO NOTHING; `engine.returning_id`
+no longer hands SQLite's stale lastrowid), so `wallet_past` counts TOKENS
+-- never the carded token, never this wake-up (`token=`, `before=`), newest
+first on `ix_alertwallets_wallet_id`. Every watch card's foot is
+`_watch_foot`: CA, the buyer's `Wallet <code>`, meta. A vetoed record shows
+a loss, never a profit. Thin dormancy history is "Dormancy unverified",
+never refuted; its words are stored (`alert_intel.dormancy_thin`) for the
+top-up. The Activity row's gap is `prior_max_gap_sec` (`enrich.dormancy_of`,
+gaps BEFORE this silence), never `stats.max_gap_sec`, which counts it. A
+win rate is printed WITH its sample (`render._won`; EVM: its `closed`);
+"Linked N" is `found_total`, the count before the cut to five.
 
 Traps from the v3 port: `cardkit.url()` is RAW and `cardkit.link()` escapes
 the href (one escaping point -- never pre-escape a dashboard URL). A local

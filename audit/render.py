@@ -3556,23 +3556,33 @@ def _dormancy_line(intel: dict) -> str | None:
     """'💤 Silent 47d (usually 2d) · verified' -- the gap against the
     wallet's OWN rhythm, which is what makes a dormancy claim checkable:
     "silent 14 days" is enormous for one wallet and a Tuesday for another.
-    Its own confidence as ONE word (70+ verified, 40-69 likely, under 40
-    weak; the number is on the wallet page). A check that could not run says
-    so -- "unverified", with why -- and never reads as a refutation. A gap the
-    check called ordinary for this wallet (re-entry, infrequent) is not a
+    Its own confidence as ONE word -- the assessment's `verdict`, which
+    `intel.dormancy.verdict_for` wrote (verified / probable / weak /
+    contradicted): ONE vocabulary. This line used its own 70/40 cut
+    ("likely"), so the card and the dashboard said different words about
+    the same number (owner, 2026-10-21). A check that could not run -- or
+    one with too thin a history to judge (`thin_history`: fewer than its
+    MIN_GAPS past gaps, or under a week visible) -- says so, "unverified"
+    with why, and never reads as a refutation. A gap the check called
+    ordinary for this wallet ON EVIDENCE (re-entry, infrequent) is not a
     dormancy claim: it reads "· not dormant for it" under 💡, and the WHO
     line says what the evidence supports."""
     d = (intel or {}).get("dormancy") or {}
     conf = d.get("confidence")
     cls = d.get("classification")
-    if conf is None or cls == "unknown":
-        why_ = str(d.get("reason_missing") or "")
+    thin = d.get("thin_history")
+    if thin or conf is None or cls == "unknown":
+        # Thin history read "Silent 33d · not dormant for it" and the WHO
+        # turned Re-entry: missing evidence printed as a finding against a
+        # wallet the owner wants "handled with care" (2026-10-21).
+        why_ = str(thin or d.get("reason_missing") or "")
         if not why_:
             return None
         lead = "Dormancy unverified · "
         return cardkit.why("dormancy", esc(lead + cardkit.clip(
             why_.split(", so ")[0], cardkit.LINE_MAX - 3 - len(lead))))
-    word = "verified" if conf >= 70 else "likely" if conf >= 40 else "weak"
+    word = d.get("verdict")
+    word = str(word) if word and word != "unknown" else None
     if d.get("gap_sec"):
         silent = f"Silent {cardkit.dur(d['gap_sec'])}"
         median = (d.get("stats") or {}).get("median_gap_sec")
@@ -3584,7 +3594,7 @@ def _dormancy_line(intel: dict) -> str | None:
         # Refuted, and said rather than hidden -- but not under 💤: the gap
         # is ordinary FOR THIS WALLET, and the WHO line says what it is.
         return cardkit.why("reason", esc(f"{silent} · not dormant for it"))
-    return cardkit.why("dormancy", esc(f"{silent} · {word}"))
+    return cardkit.why("dormancy", esc(f"{silent} · {word}" if word else silent))
 
 
 def _conviction_line(intel: dict) -> str | None:
@@ -3693,6 +3703,390 @@ def _good_word(verdict: dict | None) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------------------
+# SIZE-TIERED WATCH CARDS (owner, 2026-10-21: "the alerts which I get on
+# telegram, the cards. They are so small. so meaning less. If a wallet aped
+# 1k, it should pop a decent alert with decent history ... if its 1k-5k, a
+# lot detailed, if its 5k+ ... detailed analysis of that alert and
+# simultaneosly use the wallet intellligence to judge if that wallet is good
+# potential wallet etc. even if it has less trading history. I want my
+# dormant wallets to be handled with care.")
+#
+# Under $1k the watch card is exactly the v3 card above. From $1k -- and
+# for ANY first buy the judge called dormant -- it is a DETAIL card: the
+# same TOP and PANEL (market and money; the record moves into the box
+# below, beside its win rate), then a "Wallet" box of what the enrichment
+# already read and the card never printed (the dormancy evidence, the
+# stored record and form, our earlier calls on it, its age), at $5k a
+# "Signals" box (its funder's stored kind, linked wallets, early in
+# winners), and ONE 🧭 line: the potential verdict
+# (`services/wallet_potential`, carried in the payload). Every row is only
+# a value that is KNOWN -- unknown is left out, never "0" -- and every row
+# is bounded before it is built (`_with_tails`), so `fit` never reaches
+# the CA.
+# ---------------------------------------------------------------------------
+
+_DORMANT_LABELS = ("dormant_7d", "dormant_10d")
+#: The card sizes that are DETAIL cards.
+DETAIL_TIERS = ("detailed", "full")
+
+
+def watch_tier(hit: dict) -> str:
+    """How much card a watch alert earns: `cardkit.size_tier`, the ONE size
+    decider, over the buy's own dollars -- unpriced or a floor is compact
+    ("at least $X" is not $X). A FIRST buy the judge labelled dormant is at
+    least "detailed" ("I want my dormant wallets to be handled with care"); a
+    top-up carries no dormancy of its own (`watch._note` has no gap -- its
+    first buy's card said it), so its size alone decides. Read by this card
+    AND by `ai.enrich.watch_size`, which pays for a big card's reads only
+    when this says so -- one decision, two readers, no second threshold."""
+    labels = hit.get("labels") or []
+    dormant = (hit.get("kind") != "dca"
+               and any(l in _DORMANT_LABELS for l in labels))
+    return cardkit.size_tier(hit.get("buyUsd"),
+                             floor=bool(hit.get("buyUsdIsFloor")),
+                             dormant=dormant)
+
+
+def _wallet_age_words(seconds) -> str | None:
+    """"33d" / "2.4y": how long a wallet has existed, in the unit a person
+    would say (a year and up in years)."""
+    if seconds is None or seconds < 0:
+        return None
+    if seconds >= 365 * 86400:
+        y = seconds / (365 * 86400)
+        return f"{y:.0f}y" if y >= 10 else f"{y:.1f}y".replace(".0y", "y")
+    return cardkit.dur(seconds)
+
+
+def _age_row(hit: dict) -> str | None:
+    """`Age 2.4y · 412 txs`: since its first transaction, at this buy, with
+    the count it had. Both are FLOORS unless the history walk reached the
+    wallet's first transaction (`txCountExact` True): a capped walk's
+    `firstTxTs` is only the oldest one seen, so the age is "at least" and
+    so is the count. None when the history was not read (unknown is not
+    new)."""
+    first, ts = hit.get("firstTxTs"), hit.get("ts")
+    if hit.get("historyUnknown") or not first or not ts:
+        return None
+    age = _wallet_age_words(int(ts) - int(first))
+    if not age:
+        return None
+    exact = hit.get("txCountExact") is True
+    n = hit.get("txCount")
+    txs = None
+    if isinstance(n, (int, float)) and n > 0:
+        txs = (f"{int(n):,} tx{'' if n == 1 else 's'}"
+               if exact else f"{int(n):,}+ txs")
+    return _with_tails(cardkit.row("Age", esc(age if exact
+                                              else f"at least {age}")),
+                       esc(txs) if txs else None)
+
+
+def _activity_row(hit: dict, intel: dict, dormancy_shown: bool) -> str | None:
+    """A dormant buyer's lead row (spec 5, "handled with care").
+
+    A top-up says where its dormancy is -- its FIRST buy's card -- and never
+    re-derives one (`watch._note` carries no gap). A first buy says what the
+    top line does not: the times RayTrack saw it wake before (`past`,
+    DISTINCT watch events, never rooms), its longest earlier quiet and how
+    many active sessions its history shows. When the top line is NOT the
+    dormancy line (a DO NOT FOLLOW or a scam flag took it), this row
+    carries the gap, its usual and the check's own word instead. Nothing
+    here comes from `trades_in_gap`: it counts RECORDED trades only, and
+    "no trades during the gap" is not a thing the store can say."""
+    if hit.get("kind") == "dca":
+        return cardkit.row("Activity", "top-up",
+                           "dormancy: see its first alert")
+    d = intel.get("dormancy") or {}
+    st = d.get("stats") or {}
+    past = intel.get("past") or {}
+    if not dormancy_shown and d.get("gap_sec"):
+        word = d.get("verdict")
+        word = ("unverified" if d.get("thin_history") or not word
+                or word == "unknown" else str(word))
+        usual = st.get("median_gap_sec")
+        return _with_tails(
+            cardkit.row("Activity", f"silent {esc(cardkit.dur(d['gap_sec']))}"),
+            f"usually {esc(cardkit.dur(usual))}" if usual else None,
+            esc(word))
+    woke = int(past.get("wakeups") or 0)
+    sessions = st.get("episodes")
+    # The longest gap BEFORE this silence (`dormancy.longest_before`), never
+    # `stats.max_gap_sec`: that counts the current one, and "💤 Silent 41d
+    # · verified" over "longest gap 40d" told the reader it had been this
+    # quiet before (the review, 2026-10-21).
+    longest = d.get("prior_max_gap_sec")
+    gap = (f"longest earlier gap {esc(cardkit.dur(longest))}" if longest
+           else None)
+    seen = (f"{int(sessions)} active spell{'' if sessions == 1 else 's'} seen"
+            if sessions else None)
+    if woke > 0:
+        # Our own alerts whose check said DORMANT (`repo.wallet_past`): the
+        # times RayTrack saw it wake, never the times it was carded in rooms.
+        last = past.get("last_wakeup_at")
+        return _with_tails(
+            cardkit.row("Activity", f"woke {woke}x before"),
+            f"last {esc(cardkit.day(last))}" if last else None, gap)
+    if longest:
+        return _with_tails(cardkit.row("Activity", gap), seen)
+    if seen:
+        return cardkit.row("Activity", seen)
+    return None
+
+
+def _detail_record_row(hit: dict, v: dict) -> str | None:
+    """The wallet's record on a DETAIL card: the STORED verdict's realised
+    with the word its coverage earns (`_pnl_verified`, as the panel's row)
+    and its lifetime win rate WITH its sample; for any verdict, not only a
+    good one -- the 🧭 line beneath names what it adds up to. With no stored
+    figure, the 30-day record the judge read (GMGN on Solana, chain-built
+    on EVM), labelled as that -- never merged into ours. A record read that
+    failed (`statsKnown` False) prints nothing: a failed lookup is not a
+    finding.
+
+    A vetoed record (a DO NOT FOLLOW finding, or POOR) shows a LOSS but
+    never a profit: "+$42.6k verified" under "⛔ Do not follow" reads like
+    an endorsement -- the compact card's own rule (`_record_row`), kept on
+    the bigger card. The 🧭 line says why it is poor."""
+    vetoed = _follow_finding(v) or "POOR" in (v.get("concerns") or [])
+
+    def endorses(x) -> bool:
+        try:
+            return vetoed and float(x) > 0
+        except (TypeError, ValueError):
+            return False
+    amt = cardkit.usd_signed(v.get("realised_usd"))
+    if amt is not None and endorses(v.get("realised_usd")):
+        return None
+    if amt is not None:
+        if _pnl_verified(v):
+            row = cardkit.row("Record", amt, qualifier="verified")
+            cover = None
+        else:
+            row = cardkit.row("Record", amt)
+            cover = _PNL_COVER_SHORT.get(v.get("coverage_mode") or "",
+                                         "coverage not recorded")
+            if v.get("realised_state") != "measured":
+                cover += ", some sells unpriced"
+        win = _won(v.get("win_rate_pct"), v.get("graded_positions"))
+        return _with_tails(row, win, esc(cover) if cover else None)
+    if hit.get("kind") == "dca":
+        return None
+    g = hit.get("gmgn") or {}
+    if not g or g.get("statsKnown") is False:
+        return None
+    amt = cardkit.usd_signed(g.get("realisedUsd"))
+    if amt is None or endorses(g.get("realisedUsd")):
+        return None
+    on_solana = chains.chain_for(hit.get("mint") or hit.get("owner"),
+                                 hit.get("chain")) == "solana"
+    # The rate's OWN sample: a chain-built record (`evm_record`) is wins over
+    # its CLOSED trades, while `tokens` counts the open ones too -- "62% of
+    # 22 won" was 5 of 8 closed (the review, 2026-10-21). GMGN's rate is
+    # over its tokens, so `tokens` stays its sample.
+    win = _won(g.get("winRate"), g.get("closed") if g.get("closed")
+               is not None else g.get("tokens"))
+    return _with_tails(cardkit.row("Record", amt, qualifier="in 30d"),
+                       "GMGN" if on_solana else "chain-built", win)
+
+
+_FORM_WORDS = ("STRONG", "GOOD", "FLAT", "WEAK", "QUIET")
+
+
+def _won(rate, n) -> str | None:
+    """"62% of 13 won": a win rate WITH its sample, or nothing. There is no
+    bare "62% won" fallback: one row under "Record ... 58% of 31 won" it
+    read as a second lifetime rate with no sample (the review, 2026-10-21),
+    so a row too narrow for the sample drops the rate whole."""
+    try:
+        return (f"{float(rate):.0f}% of {int(n)} won"
+                if rate is not None and n else None)
+    except (TypeError, ValueError):
+        return None
+
+
+def _form_row(v: dict) -> str | None:
+    """`Form strong in 90d · 62% of 13 won · lifetime proven`: the recent
+    form, ITS 90-day rate beside it (after the lifetime word it read as a
+    lifetime rate -- the review), then the lifetime ladder, because either
+    alone misleads (a proven wallet in a bad quarter, a promising one in a
+    hot streak). Only stored words; an unread form says nothing."""
+    rf, lq = v.get("recent_form"), v.get("lifetime_quality")
+    life = (f"lifetime {str(lq).lower().replace('_', ' ')}" if lq else None)
+    if rf in _FORM_WORDS:
+        win = _won(v.get("win_rate_90d_pct"), v.get("graded_90d"))
+        return _with_tails(cardkit.row("Form", f"{rf.lower()} in 90d"),
+                           win, esc(life) if life else None)
+    if life:
+        return cardkit.row("Form", esc(life))
+    return None
+
+
+def _calls_row(intel: dict) -> str | None:
+    """Our calls on this wallet. Its TRACKED entries when it has any
+    (`calls_line` from `services/wallet_potential`, riding in the payload:
+    "12 tracked buys · 5 reached 2x · median peak 1.8x"); else the tokens
+    we ALERTED it on before (`past`, one per token, never per room) and how
+    each ran after -- the best SAMPLED reading, so "hit 2x" is what a sample
+    saw, out of the MEASURED ones. Unmeasured is said, never counted as a
+    miss; none before is left unsaid (alerts are a record of ours, not its
+    life)."""
+    line = intel.get("calls_line")
+    if line:
+        parts = [p for p in str(line).split(" · ") if p]
+        return _with_tails(cardkit.row("Calls", esc(parts[0])),
+                           *[esc(p) for p in parts[1:]])
+    past = intel.get("past") or {}
+    n = int(past.get("events") or 0)
+    if n < 1:
+        return None
+    value = f"alerted on {n} token{'' if n == 1 else 's'}"
+    measured = int(past.get("measured") or 0)
+    if not measured:
+        return _with_tails(cardkit.row("Calls", value), "not measured yet")
+    hits = int(past.get("hit_2x") or 0)
+    best = past.get("best_pct")
+    return _with_tails(cardkit.row("Calls", value),
+                       f"{hits} hit 2x" if measured == n
+                       else f"{hits} of {measured} hit 2x",
+                       f"best {esc(cardkit.move(best))}" if best is not None
+                       else None)
+
+
+def _wallet_section(hit: dict, intel: dict, dormancy_shown: bool) -> str | None:
+    """The DETAIL card's "Wallet" box: at most five KNOWN rows, the
+    dormancy first for a dormant buyer (spec 5) and the age first for a
+    fresh one, then the record, the form, our calls, and the age."""
+    v = intel.get("verdict") or {}
+    labels = hit.get("labels") or []
+    lead = []
+    if any(l in _DORMANT_LABELS for l in labels):
+        lead.append(_activity_row(hit, intel, dormancy_shown))
+    fresh_first = "fresh" in labels
+    if fresh_first:
+        lead.append(_age_row(hit))
+    return cardkit.detail_section(
+        "Wallet", *lead, _detail_record_row(hit, v), _form_row(v),
+        _calls_row(intel), None if fresh_first else _age_row(hit))
+
+
+#: A funder's STORED kind (`intel/funder_kind`) in a card's words. UNREAD
+#: and an unclassified funder (None) are not said: not known is not a kind.
+_FUNDER_WORDS = {"WALLET": "a wallet", "EXCHANGE": "an exchange",
+                 "DISTRIBUTOR": "a distributor", "PROGRAM": "a program",
+                 "CROWD": "a mass funder"}
+
+
+#: How many related wallets `intel.connections.for_wallet` hands a card (its
+#: `limit`); render.py may not import intel, so the number travels here.
+_LINKED_SHOWN = 5
+
+
+def _signals_section(intel: dict) -> str | None:
+    """The FULL card's "Signals" box ($5k+): who funded it (its first
+    funder's stored kind, from the connections the L3 path already read),
+    the wallets it is linked to (possible / likely / strong -- never "same
+    owner"), and the excavated winners it was early in. Each only when
+    stored; none known, no box."""
+    conn = intel.get("connections") or {}
+    rows = []
+    f = conn.get("funder") or {}
+    kind = _FUNDER_WORDS.get(f.get("kind") or "")
+    if kind and f.get("address"):
+        rows.append(cardkit.row("Funded", f"by {kind}",
+                                esc(cardkit.short(f["address"]))))
+    related = conn.get("related") or []
+    if related:
+        # The count from BEFORE `for_wallet` cut its list to five
+        # (`found_total`): "Linked 5 wallets" off the five rows it was
+        # handed was a floor said as a total (the review, 2026-10-21). An
+        # answer without it is a floor once the list is full: "5+".
+        total = conn.get("found_total")
+        if isinstance(total, int) and total >= len(related):
+            value = f"{total} wallet{'' if total == 1 else 's'}"
+            strong = int(conn.get("strong_total") or 0)
+        else:
+            n = len(related)
+            full = n >= _LINKED_SHOWN
+            value = (f"{n}+ wallets" if full
+                     else f"{n} wallet{'' if n == 1 else 's'}")
+            # Over a cut list a strong count is a floor too: unsaid.
+            strong = 0 if full else sum(1 for r in related
+                                        if r.get("level") == "strong")
+        rows.append(_with_tails(cardkit.row("Linked", value),
+                                f"{strong} strong" if strong else None))
+    early = int((intel.get("past") or {}).get("early_winners") or 0)
+    if early > 0:
+        rows.append(cardkit.row("Early", f"buyer in {early} winner"
+                                         f"{'' if early == 1 else 's'}"))
+    return cardkit.detail_section("Signals", *rows)
+
+
+def _potential_line(intel: dict, said: str = "") -> str | None:
+    """The ONE 🧭 line: the potential verdict the enrichment computed
+    (`services/wallet_potential.potential`, pure, from stored rows only),
+    its reason's parts kept only while the line fits a phone line -- less
+    any part the boxes above (`said`, their visible text) already print.
+    None when it was not computed (no store, or the verdict read failed)."""
+    p = intel.get("potential") or {}
+    reason = p.get("reason")
+    if reason and said:
+        # The box above already printed it: "+$42.6k realised" under
+        # "Record +$42.6k verified" is the same fact twice, and the line has
+        # room for one more -- "proven before it went quiet".
+        reason = " · ".join(x for x in str(reason).split(" · ")
+                            if x and not _already_said(x, said)) or None
+    return cardkit.verdict_line(p.get("word"), reason,
+                                limit=cardkit.LINE_MAX)
+
+
+def _already_said(part: str, said: str) -> bool:
+    """Is this reason part on the card already -- a phrase of two or more
+    words verbatim (any case: "early buyer in 2 winners" under "Early
+    buyer in 2 winners"), or its money figure ("+$42.6k realised" beside a
+    Record row of +$42.6k)? A single word ("consistent") is a label, not a
+    fact restated, and stays."""
+    if " " in part.strip() and part.lower() in said.lower():
+        return True
+    lead = part.split(" ", 1)[0]
+    return lead[:1] in ("+", "−", "$") and "$" in lead and lead in said
+
+
+def _watch_foot(hit: dict, addr: str | None) -> list:
+    """Every watch card's FOOT: the CA whole, the BUYER whole, the meta.
+
+    The buyer's `Wallet <code>{full}</code>` line (owner, 2026-10-21, on a
+    watch card: "Cant even copy buyers address but only meme ca"): the 📋
+    Copy wallet button's `copy_text` does nothing on some Telegram clients,
+    while a <code> line copies on every one -- the CA always did. The button
+    stays; this is the copy that always works. `cardkit.violations` lets
+    exactly this one foot line ride outside the line and character budgets
+    (`_foot_wallet`), and S7 checks it is the buyer's."""
+    return [cardkit.ca(hit.get("mint")), cardkit.wallet_line(addr),
+            _watch_meta(hit)]
+
+
+def _detail_card(head_html: str, top: list, rows: list, hit: dict,
+                 intel: dict, tier: str, addr: str | None,
+                 dormancy_shown: bool, name: str) -> str:
+    """A DETAIL watch card (owner, 2026-10-21): the TOP and PANEL the
+    compact card has, the "Wallet" box, at $5k+ the "Signals" box, the ONE
+    🧭 potential line, the FOOT. Every box is bounded before it is built
+    (`detail_section`, `_with_tails`) and `cardkit.card` sheds the last box
+    whole before `fit` could reach the CA."""
+    sections = [_wallet_section(hit, intel, dormancy_shown)]
+    if tier == "full":
+        sections.append(_signals_section(intel))
+    sections = [s for s in sections if s]
+    said = cardkit.visible("\n".join([*sections, *rows]))
+    return cardkit.card(
+        head_html, top=top, panel_html=cardkit.panel(*rows),
+        sections=sections,
+        verdict_html=_potential_line(intel, said),
+        foot=_watch_foot(hit, addr), budget=cardkit.DETAIL, name=name)
+
+
 def watch_alert(hit: dict) -> str:
     """One buyer, worth interrupting a group for (CARD SYSTEM v3, above):
     the buy and its size, who bought, the one reason this buy passed the
@@ -3715,22 +4109,30 @@ def watch_alert(hit: dict) -> str:
     shown = read["kind"] in ("exact", "floor")
     phrase = cardkit.subject(badges=tiers, verdict_word=_good_word(verdict),
                              money_shown=shown)
+    # How much card this buy earns (owner, 2026-10-21): under $1k the v3
+    # card exactly; $1k+ or a dormant first buy, a DETAIL card -- whose
+    # record moves into its "Wallet" box beside its win rate.
+    tier = watch_tier(hit)
+    detail = tier in DETAIL_TIERS
     rows = _trim_rows(
         [*(("mc" if i == 0 else "liq", r)
            for i, r in enumerate(_market_rows(hit))),
          ("got", _got_row(hit)), ("sent", _sent_row(hit)),
          ("worth", _worth_row(hit, read)),
-         ("record", _record_row(verdict))],
+         ("record", None if detail else _record_row(verdict))],
         ("liq", "record"))
+    head = cardkit.head("buy", _buy_figure(hit), chain=chain,
+                        mint=hit.get("mint"), symbol=hit.get("symbol"))
+    why_line = _why_line(hit, intel, verdict)
+    top = [cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
+                       phrase=phrase, money_shown=shown), why_line]
+    if detail:
+        shown_dormancy = bool(why_line) and why_line == _dormancy_line(intel)
+        return _detail_card(head, top, rows, hit, intel, tier, addr,
+                            shown_dormancy, "watch_alert")
     return cardkit.card(
-        cardkit.head("buy", _buy_figure(hit), chain=chain,
-                     mint=hit.get("mint"), symbol=hit.get("symbol")),
-        top=[cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
-                         phrase=phrase, money_shown=shown),
-             _why_line(hit, intel, verdict)],
-        panel_html=cardkit.panel(*rows),
-        foot=[cardkit.ca(hit.get("mint")), _watch_meta(hit)],
-        budget=cardkit.ALERT, name="watch_alert")
+        head, top=top, panel_html=cardkit.panel(*rows),
+        foot=_watch_foot(hit, addr), budget=cardkit.ALERT, name="watch_alert")
 
 
 def _holds_row(hit: dict, intel: dict) -> tuple[str | None, bool]:
@@ -3815,21 +4217,28 @@ def watch_dca(hit: dict) -> str:
     holds, shown = _holds_row(hit, intel)
     phrase = cardkit.subject(badges=tiers, verdict_word=_good_word(verdict),
                              money_shown=shown)
+    # A top-up's size alone decides its card (`watch_tier`: it carries no
+    # dormancy of its own -- its first buy's card said it).
+    tier = watch_tier(hit)
+    detail = tier in DETAIL_TIERS
     rows = _trim_rows(
         [*(("mc" if i == 0 else "liq", r)
            for i, r in enumerate(_market_rows(hit))),
          ("got", _got_row(hit)), ("sent", _sent_row(hit)), ("holds", holds),
-         ("buys", _buys_row(hit, intel)), ("record", _record_row(verdict))],
+         ("buys", _buys_row(hit, intel)),
+         ("record", None if detail else _record_row(verdict))],
         ("liq", "record", "buys"))
+    head = cardkit.head("add", _buy_figure(hit), chain=chain,
+                        mint=hit.get("mint"), symbol=hit.get("symbol"))
+    top = [cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
+                       phrase=phrase, money_shown=shown),
+           _why_line(hit, intel, verdict, conviction=True)]
+    if detail:
+        return _detail_card(head, top, rows, hit, intel, tier, addr, False,
+                            "watch_dca")
     return cardkit.card(
-        cardkit.head("add", _buy_figure(hit), chain=chain,
-                     mint=hit.get("mint"), symbol=hit.get("symbol")),
-        top=[cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
-                         phrase=phrase, money_shown=shown),
-             _why_line(hit, intel, verdict, conviction=True)],
-        panel_html=cardkit.panel(*rows),
-        foot=[cardkit.ca(hit.get("mint")), _watch_meta(hit)],
-        budget=cardkit.ALERT, name="watch_dca")
+        head, top=top, panel_html=cardkit.panel(*rows),
+        foot=_watch_foot(hit, addr), budget=cardkit.ALERT, name="watch_dca")
 
 
 def alert_card(hit: dict) -> str:
@@ -4644,8 +5053,11 @@ def _reclassify(tiers: list[str], intel: dict) -> list[str]:
     head = d.get("headline")
     # Nothing to do when the check agrees, or when it could not run at all --
     # an unverified gap keeps the badge the judge gave it rather than being
-    # downgraded by an absence of evidence.
-    if not head or d.get("classification") in (None, "dormant", "unknown"):
+    # downgraded by an absence of evidence. A THIN history is that absence
+    # too (owner, 2026-10-21): too few past gaps to know its rhythm is not a
+    # rhythm that makes this gap ordinary, so the WHO stays "Dormant".
+    if not head or d.get("thin_history") \
+            or d.get("classification") in (None, "dormant", "unknown"):
         return tiers
     swapped = [head if t.upper() in _DORMANT_BADGES else t for t in tiers]
     return swapped or [head]

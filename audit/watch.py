@@ -2850,6 +2850,11 @@ async def judge_base(client, leg: dict, entry: dict) -> dict | None:
                 "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
                 "dormantGapSec": gap, "wokeSec": woke,
                 "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
+                # Whether the history walk reached the wallet's FIRST
+                # transaction: without it `firstTxTs` is only the oldest one
+                # SEEN, and a big buy's card says "Age at least 1.9y", never
+                # an age the walk did not reach (owner, 2026-10-21).
+                "txCountExact": w.get("txCountExact"),
                 # Carried so the dormancy assessment can tell "we read the history
                 # and it was quiet" from "we could not read the history". Without
                 # it an unreadable wallet looks like a silent one, which is the
@@ -3386,6 +3391,11 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 "firstTxTs": w.get("firstTxTs"), "lastTxTs": w.get("lastTxTs"),
                 "dormantGapSec": gap, "wokeSec": woke,
                 "txCount": w.get("txCount"), "recentTs": w.get("recentTs"),
+                # Whether the history walk reached the wallet's FIRST
+                # transaction: without it `firstTxTs` is only the oldest one
+                # SEEN, and a big buy's card says "Age at least 1.9y", never
+                # an age the walk did not reach (owner, 2026-10-21).
+                "txCountExact": w.get("txCountExact"),
                 # Carried so the dormancy assessment can tell "we read the history
                 # and it was quiet" from "we could not read the history". Without
                 # it an unreadable wallet looks like a silent one, which is the

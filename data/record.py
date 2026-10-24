@@ -113,10 +113,10 @@ def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
         "inputs_used,inputs_missing,aggregate,feature_version,computed_at,"
         "dormancy_confidence,dormancy_class,dormancy_verdict,gap_sec,"
         "gap_median_sec,gap_max_sec,gap_ratio,active_days_90d,trades_in_gap,"
-        "conviction_score,conviction_class,position_before_usd,"
+        "dormancy_thin,conviction_score,conviction_class,position_before_usd,"
         "position_after_usd,position_change_pct,position_buys,position_sells,"
         "position_vs_cost_pct) "
-        "VALUES(" + ",".join("?" * 51) + ") "
+        "VALUES(" + ",".join("?" * 52) + ") "
         "ON CONFLICT (chain,alert_id) DO NOTHING",
         (alert_id, chain,
          norm_address(chain, hit.get("mint") or ""),
@@ -151,6 +151,7 @@ def alert_intel(alert_id: int, hit: dict, intel: dict) -> None:
          dstats.get("median_gap_sec"), dstats.get("max_gap_sec"),
          dorm.get("ratio"), dstats.get("active_days_90d"),
          dorm.get("trades_in_gap"),
+         dorm.get("thin_history") or None,
          conv.get("score"), conv.get("classification"),
          cm.get("previous_position_usd"), cm.get("position_usd"),
          cm.get("position_change_pct"), cm.get("buys"), cm.get("sells"),

@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.497",
+        "headline": "Watch cards grow with the buy: bigger buys get the wallet's record, signals and a verdict; dormant wallets handled with care; the buyer's address is tap-to-copy",
+        "added": [
+            "Watch alerts are size-tiered like tracked alerts: from $1k a Wallet box (its record with the win-rate sample, 90-day form, our tracked calls) and a verdict line; from $5k a Signals box too (funder, links, earlier winners).",
+            "A dormant wallet's first buy always gets at least the detailed card, whatever its size.",
+            "Every watch card ends with the buyer's full address as a tap-to-copy line under the token's CA.",
+        ],
+        "fixed": [
+            "Dormancy the bot cannot verify from thin history now reads \"Dormancy unverified\", never refuted, and a top-up keeps the first card's wording.",
+            "A wallet with no assessment says \"not assessed yet\", not \"no record\", since the card shows records beside it.",
+            "Past calls count tokens, not rooms, and never the token being alerted.",
+        ],
+    },
+    {
         "version": "2026.09.25.496",
         "headline": "Bigger tracked-wallet cards by buy size, the Pulse live feed, and accurate figures",
         "fixed": [

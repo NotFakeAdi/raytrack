@@ -296,6 +296,12 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallet_checkups", "ADD COLUMN stretches JSON_"),
     # A busy pair's rebuild left to the worker (schema comment on positions).
     ("positions", "ADD COLUMN rebuild_due INT_"),
+    # Why a first buy's dormancy check could not judge it (`assess`'s
+    # thin_history words), so its top-up keeps the WHO the first card kept
+    # (owner, 2026-10-21: dormant wallets "handled with care"). A NULL
+    # ratio beside a re_entry says the few-gaps branch; only this says the
+    # span branch (under a week visible), which stores a ratio.
+    ("alert_intel", "ADD COLUMN dormancy_thin TEXT_"),
 ]
 
 

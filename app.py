@@ -3024,7 +3024,7 @@ async def followup_worker() -> None:
                 # which is the drift §33 names -- and the sweep is the path
                 # that sends a top-up from a wallet that added twice and
                 # stopped, so it was the half most likely to be seen.
-                extra = _enrich(note)
+                extra = await _enrich_big(note, _enrich(note))
                 for chat_id in watch.chats_for(note["mint"]):
                     # One place decides which card a hit gets and how it is
                     # sent, recorded and counted, so the sweep and the live
@@ -3288,6 +3288,26 @@ def _enrich(hit: dict) -> dict:
         return {}
 
 
+async def _enrich_big(hit: dict, extra: dict) -> dict:
+    """A DETAILED or FULL watch card's reads (owner, 2026-10-21: "if its
+    1k-5k, a lot detailed, if its 5k+ ... detailed analysis"): the wallet's
+    past, its tracked calls and the potential verdict (`ai.enrich.
+    for_big_buy`, two indexed LIMITed reads), in ONE thread hop per alert
+    -- never on the event loop (2026-10-21's outage was store work there)
+    and never per room. A compact card is no hop and no read: the size is
+    `enrich.watch_size`, the decider the card itself reads. Wrapped like
+    `_enrich`: a failure leaves the card as the enrichment had it."""
+    try:
+        from ai import enrich as ai_enrich
+        if ai_enrich.watch_size(hit) not in ai_enrich.BIG_SIZES:
+            return extra
+        got = await asyncio.to_thread(ai_enrich.for_big_buy, hit, extra)
+    except Exception as e:
+        print("[enrich big]", type(e).__name__, str(e)[:100])
+        return extra
+    return {**extra, **got} if got else extra
+
+
 # What a Base swap was paid in, priced. WETH and the two stables cover very
 # nearly every pool on the chain, and one lookup each serves every pool that
 # quotes in them.
@@ -3421,7 +3441,7 @@ async def base_sweep() -> None:
     for leg, hit in hits:
         if not hit:
             continue
-        extra = _enrich(hit)
+        extra = await _enrich_big(hit, _enrich(hit))
         for chat_id in watch.chats_for(leg["mint"]):
             # Per room, never raising: a render failure here used to drop
             # every later hit and room, their wallets already marked alerted.
@@ -3478,7 +3498,7 @@ async def watch_buys(tx: dict) -> None:
         # Optional enrichment, computed once for the wallet rather than per
         # room. Everything above this line already decided the alert; nothing
         # below it can stop the card going out.
-        extra = _enrich(hit)
+        extra = await _enrich_big(hit, _enrich(hit))
         for chat_id in watch.chats_for(leg["mint"]):
             # Per room: a card that will not render for one room used to
             # skip every room after it. Decided and not delivered is counted

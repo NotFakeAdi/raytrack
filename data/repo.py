@@ -1097,10 +1097,16 @@ def alert_dormancy_for(chain, token, wallet) -> dict | None:
     `norm_address` by `record.alert_intel`), so no join is needed and
     `ix_intel_wallet` answers it. Rows without an assessment (a top-up's,
     since it is no longer assessed) are skipped; an 'unknown' one is kept,
-    so an unreadable newer check is never overruled by an older verdict."""
+    so an unreadable newer check is never overruled by an older verdict.
+    `dormancy_thin` rides along: the first check's thin-history words (too
+    few past gaps, OR under a week visible -- that branch stores a ratio),
+    which a top-up must not read as a refutation (`ai.enrich`, 2c); rows
+    written before the column read NULL, and a NULL `gap_ratio` beside a
+    re_entry still says the few-gaps branch for them."""
     row = engine.one(
-        "SELECT dormancy_class, dormancy_confidence, dormancy_verdict, gap_sec "
-        "FROM alert_intel WHERE chain=? AND wallet=? AND token=? "
+        "SELECT dormancy_class, dormancy_confidence, dormancy_verdict, gap_sec, "
+        "gap_ratio, dormancy_thin FROM alert_intel WHERE chain=? AND wallet=? "
+        "AND token=? "
         "AND dormancy_class IS NOT NULL "
         "ORDER BY alert_id DESC LIMIT 1",
         (chain, norm_address(chain, wallet), norm_address(chain, token)))
@@ -1575,6 +1581,106 @@ def recent_signals(chain: str, *, wallet: str | None = None,
         f"LEFT JOIN alert_intel i ON i.alert_id=a.id AND i.chain=a.chain "
         f"WHERE {' AND '.join(where)} "
         f"ORDER BY a.triggered_at DESC LIMIT ?", (*args, limit))
+
+
+#: How many of a wallet's newest alert ROWS `wallet_past` folds. Rows are
+#: PER ROOM (one buy carded in three rooms is three rows), so this bounds the
+#: read, not the tokens it finds -- a busy wallet's count is "at least".
+WALLET_PAST_ROWS = 60
+
+
+@safe(None)
+def wallet_past(chain: str, wallet: str, *, token: str | None = None,
+                before: int | None = None,
+                limit: int = WALLET_PAST_ROWS) -> dict | None:
+    """What RayTrack has already SEEN this wallet do, for a big or dormant
+    buy's card (owner, 2026-10-21: "detailed analysis of that alert and
+    simultaneosly use the wallet intellligence to judge if that wallet is
+    good potential wallet etc. even if it has less trading history"), in
+    ONE round trip:
+
+      events / measured / hit_2x / best_pct -- the TOKENS it was alerted
+          on before, and how each ran after (`peak_roi_pct`, the best
+          SAMPLED horizon -- "at least"). Counted per token, never per row:
+          rows are PER ROOM, and a watch event's id is not on every room's
+          row (`record_watch_event` is ON CONFLICT DO NOTHING, so the
+          second room's INSERT hands back no id -- `engine.returning_id`
+          says None on both backends now; SQLite's was a stale one), so
+          grouping by it counted one buy carded in three rooms as three;
+      wakeups / last_wakeup_at -- the tokens whose first-buy dormancy
+          check said DORMANT: the times it woke before. A check that refuted
+          the gap (re-entry, infrequent) or could not judge it is not a
+          wake-up -- counting every checked event would say "woke 5x" of a
+          wallet whose quiet spells were ordinary for it;
+      early_winners -- excavated winners it was an early buyer of
+          (`winner_buyers` on a watch that reached a milestone -- the same
+          rule `wallet_import.propose_from_winners` counts).
+
+    EARLIER means earlier than THIS wake-up, and never this token: `token`
+    (the hit's mint) is left out, and so is every alert triggered at or
+    after `before` (the hit's `ts - wokeSec`). Being read before the rooms
+    is not enough (the review, 2026-10-21): a top-up's own token already
+    has its first-buy alert row, so a $2.6k top-up read "alerted on 1 token
+    · best ▲ 35%" of the very token it was adding to, still running; and a
+    transaction with two watched legs read the FIRST leg's fresh alert as
+    "woke 1x before" for the same wake-up.
+
+    Bounded where the scan stops: `ix_alertwallets_wallet_id` (chain,
+    wallet, alert_id) walked newest-first -- ids rise with time -- so the
+    LIMIT ends the read. ORDER BY `a.triggered_at` joined and sorted every
+    one of a busy wallet's rows (one per room) under the store lock before
+    the cut: the 2026-10-21 `for_wallets` outage, smaller. `alert_intel`
+    by its (chain, alert_id) key, `ix_winbuy_wallet`. None when the read
+    failed -- a failed read is not "never alerted"."""
+    w = norm_address(chain, wallet)
+    cut, args = "", [chain, w, chain, w]
+    if token:
+        cut += "            AND a.token <> ? "
+        args.append(norm_address(chain, token))
+    if before:
+        cut += "            AND a.triggered_at < ? "
+        args.append(int(before))
+    args.append(int(limit))
+    row = engine.one(
+        "SELECT COUNT(*) AS events, "
+        "SUM(CASE WHEN q.peak IS NOT NULL THEN 1 ELSE 0 END) AS measured, "
+        "SUM(CASE WHEN q.peak >= 100 THEN 1 ELSE 0 END) AS hit_2x, "
+        "MAX(q.peak) AS best_pct, SUM(q.woke) AS wakeups, "
+        "MAX(CASE WHEN q.woke = 1 THEN q.at END) AS last_wakeup_at, "
+        "(SELECT COUNT(DISTINCT b.token) FROM winner_buyers b "
+        " JOIN token_watches t ON t.chain = b.chain AND t.token = b.token "
+        " WHERE b.chain = ? AND b.wallet = ? AND t.milestone IS NOT NULL) "
+        "AS early_winners "
+        "FROM (SELECT r.token AS tok, "
+        "      MAX(r.peak_roi_pct) AS peak, "
+        "      MAX(CASE WHEN i.dormancy_class = 'dormant' "
+        "          THEN r.triggered_at END) AS at, "
+        "      MAX(CASE WHEN i.dormancy_class = 'dormant' THEN 1 ELSE 0 END) "
+        "      AS woke "
+        "      FROM (SELECT a.id, a.chain, a.token, a.peak_roi_pct, "
+        "            a.triggered_at FROM alert_wallets aw "
+        "            JOIN alerts a ON a.id = aw.alert_id "
+        "            AND a.chain = aw.chain "
+        "            WHERE aw.chain = ? AND aw.wallet = ? " + cut +
+        "            ORDER BY aw.alert_id DESC LIMIT ?) r "
+        "      LEFT JOIN alert_intel i ON i.alert_id = r.id "
+        "      AND i.chain = r.chain "
+        "      GROUP BY r.token) q",
+        tuple(args))
+    if row is None:
+        return None
+
+    def n(k):
+        return int(row.get(k) or 0)
+    best = row.get("best_pct")
+    return {"events": n("events"), "measured": n("measured"),
+            "hit_2x": n("hit_2x"),
+            "best_pct": float(best) if best is not None else None,
+            "wakeups": n("wakeups"),
+            "last_wakeup_at": (int(row["last_wakeup_at"])
+                               if row.get("last_wakeup_at") is not None
+                               else None),
+            "early_winners": n("early_winners")}
 
 
 @safe([])

@@ -83747,7 +83747,9 @@ def test_redesign_good_wallets_is_four_figures_and_row_cards_that_fit():
     check("the median counts MEASURED windows only; none is a dash with why, never 0%",
           ('recs.filter((x) => x?.state === "measured" && x.win_rate != null)' in figs,
            'value={mid == null ? "—" : `${mid.toFixed(0)}%`}' in figs,
-           "no wallet here has enough completed trades yet" in figs,
+           # CHANGED (QA, 2026-10-24): none measured says the records' own
+           # shared reason ("seen for 20 days, not 30"), never a guess.
+           "`${H} · ${noneWhy}`" in figs,
            '" on this page"' in figs, "list.record_error" in figs, '"0%"' in figs),
           (True, True, True, True, True, False))
     check("the row card: avatar, the big window figure with the other two beneath, "

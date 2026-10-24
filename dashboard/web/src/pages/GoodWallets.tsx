@@ -174,6 +174,12 @@ function RosterFigures({ live, list, horizon }: {
   const rates = recs.filter((x) => x?.state === "measured" && x.win_rate != null).map((x) => x!.win_rate!);
   const mid = median(rates);
   const whole = !!list && rows.length >= list.total;
+  // Why NOTHING is measured, in the server's own words when every row shares
+  // one reason (QA, 2026-10-24: the tile said "not enough completed trades"
+  // while each record said "seen for 20 days, not 30" -- a different fact).
+  const whys = [...new Set(recs.map((x) => x?.why).filter((w): w is string => !!w))];
+  const noneWhy = whys.length === 1 ? whys[0]
+    : "none has a measured record in this window yet; each row's dash says why";
   const tracked = d && d.good != null && d.not_tracked != null ? d.good - d.not_tracked : null;
   return (
     <>
@@ -205,7 +211,7 @@ function RosterFigures({ live, list, horizon }: {
                        : list.record_error ? `The ledger read did not answer: ${list.record_error}`
                        : rates.length
                          ? `${H} · ${num(rates.length)} of ${num(rows.length)} measured${whole ? "" : " on this page"}`
-                         : `${H} · no wallet here has enough completed trades yet`}
+                         : `${H} · ${noneWhy}`}
                      term={`Half the measured wallets won more often than this, over trades that closed in the last ${H}. A wallet with fewer than ${list?.win_rate_min ?? "the minimum"} graded trades in the window is not measured — never counted as 0%.`} />
       </SummaryRow>
       </div>

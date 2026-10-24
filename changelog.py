@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.506",
+        "headline": "Good wallets says why no win rate is measured yet",
+        "fixed": [
+            "The median win rate on Good wallets said \"not enough completed trades\" even when the real reason was that RayTrack has only seen the wallets for a few days. It now shows the records' own reason, such as \"seen for 20 days, not 30\".",
+        ],
+    },
+    {
         "version": "2026.09.25.505",
         "headline": "Pages now lead with a chart: alerts over time, your tracked wallets' P&amp;L over time, and the day's activity on Pulse",
         "added": [

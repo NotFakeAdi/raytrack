@@ -155,11 +155,6 @@ function statusText(w: MapWallet): string {
   return STATUS_WORD[w.status] ?? w.status;
 }
 
-/** Out of the bag (its sale, a move, or gone from a balance read). */
-function isOut(w: MapWallet): boolean {
-  return w.status === "exited" || w.status === "moved_out" || w.status === "not_held";
-}
-
 /** Its own sales are the figure to show: out, or sold more than recorded. */
 function byExit(w: MapWallet): boolean {
   return w.status === "exited" || w.status === "moved_out" || w.status === "sold_unrecorded";

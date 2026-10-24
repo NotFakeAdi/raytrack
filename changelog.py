@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.499",
+        "headline": "Three new dashboard views: a Signal Scoreboard, a smart-money map on every token, and a trade replay with a follow simulator on every wallet",
+        "added": [
+            "Signal Scoreboard (Intelligence): how often our alerts reached 2x, 5x and 10x over 7, 30 or 90 days, by alert kind, by buy size and by wallet. Every unmeasured alert is counted with its reason, never as a miss.",
+            "Smart-money map on the token page: a bubble per wallet that traded or holds it (good, tracked, dormant), whether it still holds, trimmed or is out, their P&amp;L here and shared funders. Holding is only claimed where the wallet page would claim it.",
+            "Trade replay on the wallet page: every buy and sell on the token's own stored chart, and what copying the wallet would have made. Bags with no price count at $0, so the totals are floors and say \"at least\".",
+        ],
+        "known": [
+            "The replay's drawdown is measured at trades only; a fall while holding between trades is not seen, and the card says so.",
+        ],
+    },
+    {
         "version": "2026.09.25.498",
         "headline": "GeckoTerminal rate limits fall back to your CoinGecko keys: prices, charts and candles keep coming when the free host says slow down",
         "added": [

@@ -102,11 +102,9 @@ def _view(rows: list) -> list:
         # A fill whose own cap is under the floor, or under twice its buy:
         # its stored multiples are fiction (213,371x), so none is shown and
         # the note says which test it failed (`not_credible_why`, `_fold`'s).
-        if not TO.credible_entry(r):
-            r = {**r, "multiple_now": None, "peak_multiple": None,
-                 "milestone_top": None}
-            unknown = {**unknown,
-                       "multiple": TO.not_credible_why(r.get("entry_mcap_usd"))}
+        r = TO.entry_view(r)
+        if r.get("multiple_why"):
+            unknown = {**unknown, "multiple": r["multiple_why"]}
         out.append({
             "id": r.get("id"), "chain": r.get("chain"), "wallet": r.get("wallet"),
             "name": names.get(r.get("wallet")), "token": r.get("token"),
@@ -155,12 +153,8 @@ def calls_summary(rows: list) -> dict:
     (`tracked_outcomes.credible_entry`: a fill whose own cap is under the
     floor has fictional multiples); the peak is "at least" (sampled)."""
     from services import tracked_outcomes as TO
-    rows = [r for r in (rows or []) if isinstance(r, dict)]
-    peaks = [float(r["peak_multiple"]) for r in rows
-             if r.get("peak_multiple") is not None and TO.credible_entry(r)]
-    return {"entries": len(rows), "priced": len(peaks),
-            "hit_2x": sum(1 for p in peaks if p >= 2),
-            "median_peak": _median(peaks)}
+    st = TO.peak_stats(rows)
+    return {k: st[k] for k in ("entries", "priced", "hit_2x", "median_peak")}
 
 
 def verdict(priced: int, hits: int, median_peak: float | None) -> tuple:

@@ -221,10 +221,10 @@ function WalletHistory({ chain, wallet }: { chain: string; wallet: string }) {
                   <span key="w" title={stamp(e.entry_ts)}>{ago(e.entry_ts)} ago</span>,
                   <span key="m" title={e.entry_market_basis ?? undefined}>{usd(e.entry_mcap_usd)}</span>,
                   usd(e.cost_usd),
-                  <span key="n" title={e.last_price_ts ? `read ${ago(e.last_price_ts)} ago` : "not priced since the buy"}>
+                  <span key="n" title={e.multiple_why ?? (e.last_price_ts ? `read ${ago(e.last_price_ts)} ago` : "not priced since the buy")}>
                     {times(e.multiple_now)}
                   </span>,
-                  <span key="p" title={e.peak_ts ? `peak ${stamp(e.peak_ts)}` : undefined}>
+                  <span key="p" title={e.multiple_why ?? (e.peak_ts ? `peak ${stamp(e.peak_ts)}` : undefined)}>
                     {times(e.peak_multiple)}
                   </span>,
                   e.milestones.length

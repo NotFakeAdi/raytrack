@@ -61,7 +61,41 @@ TRADER_QUALITY = ("UNPROVEN", "PROMISING", "CONSISTENT", "PROVEN",
                   "EXCEPTIONAL")
 CONCERNS = ("POOR", "INCONSISTENT", "DETERIORATING", "ONE_HIT",
             "OUTLIER_DEPENDENT", "LOW_CONFIDENCE", "HIGH_DRAWDOWN",
-            "TOKEN_DEPENDENT")
+            "TOKEN_DEPENDENT", "SCALPER_FAST")
+#: SCALPER_FAST (owner, 2026-10-25): a median hold under SCALPER_HOLD_S over
+#: at least SCALPER_MIN_CLOSED graded round trips -- a record nobody can
+#: copy from a Telegram card. Named, never a bad record: the roster's veto
+#: (`wallet_roster.veto`) keeps it off automatic promotion.
+SCALPER_HOLD_S = 300
+SCALPER_MIN_CLOSED = 8
+
+#: COLD 14D FORM (owner, 2026-10-25): at least COLD_MIN_GRADED graded
+#: positions closed in the last 14 days, under COLD_WIN_PCT of them won, AND
+#: realised over them below $0. A brake on what the bot says UNASKED about
+#: the wallet (the home confluence card) and a warning line on its tracked
+#: buy cards -- never a verdict, never a roster change. Decided by
+#: `cold_form` only; an unmeasured window is unknown, never cold.
+COLD_WINDOW = "14d"
+COLD_MIN_GRADED = 6
+COLD_WIN_PCT = 25.0
+
+
+def cold_form(row: dict | None) -> dict:
+    """The 14-day form from the ledger's `FORM_WINDOWS` row, copied.
+
+    {"cold": True/False/None, "graded", "win_pct", "realised_usd"}: None
+    when the window was not measured (refused, no trade) -- a wallet we
+    could not see for 14 days is not cold, it is unknown."""
+    out = {"cold": None, "graded": None, "win_pct": None, "realised_usd": None}
+    if not row or row.get("state") != "measured":
+        return out
+    g = int(row.get("graded_positions") or 0)
+    wr = row.get("position_win_rate")
+    r = row.get("realised_positions_usd")
+    out.update(graded=g, win_pct=wr, realised_usd=r)
+    out["cold"] = bool(g >= COLD_MIN_GRADED and wr is not None
+                       and wr < COLD_WIN_PCT and r is not None and r < 0)
+    return out
 CHARACTERISTICS = ("DORMANT", "FRESHIE", "WHALE", "RICH")
 SIGNAL_QUALITY = ("UNPROVEN", "WEAK", "USEFUL", "STRONG", "HIGH_VALUE")
 DATA_CONFIDENCE = ("INSUFFICIENT", "PARTIAL", "MEASURED", "VERIFIED")
@@ -139,14 +173,16 @@ QUALITY_GATES: dict[str, dict] = {
     "CONSISTENT": {"evidence": "MEASURED", "expectancy_positive": True,
                    "profit_factor": 1.5, "profitable_tokens_pct": 40.0,
                    "outlier_max": 50.0, "token_share_max": 50.0,
-                   "form_positive": True},
+                   "ex_top1_nonnegative": True, "form_positive": True},
     "PROVEN": {"evidence": "PROVEN", "expectancy_positive": True,
                "profit_factor": 1.8, "profitable_tokens_pct": 45.0,
                "outlier_max": 40.0, "token_share_max": 40.0,
+               "ex_top1_nonnegative": True,
                "drawdown_max": 60.0, "form_positive": True},
     "EXCEPTIONAL": {"evidence": "NOTABLE", "expectancy_positive": True,
                     "profit_factor": 2.5, "profitable_tokens_pct": 60.0,
                     "outlier_max": 25.0, "token_share_max": 25.0,
+                    "ex_top1_nonnegative": True,
                     "drawdown_max": 40.0, "form_positive": True},
 }
 
@@ -371,6 +407,18 @@ def _check(req: dict, life: dict, conf: str, form: str,
             miss.append(f"best token under {req['token_share_max']:.0f}% of "
                         f"realised PnL (have "
                         f"{'not measurable' if s is None else f'{s:.0f}%'})")
+    # THE ANTI-LOTTERY GATE (owner, 2026-10-25: "9 rugs and 1 lucky 50x can
+    # still pass total PnL gates"): a positive realised total AND realised
+    # without its single best token at least $0. Only when the ledger
+    # computes the figure, like `token_share_max`.
+    if req.get("ex_top1_nonnegative") and "realised_ex_top1_usd" in life:
+        r = life.get("realised_positions_usd")
+        x = life.get("realised_ex_top1_usd")
+        if r is None or r <= 0:
+            miss.append(f"positive realised PnL (have {_fmt_usd(r)})")
+        elif x is None or x < 0:
+            miss.append("realised PnL without its best token at least $0 "
+                        f"(have {'one token only' if x is None else _fmt_usd(x)})")
     if "drawdown_max" in req:
         d = life.get("max_drawdown_pct_of_capital")
         if d is None or d > req["drawdown_max"]:
@@ -599,6 +647,11 @@ def concerns(life: dict, hz: dict, conf: str, form: str) -> list:
             add("INCONSISTENT", f"{streak} losing positions in a row")
     if conf in ("INSUFFICIENT", "PARTIAL"):
         add("LOW_CONFIDENCE", f"data confidence is {conf}")
+    hold = life.get("median_hold_seconds")
+    if g >= SCALPER_MIN_CLOSED and hold is not None and hold < SCALPER_HOLD_S:
+        add("SCALPER_FAST", f"median hold {hold:.0f}s over {g} closed trades "
+                            f"-- under {SCALPER_HOLD_S // 60} minutes, too fast "
+                            f"to copy from an alert")
     d = life.get("max_drawdown_pct_of_capital")
     if g >= CONCERN_MIN_POSITIONS and d is not None and d >= HIGH_DRAWDOWN_PCT:
         add("HIGH_DRAWDOWN", f"realised drawdown reached {d:.0f}% of the "

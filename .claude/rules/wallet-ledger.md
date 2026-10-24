@@ -363,6 +363,15 @@ the bag -- and "make a database of its performance over time".
   a confluence card is one message with N member rows; and the bot mute /
   room pause gate it exactly as `alerts.deliver` does (SUPPRESSED "the bot
   is muted (N min left)" / "paused", rung spent).
+- **One outcome view** (2026-10-25): `tracked_outcomes.entry_view` (a
+  fill `credible_entry` refuses loses `ENTRY_MULTIPLES`, `multiple_why`
+  says why) and `peak_stats` (best / median / 2x-5x-10x / unmeasured) are
+  what EVERY surface shows: `tracked_feed.entry_row` / `entry_summary`
+  (Tracked Alerts, Tracked Wallets cards), `tracked_performance._view` /
+  `calls_summary`, the daily table. Tracked Alerts printed a 213,371x best
+  peak Tracked Performance hid. LIMITATION: entries store no +1h / +6h /
+  +24h figure; the wallet page's forward returns (`forward_returns`,
+  1h / 4h / 24h over sampled snapshots) are a different population.
 - **Daily table** (`wallet_perf_daily`, `tracked_wallets.snapshot_daily`):
   once per UTC day from `performance(who="all", fresh=True)` + stored
   verdict + entry counts. Unknown money stays NULL beside the unvalued count.

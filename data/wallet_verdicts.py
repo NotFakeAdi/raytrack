@@ -53,7 +53,11 @@ from data.repo import safe
 #: from version 2 may be a rung too low. The wave re-judges every reachable
 #: verdict, SILENTLY (`wallet_roster.baseline`): a rules change is not news
 #: about any wallet.
-VERSION = 3
+#: 4 (2026-10-25): the anti-lottery gate (realised > 0 and realised without
+#: its best token >= $0 for CONSISTENT / PROVEN / EXCEPTIONAL) and the
+#: SCALPER_FAST concern (a roster veto). Re-judged silently the same way; a
+#: member that now fails is warned on the roster, never removed.
+VERSION = 4
 
 #: A verdict older than this is re-assessed even with no new trade.
 TTL_SEC = 86400
@@ -68,6 +72,11 @@ ALERT_COLUMNS = ("wallet", "evidence_state", "trader_quality",
                  "lifetime_quality", "recent_form", "activity_state",
                  "first_assessed_at", "win_rate_pct", "win_rate_90d_pct",
                  "graded_90d",
+                 # The cold-form brake (`wallet_quality.cold_form`): the
+                 # home confluence leaves a cold wallet out and its tracked
+                 # buy card says so.
+                 "cold_14d", "form_14d_graded", "form_14d_win_pct",
+                 "form_14d_realised_usd",
                  # The good roster's quiet route reads it: a wallet DORMANT
                  # inside the form's window keeps an unread 90 days silent.
                  "dormant_last_at")
@@ -123,6 +132,7 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         win_rate_pct: float | None = None,
         win_rate_90d_pct: float | None = None,
         graded_90d: int | None = None,
+        form_14d: dict | None = None,
         now: int | None = None) -> bool:
     """Store one wallet's verdict, replacing the previous one whole --
     except two kinds of column a refresh never blanks:
@@ -148,6 +158,8 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
 
     def _num(v, cast):
         return None if v is None else cast(v)
+    f14 = form_14d or {}
+    cold = f14.get("cold")
     return engine.execute(
         "INSERT INTO wallet_verdicts(chain,wallet,evidence_state,"
         "trader_quality,signal_quality,data_confidence,characteristics,"
@@ -155,8 +167,10 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         "coverage_mode,history_complete,evidence_mark,quality_version,"
         "assessed_at,follow_state,follow_basis,follow_why,lifetime_quality,"
         "recent_form,activity_state,dormant_first_at,dormant_last_at,"
-        "win_rate_pct,win_rate_90d_pct,graded_90d,first_assessed_at) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
+        "win_rate_pct,win_rate_90d_pct,graded_90d,cold_14d,form_14d_graded,"
+        "form_14d_win_pct,form_14d_realised_usd,first_assessed_at) "
+        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,"
+        "?,?,?,?) "
         # first_assessed_at is deliberately NOT in the DO UPDATE list.
         "ON CONFLICT (chain, wallet) DO UPDATE SET "
         "evidence_state=excluded.evidence_state, "
@@ -182,6 +196,10 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
         "win_rate_pct=excluded.win_rate_pct, "
         "win_rate_90d_pct=excluded.win_rate_90d_pct, "
         "graded_90d=excluded.graded_90d, "
+        "cold_14d=excluded.cold_14d, "
+        "form_14d_graded=excluded.form_14d_graded, "
+        "form_14d_win_pct=excluded.form_14d_win_pct, "
+        "form_14d_realised_usd=excluded.form_14d_realised_usd, "
         # Forward only: the first mark is kept, the newest moves, and an
         # assessment without DORMANT clears neither.
         "dormant_first_at=COALESCE(wallet_verdicts.dormant_first_at, "
@@ -203,7 +221,10 @@ def put(chain: str, wallet: str, q: dict, *, evidence_mark: str | None,
          (q.get("recent_form") or {}).get("state"),
          (q.get("activity") or {}).get("state"), dormant_at, dormant_at,
          _num(win_rate_pct, float), _num(win_rate_90d_pct, float),
-         _num(graded_90d, int), t), write=True)
+         _num(graded_90d, int),
+         None if cold is None else (1 if cold else 0),
+         _num(f14.get("graded"), int), _num(f14.get("win_pct"), float),
+         _num(f14.get("realised_usd"), float), t), write=True)
 
 
 @safe({})

@@ -181,6 +181,9 @@ export interface HorizonRow {
   losing_tokens_pct?: number | null;
   best_token?: { token: string; symbol: string | null; usd: number } | null;
   best_token_share_pct?: number | null;
+  /** Realised over the graded tokens WITHOUT the best one (the anti-lottery
+   *  gate: CONSISTENT and better need it at least $0). Null with one token. */
+  realised_ex_top1_usd?: number | null;
   /** RMS of graded returns below zero; 0 measured when nothing lost. */
   downside_deviation_pct?: number | null;
   /** Open positions this window touched. */

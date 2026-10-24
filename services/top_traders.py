@@ -1002,6 +1002,33 @@ def rank_min_size_usd() -> float:
 STRONG_MIN_PRICED_SHARE = 0.5
 
 
+#: THE COPYABLE PLAY (owner, 2026-10-25: airdrop and transfer dumpers
+#: "inflate win rates but are impossible to copy-trade"). A play that SOLD
+#: more than UNBACKED_SELL_RATIO of what it bought on this token was fed by
+#: an airdrop or a transfer in -- its "win" is proceeds of tokens nobody
+#: could have bought beside it; one that bought under MIN_COPY_BUY_USD on
+#: the open market is not a trade anybody follows.
+UNBACKED_SELL_RATIO = 1.15
+MIN_COPY_BUY_USD = 50.0
+
+
+def copyable_play(row: dict) -> tuple[bool, str | None]:
+    """(copyable, why not) for one trader's play on this token -- the ONE
+    test `strong_of` and the realised / return ranking turns read, so a
+    dumper is never ranked "top realised" nor proposed. Unknown sizes are
+    said as unknown by `strong_of`; this only refuses what is KNOWN."""
+    bought = float(row.get("bought_qty") or 0.0)
+    sold = float(row.get("sold_qty") or 0.0)
+    if sold > 0 and sold > bought * UNBACKED_SELL_RATIO:
+        return False, (f"sold {'all of a bag it never bought' if bought <= 0 else f'{100.0 * sold / bought:.0f}% of what it bought'}"
+                       " on this token (an airdrop or a transfer in)")
+    inv = row.get("invested_usd")
+    if inv is not None and inv < MIN_COPY_BUY_USD:
+        return False, (f"bought ${inv:,.0f} on the open market, under "
+                       f"${MIN_COPY_BUY_USD:,.0f}")
+    return True, None
+
+
 def strong_of(row: dict) -> tuple[bool, list]:
     """(strong, why) for one trader ON THIS TOKEN.
 
@@ -1035,6 +1062,9 @@ def strong_of(row: dict) -> tuple[bool, list]:
         why.append("size unknown (no priced buy)")
     elif inv < lo_usd:
         why.append(f"bought ${inv:,.0f}, under ${lo_usd:,.0f}")
+    ok, not_copyable = copyable_play(row)
+    if not ok:
+        why.append(not_copyable)
     share = row.get("priced_share")
     if row.get("confidence") == "unpriced":
         why.append("none of its trades priced")
@@ -1298,16 +1328,19 @@ def rank(trades: list, mint: str, *, limit: int = CANDIDATES,
     # token" -- and pushed out positive-total traders the old union always
     # kept. Only a realised PROFIT and a positive return take a turn there;
     # a ranking with nothing positive left gives its turns to the others.
+    # And only a COPYABLE play (`copyable_play`): an airdrop dumper's
+    # proceeds are not a realised profit anybody could have followed.
     by_realised = sorted((s for s in sized
                           if s["realised_usd"] is not None
-                          and s["realised_usd"] > 0),
+                          and s["realised_usd"] > 0 and copyable_play(s)[0]),
                          key=lambda s: (-s["realised_usd"], s["wallet"]))
     # Unknown return is never ranked, and a return over less than the floor
     # of priced cost is not a top trader's return -- it is dust.
     by_return = sorted((s for s in sized
                         if s.get("return_pct") is not None
                         and s["return_pct"] > 0
-                        and (s.get("return_cost_usd") or 0) >= floor),
+                        and (s.get("return_cost_usd") or 0) >= floor
+                        and copyable_play(s)[0]),
                        key=lambda s: (-s["return_pct"], s["wallet"]))
     took = interleave(n, (("total", by_total), ("realised", by_realised),
                           ("return", by_return)))

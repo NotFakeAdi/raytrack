@@ -211,6 +211,12 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallet_verdicts", "ADD COLUMN win_rate_pct REAL_"),
     ("wallet_verdicts", "ADD COLUMN win_rate_90d_pct REAL_"),
     ("wallet_verdicts", "ADD COLUMN graded_90d INT_"),
+    # The 14-day cold-form brake; NULL until the next assessment measures
+    # it (the VERSION 4 wave re-judges every reachable wallet).
+    ("wallet_verdicts", "ADD COLUMN cold_14d BOOL_"),
+    ("wallet_verdicts", "ADD COLUMN form_14d_graded INT_"),
+    ("wallet_verdicts", "ADD COLUMN form_14d_win_pct REAL_"),
+    ("wallet_verdicts", "ADD COLUMN form_14d_realised_usd REAL_"),
     # A roster change's classification, stored when written (schema
     # comment). NO DATA_BACKFILL: NULL is "written before the column", and
     # `wallet_roster.legacy_quiet` reads those -- a guess written into old

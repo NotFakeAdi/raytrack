@@ -2154,6 +2154,14 @@ CREATE TABLE IF NOT EXISTS wallet_verdicts (
   win_rate_pct      REAL_,
   win_rate_90d_pct  REAL_,
   graded_90d        INT_,
+  -- The 14-day form (`wallet_quality.cold_form`): graded positions closed
+  -- in the last 14 days, the share won, their realised P&L, and whether
+  -- that is COLD (>= 6 graded, < 25% won, realised < 0). NULL = the window
+  -- was not measured: unknown, never warm and never cold.
+  cold_14d          BOOL_,
+  form_14d_graded   INT_,
+  form_14d_win_pct  REAL_,
+  form_14d_realised_usd REAL_,
   PRIMARY KEY (chain, wallet)
 )"""
 

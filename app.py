@@ -849,26 +849,37 @@ async def _confluence(leg: dict) -> set:
                 min_combined=trackprefs.setting(chat, "cluster_min_usd"))
             if got:
                 confs[to] = got
+        # Each candidate's stored verdict, ONE primary-key read for every
+        # card below AND the cold-form brake: the home copy is said UNASKED,
+        # so a wallet in a cold 14 days (`wallet_quality.cold_form`, stored
+        # by the sweep) is not counted there. The rooms that track it still
+        # get their own card -- they asked.
+        verdicts: dict = {}
+        try:
+            from data import wallet_verdicts as _wv
+            verdicts = _wv.for_alert(
+                chain, sorted({r["wallet"] for r in rows})) or {}
+        except Exception as e:                               # noqa: BLE001
+            print("[confluence verdicts]", type(e).__name__)
+        cold = {w for w, v in verdicts.items() if (v or {}).get("cold_14d")}
         # ...and the home group's copy, over the wallets home can see, at
         # the global combined bar.
         hchats = WAA.home_chats()
         home = CF.evaluate(rows, side=side, chain=chain, token=mint,
-                           wallets=CF.home_wallets(hchats, chain),
+                           wallets=CF.home_wallets(hchats, chain) - cold,
                            crowd_read=crowd,
                            min_combined=config.CLUSTER_MIN_USD)
         if not confs and not home:
             return covered
 
-        # The facts every card shares, read once: the token, each wallet's
-        # stored verdict (ONE primary-key read), its canonical nickname.
+        # The facts every card shares, read once: the token and each
+        # wallet's canonical nickname (the verdicts were read above).
         every = sorted({m["wallet"] for x in [home, *confs.values()] if x
                         for m in (x["wallets"] + x["unpriced"])})
         tok = await enrich.token(client, mint)
-        verdicts: dict = {}
         canon: dict = {}
         try:
-            from data import nicknames as _nick, wallet_verdicts as _wv
-            verdicts = _wv.for_alert(chain, every) or {}
+            from data import nicknames as _nick
             canon = _nick.many(every) or {}
         except Exception as e:                               # noqa: BLE001
             print("[confluence who]", type(e).__name__)

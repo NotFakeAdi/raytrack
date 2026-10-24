@@ -772,7 +772,12 @@ def _rung(key: str) -> float:
 
 
 def entry_row(e: dict, sym: str | None = None) -> dict:
-    ms = e.get("milestones") if isinstance(e.get("milestones"), dict) else {}
+    # The ONE outcome view (`tracked_outcomes.entry_view`): a refused fill's
+    # multiples are shown nowhere, here included.
+    from services import tracked_outcomes as TO
+    e = TO.entry_view(e)
+    ms = (e.get("milestones") if isinstance(e.get("milestones"), dict)
+          and not e.get("multiple_why") else {})
     return {
         "token": e.get("token"), "symbol": e.get("symbol") or sym,
         "entry_tx": e.get("entry_tx"), "entry_ts": e.get("entry_ts"),
@@ -791,6 +796,7 @@ def entry_row(e: dict, sym: str | None = None) -> dict:
         "sold_pct": sold_pct(e), "realised_usd": e.get("realised_usd"),
         "exit_multiple": e.get("exit_multiple"),
         "exited_at": e.get("exited_at"),
+        "multiple_why": e.get("multiple_why"),
     }
 
 
@@ -799,18 +805,16 @@ def entry_summary(rows: list[dict], capped_at: int | None = None) -> dict:
     open, how many reached 2x / 5x / 10x at their peak, the best peak. A
     peak never measured is not a 1x: it is left out of the best, and the
     count of unmeasured entries rides beside it."""
-    peaks = [float(r["peak_multiple"]) for r in rows
-             if r.get("peak_multiple") is not None]
+    from services import tracked_outcomes as TO
+    st = TO.peak_stats(rows)
     return {
         "total": len(rows),
         "capped": bool(capped_at and len(rows) >= capped_at),
         "open": sum(1 for r in rows if r.get("state") in EO.OPEN_STATES),
         "exited": sum(1 for r in rows if r.get("state") == EO.EXITED),
-        "hit_2x": sum(1 for p in peaks if p >= 2),
-        "hit_5x": sum(1 for p in peaks if p >= 5),
-        "hit_10x": sum(1 for p in peaks if p >= 10),
-        "best_peak": max(peaks) if peaks else None,
-        "unmeasured": len(rows) - len(peaks),
+        "hit_2x": st["hit_2x"], "hit_5x": st["hit_5x"],
+        "hit_10x": st["hit_10x"], "best_peak": st["best_peak"],
+        "unmeasured": st["unmeasured"],
         "newest_ts": max((r.get("entry_ts") or 0 for r in rows), default=None)
         or None,
     }

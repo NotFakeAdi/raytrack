@@ -103,6 +103,22 @@ imported for one integer.
 - **`follow`: DO_NOT_FOLLOW has a basis.** `bad_record` / `not_a_trader`
   earn one glance line on the card; `insufficient_evidence` reads "not yet"
   everywhere -- thin data is not a bad record. It never holds an alert back.
+- **Anti-lottery, scalpers, cold form (VERSION 4, 2026-10-25).**
+  CONSISTENT / PROVEN / EXCEPTIONAL need `ex_top1_nonnegative`: realised
+  > 0 AND realised without the best TOKEN (`realised_ex_top1_usd`, the
+  ledger's; None with one token) >= $0 -- named in the funnel's `ORDER`.
+  `SCALPER_FAST` (median hold < `SCALPER_HOLD_S` over >=
+  `SCALPER_MIN_CLOSED` graded) is a concern AND a roster veto (`veto`,
+  `veto_sql`'s `_NOT_SCALPER_SQL`, label SCALPER): no automatic promotion,
+  a member is warned, never removed. `cold_form` (>= 6 graded in the
+  ledger's `FORM_WINDOWS["14d"]`, < 25% won, realised < 0; unmeasured =
+  None, never cold) is STORED by `refresh_verdicts` (`cold_14d`,
+  `form_14d_*`, in `ALERT_COLUMNS`); 14D is never in `HORIZONS` (the page's
+  windows). It is a brake on what is said UNASKED, never a verdict:
+  `app._confluence` drops cold wallets from the HOME copy only (rooms that
+  track them asked), and `alerts.cold_line` puts ⚠️ on every tracked buy
+  card tier. `volume_surge` / `coordinated_buy` are token signals, not a
+  wallet's, so the brake does not apply to them.
 - **A non-trader is decided only under full coverage** (tracked or
   backfilled, >=3 transfers, 0 trades: `wallet_cleanup.non_traders`). With
   alerted-buys-only coverage "no trade" is "no trade SEEN".

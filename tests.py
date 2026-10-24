@@ -22020,9 +22020,12 @@ def test_owner_top_traders_are_found_by_pnl_dollars_and_pnl_percent_never_dust()
     # $300 -> $900: +$600 (below every dollar cut), +200% over $300 of cost.
     txs.append(_tt_tx("pp1", t0 + 200, pct_w, "buy", 1000, sol=3.0))
     txs.append(_tt_tx("pp2", t0 + 950, pct_w, "sell", 1000, sol=9.0))
-    # $5 -> $250: +4,900%, over $5 of cost -- dust.
-    txs.append(_tt_tx("pd1", t0 + 210, dust, "buy", 1000, sol=0.05))
-    txs.append(_tt_tx("pd2", t0 + 960, dust, "sell", 1000, sol=2.5))
+    # $60 -> $300: +400%, over $60 of cost -- under the $250 return floor.
+    # CHANGED (owner, 2026-10-25: a buy under $50 is never a copyable play,
+    # `top_traders.copyable_play`): the $5 buy is now refused by that too,
+    # so the dust that proves THIS floor buys $60.
+    txs.append(_tt_tx("pd1", t0 + 210, dust, "buy", 1000, sol=0.6))
+    txs.append(_tt_tx("pd2", t0 + 960, dust, "sell", 1000, sol=3.0))
     # Bought in a token nobody prices: its return is unknown, never ranked.
     txs.append(_tt_tx("pu1", t0 + 220, unpriced, "buy", 1000,
                       pay_mint=_TT_MSOL, pay_qty=9.0))
@@ -96396,6 +96399,273 @@ console.log(JSON.stringify({ cold: most(cold), warm: most(warm),
           (got.get("warm", 999) < got.get("cold", 0) * 0.35,
            got.get("overlaps")), (True, 0))
     check("the same sizes again barely move", got.get("same", 999) < 10, True)
+
+
+# ---- 2026-10-25: anti-lottery, scalpers, airdrop dumpers, the cold brake --
+
+def test_owner_a_lottery_record_never_reaches_consistent_on_its_best_token():
+    """The owner (2026-10-25): "9 rugs and 1 lucky 50x can still pass total
+    PnL gates". CONSISTENT, PROVEN and EXCEPTIONAL need realised > 0 AND
+    realised WITHOUT its best token at least $0 (`ex_top1_nonnegative`), and
+    the ledger is what produces that figure (`realised_ex_top1_usd`) --
+    checked through the real writers, not a hand-built dict."""
+    import time as _t
+    from services import wallet_quality as Q
+    _fresh_store()
+    for rung in ("CONSISTENT", "PROVEN", "EXCEPTIONAL"):
+        check(f"{rung} carries the anti-lottery gate",
+              Q.QUALITY_GATES[rung].get("ex_top1_nonnegative"), True)
+    req = {"ex_top1_nonnegative": True}
+
+    def miss(r, x):
+        return Q._check(req, {"realised_positions_usd": r,
+                              "realised_ex_top1_usd": x},
+                        "VERIFIED", "POSITIVE", "PROVEN")
+    check("a record that is only its best token fails, named",
+          [m.split(" (")[0] for m in miss(4500.0, -600.0)],
+          ["realised PnL without its best token at least $0"])
+    check("a loss in total fails as a loss", len(miss(-50.0, -900.0)), 1)
+    check("a record that holds up without its best token passes",
+          (miss(4500.0, 0.0), miss(4500.0, 1200.0)), ([], []))
+    check("a book from before the figure cannot fail on it",
+          Q._check(req, {"realised_positions_usd": 10.0}, "VERIFIED",
+                   "POSITIVE", "PROVEN"), [])
+    now = int(_t.time())
+    w = _route_book(now, _route_wallet("Lottery"),
+                    [("LTA", 100.0, 5100.0, 40, 39),
+                     ("LTB", 1000.0, 700.0, 30, 29),
+                     ("LTC", 1000.0, 700.0, 20, 19)], 200)
+    one = _route_book(now, _route_wallet("OneToken"),
+                      [("LTZ", 100.0, 900.0, 40, 39)], 200)
+    got = dict(Q.iter_wallets("solana", [w, one], now=now))
+    life = (got[w]["horizons"].get("all") or {})
+    check("the ledger writes realised without the best token",
+          (life.get("realised_positions_usd"), life.get("realised_ex_top1_usd")),
+          (4400.0, -600.0))
+    check("and None with one token (nothing left to judge without it)",
+          (got[one]["horizons"].get("all") or {}).get("realised_ex_top1_usd"),
+          None)
+
+
+def test_owner_a_sub_five_minute_scalper_is_flagged_and_never_promoted():
+    """SCALPER_FAST (owner, 2026-10-25): a median hold under 5 minutes over
+    at least 8 graded round trips is a record nobody can copy from a card.
+    It is a concern, a roster veto (`wallet_roster.veto` AND its SQL twins)
+    and a NOT GOOD "SCALPER" -- but a member that turns scalper is warned on
+    the roster, never removed (membership is permanent)."""
+    import time as _t
+    from data import engine
+    from services import wallet_quality as Q, wallet_roster as R
+    _fresh_store()
+
+    def codes(g, hold):
+        life = {"graded_positions": g, "median_hold_seconds": hold,
+                "realised_positions_usd": 500.0, "expectancy_usd": 50.0}
+        return [c["code"] for c in Q.concerns(life, {}, "VERIFIED",
+                                              "POSITIVE")]
+    check("8 graded at a 2-minute median hold is SCALPER_FAST",
+          "SCALPER_FAST" in codes(8, 120.0), True)
+    check("7 graded is too few to say, 5 minutes is not under 5 minutes, "
+          "and an unknown hold is unknown",
+          ["SCALPER_FAST" in codes(*a) for a in
+           ((7, 120.0), (8, 300.0), (8, None))], [False, False, False])
+
+    good = _roster_wallet("Scalper", 1)
+    row = _roster_put(good, _roster_q("PROVEN"))
+    check("a good wallet joins the roster", R.observe("solana", good, row),
+          R.ADDED)
+    fast = _roster_wallet("Scalper", 2)
+    frow = _roster_put(fast, _roster_q("PROVEN", concerns=["SCALPER_FAST"]))
+    j = R.judge(frow)
+    check("a PROVEN scalper is vetoed by name and never enters",
+          (R.veto(frow), j["state"], j["label"],
+           R.observe("solana", fast, frow)),
+          (R.VETO_SCALPER, R.NOT_GOOD, "SCALPER", None))
+    row = _roster_put(good, _roster_q("PROVEN", concerns=["SCALPER_FAST"]),
+                      mark="2:2")
+    check("a member that turns scalper is warned, never removed",
+          (R.observe("solana", good, row), R.good_count()), (R.LAPSED, 1))
+    rows = engine.query("SELECT * FROM wallet_verdicts") or []
+
+    def sql(where):
+        return sorted(r["wallet"] for r in engine.query(
+            f"SELECT v.wallet FROM wallet_verdicts v WHERE {where}") or [])
+    check("VETO_SQL and HARD_VETO_SQL keep exactly what veto / hard_veto keep",
+          (sql(R.VETO_SQL), sql(R.HARD_VETO_SQL)),
+          (sorted(r["wallet"] for r in rows if R.veto(r) is None),
+           sorted(r["wallet"] for r in rows if R.hard_veto(r) is None)))
+    check("and the scalpers are out of both", sql(R.VETO_SQL), [])
+
+
+def test_owner_an_airdrop_dumper_or_a_dust_buy_is_never_a_winning_play():
+    """Scope 2 (owner, 2026-10-25): a play that sold more than 1.15x what it
+    bought on the token (an airdrop or a transfer in), or bought under $50
+    on the open market, is never a strong play (so never a candidate), and
+    never takes a realised or return-% turn in the pool."""
+    from services import top_traders as T
+    base = {"realised_usd": 900.0, "return_pct": 300.0, "invested_usd": 300.0,
+            "priced_share": 1.0, "bought_qty": 100.0, "sold_qty": 100.0,
+            "trades": 2, "buys": 1, "sells": 1}
+    check("a bought-and-sold play is copyable", T.copyable_play(base),
+          (True, None))
+    dump = {**base, "sold_qty": 500.0}
+    ok, why = T.copyable_play(dump)
+    check("selling 5x what it bought is an airdrop dump, said so",
+          (ok, "500% of what it bought" in why), (False, True))
+    never = {**base, "bought_qty": 0.0, "sold_qty": 50.0}
+    check("selling a bag it never bought is refused too",
+          T.copyable_play(never)[0], False)
+    dust = {**base, "invested_usd": 20.0}
+    check("a $20 buy is under the copyable size",
+          T.copyable_play(dust), (False, "bought $20 on the open market, "
+                                         "under $50"))
+    check("strong_of names the reason and refuses the play",
+          [(T.strong_of(r)[0], any("airdrop" in x or "under $50" in x
+                                   for x in T.strong_of(r)[1]))
+           for r in (dump, dust)], [(False, True), (False, True)])
+    src = __import__("inspect").getsource(T.rank)
+    check("the realised and return turns both ask copyable_play",
+          src.count("copyable_play(s)[0]"), 2)
+
+
+def test_owner_a_cold_14d_form_is_stored_from_the_book_it_judged():
+    """The cold brake's fact (owner, 2026-10-25): >= 6 graded positions
+    closed in the last 14 days, under 25% won, realised < 0. Written by the
+    verdict sweep from the SAME book (`wallet_quality.cold_form` over the
+    ledger's `FORM_WINDOWS` row) -- and a 14D window is never offered on a
+    page (`HORIZONS` is what `wallet_terminal` serves)."""
+    import time as _t
+    from data import wallet_verdicts as V
+    from services import wallet_evaluator as WE, wallet_ledger as WL
+    from services import wallet_quality as Q
+    _fresh_store()
+    check("14D is a form window, not a page window",
+          ("14d" in WL.FORM_WINDOWS, "14d" in WL.HORIZONS), (True, False))
+    now = int(_t.time())
+    cold_rows = ([(f"CD{i}", 1000.0, 600.0, 12 - i, 11 - i) for i in range(6)]
+                 + [("CDW", 1000.0, 1500.0, 6, 5)])
+    old = [(f"CO{i}", 1000.0, 1400.0, 300 - i * 10, 299 - i * 10)
+           for i in range(10)]
+    c = _route_book(now, _route_wallet("ColdForm"), old + cold_rows, 400)
+    few = _route_book(now, _route_wallet("FewLoss"),
+                      old + cold_rows[:5], 400)
+    WE.refresh_verdicts([("solana", c), ("solana", few)], now=now)
+    st = V.for_alert("solana", [c, few])
+    check("7 graded in 14 days, 1 won, -$1,900: cold, with its figures",
+          (st[c]["cold_14d"], st[c]["form_14d_graded"],
+           st[c]["form_14d_win_pct"], st[c]["form_14d_realised_usd"]),
+          (1, 7, 14.3, -1900.0))
+    check("5 losses is under the six needed: measured, not cold",
+          (st[few]["cold_14d"], st[few]["form_14d_graded"]), (0, 5))
+    check("an unmeasured window is unknown, never cold",
+          Q.cold_form({"state": "insufficient", "graded_positions": 9,
+                       "position_win_rate": 0.0,
+                       "realised_positions_usd": -5.0})["cold"], None)
+
+
+def test_owner_a_cold_wallet_buy_card_says_so_on_every_tier():
+    """The tracked buy card stamps `⚠️ Cold 14d form` from the STORED row
+    (`alerts.cold_line`), on compact and detailed cards alike; a warm or
+    unmeasured wallet gets no line."""
+    import alerts
+    w = "C" * 43 + "x"
+    tok = {"mint": "M" * 43 + "p", "symbol": "TST", "price": 0.0001,
+           "mcap": 120_000.0}
+    cold = {"wallet": w, "cold_14d": 1, "form_14d_graded": 7,
+            "form_14d_win_pct": 14.3, "form_14d_realised_usd": -1900.0}
+    check("the line names the form and its figures",
+          alerts.cold_line(cold),
+          "⚠️ <b>Cold 14d form</b> · 1 of 7 won · −$1.9k realised")
+    check("warm and unknown say nothing",
+          (alerts.cold_line({**cold, "cold_14d": 0}),
+           alerts.cold_line({**cold, "cold_14d": None}),
+           alerts.cold_line(None)), (None, None, None))
+    for tier in ("compact", "standard", "detailed"):
+        card = alerts.buy_card(w, tok, 1.0, 150.0, 1_000_000.0, "PumpSwap",
+                               {}, 1_000_000.0, None, 150.0, verdict=cold,
+                               tier=tier)
+        check(f"the {tier} card carries it", "Cold 14d form" in card, True)
+    warm = alerts.buy_card(w, tok, 1.0, 150.0, 1_000_000.0, "PumpSwap", {},
+                           1_000_000.0, None, 150.0,
+                           verdict={**cold, "cold_14d": 0}, tier="compact")
+    check("and a warm wallet's card does not", "Cold 14d form" in warm, False)
+
+
+def test_owner_a_cold_wallet_is_left_out_of_the_unprompted_home_confluence():
+    """The brake (owner, 2026-10-25): the home group's confluence copy is
+    said UNASKED, so a wallet whose stored 14-day form is cold is not
+    counted in it. Asserted on the CALL: `app._confluence` hands the home
+    `evaluate` the home set minus the cold wallets, from the one verdict
+    read every card already used."""
+    import asyncio
+    import app
+    from data import wallet_verdicts as V
+    from services import confluence as CF, wallet_alpha_alerts as WAA
+    a, b, c = "A" * 44, "B" * 44, "C" * 44
+    rows = [{"wallet": w, "first_ts": 1} for w in (a, b, c)]
+    seen: list = []
+    saved = {k: getattr(CF, k) for k in ("window_rows", "qualifying",
+                                         "attach_bags", "crowd",
+                                         "home_wallets", "evaluate",
+                                         "floor_wallets")}
+    keep_home, keep_v = WAA.home_chats, V.for_alert
+    keep_rec = app.personal.recipients
+    try:
+        CF.window_rows = lambda *a_, **k: rows
+        CF.qualifying = lambda rs, floor=None: [r["wallet"] for r in rs]
+        CF.floor_wallets = lambda side: 2
+        CF.attach_bags = lambda *a_, **k: None
+        CF.crowd = lambda *a_, **k: {}
+        CF.home_wallets = lambda chats, chain="solana": {a, b, c}
+        CF.evaluate = lambda rs, **k: seen.append(k.get("wallets")) or None
+        WAA.home_chats = lambda: [1]
+        V.for_alert = lambda chain, ws, **k: {
+            a: {"cold_14d": 1}, b: {"cold_14d": 0}, c: {}}
+        app.personal.recipients = lambda w, ts=None: []
+        asyncio.run(app._confluence({"side": "buy", "mint": "M" * 44,
+                                     "wallet": a, "ts": 100}))
+    finally:
+        for k, v in saved.items():
+            setattr(CF, k, v)
+        WAA.home_chats, V.for_alert = keep_home, keep_v
+        app.personal.recipients = keep_rec
+    check("the home copy counts the warm and unknown wallets, not the cold one",
+          seen[-1] if seen else None, {b, c})
+
+
+def test_owner_tracked_alerts_and_tracked_performance_show_one_outcome():
+    """One outcome helper (owner, 2026-10-25): `tracked_outcomes.entry_view`
+    and `peak_stats` decide what an entry's multiples are on EVERY surface.
+    Tracked Performance hid a refused fill's stored 213,371x while Tracked
+    Alerts (`tracked_feed.entry_row` / `entry_summary`) and the daily table
+    printed it as the best peak."""
+    from services import tracked_feed as TF, tracked_outcomes as TO
+    from services import tracked_performance as TP
+    ok = {"token": "T1", "entry_ts": 10, "entry_mcap_usd": 400_000.0,
+          "cost_usd": 500.0, "buys": 1, "peak_multiple": 3.0,
+          "multiple_now": 2.0, "milestone_top": 3.0, "state": "holding",
+          "milestones": {"2x": 11, "3x": 12}}
+    junk = {**ok, "token": "T2", "entry_mcap_usd": 0.5,
+            "peak_multiple": 213_371.0, "multiple_now": 90_000.0,
+            "milestone_top": 100.0}
+    v = TO.entry_view(junk)
+    check("a refused fill loses its multiples and says why",
+          (v["peak_multiple"], v["multiple_now"], v["milestone_top"],
+           bool(v.get("multiple_why"))), (None, None, None, True))
+    check("a credible one is untouched", TO.entry_view(ok) is ok, True)
+    row = TF.entry_row(junk)
+    check("Tracked Alerts' row shows no multiple and no rungs for it",
+          (row["peak_multiple"], row["multiple_now"], row["milestones"],
+           bool(row["multiple_why"])), (None, None, [], True))
+    summ = TF.entry_summary([ok, junk])
+    calls = TP.calls_summary([ok, junk])
+    st = TO.peak_stats([ok, junk])
+    check("the card, the calls summary and the helper agree on the peaks",
+          (summ["best_peak"], summ["hit_2x"], summ["unmeasured"],
+           calls["priced"], calls["hit_2x"], calls["median_peak"]),
+          (st["best_peak"], st["hit_2x"], st["unmeasured"],
+           st["priced"], st["hit_2x"], st["median_peak"]))
+    check("and the best peak is the credible 3x", st["best_peak"], 3.0)
 
 
 if __name__ == "__main__":

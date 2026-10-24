@@ -1451,6 +1451,22 @@ def _box_facts(rows) -> frozenset:
     return frozenset(out)
 
 
+def cold_line(v: dict | None) -> str | None:
+    """`⚠️ Cold 14d form · 1 of 7 won · −$1.2k realised` (owner,
+    2026-10-25): the STORED 14-day form (`wallet_quality.cold_form`, written
+    by the verdict sweep) when it is cold. Never read or computed here; a
+    row without the column, or a form nobody measured, is no line -- an
+    unknown form is not a cold one."""
+    if not v or not v.get("cold_14d"):
+        return None
+    g, wr = v.get("form_14d_graded"), v.get("form_14d_win_pct")
+    won = (f"{round(float(wr) * int(g) / 100)} of {int(g)} won"
+           if g and wr is not None else None)
+    r = kit.usd_signed(v.get("form_14d_realised_usd"))
+    return kit.with_tails("⚠️ <b>Cold 14d form</b>", won,
+                          f"{r} realised" if r else None)
+
+
 def _brain_line(word: str, reason: str | None) -> str:
     """`🧠 Good wallet · proven dormant · +$42.6k realised`: a standard
     buy's one line of judgement, the reason's parts added in order only
@@ -1557,7 +1573,10 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
                                          context=context, floor=usd_floor),
             # `note` (`trade_note`): why a BUY MORE fired -- "Heavy DCA ·
             # 3rd buy in 7d" is not something BUY MORE says on its own.
-            f"💡 {kit.esc(note)}" if note else None]
+            f"💡 {kit.esc(note)}" if note else None,
+            # Every tier: the warning is the one thing a compact card must
+            # not drop (a copier deciding from the card alone).
+            cold_line(v)]
     sections, verdict_html = [], None
     if tier != "compact":
         # A waking only when the STORED verdict says so and the recorded

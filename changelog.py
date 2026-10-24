@@ -16,6 +16,23 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.516",
+        "headline": "Stricter Good wallet promotion (no lottery wallets, scalpers or airdrop dumpers) and a warning for wallets in a cold two weeks",
+        "added": [
+            "Tracked wallet buy alerts now carry a ⚠️ Cold 14d form line when the wallet closed at least 6 trades in the last 14 days, won under a quarter of them and lost money overall.",
+            "A wallet in a cold 14 days is left out of the home group's confluence card (several tracked wallets buying one token). Rooms that track the wallet still get their own cards.",
+        ],
+        "changed": [
+            "Consistent, Proven and Exceptional now also need the wallet to be in profit without its single best token, so one lucky 50x on top of losses no longer qualifies. The roster funnel names this reason.",
+            "A wallet whose median hold is under 5 minutes over 8 or more closed trades is marked as a fast scalper and is not promoted to Good Wallets automatically: it trades too fast to copy from an alert.",
+            "On a token's top traders, a wallet that sold much more than it bought (an airdrop or tokens sent in) or bought under $50 no longer counts as a winning play or a candidate.",
+            "Wallets already on Good Wallets are never removed by these rules. One that no longer meets them shows a warning, as before. Every wallet is re-judged quietly, so no flood of messages.",
+        ],
+        "fixed": [
+            "Tracked Alerts and the Tracked Wallets cards could show an impossible best peak (like 213,371x) for a buy whose market cap could not be trusted, while Tracked Performance hid it. All pages now use the same rule and show why the multiple is missing.",
+        ],
+    },
+    {
         "version": "2026.09.25.515",
         "headline": "Health now shows the history reading capacity and the EVM re-read progress",
         "fixed": [

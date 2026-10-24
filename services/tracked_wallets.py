@@ -1087,16 +1087,16 @@ def snapshot_daily(*, now: int | None = None, force: bool = False) -> dict:
                 out[k] = v.get(k)
             if entries is not None:
                 mine = entries.get(a) or []
-                tops = [float(e.get("milestone_top") or 0) for e in mine]
-                peaks = [float(e["peak_multiple"]) for e in mine
-                         if e.get("peak_multiple") is not None]
+                # The ONE peak count (`tracked_outcomes.peak_stats`): a
+                # refused fill's stored multiples are counted nowhere.
+                from services import tracked_outcomes as _TO
+                st = _TO.peak_stats(mine)
                 out.update({
                     "entries_open": sum(1 for e in mine
                                         if e.get("state") in EO.OPEN_STATES),
-                    "entries_2x": sum(1 for x in tops if x >= 2),
-                    "entries_5x": sum(1 for x in tops if x >= 5),
-                    "entries_10x": sum(1 for x in tops if x >= 10),
-                    "best_multiple": max(peaks) if peaks else None})
+                    "entries_2x": st["hit_2x"], "entries_5x": st["hit_5x"],
+                    "entries_10x": st["hit_10x"],
+                    "best_multiple": st["best_peak"]})
             rows.append(out)
     written = PH.put(rows, now=t)
     return {"ran": True, "day": day, "wallets": len(rows),

@@ -99,7 +99,8 @@ PAUSE_S = 0.1
 #: silently left out of the funnel.
 ORDER = ("evidence", "positions", "tokens", "days", "confidence",
          "expectancy_positive", "profit_factor", "profitable_tokens_pct",
-         "outlier_max", "token_share_max", "drawdown_max", "form_positive",
+         "outlier_max", "token_share_max", "ex_top1_nonnegative",
+         "drawdown_max", "form_positive",
          "form_not_negative")
 
 #: The capping concerns as ONE condition ("not capped"): `trader_quality`

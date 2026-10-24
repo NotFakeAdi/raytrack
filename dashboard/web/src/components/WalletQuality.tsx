@@ -863,6 +863,8 @@ export function WalletMetrics({ p, q }: {
         `${num(life.losing_tokens ?? 0)} of ${num(life.graded_tokens)} tokens, all trades in each summed`),
     fig("Top token share", life.best_token_share_pct, `${life.best_token_share_pct?.toFixed(0)}%`,
         life.best_token ? `${life.best_token.symbol ?? "best token"} · ${usd(life.best_token.usd)}` : "of realised PnL"),
+    fig("Realised without best token", life.realised_ex_top1_usd, usd(life.realised_ex_top1_usd),
+        "the record with its biggest win taken out"),
     fig("Hold avg · shortest · longest", life.avg_hold_seconds,
         `${dur(life.avg_hold_seconds)} · ${dur(life.min_hold_seconds)} · ${dur(life.max_hold_seconds)}`,
         "completed positions"),

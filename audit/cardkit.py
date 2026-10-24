@@ -1125,7 +1125,10 @@ WHO_ICON, LINKS_ICON, LATE_ICON = "👤", "💊", "⏱"
 #: with a category note logged "[card budget] buy_card: body line without
 #: one known icon" in production (and would have raised under the tests,
 #: had a fixture passed `note=`).
-BODY_ICONS = ("✊", "💸", "📊", "💡")
+#: ⚠️ is the cold 14-day form (`alerts.cold_line`, owner 2026-10-25): a
+#: warning a copier must see on every tier, so it is one more line, never a
+#: tail another line could drop.
+BODY_ICONS = ("✊", "💸", "📊", "💡", "⚠️")
 #: A size-tiered trade card's body adds the 🧠 line: the wallet's record in
 #: words, from the stored verdict (owner, 2026-10-21).
 DETAIL_BODY_ICONS = (*BODY_ICONS, "🧠")
@@ -1133,6 +1136,9 @@ DETAIL_BODY_ICONS = (*BODY_ICONS, "🧠")
 #: foot: `🧭 {Word} — {reason}` (`verdict_line`). Not 🎯 (retired, F4).
 VERDICT_ICON = "🧭"
 TRADE_BODY_MAX, DETAIL_TRADE_BODY_MAX = 4, 5
+#: The ⚠️ cold-form warning (`alerts.cold_line`) is the one line allowed
+#: past those: never in the count, so a fifth ordinary line still breaches.
+COLD_ICON = "⚠️"
 #: The trading sites a trade card links per chain beyond the chain's own
 #: chart and explorer (`url`). A chain with no row gets DS and Tx only:
 #: a link that does not exist for a chain is a dead link on a true card.
@@ -1420,7 +1426,8 @@ def _trade_problems(s: dict, detail: bool = False) -> list[str]:
         blocks = [blocks[0], blocks[1], blocks[-1]]
     top, body, foot = blocks
     icons = DETAIL_BODY_ICONS if detail else BODY_ICONS
-    body_max = DETAIL_TRADE_BODY_MAX if detail else TRADE_BODY_MAX
+    body_max = ((DETAIL_TRADE_BODY_MAX if detail else TRADE_BODY_MAX)
+                + sum(1 for ln in body if ln.startswith(f"{COLD_ICON} ")))
     if len(top) != 2:
         out.append(f"head block has {len(top)} lines, want 2")
     if not top[0].startswith(tuple(f"{i} <b>" for i in TRADE_ICON.values())):

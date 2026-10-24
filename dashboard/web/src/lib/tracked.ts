@@ -417,6 +417,9 @@ export interface TrackedEntry {
   realised_usd: number | null;
   exit_multiple: number | null;
   exited_at: number | null;
+  /** Why this entry has no multiple (`tracked_outcomes.entry_view`: the
+   *  fill's own cap failed the credibility test), else null. */
+  multiple_why?: string | null;
 }
 
 export interface TrackedHistory {

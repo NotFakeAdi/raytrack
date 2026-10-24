@@ -651,6 +651,49 @@ def credible_entry(r: dict) -> bool:
     return credible_cap(r.get("entry_mcap_usd"), _single_buy_usd(r))
 
 
+#: The multiples a refused fill's stored row carries and no surface shows.
+ENTRY_MULTIPLES = ("multiple_now", "peak_multiple", "milestone_top")
+
+
+def entry_view(r: dict) -> dict:
+    """THE outcome of one tracked entry as EVERY surface shows it (owner,
+    2026-10-25: Tracked Alerts and the wallet's pages must never disagree).
+
+    A row whose fill `credible_entry` refuses keeps its row and loses its
+    multiples (`multiple_why` names the failed test): Tracked Performance
+    hid a stored 213,371x while Tracked Alerts and the Tracked Wallets card
+    printed it as the best peak. Pure; the row is copied, never changed."""
+    if not isinstance(r, dict) or credible_entry(r):
+        return r
+    return {**r, **{k: None for k in ENTRY_MULTIPLES},
+            "multiple_why": not_credible_why(r.get("entry_mcap_usd"))}
+
+
+def _median(xs: list):
+    xs = sorted(xs)
+    if not xs:
+        return None
+    m = len(xs) // 2
+    return xs[m] if len(xs) % 2 else (xs[m - 1] + xs[m]) / 2
+
+
+def peak_stats(rows) -> dict:
+    """The peak figures over many entries, from `entry_view` -- ONE count
+    for the Tracked Wallets card, Tracked Alerts, the daily table and the
+    calls summary. A peak never sampled (or refused) is `unmeasured`, never
+    a 1x; the peak is "at least" (sampled)."""
+    views = [entry_view(r) for r in (rows or []) if isinstance(r, dict)]
+    peaks = [float(v["peak_multiple"]) for v in views
+             if v.get("peak_multiple") is not None]
+    return {"entries": len(views), "priced": len(peaks),
+            "hit_2x": sum(1 for p in peaks if p >= 2),
+            "hit_5x": sum(1 for p in peaks if p >= 5),
+            "hit_10x": sum(1 for p in peaks if p >= 10),
+            "best_peak": max(peaks) if peaks else None,
+            "median_peak": _median(peaks),
+            "unmeasured": len(views) - len(peaks)}
+
+
 def entry_base(fill, market) -> tuple:
     """(the price a move since a buy counts from, how far the fill sat
     under the market or None): the fill, unless the market reading AT the

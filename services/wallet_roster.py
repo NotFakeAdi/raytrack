@@ -208,6 +208,9 @@ def _rank(state, floor: str) -> bool:
 VETO_NOT_A_TRADER = "not_a_trader"
 VETO_DO_NOT_FOLLOW = "do_not_follow"
 VETO_POOR = "poor"
+#: A record too fast to copy (`wallet_quality` SCALPER_FAST): never promoted
+#: automatically. A member that becomes one is warned, never removed.
+VETO_SCALPER = "scalper_fast"
 
 
 def veto(v: dict | None) -> str | None:
@@ -227,6 +230,8 @@ def veto(v: dict | None) -> str | None:
         return VETO_DO_NOT_FOLLOW
     if "POOR" in _list(v.get("concerns")):
         return VETO_POOR
+    if "SCALPER_FAST" in _list(v.get("concerns")):
+        return VETO_SCALPER
     return None
 
 
@@ -350,6 +355,10 @@ def judge(v: dict | None, *, quiet: bool = True) -> dict:
     if vetoed == VETO_POOR:
         return {"state": NOT_GOOD, "label": "POOR", "route": None,
                 "why": follow_why or "a poor record"}
+    if vetoed == VETO_SCALPER:
+        return {"state": NOT_GOOD, "label": "SCALPER", "route": None,
+                "why": "trades too fast to copy: median hold under "
+                       f"{_wq.SCALPER_HOLD_S // 60} minutes"}
     if _rank(tq, "CONSISTENT"):
         return {"state": GOOD, "label": tq, "route": ROUTE_QUALITY,
                 "why": v.get("why") or follow_why or f"trader quality {tq}"}
@@ -478,6 +487,8 @@ def silent_form(form: str | None, activity: str | None,
 _NOT_A_TRADER_SQL = "COALESCE(v.follow_basis, '') <> 'not_a_trader'"
 _NOT_POOR_SQL = ("COALESCE(CAST(v.concerns AS TEXT), '') "
                  "NOT LIKE '%\"POOR\"%'")
+_NOT_SCALPER_SQL = ("COALESCE(CAST(v.concerns AS TEXT), '') "
+                    "NOT LIKE '%\"SCALPER_FAST\"%'")
 
 
 def veto_sql(*, not_yet: bool = True) -> str:
@@ -486,7 +497,8 @@ def veto_sql(*, not_yet: bool = True) -> str:
     dnf = ("COALESCE(v.follow_state, '') <> 'DO_NOT_FOLLOW'" if not_yet else
            "NOT (COALESCE(v.follow_state, '') = 'DO_NOT_FOLLOW' AND "
            f"COALESCE(v.follow_basis, '') <> '{NOT_YET_BASIS}')")
-    return f"{dnf} AND {_NOT_A_TRADER_SQL} AND {_NOT_POOR_SQL}"
+    return (f"{dnf} AND {_NOT_A_TRADER_SQL} AND {_NOT_POOR_SQL} "
+            f"AND {_NOT_SCALPER_SQL}")
 
 
 VETO_SQL = veto_sql()

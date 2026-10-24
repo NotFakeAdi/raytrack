@@ -455,6 +455,11 @@ POOR, and stamps `proposed_at` so the same play never proposes twice (a
 rejected wallet returns only on a NEW strong play). A candidate's
 `found_reason` starts with its source name; `wallet_import.universe_source`
 reads it, so approval keeps `top_traders` / `archaeology` / `discovery`.
+**A copyable play (2026-10-25):** `top_traders.copyable_play` refuses a
+play that sold more than `UNBACKED_SELL_RATIO` (1.15x) what it bought on
+the token (an airdrop or a transfer in) or bought under `MIN_COPY_BUY_USD`
+($50); `strong_of` names it and the realised / return-% turns of `rank`
+skip it, so `promote_pass` never proposes one (it reads `strong`).
 `wallet_cleanup.scheduled_preview` classifies daily but never over a
 person's unapplied preview (apply only takes the NEWEST run).
 

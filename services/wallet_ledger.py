@@ -91,6 +91,13 @@ MAX_TOKENS = 400
 # does arithmetic on its seconds.
 COUNT_WINDOWS: dict[str, int] = {"last100": 100}
 
+# Windows asked for by name and NEVER offered on a page. The 14-day cold-form
+# brake (`wallet_quality.cold_form`) reads its window here; it is not in
+# HORIZONS because `wallet_terminal` serves `list(HORIZONS)` as the page's
+# selectable windows, and a 14D button nobody asked for is a control the
+# owner would have to read past.
+FORM_WINDOWS: dict[str, int] = {"14d": 14 * DAY}
+
 # The states this module reports, in the vocabulary the dashboard already
 # uses (`lib/ui.tsx`). Served rather than restated so a filter cannot drift.
 STATES = ("measured", "partial", "insufficient", "not_measured", "stale",
@@ -109,8 +116,14 @@ def _median(values: list) -> float | None:
     return float(vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2)
 
 
+def _window_secs(horizon: str) -> int | None:
+    if horizon in FORM_WINDOWS:
+        return FORM_WINDOWS[horizon]
+    return HORIZONS.get(horizon, HORIZONS[DEFAULT_HORIZON])
+
+
 def cutoff(horizon: str, now: int | None = None) -> int | None:
-    secs = HORIZONS.get(horizon, HORIZONS[DEFAULT_HORIZON])
+    secs = _window_secs(horizon)
     return None if secs is None else (now or _now()) - secs
 
 
@@ -1407,6 +1420,12 @@ def _position_stats(positions: list) -> dict:
             round(100.0 * best_tok[1] / total, 1)
             if (best_tok and total and total > 0 and best_tok[1] > 0)
             else None),
+        # REALISED WITHOUT ITS BEST TOKEN (owner, 2026-10-25: "9 rugs and 1
+        # lucky 50x"): every graded round trip in the single most profitable
+        # token taken out. The per-token twin of `pnl_excl_best_usd`; None
+        # with one graded token (nothing would be left to judge).
+        "realised_ex_top1_usd": ((total - best_tok[1])
+                                 if best_tok and len(by_token) > 1 else None),
         "downside_deviation_pct": (round(downside, 2)
                                    if downside is not None else None),
         # What is left when the luckiest trade is taken away. Undefined when
@@ -1526,7 +1545,7 @@ def horizons(book: dict, wanted=None, observed_from: int | None = None,
 
         days_held = None if not first else max(0.0, (now - first) / DAY)
         wanted_days = (None if count else
-                       (HORIZONS[name] / DAY) if HORIZONS[name] else None)
+                       (_window_secs(name) / DAY) if _window_secs(name) else None)
         covers = True
         if book.get("truncated"):
             state, covers = "insufficient", False

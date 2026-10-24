@@ -87,6 +87,7 @@ _POSITION_FIELDS = (
     "avg_win_pct", "median_win_pct", "avg_loss_pct", "median_loss_pct",
     "min_hold_seconds", "max_hold_seconds", "losing_tokens",
     "losing_tokens_pct", "best_token", "best_token_share_pct",
+    "realised_ex_top1_usd",
     "downside_deviation_pct", "best_position", "worst_position",
     "breakeven_positions", "graded_roi_pct", "transferred_out_positions",
     "profit_factor_note")

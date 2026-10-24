@@ -350,6 +350,7 @@ def refresh_verdicts(pairs, now: int | None = None,
     """
     from data import wallet_verdicts as V
     from services import wallet_overview as _wo
+    from services import wallet_ledger as _wl
     from services import wallet_quality as Q
     t = int(now or _now())
     by_chain: dict[str, list] = {}
@@ -387,6 +388,14 @@ def refresh_verdicts(pairs, now: int | None = None,
             wr_life = _wo._win_record(life or None, "all")
             wr_90 = _wo._win_record(hz.get("90d"), "90d")
             ok_90 = wr_90.get("state") == "measured"
+            # The 14-day cold-form brake, from the SAME book: one more slice
+            # of the replay already done, never a second read.
+            cov = got.get("coverage") or {}
+            form_14d = Q.cold_form((_wl.horizons(
+                got.get("book") or {}, wanted=(Q.COLD_WINDOW,),
+                observed_from=cov.get("observed_from"),
+                history_complete=bool(cov.get("history_complete")))
+                or {}).get(Q.COLD_WINDOW))
             # Deferred: no mark, so the roster pass still owes this wallet
             # its `observe` (see the docstring).
             if V.put(ch, addr, q,
@@ -400,6 +409,7 @@ def refresh_verdicts(pairs, now: int | None = None,
                                    else None),
                      win_rate_90d_pct=wr_90.get("win_rate") if ok_90 else None,
                      graded_90d=wr_90.get("graded") if ok_90 else None,
+                     form_14d=form_14d,
                      now=t):
                 out["assessed"] += 1
                 out["reasons"][reason] = out["reasons"].get(reason, 0) + 1

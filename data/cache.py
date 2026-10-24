@@ -170,6 +170,49 @@ def get_entry(chain: str, source: str, kind: str, entity: str) -> dict | None:
     }
 
 
+def get_entries(chain: str, source: str, kind: str, entities: list, *,
+                chunk: int = 200) -> dict:
+    """`get_entry` for many entities at once: {entity: entry}, one indexed
+    read (the primary key) per `chunk`, the hot layer answering only where
+    the store holds no row -- exactly `get_entry`'s order. An entity with
+    no entry is absent. A read that raises propagates: the caller says
+    "could not read", never "nothing stored" (the smart-money map reads
+    every booked wallet's balance read this way, not two reads each)."""
+    ents = list(dict.fromkeys(e for e in entities or [] if e))
+    rows: dict = {}
+    for i in range(0, len(ents), chunk):
+        part = ents[i:i + chunk]
+        marks = ",".join("?" for _ in part)
+        for r in engine.query(
+                f"SELECT entity, payload, status, fetched_at, expires_at "
+                f"FROM cache_entries WHERE chain=? AND source=? AND kind=? "
+                f"AND entity IN ({marks})",
+                ((chain or "").lower(), source, kind, *part)) or []:
+            rows[r["entity"]] = r
+    now = time.time()
+    out: dict = {}
+    for ent in ents:
+        row = rows.get(ent)
+        if row:
+            payload = engine.decode(row.get("payload"))
+        else:
+            hit = _hot.get(_k(chain, source, kind, ent))
+            if not hit:
+                continue
+            row, payload = hit, hit["payload"]
+        out[ent] = {
+            "chain": chain, "source": source, "kind": kind, "entity": ent,
+            "payload": payload,
+            "status": row.get("status") or "ok",
+            "fetched_at": row.get("fetched_at"),
+            "expires_at": row.get("expires_at"),
+            "fresh": ((row.get("expires_at") or 0) > now
+                      and row.get("status") == "ok"),
+            "age": int(now - (row.get("fetched_at") or now)),
+        }
+    return out
+
+
 def get_stale(chain: str, source: str, kind: str, entity: str):
     """A payload even if expired, or None. The age is in get_entry."""
     e = get_entry(chain, source, kind, entity)

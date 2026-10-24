@@ -117,8 +117,39 @@ def _portfolio(chain: str, addr: str) -> dict:
 
     Nothing here re-reads anything: a stored read with its age, or nothing.
     """
-    enrich = _read(chain, "enrich", "wallet_profile", addr)
-    bfill = _read(chain, "backfill", "portfolio", addr)
+    return _portfolio_from(chain, _read(chain, "enrich", "wallet_profile", addr),
+                           _read(chain, "backfill", "portfolio", addr))
+
+
+def portfolios(chain: str, addrs: list) -> dict | None:
+    """`_portfolio` for a batch: {addr: portfolio}, two indexed reads per
+    200 wallets (`data.cache.get_entries`) instead of two per wallet, then
+    the SAME decision (`_portfolio_from`). None when the store would not
+    answer -- a failed read is not "no balance read stored".
+
+    The smart-money map reads it so a bag it calls "holding" is the bag the
+    wallet page calls held (`_holding_verified`, `ledger(held=)`): the map
+    links to that page and the two must never disagree about one bag."""
+    from data import cache as _cache
+    keys = {a: cache_key(chain, a) for a in addrs if a}
+    try:
+        enrich = _cache.get_entries(chain, "enrich", "wallet_profile",
+                                    list(keys.values()))
+        bfill = _cache.get_entries(chain, "backfill", "portfolio",
+                                   list(keys.values()))
+    except Exception as e:                                   # noqa: BLE001
+        print("[portfolios]", type(e).__name__, str(e)[:120])
+        return None
+
+    def ok(e):
+        return e if e and isinstance(e.get("payload"), dict) else None
+    return {a: _portfolio_from(chain, ok(enrich.get(k)), ok(bfill.get(k)))
+            for a, k in keys.items()}
+
+
+def _portfolio_from(chain: str, enrich: dict | None,
+                    bfill: dict | None) -> dict:
+    """`_portfolio`'s decision over the two stored reads, however read."""
     cands = [(e, is_bf) for e, is_bf in ((bfill, True), (enrich, False)) if e]
     if not cands:
         return {"state": "not_measured",

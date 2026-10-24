@@ -87863,11 +87863,12 @@ def test_owner_next_level_map_who_is_in_from_the_ledger_linked_only_by_wallet_fu
               (out["counts"]["good"], out["counts"]["tracked"], out["counts"]["dormant"],
                out["checked"]["traders"], out["checked"]["holders"], out["unread"]),
               (2, 2, 2, 4, 1, []))
-        # 21 measured: traders, the scan, the roster (traders + holders),
-        # tracked, the six dormant sources, this token's trades, the market
-        # (3), symbols, transfers out, coverage (2), funding, stored kinds.
+        # 23 measured: traders, the scan, the roster (traders + holders),
+        # tracked (one distinct-traders read), the six dormant sources,
+        # the balance reads (2), this token's trades, the market (3),
+        # symbols, transfers out, coverage (2), funding, stored kinds.
         check("a bounded number of store reads, and no write",
-              (c["n"] <= 22, [q for q in c["sql"]
+              (c["n"] <= 23, [q for q in c["sql"]
                               if q.split()[0].upper() in ("INSERT", "UPDATE", "DELETE")]),
               (True, []))
         real = registry.dormant_among
@@ -88008,10 +88009,427 @@ def test_owner_next_level_map_is_the_token_pages_centrepiece():
     check("an unknown figure is a dash with its why, never 0: a row's P&L, "
           "and the strip's total when nothing is priced",
           ('w.pnl_why ?? "not priced"' in smm,
-           "const total = priced.length ? priced.reduce" in smm,
-           ': null;\n  const ifHeld' in smm), (True, True, True))
+           "f.pnl_usd === null" in smm,
+           '"nothing priced"' in smm), (True, True, True))
     check("a shared funder is never called common ownership",
           "shared funding is not common ownership" in smm, True)
+
+
+def _map_tr(T: str, w: str, side: str, usd, qty: float, ts: int, tag: str) -> None:
+    """One trade of `w` in the map's token, through the real writer."""
+    from data import repo
+    from data.models import Trade
+    repo.ingest_trade(Trade(chain="solana", tx_hash=f"mapr{tag}", wallet=w,
+                            token=T, side=side, qty=qty, usd=usd,
+                            price_usd=(usd / qty) if usd else None,
+                            ts=ts, source="webhook"))
+
+
+def _map_track(w: str) -> None:
+    import personal
+    personal.add(-100, 1, w, None)
+    personal.set_state(-100, 1, w, tracking=True, alerts=True)
+
+
+def _map_row(T: str, w: str, now: int) -> tuple[dict, dict]:
+    from services import token_map
+    token_map.forget()
+    out = token_map.build("solana", T, now=now)
+    return out, {r["wallet"]: r for r in out["wallets"]}.get(w)
+
+
+def test_review_map_a_backfilled_bag_is_held_only_where_the_wallet_page_says_held():
+    """The adversarial review of the smart-money map (high): `exits_visible =
+    cov in (TRACKED, BACKFILLED)` made EVERY backfilled bag a verified
+    "Holding" with an "open" P&L and counted it under "Holding", while the
+    wallet page it links to (`wallet_terminal._holding_verified`) calls a
+    backfilled bag held ONLY with a current balance read, and reconciles
+    the book against that read (`book_for` -> `ledger(held=)`) -- which the
+    map skipped, so a bag the read marks `not_held` showed as Holding with
+    unrealised profit. The map now reads the page's rule and the page's
+    reconciliation, batched (`wallet_terminal.portfolios`)."""
+    import time
+    from data import cache, engine, repo
+    from data.models import key
+    from services import wallet_terminal as WT
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    try:
+        now = int(time.time())
+        s = _map_seed(now)
+        T = s["T"]
+        B = "MapBackfi" + "b" * 35
+        _map_tr(T, B, "buy", 100.0, 100.0, now - 2 * 86400, "bf1")
+        repo.roster_join("solana", B, now - 30 * 86400, "CONSISTENT", "r")
+        engine.execute(
+            "INSERT INTO wallet_backfills(chain,wallet,state,priority,"
+            "requested_ts,finished_ts,oldest_ts,reached_start,provider,detail) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("solana", B, "PARTIAL", 1, now, now, now - 20 * 86400, 0,
+             "helius", engine.encode({"stopped": "page_budget"})), write=True)
+
+        def page():
+            book, port = WT.book_for("solana", B)
+            return (WT._holding_verified("backfilled", port),
+                    (book.get("books") or {}).get(T, {}).get("held_state"))
+
+        out, r = _map_row(T, B, now)
+        check("a backfill with NO balance read is 'bought', never holding -- "
+              "as the wallet page says ('value if still held')",
+              (r["coverage"], r["status"], r["verified"], r["pnl_basis"],
+               page()[0]), ("backfilled", "bought", False, "if still held", False))
+        check("... said why, and the strip counts it as exits not visible",
+              ("no current balance read" in r["status_why"],
+               out["figures"]["held"], out["figures"]["unseen"]),
+              (True, 1, 3))
+
+        # A complete balance read that HOLDS it: verified, as on its page.
+        cache.put("solana", "backfill", "portfolio", key("solana", B),
+                  {"complete": True, "usdKnown": True, "usdTotal": 300.0,
+                   "positions": [{"mint": T, "qty": 100.0, "usd": 300.0}]})
+        out, r = _map_row(T, B, now)
+        check("with a current balance read that holds it: holding, verified, "
+              "an 'open' P&L, valued on that read -- the page agrees",
+              (r["status"], r["verified"], r["held_state"], r["pnl_basis"],
+               r["pnl_usd"], page()),
+              ("holding", True, "held", "open", 200.0, (True, "held")))
+        check("... and it is counted as holding",
+              (out["figures"]["held"], "last balance read" in r["status_why"]),
+              (2, True))
+
+        # A newer complete read that does NOT hold it: the page's book says
+        # not_held, and so does the map -- out, no unrealised profit.
+        cache.put("solana", "backfill", "portfolio", key("solana", B),
+                  {"complete": True, "usdKnown": True, "usdTotal": 5.0,
+                   "positions": [{"mint": "MapAnothr" + "q" * 35, "qty": 1.0,
+                                  "usd": 5.0}]})
+        out, r = _map_row(T, B, now)
+        check("a bag the balance read no longer holds is 'not held now' "
+              "(out), never Holding with an unrealised profit",
+              (r["status"], r["held_state"], r["value_usd"], r["pnl_usd"],
+               bool(r["pnl_why"]), page()),
+              ("not_held", "not_held", None, None, True, (True, "not_held")))
+        check("... counted as out, never as holding",
+              (out["figures"]["held"], out["figures"]["out"],
+               out["figures"]["out_not_held"]), (1, 2, 1))
+    finally:
+        _personal_restore(saved)
+
+
+def test_review_map_a_partly_priced_or_unbacked_sale_is_never_the_whole_figure():
+    """The review (high + medium): (1) a partly priced set of sales printed
+    the ledger's `realised_usd` -- over the PRICED sales only, an unpriced
+    sale's result unknown in sign -- as the whole realised figure, counted
+    it "priced" and summed it into "Their P&L here"; (2) a wallet that sold
+    more than RayTrack saw it buy (10 bought, 100 sold) was "Exited",
+    verified, `sold_pct` 1000; (3) an alerted-buys-only wallet with a
+    recorded sell was counted under "Holding" and drawn with the holding
+    ring while its own P&L said "if still held". Each is said now, and the
+    strip's figures (decided by `token_map.figures`) put every wallet in
+    exactly one of held / unseen / out."""
+    import time
+    from data import repo
+    from services import token_map
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    try:
+        now = int(time.time())
+        s = _map_seed(now)
+        T = s["T"]
+        base = token_map.build("solana", T, now=now)["figures"]
+        P = "MapPriced" + "p" * 35
+        O = "MapExtra" + "x" * 36
+        U = "MapUntrim" + "u" * 35
+        # Tracked: 100 at $1, 25 sold at $3 (priced), 25 sold unpriced.
+        _map_tr(T, P, "buy", 100.0, 100.0, now - 3 * 86400, "p1")
+        _map_tr(T, P, "sell", 75.0, 25.0, now - 2 * 86400, "p2")
+        _map_tr(T, P, "sell", None, 25.0, now - 86400, "p3")
+        _map_track(P)
+        # Tracked: bought 10 before... no, bought 10 here and sold 100.
+        _map_tr(T, O, "buy", 10.0, 10.0, now - 3 * 86400, "o1")
+        _map_tr(T, O, "sell", 300.0, 100.0, now - 86400, "o2")
+        _map_track(O)
+        # Good, NOT tracked, no history read: a buy and a recorded sell.
+        _map_tr(T, U, "buy", 100.0, 100.0, now - 3 * 86400, "u1")
+        _map_tr(T, U, "sell", 60.0, 20.0, now - 86400, "u2")
+        repo.roster_join("solana", U, now - 30 * 86400, "CONSISTENT", "r")
+        token_map.forget()
+        out = token_map.build("solana", T, now=now)
+        rows = {r["wallet"]: r for r in out["wallets"]}
+        p, o, u = rows[P], rows[O], rows[U]
+        check("a partly priced sale: the realised over the PRICED sells, "
+              "said as such, its state partial",
+              (p["realised_state"], p["pnl_usd"], p["pnl_state"], p["pnl_basis"]),
+              ("partial", 150.0, "partial", "priced sells only + open"))
+        check("selling more than recorded is never 'out': holding unknown, "
+              "the share sold capped at what the record supports",
+              (o["status"], o["verified"], o["sold_pct"],
+               "whether it still holds any is unknown" in o["status_why"]),
+              ("sold_unrecorded", False, 100.0, True))
+        check("... and its realised is over its recorded buys only, the "
+              "unbacked proceeds kept apart",
+              (o["pnl_usd"], o["pnl_state"], o["pnl_basis"],
+               o["unbacked_proceeds_usd"]),
+              (20.0, "partial", "recorded buys only", 270.0))
+        check("a trim on an alerted-buys-only wallet is NOT holding: "
+              "unverified, its P&L 'if still held', said why",
+              (u["status"], u["verified"], u["pnl_basis"],
+               "exits are not visible" in u["status_why"]),
+              ("trimmed", False, "if still held", True))
+        f = out["figures"]
+        check("the strip: the unverified trim is under exits not visible, "
+              "the oversold wallet is not out",
+              (f["held"] - base["held"], f["unseen"] - base["unseen"],
+               f["unseen_trimmed"], f["out"] - base["out"]),
+              (1, 2, 1, 0))
+        check("every wallet is in exactly one group",
+              f["held"] + f["unseen"] + f["out"], f["of"])
+        complete = sum(r["pnl_usd"] for r in out["wallets"]
+                       if r["pnl_state"] == "complete")
+        check("the P&L total sums COMPLETE figures only; the partly priced "
+              "ones are counted apart, never in it",
+              (f["pnl_usd"], f["pnl_partial"], f["pnl_priced"] - base["pnl_priced"]),
+              (round(complete, 2), 2, 1))
+        check("... the base map's total moved by the complete figure only "
+              "(the unverified trim's), never by the two partial ones",
+              round(f["pnl_usd"] - base["pnl_usd"], 2),
+              round(u["pnl_usd"], 2))
+    finally:
+        _personal_restore(saved)
+
+
+def test_review_map_reads_are_bounded_by_the_token_not_the_wallets_histories():
+    """The review (medium): three reads grew with the data, not the token,
+    and the "~21 bounded reads" test seeded 2 tracked wallets and no
+    transfers: (1) `transfers_out` read EVERY transfer of up to 150 wallets
+    across all their tokens; (2) `_tracked` made one query per 200 tracked
+    addresses; (3) `_books` had no cap on trades per wallet. Now: one
+    token-scoped transfer read, one distinct-traders read intersected in
+    Python, and a window over `ix_trades_token` capped per wallet (a cut
+    book is UNREAD, said, never a status)."""
+    import time
+    from data import repo
+    from services import token_map
+    from services import wallet_ledger as WL
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    try:
+        now = int(time.time())
+        s = _map_seed(now)
+        T, W = s["T"], s["W"]
+        token_map.forget()
+        with _pulse_counting() as c0:
+            first = token_map.build("solana", T, now=now)
+        # 250 more tracked addresses, and the map's tracked wallets busy in
+        # ANOTHER token: trades and transfers out there.
+        alpha = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+        for i in range(250):
+            tag = alpha[i // len(alpha)] + alpha[i % len(alpha)]
+            _map_track("MapMany" + tag + "m" * 35)
+        OTHER = "MapEvse" + "e" * 37
+        for i in range(30):
+            _map_tr(OTHER, W["Good"], "buy", 10.0, 10.0, now - 9000 + i, f"x{i}")
+            repo.record_flow("solana", {
+                "token": OTHER, "sig": f"mapsend{i}", "direction": "out",
+                "wallet": W["Good"], "counterparty": "MapDest" + "d" * 37,
+                "qty": 1.0, "ts": now - 8000 + i, "kind": "transfer_out"})
+        asked = []
+        real_out = WL.transfers_out
+
+        def seen_out(chain, wallets, **k):
+            asked.append(k.get("token"))
+            return real_out(chain, wallets, **k)
+        WL.transfers_out = seen_out
+        try:
+            token_map.forget()
+            with _pulse_counting() as c1:
+                again = token_map.build("solana", T, now=now)
+        finally:
+            WL.transfers_out = real_out
+        check("the same number of store reads with 250 more tracked "
+              "addresses and another token's trades and transfers",
+              (c1["n"], c0["n"] <= 23), (c0["n"], True))
+        check("the transfers read is scoped to THIS token",
+              asked, [T])
+        check("... and the map is the same map",
+              ([r["wallet"] for r in again["wallets"]],
+               again["figures"] == first["figures"]),
+              ([r["wallet"] for r in first["wallets"]], True))
+        # A book with more trades here than the cap: read up to the cap,
+        # the rest said -- never a status built on a cut book.
+        cap = token_map.BOOK_TRADES_MAX
+        token_map.BOOK_TRADES_MAX = 2
+        try:
+            out, g = _map_row(T, W["Good"], now)
+        finally:
+            token_map.BOOK_TRADES_MAX = cap
+        check("a wallet with more trades here than the cap: read to the "
+              "cap, where it stands UNREAD with why, no P&L",
+              (g["status"], g["buys"] + g["sells"], g["pnl_usd"],
+               "more than 2 trades" in g["status_why"]),
+              ("unread", 2, None, True))
+        check("... and named in what could not be read",
+              "1 wallet's book in this token" in out["unread"], True)
+    finally:
+        _personal_restore(saved)
+
+
+def test_review_map_a_source_that_fails_is_said_never_a_finding():
+    """The review (low): (1) a booked wallet with no book was always "held at
+    the newest holder scan — RayTrack recorded no trade of it", even when it
+    is not in the scan (the @safe ledger returned {}): false twice; (2)
+    `_coverage` swallowed its failure and every tracked wallet silently
+    became "Bought · exits not visible", nothing in `unread`. A balance
+    read that fails is said the same way."""
+    import time
+    from services import token_map
+    from services import wallet_ledger as WL
+    from services import wallet_quality as WQ
+    from services import wallet_terminal as WT
+    _fresh_store()
+    personal, saved = _personal_sandbox()
+    try:
+        now = int(time.time())
+        s = _map_seed(now)
+        T, W = s["T"], s["W"]
+        real_ledger = WL.ledger
+
+        def no_book(chain, wallet, **k):
+            return {} if wallet == W["Good"] else real_ledger(chain, wallet, **k)
+        WL.ledger = no_book
+        try:
+            out, g = _map_row(T, W["Good"], now)
+        finally:
+            WL.ledger = real_ledger
+        h = {r["wallet"]: r for r in out["wallets"]}[W["Holder"]]
+        check("a wallet that traded here with no book, NOT in the scan: "
+              "unread with why -- never 'held at the scan, no trade'",
+              (g["status"], "could not be built" in g["status_why"],
+               g["pnl_usd"], h["status"]),
+              ("unread", True, None, "held_at_scan"))
+        check("... named in what could not be read",
+              "1 wallet's book in this token" in out["unread"], True)
+
+        real_cov = WQ.coverage_for
+
+        def broken(*a, **k):
+            raise RuntimeError("coverage read refused")
+        WQ.coverage_for = broken
+        try:
+            out, g = _map_row(T, W["Good"], now)
+        finally:
+            WQ.coverage_for = real_cov
+        b = {r["wallet"]: r for r in out["wallets"]}[W["Buyer"]]
+        check("a coverage record that fails is SAID, and each wallet says "
+              "its exits are unknown -- never 'alerted buys only'",
+              ("the coverage record" in out["unread"], g["verified"],
+               "coverage could not be read" in g["status_why"],
+               "coverage could not be read" in b["status_why"]),
+              (True, False, True, True))
+
+        real_ports = WT.portfolios
+        WT.portfolios = lambda *a, **k: None
+        try:
+            out, g = _map_row(T, W["Good"], now)
+        finally:
+            WT.portfolios = real_ports
+        check("a balance read that fails is said; a tracked wallet still "
+              "holds (its exits are visible without one)",
+              ("the balance reads" in out["unread"], g["status"], g["verified"]),
+              (True, "trimmed", True))
+    finally:
+        _personal_restore(saved)
+
+
+def test_review_map_strip_bubbles_and_layout_say_what_the_server_decided():
+    """The review (low): the strip counted `holding + trimmed` itself (an
+    unverified trim as Holding) and cut its "some if still held" caveat
+    with an ellipsis at 390px (the reason only in a hover title a phone
+    cannot show); a bubble navigated on ANY pointer button (a right click
+    left the page); and the minute refresh moved bubbles across the map
+    whenever two bags changed size rank. Now: the strip draws the SERVER's
+    figures, wraps every caveat as text, an unverified trim is dotted, the
+    bubble is a real link with only a plain primary click handled, and the
+    layout starts from the last one (`layout(..., prev)`)."""
+    import json
+    import os
+    import pathlib
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+    web = "dashboard/web/src"
+    smm = _tsx_code(f"{web}/components/SmartMoneyMap.tsx")
+    css = _css_code()
+    block = css[css.find(".card.smm {"):]
+    fig = smm[smm.find("function Figures("):smm.find("function Rings(")]
+    check("the strip draws the server's figures and computes no count of "
+          "its own", ("const f = d.figures;" in fig, "d.counts" in fig,
+                      ".reduce(" in fig, "title=" in fig),
+          (True, False, False, False))
+    check("its caveats are text, and they wrap (no ellipsis on the strip "
+          "or a row's P&L basis)",
+          ("if still held`" in fig, "not in the total" in fig,
+           re.search(r"\.smm-fig > span \{[^}]*ellipsis", block) is None,
+           re.search(r"\.smm-pnl > small \{[^}]*ellipsis", block) is None),
+          (True, True, True, True))
+    check("an unverified trim is drawn dotted, like every unseen state",
+          ("(w.status === \"trimmed\" && !w.verified)" in smm,
+           "data-unseen={unseen(w) ? \"\" : undefined}" in smm,
+           ".smm [data-unseen] .smm-disc {" in block), (True, True, True))
+    check("a bubble is a real link: only a plain primary click is handled; "
+          "a middle or modified click and the context menu are the browser's",
+          ('<a href={href} className="smm-hit"' in smm,
+           "if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;" in smm,
+           "onPointerUp" in smm, ".smm-hit {" in block), (True, True, False, True))
+    check("the layout starts from the last one's places",
+          ("layout(nodes, links, box.w, box.h, undefined, prev)" in smm,
+           "last.current = m;" in smm), (True, True))
+    node = shutil.which("node")
+    if not node:
+        print("  SKIP  the layout under node: no node on PATH")
+        return
+    lib = pathlib.Path(f"{web}/lib/bubblemap.ts").resolve()
+    script = pathlib.Path(tempfile.mkdtemp()) / "layout.mjs"
+    script.write_text(r"""
+import { pathToFileURL } from "node:url";
+const m = await import(pathToFileURL(process.argv[2]).href);
+const W = 640, H = 480;
+const ids = Array.from({ length: 24 }, (_, i) => "Wal" + i + "x".repeat(30));
+const a = ids.map((_, i) => 5000 / (i + 1));
+// The price moved: the biggest bag is small now, two small ones grew.
+const b = a.slice();
+[b[0], b[9]] = [b[9], b[0]];
+[b[2], b[15]] = [b[15], b[2]];
+const nodes = (sz) => { const rs = m.radii(sz, W, H);
+  return ids.map((id, i) => ({ id, r: rs[i], kind: "wallet" })); };
+const first = m.layout(nodes(a), [], W, H);
+const cold = m.layout(nodes(b), [], W, H);
+const warm = m.layout(nodes(b), [], W, H, undefined, first);
+const same = m.layout(nodes(a), [], W, H, undefined, first);
+const d = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
+const most = (x) => Math.max(...ids.map((id) => d(first.get(id), x.get(id))));
+const rb = m.radii(b, W, H);
+let overlaps = 0;
+for (let i = 0; i < ids.length; i++) for (let j = i + 1; j < ids.length; j++)
+  if (d(warm.get(ids[i]), warm.get(ids[j])) < rb[i] + rb[j] - 0.5) overlaps++;
+console.log(JSON.stringify({ cold: most(cold), warm: most(warm),
+  same: most(same), overlaps }));
+""", encoding="utf-8")
+    run = subprocess.run([node, "--experimental-strip-types", "--no-warnings",
+                          str(script), str(lib)], capture_output=True,
+                         text=True, timeout=60, env={**os.environ})
+    try:
+        got = json.loads(run.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        got = {"error": (run.stderr or run.stdout)[-400:]}
+    check("without the last layout, a size-rank swap moves bubbles across "
+          "the map (the review's case)", got.get("cold", 0) > 120, True)
+    check("from the last layout the same swap only nudges them, and "
+          "nothing overlaps",
+          (got.get("warm", 999) < got.get("cold", 0) * 0.35,
+           got.get("overlaps")), (True, 0))
+    check("the same sizes again barely move", got.get("same", 999) < 10, True)
 
 
 if __name__ == "__main__":

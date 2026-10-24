@@ -3,9 +3,10 @@
 //
 // Deterministic because the map re-reads every minute: a layout seeded by
 // Math.random would shuffle every bubble on each refresh, and a wallet the
-// owner had found by its place would be somewhere else. The seed is the
-// address, so the same wallets land in the same places, and a new wallet
-// only nudges its neighbours.
+// owner had found by its place would be somewhere else. A FIRST layout is
+// seeded by size rank and the address; every later one starts from the
+// last one's places (`prev`), so a bag whose size moved only nudges its
+// bubble and a new wallet only nudges its neighbours.
 //
 // Position-based relaxation, a fixed number of passes over at most ~100
 // nodes (60 wallets + their shared funders): links pull a funder and its
@@ -59,14 +60,21 @@ export function radii(sizes: (number | null)[], w: number, h: number): number[] 
   return rs.map((r) => Math.max(7, Math.min(short * 0.2, r * k)));
 }
 
+/** Lay the nodes out. `prev` is the LAST layout's places (the component
+ *  keeps them across the minute's refresh): a node in it starts where it
+ *  was and the relaxation runs WARM (collisions, the box and stretched
+ *  links only), so a bag whose size changed only nudges its bubble. Without it, a start slot by size rank
+ *  swapped two bubbles across the map whenever their bags changed rank --
+ *  value now for open bags, cost for closed ones, so every price move. */
 export function layout(nodes: MapNode[], links: MapLink[], w: number, h: number,
-                       passes = 300): Map<string, Placed> {
+                       passes = 300, prev?: Map<string, Placed>): Map<string, Placed> {
   const cx = w / 2;
   const cy = h / 2;
   const idx = new Map<string, number>();
   nodes.forEach((n, i) => idx.set(n.id, i));
   const xs = new Float64Array(nodes.length);
   const ys = new Float64Array(nodes.length);
+  const kept = new Set<number>();
 
   // Wallets on a golden-angle spiral, biggest at the centre; the address
   // jitters the angle so two maps of the same sizes do not look stamped.
@@ -75,11 +83,21 @@ export function layout(nodes: MapNode[], links: MapLink[], w: number, h: number,
   const meanD = wallets.length
     ? wallets.reduce((t, o) => t + o.n.r, 0) / wallets.length * 2 : 30;
   wallets.forEach((o, k) => {
+    const was = prev?.get(o.n.id);
+    if (was && Number.isFinite(was.x) && Number.isFinite(was.y)) {
+      xs[o.i] = was.x;
+      ys[o.i] = was.y;
+      kept.add(o.i);
+      return;
+    }
     const a = k * 2.399963 + hash01(o.n.id) * 0.9;
     const rad = meanD * 0.62 * Math.sqrt(k);
     xs[o.i] = cx + Math.cos(a) * rad * (w / Math.max(w, h)) * 1.25;
     ys[o.i] = cy + Math.sin(a) * rad * (h / Math.max(w, h));
   });
+  // Warm only when most wallets were placed before: a first draw (or a map
+  // of mostly new wallets) needs the full schedule to spread.
+  const warm = wallets.length > 0 && kept.size * 2 > wallets.length;
   // A funder starts at the middle of the wallets it funded.
   const funded = new Map<string, number[]>();
   for (const l of links) {
@@ -91,6 +109,10 @@ export function layout(nodes: MapNode[], links: MapLink[], w: number, h: number,
   }
   nodes.forEach((n, i) => {
     if (n.kind !== "funder") return;
+    const was = prev?.get(n.id);
+    if (was && Number.isFinite(was.x) && Number.isFinite(was.y)) {
+      xs[i] = was.x; ys[i] = was.y; return;
+    }
     const of = funded.get(n.id) ?? [];
     if (!of.length) { xs[i] = cx; ys[i] = cy; return; }
     xs[i] = of.reduce((t, j) => t + xs[j], 0) / of.length + (hash01(n.id, 7) - 0.5) * 8;
@@ -104,8 +126,11 @@ export function layout(nodes: MapNode[], links: MapLink[], w: number, h: number,
   // How far two unlinked wallets keep apart beyond touching: the cloud
   // spreads over the box instead of packing into its middle.
   const reach = Math.min(w, h) * 0.22;
-  for (let pass = 0; pass < passes; pass += 1) {
-    const alpha = 1 - pass / passes;
+  // The SPREADING forces: they shape a first layout. Re-run over a finished
+  // one they drift every bubble a little each minute, so a WARM layout
+  // (most wallets placed before) skips them: only what must move moves --
+  // collisions, the box, and a link stretched well past its length.
+  const spread = (alpha: number) => {
     // Gravity, weaker across the wide axis so the cloud fills the box.
     const gx = 0.004 + 0.01 * alpha;
     const gy = 0.008 + 0.022 * alpha;
@@ -128,12 +153,17 @@ export function layout(nodes: MapNode[], links: MapLink[], w: number, h: number,
         xs[j] += dx * k; ys[j] += dy * k;
       }
     }
+  };
+  for (let pass = 0; pass < passes; pass += 1) {
+    if (!warm) spread(1 - pass / passes);
     // Links: a funder sits a short way off each wallet it funded.
     for (const [a, b] of pairs) {
       const dx = xs[b] - xs[a];
       const dy = ys[b] - ys[a];
       const d = Math.hypot(dx, dy) || 0.01;
-      const want = nodes[a].r + nodes[b].r + 38;
+      const base = nodes[a].r + nodes[b].r + 38;
+      // Warm, a link is slack up to half again its length.
+      const want = warm ? Math.min(d, base * 1.5) : base;
       const k = ((d - want) / d) * 0.18;
       xs[a] += dx * k * 0.7; ys[a] += dy * k * 0.7;
       xs[b] -= dx * k * 0.3; ys[b] -= dy * k * 0.3;

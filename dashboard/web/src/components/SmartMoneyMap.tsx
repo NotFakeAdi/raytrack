@@ -28,10 +28,11 @@ import { Freshly, NoteTip, WalletLink, ago, num, short, usd } from "../lib/ui";
 import { useNickname } from "../lib/nicknames";
 import { Ticker } from "./Live";
 import { EmptyBlock, LoadingBlock, NoticeBlock, ReadFailedBlock } from "./StateBlock";
-import { layout, radii, type MapLink, type MapNode } from "../lib/bubblemap";
+import { layout, radii, type MapLink, type MapNode, type Placed } from "../lib/bubblemap";
 
 type Cat = "good" | "tracked" | "dormant";
-type Status = "holding" | "trimmed" | "exited" | "moved_out" | "bought" | "held_at_scan";
+type Status = "holding" | "trimmed" | "exited" | "moved_out" | "bought" | "held_at_scan"
+  | "not_held" | "sold_unrecorded" | "unread";
 
 export interface MapWallet {
   wallet: string;
@@ -42,6 +43,9 @@ export interface MapWallet {
   status: Status;
   verified: boolean;
   status_why: string | null;
+  /** The ledger's reconciliation with the wallet's balance read (held /
+   *  partly_held / not_held), or null with none -- the wallet page's own. */
+  held_state: string | null;
   sold_pct: number | null;
   moved_pct: number | null;
   entry_mcap: number | null;
@@ -53,9 +57,13 @@ export interface MapWallet {
   value_usd: number | null;
   realised_usd: number | null;
   realised_state: string | null;
+  unbacked_proceeds_usd: number | null;
   unrealised_usd: number | null;
   pnl_usd: number | null;
   pnl_basis: string | null;
+  /** "complete", or "partial" (priced sells only / recorded buys only):
+   *  shown with its basis, never in the strip's total. */
+  pnl_state: "complete" | "partial" | null;
   pnl_why: string | null;
   size_usd: number | null;
   size_basis: string | null;
@@ -78,6 +86,21 @@ export interface MapFunder {
   wallets: string[];
 }
 
+export interface MapFigures {
+  held: number;
+  held_trimmed: number;
+  unseen: number;
+  unseen_trimmed: number;
+  out: number;
+  out_moved: number;
+  out_not_held: number;
+  pnl_usd: number | null;
+  pnl_priced: number;
+  pnl_if_held: number;
+  pnl_partial: number;
+  of: number;
+}
+
 export interface MapPayload {
   ok: boolean;
   reason?: string;
@@ -95,7 +118,12 @@ export interface MapPayload {
   funders: MapFunder[];
   funding_cut: boolean;
   counts: Record<string, number>;
+  /** The strip, decided by the server (`token_map.figures`): every wallet
+   *  in exactly one of held / unseen / out; the P&L total over COMPLETE
+   *  figures only. */
+  figures: MapFigures;
   checked: { traders: number; traders_more: boolean; trader_max: number;
+             tracked_cut?: boolean; tracked_max?: number;
              holders: number | null; scan_at: number | null };
   unread: string[];
   basis: string;
@@ -109,16 +137,32 @@ const CAT_WORD: Record<Cat, string> = { good: "Good", tracked: "Tracked", dorman
 
 const STATUS_WORD: Record<Status, string> = {
   holding: "Holding", trimmed: "Trimmed", exited: "Exited", moved_out: "Moved out",
-  bought: "Bought", held_at_scan: "Held at scan",
+  bought: "Bought", held_at_scan: "Held at scan", not_held: "Not held now",
+  sold_unrecorded: "Sold more than recorded", unread: "Not read",
 };
 
 function statusText(w: MapWallet): string {
-  if (w.status === "trimmed")
-    return w.sold_pct ? `Trimmed ${Math.round(w.sold_pct)}%`
-      : w.moved_pct ? `Moved ${Math.round(w.moved_pct)}% out` : "Trimmed";
+  if (w.status === "trimmed") {
+    const base = w.sold_pct ? `Trimmed ${Math.round(w.sold_pct)}%`
+      : w.moved_pct ? `Moved ${Math.round(w.moved_pct)}% out`
+      : w.held_state === "partly_held" ? "Holds less than recorded" : "Trimmed";
+    // A trim whose holding is not verified is not "holding": the rest may
+    // have gone since, unseen.
+    return w.verified ? base : `${base} · exits not visible`;
+  }
   if (w.status === "exited") return w.x_exit ? `Exited at ${mult(w.x_exit)}` : "Exited";
   if (w.status === "bought") return "Bought · exits not visible";
   return STATUS_WORD[w.status] ?? w.status;
+}
+
+/** Out of the bag (its sale, a move, or gone from a balance read). */
+function isOut(w: MapWallet): boolean {
+  return w.status === "exited" || w.status === "moved_out" || w.status === "not_held";
+}
+
+/** Its own sales are the figure to show: out, or sold more than recorded. */
+function byExit(w: MapWallet): boolean {
+  return w.status === "exited" || w.status === "moved_out" || w.status === "sold_unrecorded";
 }
 
 function mult(x: number | null | undefined): string {
@@ -135,42 +179,51 @@ function tone(v: number | null | undefined): string {
   return v === null || v === undefined ? "" : v >= 0 ? "up" : "down";
 }
 
-const UNSEEN: Status[] = ["bought", "held_at_scan"];
-const OUT: Status[] = ["exited", "moved_out"];
+const UNSEEN: Status[] = ["bought", "held_at_scan", "sold_unrecorded", "unread"];
+const OUT: Status[] = ["exited", "moved_out", "not_held"];
 
-/** The figure strip, from the payload's own counts and rows. */
+/** A wallet whose line is DOTTED: exits not visible -- an unseen state,
+ *  or a trim whose holding is not verified. */
+function unseen(w: MapWallet): boolean {
+  return UNSEEN.includes(w.status) || (w.status === "trimmed" && !w.verified);
+}
+
+/** The figure strip: the SERVER's figures (`token_map.figures`), drawn.
+ *  Every caveat is visible text that wraps on a phone, never a hover-only
+ *  title cut off by an ellipsis. */
 function Figures({ d }: { d: MapPayload }) {
-  const c = d.counts;
-  const priced = d.wallets.filter((w) => w.pnl_usd !== null);
-  const total = priced.length ? priced.reduce((t, w) => t + (w.pnl_usd ?? 0), 0) : null;
-  const ifHeld = priced.some((w) => w.pnl_basis === "if still held");
-  const held = (c.holding ?? 0) + (c.trimmed ?? 0);
+  const f = d.figures;
+  const count = (n: number) => num(Math.round(n));
+  const outWhy = [f.out_moved ? `${num(f.out_moved)} moved out` : "",
+                  f.out_not_held ? `${num(f.out_not_held)} gone from a balance read` : ""]
+    .filter(Boolean).join(" · ");
+  const pnlWhy = f.pnl_usd === null
+    ? (f.pnl_partial ? `nothing fully priced · ${num(f.pnl_partial)} priced in part` : "nothing priced")
+    : [`${num(f.pnl_priced)} of ${num(f.of)} priced`,
+       f.pnl_if_held ? `${num(f.pnl_if_held)} if still held` : "",
+       f.pnl_partial ? `${num(f.pnl_partial)} priced in part, not in the total` : ""]
+      .filter(Boolean).join(" · ");
   return (
     <div className="smm-figs" role="group" aria-label="Who is in, in figures">
       <div className="smm-fig">
         <em>Holding</em>
-        <b><Ticker value={held} format={(n) => num(Math.round(n))} /></b>
-        <span>{c.trimmed ? `${num(c.trimmed)} of them trimmed` : "exits visible"}</span>
+        <b><Ticker value={f.held} format={count} /></b>
+        <span>{f.held_trimmed ? `${num(f.held_trimmed)} of them trimmed` : "exits visible"}</span>
       </div>
       <div className="smm-fig">
         <em>Exits not visible</em>
-        <b><Ticker value={(c.bought ?? 0) + (c.held_at_scan ?? 0)}
-                   format={(n) => num(Math.round(n))} /></b>
-        <span>alerted buys or a scan only</span>
+        <b><Ticker value={f.unseen} format={count} /></b>
+        <span>{f.unseen_trimmed ? `incl. ${num(f.unseen_trimmed)} trimmed` : "alerted buys or a scan"}</span>
       </div>
       <div className="smm-fig">
         <em>Out</em>
-        <b><Ticker value={(c.exited ?? 0) + (c.moved_out ?? 0)}
-                   format={(n) => num(Math.round(n))} /></b>
-        <span>{c.moved_out ? `${num(c.moved_out)} moved out, not sold` : "sold their bag"}</span>
+        <b><Ticker value={f.out} format={count} /></b>
+        <span>{outWhy || "sold their bag"}</span>
       </div>
       <div className="smm-fig">
         <em>Their P&amp;L here</em>
-        <b className={tone(total)}><Ticker value={total} format={signed} /></b>
-        <span title={ifHeld ? "Includes open bags whose exits RayTrack cannot see, valued as if still held." : undefined}>
-          {total === null ? "nothing priced"
-            : `${num(priced.length)} of ${num(d.wallets.length)} priced${ifHeld ? " · some if still held" : ""}`}
-        </span>
+        <b className={tone(f.pnl_usd)}><Ticker value={f.pnl_usd} format={signed} /></b>
+        <span>{pnlWhy}</span>
       </div>
     </div>
   );
@@ -205,7 +258,7 @@ function Glyph({ w }: { w: MapWallet }) {
   const box = 11 + extra + 2;
   return (
     <svg className="smm-glyph" viewBox={`${-box} ${-box} ${box * 2} ${box * 2}`}
-         aria-hidden="true" data-status={w.status}>
+         aria-hidden="true" data-status={w.status} data-unseen={unseen(w) ? "" : undefined}>
       <Rings w={w} r={11} />
     </svg>
   );
@@ -239,7 +292,7 @@ function titleCase(s: string): string {
 function Move({ w, now }: { w: MapWallet; now: number | null }) {
   if (w.status === "held_at_scan")
     return <span className="smm-move muted">{w.scan_usd !== null ? `${usd(w.scan_usd)} at the scan` : "no trade recorded"}</span>;
-  const out = w.status === "exited" || w.status === "moved_out";
+  const out = byExit(w);
   const exitCap = w.entry_mcap !== null && w.x_exit !== null ? w.entry_mcap * w.x_exit : null;
   return (
     <span className="smm-move" title={w.entry_basis ?? undefined}>
@@ -278,8 +331,9 @@ function HoverCard({ w, d, style }: { w: MapWallet; d: MapPayload; style: CSSPro
         </div>
       </div>
       <dl className="smm-card-rows">
-        <div><dt>State</dt><dd><span className="smm-st" data-status={w.status}>{statusText(w)}</span></dd></div>
-        <div><dt>Entry → {w.status === "exited" || w.status === "moved_out" ? "exit" : "now"}</dt>
+        <div><dt>State</dt><dd><span className="smm-st" data-status={w.status}
+                                      data-unseen={unseen(w) ? "" : undefined}>{statusText(w)}</span></dd></div>
+        <div><dt>Entry → {byExit(w) ? "exit" : "now"}</dt>
           <dd><Move w={w} now={d.now.mcap_usd} /></dd></div>
         <div><dt>P&amp;L here</dt><dd><Pnl w={w} /></dd></div>
         <div><dt>Size</dt><dd>{w.size_usd !== null ? `${usd(w.size_usd)} · ${w.size_basis}` : "unknown"}</dd></div>
@@ -319,8 +373,7 @@ function useBox(): [React.RefObject<HTMLDivElement>, { w: number; h: number }] {
 function NodeLabel({ w, r }: { w: MapWallet; r: number }) {
   const name = useNickname(w.wallet);
   if (r < 17) return null;
-  const out = w.status === "exited" || w.status === "moved_out";
-  const x = out ? w.x_exit : w.x_now;
+  const x = byExit(w) ? w.x_exit : w.x_now;
   const top = w.status === "held_at_scan" ? "scan" : mult(x);
   return (
     <>
@@ -344,6 +397,13 @@ function Bubbles({ d, focus, setFocus }: {
   // Memoised on the payload: a hover re-renders this, and a new array per
   // render would re-run the layout under the pointer.
   const funders = useMemo(() => d.funders.filter((f) => f.counted), [d.funders]);
+  // The last layout, as fractions of its box. The next one STARTS there, so
+  // a refresh that resizes bubbles only nudges them: a start slot by size
+  // rank swapped two bubbles whenever their bags changed rank.
+  const last = useRef<Map<string, { fx: number; fy: number }>>(new Map());
+  // Whether the press now ending began as a touch (a touch shows the card
+  // first; a mouse opens the wallet at once).
+  const touched = useRef(false);
 
   const placed = useMemo(() => {
     const rs = radii(shown.map((w) => w.size_usd), box.w, box.h);
@@ -357,10 +417,20 @@ function Bubbles({ d, focus, setFocus }: {
       nodes.push({ id: `f:${f.address}`, r: 8, kind: "funder" });
       for (const x of mine) links.push({ a: `f:${f.address}`, b: x });
     }
-    const pos = layout(nodes, links, box.w, box.h);
+    const prev = new Map<string, Placed>();
+    for (const n of nodes) {
+      const p = last.current.get(n.id);
+      if (p) prev.set(n.id, { x: p.fx * box.w, y: p.fy * box.h });
+    }
+    const pos = layout(nodes, links, box.w, box.h, undefined, prev);
     const r = new Map(shown.map((w, i) => [w.wallet, rs[i]]));
     return { pos, links, r };
   }, [shown, funders, box.w, box.h]);
+  useEffect(() => {
+    const m = new Map<string, { fx: number; fy: number }>();
+    placed.pos.forEach((p, id) => m.set(id, { fx: p.x / box.w, fy: p.y / box.h }));
+    last.current = m;
+  }, [placed, box.w, box.h]);
 
   // What lights with the focus: the wallet, the funders it shares and every
   // wallet on them (a funder in focus lights its wallets).
@@ -421,29 +491,37 @@ function Bubbles({ d, focus, setFocus }: {
           const p = placed.pos.get(w.wallet);
           const r = placed.r.get(w.wallet) ?? 12;
           if (!p) return null;
-          const open = () => navigate(`/admin/wallets/${d.chain}/${w.wallet}`);
+          const href = `/admin/wallets/${d.chain}/${w.wallet}`;
           return (
             <g key={w.wallet} className="smm-node" data-status={w.status}
+               data-unseen={unseen(w) ? "" : undefined}
                data-focus={focus === w.wallet ? "" : undefined}
                data-dim={lit && !lit.has(w.wallet) ? "" : undefined}
-               style={{ transform: `translate(${p.x}px, ${p.y}px)` }}
-               tabIndex={0} role="link"
-               aria-label={`${short(w.wallet, 4, 4)}: ${w.cats.map((c) => CAT_WORD[c]).join(", ")}; ${statusText(w)}`}
-               onMouseEnter={() => setFocus(w.wallet)}
-               onFocus={() => setFocus(w.wallet)}
-               onBlur={() => setFocus(null)}
-               onKeyDown={(e) => { if (e.key === "Enter") open(); }}
-               onPointerUp={(e) => {
-                 // A touch shows the card first; the second touch (or the
-                 // card's link) opens the wallet. A mouse opens it at once.
-                 if (e.pointerType === "touch" && focus !== w.wallet) { setFocus(w.wallet); return; }
-                 open();
-               }}>
-              <g className="smm-pop" style={{ "--i": k } as CSSProperties}>
-                {w.new && <circle className="smm-ping" r={r} />}
-                <Rings w={w} r={r} />
-                <NodeLabel w={w} r={r} />
-              </g>
+               style={{ transform: `translate(${p.x}px, ${p.y}px)` }}>
+              {/* A REAL link: a middle click, a modified click and the
+                  context menu are the browser's (a new tab); only a plain
+                  primary click is handled here -- any button used to leave
+                  the page, a right click included. */}
+              <a href={href} className="smm-hit"
+                 aria-label={`${short(w.wallet, 4, 4)}: ${w.cats.map((c) => CAT_WORD[c]).join(", ")}; ${statusText(w)}`}
+                 onMouseEnter={() => setFocus(w.wallet)}
+                 onFocus={() => setFocus(w.wallet)}
+                 onBlur={() => setFocus(null)}
+                 onPointerDown={(e) => { touched.current = e.pointerType === "touch"; }}
+                 onClick={(e) => {
+                   if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                   e.preventDefault();
+                   // A touch shows the card first; the second touch (or the
+                   // card's link) opens the wallet. A mouse opens it at once.
+                   if (touched.current && focus !== w.wallet) { setFocus(w.wallet); return; }
+                   navigate(href);
+                 }}>
+                <g className="smm-pop" style={{ "--i": k } as CSSProperties}>
+                  {w.new && <circle className="smm-ping" r={r} />}
+                  <Rings w={w} r={r} />
+                  <NodeLabel w={w} r={r} />
+                </g>
+              </a>
             </g>
           );
         })}
@@ -461,7 +539,7 @@ function Legend({ d }: { d: MapPayload }) {
       <li><i className="lg-ring cat-tracked" />Tracked</li>
       <li><i className="lg-ring cat-dormant" />Dormant</li>
       <li><i className="lg-ring" />Holding{has(["trimmed"]) ? " · a gap in the ring = share sold" : ""}</li>
-      {has(UNSEEN) && <li><i className="lg-ring dotted" />Exits not visible</li>}
+      {d.wallets.some(unseen) && <li><i className="lg-ring dotted" />Exits not visible</li>}
       {has(OUT) && <li><i className="lg-ring dashed" />Out</li>}
       {d.funders.some((f) => f.counted) && <li><i className="lg-funder" />Shared funder (a wallet)</li>}
       {d.wallets.some((w) => w.new) && <li><i className="lg-ping" />Bought in the last day</li>}
@@ -488,7 +566,8 @@ function Row({ w, d, focus, setFocus }: {
       <Pnl w={w} />
       <div className="smm-line">
         <Move w={w} now={d.now.mcap_usd} />
-        <span className="smm-st" data-status={w.status} title={w.status_why ?? undefined}>
+        <span className="smm-st" data-status={w.status} data-unseen={unseen(w) ? "" : undefined}
+              title={w.status_why ?? undefined}>
           {statusText(w)}
         </span>
         {w.new && <span className="smm-new" title="its first buy here was in the last day">New</span>}

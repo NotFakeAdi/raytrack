@@ -1394,12 +1394,24 @@ provider.
 - **Money is the ONE ledger:** `wallet_ledger.ledger` with this token's
   trades prefetched (the `tracked_outcomes._rebuild` pattern) -- never a
   second replay. Status: trimmed / exited by QUANTITY (moved out when a
-  transfer took more than sales); "holding" only where exits are visible
-  (`coverage_for`: tracked, backfilled -- the latter "as of its last
-  history read"); alerted buys only = "bought", its open P&L "if still
-  held"; a P&L whose part is unknown (an unpriced sale, no price < 24h) is
+  transfer took more than sales); alerted buys only = "bought", its open
+  P&L "if still held"; a P&L whose part is unknown (no price < 24h) is
   None with `pnl_why`, never $0. `x_now` / `x_exit` are price ratios
   against the average entry, never a peak.
+- **The adversarial review's rules (each a `test_review_map_*`).**
+  "Holding" is the WALLET PAGE's rule, `wallet_terminal._holding_verified`
+  (tracked, or backfilled WITH a current balance read), and each book is
+  reconciled with `ledger(held=)` as `book_for` does: the map links to that
+  page and the two never disagree (`NOT_HELD` is out). A trim whose holding
+  is not verified is unseen (dotted), never in Holding. A PARTLY priced set
+  of sales is "priced sells only", kept out of the strip's total. A wallet
+  that sold more than its recorded buys (`unbacked_sells`) is `OVERSOLD`,
+  holding unknown -- never "Out". No book and not in the scan is `UNREAD`,
+  never "held at the scan"; a failed coverage read joins `unread`. Reads
+  are bounded by the TOKEN (`transfers_out(token=)`, tracked = one DISTINCT
+  over the token's traders). The layout starts from the previous
+  positions, so a size change only nudges a bubble; only a left click
+  navigates (the bubble is a real link).
 - **Links:** `funding_edges` (DISTINCT src, dst, LIMIT per batch, a cut is
   `funding_cut`) among the drawn wallets; a funder reaching two is listed
   with `funder_kind.stored` (the alert path's read, never classified here)

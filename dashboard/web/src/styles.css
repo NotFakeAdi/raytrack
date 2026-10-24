@@ -5636,8 +5636,10 @@ html[data-theme-switching] *::after { transition: none !important; }
   color: var(--text); line-height: 1.2; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .smm-fig > b.up { color: var(--up); }
 .smm-fig > b.down { color: var(--down); }
+/* A caveat WRAPS, never an ellipsis: "if still held" qualifies the total
+   and a phone cannot hover a title (the review's 390px shots cut it). */
 .smm-fig > span { font-size: var(--fs-xs); color: var(--muted); min-width: 0;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  overflow-wrap: anywhere; line-height: var(--lh-tight); }
 
 .smm-grid { display: grid; grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
   gap: var(--gap); align-items: start; }
@@ -5651,6 +5653,9 @@ html[data-theme-switching] *::after { transition: none !important; }
    to a new place when the payload moves it); the inner one pops in. */
 .smm-node { cursor: pointer; outline: none;
   transition: transform var(--dur-reveal) var(--ease-out), opacity var(--dur-fast) var(--ease-out); }
+/* The bubble's own link (a real <a>, so a middle click opens a tab); its
+   focus ring is the thicker line below. */
+.smm-hit { cursor: pointer; outline: none; }
 .smm-node[data-dim], .smm-fnode[data-dim] { opacity: 0.2; }
 .smm-pop { transform-box: fill-box; transform-origin: center;
   animation: smm-pop 420ms var(--ease-out) backwards;
@@ -5663,13 +5668,18 @@ html[data-theme-switching] *::after { transition: none !important; }
 .smm-sold { fill: none; stroke: var(--well); stroke-width: 6; }
 .smm-glyph .smm-sold { stroke: var(--panel); stroke-width: 5; }
 .smm-card .smm-glyph .smm-sold { stroke: var(--raise); }
-.smm [data-status="bought"] .smm-disc, .smm [data-status="held_at_scan"] .smm-disc {
+/* DOTTED = exits not visible: an unseen state (bought, a scan only, sold
+   more than recorded, unread) AND a trim whose holding is not verified --
+   that one was drawn with the solid holding ring. */
+.smm [data-unseen] .smm-disc {
   fill: var(--panel); stroke-dasharray: 1.5 3.5; stroke-linecap: round; }
-.smm [data-status="exited"] .smm-disc, .smm [data-status="moved_out"] .smm-disc {
+.smm [data-status="exited"] .smm-disc, .smm [data-status="moved_out"] .smm-disc,
+.smm [data-status="not_held"] .smm-disc {
   fill: var(--well); stroke-dasharray: 6 4; }
-.smm-node[data-status="exited"] .smm-pop, .smm-node[data-status="moved_out"] .smm-pop { opacity: 0.72; }
+.smm-node[data-status="exited"] .smm-pop, .smm-node[data-status="moved_out"] .smm-pop,
+.smm-node[data-status="not_held"] .smm-pop { opacity: 0.72; }
 .smm-node:hover .smm-disc, .smm-node[data-focus] .smm-disc { stroke-width: 4; }
-.smm-node:focus-visible .smm-disc { stroke-width: 4.5; }
+.smm-hit:focus-visible .smm-disc { stroke-width: 4.5; }
 .smm-node text, .smm-fnode rect { pointer-events: none; }
 .smm-node text { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .smm .smm-x { fill: var(--text); font-size: var(--fs-sm); font-weight: var(--fw-bold); }
@@ -5752,7 +5762,7 @@ html[data-theme-switching] *::after { transition: none !important; }
 .smm-pnl > b.down { color: var(--down); }
 .smm-pnl > b.muted { color: var(--muted); }
 .smm-pnl > small { font-size: var(--fs-xs); color: var(--muted); max-width: 26ch;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  overflow-wrap: anywhere; line-height: var(--lh-tight); }
 .smm-move { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 2px 6px; min-width: 0;
   font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .smm-move.muted { font-family: var(--font); }
@@ -5764,9 +5774,10 @@ html[data-theme-switching] *::after { transition: none !important; }
   font-family: var(--font); font-size: var(--fs-xs); font-weight: var(--fw-semibold); white-space: nowrap; }
 .smm-st[data-status="holding"] { background: var(--ok-soft); color: var(--ok); }
 .smm-st[data-status="trimmed"] { background: var(--warn-soft); color: var(--warn); }
-.smm-st[data-status="exited"], .smm-st[data-status="moved_out"] { color: var(--muted); }
-.smm-st[data-status="bought"], .smm-st[data-status="held_at_scan"] {
-  background: transparent; border: 1px dashed var(--line-strong); }
+.smm-st[data-status="exited"], .smm-st[data-status="moved_out"],
+.smm-st[data-status="not_held"] { color: var(--muted); }
+.smm-st[data-unseen] { background: transparent; color: var(--dim);
+  border: 1px dashed var(--line-strong); }
 .smm-new { display: inline-flex; align-items: center; padding: 0 6px; border-radius: var(--r-pill);
   border: 1px solid currentColor; color: var(--up); font-size: var(--fs-tag);
   font-weight: var(--fw-bold); line-height: 16px; }

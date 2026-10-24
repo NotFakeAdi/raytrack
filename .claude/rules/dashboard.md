@@ -137,8 +137,9 @@ TRANSITIONED (a layout property to the motion test), and every class needs
 a rule (`smm-links`, `solid`, `lg-size` had none).
 
 **The Signal Scoreboard (`/admin/scoreboard`, owner 2026-10-21: "hit rates
-of 2x/5x/10x by alert type, by wallet and by size over time").** A sidebar
-row of Intelligence. ONE read (`/scoreboard`, every window in it, so the
+of 2x/5x/10x by alert type, by wallet and by size over time").** A TAB of
+the Alerts workspace after Outcomes (consolidated 2026-10-24; it was a
+sidebar row in .499). ONE read (`/scoreboard`, every window in it, so the
 ONE control -- the 7D / 30D / 90D `Segmented`, URL `window` -- costs no
 request), then the board (signals + 2x / 5x / 10x shares on `Ticker`s +
 the best call, `--fs-board`), the period chart (`charts.RateColumns`:

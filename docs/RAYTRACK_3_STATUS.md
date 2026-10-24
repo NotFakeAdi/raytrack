@@ -13,6 +13,52 @@ about either.
 
 ---
 
+## CURRENT STATE — 2026-10-24 (releases `.496`–`.503`)
+
+**Everything below this section is HISTORY** (the 2026-09/10 brief as it
+was tracked then). Read this section for what is true now; do not re-open
+an old row as a task without checking it against the source.
+
+**Live and verified on production** (`/health` `state.build` says
+`compatibility: verified` -- the served dashboard was built from exactly
+the deployed source -- with the commit Railway deployed):
+- **Deploy truth** (`.501`): Health page Build card + /health
+  `state.build` (`dashboard/build_info.py`); a stale `dashboard/web/dist`
+  fails the gate. "Is it live?" is answered there, never from release notes.
+- **Telegram cards**: size-tiered tracked buy cards (`.496`) and watch cards
+  (`.497`: $1k+ Wallet box + potential verdict, $5k+ Signals box, dormant
+  first buy at least detailed, buyer address tap-to-copy). `/scan`'s
+  default card is unchanged.
+- **Providers**: key pools for every provider (`NAME_API_KEYS`) and Helius
+  (`HELIUS_API_KEYS`); GeckoTerminal 429s fall back to CoinGecko onchain
+  keys (`.498`); one spent Helius key never blocks a read the pool can
+  serve -- checkup, backfill, winner excavation (`.502`).
+- **Dashboard**: Signal Scoreboard (Intelligence), smart-money map (token
+  page), trade replay + follow simulator (wallet page) (`.499`); the top
+  bar is health, Live and one Status menu, trails on detail pages only
+  (`.503`). Light and dark themes share one token set (`dashboard.md`).
+- **Wallet intelligence**: one wallet store, Discovery (notable holders /
+  top traders / both; top 30, 100 above a VERIFIED $50M cap), the
+  good-wallet roster with PERMANENT membership (only the owner removes,
+  re-add is explicit), 30D/60D/90D win rates from the ledger's records,
+  Recent checkup (incremental, never moves membership), dormant wallets
+  kept and read deepest. Rules: `services.md`, `wallet-ledger.md`.
+
+**Known limitations (current, honest):**
+- The trade replay's drawdown is measured at trades only.
+- A CoinGecko key pool only helps with keys from separate accounts.
+- `token_performance_snapshots` is unbounded (`wallet-ledger.md`).
+- BNB and Robinhood are watch-and-price only (no holder list or history).
+- The good roster is small because the measured population is small
+  (`state.roster_funnel`), not because a rule is broken.
+
+**Not done / needs a person:** regenerate the Helius keys pasted in chat
+(2026-10-21) and replace them in Railway; reference screenshots for any
+further visual redesign must be supplied in the session (the 2026-10-15
+set is not on disk).
+
+---
+
 ## The three findings that reordered the work
 
 **1. Alpha had never delivered anything, and two gates were shut.**
@@ -46,7 +92,7 @@ had ever set them.
 
 ---
 
-## DONE
+## DONE (HISTORY — the 2026-09 brief)
 
 | Phase | What | Evidence |
 |---|---|---|
@@ -133,7 +179,7 @@ through `watch_events`. It names the most actionable gap now.
 
 ---
 
-## RECONCILED 2026-09-30 — what is genuinely done
+## RECONCILED 2026-09-30 — what is genuinely done (HISTORY; the Frontend row is superseded: every page was redesigned 2026-10-14/15 and since)
 
 Audited against the master brief rather than against what was written.
 Statuses here mean the BEHAVIOUR works, not that code exists.
@@ -243,7 +289,7 @@ the one list both sides read now.
 
 ---
 
-## NOT STARTED
+## NOT STARTED (HISTORY — both rows were done after this was written: the UX pass and redesign 2026-10-14/15; provenance via `market_state.describe`, coverage and the build record)
 
 | Phase | What | Size | Note |
 |---|---|---|---|

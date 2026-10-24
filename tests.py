@@ -54678,7 +54678,8 @@ def test_tracked_alerts_is_a_tab_beside_wallet_and_every_way_in_links_to_it():
           ('title: "Tracked Alerts"' in entry, 'tabLabel: "Tracked"' in entry,
            'workspace: "alerts"' in entry, "primary" in entry), (True, True, True, False))
     check("right after Wallet in the Alerts strip",
-          'pages: ["alerts", "tracked-alerts", "performance", "activity"]' in nav, True)
+          # The Scoreboard joined the strip after Outcomes (2026-10-24).
+          'pages: ["alerts", "tracked-alerts", "performance", "scoreboard", "activity"]' in nav, True)
     check("its own chunk, named like its file, and routed",
           ('const TrackedAlerts = lazy(() => import("./pages/TrackedAlerts"));' in main,
            '{ path: "tracked-alerts", element: <TrackedAlerts /> }' in main), (True, True))
@@ -89272,9 +89273,13 @@ def test_owner_next_level_scoreboard_is_one_lazy_page_one_read_one_window():
     nav = _tsx_code(f"{web}/lib/nav.ts")
     entry = nav[nav.index('{ path: "scoreboard"'):]
     entry = entry[:entry.index("keywords")]
-    check("a sidebar row of Intelligence with one purpose line",
-          ('group: "Intelligence"' in entry, "primary: true" in entry,
-           "purpose:" in entry), (True, True, True))
+    # CHANGED (owner, 2026-10-24, consolidation: "should it become a section
+    # of an existing page instead of another primary navigation item?"): a
+    # tab of the Alerts workspace beside Outcomes, never a sidebar row.
+    check("a tab of the Alerts workspace with one purpose line",
+          ('workspace: "alerts"' in entry, "primary: true" in entry,
+           "purpose:" in entry, '"performance", "scoreboard", "activity"' in nav),
+          (True, False, True, True))
     page = _tsx_code(f"{web}/pages/Scoreboard.tsx")
     check("ONE read at the slow tier, ONE segmented control, the shared "
           "header and state blocks",

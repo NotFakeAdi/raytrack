@@ -129,7 +129,7 @@ export const WORKSPACES: WorkspaceDef[] = [
   { key: "scans", home: "scans", title: "Scans",
     pages: ["scans"] },
   { key: "alerts", home: "alerts", title: "Alerts",
-    pages: ["alerts", "tracked-alerts", "performance", "activity"] },
+    pages: ["alerts", "tracked-alerts", "performance", "scoreboard", "activity"] },
   { key: "health", home: "health", title: "Health",
     pages: ["health", "ops", "ops/incidents", "ops/qa"] },
   { key: "providers", home: "providers", title: "Providers",
@@ -319,9 +319,13 @@ export const PAGES: PageDef[] = [
   // THE SIGNAL SCOREBOARD (owner, 2026-10-21, the next-level plan: "hit
   // rates of 2x/5x/10x by alert type, by wallet and by size over time"):
   // how often our alerts and tracked buys ran, from stored outcomes only.
-  // A sidebar row of its own: it is the answer to "are the alerts any good?".
+  // A TAB of the Alerts workspace beside Outcomes (owner, 2026-10-24: "should
+  // it become a section of an existing page instead of another primary
+  // navigation item?"): it answers "are the alerts any good?", which is the
+  // question the Alerts workspace is opened with. It was a sidebar row of
+  // its own in .499. Still in Ctrl+K and routed at the same address.
   { path: "scoreboard", title: "Signal Scoreboard", icon: "target",
-    group: "Intelligence", primary: true, tabLabel: "Scoreboard",
+    group: "Monitor", workspace: "alerts", tabLabel: "Scoreboard",
     purpose: "How good our alerts are: how often each kind, size and wallet reached 2x, 5x and 10x.",
     keywords: ["scoreboard", "hit rate", "win rate", "2x", "5x", "10x", "signal", "alerts",
                "performance", "best wallets", "worst wallets", "size", "weekly", "how good"] },

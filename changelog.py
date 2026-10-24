@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.504",
+        "headline": "The Signal Scoreboard moves into Wallet Alerts, next to Outcomes",
+        "changed": [
+            "Signal Scoreboard is now a tab of Wallet Alerts (Wallet · Tracked · Outcomes · Scoreboard · Activity) instead of its own sidebar row, so everything about how good the alerts are sits in one place. Its address and Ctrl+K search are unchanged.",
+        ],
+    },
+    {
         "version": "2026.09.25.503",
         "headline": "A calmer top bar and less clutter above every page",
         "changed": [

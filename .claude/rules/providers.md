@@ -345,7 +345,12 @@ it and falls back to `HELIUS_API_KEY`. Alerts and the webhook use
 - history calls are metered as `helius_backfill`, and only the main key's
   calls reach the monthly counter set against `HELIUS_MONTHLY_CREDITS`;
 - the background allowance defaults to `DEDICATED_PAGES_PER_HOUR` (120)
-  instead of 40, still overridden by `BACKFILL_SOLANA_PAGES_PER_HOUR`;
+  for EACH history-ring key not used up (`history_keys_usable`: the
+  history key + every `HELIUS_API_KEYS` pool key, never the alert key), up
+  to `HISTORY_PAGES_CEILING` (600) -- 2026-10-25, the owner's "add 5 helius
+  keys": spare keys were reserve and never speed while scans waited. A dry
+  key drops out on the next read; still overridden by
+  `BACKFILL_SOLANA_PAGES_PER_HOUR`; /health `providers.backfill.history_keys`;
 - running that key dry pauses the backfill and nothing else.
 
 **A KEY POOL: `HELIUS_API_KEYS`** (owner, 2026-10-20: "one stops the other

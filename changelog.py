@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.526",
+        "headline": "More Helius keys now mean faster wallet checks",
+        "changed": [
+            "Every extra Helius key you add to HELIUS_API_KEYS (comma-separated) now also speeds up reading scanned wallets' history: 120 pages an hour for each key that still has credits, up to 600. Before, extra keys only took over when one ran out, and the speed stayed at 120 whatever you added.",
+            "When a key runs out of credits it is skipped and the next one takes over, and the hourly speed drops by that key's share. Live alerts keep their own key and are never used for this.",
+            "Health shows how many history keys are working next to the pages-per-hour figure.",
+        ],
+    },
+    {
         "version": "2026.09.25.525",
         "headline": "Discovery says how many of a scan's wallets are still waiting to be judged",
         "fixed": [

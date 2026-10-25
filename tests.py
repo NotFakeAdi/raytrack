@@ -96865,6 +96865,54 @@ def test_owner_a_scan_whose_wallets_are_unread_says_waiting_never_zero_good():
            "of {num(f.judged)} judged" in page), (True, True))
 
 
+def test_owner_more_helius_keys_read_more_history_pages_an_hour():
+    """The owner (2026-10-25): "any possibility to add 5 helius keys, one
+    gets exhausted it switches to another". The ring already switched on a
+    used-up key, but history stayed at 120 pages an hour however many keys
+    stood behind it -- spare keys were reserve, never speed, while 593
+    scanned wallets waited. Now 120 for each history key not used up
+    (never the alert key), up to 600; a dry key drops out; the env var still
+    wins; /health copies the count."""
+    import inspect
+    import os
+    import app
+    from audit import helius_quota as HQ
+    from services import wallet_backfill as wb
+    names = ("HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS",
+             "BACKFILL_SOLANA_PAGES_PER_HOUR")
+    keep = {k: os.environ.get(k) for k in names}
+    try:
+        HQ.reset_for_tests()
+        os.environ.pop("BACKFILL_SOLANA_PAGES_PER_HOUR", None)
+        os.environ.pop("HELIUS_BACKFILL_API_KEY", None)
+        os.environ.pop("HELIUS_API_KEYS", None)
+        check("no history key of its own: 40, the shared rate",
+              (wb.history_keys_usable(), wb.solana_background_pages_per_hour()), (0, 40))
+        os.environ["HELIUS_BACKFILL_API_KEY"] = "test-history-key"
+        check("one history key: 120", wb.solana_background_pages_per_hour(), 120)
+        os.environ["HELIUS_API_KEYS"] = "test-pool-a,test-pool-b,test-pool-c"
+        check("plus three pool keys: four keys, 480 pages",
+              (wb.history_keys_usable(), wb.solana_background_pages_per_hour()), (4, 480))
+        HQ.trip("pool2", "max usage reached")
+        check("a used-up key drops out of the count",
+              (wb.history_keys_usable(), wb.solana_background_pages_per_hour()), (3, 360))
+        os.environ["HELIUS_API_KEYS"] = ",".join(f"test-pool-{i}" for i in range(9))
+        HQ.reset_for_tests()
+        check("never past the ceiling", wb.solana_background_pages_per_hour(),
+              wb.HISTORY_PAGES_CEILING)
+        os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "75"
+        check("the env var still wins", wb.solana_background_pages_per_hour(), 75)
+    finally:
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        HQ.reset_for_tests()
+    check("/health copies the key count beside the allowance",
+          '"history_keys")}' in inspect.getsource(app), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

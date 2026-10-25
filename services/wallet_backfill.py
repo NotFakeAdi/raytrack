@@ -151,10 +151,41 @@ def solana_background_pages_per_hour() -> int:
     rather than weeks. Still a ceiling, and still overridden by the env var:
     a key on a small plan that runs out of credit pauses the backfill (the
     provider reports RATE_LIMITED/FAILED on /health), it does not loop.
+
+    MORE KEYS, MORE PAGES (owner, 2026-10-25: "any possibility to add 5
+    helius keys, one gets exhausted it switches to another"). The ring
+    already switched on a used-up key, but the hour's allowance stayed 120
+    however many keys stood behind it, so extra keys were reserve and
+    never speed. Now it is 120 for EACH history-ring key not used up
+    (`history_keys_usable`), up to HISTORY_PAGES_CEILING; the env var still
+    wins. A key that runs dry drops out of the count on the next read, so
+    the allowance falls with the credit left, never past it.
     """
     from providers import solana_history as _sh
-    default = DEDICATED_PAGES_PER_HOUR if _sh.dedicated() else 40
+    default = (min(HISTORY_PAGES_CEILING,
+                   DEDICATED_PAGES_PER_HOUR * max(1, history_keys_usable()))
+               if _sh.dedicated() else 40)
     return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", default)
+
+
+#: The most the background allowance grows to, however many keys: five
+#: keys' worth (the owner's "5 helius keys").
+HISTORY_PAGES_CEILING = 600
+
+
+def history_keys_usable() -> int:
+    """How many keys history reads may spend that are not used up: the
+    dedicated history key and every HELIUS_API_KEYS pool key -- never the
+    alert key (`helius_quota.ring` keeps history off it). 0 when history
+    has no key of its own (it then shares the alert key at 40 pages)."""
+    from audit import helius_quota as HQ
+    from providers import solana_history as _sh
+    if not _sh.dedicated():
+        return 0
+    try:
+        return sum(1 for lab, _v in HQ.ring(_sh._key()) if not HQ.blocked(lab))
+    except Exception:                                        # noqa: BLE001
+        return 1
 
 
 def discovery_max_total_pages() -> int:
@@ -3774,6 +3805,8 @@ def metrics(window: int = 86400) -> dict:
         # allowance, the queue's cap at that rate, and the pages the
         # background has read in the last hour (this process's count).
         "pages_per_hour": solana_background_pages_per_hour(),
+        # How many history keys stand behind that allowance (120 each).
+        "history_keys": history_keys_usable(),
         "pages_last_hour": sum(n for t, n in list(_bg_pages) if t >= hour_cut),
         "queue_cap": background_queue_cap(),
         "evm_reread": evm_reread_status(),

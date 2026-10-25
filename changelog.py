@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.523",
+        "headline": "Discovery: no more empty space beside a scan's results",
+        "fixed": [
+            "On a scan's result page, the token card and \"What this scan found\" now stay in view beside the good wallets and the live chart as you scroll, instead of ending early and leaving an empty block on the left.",
+        ],
+    },
+    {
         "version": "2026.09.25.522",
         "headline": "The dashboard moves now: pages slide in, numbers count up, charts draw themselves",
         "added": [

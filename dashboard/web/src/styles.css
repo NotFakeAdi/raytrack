@@ -2313,6 +2313,13 @@ td .fh-action { min-width: 30ch; }
 .page-grid.result-grid { margin-bottom: var(--gap); }
 @container page (min-width: 1040px) {
   .page-grid.result-grid { grid-template-columns: minmax(300px, 340px) minmax(0, 1fr); }
+  /* THE SIDE TRAVELS WITH THE PAGE (owner, 2026-10-25: "empty block space
+     on left" -- the token and found cards ended while the good wallets and
+     the live chart ran on beside them). Sticky under the top bar while the
+     row scrolls; capped at the window, scrolling inside past it, so a tall
+     side never hides its own foot. */
+  .result-side { position: sticky; top: 88px; align-self: start;
+    max-height: calc(100vh - 104px); overflow-y: auto; scrollbar-width: thin; }
 }
 .result-side { display: grid; gap: var(--gap); align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }

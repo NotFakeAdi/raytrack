@@ -41391,6 +41391,7 @@ def test_owner_discovery_result_fills_its_empty_right_column_with_the_live_chart
     DexScreener's pairs list), stretched to end level with the side column.
     The BROWSER does both: the dashboard calls no provider for it."""
     import io
+    import re
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     comp = page.split("function TokenChart(", 1)[1].split("\nfunction ", 1)[0]
     check("the chart is GeckoTerminal's embed of the coin's deepest pool, no call of ours",
@@ -41418,9 +41419,14 @@ def test_owner_discovery_result_fills_its_empty_right_column_with_the_live_chart
           (True, True))
     check("the old wallet list there is gone", "WhereTheyStand" in page, False)
     css = io.open("dashboard/web/src/styles.css", encoding="utf-8").read()
-    check("the chart stretches to end level with the side column",
-          ("grid-template-rows: auto minmax(440px, 1fr);" in css,
-           ".token-chart > iframe { flex: 1;" in css), (True, True))
+    # CHANGED (owner, 2026-10-25: "empty block space on left ... fix this
+    # once for all"): beside the good panel the chart made the right column
+    # the long one and the side ended over canvas. The chart is its own
+    # full-width row now, and the row's two columns stretch level.
+    check("the chart is its own row under two columns that end level",
+          (bool(re.search(r"\{run\.wallet_check && \(\s*<TokenChart", page)),
+           ".result-side > .card:last-child { flex: 1 1 auto; }" in css,
+           ".token-chart > iframe { flex: 1;" in css), (True, True, True))
 
 
 def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():

@@ -2313,13 +2313,15 @@ td .fh-action { min-width: 30ch; }
 .page-grid.result-grid { margin-bottom: var(--gap); }
 @container page (min-width: 1040px) {
   .page-grid.result-grid { grid-template-columns: minmax(300px, 340px) minmax(0, 1fr); }
-  /* THE SIDE TRAVELS WITH THE PAGE (owner, 2026-10-25: "empty block space
-     on left" -- the token and found cards ended while the good wallets and
-     the live chart ran on beside them). Sticky under the top bar while the
-     row scrolls; capped at the window, scrolling inside past it, so a tall
-     side never hides its own foot. */
-  .result-side { position: sticky; top: 88px; align-self: start;
-    max-height: calc(100vh - 104px); overflow-y: auto; scrollbar-width: thin; }
+  /* TWO COLUMNS OF EQUAL HEIGHT (owner, 2026-10-25: "empty block space on
+     left ... fix this once for all"): the side's last card and the good
+     panel each stretch to the row, so neither column ends over canvas. The
+     live chart is its own full-width row under them (Discovery.tsx). */
+  .page-grid.result-grid { align-items: stretch; }
+  .result-side { display: flex; flex-direction: column; }
+  .result-side > .card:last-child { flex: 1 1 auto; }
+  .result-main { grid-template-rows: minmax(0, 1fr); }
+  .result-main > :only-child { height: 100%; }
 }
 .result-side { display: grid; gap: var(--gap); align-items: start;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); }
@@ -2329,11 +2331,11 @@ td .fh-action { min-width: 30ch; }
    the side's height and the chart takes what the good panel leaves, so the
    two columns end level (owner, 2026-10-16: "the gap on the right side"). */
 .result-main { display: grid; gap: var(--gap); min-width: 0; align-self: stretch;
-  grid-template-rows: auto minmax(440px, 1fr); }
+  grid-template-rows: auto; }
 .result-main > .panel:last-child { display: flex; flex-direction: column; }
 .token-chart { flex: 1; display: flex; min-height: 380px; border-radius: var(--r-md);
   overflow: hidden; background: var(--panel-2); }
-.token-chart > iframe { flex: 1; width: 100%; min-height: 380px; border: 0; display: block; }
+.token-chart > iframe { flex: 1; width: 100%; min-height: 460px; border: 0; display: block; }
 .token-chart-note { margin: auto; padding: var(--sp-4); text-align: center; }
 .token-card { display: flex; flex-direction: column; gap: var(--sp-3); }
 .tc-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;

@@ -2344,11 +2344,6 @@ export default function Discovery() {
             <>
             <PlayGoodWallets check={run.wallet_check} chain={run.chain} runId={run.id}
                              walk={isWalk(run)} />
-            {/* The column's empty half (owner, 2026-10-16): the coin's live
-                chart fills what the good panel leaves of it. */}
-            <TokenChart chain={run.chain} token={run.token}
-                        symbol={typeof run.token_context?.symbol === "string"
-                          ? run.token_context.symbol : null} />
             </>
           ) : (
             <section className="card">
@@ -2361,6 +2356,18 @@ export default function Discovery() {
           )}
             </div>
           </div>
+
+          {/* THE LIVE CHART, THE FULL WIDTH UNDER THE ROW (owner, 2026-10-25:
+              "empty block space on left ... fix this once for all"). In the
+              good panel's column it made that column the taller one and the
+              side cards ended over empty canvas; a sticky side only moved
+              the hole. Now the row is two columns of equal height and the
+              chart is its own row. */}
+          {run.wallet_check && (
+            <TokenChart chain={run.chain} token={run.token}
+                        symbol={typeof run.token_context?.symbol === "string"
+                          ? run.token_context.symbol : null} />
+          )}
 
           <div ref={moreRef} className="results-anchor run-more-anchor">
           {/* Open from the URL, and every open or close -- the summary,

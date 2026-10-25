@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.524",
+        "headline": "Discovery results: both columns end level, live chart full width underneath",
+        "fixed": [
+            "A scan's result page no longer leaves an empty block under the left column, whether or not you scroll. The token card and \"What this scan found\" now sit beside the good wallets in two columns of equal height, and the live chart has its own full-width row underneath (it is bigger too). The scrolling side column added in the last update is gone.",
+        ],
+    },
+    {
         "version": "2026.09.25.523",
         "headline": "Discovery: no more empty space beside a scan's results",
         "fixed": [

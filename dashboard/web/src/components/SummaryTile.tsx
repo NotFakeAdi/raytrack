@@ -11,7 +11,8 @@
 // meaning is one hover away (`term`). `SummaryRow` lays tiles out without
 // holes. The Command Centre keeps its own instrument (`Kpi.tsx`).
 
-import { Children, useLayoutEffect, useRef, useState } from "react";
+import { Children, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { motionMs, reducedMotion } from "../lib/motion";
 import { Link } from "react-router-dom";
 import { Icon } from "../lib/icons";
 import { Tip } from "../lib/ui";
@@ -79,6 +80,56 @@ export interface SummaryTileProps {
   loading?: boolean;
 }
 
+/** "$9.8K" -> ["$", "9.8", "K"]: the one number in a formatted figure. */
+const FIGURE = /^([^\d-]*?)(-?\d[\d,]*(?:\.\d+)?)(.*)$/;
+
+/**
+ * A figure that COUNTS UP to itself the first time it is drawn (owner,
+ * 2026-10-25: "it feels static"). Only the number moves -- "$", "K", "%" and
+ * the decimals stay exactly as the page formatted them, and the last frame
+ * IS the page's own string. A later change of value is shown at once (the
+ * live kit's Ticker says a change; this says arrival). Nothing counts under
+ * reduced motion or in a hidden tab, and a timer finishes it whatever the
+ * frames do, so a figure can never be left part-way.
+ */
+export function CountUp({ text }: { text: string }) {
+  const m = FIGURE.exec(text);
+  const target = m ? parseFloat(m[2].replace(/,/g, "")) : NaN;
+  const counts = !!m && Number.isFinite(target) && target !== 0;
+  const fmt = (v: number) => {
+    if (!m) return text;
+    const dec = (m[2].split(".")[1] ?? "").length;
+    const body = m[2].includes(",")
+      ? v.toLocaleString("en-US", { minimumFractionDigits: dec, maximumFractionDigits: dec })
+      : v.toFixed(dec);
+    return m[1] + body + m[3];
+  };
+  const first = useRef(true);
+  const [shown, setShown] = useState(() =>
+    counts && !reducedMotion() && !document.hidden ? fmt(0) : text);
+  useEffect(() => {
+    if (!first.current || !counts || reducedMotion() || document.hidden) {
+      first.current = false;
+      setShown(text);
+      return;
+    }
+    first.current = false;
+    const dur = motionMs("--dur-tick", 900);
+    const t0 = performance.now();
+    let raf = 0;
+    const step = (t: number) => {
+      const k = Math.min(1, (t - t0) / dur);
+      setShown(k < 1 ? fmt(target * (1 - Math.pow(1 - k, 3))) : text);
+      if (k < 1) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    const done = window.setTimeout(() => setShown(text), dur + 120);
+    return () => { cancelAnimationFrame(raf); window.clearTimeout(done); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [text]);
+  return <>{shown}</>;
+}
+
 export function SummaryTile({ label, value, basis, delta, term, href, tone, loading }: SummaryTileProps) {
   return (
     <div className={`sum-tile${href ? " linked" : ""}`}>
@@ -97,7 +148,9 @@ export function SummaryTile({ label, value, basis, delta, term, href, tone, load
       </div>
       <div className="sum-value-row">
         <span className={`sum-value${tone ? ` ${tone}` : ""}`}>
-          {loading ? <span className="skel-row" aria-label="Loading" /> : value ?? "—"}
+          {loading ? <span className="skel-row" aria-label="Loading" />
+            : typeof value === "string" || typeof value === "number"
+              ? <CountUp text={String(value)} /> : value ?? "—"}
         </span>
         {!loading && delta && <DeltaChip {...delta} />}
       </div>

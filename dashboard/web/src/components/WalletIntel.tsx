@@ -12,6 +12,7 @@
 // ledger and a guess.
 
 import { useEffect, useState } from "react";
+import { CountUp } from "./SummaryTile";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import {
@@ -425,7 +426,9 @@ export function WalletKpis({ f, p, q, mode }: {
           {keyTiles.map((t) => (
             <div className="wd-fig" key={t.k} title={t.hint}>
               <span className="wd-fig-label">{t.label}</span>
-              <span className="wd-fig-value">{t.value}</span>
+              <span className="wd-fig-value">
+                {typeof t.value === "string" ? <CountUp text={t.value} /> : t.value}
+              </span>
               {t.sub}
             </div>
           ))}

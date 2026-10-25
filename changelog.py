@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.522",
+        "headline": "The dashboard moves now: pages slide in, numbers count up, charts draw themselves",
+        "added": [
+            "Motion everywhere: a page's header, figures and cards rise in one after another, headline numbers count up to their value, chart lines draw from left to right, and cards lift when you point at them.",
+            "Settings > Display > Motion: Always animate (the default), Follow device, or Reduce. Before this, a Windows setting with animations turned off switched every animation in the dashboard off.",
+            "The top bar now shows which section and page you are on.",
+        ],
+        "changed": [
+            "Transitions are slower and smoother.",
+            "On wide screens the pages use more of the width instead of leaving empty margins.",
+            "Side-by-side cards beside a chart are the same height, so there is no empty gap under the shorter one.",
+        ],
+    },
+    {
         "version": "2026.09.25.521",
         "headline": "Dashboard redesign, part two: new typeface, new sidebar, new page switcher and headline cards",
         "changed": [

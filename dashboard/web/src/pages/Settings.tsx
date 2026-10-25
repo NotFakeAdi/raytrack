@@ -15,6 +15,7 @@ import { Badge, Body, Freshly, Panel } from "../lib/ui";
 import { PageHeader } from "../components/PageHeader";
 import { Segmented } from "../components/Segmented";
 import { useTheme, type ThemePref } from "../lib/theme";
+import { useMotionPref, type MotionPref } from "../lib/motion";
 import { API, stateValue, words } from "./OpsCommon";
 
 interface Doc {
@@ -59,6 +60,8 @@ const MEANS: Record<string, string> = {
 };
 
 const THEMES: [ThemePref, string][] = [["system", "System"], ["light", "Light"], ["dark", "Dark"]];
+const MOTIONS: [MotionPref, string][] = [["full", "Always animate"], ["system", "Follow device"],
+  ["reduced", "Reduce"]];
 
 /** A §37 word as a sentence-case status: "NOT_CONFIGURED" -> "Not configured". */
 const said = (w: string) => {
@@ -110,6 +113,7 @@ export default function Settings() {
   // The SAME store as the top-bar toggle and the admin menu (lib/theme.ts):
   // three controls, one choice.
   const { pref, theme, setPref } = useTheme();
+  const [motion, setMotion] = useMotionPref();
 
   return (
     <div className="page">
@@ -137,6 +141,12 @@ export default function Settings() {
               <SetRow name="Theme"
                       what={pref === "system" ? `Following this device: ${theme} now.` : `Always ${theme}.`}>
                 <Segmented label="Theme" value={pref} onChange={(v) => setPref(v as ThemePref)} options={THEMES} />
+              </SetRow>
+              <SetRow name="Motion"
+                      what={motion === "full" ? "Pages, figures and charts animate, whatever the device says."
+                        : motion === "system" ? "Animates unless this device asks for less motion."
+                        : "Nothing slides, counts or fades."}>
+                <Segmented label="Motion" value={motion} onChange={(v) => setMotion(v as MotionPref)} options={MOTIONS} />
               </SetRow>
               <SetRow name="Row density" what="How tall table rows are. In the admin menu, top right." />
             </ul>

@@ -23,6 +23,7 @@
 // PageHeader / StateBlock / SummaryTile -- the shared ones are wave 1's.
 
 import { useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { CountUp } from "./SummaryTile";
 import { Badge, Chain, NoteTip, Tip, TokenLink, WalletLink, num } from "../lib/ui";
 import { alertEventWord } from "../lib/words";
 
@@ -415,7 +416,7 @@ export function StatusTiles({ label, value, onPick, tiles, note, total }: TileGr
               </button>
               {term && <NoteTip text={term} />}
             </div>
-            <span className="sv-n">{t.n == null ? "—" : num(t.n)}</span>
+            <span className="sv-n">{t.n == null ? "—" : <CountUp text={num(t.n)} />}</span>
             <span className="sv-basis">
               {t.disabled ?? t.basis ?? (share != null
                 ? `${Math.round(share * 100)}% of ${num(total)}` : t.hint)}

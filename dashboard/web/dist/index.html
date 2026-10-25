@@ -11,6 +11,15 @@
          and fallback as lib/theme.ts (raytrack.theme: system|light|dark). -->
     <script>
       (function () {
+        // MOTION (owner, 2026-10-25: "literally 0 animations"): "full" unless
+        // Settings chose otherwise -- a Windows "animations off" setting had
+        // switched every transition in the app off. "system" follows the OS.
+        var mo = null;
+        try { mo = localStorage.getItem("raytrack.motion"); } catch (e) {}
+        document.documentElement.setAttribute("data-motion",
+          mo === "system" || mo === "reduced" ? mo : "full");
+      })();
+      (function () {
         var d = document.documentElement, p = null;
         try { p = localStorage.getItem("raytrack.theme"); } catch (e) {}
         var t = p === "light" || p === "dark" ? p
@@ -25,8 +34,8 @@
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>RayTrack Admin</title>
-    <script type="module" crossorigin src="/admin/assets/index-DyGG6oZ5.js"></script>
-    <link rel="stylesheet" crossorigin href="/admin/assets/index-DnZyRC1s.css">
+    <script type="module" crossorigin src="/admin/assets/index-CFRcR7KP.js"></script>
+    <link rel="stylesheet" crossorigin href="/admin/assets/index-DTy2sT8g.css">
   </head>
   <body>
     <div id="root"></div>

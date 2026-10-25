@@ -22,7 +22,7 @@ interface ExplorerRow {
   key: string; address_url?: string; tx_url?: string; token_url?: string;
 }
 import { Icon, RayMark } from "./lib/icons";
-import { isActive, linkOf, sidebarGroups } from "./lib/nav";
+import { describe, isActive, linkOf, sidebarGroups } from "./lib/nav";
 import { RefreshProvider } from "./lib/refresh";
 import { usePresence } from "./lib/motion";
 import PageNav, { useNavMemory } from "./components/Breadcrumbs";
@@ -238,6 +238,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
           <Link to="/admin/" className="topbar-brand" aria-label="RayTrack Command Centre">
             <RayMark size={24} />
           </Link>
+          <TopPlace />
           <SearchBox />
           <StatusBar />
           <EventCentre />
@@ -454,5 +455,22 @@ export default function App() {
         }}
       />
     </RefreshProvider>
+  );
+}
+
+/** WHERE YOU ARE, in the top bar (owner, 2026-10-25: "no good orientation
+ *  of pages"): the sidebar section over the page's name, or the kind of
+ *  detail open ("Wallet", "Token"). Keyed by the path, so a new page's name
+ *  slides in; decoration for sight (the page's own h1 is the heading). */
+function TopPlace() {
+  const { pathname, search } = useLocation();
+  const place = describe(pathname, search);
+  if (!place.page) return null;
+  const name = place.detail ? place.detailKind ?? place.page.title : place.page.title;
+  return (
+    <div className="tb-place" aria-hidden="true">
+      <span>{place.detail ? place.page.title : place.page.group}</span>
+      <b key={pathname}>{name}</b>
+    </div>
   );
 }

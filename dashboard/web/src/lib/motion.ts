@@ -24,13 +24,52 @@
 // and the wallet page's smooth section jump -- because each one decided for
 // itself; this file is where that decision lives now.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 
-/** True when the viewer asked the OS for less motion. Read per call, so a
+/** THE MOTION SETTING (owner, 2026-10-25: "it feels static ... literally 0
+ *  animations"). `full` animates whatever the OS says -- the default, since
+ *  a Windows "show animations" switch turned every transition in the app
+ *  off; `system` follows `prefers-reduced-motion`; `reduced` stills it all.
+ *  Lives on <html> as `data-motion` (index.html sets it before first
+ *  paint; the stylesheet's guards read it). */
+export type MotionPref = "system" | "full" | "reduced";
+export const MOTION_KEY = "raytrack.motion";
+const MOTION_PREFS: readonly MotionPref[] = ["system", "full", "reduced"];
+const motionListeners = new Set<() => void>();
+
+export function readMotionPref(): MotionPref {
+  try {
+    const raw = localStorage.getItem(MOTION_KEY) as MotionPref | null;
+    return raw && MOTION_PREFS.includes(raw) ? raw : "full";
+  } catch {
+    return "full";
+  }
+}
+
+export function setMotionPref(next: MotionPref) {
+  try { localStorage.setItem(MOTION_KEY, next); } catch { /* private mode: this tab only */ }
+  document.documentElement.setAttribute("data-motion", next);
+  motionListeners.forEach((l) => l());
+}
+
+/** The Settings control's reader: one store, re-rendered on a change. */
+export function useMotionPref(): [MotionPref, (next: MotionPref) => void] {
+  const pref = useSyncExternalStore((cb) => {
+    motionListeners.add(cb);
+    return () => { motionListeners.delete(cb); };
+  }, readMotionPref, () => "full" as MotionPref);
+  return [pref, setMotionPref];
+}
+
+/** True when motion is off: the setting says `reduced`, or it says
+ *  `system` and the viewer asked the OS for less. Read per call, so a
  *  change of setting applies to the next thing that moves. */
 export function reducedMotion(): boolean {
-  return typeof window !== "undefined"
-    && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  if (typeof window === "undefined") return false;
+  const pref = document.documentElement.getAttribute("data-motion");
+  if (pref === "full") return false;
+  if (pref === "reduced") return true;
+  return !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 }
 
 /** For `scrollIntoView` / `scrollTo`: a jump, not a glide, under reduced
@@ -528,7 +567,7 @@ if (typeof document !== "undefined") {
  *  keyframes in styles.css play over; quicker than the entrance, so closing
  *  never feels like waiting. A constant (not `motionMs`) because it is a
  *  default parameter read at render; a test holds it to the token. */
-export const EXIT_MS = 120;
+export const EXIT_MS = 160;
 
 /**
  * Keep an overlay mounted long enough to leave.

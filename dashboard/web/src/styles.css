@@ -132,7 +132,7 @@
   --page-pad-x: 32px;   /* main side padding */
   --panel-pad: 24px;    /* card padding; also the table bleed */
   --gap: 20px;          /* between cards, grid gap */
-  --content-max: 1440px;   /* the content column, centred */
+  --content-max: 1760px;   /* the content column, centred */
   --sidebar-w: 256px;   /* the expanded sidebar */
   --control-h: 36px; --control-h-sm: 30px; --control-h-xs: 26px; --control-h-lg: 42px;
   --field-h: 40px;      /* a labelled filter field (172.jpg) */
@@ -155,13 +155,13 @@
 
   /* MOTION */
   --dur-press: 80ms;    /* press translate */
-  --dur-fast: 120ms;    /* hover/focus colour, popover enter, every exit */
-  --dur-base: 160ms;    /* drawer/modal/palette enter, result fade, toast */
-  --dur-slow: 200ms;    /* route transition, mobile nav drawer */
-  --dur-reveal: 220ms;  /* scroll reveal */
-  --dur-tick: 600ms;    /* a live figure counting to its new value (useTicker) */
+  --dur-fast: 160ms;    /* hover/focus colour, popover enter, every exit */
+  --dur-base: 240ms;    /* drawer/modal/palette enter, result fade, toast */
+  --dur-slow: 420ms;    /* route transition, mobile nav drawer */
+  --dur-reveal: 560ms;  /* scroll reveal */
+  --dur-tick: 900ms;    /* a live figure counting to its new value (useTicker) */
   --dur-flash: 900ms;   /* a live figure's one flash when it moves (useFlash) */
-  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
 
   /* LAYERS */
@@ -1280,7 +1280,7 @@ details.more-filters + .filter-row { padding-top: 10px; border-top: 1px solid va
   animation: pbar-sheen 2.2s var(--ease-out) infinite; }
 @keyframes pbar-sheen { to { transform: translateX(225%); } }
 @media (prefers-reduced-motion: reduce) {
-  .pbar[data-running] .pbar-fill::after { animation: none; display: none; }
+  :root:not([data-motion="full"]) .pbar[data-running] .pbar-fill::after { animation: none; display: none; }
 }
 .pbar-value { flex: none; min-width: 4ch; text-align: right; font-size: var(--fs-sm);
   color: var(--dim); font-variant-numeric: tabular-nums; }
@@ -3380,8 +3380,8 @@ details.pipeline-detail[open] > summary { margin-bottom: 14px; }
 @keyframes skel-shimmer { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
 /* Respect a viewer who asked for no motion; the shape still reserves height. */
 @media (prefers-reduced-motion: reduce) {
-  .skel-row { animation: none; background: var(--line); }
-  .dot.pulse { animation: none; }
+  :root:not([data-motion="full"]) .skel-row { animation: none; background: var(--line); }
+  :root:not([data-motion="full"]) .dot.pulse { animation: none; }
 }
 .load-error { padding: 14px 16px; font-size: var(--fs-md); border-radius: var(--r-pop);
   border: 1px solid var(--bad-line); background: var(--bad-soft);
@@ -4124,7 +4124,7 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
   animation: ck-sweep 1.6s var(--ease-out) infinite; }
 @keyframes ck-sweep { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) {
-  .ck-progress .ck-bar::after { animation: none; width: 100%; opacity: 0.5; }
+  :root:not([data-motion="full"]) .ck-progress .ck-bar::after { animation: none; width: 100%; opacity: 0.5; }
 }
 /* The checkup's figures as tiles: as many across as fit, two in the
    side column (an odd last one takes the row, never a hole). */
@@ -5699,6 +5699,84 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 .shell .wd-fig-value { font-weight: var(--fw-semibold); letter-spacing: -0.03em; }
 .shell .wd-hero-foot { padding-top: var(--sp-6); }
 
+/* -- MOTION (owner, 2026-10-25: "it feels static ... literally 0
+   animations ... still not smooth"). Opacity and transform only, never a
+   table row; every piece is stilled by Settings > Motion "Reduce" (and by
+   the device when the setting follows it), in the guards below. -------- */
+
+/* A PAGE ARRIVES: its header, figures and cards rise in a short cascade
+   (a Panel rises through its own scroll reveal, `data-reveal`). */
+.shell .route-view > :not([data-reveal]) {
+  animation: rise-in var(--dur-reveal) var(--ease-out) var(--rise-delay, 0ms) backwards; }
+.shell .route-view > :nth-child(2) { --rise-delay: 60ms; }
+.shell .route-view > :nth-child(3) { --rise-delay: 120ms; }
+.shell .route-view > :nth-child(4) { --rise-delay: 180ms; }
+.shell .route-view > :nth-child(n+5) { --rise-delay: 240ms; }
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(18px); }
+}
+/* The KPI cards land one after another. */
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) > .sum-tile,
+.shell .pulse-kpis > .pk-card, .shell .sv-row > .sv-tile, .shell .wd-figs > .wd-fig {
+  animation: card-in var(--dur-reveal) var(--ease-out) var(--card-delay, 80ms) backwards; }
+.shell :is(.sum-row, .pulse-kpis, .sv-row, .wd-figs) > :nth-child(2) { --card-delay: 150ms; }
+.shell :is(.sum-row, .pulse-kpis, .sv-row, .wd-figs) > :nth-child(3) { --card-delay: 220ms; }
+.shell :is(.sum-row, .pulse-kpis, .sv-row, .wd-figs) > :nth-child(4) { --card-delay: 290ms; }
+.shell :is(.sum-row, .pulse-kpis, .sv-row, .wd-figs) > :nth-child(n+5) { --card-delay: 360ms; }
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(14px) scale(0.98); }
+}
+/* A scroll reveal travels further now, so it is seen. */
+.shell [data-reveal="in"] { animation-name: reveal-up; }
+@keyframes reveal-up {
+  from { opacity: 0; transform: translateY(22px); }
+}
+
+/* CARDS ANSWER THE POINTER: a figure card lifts and its edge brightens; a
+   panel's edge brightens. */
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) > .sum-tile,
+.shell .pk-card, .shell .sv-tile, .shell .wd-figs > .wd-fig {
+  transition: transform var(--dur-base) var(--ease-out), box-shadow var(--dur-base) var(--ease-out),
+    border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out); }
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) > .sum-tile:hover,
+.shell .pk-card:hover, .shell .sv-tile:not(.off):hover, .shell .wd-figs > .wd-fig:hover {
+  transform: translateY(-3px); border-color: var(--line); box-shadow: var(--shadow-pop); }
+.shell .panel, .shell .card { transition: border-color var(--dur-base) var(--ease-out); }
+.shell .panel:hover, .shell .card:hover { border-color: var(--line); }
+.shell .sidenav .nav-group a { transition: background-color var(--dur-base) var(--ease-out),
+  color var(--dur-fast) var(--ease-out), box-shadow var(--dur-base) var(--ease-out); }
+.shell .sidenav .nav-group a:active { translate: 0 1px; }
+
+/* CHARTS DRAW THEMSELVES: a line traces from left to right (`pathLength`
+   1 on the path), its area fades up under it, once per mount. */
+.shell .chart svg :is(path.series, path.lines-series) { stroke-dasharray: 1; stroke-dashoffset: 1;
+  animation: line-draw 1100ms var(--ease-out) 150ms forwards; }
+.shell .chart svg path.series-area { animation: area-in 900ms var(--ease-out) 350ms backwards; }
+@keyframes line-draw { to { stroke-dashoffset: 0; } }
+@keyframes area-in { from { opacity: 0; } }
+
+/* NO HOLES BESIDE A SHORT CARD: where a main + side row holds ONE card in
+   each column, the two are as tall as the row -- a short "By type" beside a
+   tall chart left the canvas showing under it. Only a row that leads with
+   a CHART (and Good wallets' two short lists): a short card beside a long
+   list stretched into a tall empty card (Settings), worse than the hole. */
+.shell .page-grid.with-side:is(:has(.chart), .gw-lower) { align-items: stretch; }
+.shell .page-grid.with-side:is(:has(.chart), .gw-lower) > * { display: flex; flex-direction: column; }
+.shell .page-grid.with-side:is(:has(.chart), .gw-lower) > * > :is(.panel, .card):only-child {
+  flex: 1 1 auto; margin-bottom: 0; }
+
+/* WHERE YOU ARE: the section and page in the top bar (App.tsx `TopPlace`),
+   beside the search -- the sidebar's lit row says it too, the bar keeps it
+   in view while the page scrolls. */
+.shell .tb-place { display: flex; flex-direction: column; justify-content: center; min-width: 0;
+  flex: 0 1 auto; margin-right: var(--sp-4); line-height: 1.2; }
+.shell .tb-place > span { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--muted); }
+.shell .tb-place > b { font-size: var(--fs-lg); font-weight: var(--fw-semibold); color: var(--text);
+  letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  max-width: 28ch; animation: place-in var(--dur-base) var(--ease-out); }
+@keyframes place-in { from { opacity: 0; transform: translateX(-6px); } }
+@media (max-width: 900px) { .shell .tb-place { display: none; } }
+
 /* §44 REDUCED MOTION: the global guard, LAST so nothing above outranks it.
    The audit found three leaks, each a place that decided for itself: the
    loading pulse (gone; `.skel-row` already stopped), the linked stat's
@@ -5706,8 +5784,30 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
    wallet page's smooth section jump (`scrollBehavior()` in `motion.ts`).
    This catches the next one before it is written: every animation and
    transition finishes at once, and nothing that moves on hover moves. */
+/* THE SETTING SAYS "reduced" (Settings > Motion): the same stillness
+   whatever the device says. Not a media block, so the device's guard below
+   stays the stylesheet's last. */
+:root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  animation-delay: 0ms !important;
+  transition-duration: 0.01ms !important;
+  transition-delay: 0ms !important;
+  scroll-behavior: auto !important;
+}
+:root[data-motion="reduced"] [data-reveal] { opacity: 1 !important; animation: none !important; }
+/* A chart that grows in must still be drawn at its full size. */
+:root[data-motion="reduced"] :is(.bar-col, .histo-bar, .hbar-fill, .meter-fill, .series, .series-area, .lines-series) { animation: none !important; stroke-dasharray: none !important; }
+:root[data-motion="reduced"] :is(.stat.linked:hover, .kpi:hover, .quick-act:hover, .sum-tile:hover, .pk-card:hover,
+  .sv-tile:hover) { transform: none; }
+:root[data-motion="reduced"] :is(button:active:not(:disabled), .button-link:active, .back-btn:active,
+  .quick-act:active, .stat.linked:active, .sum-tile.linked:active) { translate: none; }
+
+/* The DEVICE asked for less motion, and the setting follows it ("system")
+   -- never when the owner chose "Always animate" (`data-motion="full"`,
+   the default since 2026-10-25). */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  :root:not([data-motion="full"]) *, :root:not([data-motion="full"]) *::before, :root:not([data-motion="full"]) *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     animation-delay: 0ms !important;
@@ -5715,12 +5815,13 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
     transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
-  [data-reveal] { opacity: 1 !important; animation: none !important; }
+  :root:not([data-motion="full"]) [data-reveal] { opacity: 1 !important; animation: none !important; }
   /* A chart that grows in must still be drawn at its full size. */
-  .bar-col, .histo-bar, .hbar-fill, .meter-fill { animation: none !important; }
-  .stat.linked:hover, .kpi:hover, .quick-act:hover, .sum-tile.linked:hover { transform: none; }
-  button:active:not(:disabled), .button-link:active, .back-btn:active,
-  .quick-act:active, .stat.linked:active, .sum-tile.linked:active { translate: none; }
+  :root:not([data-motion="full"]) :is(.bar-col, .histo-bar, .hbar-fill, .meter-fill, .series, .series-area, .lines-series) { animation: none !important; stroke-dasharray: none !important; }
+  :root:not([data-motion="full"]) :is(.stat.linked:hover, .kpi:hover, .quick-act:hover, .sum-tile:hover, .pk-card:hover,
+    .sv-tile:hover) { transform: none; }
+  :root:not([data-motion="full"]) :is(button:active:not(:disabled), .button-link:active, .back-btn:active,
+    .quick-act:active, .stat.linked:active, .sum-tile.linked:active) { translate: none; }
 }
 
 /* TRACKED PERFORMANCE (owner, 2026-10-16): one row per tracked wallet --

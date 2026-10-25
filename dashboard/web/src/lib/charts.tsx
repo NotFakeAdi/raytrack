@@ -233,7 +233,9 @@ export function LineChart({
           <path key={`a${i}`} d={d} className="series-area" />
         ))}
         {runs.map((d, i) => (
-          <path key={i} d={d} fill="none" strokeWidth="1.8" className="series" />
+          // pathLength 1: the draw-in (styles.css `line-draw`) traces the
+          // line whatever its pixel length.
+          <path key={i} d={d} fill="none" strokeWidth="1.8" className="series" pathLength={1} />
         ))}
         {markers.filter((m) => m.x >= x0 && m.x <= x1).map((m, i) => (
           <line key={`m${i}`} x1={px(m.x)} x2={px(m.x)} y1={pad.t} y2={H - pad.b}
@@ -310,7 +312,7 @@ export function Lines({
           <line x1={pad.l} x2={W - pad.r} y1={py(0)} y2={py(0)} className="axis" />
         )}
         {drawn.map((s) => runsOf(s.points).map((d, i) => (
-          <path key={`${s.key}${i}`} d={d} fill="none" strokeWidth="1.8"
+          <path key={`${s.key}${i}`} d={d} fill="none" strokeWidth="1.8" pathLength={1}
                 className={`lines-series tone-${s.tone}`} />
         )))}
       </svg>

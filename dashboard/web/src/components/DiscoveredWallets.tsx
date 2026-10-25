@@ -66,7 +66,7 @@ import { Column, DataTable } from "./DataTable";
 import Pager from "./Pager";
 import { usePeek } from "./QuickView";
 import type { SegOption } from "./Segmented";
-import { SummaryRow } from "./SummaryTile";
+import { CountUp, SummaryRow } from "./SummaryTile";
 import { RosterWarnings, type RosterWarning } from "./RosterAction";
 import { TrackButton } from "./TrackWalletModal";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
@@ -550,7 +550,7 @@ function VerdictTile({ label, dot, n, total, basis, title, on, disabled, onPick 
         <span className="sum-label">{label}</span>
       </span>
       <span className="sum-value-row">
-        <span className="sum-value">{n == null ? "—" : num(n)}</span>
+        <span className="sum-value">{n == null ? "—" : <CountUp text={num(n)} />}</span>
         {share && <span className="dw-share">{share} of {num(total)}</span>}
       </span>
       <span className="sum-basis">{basis}</span>

@@ -53385,7 +53385,8 @@ def test_redesign_feeds_lead_with_status_tiles_labelled_fields_and_event_cards()
     tiles = kit.split("export function StatusTiles(", 1)[1].split("\n}\n", 1)[0]
     check("a tile's share is of its group's total; All draws none; unknown is a dash, never 0",
           ("const share = t.key ? shareOf(t.n, total) : null;" in tiles,
-           '{t.n == null ? "—" : num(t.n)}' in tiles,
+           # CHANGED (2026-10-25): the count arrives counting up (CountUp).
+           '{t.n == null ? "—" : <CountUp text={num(t.n)} />}' in tiles,
            "if (n == null || total == null || total <= 0) return null;" in kit),
           (True, True, True))
     check("a tile is a filter: pressing the lit one clears it, a disabled one says why",
@@ -60461,9 +60462,16 @@ def test_the_dashboard_moves_once_and_holds_still_for_reduced_motion():
           ".stat.linked:hover" in guard and "transform: none" in guard, True)
     # The 2026-10-14 brief's motion gaps: charts draw in once, a tab body
     # fades in, a theme switch is one repaint -- all inside the same budget.
+    # CHANGED (owner, 2026-10-25: "literally 0 animations"): the guard is
+    # scoped to the Motion setting -- `:root:not([data-motion="full"])` --
+    # so "Always animate" (the default) wins over the device, and the
+    # charts that draw in (lines too, now) are drawn whole when it applies.
     check("a chart that grows in is drawn at full size under reduced motion",
-          bool(re.search(r"\.bar-col, \.histo-bar, \.hbar-fill, \.meter-fill \{ "
-                         r"animation: none !important; \}", guard)), True)
+          ':not([data-motion="full"]) :is(.bar-col, .histo-bar, .hbar-fill, .meter-fill' in guard
+          and "animation: none !important;" in guard, True)
+    check("and the setting's own Reduce stills the same things, outside the media block",
+          (':root[data-motion="reduced"] *' in css[:last.start()],
+           'document.documentElement.getAttribute("data-motion")' in motion), (True, True))
     switching = css.find("html[data-theme-switching] *")
     check("a theme switch kills transitions, and that rule comes before the guard",
           0 < switching < last.start(), True)
@@ -60672,7 +60680,7 @@ def test_ux_motion_strips_glide_overlays_leave_and_charts_move_on_a_data_change(
     dur = re.search(r"--dur-fast:\s*(\d+)ms", css)
     check("EXIT_MS is the --dur-fast the *-out keyframes play over",
           (re.search(r"export const EXIT_MS = (\d+);", motion).group(1),
-           dur.group(1) if dur else None), ("120", "120"))
+           dur.group(1) if dur else None), ("160", "160"))
     ra = _tsx_code(f"{web}/components/RosterAction.tsx")
     check("the roster dialog leaves (it vanished mid-frame)",
           ("const { leaving, leave } = useLeave(onClose);" in ra,
@@ -60712,9 +60720,11 @@ def test_ux_motion_strips_glide_overlays_leave_and_charts_move_on_a_data_change(
            "tbody tr.clickable:active, .feed-row.clickable:active { background: var(--accent-soft); }"
            in css), (True, True))
     guard = css[[m.start() for m in re.finditer(r"@media[^{]*\{", css)][-1]:]
+    # CHANGED (2026-10-25): every figure card lifts now, so the guard holds
+    # `.sum-tile:hover` (linked or not) inside one :is() list.
     check("reduced motion holds the new lift and press still",
-          (".sum-tile.linked:hover { transform: none; }" in guard,
-           ".stat.linked:active, .sum-tile.linked:active { translate: none; }" in guard),
+          (".sum-tile:hover, .pk-card:hover" in guard and "{ transform: none; }" in guard,
+           ".stat.linked:active, .sum-tile.linked:active) { translate: none; }" in guard),
           (True, True))
 
 
@@ -62346,14 +62356,15 @@ def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
     # CHANGED (owner, 2026-10-25, twice: "the previous visual redesign did
     # not achieve the required result", then "it still feels like the
     # redesign hasn't been done"): v3 sets a 32px title over 34px KPI
-    # figures in Inter (now bundled), 18px cards.
+    # figures in Inter (now bundled), 18px cards; and (owner, "a lot of empty
+    # spaces") the content column runs to 1760px on a wide screen.
     check("the type scale is the brief's",
           (tok.get("--fs-h1"), tok.get("--fs-lg"), tok.get("--fs-num-lg"), tok.get("--fs-base"),
            tok.get("--fs-sm")), ("32px", "16px", "34px", "14px", "12.5px"))
     check("radii and room are the brief's",
           (tok.get("--r-lg"), tok.get("--r-md"), tok.get("--page-pad-x"), tok.get("--panel-pad"),
            tok.get("--gap"), tok.get("--content-max")),
-          ("18px", "10px", "32px", "24px", "20px", "1440px"))
+          ("18px", "10px", "32px", "24px", "20px", "1760px"))
     check("comfortable rows are ~52px: 15px above and below a 13.5px line",
           (tok.get("--cell-y"), tok.get("--fs-md")), ("15px", "13.5px"))
 
@@ -79638,7 +79649,8 @@ def test_redesign_all_wallets_is_verdict_tiles_over_one_workspace_card():
     check("a verdict tile is a pressed/unpressed BUTTON on the KPI card, a dash "
           "for an unknown count",
           ('<button type="button" className={`sum-tile dw-kpi${on ? " on" : ""}`}' in tile,
-           "aria-pressed={on}" in tile, '{n == null ? "\u2014" : num(n)}' in tile,
+           # CHANGED (2026-10-25): the count arrives counting up (CountUp).
+           "aria-pressed={on}" in tile, '{n == null ? "\u2014" : <CountUp text={num(n)} />}' in tile,
            "?? 0" in tile), (True, True, True, False))
     row = dw.split('<div className="dw-verdicts">', 1)[1].split("</SummaryRow>", 1)[0]
     check("THE CALL: each tile filters by its verdict and, pressed again, lists "
@@ -85319,6 +85331,8 @@ def test_ux_every_page_shares_one_header_one_set_of_state_blocks_tiles_and_bars(
            bool(re.search(r"\.pbar\[data-running\] \.pbar-fill::after \{[^}]*"
                           r"background: var\(--sheen\)", css)),
            bool(re.search(r"@media \(prefers-reduced-motion: reduce\) \{\s*"
+                          # CHANGED (2026-10-25): scoped to the Motion setting.
+                          r':root:not\(\[data-motion="full"\]\) '
                           r"\.pbar\[data-running\] \.pbar-fill::after \{ animation: none; "
                           r"display: none; \}", css))), (True, True, True))
 

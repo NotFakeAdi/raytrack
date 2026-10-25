@@ -14,6 +14,14 @@ import { Icon } from "../lib/icons";
 import { Copy, explorer, useAnchorPopover } from "../lib/ui";
 import { TrackButton } from "./TrackWalletModal";
 
+/** What each export format is for, said in the menu beside its name. */
+const FORMAT_WORDS: Record<string, string> = {
+  xlsx: "Excel workbook",
+  csv: "spreadsheet text",
+  json: "structured data",
+  txt: "plain text",
+};
+
 export function ExportMenu({
   label = "Export",
   run,
@@ -23,8 +31,10 @@ export function ExportMenu({
 }) {
   const [state, setState] = useState<"idle" | "busy" | "fail" | "cut">("idle");
   const [msg, setMsg] = useState("");
+  const menu = useAnchorPopover();
 
   const go = async (fmt: string) => {
+    menu.close();
     setState("busy");
     try {
       const got = (await run(fmt)) as { truncated?: boolean; rows?: number | null } | undefined;
@@ -44,22 +54,33 @@ export function ExportMenu({
 
   if (state === "busy") return <span className="action busy">preparing…</span>;
   return (
-    <span className="export-menu">
-      <span className="export-label">{label}</span>
-      {/* XLSX first: it is what §11 asked for and what anybody
-          studying the dataset in Excel actually wants. The others
-          stay -- a CSV opens anywhere and txt is readable in a
-          terminal, and removing a working export to add one is not
-          an improvement. The server answers 400 naming the formats
-          it has if openpyxl is missing on the box. */}
-      {["xlsx", "csv", "json", "txt"].map((f) => (
-        <button key={f} className="ghost tiny" onClick={(e) => {
-          e.stopPropagation();
-          go(f);
-        }}>
-          {f}
-        </button>
-      ))}
+    <span className="export-menu" onClick={(e) => e.stopPropagation()}>
+      {/* ONE control, the formats behind it (the 2026-10-25 recovery: four
+          bare words beside every list were the busiest thing in its head).
+          XLSX first: it is what §11 asked for and what anybody studying
+          the dataset in Excel actually wants. The others stay -- a CSV
+          opens anywhere and txt is readable in a terminal, and removing a
+          working export to add one is not an improvement. The server
+          answers 400 naming the formats it has if openpyxl is missing. */}
+      <button ref={menu.anchor} className="ghost tiny export-btn" aria-haspopup="menu"
+              aria-expanded={menu.open} onMouseDown={menu.mark} onClick={menu.toggle}>
+        <Icon name="download" size={14} />
+        <span className="export-label">{label}</span>
+      </button>
+      {menu.portal(
+        <div className="row-menu-pop export-pop" role="menu" aria-label={`${label} as`}
+             style={menu.at ?? undefined} onMouseDown={menu.mark}>
+          {["xlsx", "csv", "json", "txt"].map((f) => (
+            <button key={f} role="menuitem" className="ghost export-fmt" onClick={(e) => {
+              e.stopPropagation();
+              go(f);
+            }}>
+              <span>{f}</span>
+              <em>{FORMAT_WORDS[f]}</em>
+            </button>
+          ))}
+        </div>,
+      )}
       {state === "fail" && <span className="action failed">{msg.slice(0, 40)}</span>}
       {state === "cut" && <span className="action failed" title={msg}>{msg}</span>}
     </span>

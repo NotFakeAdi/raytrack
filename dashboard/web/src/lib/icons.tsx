@@ -61,6 +61,7 @@ const PATHS: Record<string, string[]> = {
            "M12 12h.01"],
   external: ["M14 4h6v6", "M20 4 11 13", "M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"],
   filter: ["M4 5h16l-6 7v6l-4 2v-8z"],
+  download: ["M12 4v11", "m7 10 5 5 5-5", "M5 20h14"],
   shield: ["M12 3 5 6v5c0 4.5 3 8.5 7 10 4-1.5 7-5.5 7-10V6z"],
   // Four that `nav.ts` has named since the learning layer shipped and this
   // map never had. `Icon` falls back to `target` for an unknown name, so

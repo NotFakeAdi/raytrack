@@ -16,6 +16,20 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.520",
+        "headline": "Dashboard redesign: calmer, clearer pages in both themes",
+        "changed": [
+            "Every page's headline figures are now one clean strip instead of a row of separate boxes, so the numbers read together at a glance.",
+            "The sidebar and top bar sit on the page background, and the current page is marked with a thin accent line instead of a filled block.",
+            "Cards are flatter with lighter borders, and table headings are a simple line instead of a grey band, so the data stands out more.",
+            "A wallet's profile now opens with its name and figures on the page itself, with the evidence in cards below.",
+            "Tracked wallets shows its figures and the profit-over-time chart as one block.",
+            "In lists, a wallet's status is a coloured word with a dot instead of a filled badge, so a list of results no longer reads like a list of alarms.",
+            "Each list's four export links are now one Export button with the formats in a menu.",
+            "Both the dark and light themes were retuned: a deeper near-black in dark, a softer neutral grey in light.",
+        ],
+    },
+    {
         "version": "2026.09.25.519",
         "headline": "Deploys no longer freeze the site for minutes",
         "fixed": [

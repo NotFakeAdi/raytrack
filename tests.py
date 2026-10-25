@@ -62107,7 +62107,7 @@ def test_the_dashboard_has_two_themes_from_one_token_set():
         check(f"both themes declare {t}", (t in dark, t in light), (True, True))
     check("light is actually light: a pale canvas and dark text",
           (light.get("--bg", "").lower(), light.get("--text", "").lower()),
-          ("#f3f5f9", "#0f172a"))
+          ("#f4f5f7", "#0f172a"))
     check("the canvas is the canvas only: inputs and wells have their own tokens",
           (dark.get("--field"), dark.get("--well"), light.get("--field") != light.get("--bg")),
           ("var(--bg)", "var(--bg)", True))
@@ -62343,13 +62343,17 @@ def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
     css = _css_code()
     root = re.search(r"^:root \{(.*?)^\}", css, re.M | re.S).group(1)
     tok = {k: " ".join(v.split()) for k, v in re.findall(r"(--[\w-]+):\s*([^;]+);", root)}
+    # CHANGED (owner, 2026-10-25, the visual redesign recovery: "excellent
+    # typography and a clear hierarchy ... avoid oversized rounded
+    # containers"): a 28px title and 30px figures read as one hierarchy
+    # with the 16px section titles, and cards are a 14px radius.
     check("the type scale is the brief's",
           (tok.get("--fs-h1"), tok.get("--fs-lg"), tok.get("--fs-num-lg"), tok.get("--fs-base"),
-           tok.get("--fs-sm")), ("30px", "16px", "32px", "14px", "12.5px"))
+           tok.get("--fs-sm")), ("28px", "16px", "30px", "14px", "12.5px"))
     check("radii and room are the brief's",
           (tok.get("--r-lg"), tok.get("--r-md"), tok.get("--page-pad-x"), tok.get("--panel-pad"),
            tok.get("--gap"), tok.get("--content-max")),
-          ("16px", "10px", "32px", "24px", "20px", "1440px"))
+          ("14px", "10px", "32px", "24px", "20px", "1440px"))
     check("comfortable rows are ~52px: 15px above and below a 13.5px line",
           (tok.get("--cell-y"), tok.get("--fs-md")), ("15px", "13.5px"))
 
@@ -62384,9 +62388,13 @@ def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
           ("max-width: calc(var(--content-max) + 2 * var(--page-pad-x));" in rule("main"),
            "max(var(--page-pad-x), calc((100% - var(--content-max)) / 2))" in rule(".topbar")),
           (True, True))
-    check("40px sidebar items with a filled active pill and no rail",
+    # CHANGED (the 2026-10-25 recovery): the active page is the text and a
+    # short accent rail on a tinted row -- the filled accent pill was the
+    # loudest thing on every page. The base rule keeps its 40px; the
+    # recovery block sets the shell's 36px rows.
+    check("sidebar items, the active one a rail on a tinted row",
           ("height: 40px;" in rule(".sidenav .nav-group a"),
-           ".sidenav .nav-group a.active::before" in css), (True, False))
+           ".shell .sidenav .nav-group a.active::before" in css), (True, True))
     bar = rule(".statusbar")
     check("ONE status cluster that never shrinks under its segments",
           ("border-radius: var(--r-pill);" in bar, "flex: none;" in bar), (True, True))

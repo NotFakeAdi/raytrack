@@ -29,33 +29,33 @@
      direction"): SURFACES, NOT BORDERS. A near-black canvas, the shell one
      step up, cards clearly lighter at a 16px radius, raised layers above
      them. Solid, darkest at the back: a pinned table cell paints --panel. */
-  --bg: #0a0c11;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
-  --bg-1: #0e1117;          /* shell chrome: sidebar */
-  --panel: #141821;         /* surface 1: cards, panels, table head, sticky cells */
-  --panel-2: #1a1f2a;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
-  --raise: #20263a;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
+  --bg: #07090c;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
+  --bg-1: #07090c;          /* shell chrome: sidebar -- flush with the canvas since the 2026-10-25 recovery, a hairline apart */
+  --panel: #0f1217;         /* surface 1: cards, panels, table head, sticky cells */
+  --panel-2: #151920;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
+  --raise: #1b2029;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
   --field: var(--bg);       /* input / select / textarea / search fill: darker than the card */
   --well: var(--bg);        /* inset: segmented track, meter and hbar tracks, code, pre */
-  --btn-hover: #252c3d;                     /* the button family's hover fill */
-  --topbar-bg: rgba(10, 12, 17, 0.92);      /* the sticky top bar: the canvas at 0.92 */
+  --btn-hover: #1c222c;                     /* the button family's hover fill */
+  --topbar-bg: rgba(7, 9, 12, 0.94);        /* the sticky top bar: the canvas at 0.94 */
   --canvas-grid: none;                      /* no canvas decoration */
   --hover: rgba(148, 163, 200, 0.06);
   --selected: rgba(59, 130, 246, 0.11);   /* hovered/selected clickable row */
   --scrim: rgba(3, 5, 9, 0.66);           /* every overlay veil */
 
   /* EDGES: barely there. Surface contrast draws the card; a line is a hint. */
-  --line-soft: rgba(255, 255, 255, 0.045);  /* card edges, row dividers */
-  --line: rgba(255, 255, 255, 0.08);        /* control borders */
+  --line-soft: rgba(255, 255, 255, 0.06);   /* card edges, row dividers */
+  --line: rgba(255, 255, 255, 0.09);        /* control borders */
   --line-strong: rgba(255, 255, 255, 0.15); /* hover borders, popover and modal edges */
 
   /* TEXT: contrast measured on --panel (and every surface it is drawn on) */
-  --text: #e8ecf3;          /* primary */
+  --text: #eef1f6;          /* primary */
   --dim: #b3bccc;           /* secondary */
   --muted: #8f98ab;         /* labels, meta: AA on every surface, --raise included */
   --faint: #596275;         /* disabled + decoration ONLY, never words someone must read */
 
   /* THE ONE ACCENT: blue, with cyan as its second voice (identity, progress). */
-  --accent: #6aa2ff;          /* links, indicators, sorted header, focus outline */
+  --accent: #5eaaff;          /* links, indicators, sorted header, focus outline */
   --accent-strong: #2f6fed;   /* fills under white text */
   --accent-strong-hover: #2560db;   /* hover goes DEEPER, never lighter */
   --accent-soft: rgba(59, 130, 246, 0.15);   /* active nav, chip on */
@@ -117,9 +117,9 @@
   --fs-base: 14px;      /* body prose */
   --fs-lg: 16px;        /* card / section / modal titles */
   --fs-xl: 20px;        /* evidence figures, holding value */
-  --fs-h1: 30px;        /* page and detail titles (24px on a phone) */
+  --fs-h1: 28px;        /* page and detail titles (24px on a phone) */
   --fs-num: 24px;       /* a figure in a tile */
-  --fs-num-lg: 32px;    /* THE KPI value */
+  --fs-num-lg: 30px;    /* THE KPI value */
   --fs-board: 44px;     /* the Signal Scoreboard's hit rates: the page's whole point */
   /* The Command Centre instrument stays the LITERAL '.kpi-value { font-size: 32px' (a test pins the string). */
   --fw-regular: 400; --fw-medium: 500; --fw-semibold: 600; --fw-bold: 700;
@@ -143,12 +143,12 @@
   --r-sm: 8px;     /* badges, tiny buttons */
   --r-md: 10px;    /* CONTROLS: buttons, inputs, tiles, menu items */
   --r-pop: 12px;   /* menus, tooltips, toasts, state blocks */
-  --r-lg: 16px;    /* CARDS: panels, cards, the filter band */
+  --r-lg: 14px;    /* CARDS: panels, cards, the filter band */
   --r-xl: 20px;    /* modal, palette, detail header */
   --r-pill: 999px;
 
   /* ELEVATION: three levels and an edge */
-  --shadow: 0 1px 0 rgba(255, 255, 255, 0.025) inset, 0 16px 36px -22px rgba(0, 0, 0, 0.9);   /* cards */
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;   /* cards: flat on the near-black canvas (the 2026-10-25 recovery) */
   --shadow-pop: 0 16px 40px -10px rgba(0, 0, 0, 0.72);      /* menus, tooltips, toasts */
   --shadow-overlay: 0 28px 72px -12px rgba(0, 0, 0, 0.78);  /* drawer, modal, palette */
   --edge-shadow: rgba(0, 0, 0, 0.45);                       /* table scroll edges, pinned-column edge */
@@ -207,22 +207,22 @@
   color-scheme: light;
 
   /* SURFACES: a soft grey-blue canvas, white cards, filled fields */
-  --bg: #f3f5f9;
-  --bg-1: #ffffff;
+  --bg: #f4f5f7;
+  --bg-1: #fafbfc;
   --panel: #ffffff;
-  --panel-2: #f6f8fb;
+  --panel-2: #f7f8fa;
   --raise: #ffffff;         /* popovers and toasts stand off by --line-strong + --shadow-pop */
   --field: #f6f8fb;         /* a filled field on a white card, never the canvas */
   --well: #edf0f5;
   --btn-hover: #edf0f5;     /* --raise is white here, so a hover on it would go LIGHTER */
-  --topbar-bg: rgba(243, 245, 249, 0.92);
+  --topbar-bg: rgba(244, 245, 247, 0.94);
   --canvas-grid: none;
   --hover: rgba(15, 23, 42, 0.04);
   --selected: rgba(37, 99, 235, 0.07);
   --scrim: rgba(15, 23, 42, 0.34);
 
-  --line-soft: #ebeef3;
-  --line: #e1e5ec;          /* subtle: the text carries the meaning */
+  --line-soft: #e9ebef;
+  --line: #dfe2e7;          /* subtle: the text carries the meaning */
   --line-strong: #c9d1dc;
 
   /* TEXT */
@@ -272,7 +272,7 @@
   --progress-fill: linear-gradient(90deg, #2563eb 0%, #0e7490 100%);
 
   /* ELEVATION: soft and slate-tinted, never black */
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 6px 20px -8px rgba(15, 23, 42, 0.09);
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   --shadow-pop: 0 2px 6px rgba(15, 23, 42, 0.05), 0 16px 36px -10px rgba(15, 23, 42, 0.2);
   --shadow-overlay: 0 28px 72px -12px rgba(15, 23, 42, 0.3);
   --edge-shadow: rgba(15, 23, 42, 0.10);
@@ -5512,6 +5512,181 @@ a.entity:hover { border-bottom-color: var(--accent); }
   .nav-collapsed .statusbar.at-side .health-pill { font-size: 0; gap: 0; padding: 0 8px; flex: none; }
   .nav-collapsed .statusbar.at-side :is(.refresh-controls, .status-pill:not(.health-pill)) { display: none; }
 }
+
+/* ==========================================================================
+   THE 2026-10-25 RECOVERY (owner: "the previous visual redesign did not
+   achieve the required result ... the website still does not look like a
+   polished, premium, production-ready product"). Measured on the rendered
+   pages first: every section was the same bordered card, every figure its
+   own card in a row of four, every table head a filled grey band, the
+   sidebar a second surface with a filled pill, the page title competing
+   with the workspace tabs above it and the KPI cards below it.
+
+   The answer is composition, not decoration:
+     - ONE canvas: the sidebar and top bar are the canvas, a hairline apart.
+     - FIGURES ARE ONE INSTRUMENT: a row of KPI cards becomes a single strip
+       on one surface, cells divided by hairlines (the Signal Scoreboard's
+       board, which already read best).
+     - CARDS ARE FLAT on the near-black canvas (dark) or a quiet grey (light):
+       a hairline and a 14px radius, no drop shadow.
+     - TABLE HEADS ARE A RULE, not a band: the card's own surface (opaque, so
+       a sticky head still covers its rows) over a hairline.
+     - THE PAGE TITLE LEADS: the workspace tabs are a quieter strip above it.
+     - A WALLET PROFILE IS A PAGE, not a card: its identity sits on the
+       canvas, its figures are the strip, its evidence the cards below.
+   Late in the sheet ON PURPOSE and scoped under `.shell` (one class higher
+   than the rule each restates), so it replaces the older composition and
+   never defines a bare class a second time. Above the reduced-motion guard,
+   which stays last. Tokens only, both themes.
+   ========================================================================== */
+
+/* -- the shell ----------------------------------------------------------- */
+.shell .sidenav { background: var(--bg-1); border-right: 1px solid var(--line-soft); }
+.shell .brand-row { padding: 22px 22px 18px; }
+.shell .nav-scroll { padding: 2px 12px 16px; }
+.shell .nav-group { margin-bottom: 18px; }
+.shell .nav-title { padding: 6px 12px; letter-spacing: 0.07em; }
+.shell .sidenav .nav-group a { height: 36px; margin: 1px 0; border-radius: var(--r-sm);
+  font-size: var(--fs-md); color: var(--dim); }
+/* THE ACTIVE PAGE: the text and a short accent rail at the sidebar's edge,
+   the row only tinted -- a filled accent pill was the loudest thing on
+   every page. */
+.shell .sidenav .nav-group a.active { color: var(--text); background: var(--hover);
+  font-weight: var(--fw-semibold); }
+.shell .sidenav .nav-group a.active::before { content: ""; position: absolute; left: 0;
+  top: 9px; bottom: 9px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.shell .sidenav .nav-group a.active .icon { color: var(--accent); }
+.shell .nav-foot { padding: 12px; }
+.shell .statusbar.at-side { background: transparent; border-color: var(--line-soft); }
+
+.shell .topbar { min-height: 64px; padding-block: 12px; border-bottom-color: var(--line-soft); }
+.shell .search input { height: 38px; background: var(--panel); border-color: var(--line-soft);
+  box-shadow: none; }
+.shell .topbar button.round { background: transparent; border-color: var(--line-soft); box-shadow: none; }
+.shell .topbar button.round:hover { background: var(--hover); }
+
+.shell main { padding-top: var(--sp-6); }
+
+/* -- the workspace strip and the page header ----------------------------- */
+.shell .ws-tabs { gap: 2px; margin-bottom: 26px; }
+.shell .ws-tabs a { height: 40px; padding: 0 12px; font-size: var(--fs-md); }
+.shell .page-head { margin: 0 0 var(--sp-6); }
+.shell .page-head > h1, .shell .ph-title > h1 { font-size: var(--fs-h1); font-weight: var(--fw-semibold);
+  letter-spacing: -0.022em; }
+.shell .ph-main { gap: var(--sp-2); }
+.shell .ph-purpose, .shell .page-head > .sub { font-size: var(--fs-base); max-width: 96ch; }
+/* The (i) is a quiet glyph, not a ringed badge beside every heading. */
+.shell .note-tip { width: 16px; height: 16px; border-color: transparent; color: var(--muted);
+  background: var(--hover); font-size: 10.5px; }
+.shell .note-tip:hover, .shell .note-tip:focus { border-color: transparent; background: var(--accent-soft);
+  color: var(--accent); }
+
+/* The export control: one quiet button, its formats in a menu. */
+.shell .export-btn { gap: 6px; color: var(--dim); }
+.shell .export-btn .export-label { font-size: var(--fs-sm); font-weight: var(--fw-medium);
+  color: inherit; }
+/* Portalled to <body>, outside `.shell`: unscoped, defined once here. */
+.export-pop { display: grid; gap: 2px; min-width: 210px; }
+.export-pop > .export-fmt { justify-content: space-between; width: 100%; height: 34px;
+  padding: 0 var(--sp-3); font-weight: var(--fw-medium); }
+.export-pop > .export-fmt > span { font-family: var(--font-mono); font-size: var(--fs-sm);
+  color: var(--text); }
+.export-pop > .export-fmt > em { font-style: normal; font-size: var(--fs-xs); color: var(--muted); }
+
+/* -- cards: flat, a hairline, one radius --------------------------------- */
+.shell .panel, .shell .card { border-color: var(--line-soft); box-shadow: var(--shadow); }
+.shell .panel > header { min-height: 56px; padding-top: 18px; }
+
+/* AN EMPTY STATE INSIDE A CARD IS NOT A SECOND CARD: a dashed box in a
+   bordered box was a frame around nothing. The card is the frame; the
+   block keeps its icon, words and action, centred in the card's room. */
+.shell :is(.panel, .card) .state-block.sb-empty { border: 0; background: transparent;
+  padding: var(--sp-5) 0; }
+.shell :is(.panel, .card) .state-block.sb-empty > .sb-icon { background: var(--panel-2); }
+
+/* -- FIGURES ARE ONE INSTRUMENT ------------------------------------------ */
+/* A row of summary tiles on the page (not inside a card): one surface, the
+   cells divided by hairlines. Each cell draws its left and top rule as a
+   1px shadow and the strip clips the outer ones, so a 2 + 2 wrap on a
+   narrow page divides cleanly too. */
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row),
+.shell .pulse-kpis {
+  --gap: 0px; gap: 0; margin-bottom: var(--sp-6); background: var(--panel);
+  border: 1px solid var(--line-soft); border-radius: var(--r-lg); overflow: hidden;
+  box-shadow: var(--shadow); }
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) > .sum-tile,
+.shell .pulse-kpis > .pk-card {
+  background: transparent; border: 0; border-radius: 0;
+  box-shadow: -1px 0 0 var(--line-soft), 0 -1px 0 var(--line-soft); }
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) > .sum-tile { padding: 20px 24px 22px; gap: 10px; }
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) > .sum-tile.linked:hover {
+  transform: none; background: var(--hover); }
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) .sum-label { font-size: var(--fs-label); }
+.shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) .sum-value { font-weight: var(--fw-semibold);
+  letter-spacing: -0.02em; }
+.shell .pulse-kpis > .pk-card { padding: 20px 22px; }
+/* The FILTER tiles (Wallet Alerts' outcomes, Alpha's kinds) are the same
+   instrument: the chosen cell is tinted and underlined in the accent, the
+   others lift to the hover tint -- no card jumps a pixel. */
+.shell .sv-row { --sv-gap: 0px; gap: 0; margin-bottom: var(--sp-6); background: var(--panel);
+  border: 1px solid var(--line-soft); border-radius: var(--r-lg); overflow: hidden;
+  box-shadow: var(--shadow); }
+.shell .sv-row > .sv-tile { background: transparent; border: 0; border-radius: 0;
+  box-shadow: -1px 0 0 var(--line-soft), 0 -1px 0 var(--line-soft); padding: 20px 24px; }
+.shell .sv-row > .sv-tile:not(.off):hover { transform: none; background: var(--hover); }
+.shell .sv-row > .sv-tile.on, .shell .sv-row > .sv-tile.on:hover { background: var(--selected);
+  box-shadow: -1px 0 0 var(--line-soft), 0 -1px 0 var(--line-soft), inset 0 -2px 0 var(--accent); }
+.shell .sv-row .sv-icon { width: 30px; height: 30px; border-radius: 50%; font-size: 13px; }
+.shell .sv-row .sv-n { font-weight: var(--fw-semibold); }
+/* TRACKED: the figures and the realised line are ONE portfolio instrument --
+   the strip is the chart's head, the chart its body, no gap between. */
+.shell main .tw-kpis:has(+ .tw-chart) > .sum-row:not(.panel .sum-row):not(.card .sum-row) { margin-bottom: 0; border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0; }
+.shell .tw-kpis + .card.tw-chart { border-top: 0; border-top-left-radius: 0; border-top-right-radius: 0; }
+.shell .pk-fig { font-weight: var(--fw-semibold); }
+
+/* -- tables: a rule, not a band ------------------------------------------ */
+.shell table.row-cards th,
+.shell .table-wrap table.row-cards thead th.sticky-col,
+.shell .table-wrap table.row-cards thead th.sticky-pick {
+  background: var(--panel); border-bottom: 1px solid var(--line-soft); border-radius: 0;
+  font-size: var(--fs-xs); font-weight: var(--fw-medium); letter-spacing: 0.02em; }
+.shell table.row-cards td { padding-block: 14px; }
+.shell .gw-list[data-mode="wide"] .gw-head,
+.shell .ev-list > .ev-list-head {
+  background: transparent; border-radius: 0; border-bottom: 1px solid var(--line-soft);
+  margin-bottom: 0; }
+
+/* A STATUS IN A ROW IS A WORD WITH A DOT: a filled red "not good" on every
+   other row made a list of findings read as a list of alarms. The tone is
+   the text and its dot; the filled badge stays for a status that stands
+   alone (a page head, a card). Provenance chips in a row are quiet fills,
+   not outlines. */
+.shell td .badge, .shell .gw-row .badge { background: transparent; padding: 0; gap: 6px;
+  min-height: 0; font-weight: var(--fw-medium); }
+.shell td .badge::before, .shell .gw-row .badge::before { content: ""; flex: none; width: 6px;
+  height: 6px; border-radius: 50%; background: currentColor; }
+.shell td .qchip { border-color: transparent; background: var(--panel-2); color: var(--dim); }
+
+/* -- discovery: the scan is the page's hero ------------------------------ */
+.shell .scan-hero > .panel { background: var(--panel); border-color: var(--line);
+  padding-bottom: var(--sp-6); }
+.shell .scan-hero > .panel > header h2 { font-size: var(--fs-xl); letter-spacing: -0.015em; }
+.shell .discover-input .lfield > :is(select, input) { height: 48px; font-size: var(--fs-base); }
+.shell .discover-input button.scan-go { height: 48px; padding: 0 var(--sp-8); }
+
+/* -- a wallet profile is a page ------------------------------------------ */
+/* The identity on the canvas, no card around it; the key figures become the
+   instrument strip; "why it matters" and the two actions sit under a rule. */
+.shell .card.wd-hero { background: transparent; border: 0; box-shadow: none; border-radius: 0;
+  padding: var(--sp-2) 0 var(--sp-6); gap: var(--sp-6); }
+.shell .wd-avatar { width: 56px; height: 56px; border-radius: 50%; }
+.shell .wd-figs { gap: 0; background: var(--panel); border: 1px solid var(--line-soft);
+  border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow); }
+.shell .wd-figs > .wd-fig { background: transparent; border: 0; border-radius: 0;
+  box-shadow: -1px 0 0 var(--line-soft), 0 -1px 0 var(--line-soft); padding: 20px 24px 22px; }
+.shell .wd-fig-value { font-weight: var(--fw-semibold); }
+.shell .wd-hero-foot { padding-top: var(--sp-6); }
 
 /* §44 REDUCED MOTION: the global guard, LAST so nothing above outranks it.
    The audit found three leaks, each a place that decided for itself: the

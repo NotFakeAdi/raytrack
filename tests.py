@@ -22936,7 +22936,11 @@ def test_redesign_discovery_history_counts_are_the_runs_wallet_check():
     check("the contract's counts are its run's wallet check: 6 kept holders, "
           "2 top traders, 1 good (found both ways, counted once)",
           (row["found"], of_check(rid)),
-          ({"holders": 6, "traders": 2, "good": 1, "traders_why": None},
+          # CHANGED (2026-10-25, "how is it no scan is giving any good
+          # wallet?"): the row also says how many of its wallets were judged
+          # and how many still wait for their history -- 7 found, 2 judged.
+          ({"holders": 6, "traders": 2, "good": 1, "judged": 2, "waiting": 5,
+            "traders_why": None},
            {"holders": 6, "traders": 2, "good": 1}))
     tok2 = "WalkTok" + "q" * 37
     r2 = wd.start_run("solana", tok2, source="DASHBOARD")
@@ -22948,7 +22952,7 @@ def test_redesign_discovery_history_counts_are_the_runs_wallet_check():
     check("a walk still queued: no trader count, its why said -- never 0; the "
           "holder and good counts still the run's own",
           (got[tok2]["found"], of_check(r2)["good"]),
-          ({"holders": 1, "traders": None, "good": 1,
+          ({"holders": 1, "traders": None, "good": 1, "judged": 1, "waiting": 0,
             "traders_why": "still being walked"}, 1))
     wd._set_scan_mode(rid, "notable")
     row = rows()["GoodTok" + "k" * 37]
@@ -96824,6 +96828,41 @@ def test_owner_slow_website_a_boot_never_rescans_transfers_or_reanalyzes():
     engine.execute("UPDATE schema_meta SET value=? WHERE key='analyzed_at'",
                    (str(engine.now() - migrate.ANALYZE_EVERY_S - 5),), write=True)
     check("and so does a week", migrate._analyze_due(), True)
+
+
+def test_owner_a_scan_whose_wallets_are_unread_says_waiting_never_zero_good():
+    """The owner (2026-10-25), of a page of scans each showing Good 0: "how
+    is it no scan is giving any good wallet? It should not be possible".
+    Production that hour: 593 scanned wallets waiting in the backfill's scan
+    line, the oldest five days, at the 120 pages-an-hour cap -- so most of
+    those contracts' wallets had never been judged, and a bare 0 said "none
+    good". Each row's `found` now carries `judged` and `waiting`, and the
+    page says "N waiting" (a dash) while nothing is judged."""
+    import io
+    from services import wallet_discovery as wd
+    _fresh_store()
+    ws = [_roster_wallet("Waiting", k) for k in range(3)]
+    rid = wd.start_run("solana", "WaitTok" + "w" * 37, symbol="WAIT", source="DASHBOARD")
+    wd._persist(rid, "solana", [{"wallet": w, "rank": k + 1, "excluded": 0}
+                                for k, w in enumerate(ws)])
+    wd.finish_run(rid, counts={"analysed": 3, "holders_read": 3, "notable": 3})
+    row = (wd.recent_contracts(limit=5).get("rows") or [{}])[0]
+    f = row.get("found") or {}
+    check("no verdict yet: 0 good of 0 judged, all 3 waiting",
+          (f.get("good"), f.get("judged"), f.get("waiting")), (0, 0, 3))
+    from services import wallet_roster as R
+    # The good one joins the roster as the verdict sweep's roster pass does;
+    # until then it is "joining the roster" -- still not judged on a page.
+    R.observe("solana", ws[0], _roster_put(ws[0], _roster_q("PROVEN")))
+    _roster_put(ws[1], _roster_q("PROMISING"))
+    row = (wd.recent_contracts(limit=5).get("rows") or [{}])[0]
+    f = row.get("found") or {}
+    check("two judged (one good), one still waiting",
+          (f.get("good"), f.get("judged"), f.get("waiting")), (1, 2, 1))
+    page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
+    check("the page draws a dash and 'N waiting' while nothing is judged",
+          ("f.judged === 0 && (f.waiting ?? 0) > 0" in page,
+           "of {num(f.judged)} judged" in page), (True, True))
 
 
 if __name__ == "__main__":

@@ -2946,11 +2946,23 @@ def _attach_found_counts(rows: list, walks: dict | None) -> None:
             why = "not asked for"
         elif not ts:
             why = _TRADERS_WHY.get(str(link.get("state") or "").upper())
+        both = hs | ts
+        # JUDGED vs WAITING (owner, 2026-10-25, of a page of "Good 0": "how is
+        # it no scan is giving any good wallet? It should not be possible").
+        # A found wallet is judged only once its history is read -- the
+        # backfill's scan line, hours behind on a bulk paste -- so a bare 0
+        # beside 37 unread wallets said "none good" where the truth is "not
+        # checked yet". Unknown is not zero.
+        waiting = sum(1 for k in both
+                      if ((states.get(k) or {}).get("verdict_state")
+                          or NOT_JUDGED) == NOT_JUDGED)
         r["found"] = {
             "holders": len(hs),
             "traders": None if why else len(ts),
-            "good": sum(1 for k in hs | ts
+            "good": sum(1 for k in both
                         if (states.get(k) or {}).get("verdict_state") == GOOD),
+            "judged": len(both) - waiting,
+            "waiting": waiting,
             "traders_why": why}
 
 

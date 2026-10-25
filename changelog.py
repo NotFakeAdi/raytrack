@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.525",
+        "headline": "Discovery says how many of a scan's wallets are still waiting to be judged",
+        "fixed": [
+            "Previously scanned showed \"Good 0\" for scans whose wallets had not been checked yet, which read as \"no good wallets\". A wallet is judged only after its trading history is read, and on a big batch of scans those reads queue up for hours. The Good column now says \"N waiting\" while nothing is judged, and otherwise \"X of Y judged\" with how many are still waiting.",
+        ],
+    },
+    {
         "version": "2026.09.25.524",
         "headline": "Discovery results: both columns end level, live chart full width underneath",
         "fixed": [

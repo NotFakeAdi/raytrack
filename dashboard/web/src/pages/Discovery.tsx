@@ -209,7 +209,11 @@ type ContractRow = Run & {
    *  with `traders_why` while the walk has not answered -- never 0) and the
    *  good wallets over both. Absent when the count could not be read. */
   found?: { holders: number | null; traders: number | null; good: number | null;
-            traders_why: string | null } | null;
+            traders_why: string | null;
+            /** Found wallets with a verdict, and those still waiting for their
+             *  history to be read (`_attach_found_counts`). Absent from an
+             *  older server. */
+            judged?: number; waiting?: number } | null;
 };
 
 /** The contracts whose EVERY holder scan failed (`wallet_discovery.
@@ -2987,8 +2991,22 @@ export default function Discovery() {
                 : unknown("Traders", f.traders_why, TRADERS_SHORT[f.traders_why ?? ""] ?? "unknown"),
             // The good wallets among them, by the Good wallets rule -- the
             // latest result's own count for the contract open above.
+            // A GOOD COUNT SAYS HOW MANY WERE JUDGED (owner, 2026-10-25: "how
+            // is it no scan is giving any good wallet?"): most of a fresh
+            // scan's wallets wait hours for their history read, so a bare 0
+            // read as "none good". Nothing judged yet is a dash and
+            // "N waiting"; otherwise the count "of N judged", the rest waiting.
             !f || f.good == null ? unknown("Good", noCount, "unavailable")
-              : <span key="g" className="ps-n">{k("Good")}<b className={f.good > 0 ? "ok" : undefined}>{num(f.good)}</b></span>,
+              : f.judged === 0 && (f.waiting ?? 0) > 0
+                ? unknown("Good", `None of its ${num(f.waiting ?? 0)} wallets has had its history read and judged yet — `
+                    + "they are queued; good wallets appear here as each is judged",
+                    `${num(f.waiting ?? 0)} waiting`)
+                : <span key="g" className="ps-n" title={f.waiting
+                      ? `${num(f.waiting)} more still waiting for their history to be read` : undefined}>
+                    {k("Good")}<b className={f.good > 0 ? "ok" : undefined}>{num(f.good)}</b>
+                    {f.judged != null && <span className="ps-of">of {num(f.judged)} judged</span>}
+                    {f.waiting ? <span className="ps-why">{num(f.waiting)} waiting</span> : null}
+                  </span>,
             // The pill, and a NEWER attempt that did not finish (refused,
             // timed out, or running now) beside it, so the row never passes
             // an old answer off as the latest read.

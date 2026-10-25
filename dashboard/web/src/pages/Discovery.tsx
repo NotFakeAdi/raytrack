@@ -213,7 +213,9 @@ type ContractRow = Run & {
             /** Found wallets with a verdict, and those still waiting for their
              *  history to be read (`_attach_found_counts`). Absent from an
              *  older server. */
-            judged?: number; waiting?: number } | null;
+            judged?: number; waiting?: number;
+            /** Of the waiting, never put in the history line (it was full). */
+            not_queued?: number } | null;
 };
 
 /** The contracts whose EVERY holder scan failed (`wallet_discovery.
@@ -232,6 +234,25 @@ interface NeverRead {
 
 /** A history row's unknown trader count, in a word under its dash; the
  *  server's `traders_why` (`_TRADERS_WHY`) is its hover. */
+type FoundCounts = NonNullable<ContractRow["found"]>;
+/** "12 queued · 30 not queued": the waiting wallets split by whether the
+ *  history line took them (`not_queued`: it was full, so a bulk scan's
+ *  extra wallets wait for a later sweep, if ever). An older server sends
+ *  no split: "N waiting". */
+function waitWords(f: FoundCounts): string {
+  const w = f.waiting ?? 0;
+  const out = f.not_queued ?? 0;
+  if (!out) return `${num(w)} waiting`;
+  return w - out > 0 ? `${num(w - out)} queued · ${num(out)} not queued` : `${num(out)} not queued`;
+}
+function waitWhy(f: FoundCounts): string {
+  const w = f.waiting ?? 0;
+  const out = f.not_queued ?? 0;
+  return `${num(w)} of its wallets have no verdict yet: a wallet is judged once its trading history is read.`
+    + (w - out > 0 ? ` ${num(w - out)} are queued for that read.` : "")
+    + (out ? ` ${num(out)} were not queued — the history line was full — and wait for a later sweep.` : "");
+}
+
 const TRADERS_SHORT: Record<string, string> = {
   "still being walked": "walking", "the walk failed": "walk failed",
   "not read on this chain": "unsupported", "not asked for": "not asked",
@@ -2998,14 +3019,11 @@ export default function Discovery() {
             // "N waiting"; otherwise the count "of N judged", the rest waiting.
             !f || f.good == null ? unknown("Good", noCount, "unavailable")
               : f.judged === 0 && (f.waiting ?? 0) > 0
-                ? unknown("Good", `None of its ${num(f.waiting ?? 0)} wallets has had its history read and judged yet — `
-                    + "they are queued; good wallets appear here as each is judged",
-                    `${num(f.waiting ?? 0)} waiting`)
-                : <span key="g" className="ps-n" title={f.waiting
-                      ? `${num(f.waiting)} more still waiting for their history to be read` : undefined}>
+                ? unknown("Good", waitWhy(f), waitWords(f))
+                : <span key="g" className="ps-n" title={f.waiting ? waitWhy(f) : undefined}>
                     {k("Good")}<b className={f.good > 0 ? "ok" : undefined}>{num(f.good)}</b>
                     {f.judged != null && <span className="ps-of">of {num(f.judged)} judged</span>}
-                    {f.waiting ? <span className="ps-why">{num(f.waiting)} waiting</span> : null}
+                    {f.waiting ? <span className="ps-why">{waitWords(f)}</span> : null}
                   </span>,
             // The pill, and a NEWER attempt that did not finish (refused,
             // timed out, or running now) beside it, so the row never passes

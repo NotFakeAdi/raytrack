@@ -22939,8 +22939,10 @@ def test_redesign_discovery_history_counts_are_the_runs_wallet_check():
           # CHANGED (2026-10-25, "how is it no scan is giving any good
           # wallet?"): the row also says how many of its wallets were judged
           # and how many still wait for their history -- 7 found, 2 judged.
+          # ...and of the waiting, how many the history line never took
+          # (2026-10-26: a full line refuses a bulk scan's wallets).
           ({"holders": 6, "traders": 2, "good": 1, "judged": 2, "waiting": 5,
-            "traders_why": None},
+            "not_queued": 2, "traders_why": None},
            {"holders": 6, "traders": 2, "good": 1}))
     tok2 = "WalkTok" + "q" * 37
     r2 = wd.start_run("solana", tok2, source="DASHBOARD")
@@ -22953,7 +22955,7 @@ def test_redesign_discovery_history_counts_are_the_runs_wallet_check():
           "holder and good counts still the run's own",
           (got[tok2]["found"], of_check(r2)["good"]),
           ({"holders": 1, "traders": None, "good": 1, "judged": 1, "waiting": 0,
-            "traders_why": "still being walked"}, 1))
+            "not_queued": 0, "traders_why": "still being walked"}, 1))
     wd._set_scan_mode(rid, "notable")
     row = rows()["GoodTok" + "k" * 37]
     check("notable holders only: the token's traders are not this run's -- "
@@ -96850,6 +96852,13 @@ def test_owner_a_scan_whose_wallets_are_unread_says_waiting_never_zero_good():
     f = row.get("found") or {}
     check("no verdict yet: 0 good of 0 judged, all 3 waiting",
           (f.get("good"), f.get("judged"), f.get("waiting")), (0, 0, 3))
+    from data import engine as _eng
+    _eng.execute("INSERT INTO wallet_backfills(chain,wallet,state,priority,"
+                 "requested_ts) VALUES('solana',?,'QUEUED',3,1)", (ws[2],),
+                 write=True)
+    f = ((wd.recent_contracts(limit=5).get("rows") or [{}])[0].get("found") or {})
+    check("of the waiting, the one in the history line is queued, two are not",
+          f.get("not_queued"), 2)
     from services import wallet_roster as R
     # The good one joins the roster as the verdict sweep's roster pass does;
     # until then it is "joining the roster" -- still not judged on a page.
@@ -96862,7 +96871,8 @@ def test_owner_a_scan_whose_wallets_are_unread_says_waiting_never_zero_good():
     page = io.open("dashboard/web/src/pages/Discovery.tsx", encoding="utf-8").read()
     check("the page draws a dash and 'N waiting' while nothing is judged",
           ("f.judged === 0 && (f.waiting ?? 0) > 0" in page,
-           "of {num(f.judged)} judged" in page), (True, True))
+           "of {num(f.judged)} judged" in page,
+           "queued · ${num(out)} not queued" in page), (True, True, True))
 
 
 def test_owner_more_helius_keys_read_more_history_pages_an_hour():

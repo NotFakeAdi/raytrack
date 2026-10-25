@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.527",
+        "headline": "Discovery shows which waiting wallets are queued and which were never queued",
+        "fixed": [
+            "Under each scan's Good count, \"waiting\" is now split into wallets queued for a history read and wallets that were never queued because the reading line was full. The second kind only gets read by a slower background sweep later.",
+        ],
+    },
+    {
         "version": "2026.09.25.526",
         "headline": "More Helius keys now mean faster wallet checks",
         "changed": [

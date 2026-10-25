@@ -2935,6 +2935,17 @@ def _attach_found_counts(rows: list, walks: dict | None) -> None:
             found[int(r["id"])] = (hs, ts)
         pairs = sorted({k for hs, ts in found.values() for k in hs | ts})
         states = _verdict_states(pairs) if pairs else {}
+        # WHICH of the unjudged are IN the history line (owner, 2026-10-26:
+        # "are wallets not being judged and filtered out or it takes hours
+        # and days"): a full line refuses a bulk scan's wallets, and those
+        # were counted "waiting" beside the ones actually queued.
+        unjudged = [k for k in pairs
+                    if ((states.get(k) or {}).get("verdict_state")
+                        or NOT_JUDGED) == NOT_JUDGED]
+        in_line = {(r["chain"], r["wallet"]) for r in _pairs_query(
+            "SELECT chain, wallet FROM wallet_backfills WHERE state IN "
+            "('QUEUED','RUNNING','RATE_LIMITED','PARTIAL','COMPLETE') "
+            "AND (chain, wallet) IN ({marks})", unjudged)} if unjudged else set()
     except Exception as e:                                   # noqa: BLE001
         print("[discovery] found counts", type(e).__name__, str(e)[:90])
         return
@@ -2963,6 +2974,12 @@ def _attach_found_counts(rows: list, walks: dict | None) -> None:
                         if (states.get(k) or {}).get("verdict_state") == GOOD),
             "judged": len(both) - waiting,
             "waiting": waiting,
+            # Of the waiting: never put in the history line (a full line
+            # refused them) -- read later by the registry sweep, if ever.
+            "not_queued": sum(1 for k in both
+                              if ((states.get(k) or {}).get("verdict_state")
+                                  or NOT_JUDGED) == NOT_JUDGED
+                              and k not in in_line),
             "traders_why": why}
 
 

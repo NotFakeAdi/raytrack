@@ -13,7 +13,27 @@
 
 import { Children, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { Icon } from "../lib/icons";
 import { Tip } from "../lib/ui";
+
+/** The chip a page-level tile opens with (v3, 2026-10-25: KPI cards with an
+ *  identity), chosen from what the label names. Decoration, so it carries
+ *  no fact the label does not -- an unknown word gets the neutral glyph. */
+const ICON_WORDS: [RegExp, string][] = [
+  [/p&l|profit|realised|realized|value|worth|usd|\$/i, "chart"],
+  [/win rate|hit|rate/i, "target"],
+  [/good|roster|proven|consistent/i, "trophy"],
+  [/track|watch/i, "binoculars"],
+  [/alert|event|signal|wins/i, "bell"],
+  [/scan|holder|trader|found/i, "scan"],
+  [/rule|warn|stale|fail|blocked|not current|negative/i, "alert"],
+  [/24h|7d|today|active|live|ago|time|dca/i, "clock"],
+  [/token|coin/i, "coins"],
+  [/wallet|room|people|user/i, "wallet"],
+];
+function iconFor(label: string): string {
+  return ICON_WORDS.find(([re]) => re.test(label))?.[1] ?? "layers";
+}
 
 /** A row at least this wide is not a phone's (`SummaryRow wide`). */
 const WIDE_ROW = 600;
@@ -63,6 +83,9 @@ export function SummaryTile({ label, value, basis, delta, term, href, tone, load
   return (
     <div className={`sum-tile${href ? " linked" : ""}`}>
       <div className="sum-head">
+        <span className={`sum-icon${tone && tone !== "muted" ? ` ${tone}` : ""}`} aria-hidden="true">
+          <Icon name={iconFor(label)} size={16} />
+        </span>
         {href
           ? <Link className="sum-label sum-link" to={href}>{label}</Link>
           : <span className="sum-label">{label}</span>}

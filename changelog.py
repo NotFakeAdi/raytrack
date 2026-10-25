@@ -16,6 +16,18 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.521",
+        "headline": "Dashboard redesign, part two: new typeface, new sidebar, new page switcher and headline cards",
+        "changed": [
+            "The whole dashboard now uses the Inter typeface, shipped with the app, instead of the system's default font.",
+            "New sidebar: every item has its own icon chip, and the page you are on is a raised row with a solid blue icon.",
+            "The tabs above each page (All wallets, Good wallets, Tracked...) are now a rounded switcher, with the open page highlighted.",
+            "Headline figures are cards again, each with its own icon and a much larger number, and page titles are bigger and bolder.",
+            "Discovery's scan box is larger and leads the page; wallet profiles open with the wallet's name and figure cards on the page itself.",
+            "On a phone, the headline cards sit two to a row.",
+        ],
+    },
+    {
         "version": "2026.09.25.520",
         "headline": "Dashboard redesign: calmer, clearer pages in both themes",
         "changed": [

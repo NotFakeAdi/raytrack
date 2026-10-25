@@ -59,6 +59,10 @@ const Providers = lazy(() => import("./pages/Providers"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Notifications = lazy(() => import("./pages/Notifications"));
 import { RouteError, reloadForNewBuild } from "./components/ErrorBoundary";
+// THE TYPEFACE (v3, 2026-10-25): Inter, bundled -- the stack named it but
+// nothing loaded it, so every Windows screen drew Segoe UI. Only the
+// subsets a page's text needs are fetched (unicode-range).
+import "@fontsource-variable/inter";
 import "./styles.css";
 
 // Real paths, not hashes: the server returns index.html for anything under

@@ -415,8 +415,15 @@ def migrate(verbose: bool = False) -> dict:
     # BEFORE the indexes: the NULL-safe transfer key (`schema.INDEXES`,
     # `ux_transfers_nullsafe`) cannot be built over the duplicates it
     # forbids.
+    #
+    # ONCE: with the index built nothing can be duplicated again, and the
+    # GROUP BY over 1.6M transfer rows held the store lock 95 s on EVERY
+    # boot (the store-lock record, 2026-10-25: "website loading is very
+    # slow" -- every deploy froze the site for minutes).
     try:
-        done["transfers_deduped"] = dedupe_token_transfers()
+        done["transfers_deduped"] = (
+            0 if _index_exists("ux_transfers_nullsafe")
+            else dedupe_token_transfers())
     except Exception as e:                                   # noqa: BLE001
         done["errors"].append(
             f"dedupe transfers: {type(e).__name__}: {redact(e)[:120]}")
@@ -459,11 +466,22 @@ def migrate(verbose: bool = False) -> dict:
     # on this file that is an outage. Bounded, it samples ~400 entries per
     # index, so the cost is the number of indexes rather than the number of
     # rows. The PRAGMA is SQLite-only; `ANALYZE` alone is valid on both.
+    #
+    # NOT EVERY BOOT. Even bounded it held the lock 135 s at boot on the
+    # 6 GB file (the store-lock record, 2026-10-25), so each deploy was
+    # minutes of a frozen site. Statistics barely move in a week: it runs
+    # when a release changed the schema (new indexes want theirs), when it
+    # never ran, or once ANALYZE_EVERY_S has passed.
     try:
-        if engine.backend() != "postgres":
-            engine.execute("PRAGMA analysis_limit=400", write=True)
-        engine.execute("ANALYZE", write=True)
-        done["analyzed"] = True
+        if not _analyze_due():
+            done["analyzed"] = "not due"
+        else:
+            if engine.backend() != "postgres":
+                engine.execute("PRAGMA analysis_limit=400", write=True)
+            engine.execute("ANALYZE", write=True)
+            _stamp("analyzed_at", str(engine.now()))
+            _stamp("analyzed_version", str(schema.SCHEMA_VERSION))
+            done["analyzed"] = True
     except Exception as e:                                   # noqa: BLE001
         # A store too full to write statistics still serves reads, and the
         # bot still alerts. Persistence is a side effect of alerting, never
@@ -533,6 +551,36 @@ def dedupe_token_transfers() -> int:
             "DELETE FROM token_transfers WHERE id IN ("
             + ",".join("?" for _ in ids) + ")", tuple(ids)) or 0
     return removed
+
+
+#: How often the boot may re-run ANALYZE when the schema has not changed.
+ANALYZE_EVERY_S = 7 * 86400
+
+
+def _analyze_due() -> bool:
+    """ANALYZE is due when it never ran, the schema version moved since it
+    last ran, or it is older than ANALYZE_EVERY_S."""
+    at = engine.one("SELECT value FROM schema_meta WHERE key='analyzed_at'")
+    ver = engine.one("SELECT value FROM schema_meta WHERE key='analyzed_version'")
+    if not (at and at.get("value")):
+        return True
+    if str((ver or {}).get("value")) != str(schema.SCHEMA_VERSION):
+        return True
+    try:
+        return engine.now() - int(float(at["value"])) >= ANALYZE_EVERY_S
+    except (TypeError, ValueError):
+        return True
+
+
+def _index_exists(name: str) -> bool:
+    """Whether the store already has this index (either backend)."""
+    if engine.backend() == "postgres":
+        row = engine.one("SELECT 1 AS x FROM pg_indexes WHERE indexname=?",
+                         (name,))
+    else:
+        row = engine.one("SELECT 1 AS x FROM sqlite_master WHERE type='index' "
+                         "AND name=?", (name,))
+    return bool(row)
 
 
 def _stamped(key: str) -> bool:

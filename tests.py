@@ -96765,6 +96765,39 @@ def test_owner_slow_website_names_who_held_the_store_lock_and_caches_assets():
           shell.headers.get("cache-control"), "no-store, must-revalidate")
 
 
+def test_owner_slow_website_a_boot_never_rescans_transfers_or_reanalyzes():
+    """The store-lock record (2026-10-25, "website loading is very slow"):
+    every boot held the one store lock 95 s for `dedupe_token_transfers`'
+    GROUP BY over 1.6M rows and 135 s for ANALYZE -- each deploy froze the
+    site for minutes. The dedupe runs only until its NULL-safe index exists;
+    ANALYZE only when it never ran, the schema version moved, or a week
+    passed."""
+    from data import engine, migrate
+    _fresh_store()
+    check("the fresh store's boot analyzed once and built the transfer index",
+          (bool(engine.one("SELECT value FROM schema_meta WHERE "
+                           "key='analyzed_at'")),
+           migrate._index_exists("ux_transfers_nullsafe")), (True, True))
+    keep = migrate.dedupe_token_transfers
+    called = []
+    migrate.dedupe_token_transfers = lambda: called.append(1) or 0
+    try:
+        second = migrate.migrate()
+    finally:
+        migrate.dedupe_token_transfers = keep
+    check("the next boot neither rescans transfers nor re-analyzes",
+          (called, second.get("analyzed")), ([], "not due"))
+    engine.execute("UPDATE schema_meta SET value='1' WHERE key='analyzed_version'",
+                   write=True)
+    check("a schema change makes ANALYZE due again", migrate._analyze_due(),
+          True)
+    engine.execute("UPDATE schema_meta SET value=? WHERE key='analyzed_version'",
+                   (str(migrate.schema.SCHEMA_VERSION),), write=True)
+    engine.execute("UPDATE schema_meta SET value=? WHERE key='analyzed_at'",
+                   (str(engine.now() - migrate.ANALYZE_EVERY_S - 5),), write=True)
+    check("and so does a week", migrate._analyze_due(), True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

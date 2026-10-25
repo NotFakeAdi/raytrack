@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.519",
+        "headline": "Deploys no longer freeze the site for minutes",
+        "fixed": [
+            "Every restart re-ran two database jobs that held the store for about four minutes (a duplicate-transfer check over 1.6 million rows and a full statistics refresh), so the website was slow or stuck after each update. The check now runs only until its safeguard exists, and the statistics refresh only after a database change or once a week.",
+        ],
+        "known": [
+            "The first restart after this update still refreshes statistics once; later restarts skip it.",
+        ],
+    },
+    {
         "version": "2026.09.25.518",
         "headline": "The dashboard loads faster on repeat visits, and Health names what makes the site stall",
         "added": [

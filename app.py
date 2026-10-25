@@ -3735,6 +3735,12 @@ async def admin_spa(path: str = ""):
     # the bundle -- the path comes from a URL and is not trusted.
     target = (_ADMIN_DIST / path).resolve()
     if path and target.is_file() and target.is_relative_to(_ADMIN_DIST.resolve()):
+        # Content-hashed assets are immutable (owner, 2026-10-25: "website
+        # loading is very slow"): with no Cache-Control every visit asked
+        # again for each chunk -- a 304 is still a round trip per file.
+        if path.startswith("assets/"):
+            return FileResponse(target, headers={
+                "Cache-Control": "public, max-age=31536000, immutable"})
         return FileResponse(target)
     # A MISSING ASSET IS A MISSING FILE, not a page of the app. AFTER the
     # is_file() check above, or this 404s the real bundle and takes the
@@ -4441,7 +4447,7 @@ async def scan_chart(key: str):
 _HEALTH_TTL = 3.0
 _health_cache: dict = {"at": 0.0, "doc": None}
 
-
+
 def _build_status() -> dict | None:
     try:
         from dashboard import build_info
@@ -4486,6 +4492,13 @@ def _with_loop(doc: dict) -> dict:
     try:
         import loop_watch
         doc.setdefault("state", {})["loop"] = loop_watch.status()
+    except Exception:                                        # noqa: BLE001
+        pass
+    # The other half of a stall: WHO held the store lock the loop waited
+    # on (`engine.lock_status`, memory only).
+    try:
+        from data import engine as _eng
+        doc.setdefault("state", {})["store_lock"] = _eng.lock_status()
     except Exception:                                        # noqa: BLE001
         pass
     return doc

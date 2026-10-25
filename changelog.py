@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.518",
+        "headline": "The dashboard loads faster on repeat visits, and Health names what makes the site stall",
+        "added": [
+            "Health now records any database task that holds the store for a second or more, with what it was doing. The site's slow moments come from the server waiting on that one store; this names the cause so it can be fixed.",
+        ],
+        "changed": [
+            "The dashboard's script and style files are now kept by your browser between visits instead of being asked for again on every page load.",
+        ],
+    },
+    {
         "version": "2026.09.25.517",
         "headline": "Tracked Alerts shows what each buy did +1h, +6h and +24h later, counted the same way as the wallet page",
         "added": [

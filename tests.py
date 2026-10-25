@@ -96721,6 +96721,50 @@ def test_owner_plus_1h_6h_24h_come_from_one_rule_on_the_wallet_page_and_tracked_
           (junk["x_1h"], junk["x_6h"], junk["x_24h"]), (None, None, None))
 
 
+def test_owner_slow_website_names_who_held_the_store_lock_and_caches_assets():
+    """The owner (2026-10-25): "website loading is very slow". The loop
+    watchdog showed 69 stalls up to 21.6 s, every one an event-loop call
+    WAITING on the one store lock -- and nothing named the holder. A hold of
+    `engine.LOCK_SLOW_S` or more is recorded with the holding thread and its
+    own stack, and /health carries it (`state.store_lock`, read now, not
+    from the 3 s cache). And the content-hashed dashboard assets are sent
+    immutable: with no Cache-Control every visit re-asked for every chunk."""
+    import asyncio
+    import pathlib
+    import threading
+    import app
+    from data import engine as E, repo
+    _fresh_store()
+    keep = E.LOCK_SLOW_S
+    try:
+        E.LOCK_SLOW_S = 0.0
+        t = threading.Thread(target=lambda: repo.upsert_wallet(
+            "solana", "L" * 44), name="slow-holder")
+        t.start()
+        t.join()
+        got = E.lock_status()["recent"][0]
+        check("the hold names its thread and the caller that took the lock",
+              (got["thread"], got["what"],
+               any("repo.py" in w and "upsert_wallet" in w
+                   for w in got["where"])), ("slow-holder", "write", True))
+    finally:
+        E.LOCK_SLOW_S = keep
+    doc = app._with_loop({"state": {}})
+    check("/health carries it, beside the loop's stalls",
+          ("store_lock" in doc["state"], "recent" in doc["state"]["store_lock"]),
+          (True, True))
+    names = [p.name for p in (pathlib.Path(app.__file__).parent / "dashboard"
+                              / "web" / "dist" / "assets").glob("*.js")]
+    if names:
+        real = asyncio.run(app.admin_spa(f"assets/{names[0]}"))
+        check("a hashed asset is cached for good",
+              real.headers.get("cache-control"),
+              "public, max-age=31536000, immutable")
+    shell = asyncio.run(app.admin_spa("wallets"))
+    check("the shell is still never cached",
+          shell.headers.get("cache-control"), "no-store, must-revalidate")
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

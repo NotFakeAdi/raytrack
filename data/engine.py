@@ -56,6 +56,54 @@ if DATABASE_URL.startswith("postgres://"):
 SQLITE_PATH = os.getenv("DATA_DB_PATH", str(config.DATA_DIR / "raytrack-data.db"))
 
 _lock = threading.RLock()
+
+#: WHO HELD THE ONE LOCK, AND FOR HOW LONG (owner, 2026-10-25: "website
+#: loading is very slow"). The loop watchdog saw 69 stalls up to 21.6 s,
+#: each an event-loop call waiting in `connect` / `cursor` -- the waiter,
+#: never the holder, and nothing named the thread holding the lock. A hold
+#: of LOCK_SLOW_S or more is recorded with the holder's own stack (taken
+#: while it still holds it), newest first, on /health `state.store_lock`.
+LOCK_SLOW_S = 1.0
+LOCK_RING = 25
+_holds: list = []
+LOCK_STATS = {"slow": 0, "max_s": 0.0, "since": int(time.time())}
+
+
+def _where(skip: int = 2) -> list:
+    """The holder's stack, our frames only, innermost last, engine dropped."""
+    import traceback
+    keep = []
+    for f in traceback.extract_stack()[:-skip]:
+        fn = f.filename.replace("\\", "/")
+        if ("/site-packages/" in fn or "/lib/python" in fn.lower()
+                or "/Lib/" in fn or fn.endswith("data/engine.py")):
+            continue
+        # The last two path parts ("services/x.py"); a frame with no
+        # directory ("<string>") is kept whole -- an IndexError here would
+        # drop the record the stall needed.
+        keep.append(f"{'/'.join(fn.split('/')[-2:])}:{f.lineno} {f.name}")
+    return keep[-8:]
+
+
+def _note_hold(held: float, what: str) -> None:
+    if held < LOCK_SLOW_S:
+        return
+    try:
+        LOCK_STATS["slow"] += 1
+        LOCK_STATS["max_s"] = max(LOCK_STATS["max_s"], round(held, 2))
+        _holds.insert(0, {"at": int(time.time()), "s": round(held, 2),
+                          "thread": threading.current_thread().name,
+                          "what": what, "where": _where(3)})
+        del _holds[LOCK_RING:]
+    except Exception:                                        # noqa: BLE001
+        pass
+
+
+def lock_status() -> dict:
+    """The slow holds of the store lock, for /health. Reads memory only."""
+    return {**LOCK_STATS, "slow_s": LOCK_SLOW_S, "recent": list(_holds[:12])}
+
+
 _conn = None
 _backend = None
 _failed = False       # a broken store must not keep retrying inside an alert
@@ -345,6 +393,7 @@ def cursor(write: bool = False):
         yield None
         return
     with _lock:
+        held_from = time.perf_counter()
         cur = c.cursor()
         try:
             yield cur
@@ -361,6 +410,8 @@ def cursor(write: bool = False):
                 cur.close()
             except Exception:
                 pass
+            _note_hold(time.perf_counter() - held_from,
+                       "write" if write else "read")
 
 
 def _rows(cur) -> list[dict]:
@@ -802,7 +853,9 @@ def checkpoint() -> dict:
         # connection must not take this pragma between another thread's
         # statements. `_lock` is a leaf: nothing is acquired under it.
         with _lock:
+            held_from = time.perf_counter()
             row = c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            _note_hold(time.perf_counter() - held_from, "wal_checkpoint")
         after = 0
         try:
             after = os.path.getsize(SQLITE_PATH + "-wal")

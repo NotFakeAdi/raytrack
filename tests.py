@@ -97088,6 +97088,50 @@ def test_owner_every_unusable_helius_key_says_where_to_put_a_new_one():
         HQ.reset_for_tests()
 
 
+def test_owner_wins_and_losses_names_its_tokens_even_with_a_scan_backlog():
+    """The owner (2026-10-26), a wallet's Wins & losses full of
+    "FPPGF5RN...ooqg" with "— → —" caps: "naming error". Two faults. The
+    worker named tokens only when its queue was IDLE, and with 9,000+ scan
+    wallets queued it never was, so nothing had been named since the bulk
+    scans began. And the table's rows never asked: `outcomes_for` skipped
+    `_name_rows`. Now naming runs on its own clock whatever the queue holds
+    (a page's asks within DESCRIBE_QUEUE_EVERY), its store sweep in a
+    thread, and the table names what the store knows and queues the rest --
+    every row missing an entry or exit cap too (the same call brings the
+    supply)."""
+    import inspect
+    from services import wallet_backfill as wb, wallet_terminal as wt
+    worker = inspect.getsource(wb.worker)
+    idle = worker.index("if not job:")
+    check("naming runs on its own clock, before (outside) the idle branch",
+          (0 < worker.index("await describe_pass()") < idle,
+           "DESCRIBE_QUEUE_EVERY" in worker), (True, True))
+    check("its store sweep is off the event loop",
+          "await asyncio.to_thread(\n            engine.query," in
+          inspect.getsource(wb.describe_pass).replace("\r\n", "\n"), True)
+    asked = []
+    keep_name, keep_want = wt._name_rows, wb.want_described
+    try:
+        wt._name_rows = lambda chain, rows: asked.append(("names", len(rows)))
+        wb.want_described = lambda chain, toks: asked.append(("caps", sorted(toks))) or 0
+        book = {"now": 2_000_000_000}
+        keep_outcomes = wt.ledger.outcomes
+        wt.ledger.outcomes = lambda b, **kw: {
+            "wins": [{"token": "TokA", "entry_market": {"mcap_usd": 1e6},
+                      "exit_market": {"mcap_usd": 2e6}}],
+            "losses": [{"token": "TokB", "entry_market": {}, "exit_market": {}}]}
+        try:
+            wt.outcomes_for("solana", "W" * 44, book)
+        except Exception:                                    # noqa: BLE001
+            pass
+        finally:
+            wt.ledger.outcomes = keep_outcomes
+    finally:
+        wt._name_rows, wb.want_described = keep_name, keep_want
+    check("the table names its rows and asks for the ones with no cap",
+          (("names", 2) in asked, ("caps", ["TokB"]) in asked), (True, True))
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

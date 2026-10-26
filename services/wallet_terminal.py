@@ -1004,6 +1004,23 @@ def outcomes_for(chain: str, addr: str, book: dict, **kw) -> dict:
     from services import token_candles as tc
     got = ledger.outcomes(book, **kw)
     rows = [*(got.get("wins") or []), *(got.get("losses") or [])]
+    # NAMED, AND ASKED FOR (owner, 2026-10-26, Wins & losses full of
+    # "FPPGF5RN...ooqg" and "— → —": "naming error"). These rows never went
+    # through `_name_rows`, so a token the store had not named waited for
+    # the background sweep's arbitrary 400 every 15 minutes -- behind the
+    # tens of thousands a day of bulk reads brought in. Now the page names
+    # what the store knows and queues the rest AND every row with no
+    # entry / exit cap (its supply is missing: the same describe call
+    # brings it); the worker's next tick reads them, ahead of the sweep.
+    _name_rows(chain, rows)
+    try:
+        from services import wallet_backfill as _wb
+        _wb.want_described(chain, [
+            r["token"] for r in rows if r.get("token") and not (
+                (r.get("entry_market") or {}).get("mcap_usd")
+                and (r.get("exit_market") or {}).get("mcap_usd"))])
+    except Exception:                                        # noqa: BLE001
+        pass
     # Each row is ONE round trip (`ledger.outcomes`); its own events and
     # holding window ride as `_trip`, never served.
     trips = [r.pop("_trip", None) for r in rows]

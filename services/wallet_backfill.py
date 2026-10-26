@@ -2282,6 +2282,7 @@ async def _describe_tokens(chain: str, missing: list) -> int:
 
 SUPPLY_CATCHUP = 2000       # tokens per process start, 200 per Helius call
 DESCRIBE_EVERY = 900        # seconds between passes over unnamed tokens
+DESCRIBE_QUEUE_EVERY = 60   # at most this often for tokens a page asked for
 PROFILE_EVERY = 600         # seconds between passes over wallet profiles
 PROFILE_BATCH = 15          # wallets profiled per pass
 _describe_queue: set = set()
@@ -2340,14 +2341,18 @@ async def describe_pass(limit: int = 400) -> int:
     for t in todo:
         _describe_queue.discard(t)
     if len(todo) < limit:
-        rows = engine.query(
+        # In a thread: a DISTINCT over three tables, and the event loop
+        # carries the webhook (the store-lock record).
+        rows = await asyncio.to_thread(
+            engine.query,
             "SELECT DISTINCT x.token FROM ("
             "  SELECT token FROM discovery_runs WHERE chain='solana' "
             "  UNION SELECT token FROM wallet_observations WHERE chain='solana' "
             "  UNION SELECT token FROM trades WHERE chain='solana') x "
             "LEFT JOIN tokens k ON k.chain='solana' AND k.address=x.token "
             "WHERE x.token IS NOT NULL AND (k.symbol IS NULL OR k.supply IS NULL) "
-            "LIMIT ?", (limit - len(todo),)) or []
+            "LIMIT ?", (limit - len(todo),))
+        rows = rows or []
         todo += [r["token"] for r in rows if r["token"] not in todo]
     return await _name_tokens("solana", todo) if todo else 0
 
@@ -3594,6 +3599,21 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[backfill promising sweep]", type(e).__name__,
                       str(e)[:100])
+        # Names and supplies for tokens pages showed as bare addresses
+        # (hardening follow-up: "first seen needs a token name I can
+        # navigate to"). ON ITS OWN CLOCK, not the idle branch (owner,
+        # 2026-10-26, a Wins & losses table of addresses: "naming error"):
+        # with a scan backlog the queue was never idle, so nothing had been
+        # named since the bulk scans began. What a page asked for goes
+        # within DESCRIBE_QUEUE_EVERY; the store sweep every DESCRIBE_EVERY.
+        if ((_describe_queue and time.time() - last_describe >= DESCRIBE_QUEUE_EVERY)
+                or time.time() - last_describe >= DESCRIBE_EVERY):
+            last_describe = time.time()
+            try:
+                if named := await describe_pass():
+                    print(f"[backfill] named/sized {named} tokens")
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill describe]", type(e).__name__, str(e)[:100])
         # The scan line's free room, topped up with recent scans' never-read
         # wallets (SCAN_REFILL_EVERY), in a thread: one indexed read.
         if time.time() - last_scan_refill >= SCAN_REFILL_EVERY:
@@ -3621,16 +3641,6 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
         except Exception:                                    # noqa: BLE001
             job = None
         if not job:
-            # Names and supplies for tokens pages showed as bare addresses
-            # (hardening follow-up: "first seen needs a token name I can
-            # navigate to"). Queued by the page, or found unnamed in the store.
-            if _describe_queue or time.time() - last_describe >= DESCRIBE_EVERY:
-                last_describe = time.time()
-                try:
-                    if named := await describe_pass():
-                        print(f"[backfill] named/sized {named} tokens")
-                except Exception as e:                       # noqa: BLE001
-                    print("[backfill describe]", type(e).__name__, str(e)[:100])
             # The scorers' third axis, built while nothing is waiting (.198).
             # No provider call, so it is safe in the idle slot; bounded per
             # pass because it walks each wallet's history locally.

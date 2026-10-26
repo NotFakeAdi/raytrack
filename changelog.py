@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.529",
+        "headline": "A Telegram alert for every Helius key that stops working, saying where to put a new one",
+        "added": [
+            "Every Helius key now sends a PROVIDER QUOTA alert when it stops working, including each key in HELIUS_API_KEYS. The alert says exactly where the new key goes, for example \"key 2 of HELIUS_API_KEYS\".",
+            "A key Helius rejects outright (mistyped, revoked or deleted) is now caught too: its alert says \"refused\", and reads move to the next key.",
+            "When every history key is out, the alert starts with \"STOPPED\": no wallet is being checked until one is refilled.",
+        ],
+    },
+    {
         "version": "2026.09.25.528",
         "headline": "Every scanned contract's wallets now get checked, and twice as fast",
         "changed": [

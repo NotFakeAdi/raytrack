@@ -313,19 +313,35 @@ def helius_quota(flip: dict) -> dict | None:
     """
     from audit import cardkit as kit
     from audit import helius_quota as HQ
-    if not flip or flip.get("key") not in HQ.ENV:
+    key = (flip or {}).get("key") or ""
+    pool_n = key[len(HQ.POOL_PREFIX):] if key.startswith(HQ.POOL_PREFIX) else ""
+    # EVERY KEY SAYS ITSELF (owner, 2026-10-26: "if helius key is unusable,
+    # it should return a telegram message as alert that key needs to be
+    # refilled in the desired place"). A HELIUS_API_KEYS pool key used to
+    # fail silently: only the two named keys had a card.
+    if not flip or not (key in HQ.ENV or pool_n.isdigit()):
         return None
-    key = flip["key"]
-    env = HQ.ENV[key]
-    word = _KEY_WORD.get(key, key)
+    env = HQ.ENV.get(key) or HQ.POOL_ENV
+    # "Helius history key", "Helius pool key 2".
+    word = _KEY_WORD.get(key) or "pool"
+    name = f"Helius {word} key" + (f" {pool_n}" if pool_n else "")
+    # Where the new key goes, exactly: a pool key is ONE value in a list.
+    place = (f"{env} in Railway" if key in HQ.ENV else
+             f"key {pool_n} of {HQ.POOL_ENV} in Railway (value {pool_n} "
+             f"of the comma-separated list)")
     used_up = flip.get("state") == HQ.EXHAUSTED
+    refused = str(flip.get("why") or "").startswith(HQ.REFUSED)
     since, at = flip.get("since"), flip.get("at")
 
     def clock(ts):
         return kit.clock(int(ts)) if ts else None
 
     if used_up:
-        if key == HQ.BACKFILL:
+        if pool_n:
+            paused = "Paused: nothing yet -- reads moved to the next key"
+            also = (f"alerts run on {HQ.ENV[HQ.ALERT]}, history on "
+                    f"{HQ.ENV[HQ.BACKFILL]} and the other pool keys")
+        elif key == HQ.BACKFILL:
             paused = "Paused: history reads and top-trader walks"
             also = f"alerts and the webhook run on {HQ.ENV[HQ.ALERT]}"
         elif flip.get("dedicated"):
@@ -344,21 +360,31 @@ def helius_quota(flip: dict) -> dict | None:
                       f"({len(pool_ok)} still reading)")
             also = (f"only the webhook stays on {HQ.ENV[HQ.ALERT]}"
                     if key == HQ.ALERT else also)
+        # EVERY HISTORY KEY DOWN: wallet checks have STOPPED, said first.
+        try:
+            from providers import solana_history as _sh
+            history_down = HQ.all_blocked(_sh._key())
+        except Exception:                                    # noqa: BLE001
+            history_down = False
+        if history_down:
+            paused = ("STOPPED: every history key is used up -- no wallet "
+                      "is being checked until one is refilled")
         return signal(
-            c.PROVIDER_QUOTA, subject=f"Helius {word} key used up",
+            c.PROVIDER_QUOTA,
+            subject=f"{name} {'refused' if refused else 'used up'}",
             event=flip.get("event"), source="audit/helius_quota.py flip",
             reference_ts=at,
             assessment=(f"Helius said: {flip['why']}" if flip.get("why")
                         else "its credit allowance is used up"),
             metrics={"since": clock(since),
                      "next check": clock(flip.get("next_probe_at"))},
-            why=[paused, f"Fix: set a new {env} in Railway"],
+            why=[paused, f"Fix: put a new key in {place}"],
             context={"also": also,
                      "until then": "each call is skipped, not retried; one "
                                    "cheap probe call per cooldown"})
     skipped = flip.get("calls_skipped")
     return signal(
-        c.PROVIDER_QUOTA, subject=f"Helius {word} key serving again",
+        c.PROVIDER_QUOTA, subject=f"{name} serving again",
         event=flip.get("event"), source="audit/helius_quota.py flip",
         reference_ts=at, assessment="a probe call answered",
         metrics={"used up for": (kit.dur(int(at) - int(since))
@@ -366,7 +392,7 @@ def helius_quota(flip: dict) -> dict | None:
                  "calls skipped": (f"{int(skipped):,}"
                                    if skipped is not None else None)},
         why=["Resumed: reads and syncs on this key"],
-        context={"key": env})
+        context={"key": env if key in HQ.ENV else f"{HQ.POOL_ENV} (key {pool_n})"})
 
 
 # ------------------------------------------------------- the entry points --

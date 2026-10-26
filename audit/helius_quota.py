@@ -205,6 +205,27 @@ def is_quota_body(text) -> bool:
     return "credit" in s and any(w in s for w in _CREDIT_WORDS)
 
 
+#: A KEY HELIUS WILL NOT TAKE AT ALL (owner, 2026-10-26: "if helius key is
+#: unusable, it should return a telegram message as alert that key needs to
+#: be refilled in the desired place"). A mistyped, revoked or deleted key
+#: answered 401 on every call and no notice ever said which one. Phrases,
+#: and a 401: a 403 is also a plan refusing ONE method, never a dead key.
+_KEY_REFUSED = ("invalid api key", "api key is invalid", "invalid apikey",
+                "invalid api-key", "api key not found", "unauthorized",
+                "invalid key", "key is not valid")
+#: The `why` prefix a refused key carries, so a notice can tell "refused"
+#: from "used up" without a second state.
+REFUSED = "key refused"
+
+
+def is_key_refused(text, status: int | None = None) -> bool:
+    """Did Helius refuse the KEY itself (not its allowance)?"""
+    if status == 401:
+        return True
+    s = " ".join(str(text or "").lower().split())
+    return bool(s) and any(p in s for p in _KEY_REFUSED)
+
+
 def _words(text) -> str | None:
     """A refusal's body as it may be shown: one line, every configured
     secret and key pattern removed, short."""
@@ -429,10 +450,15 @@ def observe(key: str, body, *, status: int | None = None,
             return False
     except (TypeError, ValueError):
         pass
-    if not is_quota_body(body):
-        return False
-    trip(key, body, now=now)
-    return True
+    if is_quota_body(body):
+        trip(key, body, now=now)
+        return True
+    if is_key_refused(body, status):
+        # The same skip-and-probe as a used-up key (the ring moves on, one
+        # probe an hour), worded as what it is.
+        trip(key, f"{REFUSED}: {_words(body) or f'HTTP {status}'}", now=now)
+        return True
+    return False
 
 
 # --------------------------------------------------------- hooks and IO --

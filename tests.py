@@ -96980,6 +96980,58 @@ def test_owner_a_bulk_scans_unqueued_wallets_join_the_line_when_it_has_room():
           "await asyncio.to_thread(scan_refill)" in inspect.getsource(wb.worker), True)
 
 
+def test_owner_every_unusable_helius_key_says_where_to_put_a_new_one():
+    """The owner (2026-10-26): "if helius key is unusable, it should return
+    a telegram message as alert that key needs to be refilled in the
+    desired place". A HELIUS_API_KEYS pool key used up made no card (only
+    the two named keys had one), and a key Helius refused outright (401,
+    "invalid api key") was never marked at all. Now each flips the key,
+    the card names the exact place -- "key 2 of HELIUS_API_KEYS" -- and,
+    when no history key is left, says wallet checks have STOPPED."""
+    import os
+    from audit import helius_quota as HQ
+    from ops import producers as P
+    names = ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS")
+    keep = {k: os.environ.get(k) for k in names}
+    try:
+        HQ.reset_for_tests()
+        os.environ["HELIUS_API_KEY"] = "test-alert"
+        os.environ["HELIUS_BACKFILL_API_KEY"] = "test-history"
+        os.environ["HELIUS_API_KEYS"] = "test-pool-a,test-pool-b"
+        flips = []
+        HQ.ON_FLIP.append(flips.append)
+        try:
+            check("a used-up pool key flips", HQ.observe("pool2", "max usage reached",
+                                                       status=429), True)
+            card = P.helius_quota(flips[-1])
+            check("and makes a card naming WHICH value of the list to replace",
+                  (card is not None, card["subject"],
+                   any("key 2 of HELIUS_API_KEYS" in w for w in card["why"])),
+                  (True, "Helius pool key 2 used up", True))
+            check("a key Helius refuses outright flips too",
+                  HQ.observe("pool1", '{"error":"invalid api key provided"}',
+                             status=401), True)
+            card = P.helius_quota(flips[-1])
+            check("and its card says refused, not used up",
+                  card["subject"], "Helius pool key 1 refused")
+            HQ.observe("backfill", "max usage reached", status=429)
+            card = P.helius_quota(flips[-1])
+            check("with no history key left, the card says checks STOPPED first",
+                  card["why"][0].startswith("STOPPED: every history key is used up"),
+                  True)
+            check("a rate limit is never a dead key", HQ.observe(
+                "alert", "rate limited, slow down", status=429), False)
+        finally:
+            HQ.ON_FLIP.remove(flips.append)
+    finally:
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        HQ.reset_for_tests()
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

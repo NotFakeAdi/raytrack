@@ -44984,6 +44984,13 @@ def test_a_refused_plan_is_the_providers_state_and_survives_a_restart():
         p.unsupported.clear()                       # a restart forgets memory
         check("and is remembered across a restart",
               p.status()["state"], "unsupported")
+        p.unsupported.clear()           # a restart with a NEW key ...
+        os.environ["SOLSCAN_API_KEY"] = "test-only-upgraded"
+        check("... is not held to the old key's refusal",
+              p.status()["state"], "ok")
+        os.environ["SOLSCAN_API_KEY"] = "test-only"
+        check("and the old key's still stands", p.status()["state"],
+              "unsupported")
     finally:
         p.unsupported.clear()
         p.unsupported.update(real_marks)

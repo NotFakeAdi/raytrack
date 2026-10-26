@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.530",
+        "headline": "A new provider key is tried at once instead of inheriting the old key's \"Refused by plan\"",
+        "fixed": [
+            "Changing a provider's key (Solscan, Alchemy, Etherscan) no longer leaves its card on \"Refused by plan\" for up to a day. A plan refusal now belongs to the keys that earned it, so after a redeploy with new keys the bot checks the new key right away.",
+        ],
+    },
+    {
         "version": "2026.09.25.529",
         "headline": "A Telegram alert for every Helius key that stops working, saying where to put a new one",
         "added": [

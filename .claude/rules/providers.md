@@ -13,7 +13,8 @@ that reads a wallet's past with them.
 **Every provider is optional.** With no key the answer is `UNAVAILABLE`
 and names the env var. That is never an empty list, which would read as
 "this wallet has no history". Plan refusals are `UNSUPPORTED`, and a 429
-puts the provider into a cooldown; neither is retried in a loop. Keys go
+puts the provider into a cooldown; neither is retried in a loop. A refusal stored on disk carries a digest of the
+keys that earned it (`_keys_fp`); new keys are not held to it. Keys go
 in headers or URLs and are scrubbed from every error string.
 `registry.status()` and `/health` print env var NAMES only.
 

@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import os
 import random
 import re
@@ -222,18 +223,29 @@ class Provider:
         # can answer nothing -- until something happened to call it again.
         try:
             from data import cache as _cache
-            _cache.put("*", self.name, "plan_refusal", scope, {"until": until},
+            _cache.put("*", self.name, "plan_refusal", scope,
+                       {"until": until, "keys": self._keys_fp()},
                        ttl=int(seconds))
         except Exception:                                    # noqa: BLE001
             pass
+
+    def _keys_fp(self) -> str:
+        """A one-way digest of the configured keys -- never a value or a
+        prefix of one -- so a stored refusal can tell they changed."""
+        return hashlib.sha256("\n".join([self.name, *sorted(self.keys())])
+                              .encode()).hexdigest()[:16]
 
     def is_unsupported(self, scope: str) -> bool:
         until = self.unsupported.get(scope)
         if until is None:
             try:
                 from data import cache as _cache
-                hit = _cache.get("*", self.name, "plan_refusal", scope)
-                until = float((hit or {}).get("until") or 0) or None
+                hit = _cache.get("*", self.name, "plan_refusal", scope) or {}
+                # A refusal belongs to the keys that earned it (owner,
+                # 2026-10-26: a new Solscan key still read "Refused by plan"
+                # for six hours, and the boot probe never tried it).
+                until = (float(hit.get("until") or 0) or None
+                         if hit.get("keys") == self._keys_fp() else None)
                 if until:
                     self.unsupported[scope] = until
             except Exception:                                # noqa: BLE001

@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.533",
+        "headline": "Tokens get their names and market caps again",
+        "fixed": [
+            "Wallet pages showed many tokens as shortened addresses with empty entry and exit market caps. Token names were only looked up when the wallet-reading queue was empty, which it has not been since the bulk scans began. Names are now looked up on their own schedule, and a wallet's Wins &amp; losses table asks for its own tokens, so they fill in within a minute or two of opening the page.",
+        ],
+    },
+    {
         "version": "2026.09.25.532",
         "headline": "Burned tokens no longer show up as a top holder on Ethereum, Base and BNB scans",
         "fixed": [

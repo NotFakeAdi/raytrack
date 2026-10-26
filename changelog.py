@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.531",
+        "headline": "One request the CoinGecko demo plan doesn't serve no longer benches every backup key for an hour",
+        "fixed": [
+            "When GeckoTerminal is rate limited, the bot asks CoinGecko with your backup keys. A single request the demo plan doesn't cover used to switch off every key for an hour, one after another, so GeckoTerminal stayed \"Rate limited\" with nothing to fall back on. Now only a key CoinGecko actually rejects (missing, invalid or on the wrong host) is switched off.",
+        ],
+    },
+    {
         "version": "2026.09.25.530",
         "headline": "A new provider key is tried at once instead of inheriting the old key's \"Refused by plan\"",
         "fixed": [

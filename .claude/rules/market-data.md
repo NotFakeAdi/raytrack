@@ -78,7 +78,9 @@ whole bot); CoinGecko serves the same index at `/api/v3/onchain` + the SAME
 path and parameters, limited per KEY. A public 429 (or its running cooldown,
 60s doubling to 5 min) retries on `COINGECKO_API_KEY`, then each of
 `COINGECKO_API_KEYS`; a key's 429 cools THAT key (60s doubling to 1h, a 401
-the full hour) and moves on -- one strike per window, so a concurrent
+the full hour, but only a KEY 401 -- 10002/10010/10011; a 10005/10012 is
+the request's own refusal, returned with no key cooled, `_key_refused`)
+and moves on -- one strike per window, so a concurrent
 burst is one refusal, not a doubling each; every key cooling asks the
 public host again.
 `COINGECKO_PRO=1` is the pro host and header. Only the three documented

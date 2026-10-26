@@ -95568,6 +95568,27 @@ def test_owner_gecko_rate_limit_falls_back_to_coingecko_keys():
                   [u for u, _ in c.calls[n:]],
                   ["https://api.geckoterminal.com/api/v2" + P])
 
+            # 3b. A 401 for a request the plan does not serve is that
+            #     call's answer: no walk, and no key cools (2026-10-26).
+            gecko._reset()
+            plan = R(401, {"status": {"error_code": 10005, "error_message":
+                                      "You may not have access to this "
+                                      "endpoint."}})
+            c = Client(by_key({"public": 429, K1: plan, K2: 200}))
+            r, src = asyncio.run(gecko.get(c, P, **KW))
+            check("a plan-level 401 is the answer, and cools no key",
+                  (r.status_code, len(c.calls),
+                   gecko.health()["fallback"]["keys_cooling"]),
+                  (401, 2, 0))
+            gecko._reset()
+            bad = R(401, {"status": {"error_code": 10002, "error_message":
+                                     "API Key Missing."}})
+            c = Client(by_key({"public": 429, K1: bad, K2: 200}))
+            r, src = asyncio.run(gecko.get(c, P, **KW))
+            check("a key-level 401 still cools that key and moves on",
+                  (r.status_code, gecko.health()["fallback"]["keys_cooling"]),
+                  (200, 1))
+
             # 4. A transport error on a keyed call never quotes the key.
             gecko._reset()
             gecko._public["until"] = time.time() + 60

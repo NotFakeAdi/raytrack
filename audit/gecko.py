@@ -19,7 +19,8 @@ one exception, a manual probe of the public host itself):
      each of COINGECKO_API_KEYS (comma-separated), in that order;
   3. a key's own 429 cools THAT key (doubling, capped at an hour) and the
      call moves to the next key; a 401 (a missing, invalid or wrong-host key)
-     cools it for the full hour, since retrying a refused key is noise.
+     cools it for the full hour, since retrying a refused key is noise. A
+     401 for a request the plan does not serve cools nothing (`_key_refused`).
 
 NO KEY CONFIGURED IS TODAY'S BEHAVIOUR EXACTLY: one public request with the
 caller's own arguments, its response returned untouched, and a public
@@ -248,6 +249,12 @@ async def get(client, path: str, *, attempts: list | None = None, **kw):
         st["calls"] += 1
         COUNTS["fallback_calls"] += 1
         _note(attempts, r.status_code)
+        if r.status_code == 401 and not _key_refused(r):
+            # This REQUEST is not on the plan (the owner, 2026-10-26: four
+            # demo keys benched for the hour within 0.3s, one of them
+            # straight after three answers). Every key on the plan would
+            # refuse it alike, so it is this call's answer, and no key cools.
+            return r, FALLBACK_SOURCE
         if r.status_code in (429, 401):
             if r.status_code == 429:
                 st["rate_limited"] += 1
@@ -276,6 +283,20 @@ async def get(client, path: str, *, attempts: list | None = None, **kw):
     # The public host was skipped (cooling) and every key cooled before this
     # call reached it: ask the public host anyway -- never return nothing.
     return await _ask_public(client, path, attempts, kw), SOURCE
+
+
+def _key_refused(r) -> bool:
+    """Whether a 401 is about the KEY: missing or invalid (10002), or on the
+    wrong host (10010/10011), as measured 2026-10-26. A 401 with any other
+    code (10005 endpoint, 10012 time range) is the request's; one with no
+    readable code is still taken as the key's, as before."""
+    try:
+        b = r.json() or {}
+        st = b.get("status") or (b.get("error") or {}).get("status") or {}
+    except Exception:                                        # noqa: BLE001
+        return True
+    return (st.get("error_code") in (None, 401, 10002, 10010, 10011)
+            or "api key" in str(st.get("error_message") or "").lower())
 
 
 async def _ask_public(client, path: str, attempts, kw):

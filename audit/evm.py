@@ -1086,7 +1086,9 @@ class EvmChain:
             # against a free explorer on the common case, where pools are a
             # handful of rows rather than two thirds of them.
             kept = sum(1 for r in rows
-                       if not ((r.get("address") or {}).get("is_contract")))
+                       if not ((r.get("address") or {}).get("is_contract")
+                               or str((r.get("address") or {}).get("hash")
+                                      or "").lower() in BURNED))
             if not items or not nxt or kept >= top_n:
                 break
             params = dict(nxt)
@@ -1126,7 +1128,11 @@ class EvmChain:
                 continue
 
             kind = None
-            if who.get("is_contract"):
+            if addr.lower() in BURNED:
+                # Burned supply is nobody's: PEPE's 0x...dEaD ranked tenth as
+                # a "normal" holder with 1.6% (2026-10-26).
+                kind = "burned"
+            elif who.get("is_contract"):
                 # Named where the explorer knows the name, so the excluded list
                 # reads as "the pool" rather than as an address nobody can place.
                 kind = (who.get("name") or "").strip() or "contract"
@@ -1399,6 +1405,13 @@ NOT_A_PERSON = {
     "0x6a000f20005980200259b80c5102003040001068",  # ParaSwap v6
     "0x0000000000001ff3684f28c67538d4d072c22734",  # 0x AllowanceHolder
     "0xdef1c0ded9bec7f1a1670819833240f027b25eff",  # 0x Exchange Proxy
+}
+
+
+# Where tokens go to be destroyed: not a holder, and not circulating.
+BURNED = {
+    "0x000000000000000000000000000000000000dead",
+    "0x0000000000000000000000000000000000000000",
 }
 
 

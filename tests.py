@@ -1513,7 +1513,7 @@ def test_the_quote_never_invents_a_number():
     check("the hour's buys and sells are split out", "43 buys · 39 sells" in good, True)
     check("the holder count is exact when it was counted",
           "Holders <b>962</b>" in good, True)
-    check("pools are named rather than folded in", "pools and vaults hold 18% more" in good, True)
+    check("pools are named rather than folded in", "pools, vaults and burns hold 18% more" in good, True)
     check("and the age is readable", "1d old" in good, True)
 
     # The two bugs, as they would look if they came back.
@@ -11401,6 +11401,34 @@ def test_an_evm_holder_read_tells_refusal_from_emptiness():
           got.excluded[0]["kind"], "Uniswap V3 Pool")
     check("and its supply is counted as excluded",
           got.excluded_amount, 900)
+
+    # Burned supply is excluded too, as "burned" (PEPE's 0x...dEaD, 2026-10-26).
+    class Burned:
+        async def get(self, url, **kw):
+            class R:
+                status_code = 200
+
+                def raise_for_status(self):
+                    return None
+
+                def json(self):
+                    return {"items": [
+                        {"value": "500", "address": {
+                            "hash": "0x000000000000000000000000000000000000dEaD",
+                            "is_contract": False}},
+                        {"value": "300", "address": {
+                            "hash": "0x" + "0" * 40, "is_contract": False}},
+                        {"value": "100", "address": {"hash": "0xperson",
+                                                     "is_contract": False}},
+                    ]}
+            return R()
+
+    got = asyncio.run(evm.EvmChain(Burned(), chains.BASE).get_holders("0xabc"))
+    check("burn addresses are not ranked as holders",
+          [h.owner for h in got.holders], ["0xperson"])
+    check("they are excluded as burned, with their supply",
+          ([e["kind"] for e in got.excluded], got.excluded_amount),
+          (["burned", "burned"], 800))
 
 
 def test_a_priced_evm_portfolio_counts_what_it_cannot_price():

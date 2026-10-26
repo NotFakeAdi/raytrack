@@ -475,13 +475,13 @@ def _concentration(h: dict | None) -> list[str]:
         out.append("Biggest wallets "
                    + " · ".join(f"<b>{p:.1f}%</b>" for p in top[:5]))
         if (h.get("pooledPct") or 0) >= 1:
-            out.append(f"<i>pools and vaults hold {h['pooledPct']:.0f}% more, "
+            out.append(f"<i>pools, vaults and burns hold {h['pooledPct']:.0f}% more, "
                        "not counted above</i>")
     elif (h.get("pooledPct") or 0) >= 1:
         # Nothing failed: every one of the biggest accounts is a pool or a
         # vault, which is itself the answer.
         out.append(cardkit.row("Holders", count) if count else None)
-        out.append("<i>the largest accounts are all pools and vaults, "
+        out.append("<i>the largest accounts are all pools, vaults and burns, "
                    f"{h['pooledPct']:.0f}% of supply</i>")
     elif count:
         out.append(cardkit.row("Holders", count))

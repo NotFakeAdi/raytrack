@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.532",
+        "headline": "Burned tokens no longer show up as a top holder on Ethereum, Base and BNB scans",
+        "fixed": [
+            "On EVM chains, tokens sent to a burn address (0x...dEaD or the zero address) were ranked as a normal wallet. On PEPE the burn address came 10th with 1.6%. Burned supply is now left out of the holder list and counted under \"Pooled or burned\", and the quick quote says \"pools, vaults and burns\".",
+        ],
+    },
+    {
         "version": "2026.09.25.531",
         "headline": "One request the CoinGecko demo plan doesn't serve no longer benches every backup key for an hour",
         "fixed": [

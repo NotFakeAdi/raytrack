@@ -155,9 +155,15 @@ The owner asked for every cell of a run's table filled, for past and future
 runs. So EVERY top wallet of a run is queued (priority 3,
 `requested_by="discovery"`; `DISCOVERY_BACKFILL_CAP` default 100),
 Telegram-recorded runs included (`DISCOVERY_BACKFILL_TELEGRAM=0` turns that
-off). A Discovery PARTIAL resumes (`DISCOVERY_PASS_PAGES` per pass) up to
-`DISCOVERY_BACKFILL_MAX_PAGES` (default 9); other priority-3+ reads still
-get one pass. A first read goes before a resume at the same priority
+off). A Discovery read is ONE 3-page pass (`DISCOVERY_BACKFILL_MAX_PAGES`
+default 3 since 2026-10-26, was 9: ~7 pages a read judged ~49 wallets an
+hour against ~690 arriving from bulk pastes) -- a triage; `promising_sweep`
+reads the ones that show a profit deeper. **`scan_refill`** (every
+`SCAN_REFILL_EVERY`, the worker's own clock) fills the scan line's FREE
+room with never-read Solana wallets of the last `SCAN_REFILL_DAYS` of
+scans (kept holders + trader plays), newest first -- never past
+`scan_line_max`, never a drop: a full background line refused a bulk
+scan's wallets and nothing brought them back ("N not queued"). A first read goes before a resume at the same priority
 (`next_job` order): on `.186`'s first boot 36 old partials took the hour
 and the new run waited.
 

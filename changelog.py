@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.528",
+        "headline": "Every scanned contract's wallets now get checked, and twice as fast",
+        "changed": [
+            "A scanned wallet's first check now reads its newest 300 transactions (3 pages) instead of up to 9 pages. Most wallets can be judged from that; the ones that show a profit are read deeper afterwards. Roughly twice as many wallets get judged per hour on the same credits.",
+            "New Railway setting BACKFILL_PAGES_PER_KEY (default 120): how many history pages an hour each working Helius key reads. Raise it to check wallets faster, at the cost of using credits faster.",
+        ],
+        "fixed": [
+            "Wallets from bulk scans that were turned away when the reading line was full (\"not queued\") are now added back automatically every 10 minutes as room frees up, newest scans first. Nothing is dropped to make room.",
+        ],
+    },
+    {
         "version": "2026.09.25.527",
         "headline": "Discovery shows which waiting wallets are queued and which were never queued",
         "fixed": [

@@ -59636,8 +59636,11 @@ def test_a_dormant_wallet_reads_deeper_within_the_same_hourly_allowance():
                 restore()
         d, o = wb.get("solana", D), wb.get("solana", O)
         dd, od = engine.decode(d["detail"]), engine.decode(o["detail"])
-        check("the ordinary Discovery wallet stops at its 9-page ceiling",
-              (o["state"], o["next_run_ts"], "9-page" in od.get("resume", "")),
+        # CHANGED (owner, 2026-10-26: 677 contracts' wallets unread for days):
+        # a scanned wallet's read is ONE 3-page pass now, the triage --
+        # promising ones are read deeper by their own sweep.
+        check("the ordinary Discovery wallet stops at its 3-page ceiling",
+              (o["state"], o["next_run_ts"], "3-page" in od.get("resume", "")),
               ("PARTIAL", None, True))
         check("the dormant one is scheduled to read on",
               (d["state"], d["next_run_ts"] is not None,
@@ -96889,7 +96892,7 @@ def test_owner_more_helius_keys_read_more_history_pages_an_hour():
     from audit import helius_quota as HQ
     from services import wallet_backfill as wb
     names = ("HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS",
-             "BACKFILL_SOLANA_PAGES_PER_HOUR")
+             "BACKFILL_SOLANA_PAGES_PER_HOUR", "BACKFILL_PAGES_PER_KEY")
     keep = {k: os.environ.get(k) for k in names}
     try:
         HQ.reset_for_tests()
@@ -96910,6 +96913,10 @@ def test_owner_more_helius_keys_read_more_history_pages_an_hour():
         HQ.reset_for_tests()
         check("never past the ceiling", wb.solana_background_pages_per_hour(),
               wb.HISTORY_PAGES_CEILING)
+        os.environ["BACKFILL_PAGES_PER_KEY"] = "300"
+        check("BACKFILL_PAGES_PER_KEY sets each key's share, the ceiling with it",
+              wb.solana_background_pages_per_hour(), 1500)
+        os.environ.pop("BACKFILL_PAGES_PER_KEY", None)
         os.environ["BACKFILL_SOLANA_PAGES_PER_HOUR"] = "75"
         check("the env var still wins", wb.solana_background_pages_per_hour(), 75)
     finally:
@@ -96921,6 +96928,56 @@ def test_owner_more_helius_keys_read_more_history_pages_an_hour():
         HQ.reset_for_tests()
     check("/health copies the key count beside the allowance",
           '"history_keys")}' in inspect.getsource(app), True)
+
+
+def test_owner_a_bulk_scans_unqueued_wallets_join_the_line_when_it_has_room():
+    """The owner (2026-10-26), of a page of "13 queued · 45 not queued"
+    rows: "a lot of ca's like this where all the wallets haven't been
+    checked yet". A full background line refused a bulk scan's wallets and
+    nothing came back for them. `scan_refill` fills the scan line's FREE
+    room with recent scans' never-read Solana wallets, newest scan first --
+    never past its ceiling, never twice -- on the worker's own clock. And a
+    scanned wallet's first read is one 3-page pass (the triage), so the
+    line drains about twice as fast; promising ones are read deeper."""
+    import inspect
+    import os
+    from data import engine
+    from services import wallet_backfill as wb, wallet_discovery as wd
+    _fresh_store()
+    old = [_roster_wallet("RefillOld", k) for k in range(2)]
+    new = [_roster_wallet("RefillNew", k) for k in range(3)]
+    for tok, ws, at in (("OldTok" + "o" * 38, old, 1000), ("NewTok" + "n" * 38, new, 2000)):
+        rid = wd.start_run("solana", tok, symbol="T", source="DASHBOARD")
+        wd._persist(rid, "solana", [{"wallet": w, "rank": k + 1, "excluded": 0}
+                                    for k, w in enumerate(ws)])
+        engine.execute("UPDATE discovery_runs SET started_at=? WHERE id=?",
+                       (int(wd._now()) - 86400 + at, rid), write=True)
+    keep = wb.scan_line_max
+    try:
+        cap = wb.scan_line_waiting() + 3
+        wb.scan_line_max = lambda: cap
+        got = wb.scan_refill()
+        queued = [r["wallet"] for r in engine.query(
+            "SELECT wallet FROM wallet_backfills WHERE requested_by='discovery'")]
+        check("the room is filled with the NEWEST scan's never-read wallets",
+              (got["queued"], sorted(queued)), (3, sorted(new)))
+        check("never past the line's ceiling",
+              (wb.scan_line_waiting() <= wb.scan_line_max(), wb.scan_refill()["why"]),
+              (True, "the scan line is full"))
+        wb.scan_line_max = lambda: 100
+        check("and then the older scan's, never one already queued",
+              (wb.scan_refill()["queued"], wb.scan_refill()["queued"]), (2, 0))
+    finally:
+        wb.scan_line_max = keep
+    saved = os.environ.pop("DISCOVERY_BACKFILL_MAX_PAGES", None)
+    try:
+        check("a scanned wallet's first read is one 3-page pass",
+              (wb.discovery_max_total_pages(), wb.DISCOVERY_PASS_PAGES), (3, 3))
+    finally:
+        if saved is not None:
+            os.environ["DISCOVERY_BACKFILL_MAX_PAGES"] = saved
+    check("the worker runs the refill on its own clock",
+          "await asyncio.to_thread(scan_refill)" in inspect.getsource(wb.worker), True)
 
 
 if __name__ == "__main__":

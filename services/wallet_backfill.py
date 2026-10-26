@@ -160,10 +160,16 @@ def solana_background_pages_per_hour() -> int:
     (`history_keys_usable`), up to HISTORY_PAGES_CEILING; the env var still
     wins. A key that runs dry drops out of the count on the next read, so
     the allowance falls with the credit left, never past it.
+
+    `BACKFILL_PAGES_PER_KEY` (default 120) is each key's share, and the
+    ceiling moves with it (five keys' worth): the owner's "I need them all
+    done asap" is a Railway variable, no deploy -- the speed is the credits
+    the owner chooses to spend.
     """
     from providers import solana_history as _sh
-    default = (min(HISTORY_PAGES_CEILING,
-                   DEDICATED_PAGES_PER_HOUR * max(1, history_keys_usable()))
+    per_key = max(1, _int_env("BACKFILL_PAGES_PER_KEY", DEDICATED_PAGES_PER_HOUR))
+    ceiling = HISTORY_PAGES_CEILING * per_key // DEDICATED_PAGES_PER_HOUR
+    default = (min(ceiling, per_key * max(1, history_keys_usable()))
                if _sh.dedicated() else 40)
     return _int_env("BACKFILL_SOLANA_PAGES_PER_HOUR", default)
 
@@ -191,7 +197,13 @@ def history_keys_usable() -> int:
 def discovery_max_total_pages() -> int:
     """The ceiling across every pass over one Discovery wallet -- opening
     the wallet (an investigation) reads past it."""
-    return _int_env("DISCOVERY_BACKFILL_MAX_PAGES", 9)
+    # 3, ONE pass (owner, 2026-10-26: whole bulk scans waiting days): a
+    # scanned wallet's first read is a triage of its newest 300
+    # transactions, enough to judge most; `promising_sweep` reads the ones
+    # that show a profit deeper (to `promising_ceiling()`). Nine pages for
+    # every wallet spent ~7 a read and judged ~49 wallets an hour against
+    # ~690 arriving.
+    return _int_env("DISCOVERY_BACKFILL_MAX_PAGES", 3)
 
 
 # DORMANT WALLETS GET THE DEEPEST HISTORY THE BUDGET ALLOWS (spec section
@@ -402,6 +414,53 @@ def scan_line_max() -> int:
     key's rate turned most of them away before they were ever judged."""
     return max(SCAN_LINE_MAX,
                SCAN_LINE_MAX * solana_background_pages_per_hour() // 40)
+
+
+# THE SCAN LINE TOPS ITSELF UP (owner, 2026-10-26, a Discovery page of
+# "13 queued · 45 not queued" rows: "a lot of ca's like this where all the
+# wallets haven't been checked yet"). A bulk scan's wallets are refused once
+# the background line is full, and nothing came back for them: the
+# registry sweep only runs under half the cap, which a busy queue never
+# is. Every SCAN_REFILL_EVERY this fills the scan line's FREE room -- never
+# past `scan_line_max`, never dropping a row -- with never-read Solana
+# wallets of recent scans (kept holders and walked traders), newest scan
+# first. Solana only: the hour's allowance is the Helius one.
+SCAN_REFILL_EVERY = 10 * 60
+SCAN_REFILL_BATCH = 300
+SCAN_REFILL_DAYS = 14
+SCAN_REFILL_BY = "discovery"
+
+
+def scan_refill(now: int | None = None, batch: int = SCAN_REFILL_BATCH) -> dict:
+    """Queue never-read wallets of recent scans into the scan line's free
+    room (see SCAN_REFILL_EVERY). {"queued", "room", "why"}."""
+    t = int(now or _now())
+    room = scan_line_max() - scan_line_waiting()
+    if room <= 0:
+        return {"queued": 0, "room": room, "why": "the scan line is full"}
+    take = min(room, int(batch))
+    since = t - SCAN_REFILL_DAYS * 86400
+    rows = engine.query(
+        "SELECT chain, wallet, MAX(at) AS at FROM ("
+        " SELECT w.chain AS chain, w.wallet AS wallet, r.started_at AS at"
+        " FROM discovery_wallets w JOIN discovery_runs r ON r.id = w.run_id"
+        " WHERE w.excluded = 0 AND w.chain = 'solana' AND r.started_at >= ?"
+        " UNION ALL"
+        " SELECT p.chain, p.wallet, p.updated_at FROM wallet_plays p"
+        " WHERE p.role = 'trader' AND p.chain = 'solana' AND p.updated_at >= ?"
+        ") x WHERE NOT EXISTS (SELECT 1 FROM wallet_backfills b"
+        " WHERE b.chain = x.chain AND b.wallet = x.wallet)"
+        " GROUP BY chain, wallet ORDER BY MAX(at) DESC LIMIT ?",
+        (since, since, take)) or []
+    queued = 0
+    for r in rows:
+        got = request(r["chain"], r["wallet"], priority=3,
+                      requested_by=SCAN_REFILL_BY,
+                      reason="a recent scan's wallet, queued when the line had room",
+                      scan=True)
+        if (got or {}).get("state") == QUEUED:
+            queued += 1
+    return {"queued": queued, "room": room, "why": None}
 
 
 @safe(0)
@@ -3465,6 +3524,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     last_refresh = 0.0
     last_dormant = 0.0
     last_promising = 0.0
+    last_scan_refill = 0.0
     last_evm_reread = 0.0
     try:
         if n := await supply_catchup():
@@ -3534,6 +3594,16 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[backfill promising sweep]", type(e).__name__,
                       str(e)[:100])
+        # The scan line's free room, topped up with recent scans' never-read
+        # wallets (SCAN_REFILL_EVERY), in a thread: one indexed read.
+        if time.time() - last_scan_refill >= SCAN_REFILL_EVERY:
+            last_scan_refill = time.time()
+            try:
+                got = await asyncio.to_thread(scan_refill)
+                if got.get("queued"):
+                    print(f"[backfill] scan refill queued {got['queued']}")
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill scan refill]", type(e).__name__, str(e)[:100])
         # Tracked wallets' newest page, on its own clock and at the top, not
         # in the idle branch: a queue that is never empty (a scan backlog)
         # would otherwise never refresh anybody (TRACKED_REFRESH_EVERY).

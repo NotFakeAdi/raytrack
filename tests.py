@@ -78025,8 +78025,12 @@ def test_health_names_duplicate_keys_stale_db_files_and_a_runaway_journal():
     check("the worker re-measures daily, in a thread",
           "if _ds.measure_due():" in worker
           and "asyncio.to_thread(_ds.measure_all)" in worker, True)
+    # CHANGED (2026-10-27): boot reuses today's stored audit and measures
+    # only when it is older (`store.boot_audit`, which calls measure_all).
     check("and boot measures everything, in a thread",
-          "asyncio.to_thread(datastore.measure_all)" in app_src, True)
+          "asyncio.to_thread(datastore.boot_audit)" in app_src
+          and "return measure_all()" in inspect.getsource(store.boot_audit),
+          True)
     store._BIG["ts"] = 0
     check("an unmeasured store is due", store.measure_due(), True)
     store.measure_all()
@@ -97259,6 +97263,47 @@ def test_owner_the_storage_audit_counts_one_table_per_hold():
            any("UNION" in s for s in seen)), (True, False))
     check("a table that would not count is not listed as empty",
           "wallet_roster" in store._BIG.get("empty", []), False)
+
+
+def test_owner_a_restart_reuses_todays_storage_audit():
+    """.536's first boot (2026-10-27): the storage audit, re-measured on
+    every restart against a cold page cache, held the store 31 s counting
+    and 16 s on duplicates -- and every push restarts the bot. The audit
+    is kept in schema_meta now; a boot inside the day restores it, and
+    only an older (or missing) one measures again."""
+    import time as _t
+    import inspect
+    import app as _app
+    from data import store
+    _fresh_store()
+    check("boot calls the reuse, not a fresh measure",
+          ("datastore.boot_audit" in inspect.getsource(_app),
+           "asyncio.to_thread(datastore.measure_all)" in
+           inspect.getsource(_app)), (True, False))
+    calls = []
+    real = store.measure_tables
+    store.measure_tables = lambda top=10: calls.append(1) or real()
+    try:
+        store._BIG.clear()
+        store._BIG.update({"ts": 0.0, "rows": {}, "bytes": {}})
+        store.boot_audit()
+        check("with nothing stored, boot measures", len(calls), 1)
+        kept = dict(store._BIG.get("rows") or {})
+        store._BIG.clear()
+        store._BIG.update({"ts": 0.0, "rows": {}, "bytes": {}})
+        store.boot_audit()
+        check("a second boot the same day restores, never re-measures",
+              (len(calls), store._BIG.get("rows") == kept,
+               bool(store._BIG.get("ts"))), (1, True, True))
+        from data import engine
+        engine.execute("UPDATE schema_meta SET value=? WHERE key=?",
+                       (engine.encode({"ts": _t.time() - store.MEASURE_EVERY_S
+                                       - 5, "rows": {}}),
+                        store.AUDIT_META_KEY), write=True)
+        store.boot_audit()
+        check("a day-old audit is measured again", len(calls), 2)
+    finally:
+        store.measure_tables = real
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

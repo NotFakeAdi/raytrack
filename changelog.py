@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.537",
+        "headline": "Restarts no longer slow the site down",
+        "fixed": [
+            "Every update restarts the bot, and each restart re-ran the storage check from scratch, pausing the site for up to half a minute. The check's result is now kept, so a restart reuses today's result and the check runs once a day.",
+        ],
+    },
+    {
         "version": "2026.09.25.536",
         "headline": "The site stays responsive right after a restart",
         "fixed": [

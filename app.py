@@ -1861,7 +1861,7 @@ async def _reclaim_store_space() -> None:
     # must not become a second one.
     try:
         from data import store as datastore
-        rows = await asyncio.to_thread(datastore.measure_all)
+        rows = await asyncio.to_thread(datastore.boot_audit)
         print("[boot] biggest tables", dict(list(rows.items())[:8]))
     except Exception as e:
         print("[boot] table measure failed", type(e).__name__, e)

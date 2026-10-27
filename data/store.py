@@ -173,7 +173,51 @@ def measure_all() -> dict:
     SLOW -- a thread at boot and once a day from the worker, never inline."""
     rows = measure_tables()
     measure_duplicates()
+    _save_audit()
     return rows
+
+
+#: Where the last audit is kept across restarts (`boot_audit`).
+AUDIT_META_KEY = "storage_audit"
+_AUDIT_KEYS = ("ts", "rows", "bytes", "index_bytes", "empty", "orphans",
+               "duplicates", "duplicates_ts")
+
+
+def _save_audit() -> None:
+    try:
+        engine.execute(
+            "INSERT INTO schema_meta(key, value, updated_at) VALUES(?,?,?) "
+            "ON CONFLICT (key) DO UPDATE SET value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (AUDIT_META_KEY, engine.encode(
+                {k: _BIG[k] for k in _AUDIT_KEYS if k in _BIG}),
+             engine.now()), write=True)
+    except Exception:                                        # noqa: BLE001
+        pass                       # the next boot measures again
+
+
+def boot_audit() -> dict:
+    """The audit at boot: today's stored one when there is one, else a
+    fresh measure.
+
+    Every push restarts the bot, and each boot measured again on a cold
+    page cache: 31 s counting tables and 16 s on duplicates holding the
+    store's one lock (/health store_lock, 2026-10-27), right when the
+    owner opened the dashboard to see the deploy. A day-old answer is what
+    the daily pass would have shown anyway; `measured_at` keeps saying
+    when it was taken."""
+    try:
+        row = engine.one("SELECT value FROM schema_meta WHERE key=?",
+                         (AUDIT_META_KEY,)) or {}
+        got = engine.decode(row.get("value")) or {}
+    except Exception:                                        # noqa: BLE001
+        got = {}
+    if got.get("ts") and time.time() - float(got["ts"]) < MEASURE_EVERY_S:
+        for k in _AUDIT_KEYS:
+            if k in got:
+                _BIG[k] = got[k]
+        return _BIG["rows"]
+    return measure_all()
 
 
 def _ddl_columns(ddl: str) -> dict:

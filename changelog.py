@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.545",
+        "headline": "Wallets are checked three at a time",
+        "fixed": [
+            "With 6,000 pages an hour allowed, wallet checks only reached about 1,900, because the bot read one wallet at a time and waited on every Helius call. Solana wallets are now read three at a time. The hourly limit still applies, and Zerion and Ethereum/Base/BNB reads stay one at a time to protect their daily limits. Set BACKFILL_READERS to change the number (1 restores the old behaviour).",
+        ],
+    },
+    {
         "version": "2026.09.25.544",
         "headline": "A new Helius key is no longer shown as used up",
         "fixed": [

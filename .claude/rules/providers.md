@@ -108,8 +108,13 @@ COMPLETE, FAILED and RATE_LIMITED.
   PARTIAL one is judged only over the window it read.
 
 **Priority 1 is an explicit investigation:** the dashboard button, or
-`/walletcheck`. Dashboard GETs never enqueue anything. The worker in `app.py`
-runs one job at a time.
+`/walletcheck`. Dashboard GETs never enqueue anything. The worker runs
+Solana reads on the Helius pool up to `readers()` at once
+(`BACKFILL_READERS`, default 3; owner, 2026-10-27: one at a time reached
+~1,900 of 6,000 pages an hour), each claimed by `run` before its first
+await. A Zerion fallback (`skip`) and EVM reads still run alone: day
+quotas. The hour's allowance is checked per pick, so it can overshoot by
+up to `readers() - 1` passes.
 
 ### Resume and sweep (`.155`)
 

@@ -97549,6 +97549,78 @@ def test_owner_a_replaced_helius_key_never_wears_the_old_ones_exhaustion():
                 os.environ[k] = v
         HQ.reset_for_tests()
 
+
+def test_owner_the_wallet_reader_reads_several_helius_wallets_at_once():
+    """The owner (2026-10-27): "can i speed up wallet process". With 6,000
+    pages an hour allowed the worker reached ~1,900: it read one wallet at
+    a time and waited on every Helius round trip. Solana reads on the
+    Helius pool now run up to `readers()` at once; no wallet is read twice,
+    and with BACKFILL_READERS=1 it is the old serial worker."""
+    import asyncio
+    import os
+    from services import wallet_backfill as wb
+    keep_env = {k: os.environ.get(k) for k in
+                ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY",
+                 "HELIUS_API_KEYS", "BACKFILL_READERS")}
+    for k in keep_env:
+        os.environ.pop(k, None)
+
+    def drive(n_readers):
+        _fresh_store()
+        os.environ["BACKFILL_READERS"] = str(n_readers)
+        wallets = [f"Reader{i}" + "r" * 38 for i in range(6)]
+        for w in wallets:
+            wb.request("solana", w, priority=1, reason="test")
+        live, peak, seen = [0], [0], []
+        real_run, real_after = wb.run, wb._verdict_after
+
+        async def fake_run(chain, wallet, **kw):
+            if not wb._claim(chain, wallet, wb._now()):
+                return wb.status(chain, wallet)
+            seen.append(wallet)
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            # A real read takes 2-7 s; the worker pauses 0.5 s per pick.
+            await asyncio.sleep(1.5)
+            live[0] -= 1
+            wb.engine.execute(
+                "UPDATE wallet_backfills SET state=? WHERE chain=? AND "
+                "wallet=?", (wb.COMPLETE, chain, wallet), write=True)
+            return {"state": wb.COMPLETE}
+
+        async def no_verdict(chain, wallet):
+            return None
+
+        async def main():
+            stop = asyncio.Event()
+            task = asyncio.create_task(wb.worker(poll=0.05, stop=stop))
+            for _ in range(200):
+                await asyncio.sleep(0.05)
+                if len(set(seen)) >= len(wallets) and live[0] == 0:
+                    break
+            stop.set()
+            await asyncio.wait_for(task, 10)
+        wb.run, wb._verdict_after = fake_run, no_verdict
+        try:
+            asyncio.run(main())
+        finally:
+            wb.run, wb._verdict_after = real_run, real_after
+        return peak[0], sorted(seen) == sorted(wallets), len(seen)
+
+    try:
+        peak, every, n = drive(3)
+        check("three Helius reads run at once, every wallet once",
+              (peak, every, n), (3, True, 6))
+        peak, every, n = drive(1)
+        check("BACKFILL_READERS=1 is the old one-at-a-time worker",
+              (peak, every, n), (1, True, 6))
+    finally:
+        for k, v in keep_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

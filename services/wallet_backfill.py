@@ -3520,11 +3520,12 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
 # ----------------------------------------------------------------- worker --
 
 async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
-    """One job at a time, most urgent first. Idle costs one indexed query.
+    """Most urgent job first. Idle costs one indexed query.
 
-    Deliberately serial. The providers are quotas, and two backfills in
-    parallel would spend the day's Zerion calls twice as fast for nothing a
-    human would notice.
+    Serial for every provider with a DAY quota: two backfills in parallel
+    would spend the day's Zerion calls twice as fast for nothing a human
+    would notice. Only Solana reads on the Helius pool run side by side
+    (`readers()`), still inside the hour's page allowance.
     """
     last_sweep = 0.0
     last_describe = 0.0
@@ -3561,6 +3562,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             (_now(), PARTIAL, '%one bounded pass%'), write=True)
     except Exception as e:                                   # noqa: BLE001
         print("[backfill] could not resume discovery partials:", type(e).__name__)
+    inflight: set = set()
     while not (stop and stop.is_set()):
         # The registry, below a scan's wallets and under half the cap (see
         # registry_sweep), so every known Solana wallet is read once. A
@@ -3713,39 +3715,71 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                 _park(job, _now() + HELD_BACK_RETRY)
                 await asyncio.sleep(poll)
                 continue
-        done = None
-        refresh = job.get("requested_by") == TRACKED_REFRESH_BY
-        try:
-            pages = None
-            if refresh:
-                # The newest page and nothing else (TRACKED_REFRESH_EVERY).
-                pages = TRACKED_REFRESH_PAGES
-            elif (job.get("chain") == "solana" and not skip
-                    and int(job.get("priority") or 5) >= 3):
-                pages = max(1, min(background_room(), max_pages(),
-                                   pass_pages(job)))
-                if is_promising_job(job):
-                    pages = max(1, min(pages, promising_room()))
-            elif skip:
-                # Not Helius pages, so not the Helius allowance. Zerion's own
-                # daily budget and its reserve are what bound this.
-                pages = DISCOVERY_PASS_PAGES
-            done = await run(job["chain"], job["wallet"], pages=pages,
-                             skip=skip, **({"refresh": True} if refresh
-                                           else {}))
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:                               # noqa: BLE001
-            print("[backfill]", type(e).__name__, str(e)[:160])
-            crashed(job["chain"], job["wallet"], e, refresh=refresh)
-        # JUDGED AS SOON AS ITS HISTORY LANDS (the 2026-10-09 brief). A
-        # scan's wallet used to wait for the 10-minute verdict sweep, whose
-        # 600-wallet window it might not even be in, before it could be
-        # called good. Here, not inside `run()`: the inline /walletcheck
-        # read must not pay for a verdict on top of its read.
-        if (done or {}).get("state") in (PARTIAL, COMPLETE):
-            await _verdict_after(job["chain"], job["wallet"])
+        async def one(job: dict, skip: set) -> None:
+            done = None
+            refresh = job.get("requested_by") == TRACKED_REFRESH_BY
+            try:
+                pages = None
+                if refresh:
+                    # The newest page and nothing else (TRACKED_REFRESH_EVERY).
+                    pages = TRACKED_REFRESH_PAGES
+                elif (job.get("chain") == "solana" and not skip
+                        and int(job.get("priority") or 5) >= 3):
+                    pages = max(1, min(background_room(), max_pages(),
+                                       pass_pages(job)))
+                    if is_promising_job(job):
+                        pages = max(1, min(pages, promising_room()))
+                elif skip:
+                    # Not Helius pages, so not the Helius allowance. Zerion's
+                    # own daily budget and its reserve are what bound this.
+                    pages = DISCOVERY_PASS_PAGES
+                done = await run(job["chain"], job["wallet"], pages=pages,
+                                 skip=skip, **({"refresh": True} if refresh
+                                               else {}))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:                           # noqa: BLE001
+                print("[backfill]", type(e).__name__, str(e)[:160])
+                crashed(job["chain"], job["wallet"], e, refresh=refresh)
+            # JUDGED AS SOON AS ITS HISTORY LANDS (the 2026-10-09 brief). A
+            # scan's wallet used to wait for the 10-minute verdict sweep,
+            # whose 600-wallet window it might not even be in, before it
+            # could be called good. Here, not inside `run()`: the inline
+            # /walletcheck read must not pay for a verdict on top of its read.
+            if (done or {}).get("state") in (PARTIAL, COMPLETE):
+                await _verdict_after(job["chain"], job["wallet"])
+
+        # SEVERAL HELIUS READS AT ONCE (owner, 2026-10-27: "can i speed up
+        # wallet process"). With 6,000 pages an hour allowed, one-at-a-time
+        # reading reached ~1,900: each page is two Helius round trips and
+        # the reader waited on every one. A Solana read on the Helius pool
+        # runs beside up to `readers()` - 1 others; everything else -- a
+        # Zerion fallback (`skip`), an EVM provider -- still runs alone, as
+        # the docstring's day-quota rule asks. `run` claims its
+        # row before its first await, and the `sleep(0)` lets it, so
+        # `next_job` never hands out a wallet already being read.
+        if (job.get("chain") == "solana" and not skip and readers() > 1):
+            task = asyncio.create_task(one(job, skip))
+            inflight.add(task)
+            task.add_done_callback(inflight.discard)
+            await asyncio.sleep(0)
+            while len(inflight) >= readers():
+                await asyncio.wait(set(inflight),
+                                   return_when=asyncio.FIRST_COMPLETED)
+        else:
+            if inflight:
+                await asyncio.wait(set(inflight))
+            await one(job, skip)
         await asyncio.sleep(0.5)
+    if inflight:
+        await asyncio.wait(set(inflight))
+
+
+def readers() -> int:
+    """How many Solana Helius reads may run at once (`BACKFILL_READERS`,
+    default 3, 1..8). 1 is the old one-at-a-time worker. Read at call time,
+    so a Railway variable needs no code change."""
+    return max(1, min(8, _int_env("BACKFILL_READERS", 3)))
 
 
 def crashed(chain: str, wallet: str, e: BaseException, *,

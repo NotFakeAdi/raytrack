@@ -63,6 +63,11 @@ import { RouteError, reloadForNewBuild } from "./components/ErrorBoundary";
 // nothing loaded it, so every Windows screen drew Segoe UI. Only the
 // subsets a page's text needs are fetched (unicode-range).
 import "@fontsource-variable/inter";
+// THE MONID PASS (owner, 2026-10-28: "https://monid.ai/ reference"):
+// Outfit sets titles and figures, JetBrains Mono the overlines and codes.
+// Both were named in a stack nothing loaded, like Inter before v3.
+import "@fontsource-variable/outfit";
+import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
 
 // Real paths, not hashes: the server returns index.html for anything under

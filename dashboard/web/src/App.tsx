@@ -384,6 +384,12 @@ export default function App() {
     const stored = !!getToken();
     return (
       <main className="gate">
+        {/* The reference's hero (the monid pass, 2026-10-28): what the
+            product is for, in the objective's words, above the token. */}
+        <div className="gate-hero">
+          <span className="ph-over">RayTrack · Admin</span>
+          <p className="gate-title">Follow the <em>wallets</em><br />that keep winning.</p>
+        </div>
         <div className="gate-card">
           <div className="gate-brand">
             <RayMark size={40} />

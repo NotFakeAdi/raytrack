@@ -29,19 +29,19 @@
      direction"): SURFACES, NOT BORDERS. A near-black canvas, the shell one
      step up, cards clearly lighter at a 16px radius, raised layers above
      them. Solid, darkest at the back: a pinned table cell paints --panel. */
-  --bg: #090b10;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
-  --bg-1: #0c0e14;          /* shell chrome: sidebar, a step off the canvas (v3, 2026-10-25) */
-  --panel: #12151d;         /* surface 1: cards, panels, table head, sticky cells */
-  --panel-2: #181c26;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
-  --raise: #1e2330;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
+  --bg: #0a0a0b;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
+  --bg-1: #0d0d0f;          /* shell chrome: sidebar, a step off the canvas (v3, 2026-10-25) */
+  --panel: #131315;         /* surface 1: cards, panels, table head, sticky cells */
+  --panel-2: #19191c;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
+  --raise: #1f1f23;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
   --field: var(--bg);       /* input / select / textarea / search fill: darker than the card */
   --well: var(--bg);        /* inset: segmented track, meter and hbar tracks, code, pre */
-  --btn-hover: #1f2531;                     /* the button family's hover fill */
-  --topbar-bg: rgba(9, 11, 16, 0.94);       /* the sticky top bar: the canvas at 0.94 */
+  --btn-hover: #232327;                     /* the button family's hover fill */
+  --topbar-bg: rgba(10, 10, 11, 0.94);       /* the sticky top bar: the canvas at 0.94 */
   --canvas-grid: none;                      /* no canvas decoration */
-  --hover: rgba(148, 163, 200, 0.06);
-  --selected: rgba(59, 130, 246, 0.11);   /* hovered/selected clickable row */
-  --scrim: rgba(3, 5, 9, 0.66);           /* every overlay veil */
+  --hover: rgba(255, 255, 255, 0.045);
+  --selected: rgba(61, 82, 255, 0.12);   /* hovered/selected clickable row */
+  --scrim: rgba(0, 0, 0, 0.66);           /* every overlay veil */
 
   /* EDGES: barely there. Surface contrast draws the card; a line is a hint. */
   --line-soft: rgba(255, 255, 255, 0.06);   /* card edges, row dividers */
@@ -49,20 +49,20 @@
   --line-strong: rgba(255, 255, 255, 0.15); /* hover borders, popover and modal edges */
 
   /* TEXT: contrast measured on --panel (and every surface it is drawn on) */
-  --text: #eef1f6;          /* primary */
-  --dim: #b3bccc;           /* secondary */
-  --muted: #8f98ab;         /* labels, meta: AA on every surface, --raise included */
-  --faint: #596275;         /* disabled + decoration ONLY, never words someone must read */
+  --text: #f2f2f3;          /* primary */
+  --dim: #bdbdc2;           /* secondary */
+  --muted: #95959c;         /* labels, meta: AA on every surface, --raise included */
+  --faint: #5e5e66;         /* disabled + decoration ONLY, never words someone must read */
 
   /* THE ONE ACCENT: blue, with cyan as its second voice (identity, progress). */
-  --accent: #5eaaff;          /* links, indicators, sorted header, focus outline */
-  --accent-strong: #2f6fed;   /* fills under white text */
-  --accent-strong-hover: #2560db;   /* hover goes DEEPER, never lighter */
-  --accent-soft: rgba(59, 130, 246, 0.15);   /* active nav, chip on */
-  --accent-line: rgba(96, 156, 255, 0.45);   /* lit borders */
-  --cyan: #38d0e8;            /* the accent's second voice: the progress fill's far end, the wordmark */
-  --ring: 0 0 0 3px rgba(59, 130, 246, 0.32);
-  --selection: rgba(59, 130, 246, 0.38);
+  --accent: #7c8aff;          /* links, indicators, sorted header, focus outline */
+  --accent-strong: #3048ff;   /* fills under white text */
+  --accent-strong-hover: #2236e8;   /* hover goes DEEPER, never lighter */
+  --accent-soft: rgba(61, 82, 255, 0.16);   /* active nav, chip on */
+  --accent-line: rgba(110, 128, 255, 0.45);   /* lit borders */
+  --cyan: #9aa5ff;            /* the accent's second voice: the progress fill's far end, the wordmark */
+  --ring: 0 0 0 3px rgba(61, 82, 255, 0.35);
+  --selection: rgba(61, 82, 255, 0.4);
   /* TEXT ON A SOLID FILL: never #fff and never var(--bg) (the canvas is not "text on amber") */
   --on-accent: #ffffff;       /* on --accent-strong */
   --on-status: #0a0c11;       /* on a solid --bad (the bell count) */
@@ -98,17 +98,20 @@
 
   /* IDENTITY: the RayTrack mark (lib/icons.tsx RayMark, a self-contained
      dark tile) and the wordmark's accent. */
-  --identity: #38d0e8;
-  --beam: linear-gradient(135deg, #3b82f6 0%, #38d0e8 100%);
+  --identity: #7c8aff;
+  --beam: linear-gradient(135deg, #3048ff 0%, #7c8aff 100%);
   /* PROGRESS: the thick bar's fill (ProgressBar size="lg"), accent to cyan. */
-  --progress-fill: linear-gradient(90deg, #2f6fed 0%, #0f7fa6 100%);   /* white text AA at both ends */
+  --progress-fill: linear-gradient(90deg, #3048ff 0%, #2236e8 100%);   /* white text AA at both ends */
 
   /* TYPE (the redesign brief: big, confident type, labels in sentence case).
      Standard weights only (400/500/600/700): Inter is never loaded, and on
      Windows the stack falls back to Segoe UI, where 550/650/750 round
      unpredictably. */
   --font: 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  /* THE MONID PASS (owner, 2026-10-28): a geometric display face for titles
+     and figures, as the reference sets its headings; Inter stays the body. */
+  --font-display: 'Outfit Variable', 'Outfit', var(--font);
+  --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --fs-tag: 11px;       /* tags/pills only (the one place caps survive: tiny status pills) */
   --fs-xs: 12px;        /* fine print: a chip, a kbd, a foot */
   --fs-sm: 12.5px;      /* small: meta, notes, chips, table headers, tooltips */
@@ -117,7 +120,7 @@
   --fs-base: 14px;      /* body prose */
   --fs-lg: 16px;        /* card / section / modal titles */
   --fs-xl: 20px;        /* evidence figures, holding value */
-  --fs-h1: 32px;        /* page and detail titles (24px on a phone) */
+  --fs-h1: 36px;        /* page and detail titles (24px on a phone) */
   --fs-num: 24px;       /* a figure in a tile */
   --fs-num-lg: 34px;    /* THE KPI value */
   --fs-board: 44px;     /* the Signal Scoreboard's hit rates: the page's whole point */
@@ -143,7 +146,7 @@
   --r-sm: 8px;     /* badges, tiny buttons */
   --r-md: 10px;    /* CONTROLS: buttons, inputs, tiles, menu items */
   --r-pop: 12px;   /* menus, tooltips, toasts, state blocks */
-  --r-lg: 18px;    /* CARDS: panels, cards, the filter band */
+  --r-lg: 16px;    /* CARDS: panels, cards, the filter band */
   --r-xl: 20px;    /* modal, palette, detail header */
   --r-pill: 999px;
 
@@ -207,39 +210,39 @@
   color-scheme: light;
 
   /* SURFACES: a soft grey-blue canvas, white cards, filled fields */
-  --bg: #f2f3f7;
+  --bg: #fafafa;
   --bg-1: #ffffff;
   --panel: #ffffff;
-  --panel-2: #f7f8fa;
+  --panel-2: #f5f5f5;
   --raise: #ffffff;         /* popovers and toasts stand off by --line-strong + --shadow-pop */
-  --field: #f6f8fb;         /* a filled field on a white card, never the canvas */
-  --well: #edf0f5;
-  --btn-hover: #edf0f5;     /* --raise is white here, so a hover on it would go LIGHTER */
-  --topbar-bg: rgba(244, 245, 247, 0.94);
+  --field: #ffffff;         /* a filled field on a white card, never the canvas */
+  --well: #f0f0f0;
+  --btn-hover: #ebebeb;     /* --raise is white here, so a hover on it would go LIGHTER */
+  --topbar-bg: rgba(255, 255, 255, 0.94);
   --canvas-grid: none;
-  --hover: rgba(15, 23, 42, 0.04);
-  --selected: rgba(37, 99, 235, 0.07);
-  --scrim: rgba(15, 23, 42, 0.34);
+  --hover: rgba(0, 0, 0, 0.035);
+  --selected: rgba(0, 22, 215, 0.06);
+  --scrim: rgba(18, 18, 18, 0.34);
 
-  --line-soft: #e9ebef;
-  --line: #dfe2e7;          /* subtle: the text carries the meaning */
-  --line-strong: #c9d1dc;
+  --line-soft: #ebebeb;
+  --line: #e0e0e0;          /* subtle: the text carries the meaning */
+  --line-strong: #cfcfcf;
 
   /* TEXT */
-  --text: #0f172a;
-  --dim: #334155;
-  --muted: #5b6475;
-  --faint: #7d879b;         /* disabled + decoration ONLY, 3:1 on every light surface */
+  --text: #1e1e1e;
+  --dim: #3d3d3d;
+  --muted: #616161;
+  --faint: #878787;         /* disabled + decoration ONLY, 3:1 on every light surface */
 
   /* THE ONE ACCENT: a restrained blue, cyan its second voice */
-  --accent: #2563eb;
-  --accent-strong: #2563eb;
-  --accent-strong-hover: #1d4ed8;
-  --accent-soft: rgba(37, 99, 235, 0.08);
-  --accent-line: rgba(37, 99, 235, 0.38);
-  --cyan: #0891b2;
-  --ring: 0 0 0 3px rgba(37, 99, 235, 0.2);
-  --selection: rgba(37, 99, 235, 0.18);
+  --accent: #0016d7;
+  --accent-strong: #0016d7;
+  --accent-strong-hover: #0011a8;
+  --accent-soft: rgba(0, 22, 215, 0.08);
+  --accent-line: rgba(0, 22, 215, 0.35);
+  --cyan: #2f45ff;
+  --ring: 0 0 0 3px rgba(0, 22, 215, 0.18);
+  --selection: rgba(0, 22, 215, 0.16);
   --on-accent: #ffffff;
   --on-status: #ffffff;
   --on-warn: #ffffff;                /* on --warn #8f5400 */
@@ -267,18 +270,18 @@
   --chain-bnb: #9c7400;    --chain-robinhood: #0f9a63;
 
   /* IDENTITY: the wordmark's accent stays legible on white */
-  --identity: #0a7a8e;
-  --beam: linear-gradient(135deg, #2563eb 0%, #0891b2 100%);
-  --progress-fill: linear-gradient(90deg, #2563eb 0%, #0e7490 100%);
+  --identity: #0016d7;
+  --beam: linear-gradient(135deg, #0016d7 0%, #3d50ff 100%);
+  --progress-fill: linear-gradient(90deg, #0016d7 0%, #0011a8 100%);
 
   /* ELEVATION: soft and slate-tinted, never black */
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 10px 28px -16px rgba(15, 23, 42, 0.14);
-  --shadow-pop: 0 2px 6px rgba(15, 23, 42, 0.05), 0 16px 36px -10px rgba(15, 23, 42, 0.2);
-  --shadow-overlay: 0 28px 72px -12px rgba(15, 23, 42, 0.3);
-  --edge-shadow: rgba(15, 23, 42, 0.10);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.05), 0 16px 36px -10px rgba(0, 0, 0, 0.14);
+  --shadow-overlay: 0 28px 72px -12px rgba(0, 0, 0, 0.22);
+  --edge-shadow: rgba(0, 0, 0, 0.08);
 
   /* TABLES / CHARTS */
-  --scroll-thumb: rgba(71, 85, 105, 0.35);
+  --scroll-thumb: rgba(0, 0, 0, 0.28);
   --chart-area-alpha: 0.16;   /* 0.28 of blue on white is heavy */
   --rung-2: rgba(10, 115, 80, 0.24); --rung-5: rgba(10, 115, 80, 0.56);
   --rung-10: #0a7350;
@@ -374,6 +377,25 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
   font-size: var(--fs-label); font-weight: var(--fw-medium); text-transform: none;
   letter-spacing: normal; color: var(--muted); line-height: var(--lh-tight); }
 
+/* DISPLAY (the monid pass, 2026-10-28: "https://monid.ai/ reference"):
+   titles and headline figures in the geometric display face, as the
+   reference sets its headings; zero specificity, so a rule that wants the
+   body face (an address as a title) still wins. */
+:where(h1, .card-title, .panel h2, .section-head h2, h2.section, .peek-title, .kpi-value,
+       .sum-value, .pk-fig, .sv-n, .stat-value, .brand-text, .gate-brand h1) {
+  font-family: var(--font-display); }
+
+/* THE OVERLINE PILL above a page title (PageHeader): the page's group in
+   tracked mono capitals with the accent dot -- the reference's
+   "LIVE - 2900+ TOOLS" chip. A place, never a claim about the data. */
+.ph-over { display: inline-flex; align-items: center; gap: 8px; width: fit-content; height: 26px;
+  padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill);
+  background: var(--panel); color: var(--muted); font-family: var(--font-mono);
+  font-size: var(--fs-tag); letter-spacing: 0.1em; text-transform: uppercase; line-height: 1;
+  margin-bottom: var(--sp-2); }
+.ph-over::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--accent); }
+
 /* The page header. `.sub` is a subtitle UNDER the title, never a sentence
    squeezed beside it, and it stops at a readable measure: some pages had
    four-line paragraphs running the full width of a 1,800px column.
@@ -424,8 +446,34 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
    title to "All / wal / let / s" (owner's screenshot, 2026-10-15). */
 .check-now { max-width: 46ch; }
 .check-now > span { white-space: normal; overflow-wrap: anywhere; }
+/* With the overline above the title, the actions line up with the TITLE. */
+.ph-main:has(> .ph-over) + .ph-actions { margin-top: 34px; }
+/* THE BAND (PageHeader `band`, Pulse; the monid pass, 2026-10-28): the
+   reference's Rankings header -- a solid accent card, the title centred in
+   white over its purpose, the actions under them. */
+.page-head.ph.ph-band { display: flex; flex-direction: column; align-items: center; text-align: center;
+  gap: var(--sp-4); padding: 32px var(--sp-8) 30px; border-radius: var(--r-lg);
+  background: var(--accent-strong); color: var(--on-accent); }
+.ph-band > .ph-main { align-items: center; }
+.ph-band .ph-title { justify-content: center; }
+.ph-band .ph-title > h1 { color: var(--on-accent); }
+/* `.page-head` too: v3's `.shell .ph-purpose` and `.shell .note-tip` come later. */
+.page-head.ph-band .ph-purpose { color: var(--on-accent); opacity: 0.88; }
+.ph-band > .ph-main > .ph-over { background: transparent; color: var(--on-accent);
+  border-color: color-mix(in srgb, var(--on-accent) 40%, transparent); }
+.ph-band > .ph-main > .ph-over::before { background: var(--on-accent); }
+.page-head.ph-band .note-tip { color: var(--on-accent);
+  background: color-mix(in srgb, var(--on-accent) 18%, transparent); }
+.ph-band > .ph-main:has(> .ph-over) + .ph-actions { margin-top: 0; justify-content: center; }
+.ph-band .ph-actions button:not(.primary) { background: transparent; color: var(--on-accent);
+  border-color: color-mix(in srgb, var(--on-accent) 45%, transparent); }
+.ph-band .ph-actions button:not(.primary):hover { background: color-mix(in srgb, var(--on-accent) 14%, transparent); }
+.ph-band .ph-actions button.active { background: var(--on-accent); color: var(--accent-strong);
+  border-color: var(--on-accent); }
 @container page (max-width: 640px) {
   .page-head.ph { grid-template-columns: minmax(0, 1fr); }
+  .ph-main:has(> .ph-over) + .ph-actions { margin-top: 0; }
+  .page-head.ph.ph-band { padding: 28px var(--sp-4); }
   .ph-actions { justify-content: flex-start; min-height: 0; }
   .ph-actions > .ph-primary { order: -1; }
 }
@@ -466,7 +514,8 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
 /* --muted, not --faint: a group title is a word people read. Small
    tracked capitals since 2026-10-24 (the references' "MAIN MENU"). */
 .nav-title { padding: 6px 12px 8px; white-space: nowrap; font-size: var(--fs-tag);
-  text-transform: uppercase; letter-spacing: 0.08em; font-weight: var(--fw-semibold);
+  text-transform: uppercase; letter-spacing: 0.1em; font-weight: var(--fw-medium);
+  font-family: var(--font-mono);
   color: var(--muted); }
 .sidenav .nav-group a { display: flex; align-items: center; gap: 12px; height: 40px;
   padding: 0 12px; color: var(--dim); border-radius: var(--r-md); font-size: var(--fs-base);
@@ -1090,15 +1139,17 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
 .tabs { display: inline-flex; gap: 2px; flex-wrap: nowrap; padding: 4px;
   max-width: 100%; min-width: 0; overflow-x: auto; scrollbar-width: none;
   overscroll-behavior-x: contain; position: relative; isolation: isolate;
-  background: var(--well); border: 1px solid var(--line-soft);
+  background: var(--panel); border: 1px solid var(--line);
   border-radius: calc(var(--control-h-sm) / 2 + 5px); }
 .tabs::-webkit-scrollbar { display: none; }
 .tabs button { flex: none; background: none; border: 1px solid transparent; height: var(--control-h-sm);
   padding: 0 14px; border-radius: calc(var(--control-h-sm) / 2); color: var(--muted);
   font-weight: var(--fw-semibold); font-size: var(--fs-sm); }
 .tabs button:hover { color: var(--text); background: var(--hover); border-color: transparent; }
-.tabs button.active { color: var(--text); background: var(--raise); border-color: var(--line);
-  box-shadow: var(--shadow); }
+/* The chosen option is a SOLID accent pill (the monid pass, 2026-10-28:
+   the reference's "Last 7 days" chip), white text on it. */
+.tabs button.active { color: var(--on-accent); background: var(--accent-strong);
+  border-color: var(--accent-strong); box-shadow: none; }
 .tabs button:disabled { opacity: 0.4; }
 /* THE GLIDE (`useSwap`, lib/motion.ts; the 2026-10-14 UX brief's motion
    pass): when the value changes, a ghost of the lit segment -- the same
@@ -1109,7 +1160,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
    `isolation` on `.tabs` keeps the ghost (z -1) above the track and under
    the labels; `position` makes the strip the ghost's frame. */
 .tabs > .glide { position: absolute; z-index: -1; pointer-events: none; }
-.tabs > .glide > i { background: var(--raise); border: 1px solid var(--line);
+.tabs > .glide > i { background: var(--accent-strong); border: 1px solid var(--accent-strong);
   border-radius: calc(var(--control-h-sm) / 2); }
 /* THREE SLICES (motion.ts `glide`; the review, 2026-10-15, L6): the caps
    keep the radius and the side edges and only translate; the middle keeps
@@ -1123,7 +1174,7 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); }
   border-bottom-left-radius: 0; }
 .tabs[data-gliding] > * { transition: none; }
 .tabs[data-gliding="on"] > button.active { background-color: transparent; border-color: transparent;
-  box-shadow: none; }
+  box-shadow: none; color: var(--text); }
 /* The armed confirmation arrives with the menus' short rise, so "Sure?"
    is seen appearing where the button was rather than found there. */
 .confirm { display: inline-flex; gap: 6px; align-items: center; font-size: var(--fs-sm);
@@ -2411,9 +2462,16 @@ td .fh-action { min-width: 30ch; }
 
 /* ------------------------------------------------------------------- gate */
 
-.gate { min-height: 100vh; display: grid; place-items: center; padding: 20px; }
+.gate { min-height: 100vh; display: flex; flex-direction: column; align-items: center;
+  justify-content: center; gap: 28px; padding: 20px; }
+/* The reference's hero (the monid pass, 2026-10-28): a mono overline over
+   a big display line, one phrase in the accent. */
+.gate-hero { display: flex; flex-direction: column; align-items: center; text-align: center; }
+.gate .gate-title { margin: 0; font-family: var(--font-display); font-weight: var(--fw-semibold);
+  font-size: clamp(34px, 6vw, 56px); line-height: 1.04; letter-spacing: -0.03em; color: var(--text); }
+.gate-title > em { font-style: normal; color: var(--accent); }
 .gate-card { width: min(440px, 100%); padding: 30px; background: var(--panel);
-  border: 1px solid var(--line-strong); border-radius: var(--r-xl); box-shadow: var(--shadow-overlay); }
+  border: 1px solid var(--line-soft); border-radius: var(--r-xl); box-shadow: var(--shadow-pop); }
 .gate-brand { display: flex; align-items: center; gap: 14px; margin-bottom: 16px; }
 .gate-brand h1 { font-size: var(--fs-h1); }
 .gate p { color: var(--dim); font-size: var(--fs-md); }
@@ -5583,7 +5641,7 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 /* -- the sidebar --------------------------------------------------------- */
 .shell .sidenav { background: var(--bg-1); border-right: 1px solid var(--line-soft); }
 .shell .brand-row { padding: 22px 22px 18px; }
-.shell .brand-text { font-size: 18px; }
+.shell .brand-text { font-size: 20px; font-weight: var(--fw-semibold); color: var(--accent); }
 .shell .nav-scroll { padding: 2px 14px 16px; }
 .shell .nav-group { margin-bottom: 16px; }
 .shell .nav-title { padding: 4px 10px 8px; }
@@ -5595,9 +5653,11 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
   color var(--dur-fast) var(--ease-out); }
 .shell .sidenav .nav-group a:hover { background: var(--hover); color: var(--text); }
 .shell .sidenav .nav-group a:hover .icon { color: var(--text); }
-.shell .sidenav .nav-group a.active { background: var(--panel); color: var(--text);
-  font-weight: var(--fw-semibold); box-shadow: var(--shadow), 0 0 0 1px var(--line-soft); }
-.shell .sidenav .nav-group a.active .icon { background: var(--accent-strong); color: var(--on-accent); }
+/* The page you are on: the reference's pale accent pill, accent text and
+   glyph (the monid pass, 2026-10-28). */
+.shell .sidenav .nav-group a.active { background: var(--accent-soft); color: var(--accent);
+  font-weight: var(--fw-semibold); box-shadow: none; }
+.shell .sidenav .nav-group a.active .icon { background: transparent; color: var(--accent); }
 .shell .nav-foot { padding: 12px 14px 16px; }
 .shell .statusbar.at-side { background: var(--panel); border-color: var(--line-soft); }
 
@@ -5632,8 +5692,8 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 
 /* -- the page header ----------------------------------------------------- */
 .shell .page-head { margin: 0 0 28px; }
-.shell .page-head > h1, .shell .ph-title > h1 { font-size: var(--fs-h1); font-weight: var(--fw-bold);
-  letter-spacing: -0.03em; }
+.shell .page-head > h1, .shell .ph-title > h1 { font-size: var(--fs-h1); font-weight: var(--fw-semibold);
+  letter-spacing: -0.025em; }
 .shell .ph-main { gap: var(--sp-2); }
 .shell .ph-purpose, .shell .page-head > .sub { font-size: 15px; max-width: 96ch; color: var(--muted); }
 .shell .ph-count { font-size: var(--fs-lg); }
@@ -5949,7 +6009,7 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 .seg-n { min-width: 20px; padding: 0 6px; border-radius: var(--r-pill); background: var(--panel-2);
   font-family: var(--font-mono); font-size: var(--fs-xs); line-height: 18px; text-align: center;
   color: var(--muted); font-variant-numeric: tabular-nums; }
-.tabs button.active .seg-n { background: var(--accent-soft); color: var(--text); }
+.tabs button.active .seg-n { background: var(--accent-strong-hover); color: var(--on-accent); }
 
 .pulse-grid { align-items: start; }
 .pulse-main { min-width: 0; }

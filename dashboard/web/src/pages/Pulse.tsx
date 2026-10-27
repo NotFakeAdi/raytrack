@@ -497,6 +497,7 @@ export default function Pulse() {
   return (
     <div className="page">
       <PageHeader
+        band
         note={
           <>
             Each card is something the bot already did: a card it sent, a

@@ -60672,8 +60672,12 @@ def test_ux_motion_strips_glide_overlays_leave_and_charts_move_on_a_data_change(
           ws.index("const swap = useSwap") < ws.index("if (tabs.length < 2) return null;"), True)
     # 2026-10-15 (redesign_brief.md, pill tabs): the lit pill is RAISED and
     # carries the card shadow, so the marker that waits also drops it.
+    # CHANGED (owner, 2026-10-28, the monid.ai reference): the lit pill is
+    # SOLID accent with white text, so the waiting marker also takes the
+    # page's text colour while the ghost travels (white on the track).
     for sel, hide in ((".tabs", '.tabs[data-gliding="on"] > button.active { background-color: '
-                                'transparent; border-color: transparent;\n  box-shadow: none; }'),
+                                'transparent; border-color: transparent;\n  box-shadow: none; '
+                                'color: var(--text); }'),
                       (".ws-tabs", '.ws-tabs[data-gliding="on"] > a.active { box-shadow: none; }')):
         own = re.search(r"^" + re.escape(sel) + r" \{([^}]*)\}", css, re.M)
         check(f"{sel}: the ghost is styled from the lit marker's tokens and the marker waits",
@@ -60970,10 +60974,12 @@ def test_ux_motion_review_tips_reads_strips_and_every_overlay_leave():
     # pill now (--raise, --line, half the button's height), and the ghost
     # still draws exactly the marker's tokens.
     check("L6: the slices draw the marker's tokens; caps keep the sides, the middle neither",
-          (".tabs > .glide > i { background: var(--raise); border: 1px solid var(--line);\n"
+          # CHANGED (owner, 2026-10-28, the monid.ai reference): the
+          # marker is the solid accent pill; the ghost draws the same.
+          (".tabs > .glide > i { background: var(--accent-strong); border: 1px solid var(--accent-strong);\n"
            "  border-radius: calc(var(--control-h-sm) / 2); }" in css
-           and ".tabs button.active { color: var(--text); background: var(--raise); "
-           "border-color: var(--line);" in css,
+           and ".tabs button.active { color: var(--on-accent); background: var(--accent-strong);\n"
+           "  border-color: var(--accent-strong);" in css,
            ".glide > i:nth-child(2) { border-left-width: 0; border-right-width: 0; "
            "border-radius: 0; }" in css,
            ".ws-tabs > .glide > i { box-shadow: inset 0 -2px 0 var(--accent); }" in css),
@@ -62168,9 +62174,11 @@ def test_the_dashboard_has_two_themes_from_one_token_set():
               "--identity", "--beam", "--shadow", "--shadow-pop", "--shadow-overlay",
               "--edge-shadow", "--scroll-thumb", "--chart-area-alpha"):
         check(f"both themes declare {t}", (t in dark, t in light), (True, True))
+    # CHANGED (owner, 2026-10-28, "https://monid.ai/ reference"): the
+    # reference's neutral near-white canvas and near-black text.
     check("light is actually light: a pale canvas and dark text",
           (light.get("--bg", "").lower(), light.get("--text", "").lower()),
-          ("#f2f3f7", "#0f172a"))
+          ("#fafafa", "#1e1e1e"))
     check("the canvas is the canvas only: inputs and wells have their own tokens",
           (dark.get("--field"), dark.get("--well"), light.get("--field") != light.get("--bg")),
           ("var(--bg)", "var(--bg)", True))
@@ -62247,8 +62255,10 @@ def test_the_dashboard_has_two_themes_from_one_token_set():
           ('THEME_KEY = "raytrack.theme"' in theme,
            "localStorage.setItem(THEME_KEY" in theme,
            "useSyncExternalStore" in theme), (True, True, True))
-    check("system is the default, followed live, and a second tab is followed",
-          ('return raw && PREFS.includes(raw) ? raw : "system"' in theme,
+    # CHANGED (owner, 2026-10-28, the monid.ai reference -- a light site):
+    # LIGHT until someone chooses; "system" is still offered and followed.
+    check("light is the default, system followed live, and a second tab is followed",
+          ('return raw && PREFS.includes(raw) ? raw : "light"' in theme,
            'addEventListener("change"' in theme and 'if (pref === "system")' in theme,
            'addEventListener("storage"' in theme), (True, True, True))
     check("the attribute goes on <html>", "document.documentElement" in theme, True)
@@ -62411,13 +62421,15 @@ def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
     # redesign hasn't been done"): v3 sets a 32px title over 34px KPI
     # figures in Inter (now bundled), 18px cards; and (owner, "a lot of empty
     # spaces") the content column runs to 1760px on a wide screen.
+    # CHANGED (owner, 2026-10-28, "https://monid.ai/ reference"): a 36px
+    # display title (Outfit) and the reference's 16px cards.
     check("the type scale is the brief's",
           (tok.get("--fs-h1"), tok.get("--fs-lg"), tok.get("--fs-num-lg"), tok.get("--fs-base"),
-           tok.get("--fs-sm")), ("32px", "16px", "34px", "14px", "12.5px"))
+           tok.get("--fs-sm")), ("36px", "16px", "34px", "14px", "12.5px"))
     check("radii and room are the brief's",
           (tok.get("--r-lg"), tok.get("--r-md"), tok.get("--page-pad-x"), tok.get("--panel-pad"),
            tok.get("--gap"), tok.get("--content-max")),
-          ("18px", "10px", "32px", "24px", "20px", "1760px"))
+          ("16px", "10px", "32px", "24px", "20px", "1760px"))
     check("comfortable rows are ~52px: 15px above and below a 13.5px line",
           (tok.get("--cell-y"), tok.get("--fs-md")), ("15px", "13.5px"))
 
@@ -62442,8 +62454,11 @@ def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
                        re.finditer(r"([^{}]*)\{[^}]*text-transform: uppercase", css)})
     # CHANGED (owner, 2026-10-24, references 218-221: the sidebar's section
     # labels are small tracked capitals -- "MAIN MENU", "OVERVIEW").
+    # CHANGED (owner, 2026-10-28, "https://monid.ai/ reference"): the page
+    # title's overline pill is the reference's mono "LIVE - 2900+ TOOLS" chip.
     check("only the tiny pills and the sidebar's section labels are uppercase",
-          shouting, sorted([".band", ".chip.chain-bnb", ".nav-title", ".ws-kind, .hit-kind"]))
+          shouting, sorted([".band", ".chip.chain-bnb", ".nav-title", ".ph-over",
+                            ".ws-kind, .hit-kind"]))
 
     check("the card: a 16px radius, a hairline at most, a soft shadow",
           ("border: 1px solid var(--line-soft); border-radius: var(--r-lg);" in rule(".panel"),
@@ -62452,12 +62467,14 @@ def test_redesign_foundation_is_big_type_calm_surfaces_and_one_shell():
           ("max-width: calc(var(--content-max) + 2 * var(--page-pad-x));" in rule("main"),
            "max(var(--page-pad-x), calc((100% - var(--content-max)) / 2))" in rule(".topbar")),
           (True, True))
-    # CHANGED (v3, 2026-10-25): each icon sits in its own chip and the page
-    # you are on is a raised row with a solid accent chip -- still no rail.
-    check("sidebar items: a raised active row with a solid accent icon chip",
+    # CHANGED (v3, 2026-10-25): each icon sits in its own chip -- still no
+    # rail. CHANGED again (owner, 2026-10-28, the monid.ai reference): the
+    # page you are on is the reference's pale accent pill, accent text.
+    check("sidebar items: the active row is a pale accent pill with accent text",
           ("height: 40px;" in rule(".sidenav .nav-group a"),
            ".sidenav .nav-group a.active::before" in css,
-           "background: var(--accent-strong)" in rule(".shell .sidenav .nav-group a.active .icon")),
+           "background: var(--accent-soft); color: var(--accent);"
+           in rule(".shell .sidenav .nav-group a.active")),
           (True, False, True))
     bar = rule(".statusbar")
     check("ONE status cluster that never shrinks under its segments",
@@ -85252,7 +85269,10 @@ def test_ux_every_page_shares_one_header_one_set_of_state_blocks_tiles_and_bars(
     # 2. THE HEADER.
     ph = _tsx_code(f"{web}/components/PageHeader.tsx")
     check("one header: the .page-head with an h1 (ops/qa reads main h1)",
-          ('<header className="page-head ph">' in ph, "<h1>{title ?? def?.title}</h1>" in ph),
+          # CHANGED (owner, 2026-10-28): the landing page's band is the same
+          # header with one more class.
+          ('<header className={band ? "page-head ph ph-band" : "page-head ph"}>' in ph,
+           "<h1>{title ?? def?.title}</h1>" in ph),
           (True, True))
     check("the purpose defaults to the registry's, never on a detail URL",
           ("const line = purpose === undefined ? def?.purpose : purpose;" in ph,
@@ -97479,7 +97499,8 @@ def test_owner_a_big_table_is_counted_a_range_at_a_time():
           [s.count("count_rows(") for s in (
               __import__("inspect").getsource(store._intel_counts),
               __import__("inspect").getsource(store.measure_tables))], [1, 1])
-
+
+
 
 def test_owner_health_reads_scoring_progress_from_a_background_count():
     """The slow-pages pass (2026-10-27): /health's wallet scoring progress
@@ -97722,6 +97743,44 @@ def test_owner_a_good_wallets_win_rate_bar_opens_its_wallet():
     check("the link has its own rule (no underline, a hover cue)",
           (".hbar-link {" in css, ".hbar-link:is(:hover, :focus-visible)" in css),
           (True, True))
+
+def test_owner_the_dashboard_follows_the_monid_reference():
+    """The owner (2026-10-28): "https://monid.ai/ reference to change
+    raytrack somewhat like this. in terms of web". What the reference is,
+    held so a later pass cannot quietly drop it: Outfit titles and figures
+    over Inter, JetBrains Mono overlines (both LOADED, not just named), one
+    electric blue (#0016d7) on a neutral near-white canvas, the mono pill
+    above each page title, a solid accent pill for the chosen filter, the
+    Rankings-style solid band on the landing page, and the hero headline
+    on the token screen."""
+    src = lambda p: open(p, encoding="utf-8").read()
+    main = src("dashboard/web/src/main.tsx")
+    css = src("dashboard/web/src/styles.css")
+    check("the display and mono faces are loaded, not only named",
+          ('import "@fontsource-variable/outfit";' in main,
+           'import "@fontsource-variable/jetbrains-mono";' in main), (True, True))
+    check("titles and headline figures use the display face",
+          ("--font-display: 'Outfit Variable'" in css,
+           ":where(h1, .card-title, .panel h2" in css), (True, True))
+    light = css.split(':root[data-theme="light"] {', 1)[1].split(chr(10) + "}", 1)[0]
+    check("light's one accent is the reference's blue",
+          ("  --accent: #0016d7;" in light, "  --bg: #fafafa;" in light), (True, True))
+    header = src("dashboard/web/src/components/PageHeader.tsx")
+    check("every page title has the mono overline naming its group",
+          ('{over && <span className="ph-over">{over}</span>}' in header,
+           "const over = (def ?? place?.page)?.group;" in header,
+           ".ph-over { display: inline-flex;" in css), (True, True, True))
+    check("the chosen filter is a solid accent pill",
+          ".tabs button.active { color: var(--on-accent); background: var(--accent-strong);" in css,
+          True)
+    pulse = src("dashboard/web/src/pages/Pulse.tsx")
+    check("the landing page leads with the solid band",
+          ("<PageHeader" + chr(10) + "        band" in pulse,
+           ".page-head.ph.ph-band {" in css), (True, True))
+    app = src("dashboard/web/src/App.tsx")
+    check("the token screen opens with the reference's hero line",
+          ('<p className="gate-title">' in app, ".gate-title > em {" in css), (True, True))
+
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

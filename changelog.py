@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.550",
+        "headline": "The dashboard has a new look, modelled on monid.ai",
+        "changed": [
+            "New typefaces: page titles and headline figures use Outfit, and small labels use JetBrains Mono.",
+            "One electric blue on a clean white page. The light theme is now the default; the moon button in the top bar switches to dark, and dark has the same blue.",
+            "Each page title has a small label above it naming its section, the page you are on is a pale blue pill in the sidebar, and the chosen option in a filter is a solid blue pill.",
+            "Pulse opens with a blue banner, and the sign-in screen has a headline.",
+        ],
+    },
+    {
         "version": "2026.09.25.549",
         "headline": "Good wallets' win-rate chart opens each wallet",
         "changed": [

@@ -24,13 +24,15 @@ export const THEME_KEY = "raytrack.theme";
 const PREFS: readonly ThemePref[] = ["system", "light", "dark"];
 const LIGHT_QUERY = "(prefers-color-scheme: light)";
 
-/** The stored choice, mirroring index.html's inline script. */
+/** The stored choice, mirroring index.html's inline script. LIGHT until
+ *  someone chooses (the monid pass, 2026-10-28: the reference is a light
+ *  site); "system" is still offered and followed live. */
 export function readPref(): ThemePref {
   try {
     const raw = localStorage.getItem(THEME_KEY) as ThemePref | null;
-    return raw && PREFS.includes(raw) ? raw : "system";
+    return raw && PREFS.includes(raw) ? raw : "light";
   } catch {
-    return "system";
+    return "light";
   }
 }
 

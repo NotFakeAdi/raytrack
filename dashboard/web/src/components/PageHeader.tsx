@@ -40,18 +40,26 @@ export interface PageHeaderProps {
   /** The registry path to default from, when the URL is not the page's
    *  own (a page rendered under another route). */
   page?: string;
+  /** The landing page's solid accent band (the monid pass, 2026-10-28:
+   *  the reference's Rankings header). */
+  band?: boolean;
 }
 
-export function PageHeader({ title, purpose, note, primary, actions, meta, page }: PageHeaderProps) {
+export function PageHeader({ title, purpose, note, primary, actions, meta, page, band }: PageHeaderProps) {
   const { pathname } = useLocation();
   // A detail URL (wallets/<chain>/<address>) describes its PARENT list; the
   // list's purpose is not the detail's, so nothing is defaulted there.
   const place = page === undefined ? describe(pathname) : null;
   const def = page !== undefined ? pageByPath(page) : place?.detail ? undefined : place?.page;
   const line = purpose === undefined ? def?.purpose : purpose;
+  // The overline (the monid pass, 2026-10-28): the sidebar group the page
+  // sits in -- a detail page's is its list's -- so it names a PLACE and
+  // never a state the data would have to support.
+  const over = (def ?? place?.page)?.group;
   return (
-    <header className="page-head ph">
+    <header className={band ? "page-head ph ph-band" : "page-head ph"}>
       <div className="ph-main">
+        {over && <span className="ph-over">{over}</span>}
         <div className="ph-title">
           <h1>{title ?? def?.title}</h1>
           {meta && <div className="ph-meta">{meta}</div>}

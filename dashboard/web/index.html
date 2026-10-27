@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#090b10" />
+    <meta name="theme-color" content="#0a0a0b" />
     <!-- The theme, before the first paint. A classic inline script runs
          before the stylesheet applies and before React mounts, so a reload
          never flashes dark-then-light. The attribute goes on <html>: the
@@ -22,13 +22,16 @@
       (function () {
         var d = document.documentElement, p = null;
         try { p = localStorage.getItem("raytrack.theme"); } catch (e) {}
+        // LIGHT until chosen (the monid pass, 2026-10-28: the reference is a
+        // light site); "system" follows the OS.
         var t = p === "light" || p === "dark" ? p
+          : p !== "system" ? "light"
           : (window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
         d.setAttribute("data-theme", t);
         d.style.colorScheme = t;
         if (t === "light") {
           var m = document.querySelector('meta[name="theme-color"]');
-          if (m) m.setAttribute("content", "#f2f3f7");
+          if (m) m.setAttribute("content", "#fafafa");
         }
       })();
     </script>

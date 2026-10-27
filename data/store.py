@@ -112,6 +112,45 @@ def note_reclaim(what: dict) -> None:
     _RECLAIM.update(what)
 
 
+#: Rows per statement when a big table is counted (`count_rows`).
+COUNT_STEP_ROWS = 100_000
+
+
+def count_rows(table: str) -> int | None:
+    """COUNT(*) of `table`, a range of ids per statement when it has an
+    integer `id` key, with a breath outside the lock between ranges.
+
+    One COUNT over 1.86M trades held the store's one lock 25 s on a cold
+    page cache (/health store_lock, 2026-10-27); a thread does not shorten a
+    statement, and every page and webhook waited behind it. None when it
+    could not be read -- unknown, never zero."""
+    from . import schema
+    import re
+    ddl = schema.TABLES.get(table) or ""
+    if not table.replace("_", "").isalnum():
+        return None
+    if not re.search(r"^\s*id\s+PK_", ddl, re.M):
+        return engine.scalar(f"SELECT COUNT(*) AS n FROM {table}",
+                             default=None)
+    ends = engine.one(f"SELECT MIN(id) AS lo, MAX(id) AS hi FROM {table}")
+    if ends is None:
+        return None
+    lo, hi = ends.get("lo"), ends.get("hi")
+    if lo is None:
+        return 0
+    total, at = 0, int(lo)
+    while at <= int(hi):
+        n = engine.scalar(f"SELECT COUNT(*) AS n FROM {table} "
+                          f"WHERE id >= ? AND id < ?",
+                          (at, at + COUNT_STEP_ROWS), default=None)
+        if n is None:
+            return None
+        total += int(n)
+        at += COUNT_STEP_ROWS
+        time.sleep(0.02)
+    return total
+
+
 def measure_tables(top: int = 14) -> dict:
     """Row counts for the biggest tables. SLOW -- never call this inline.
 
@@ -130,8 +169,7 @@ def measure_tables(top: int = 14) -> dict:
     # each hold is one table's count, and the loop gets the lock between.
     for n in names:
         try:
-            counts[n] = engine.scalar(f"SELECT COUNT(*) AS n FROM {n}",
-                                      default=None)
+            counts[n] = count_rows(n)
         except Exception:                                    # noqa: BLE001
             counts[n] = None      # unread, never empty
         time.sleep(0.05)
@@ -585,7 +623,7 @@ def _intel_counts(force: bool = False) -> dict:
     rows = {}
     for t in _INTEL_TABLES:
         try:
-            rows[t] = engine.scalar(f"SELECT COUNT(*) FROM {t}", default=None)
+            rows[t] = count_rows(t)
         except Exception:                                    # noqa: BLE001
             rows[t] = None          # a missing table is not a zero
         _time.sleep(0.05)           # the loop gets the lock between tables

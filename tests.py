@@ -97139,7 +97139,7 @@ def test_owner_wins_and_losses_names_its_tokens_even_with_a_scan_backlog():
     check("the table names its rows and asks for the ones with no cap",
           (("names", 2) in asked, ("caps", ["TokB"]) in asked), (True, True))
 
-
+
 
 def test_owner_all_wallets_never_holds_the_store_for_its_transfers():
     """The owner (2026-10-27), All wallets stuck on its skeleton: "certain
@@ -97251,16 +97251,25 @@ def test_owner_the_storage_audit_counts_one_table_per_hold():
         if "FROM wallet_roster" in sql and "COUNT" in sql:
             raise RuntimeError("refused")
         return real(sql, params, default)
-    engine.scalar = spy
+    real_one = engine.one
+
+    def spy_one(sql, params=()):
+        seen.append(sql)
+        return real_one(sql, params)
+    engine.scalar, engine.one = spy, spy_one
     keep_sleep = store.time.sleep
     store.time.sleep = lambda s: None
     try:
         store.measure_tables()
     finally:
-        engine.scalar, store.time.sleep = real, keep_sleep
-    counts = [s for s in seen if "COUNT(*)" in s]
-    check("one COUNT per table, never a UNION",
-          (len(counts) >= len(schema.TABLES) - 2,
+        engine.scalar, engine.one = real, real_one
+        store.time.sleep = keep_sleep
+    # CHANGED (2026-10-27): an id-keyed table is counted by `count_rows`
+    # (MIN/MAX(id), then ranges), so "asked" is a COUNT or that MIN/MAX.
+    asked = {t for t in schema.TABLES for s in seen
+             if f"FROM {t} " in s + " " and ("COUNT(*)" in s or "MIN(id)" in s)}
+    check("every table asked on its own, never a UNION",
+          (len(asked) >= len(schema.TABLES) - 2,
            any("UNION" in s for s in seen)), (True, False))
     check("a table that would not count is not listed as empty",
           "wallet_roster" in store._BIG.get("empty", []), False)
@@ -97419,6 +97428,43 @@ def test_owner_health_never_counts_tables_inline():
           (bool(counts), set(counts)), (True, {"intel-counts"}))
     check("then /health serves the count",
           "trades" in (store.health().get("intel") or {}), True)
+
+
+def test_owner_a_big_table_is_counted_a_range_at_a_time():
+    """.540 live (2026-10-27): the intel counts had moved to a thread, and
+    each COUNT still held the store lock 25 s -- a thread does not shorten
+    a statement. `count_rows` counts an id-keyed table one range of
+    COUNT_STEP_ROWS per statement, and gets the same total."""
+    from data import engine, repo, store
+    _fresh_store()
+    for i in range(23):
+        repo.record_funding("solana", {"src": f"CntSrc{i}" + "s" * 36,
+                                       "dst": f"CntDst{i}" + "d" * 36,
+                                       "sig": f"cnt{i}", "ts": 1000 + i,
+                                       "usd": 1.0})
+    seen = []
+    real = engine.scalar
+
+    def spy(sql, params=(), default=None):
+        seen.append(sql)
+        return real(sql, params, default)
+    keep = store.COUNT_STEP_ROWS
+    store.COUNT_STEP_ROWS = 5
+    engine.scalar = spy
+    try:
+        n = store.count_rows("funding_edges")
+    finally:
+        engine.scalar, store.COUNT_STEP_ROWS = real, keep
+    whole = real("SELECT COUNT(*) AS n FROM funding_edges")
+    check("the stepped count equals the whole count", n, whole)
+    check("in ranges, never one statement over the table",
+          (len([s for s in seen if "id >= ?" in s]) >= 5,
+           any(s.strip().endswith("FROM funding_edges") for s in seen)),
+          (True, False))
+    check("and the store's intel and audit counts both use it",
+          [s.count("count_rows(") for s in (
+              __import__("inspect").getsource(store._intel_counts),
+              __import__("inspect").getsource(store.measure_tables))], [1, 1])
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

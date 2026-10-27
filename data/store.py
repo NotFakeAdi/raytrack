@@ -62,7 +62,7 @@ def health() -> dict:
     out = engine.health()
     if out.get("connected"):
         out["cache"] = cache.stats()
-        out["intel"] = _intel_counts()
+        out["intel"] = _intel_cached()
         # READ ONLY. Both of these are filled in by a background pass; the
         # health route is synchronous, and a COUNT over every table of a
         # four-gigabyte store would block the event loop for as long as it
@@ -539,10 +539,48 @@ _INTEL_CACHE: dict = {"ts": 0.0, "rows": {}}
 _INTEL_EVERY = 60.0
 
 
-def _intel_counts() -> dict:
+#: How old the background count may get before /health asks for another.
+_INTEL_REFRESH_S = 600.0
+_INTEL_BUSY = __import__("threading").Lock()
+
+
+def _intel_cached() -> dict:
+    """/health's intel counts, READ ONLY: the last background count, and a
+    new count started in a thread when it is older than _INTEL_REFRESH_S.
+
+    The health route counted inline whenever its 60 s cache had lapsed:
+    COUNT(*) over trades and funding edges, 23.9 s holding the store's one
+    lock on a cold boot (/health store_lock, 2026-10-27) -- the page that
+    reports the stalls caused one each time it was read."""
+    import threading
+    import time as _time
+    rows = _INTEL_CACHE["rows"]
+    stale = _time.monotonic() - _INTEL_CACHE["ts"] >= _INTEL_REFRESH_S
+    if (stale or not rows) and _INTEL_BUSY.acquire(blocking=False):
+        def run():
+            try:
+                _intel_counts(force=True)
+            except Exception:                                # noqa: BLE001
+                pass
+            finally:
+                _INTEL_BUSY.release()
+        try:
+            threading.Thread(target=run, name="intel-counts",
+                             daemon=True).start()
+        except Exception:                                    # noqa: BLE001
+            _INTEL_BUSY.release()
+    if not rows:
+        return {"state": "MEASURING",
+                "why": "counted in the background; not measured yet in "
+                       "this process"}
+    return rows
+
+
+def _intel_counts(force: bool = False) -> dict:
     import time as _time
     now = _time.monotonic()
-    if now - _INTEL_CACHE["ts"] < _INTEL_EVERY and _INTEL_CACHE["rows"]:
+    if (not force and now - _INTEL_CACHE["ts"] < _INTEL_EVERY
+            and _INTEL_CACHE["rows"]):
         return _INTEL_CACHE["rows"]
     rows = {}
     for t in _INTEL_TABLES:
@@ -550,6 +588,7 @@ def _intel_counts() -> dict:
             rows[t] = engine.scalar(f"SELECT COUNT(*) FROM {t}", default=None)
         except Exception:                                    # noqa: BLE001
             rows[t] = None          # a missing table is not a zero
+        _time.sleep(0.05)           # the loop gets the lock between tables
     # How far the flag repair has got. Not a COUNT: `flags_at IS NULL` has no
     # index and would scan fifty thousand rows on every poll. The cursor row
     # and MAX(id) answer the same question off the primary key.

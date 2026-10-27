@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.540",
+        "headline": "The status page no longer slows the bot it reports on",
+        "fixed": [
+            "The bot's status check counted its largest tables each time it was read, after a one-minute cache. Right after a restart that paused everything for up to 24 seconds. The counts now refresh in the background every 10 minutes, and the status page shows the latest one.",
+        ],
+    },
+    {
         "version": "2026.09.25.539",
         "headline": "Opening a wallet page no longer slows the bot",
         "fixed": [

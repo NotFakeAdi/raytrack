@@ -97386,6 +97386,40 @@ def test_owner_a_page_asking_for_names_never_runs_the_store_sweep():
           "await asyncio.to_thread(" in inspect.getsource(wb.supply_catchup),
           True)
 
+
+def test_owner_health_never_counts_tables_inline():
+    """The slow-pages pass (2026-10-27): /health's intel counts ran inline
+    whenever their 60 s cache lapsed -- COUNT(*) over trades and funding
+    edges, 23.9 s holding the store lock on a cold boot. /health reads the
+    last background count now; a stale one starts ONE thread, and before
+    the first count it says MEASURING, never zeros."""
+    import time as _t
+    from data import engine, store
+    _fresh_store()
+    store._INTEL_CACHE.update({"ts": 0.0, "rows": {}})
+    seen = []
+    real = engine.scalar
+
+    def spy(sql, params=(), default=None):
+        seen.append((sql, __import__("threading").current_thread().name))
+        return real(sql, params, default)
+    engine.scalar = spy
+    try:
+        first = store.health().get("intel")
+        for _ in range(100):
+            if store._INTEL_CACHE["rows"]:
+                break
+            _t.sleep(0.05)
+    finally:
+        engine.scalar = real
+    counts = [n for s, n in seen if "COUNT(*)" in s]
+    check("before any count, /health says MEASURING, not zero",
+          (first or {}).get("state"), "MEASURING")
+    check("and every COUNT ran in the background thread",
+          (bool(counts), set(counts)), (True, {"intel-counts"}))
+    check("then /health serves the count",
+          "trades" in (store.health().get("intel") or {}), True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

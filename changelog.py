@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.547",
+        "headline": "Good wallets rows line up",
+        "fixed": [
+            "On the wide Good wallets list, Track / Open / Remove sat lower than the figures beside them, and spilled into the Good since column. Every figure and the buttons now sit on one line, with room between them, and the reason runs underneath the full width of the row.",
+        ],
+    },
+    {
         "version": "2026.09.25.546",
         "headline": "New good wallets are marked New until you open them",
         "added": [

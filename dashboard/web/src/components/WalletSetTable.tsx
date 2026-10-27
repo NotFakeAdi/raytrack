@@ -303,10 +303,13 @@ type ListMode = "wide" | "medium" | "narrow";
  *  width under the figures (eight columns and a reason never fitted 1440 --
  *  the reason got 170px and three clamped lines). */
 const GOOD_TRACKS: Record<string, [number, number?]> = {
-  wallet: [220, 1], win_rate: [116], realised: [108], trades: [88],
+  // actions: Track (or "tracked"), Open and Remove measured 199px in 192
+  // and spilled 7px left onto Good since (owner, 2026-10-27: "scrambled");
+  // the wallet's minimum gives the room back (it grows with the list).
+  wallet: [212, 1], win_rate: [116], realised: [108], trades: [88],
   consistency: [104], activity: [88], behaviour: [100], evidence: [112],
   quality: [112], confidence: [112], follow: [100], worth: [100],
-  good_since: [92], first_tx: [92], observations: [72], actions: [192],
+  good_since: [92], first_tx: [92], observations: [72], actions: [206],
 };
 /** A good wallet the owner has not opened since it joined (owner,
  *  2026-10-27): `opened_at` sent and null. Absent (an older server, or not

@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.548",
+        "headline": "New clears reliably, and quiet good wallets show a win rate",
+        "fixed": [
+            "A good wallet could stay marked New after you opened it: if the bot was restarting at that moment, the message saying you had opened it was lost and never re-sent. It is now retried, and expanding a row's details on Good wallets also clears New straight away.",
+        ],
+        "changed": [
+            "Good wallets: a wallet that closed no trades in the chosen window (30D, 60D or 90D) still shows a dash there, and now shows its lifetime win rate next to it, labelled Lifetime.",
+        ],
+    },
+    {
         "version": "2026.09.25.547",
         "headline": "Good wallets rows line up",
         "fixed": [

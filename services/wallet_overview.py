@@ -345,6 +345,11 @@ def _attach_records(rows: list, win: str) -> str | None:
         # specific ... everything has to be visible when I open" it).
         x["records"] = ({h: e.get(h) for h in WIN_HORIZONS} if e else None)
         x["lifetime"] = e.get("lifetime") if e else None
+        # The recorded history's win rate by the same rule (owner,
+        # 2026-10-27: "good wallets lacking winrate 30d"): a quiet member
+        # closed nothing in 30D, and the row says its lifetime beside the
+        # window's dash -- labelled, never put in the window's place.
+        x["record_all"] = e.get("all") if e else None
         x["last_trade_ts"] = e.get("last_trade_ts") if e else None
     return record_error
 

@@ -54,7 +54,7 @@ import { EmptyBlock } from "./StateBlock";
 import { TrackButton } from "./TrackWalletModal";
 import { ExportMenu, WalletRowActions } from "./WalletActions";
 import { CharacteristicChips, QUALITY_TONES, VerdictChip } from "./WalletQuality";
-import { download } from "../lib/api";
+import { api, download } from "../lib/api";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
 import { Icon } from "../lib/icons";
 import { filterParams } from "../lib/intel";
@@ -154,6 +154,9 @@ export interface SetRow {
   /** Every window (30d / 60d / 90d) from the same cached read: the Good
    *  list shows all three on each row. */
   records?: Record<string, WindowRecord | null> | null;
+  /** The recorded history's win rate by the same rule: shown beside a
+   *  window that measured nothing, labelled Lifetime. */
+  record_all?: WindowRecord | null;
   lifetime?: LifeRecord | null;
   last_trade_ts?: number | null;
   // GOOD (the 2026-10-14 report): how RayTrack found the wallet -- display
@@ -389,6 +392,16 @@ function GoodList({ p, columns, all, mode, sort, onSort, detail, empty }: {
     if (n.has(k)) n.delete(k); else n.add(k);
     return n;
   }), []);
+  // Expanding a NEW row's details is opening it too (owner, 2026-10-27:
+  // "I opened this wallet but it didnt turn from blue to grey"): the badge
+  // goes at once here and the server is told, as the wallet page does.
+  const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
+  const markSeen = useCallback((r: SetRow) => {
+    const k = `${r.chain}:${r.wallet}`;
+    setSeen((s) => new Set(s).add(k));
+    api.post(`/wallets/${r.chain}/${r.wallet}/roster/opened`, {}).catch(() => undefined);
+  }, []);
+  const fresh = (r: SetRow) => isNewGood(r) && !seen.has(`${r.chain}:${r.wallet}`);
   const ident = columns.find((c) => c.key === "wallet");
   const why = columns.find((c) => c.key === "verdict");
   const acts = columns.find((c) => c.key === "actions");
@@ -474,7 +487,7 @@ function GoodList({ p, columns, all, mode, sort, onSort, detail, empty }: {
               const isOpen = open.has(k);
               const id = `gw-more-${r.chain}-${r.wallet}`;
               return (
-                <li key={k} className={`gw-row${isOpen ? " open" : ""}${isNewGood(r) ? " is-new" : ""}`}
+                <li key={k} className={`gw-row${isOpen ? " open" : ""}${fresh(r) ? " is-new" : ""}`}
                     // The row opens its detail. A press on a link, a button
                     // or a field belongs to that control, and a press inside
                     // a PORTALLED dialog (Track, Remove) bubbles here through
@@ -484,6 +497,7 @@ function GoodList({ p, columns, all, mode, sort, onSort, detail, empty }: {
                       const t = e.target as HTMLElement;
                       if (!e.currentTarget.contains(t)) return;
                       if (t.closest("a,button,input,select,label,summary,.gw-detail")) return;
+                      if (!isOpen && fresh(r)) markSeen(r);
                       toggle(k);
                     }}>
                   {ident && <div className="gw-ident-cell">{ident.cell?.(r, 0)}</div>}
@@ -501,7 +515,7 @@ function GoodList({ p, columns, all, mode, sort, onSort, detail, empty }: {
                           aria-expanded={isOpen} aria-controls={id}
                           aria-label={isOpen ? "Hide this wallet's details" : "Show this wallet's details"}
                           title={isOpen ? "Hide details" : "Every other figure for this wallet"}
-                          onClick={() => toggle(k)}>
+                          onClick={() => { if (!isOpen && fresh(r)) markSeen(r); toggle(k); }}>
                     <Icon name="chevronDown" size={16} />
                   </button>
                   {isOpen && (
@@ -804,18 +818,24 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       cell: (r) => {
         const x = recOf(r, sel);
         const v = rateOf(x);
+        // A window that measured nothing (a quiet member) shows the
+        // LIFETIME record beside its dash, labelled -- never in its place.
+        const life = v == null ? rateOf(r.record_all ?? null) : null;
+        const lifeAll = r.record_all;
         return (
           // The decision figure, BIG (175.jpg's leading value); the other
           // two windows stacked small beneath it.
           <span className="pair gw-wr"
                 title={v != null ? `${SEL}: ${num(x!.winning)} won, ${num(x!.losing)} lost of ${num(x!.graded)} graded`
-                  : `${SEL}: ${x?.why || d?.record_error || "not measured"}`}>
+                  : `${SEL}: ${(x?.why || d?.record_error || "not measured").replace(/\.$/, "")}`
+                    + (life != null && lifeAll ? `. Lifetime: ${num(lifeAll.winning)} won, ${num(lifeAll.losing)} lost of ${num(lifeAll.graded)} graded` : "")}>
             {v != null ? <b>{v.toFixed(0)}%</b> : <b className="gw-none"><span className="muted">—</span></b>}
             <span>
-              {WR_WINDOWS.filter((h) => h !== sel).map((h) => {
-                const o = rateOf(recOf(r, h));
-                return `${h.toUpperCase()} ${o != null ? `${o.toFixed(0)}%` : "—"}`;
-              }).join(" · ")}
+              {[...(life != null ? [`Lifetime ${life.toFixed(0)}%`] : []),
+                ...WR_WINDOWS.filter((h) => h !== sel).map((h) => {
+                  const o = rateOf(recOf(r, h));
+                  return `${h.toUpperCase()} ${o != null ? `${o.toFixed(0)}%` : "—"}`;
+                })].join(" · ")}
             </span>
           </span>
         );

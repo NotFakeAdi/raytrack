@@ -487,7 +487,13 @@ export default function WalletDetail() {
     const key = `${chain}:${address}`;
     if (!chain || !address || openedKey.current === key) return;
     openedKey.current = key;
-    api.post(`/wallets/${chain}/${address}/roster/opened`, {}).catch(() => undefined);
+    // Retried: a deploy restarts the bot for minutes, and a call lost to
+    // one left the wallet "new" after it was opened (owner, 2026-10-27).
+    const tell = (n: number) => {
+      api.post(`/wallets/${chain}/${address}/roster/opened`, {})
+        .catch(() => { if (n < 5) window.setTimeout(() => tell(n + 1), 15000 * (n + 1)); });
+    };
+    tell(1);
   }, [chain, address]);
   const track = useLive<Tracking>(`/intel/wallets/${chain}/${address}/tracking`,
                                   { interval: 60 });

@@ -97680,6 +97680,29 @@ def test_owner_a_new_good_wallet_says_new_until_it_is_opened():
            "is-new" in src("dashboard/web/src/components/WalletSetTable.tsx")),
           (True, True, True))
 
+
+def test_owner_an_opened_good_wallet_stops_being_new_and_quiet_ones_show_lifetime():
+    """The owner (2026-10-27): "I opened this wallet but it didnt turn from
+    blue to grey even after being refreshed and also good wallets lacking
+    winrate 30d". The wallet page's one call could be lost to a restart and
+    was never retried; expanding the row's details did not count. And a
+    quiet member (last trade 147 days ago) closed nothing in 30D, so the
+    cell was a bare dash: its LIFETIME record now rides the row
+    (`record_all`) and is shown beside the window's dash, labelled."""
+    import inspect
+    from services import wallet_overview as wo
+    src = lambda p: open(p, encoding="utf-8").read()
+    wst = src("dashboard/web/src/components/WalletSetTable.tsx")
+    wd = src("dashboard/web/src/pages/WalletDetail.tsx")
+    check("the wallet page retries a lost opened call",
+          ("const tell = (n: number)" in wd, "tell(n + 1)" in wd), (True, True))
+    check("expanding a new row marks it opened, at once and on the server",
+          ("if (!isOpen && fresh(r)) markSeen(r);" in wst,
+           "/roster/opened`" in wst), (True, True))
+    check("each row carries its lifetime record, shown labelled",
+          ('x["record_all"] = e.get("all")' in inspect.getsource(wo._attach_records),
+           "`Lifetime ${life.toFixed(0)}%`" in wst), (True, True))
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

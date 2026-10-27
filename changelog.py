@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.538",
+        "headline": "Fewer long pauses in the background",
+        "fixed": [
+            "The daily storage check spent up to a minute searching big tables for duplicate rows, and the site waited each time. It now uses indexes, or skips a table whose own rules already rule duplicates out.",
+            "Refilling the wallet-check queue from recent scans paused the store for about 8 seconds every 10 minutes. It now has an index for its lookup.",
+        ],
+    },
+    {
         "version": "2026.09.25.537",
         "headline": "Restarts no longer slow the site down",
         "fixed": [

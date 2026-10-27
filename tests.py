@@ -97305,6 +97305,46 @@ def test_owner_a_restart_reuses_todays_storage_audit():
     finally:
         store.measure_tables = real
 
+
+def test_owner_the_duplicate_audit_never_scans_a_whole_table():
+    """.537's boot (2026-10-27): `measure_duplicates` held the store's one
+    lock 70 s and 33 s. token_transfers' OR-of-NULLs could use no index
+    (2M rows), and funding_edges' `tx_hash IS NULL` had none (1.2M). A key
+    a NULL-safe unique index enforces is answered from the index's
+    existence; every other key's NULL rows have a partial index."""
+    from data import engine, store
+    _fresh_store()
+    got = store.measure_duplicates()
+    tt = [v for k, v in got.items() if k.startswith("token_transfers(")]
+    check("token_transfers is answered by its NULL-safe key, unscanned",
+          [(v or {}).get("guarded_by") for v in tt], ["ux_transfers_nullsafe"])
+    for k in store.nullable_unique_keys():
+        if store._nullsafe_guard(k["table"], k["key"]):
+            continue
+        where = " OR ".join(f"{c} IS NULL" for c in k["nullable"])
+        q = (f"SELECT COUNT(*) AS n FROM {k['table']} WHERE {where} "
+             f"GROUP BY {', '.join(k['key'])} HAVING COUNT(*) > 1")
+        with engine._lock:
+            plan = " ".join(str(r[3]) for r in engine.connect().execute(
+                "EXPLAIN QUERY PLAN " + q).fetchall())
+        check(f"{k['table']}'s NULL rows are read from an index",
+              "COVERING INDEX" in plan, True)
+    # And the scan line's refill (8.3 s, the same /health reading): its
+    # trader-plays half is read from a partial index.
+    import inspect
+    from services import wallet_backfill as wb
+    src = inspect.getsource(wb.scan_refill)
+    check("scan_refill still asks for recent trader plays by chain",
+          "p.role = 'trader' AND p.chain = 'solana' AND p.updated_at >= ?"
+          in src, True)
+    with engine._lock:
+        plan = " ".join(str(r[3]) for r in engine.connect().execute(
+            "EXPLAIN QUERY PLAN SELECT p.chain, p.wallet, p.updated_at FROM "
+            "wallet_plays p WHERE p.role = 'trader' AND p.chain = 'solana' "
+            "AND p.updated_at >= ?", (0,)).fetchall())
+    check("which a partial index answers", "ix_plays_trader_recent" in plan,
+          True)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

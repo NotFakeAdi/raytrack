@@ -2691,6 +2691,10 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_plays_found ON wallet_plays(source, found_at)",
     "CREATE INDEX IF NOT EXISTS ix_plays_token ON wallet_plays(chain, token)",
     "CREATE INDEX IF NOT EXISTS ix_plays_strong ON wallet_plays(strong, updated_at)",
+    # A chain's recent TRADER plays (`wallet_backfill.scan_refill`, every
+    # 10 minutes): no index led with role or recency, so each refill scanned
+    # the table -- 8.3 s holding the store lock (2026-10-27).
+    "CREATE INDEX IF NOT EXISTS ix_plays_trader_recent ON wallet_plays(chain, updated_at, wallet) WHERE role='trader'",
 
     # Operations. Each one serves a query the supervisor, the delivery
     # gate or the dashboard actually makes -- the routing resolver reads
@@ -2889,6 +2893,12 @@ INDEXES = [
     # 2026-10-27: "certain pages load very slow"). Partial and covering, so
     # the read never touches the table.
     "CREATE INDEX IF NOT EXISTS ix_transfers_out ON token_transfers(chain, from_address, ts, token, amount_ui, to_address, tx_hash, log_index) WHERE kind='transfer_out'",
+    # The storage audit's duplicate count (`store.measure_duplicates`) asks
+    # only for the rows whose nullable key column IS NULL, and nothing
+    # indexed them: a scan of 1.2M funding edges holding the store lock for
+    # half a minute (2026-10-27). Partial, so each holds only those rows.
+    "CREATE INDEX IF NOT EXISTS ix_funding_nohash ON funding_edges(chain, src, dst, tx_hash) WHERE tx_hash IS NULL",
+    "CREATE INDEX IF NOT EXISTS ix_wevents_nohash ON watch_events(chain, token, wallet, tx_hash, kind) WHERE tx_hash IS NULL",
     # NULL-SAFE TRANSFER KEY (2026-10-25): the table's UNIQUE key holds two
     # nullable columns, and NULLs are distinct in a unique key, so a
     # transfer with an unknown counterparty was inserted on every

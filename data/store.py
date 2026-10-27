@@ -286,6 +286,28 @@ def nullable_unique_keys() -> list:
     return keys
 
 
+def _nullsafe_guard(table: str, key: list) -> str | None:
+    """The NULL-safe unique index (`schema.INDEXES`, COALESCE over the
+    nullable columns) that enforces `key` on `table`, when the store has it."""
+    import re
+    from . import schema
+    for stmt in schema.INDEXES:
+        m = re.match(r"CREATE UNIQUE INDEX IF NOT EXISTS (\w+) ON "
+                     + re.escape(table) + r"\s*\((.*)\)\s*$", stmt)
+        if not m or "COALESCE" not in m.group(2):
+            continue
+        cols = re.findall(r"COALESCE\((\w+)|(?<![\w(])(\w+)(?=\s*(?:,|$))",
+                          m.group(2))
+        named = {a or b for a, b in cols}
+        if set(key) <= named:
+            try:
+                from .migrate import _index_exists
+                return m.group(1) if _index_exists(m.group(1)) else None
+            except Exception:                                # noqa: BLE001
+                return None
+    return None
+
+
 def measure_duplicates(budget_s: float = _DUP_BUDGET_S) -> dict:
     """Rows a nullable unique key failed to deduplicate. SLOW; a thread only.
 
@@ -305,6 +327,19 @@ def measure_duplicates(budget_s: float = _DUP_BUDGET_S) -> dict:
         label = f"{k['table']}({', '.join(k['key'])})"
         if time.monotonic() > deadline:
             out[label] = None
+            continue
+        # A key a NULL-SAFE unique index already enforces cannot hold a
+        # copy, so it is not scanned: token_transfers' OR-of-NULLs could use
+        # no index and scanned 2M rows, 70 s holding the store's one lock
+        # (/health store_lock, 2026-10-27). Only when the store HAS the
+        # index -- it is built after the dedupe, and before it this is a
+        # real question.
+        guard = _nullsafe_guard(k["table"], k["key"])
+        if guard:
+            out[label] = {"table": k["table"], "key": k["key"],
+                          "nullable": k["nullable"], "groups": 0,
+                          "extra_rows": 0, "capped": False,
+                          "guarded_by": guard}
             continue
         where = " OR ".join(f"{c} IS NULL" for c in k["nullable"])
         try:

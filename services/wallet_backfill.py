@@ -2334,13 +2334,14 @@ def profile_pass(limit: int = PROFILE_BATCH) -> dict:
     return {"built": built, "refreshed": refreshed}
 
 
-async def describe_pass(limit: int = 400) -> int:
-    """Name and size what pages asked for, then any Solana token the store
-    references without a symbol (discovery runs, sightings, trades)."""
+async def describe_pass(limit: int = 400, *, sweep: bool = True) -> int:
+    """Name and size what pages asked for, then -- with `sweep` -- any Solana
+    token the store references without a symbol (discovery runs, sightings,
+    trades)."""
     todo = list(_describe_queue)[:limit]
     for t in todo:
         _describe_queue.discard(t)
-    if len(todo) < limit:
+    if sweep and len(todo) < limit:
         # In a thread: a DISTINCT over three tables, and the event loop
         # carries the webhook (the store-lock record).
         rows = await asyncio.to_thread(
@@ -2365,7 +2366,10 @@ async def supply_catchup(limit: int = SUPPLY_CATCHUP) -> int:
     otherwise. Bounded (ten calls at most) and skipped entirely without a
     Helius key.
     """
-    rows = engine.query(
+    # In a thread: a DISTINCT over every trade, 13 s holding the store lock
+    # at boot -- and it ran ON the event loop (/health, 2026-10-27).
+    rows = await asyncio.to_thread(
+        engine.query,
         "SELECT DISTINCT t.token FROM trades t LEFT JOIN tokens k "
         "ON k.chain=t.chain AND k.address=t.token WHERE t.chain='solana' "
         "AND (k.supply IS NULL) LIMIT ?", (int(limit),)) or []
@@ -3524,6 +3528,7 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     """
     last_sweep = 0.0
     last_describe = 0.0
+    last_describe_sweep = 0.0
     last_profile = 0.0
     last_registry = 0.0
     last_refresh = 0.0
@@ -3606,11 +3611,17 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
         # with a scan backlog the queue was never idle, so nothing had been
         # named since the bulk scans began. What a page asked for goes
         # within DESCRIBE_QUEUE_EVERY; the store sweep every DESCRIBE_EVERY.
+        # The sweep is a DISTINCT over three tables (trades among them), so
+        # a page's ask must not run it: with a page open that was every
+        # minute, not every DESCRIBE_EVERY as written (2026-10-27).
+        sweep_due = time.time() - last_describe_sweep >= DESCRIBE_EVERY
         if ((_describe_queue and time.time() - last_describe >= DESCRIBE_QUEUE_EVERY)
-                or time.time() - last_describe >= DESCRIBE_EVERY):
+                or sweep_due):
             last_describe = time.time()
+            if sweep_due:
+                last_describe_sweep = last_describe
             try:
-                if named := await describe_pass():
+                if named := await describe_pass(sweep=sweep_due):
                     print(f"[backfill] named/sized {named} tokens")
             except Exception as e:                           # noqa: BLE001
                 print("[backfill describe]", type(e).__name__, str(e)[:100])

@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.539",
+        "headline": "Opening a wallet page no longer slows the bot",
+        "fixed": [
+            "Looking up names for the tokens a page showed also kicked off a search of every trade for unnamed tokens, about once a minute while a wallet page was open. That search now runs on its own 15-minute schedule. A page's own tokens are still named within a minute.",
+        ],
+    },
+    {
         "version": "2026.09.25.538",
         "headline": "Fewer long pauses in the background",
         "fixed": [

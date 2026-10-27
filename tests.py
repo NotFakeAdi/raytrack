@@ -97110,8 +97110,9 @@ def test_owner_wins_and_losses_names_its_tokens_even_with_a_scan_backlog():
     from services import wallet_backfill as wb, wallet_terminal as wt
     worker = inspect.getsource(wb.worker)
     idle = worker.index("if not job:")
+    # CHANGED (2026-10-27): the call passes whether the store sweep is due.
     check("naming runs on its own clock, before (outside) the idle branch",
-          (0 < worker.index("await describe_pass()") < idle,
+          (0 < worker.index("await describe_pass(sweep=sweep_due)") < idle,
            "DESCRIBE_QUEUE_EVERY" in worker), (True, True))
     check("its store sweep is off the event loop",
           "await asyncio.to_thread(\n            engine.query," in
@@ -97343,6 +97344,46 @@ def test_owner_the_duplicate_audit_never_scans_a_whole_table():
             "wallet_plays p WHERE p.role = 'trader' AND p.chain = 'solana' "
             "AND p.updated_at >= ?", (0,)).fetchall())
     check("which a partial index answers", "ix_plays_trader_recent" in plan,
+          True)
+
+
+def test_owner_a_page_asking_for_names_never_runs_the_store_sweep():
+    """The slow-pages pass (2026-10-27): the naming worker ran its store
+    sweep -- a DISTINCT over discovery runs, sightings and every trade --
+    whenever a page had queued a token, so with a wallet page open it ran
+    every minute, not every DESCRIBE_EVERY. And `supply_catchup`'s DISTINCT
+    over trades (13 s held at boot) ran ON the event loop."""
+    import asyncio
+    import inspect
+    from data import engine
+    from services import wallet_backfill as wb
+    _fresh_store()
+    seen = []
+    real_q, real_name = engine.query, wb._name_tokens
+
+    def spy(sql, params=()):
+        seen.append(sql)
+        return real_q(sql, params)
+
+    async def named(chain, toks):
+        return len(toks)
+    engine.query, wb._name_tokens = spy, named
+    wb._describe_queue.clear()
+    wb._describe_queue.add("AskedTok" + "t" * 36)
+    try:
+        got = asyncio.run(wb.describe_pass(sweep=False))
+    finally:
+        engine.query, wb._name_tokens = real_q, real_name
+        wb._describe_queue.clear()
+    check("a page's ask is named without the store sweep",
+          (got, [s for s in seen if "UNION" in s]), (1, []))
+    worker = inspect.getsource(wb.worker)
+    check("the worker sweeps only on DESCRIBE_EVERY",
+          ("sweep_due = time.time() - last_describe_sweep >= DESCRIBE_EVERY"
+           in worker, "describe_pass(sweep=sweep_due)" in worker),
+          (True, True))
+    check("supply_catchup reads in a thread",
+          "await asyncio.to_thread(" in inspect.getsource(wb.supply_catchup),
           True)
 
 if __name__ == "__main__":

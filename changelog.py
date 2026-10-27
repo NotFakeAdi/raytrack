@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.544",
+        "headline": "A new Helius key is no longer shown as used up",
+        "fixed": [
+            "After you put new keys into HELIUS_API_KEYS, the status page still said \"max usage reached\" for them. A restart carried over the old keys' used-up marks by position in the list, and nothing retested a key until the keys before it ran out. A used-up mark is now tied to the key that earned it, so a replaced key starts fresh.",
+        ],
+    },
+    {
         "version": "2026.09.25.543",
         "headline": "The status page's wallet-scoring numbers no longer pause the bot",
         "fixed": [

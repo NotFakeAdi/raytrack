@@ -97502,6 +97502,53 @@ def test_owner_health_reads_scoring_progress_from_a_background_count():
           ("wallets" in (we._progress["value"] or {}),
            "wallets" in _app._wallet_scoring()), (True, True))
 
+
+def test_owner_a_replaced_helius_key_never_wears_the_old_ones_exhaustion():
+    """The owner (2026-10-27) put new keys into HELIUS_API_KEYS and /health
+    still read keys 1 and 2 "max usage reached" after the restart: the
+    restored mark named the SLOT, not the key, and the ring reaches a pool
+    key only once the keys before it run dry, so the "probe at first use"
+    never came. A stored mark now carries a one-way digest of its key, and
+    a restart drops one whose key changed. The digest is never the key."""
+    import os
+    from audit import helius_quota as HQ
+    names = ("HELIUS_API_KEY", "HELIUS_BACKFILL_API_KEY", "HELIUS_API_KEYS")
+    keep = {k: os.environ.get(k) for k in names}
+    try:
+        HQ.reset_for_tests()
+        os.environ["HELIUS_API_KEY"] = "test-alert"
+        os.environ["HELIUS_BACKFILL_API_KEY"] = "test-history"
+        os.environ["HELIUS_API_KEYS"] = "test-old-a,test-old-b,test-keep-c"
+        HQ.observe("pool1", "max usage reached", status=429)
+        HQ.observe("pool2", "max usage reached", status=429)
+        HQ.observe("pool3", "max usage reached", status=429)
+        snap = HQ.snapshot()
+        check("the stored mark carries a digest, never the key",
+              (bool(snap["pool1"].get("key_fp")),
+               any("test-old" in str(v) for v in snap.values())),
+              (True, False))
+        # The owner replaces the first two values; the third is unchanged.
+        os.environ["HELIUS_API_KEYS"] = "test-new-a,test-new-b,test-keep-c"
+        HQ.reset_for_tests()
+        got = HQ.restore(snap)
+        st = HQ.status()["keys"]
+        check("replaced keys start OK, the unchanged one keeps its mark",
+              (sorted(got), st["pool1"]["state"], st["pool2"]["state"],
+               st["pool3"]["state"]),
+              (["pool3"], HQ.OK, HQ.OK, HQ.EXHAUSTED))
+        old = {"pool1": {k: v for k, v in snap["pool1"].items()
+                         if k != "key_fp"}}
+        HQ.reset_for_tests()
+        check("a mark stored before the digest is dropped (whose key?)",
+              HQ.restore(old), [])
+    finally:
+        for k, v in keep.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        HQ.reset_for_tests()
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

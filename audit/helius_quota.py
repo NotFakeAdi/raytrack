@@ -98,6 +98,16 @@ def pool_values() -> list[str]:
     return [v for v in _split(os.environ.get(POOL_ENV) or "") if v not in named]
 
 
+def _fp(label: str) -> str | None:
+    """A one-way digest of the key behind `label` -- never the value or a
+    prefix of it -- so a stored exhaustion can tell the key was replaced."""
+    import hashlib
+    v = _value(label)
+    if not v:
+        return None
+    return hashlib.sha256(("helius:" + v).encode()).hexdigest()[:16]
+
+
 def _value(label: str) -> str:
     if label in ENV:
         return (os.environ.get(ENV[label]) or "").strip()
@@ -485,7 +495,8 @@ def _changed(snap: dict) -> None:
 
 def _snapshot_locked() -> dict:
     return {k: {"state": s["state"], "since": s["since"], "why": s["why"],
-                "calls_skipped": s["calls_skipped"], "flips": s["flips"]}
+                "calls_skipped": s["calls_skipped"], "flips": s["flips"],
+                "key_fp": _fp(k)}
             for k, s in _S.items() if s["state"] == EXHAUSTED}
 
 
@@ -509,6 +520,16 @@ def restore(snap: dict | None, now: int | None = None) -> list:
                 or row.get("state") != EXHAUSTED:
             continue
         if not _value(k):
+            continue
+        # THE MARK BELONGS TO THE KEY THAT EARNED IT (owner, 2026-10-27:
+        # new keys put in HELIUS_API_KEYS still read "max usage reached"
+        # after the restart). The ring reaches a pool key only when the keys
+        # before it run dry, so the "probe at first use" below never came,
+        # and a replaced key wore its predecessor's exhaustion. A mark from
+        # before the digest (no `key_fp`) cannot say which key earned it and
+        # is dropped too: a key still used up trips again on its first call
+        # (at worst one repeated notice), where a kept mark hid a new key.
+        if row.get("key_fp") != _fp(k):
             continue
         with _LOCK:
             _st(k).update(state=EXHAUSTED, since=int(row.get("since") or t),

@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.542",
+        "headline": "The last long pause in table counting is gone",
+        "fixed": [
+            "Before counting a big table, the bot looked up the table's first and last row in a single query. That one query read the entire trades table and paused the store for about 25 seconds. It is now two quick lookups.",
+        ],
+    },
+    {
         "version": "2026.09.25.541",
         "headline": "Counting big tables no longer pauses the bot",
         "fixed": [

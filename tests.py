@@ -97448,19 +97448,33 @@ def test_owner_a_big_table_is_counted_a_range_at_a_time():
     def spy(sql, params=(), default=None):
         seen.append(sql)
         return real(sql, params, default)
+    real_one = engine.one
+
+    def spy_one(sql, params=()):
+        seen.append(sql)
+        return real_one(sql, params)
     keep = store.COUNT_STEP_ROWS
     store.COUNT_STEP_ROWS = 5
-    engine.scalar = spy
+    engine.scalar, engine.one = spy, spy_one
     try:
         n = store.count_rows("funding_edges")
     finally:
-        engine.scalar, store.COUNT_STEP_ROWS = real, keep
+        engine.scalar, engine.one = real, real_one
+        store.COUNT_STEP_ROWS = keep
     whole = real("SELECT COUNT(*) AS n FROM funding_edges")
     check("the stepped count equals the whole count", n, whole)
     check("in ranges, never one statement over the table",
           (len([s for s in seen if "id >= ?" in s]) >= 5,
-           any(s.strip().endswith("FROM funding_edges") for s in seen)),
+           any("COUNT(*)" in s and s.strip().endswith("FROM funding_edges")
+               for s in seen)),
           (True, False))
+    with engine._lock:
+        plans = [" ".join(str(r[3]) for r in engine.connect().execute(
+            "EXPLAIN QUERY PLAN " + s).fetchall()) for s in seen
+            if "MIN(id)" in s or "MAX(id)" in s]
+    # .541 live: MIN and MAX in ONE statement scanned 1.86M trades (24.5 s).
+    check("its ends are two keyed reads, never a scan",
+          (len(plans), any("SCAN" in p for p in plans)), (2, False))
     check("and the store's intel and audit counts both use it",
           [s.count("count_rows(") for s in (
               __import__("inspect").getsource(store._intel_counts),

@@ -132,10 +132,13 @@ def count_rows(table: str) -> int | None:
     if not re.search(r"^\s*id\s+PK_", ddl, re.M):
         return engine.scalar(f"SELECT COUNT(*) AS n FROM {table}",
                              default=None)
-    ends = engine.one(f"SELECT MIN(id) AS lo, MAX(id) AS hi FROM {table}")
-    if ends is None:
+    # TWO statements: SQLite answers a lone MIN or MAX from the key, but
+    # MIN and MAX together is a scan of the table -- 24.5 s on trades (.541).
+    lo_row = engine.one(f"SELECT MIN(id) AS v FROM {table}")
+    hi_row = engine.one(f"SELECT MAX(id) AS v FROM {table}")
+    if lo_row is None or hi_row is None:
         return None
-    lo, hi = ends.get("lo"), ends.get("hi")
+    lo, hi = lo_row.get("v"), hi_row.get("v")
     if lo is None:
         return 0
     total, at = 0, int(lo)

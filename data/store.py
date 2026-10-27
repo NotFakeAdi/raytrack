@@ -124,12 +124,19 @@ def measure_tables(top: int = 14) -> dict:
     from . import schema
     names = [n for n in schema.TABLES if n.replace("_", "").isalnum()]
     counts: dict = {}
-    try:
-        union = " UNION ALL ".join(
-            f"SELECT '{n}' AS t, COUNT(*) AS n FROM {n}" for n in names)
-        for row in engine.query(union) or []:
-            counts[row["t"]] = row["n"]
-    except Exception:
+    # ONE COUNT PER STATEMENT, a breath between. It was one UNION ALL over
+    # every table: 26.5 s holding the store's one lock at boot (/health
+    # store_lock, 2026-10-27), with every page and webhook waiting. Apart,
+    # each hold is one table's count, and the loop gets the lock between.
+    for n in names:
+        try:
+            counts[n] = engine.scalar(f"SELECT COUNT(*) AS n FROM {n}",
+                                      default=None)
+        except Exception:                                    # noqa: BLE001
+            counts[n] = None      # unread, never empty
+        time.sleep(0.05)
+    counts = {k: v for k, v in counts.items() if v is not None}
+    if not counts:
         return _BIG["rows"]
     ranked = sorted(((v or 0, k) for k, v in counts.items()), reverse=True)
     _BIG["rows"] = {k: v for v, k in ranked[:top] if v}

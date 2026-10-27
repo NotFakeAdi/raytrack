@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.536",
+        "headline": "The site stays responsive right after a restart",
+        "fixed": [
+            "For about half a minute after every restart, the daily storage check counted every table in one go, and the whole site waited for it. It now counts one table at a time, so pages keep loading while it runs.",
+        ],
+    },
+    {
         "version": "2026.09.25.535",
         "headline": "All wallets opens straight away",
         "fixed": [

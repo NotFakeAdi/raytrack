@@ -97229,6 +97229,37 @@ def test_owner_all_wallets_serves_its_last_list_while_it_rebuilds():
           [r["wallet"] for r in cold["rows"]], [])
     wd._DISCOVERED_CACHE.clear()
 
+
+def test_owner_the_storage_audit_counts_one_table_per_hold():
+    """The boot after .534 (2026-10-27, while the owner reported slow
+    pages): /health store_lock showed `measure_tables` holding the store's
+    one lock 26.5 s -- a single UNION ALL counting every table. Each table
+    is its own statement now, and one table that will not count is unread,
+    never empty, and never blanks the others."""
+    from data import engine, store, schema
+    _fresh_store()
+    seen = []
+    real = engine.scalar
+
+    def spy(sql, params=(), default=None):
+        seen.append(sql)
+        if "FROM wallet_roster" in sql and "COUNT" in sql:
+            raise RuntimeError("refused")
+        return real(sql, params, default)
+    engine.scalar = spy
+    keep_sleep = store.time.sleep
+    store.time.sleep = lambda s: None
+    try:
+        store.measure_tables()
+    finally:
+        engine.scalar, store.time.sleep = real, keep_sleep
+    counts = [s for s in seen if "COUNT(*)" in s]
+    check("one COUNT per table, never a UNION",
+          (len(counts) >= len(schema.TABLES) - 2,
+           any("UNION" in s for s in seen)), (True, False))
+    check("a table that would not count is not listed as empty",
+          "wallet_roster" in store._BIG.get("empty", []), False)
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

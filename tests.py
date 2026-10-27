@@ -97621,6 +97621,65 @@ def test_owner_the_wallet_reader_reads_several_helius_wallets_at_once():
             else:
                 os.environ[k] = v
 
+
+@_restores_admin_env
+def test_owner_a_new_good_wallet_says_new_until_it_is_opened():
+    """The owner (2026-10-27): "add something as "new" on newly added
+    wallets and it should last until those wallets have been opened and
+    checked. after that auto removal of new thing". A roster member carries
+    `opened_at` (NULL = new); the wallet page posts `roster/opened` when it
+    opens, which clears it once; Good wallets counts what is still new and
+    can mark them all seen. Members from before the column are seeded as
+    seen except the newest day's."""
+    import inspect
+    import time as _t
+    from data import engine, migrate, repo
+    from services import wallet_overview as wo
+    client, H = _admin_client("roster-opened.db")
+    now = int(_t.time())
+    a, b = "NewGoodA" + "a" * 36, "NewGoodB" + "b" * 36
+    repo.roster_join("solana", a, now - 60, "CONSISTENT", "qa")
+    repo.roster_join("solana", b, now - 30, "CONSISTENT", "qa")
+    r = client.get("/admin/api/wallets/roster", headers=H).json()
+    check("both members start new", r.get("unopened"), 2)
+    got = client.post(f"/admin/api/wallets/solana/{a}/roster/opened",
+                      headers=H).json()
+    again = client.post(f"/admin/api/wallets/solana/{a}/roster/opened",
+                        headers=H).json()
+    other = client.post("/admin/api/wallets/solana/" + "NotMember" + "n" * 35
+                        + "/roster/opened", headers=H).json()
+    check("opening clears it once; a second open or a non-member changes "
+          "nothing", (got.get("changed"), again.get("changed"),
+                       other.get("changed")), (1, 0, 0))
+    r = client.get("/admin/api/wallets/roster", headers=H).json()
+    check("one is still new", r.get("unopened"), 1)
+    done = client.post("/admin/api/wallets/roster/opened-all",
+                       headers=H).json()
+    r = client.get("/admin/api/wallets/roster", headers=H).json()
+    check("Mark all as seen clears the rest", (done.get("changed"),
+          r.get("unopened")), (1, 0))
+    check("the Good list's rows carry opened_at",
+          "r.opened_at AS opened_at" in inspect.getsource(wo.members), True)
+
+    # The one-time seed: older than the newest member's day = seen.
+    engine.execute("UPDATE wallet_roster SET opened_at=NULL", write=True)
+    engine.execute("UPDATE wallet_roster SET entered_at=? WHERE wallet=?",
+                   (now - 3 * 86400, a), write=True)
+    seed = dict(migrate.DATA_BACKFILLS)["roster_opened_seed_v1"]
+    engine.execute(seed, write=True)
+    rows = {x["wallet"]: x["opened_at"] for x in engine.query(
+        "SELECT wallet, opened_at FROM wallet_roster")}
+    check("the seed marks the older member seen and keeps the newest new",
+          (rows[a] is not None, rows[b]), (True, None))
+
+    src = lambda p: open(p, encoding="utf-8").read()
+    check("the wallet page posts opened; Good wallets offers Mark all as seen",
+          ("/roster/opened`" in src("dashboard/web/src/pages/WalletDetail.tsx"),
+           "/wallets/roster/opened-all" in src(
+               "dashboard/web/src/pages/GoodWallets.tsx"),
+           "is-new" in src("dashboard/web/src/components/WalletSetTable.tsx")),
+          (True, True, True))
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

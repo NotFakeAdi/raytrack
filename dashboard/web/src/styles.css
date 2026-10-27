@@ -5465,6 +5465,17 @@ table.row-cards tbody tr:focus-within > td,
 .gw-list[data-mode="wide"] .gw-row.open { background: var(--hover); }
 .gw-list[data-mode="wide"] .gw-group-title { margin: var(--sp-4) 0 var(--sp-1); }
 
+/* NEW GOOD WALLETS (owner, 2026-10-27): a member not opened since it
+   joined. A soft accent fill and an inset bar on the leading edge -- an
+   inset shadow, so no row moves -- in every list mode; hover and an open
+   row keep their own fill. Cleared by opening the wallet. */
+.gw-list .gw-rows > .gw-row.is-new:not(:hover):not(.open) { background: var(--accent-soft); }
+.gw-list .gw-rows > .gw-row.is-new { box-shadow: inset 3px 0 0 var(--accent); }
+.gw-new { display: inline-flex; align-items: center; padding: 1px 7px;
+  border: 1px solid var(--accent-line); border-radius: var(--r-pill);
+  color: var(--accent); font-size: var(--fs-xs); font-weight: var(--fw-semibold);
+  line-height: var(--lh-tight); letter-spacing: 0.02em; }
+
 /* IDENTITY MARKS ARE ROUND (every reference draws an asset or a person as a
    circle; a rounded square read as a button). */
 .gw-avatar, .gw-avatar.sm, .dw-mark, .wd-avatar { border-radius: 50%; }

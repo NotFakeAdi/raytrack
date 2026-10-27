@@ -2199,6 +2199,9 @@ CREATE TABLE IF NOT EXISTS wallet_roster (
   lapsed_label  TEXT_,
   lapsed_why    TEXT_,
   lapsed_basis  TEXT_,
+  -- When the owner first opened its wallet page since it joined: NULL is
+  -- "new" on Good wallets (owner, 2026-10-27). A re-join is a new row.
+  opened_at     INT_,
   PRIMARY KEY (chain, wallet)
 )"""
 

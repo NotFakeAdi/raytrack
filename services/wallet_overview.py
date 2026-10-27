@@ -850,7 +850,8 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     # word and its own reason -- the words the Home-group card printed, not
     # a re-derivation.
     rcols = (", r.entered_at AS good_since, r.reason AS good_why, "
-             "r.label AS good_label, r.wallet AS roster_wallet"
+             "r.label AS good_label, r.wallet AS roster_wallet, "
+             "r.opened_at AS opened_at"
              + "".join(f", r.{c} AS {c}" for c in _wr.LAPSE_COLS)
              ) if good else ""
     rjoin = (" LEFT JOIN wallet_roster r ON r.chain = v.chain "

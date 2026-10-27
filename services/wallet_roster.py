@@ -1050,6 +1050,43 @@ def lapsed_count(chain: str | None = None) -> int | None:
 
 
 @safe(None)
+def opened(chain: str, wallet: str, *, now: int | None = None) -> dict:
+    """The owner opened a good wallet's page: its "New" badge on Good
+    wallets goes (owner, 2026-10-27: "it should last until those wallets
+    have been opened and checked. after that auto removal"). The ONE
+    implementation the wallet page's call reaches. `changed` is 1 on the
+    first open, 0 when not a member or already opened."""
+    from data import repo
+    ch = (chain or "").strip().lower()
+    addr = norm_address(ch, wallet)
+    if not ch or not addr or not _known_chain(ch):
+        return {"ok": False, "reason": "unknown chain or address"}
+    got = repo.roster_opened(ch, addr, int(now or _now()))
+    if got is None:
+        return dict(_STORE_DOWN)
+    return {"ok": True, "changed": int(got)}
+
+
+def all_opened(chain: str | None = None, *, now: int | None = None) -> dict:
+    """"Mark all as seen" on Good wallets: every member still new."""
+    from data import repo
+    ch = (chain or "").strip().lower() or None
+    if ch and not _known_chain(ch):
+        return {"ok": False, "reason": "unknown chain"}
+    got = repo.roster_all_opened(int(now or _now()), ch)
+    if got is None:
+        return dict(_STORE_DOWN)
+    return {"ok": True, "changed": int(got)}
+
+
+def unopened_count(chain: str | None = None) -> int | None:
+    """Members never opened since they joined -- the page's "N new". None
+    when the store did not answer, never 0."""
+    from data import repo
+    got = repo.roster_unopened((chain or "").strip().lower() or None)
+    return None if got is None else int(got)
+
+
 def good_count(chain: str | None = None) -> int | None:
     if chain:
         return int(engine.scalar("SELECT COUNT(*) AS n FROM wallet_roster "

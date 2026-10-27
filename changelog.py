@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.546",
+        "headline": "New good wallets are marked New until you open them",
+        "added": [
+            "Good wallets: a wallet that joined since you last looked has a blue New badge and a highlighted row. Opening the wallet clears it, everywhere and on every device. The Good wallets figure counts how many are new, and Mark all as seen clears them in one press. Members from before today count as already seen; the last day's joiners start as new.",
+        ],
+    },
+    {
         "version": "2026.09.25.545",
         "headline": "Wallets are checked three at a time",
         "fixed": [

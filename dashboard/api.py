@@ -2874,6 +2874,8 @@ def wallets_roster(chain: str | None = None,
     out["baseline_older"] = b.get("older")
     out["baseline_built_at"] = b.get("built_at")
     out["good"] = _wr.good_count(ch)
+    # "N new": members the owner has not opened since they joined.
+    out["unopened"] = _wr.unopened_count(ch)
     # "M not tracked yet" in the tab's header, from the list's own reader
     # under its own filter, so the header and "Not tracked yet" agree. A
     # failed read is None ("could not be read"), never 0.
@@ -2969,6 +2971,39 @@ async def wallet_roster_restore(chain: str, address: str, request: Request,
     got = await _asyncio.to_thread(_wr.restore, chain, address, by="dashboard",
                                    note=note)
     return _roster_answer(got, chain, address, "not added back")
+
+
+# "NEW" on Good wallets (owner, 2026-10-27): a member stays new until its
+# wallet page is opened. The wallet page posts `opened` on load (a POST:
+# a dashboard GET never writes); "Mark all as seen" posts `opened-all`.
+# Both are the roster service's (`wallet_roster.opened` / `all_opened`).
+
+@router.post("/wallets/{chain}/{address}/roster/opened")
+async def wallet_roster_opened(chain: str, address: str,
+                               authorization: str | None = Header(default=None)):
+    """The wallet page was opened: a good wallet stops being "new"."""
+    import asyncio as _asyncio
+    _auth(authorization)
+    from services import wallet_roster as _wr
+    got = await _asyncio.to_thread(_wr.opened, chain, address)
+    if not got.get("ok"):
+        raise HTTPException(503 if got.get("unavailable") else 400,
+                            got.get("reason") or "not marked")
+    return got
+
+
+@router.post("/wallets/roster/opened-all")
+async def wallet_roster_opened_all(chain: str | None = None,
+                                   authorization: str | None = Header(default=None)):
+    """Mark every new good wallet as seen."""
+    import asyncio as _asyncio
+    _auth(authorization)
+    from services import wallet_roster as _wr
+    got = await _asyncio.to_thread(_wr.all_opened, chain)
+    if not got.get("ok"):
+        raise HTTPException(503 if got.get("unavailable") else 400,
+                            got.get("reason") or "not marked")
+    return got
 
 
 # ---- wallet check ----

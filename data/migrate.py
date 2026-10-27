@@ -237,6 +237,9 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallet_roster_manual", "ADD COLUMN lapsed_label TEXT_"),
     ("wallet_roster_manual", "ADD COLUMN lapsed_why TEXT_"),
     ("wallet_roster_manual", "ADD COLUMN lapsed_basis TEXT_"),
+    # "New" on Good wallets until the owner opens the wallet (2026-10-27).
+    # Seeded ONCE (DATA_BACKFILLS) for members older than the newest day.
+    ("wallet_roster", "ADD COLUMN opened_at INT_"),
 
     # ---- metrics ---- entry quality per buy (section 14), persistence
     # (17), exit efficiency, and the aggregate's version; see the schema.
@@ -334,6 +337,16 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
 # overwrite a measurement is not, which is why every one of these carries
 # `WHERE <col> IS NULL`.
 DATA_BACKFILLS: list[tuple[str, str]] = [
+    # `opened_at` on wallet_roster: nobody knows which members the owner
+    # already opened before the column, and 56 "new" rows would be no
+    # signal at all. Members that joined more than a day before the newest
+    # one count as seen; the newest day's stay new. Relative to the roster's
+    # own newest row, not the clock: portable, and a store restored from a
+    # backup keeps its last day new.
+    ("roster_opened_seed_v1",
+     "UPDATE wallet_roster SET opened_at = entered_at WHERE opened_at IS "
+     "NULL AND entered_at < (SELECT MAX(entered_at) - 86400 FROM "
+     "wallet_roster)"),
     # `is_fresh` on wallet_observations. The `fresh` ranking tested
     # `alert_type LIKE '%fresh%' OR labels LIKE '%fresh%'` -- a
     # leading-wildcard over a JSON blob, which no index can answer, on a

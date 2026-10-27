@@ -49,6 +49,7 @@
 // wallets you removed. The roster read's ONE live pill is on the changes
 // it lists; the list's is on the list.
 
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { RosterButton } from "../components/RosterAction";
 import { Segmented } from "../components/Segmented";
@@ -58,7 +59,9 @@ import { type CheckStatus } from "../components/WalletCheck";
 import WalletSetTable, { type SetPayload, WalletAvatar } from "../components/WalletSetTable";
 import { PageHeader } from "../components/PageHeader";
 import { HBars } from "../lib/charts";
-import { REFRESH, type Live, useLive } from "../lib/refresh";
+import { api } from "../lib/api";
+import { REFRESH, type Live, useLive, useRefresh } from "../lib/refresh";
+import { toast } from "../lib/toast";
 import { Badge, Body, Chain, Panel, StaleNote, WalletLink, ago, num } from "../lib/ui";
 import { useUrlState } from "../lib/urlstate";
 
@@ -114,6 +117,9 @@ interface Roster {
   baseline_built_at?: number | null;
   /** Good wallets nobody tracks yet; null when it could not be read. */
   not_tracked?: number | null;
+  /** Members never opened since they joined -- "New" on their rows; null
+   *  when it could not be read. */
+  unopened?: number | null;
   last_digest_at: number | null;
   interval_min: number;
   events: RosterEvent[];
@@ -131,6 +137,35 @@ const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLo
 
 /** The rule, once, in the words `wallet_roster.judge` decides it by. */
 const RULE = "A wallet joins when it is a consistent or proven trader, a proven lifetime, or a consistent lifetime gone quiet or dormant — not marked poor, do-not-follow or not a trader, however it was found. Once on, it stays: a record that no longer meets the rule is a warning, and only you remove a wallet.";
+
+/** "Mark all as seen" (owner, 2026-10-27): clears every "New" badge in the
+ *  chain the page shows, for a list too long to open one by one. Drawn only
+ *  while something is new. */
+function MarkAllSeen({ live, chain }: { live: Live<Roster>; chain: string }) {
+  const { refreshNow } = useRefresh();
+  const [busy, setBusy] = useState(false);
+  const n = live.data?.unopened;
+  if (!n) return null;
+  const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
+  return (
+    <button type="button" className="ghost" disabled={busy}
+            title="Clear the New badge from every good wallet you have not opened yet"
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await api.post(`/wallets/roster/opened-all${q}`, {});
+                toast.ok(`${num(n)} new wallet${n === 1 ? "" : "s"} marked as seen`);
+                refreshNow();
+              } catch (e) {
+                toast.err(`Could not mark them as seen: ${(e as Error).message}`);
+              } finally {
+                setBusy(false);
+              }
+            }}>
+      Mark {num(n)} new as seen
+    </button>
+  );
+}
 
 /** The middle of a sorted list: half the measured wallets win more often. */
 function median(xs: number[]): number | null {
@@ -198,11 +233,13 @@ function RosterFigures({ live, list, horizon }: {
   const H = horizon.toUpperCase();
   const loading = !d;
   const g = list?.grouped ? list.groups : null;
-  const groupsLine = g
+  const groupsLine = [g
     ? [g.top_traders ? `${num(g.top_traders)} top traders` : "",
        g.holders ? `${num(g.holders)} holders` : "",
        g.other ? `${num(g.other)} other` : ""].filter(Boolean).join(" · ")
-    : "on the roster until you remove them";
+    : "on the roster until you remove them",
+    // Members not opened since they joined: "New" on their rows.
+    d?.unopened ? `${num(d.unopened)} new` : ""].filter(Boolean).join(" · ");
   const rows = list?.rows ?? [];
   const recs = rows.map((r) => r.records?.[horizon] ?? (list?.horizon === horizon ? r.record : null));
   const rates = recs.filter((x) => x?.state === "measured" && x.win_rate != null).map((x) => x!.win_rate!);
@@ -434,12 +471,15 @@ export default function GoodWallets() {
         purpose="Wallets that pass RayTrack's one rule: consistent or proven traders, removed only by you."
         note={RULE}
         actions={
-          // A real (secondary) button, not a ghost: the page's one way
-          // out read as a bare link (the wallet-pages QA, L5).
-          <Link className="button-link" to="/admin/worth-watching"
-                title="The promising wallets that are not good yet">
-            Worth watching →
-          </Link>
+          <>
+            <MarkAllSeen live={roster} chain={chain} />
+            {/* A real (secondary) button, not a ghost: the page's one way
+                out read as a bare link (the wallet-pages QA, L5). */}
+            <Link className="button-link" to="/admin/worth-watching"
+                  title="The promising wallets that are not good yet">
+              Worth watching →
+            </Link>
+          </>
         }
       />
       <StaleNote reads={[{ what: "the good-wallet roster", ...roster }]} />

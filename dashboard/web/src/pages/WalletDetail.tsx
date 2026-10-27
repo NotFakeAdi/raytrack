@@ -478,6 +478,17 @@ export default function WalletDetail() {
       .then(() => window.setTimeout(() => d.reload(), 20000))
       .catch(() => undefined);
   }, [bfState, chain, address, asked, d]);
+  // OPENED (owner, 2026-10-27: "new" on a good wallet "should last until
+  // those wallets have been opened and checked. after that auto removal").
+  // A POST, once per wallet per visit: a GET never writes. The server
+  // changes nothing for a wallet off the roster or opened before.
+  const openedKey = useRef("");
+  useEffect(() => {
+    const key = `${chain}:${address}`;
+    if (!chain || !address || openedKey.current === key) return;
+    openedKey.current = key;
+    api.post(`/wallets/${chain}/${address}/roster/opened`, {}).catch(() => undefined);
+  }, [chain, address]);
   const track = useLive<Tracking>(`/intel/wallets/${chain}/${address}/tracking`,
                                   { interval: 60 });
   // RECENT CHECKUP (owner, 2026-10-14, section 9). Read once -- it changes

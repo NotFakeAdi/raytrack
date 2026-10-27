@@ -1810,6 +1810,39 @@ def roster_meets(chain: str, wallet: str, ts: int, label, reason) -> None:
         "AND lapsed_at IS NOT NULL", (int(ts), chain, wallet), write=True)
 
 
+@safe(None)
+def roster_opened(chain: str, wallet: str, ts: int) -> int | None:
+    """The owner opened a good wallet's page: it is no longer "new" on
+    Good wallets. Only the first open counts; 0 when it is not a member or
+    was opened before. None when the store did not answer."""
+    return engine.affected(
+        "UPDATE wallet_roster SET opened_at=? WHERE chain=? AND wallet=? "
+        "AND opened_at IS NULL", (int(ts), chain, wallet))
+
+
+@safe(None)
+def roster_all_opened(ts: int, chain: str | None = None) -> int | None:
+    """"Mark all as seen": every new member, of one chain or all."""
+    if chain:
+        return engine.affected(
+            "UPDATE wallet_roster SET opened_at=? WHERE opened_at IS NULL "
+            "AND chain=?", (int(ts), chain))
+    return engine.affected(
+        "UPDATE wallet_roster SET opened_at=? WHERE opened_at IS NULL",
+        (int(ts),))
+
+
+@safe(None)
+def roster_unopened(chain: str | None = None) -> int | None:
+    """How many members are still "new" (never opened since joining)."""
+    if chain:
+        return engine.scalar(
+            "SELECT COUNT(*) AS n FROM wallet_roster WHERE opened_at IS NULL "
+            "AND chain=?", (chain,), default=0)
+    return engine.scalar("SELECT COUNT(*) AS n FROM wallet_roster WHERE "
+                         "opened_at IS NULL", default=0)
+
+
 @safe(0)
 def roster_lapse(chain: str, wallet: str, ts: int, label, why) -> int:
     """A member whose verdict no longer meets the rule KEEPS its row (master

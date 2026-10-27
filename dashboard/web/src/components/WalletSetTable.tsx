@@ -139,6 +139,9 @@ export interface SetRow {
   good_since?: number | null;
   good_why?: string | null;
   good_label?: string | null;
+  /** GOOD: when the owner first opened the wallet since it joined; null =
+   *  NEW (badged until opened). Absent from an older server: never new. */
+  opened_at?: number | null;
   tracked?: boolean | null;
   // GOOD / WATCH: which tier the row is in, and why (the roster's reason,
   // or the verdict's evidence and realised P&L).
@@ -305,6 +308,11 @@ const GOOD_TRACKS: Record<string, [number, number?]> = {
   quality: [112], confidence: [112], follow: [100], worth: [100],
   good_since: [92], first_tx: [92], observations: [72], actions: [192],
 };
+/** A good wallet the owner has not opened since it joined (owner,
+ *  2026-10-27): `opened_at` sent and null. Absent (an older server, or not
+ *  a roster row) is never new. */
+export const isNewGood = (r: SetRow) => "opened_at" in r && r.opened_at == null;
+
 /** The chevron's track, the gap between tracks and the row's own side room
  *  (`.gw-row` in styles.css, which these mirror). */
 const CHEV_W = 30;
@@ -463,7 +471,7 @@ function GoodList({ p, columns, all, mode, sort, onSort, detail, empty }: {
               const isOpen = open.has(k);
               const id = `gw-more-${r.chain}-${r.wallet}`;
               return (
-                <li key={k} className={`gw-row${isOpen ? " open" : ""}`}
+                <li key={k} className={`gw-row${isOpen ? " open" : ""}${isNewGood(r) ? " is-new" : ""}`}
                     // The row opens its detail. A press on a link, a button
                     // or a field belongs to that control, and a press inside
                     // a PORTALLED dialog (Track, Remove) bubbles here through
@@ -745,6 +753,9 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
           <span className="gw-ident-text">
             <WalletLink chain={r.chain} address={r.wallet} from={from} />
             <span className="gw-ident-sub">
+              {isNewGood(r) && (
+                <span className="gw-new" title="Joined Good wallets and not opened yet. Opening the wallet clears it.">New</span>
+              )}
               <Chain chain={r.chain} />
               {/* Found both ways: listed once, under Top traders. */}
               {r.also_holder && <Badge tone="info" title="A holder scan also kept it as a notable holder">also a holder</Badge>}

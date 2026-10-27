@@ -97179,6 +97179,56 @@ def test_owner_all_wallets_never_holds_the_store_for_its_transfers():
           (late["skipped"], c in ops.assignments("solana", [a, b, c])),
           (False, True))
 
+
+def test_owner_all_wallets_serves_its_last_list_while_it_rebuilds():
+    """The owner (2026-10-27): All wallets "load very slow". Its list is
+    rebuilt from a dozen chunked aggregates over every found wallet, and
+    after the 30 s cache every poll waited for the whole rebuild. Now a
+    list under _DISCOVERED_STALE_S is served at once and ONE thread
+    rebuilds it behind the page; only a cold cache waits."""
+    import time as _t
+    from services import wallet_discovery as wd
+    _fresh_store()
+    wd._DISCOVERED_CACHE.clear()
+    old = [{"chain": "solana", "wallet": "Stale" + "s" * 39,
+            "found_as": "holder", "verdict_state": "NOT_JUDGED"}]
+    ck = ("", "recent")
+    wd._DISCOVERED_CACHE[ck] = (_t.time() - 120, old)
+    built = []
+    keep = wd._rebuild_behind
+    wd._rebuild_behind = lambda k: built.append(k) or True
+    try:
+        got = wd.discovered_wallets(limit=10)
+    finally:
+        wd._rebuild_behind = keep
+    check("a two-minute-old list is served at once, and a rebuild asked",
+          ([r["wallet"] for r in got["rows"]]
+           == [old[0]["wallet"]], built), (True, [ck]))
+    real, calls = wd.discovered_wallets, []
+
+    def slow(**kw):
+        calls.append(kw)
+        _t.sleep(0.2)
+        return real(**kw)
+    wd.discovered_wallets = slow
+    try:
+        check("the real rebuild starts once however many polls ask",
+              (wd._rebuild_behind(ck), wd._rebuild_behind(ck)), (True, True))
+        for _ in range(100):
+            if ck not in wd._REBUILDING:
+                break
+            _t.sleep(0.05)
+    finally:
+        wd.discovered_wallets = real
+    check("and it built past the cache, once",
+          ([c.get("_fresh") for c in calls], ck in wd._REBUILDING),
+          ([True], False))
+    wd._DISCOVERED_CACHE[ck] = (_t.time() - wd._DISCOVERED_STALE_S - 1, old)
+    cold = wd.discovered_wallets(limit=10)
+    check("a list past the stale bound is rebuilt inline, never served",
+          [r["wallet"] for r in cold["rows"]], [])
+    wd._DISCOVERED_CACHE.clear()
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

@@ -2289,7 +2289,8 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
                        limit: int = 50, offset: int = 0,
                        found_as: str | None = "all",
                        verdict: str | None = "all",
-                       group: str | None = "all") -> dict:
+                       group: str | None = "all",
+                       _fresh: bool = False) -> dict:
     """Every wallet Discovery has found, once each: the TOP holders its
     scans kept (latest run) and -- since .399 -- the top 30 traders of every
     token a /scan or Discovery run had walked, ONE row per wallet with
@@ -2339,8 +2340,15 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     # seconds late; the alternative was rebuilding the same list for a
     # pager click.
     ck = (chain or "", order or "recent")
-    hit = _DISCOVERED_CACHE.get(ck)
-    if hit and time.time() - hit[0] < _DISCOVERED_TTL:
+    hit = None if _fresh else _DISCOVERED_CACHE.get(ck)
+    age = time.time() - hit[0] if hit else None
+    # STALE WHILE IT REBUILDS (owner, 2026-10-27: All wallets sat on its
+    # skeleton). The build is a dozen chunked aggregates over every found
+    # wallet, and each poll after the 30 s went through all of it with
+    # the viewer waiting. A list under `_DISCOVERED_STALE_S` is served at
+    # once while ONE thread rebuilds it; only a cold cache waits.
+    if hit and (age < _DISCOVERED_TTL or (
+            age < _DISCOVERED_STALE_S and _rebuild_behind(ck))):
         return {**_discovered_page(hit[1], fa, limit, offset, vf, gf),
                 "chains": _discovered_chains()}
 
@@ -2580,7 +2588,7 @@ def _discovered_chains() -> list | None:
     unknown, so the strip hides nothing and keeps the last answer."""
     now = time.time()
     for (c, _o), (at, rows) in list(_DISCOVERED_CACHE.items()):
-        if c == "" and now - at < _DISCOVERED_TTL:
+        if c == "" and now - at < _DISCOVERED_STALE_S:
             return sorted({r["chain"] for r in rows if r.get("chain")})
     return None
 
@@ -2759,6 +2767,39 @@ def _attach_found_from(rows: list) -> None:
 # The ordered list, per (chain, order). See `discovered_wallets`.
 _DISCOVERED_CACHE: dict = {}
 _DISCOVERED_TTL = 30.0
+# How old a list may be served while a rebuild runs behind it.
+_DISCOVERED_STALE_S = 600.0
+_REBUILDING: set = set()
+_REBUILD_LOCK = __import__("threading").Lock()
+
+
+def _rebuild_behind(ck: tuple) -> bool:
+    """Start ONE background rebuild of (chain, order); True when one is
+    running for it now. A thread that cannot start answers False, and the
+    caller builds inline as before."""
+    import threading
+    with _REBUILD_LOCK:
+        if ck in _REBUILDING:
+            return True
+        _REBUILDING.add(ck)
+
+    def run():
+        try:
+            discovered_wallets(chain=ck[0] or None, order=ck[1], limit=1,
+                               _fresh=True)
+        except Exception as e:                               # noqa: BLE001
+            print("[discovery] list rebuild", type(e).__name__, str(e)[:100])
+        finally:
+            with _REBUILD_LOCK:
+                _REBUILDING.discard(ck)
+    try:
+        threading.Thread(target=run, name="all-wallets-rebuild",
+                         daemon=True).start()
+        return True
+    except Exception:                                        # noqa: BLE001
+        with _REBUILD_LOCK:
+            _REBUILDING.discard(ck)
+        return False
 
 
 #: A top-traders walk's run row (`top_traders.RUN_SOURCE`). Spelled here so

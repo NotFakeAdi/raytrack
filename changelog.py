@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.535",
+        "headline": "All wallets opens straight away",
+        "fixed": [
+            "All wallets rebuilt its whole list every 30 seconds while you waited. It now shows the last list immediately and refreshes it in the background, so only the first load after a restart waits for the full build.",
+        ],
+    },
+    {
         "version": "2026.09.25.534",
         "headline": "All wallets and other heavy pages load faster",
         "fixed": [

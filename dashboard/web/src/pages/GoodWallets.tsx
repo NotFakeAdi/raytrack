@@ -206,6 +206,8 @@ function WinRateChart({ rows, recs, H }: {
       label: r.nickname || `${r.wallet.slice(0, 4)}…${r.wallet.slice(-4)}`,
       value: rec!.win_rate!,
       hint: rec!.graded != null ? `${rec!.winning ?? "?"} of ${rec!.graded}` : undefined,
+      // A bar opens its wallet (owner, 2026-10-27), as the row's name does.
+      href: `/admin/wallets/${r.chain}/${r.wallet}?from=${encodeURIComponent("Good wallets")}`,
     }));
   if (bars.length < 2) return null;
   return (

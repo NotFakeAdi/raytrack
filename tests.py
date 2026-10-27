@@ -97703,6 +97703,26 @@ def test_owner_an_opened_good_wallet_stops_being_new_and_quiet_ones_show_lifetim
           ('x["record_all"] = e.get("all")' in inspect.getsource(wo._attach_records),
            "`Lifetime ${life.toFixed(0)}%`" in wst), (True, True))
 
+
+def test_owner_a_good_wallets_win_rate_bar_opens_its_wallet():
+    """The owner (2026-10-27), of Good wallets' Win rate by wallet chart:
+    "These wallets should be clickable. When I click on the wallet. It
+    opens the detailed page." `HBars` takes an `href` per row and draws the
+    whole row as a router link; the Good page hands each bar its wallet's
+    page, as the row's name does."""
+    src = lambda p: open(p, encoding="utf-8").read()
+    charts = src("dashboard/web/src/lib/charts.tsx")
+    page = src("dashboard/web/src/pages/GoodWallets.tsx")
+    css = src("dashboard/web/src/styles.css")
+    check("a bar with an href is a link, the whole row its target",
+          ('<Link className="hbar-row hbar-link"' in charts,
+           "to={r.href}" in charts), (True, True))
+    check("each Good wallets bar links to its wallet page",
+          "href: `/admin/wallets/${r.chain}/${r.wallet}?from=" in page, True)
+    check("the link has its own rule (no underline, a hover cue)",
+          (".hbar-link {" in css, ".hbar-link:is(:hover, :focus-visible)" in css),
+          (True, True))
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

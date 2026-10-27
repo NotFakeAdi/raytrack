@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.549",
+        "headline": "Good wallets' win-rate chart opens each wallet",
+        "changed": [
+            "Good wallets: every bar in Win rate by wallet is now a link. Click a wallet's bar or name to open its page.",
+        ],
+    },
+    {
         "version": "2026.09.25.548",
         "headline": "New clears reliably, and quiet good wallets show a win rate",
         "fixed": [

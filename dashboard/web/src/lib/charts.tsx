@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from "react";
+import { Link } from "react-router-dom";
 import { DataState, type State } from "./ui";
 import { motionEase, motionMs, reducedMotion } from "./motion";
 // Charts, drawn by hand in SVG.
@@ -527,7 +528,9 @@ export function HBars({
   note,
   max: fixedMax,
 }: {
-  rows: { label: string; value: number | null; hint?: string }[];
+  /** `href`: the row is a link to it, the whole row the target (owner,
+   *  2026-10-27: Good wallets' bars "should be clickable"). */
+  rows: { label: string; value: number | null; hint?: string; href?: string }[];
   format?: (v: number) => string;
   note?: string;
   /** A FIXED scale (100 for a rate): without it the longest bar fills the
@@ -551,8 +554,8 @@ export function HBars({
 
   return (
     <div className="hbars" ref={box}>
-      {rows.map((r) => (
-        <div className="hbar-row" key={r.label}>
+      {rows.map((r) => {
+        const body = (<>
           <span className="hbar-label" title={r.label}>{r.label}</span>
           <span className="hbar-track">
             {r.value === null ? (
@@ -575,8 +578,12 @@ export function HBars({
             {r.value === null ? "—" : format(r.value)}
             {r.hint && <em className="muted small"> {r.hint}</em>}
           </span>
-        </div>
-      ))}
+        </>);
+        return r.href
+          ? <Link className="hbar-row hbar-link" key={r.href} to={r.href}
+                  aria-label={`Open ${r.label}`}>{body}</Link>
+          : <div className="hbar-row" key={r.label}>{body}</div>;
+      })}
     </div>
   );
 }

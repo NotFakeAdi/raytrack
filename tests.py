@@ -97479,6 +97479,28 @@ def test_owner_a_big_table_is_counted_a_range_at_a_time():
           [s.count("count_rows(") for s in (
               __import__("inspect").getsource(store._intel_counts),
               __import__("inspect").getsource(store.measure_tables))], [1, 1])
+
+
+def test_owner_health_reads_scoring_progress_from_a_background_count():
+    """The slow-pages pass (2026-10-27): /health's wallet scoring progress
+    -- nine sub-counts in one statement -- ran inline whenever its 2-minute
+    cache lapsed, 6.2 s holding the store lock. /health reads the last
+    count; a stale one is recounted in ONE thread."""
+    import time as _t
+    import app as _app
+    from services import wallet_evaluator as we
+    _fresh_store()
+    we._progress.update({"at": 0.0, "value": None})
+    first = _app._wallet_scoring()
+    for _ in range(100):
+        if we._progress["value"] is not None:
+            break
+        _t.sleep(0.05)
+    check("before the first count /health says MEASURING, never zeros",
+          first.get("state"), "MEASURING")
+    check("the thread lands a count, which /health then serves",
+          ("wallets" in (we._progress["value"] or {}),
+           "wallets" in _app._wallet_scoring()), (True, True))
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

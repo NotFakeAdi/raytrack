@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.543",
+        "headline": "The status page's wallet-scoring numbers no longer pause the bot",
+        "fixed": [
+            "The status page worked out its wallet-scoring progress while you waited, pausing the store for up to 6 seconds every couple of minutes. The figures are now counted in the background, and the status page shows the latest one.",
+        ],
+    },
+    {
         "version": "2026.09.25.542",
         "headline": "The last long pause in table counting is gone",
         "fixed": [

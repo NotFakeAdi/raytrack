@@ -4894,10 +4894,14 @@ def _linked_funders() -> dict:
 
 
 def _wallet_scoring() -> dict:
-    """Scoring progress for /health. Counts only, cached for two minutes."""
+    """Scoring progress for /health. Counts only, counted in a thread
+    (`scoring_progress_cached`); MEASURING until the first count lands."""
     try:
         from services import wallet_evaluator
-        return wallet_evaluator.scoring_progress()
+        return wallet_evaluator.scoring_progress_cached() or {
+            "state": "MEASURING",
+            "why": "counted in the background; not measured yet in this "
+                   "process"}
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

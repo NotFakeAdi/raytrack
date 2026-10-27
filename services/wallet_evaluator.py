@@ -586,6 +586,34 @@ PROGRESS_TTL = 120
 _progress: dict = {"at": 0.0, "value": None}
 
 
+_PROGRESS_BUSY = __import__("threading").Lock()
+
+
+def scoring_progress_cached() -> dict | None:
+    """/health's scoring progress, READ ONLY: the last count, and a new
+    one started in a thread once it is older than PROGRESS_TTL. Computed
+    inline, its nine sub-counts held the store's one lock up to 6 s inside
+    the health route (/health store_lock, 2026-10-27). None before the
+    first count lands -- not measured yet, never zeros."""
+    import threading
+    stale = (_progress["value"] is None
+             or time.time() - _progress["at"] >= PROGRESS_TTL)
+    if stale and _PROGRESS_BUSY.acquire(blocking=False):
+        def run():
+            try:
+                scoring_progress()
+            except Exception:                                # noqa: BLE001
+                pass
+            finally:
+                _PROGRESS_BUSY.release()
+        try:
+            threading.Thread(target=run, name="scoring-progress",
+                             daemon=True).start()
+        except Exception:                                    # noqa: BLE001
+            _PROGRESS_BUSY.release()
+    return _progress["value"]
+
+
 def scoring_progress(now: float | None = None) -> dict:
     """How far scoring every known wallet has got. Small tables, one pass.
 

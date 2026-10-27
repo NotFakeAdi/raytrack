@@ -58341,8 +58341,11 @@ def test_no_new_index_duplicates_a_constraint_the_table_already_has():
             "AND name NOT LIKE 'sqlite_%'").fetchall()]
         found = {}
         for t in tables:
+            # CHANGED (2026-10-27): a PARTIAL index is never the wider
+            # copy -- it holds only the rows its WHERE keeps, so it cannot
+            # answer the narrow index's reads (`ix_transfers_out`).
             listed = [(r[1], r[3]) for r in conn.execute(
-                "PRAGMA index_list(%s)" % t).fetchall()]
+                "PRAGMA index_list(%s)" % t).fetchall() if not r[4]]
             cols = {}
             for name, origin in listed:
                 cols[name] = (tuple(
@@ -97131,6 +97134,50 @@ def test_owner_wins_and_losses_names_its_tokens_even_with_a_scan_backlog():
     check("the table names its rows and asks for the ones with no cap",
           (("names", 2) in asked, ("caps", ["TokB"]) in asked), (True, True))
 
+
+
+def test_owner_all_wallets_never_holds_the_store_for_its_transfers():
+    """The owner (2026-10-27), All wallets stuck on its skeleton: "certain
+    pages load very slow". /health's store lock named the page's ledger
+    batch: `wallet_ledger.transfers_out` held the one store lock 17.99 s,
+    walking every transfer of every kind its wallets ever made in a
+    2M-row table (`ix_transfers_from`) to keep the `transfer_out` ones --
+    and everything else waited behind it. A partial covering index answers
+    the read without touching the table. And the operator pass, whose
+    fingerprint moved on every trade the backfill wrote, ran three ~1.3 s
+    GROUP BYs every worker tick: new evidence now waits MIN_EVERY."""
+    import time as _t
+    from data import engine
+    from services import operators as ops, wallet_ledger as wl
+    _fresh_store()
+    sql = ("SELECT from_address, to_address, tx_hash, log_index, token, "
+           "amount_ui, ts FROM token_transfers WHERE chain=? AND "
+           "kind='transfer_out' AND from_address IN (?,?) AND amount_ui IS "
+           "NOT NULL AND amount_ui > 0 ORDER BY ts ASC, id ASC")
+    with engine._lock:
+        plan = " ".join(str(r[3]) for r in engine.connect().execute(
+            "EXPLAIN QUERY PLAN " + sql, ("solana", "A", "B")).fetchall())
+    check("the transfers read is answered by the covering partial index",
+          "COVERING INDEX ix_transfers_out" in plan, True)
+    check("and it is the query transfers_out really sends",
+          "kind='transfer_out' AND from_address IN (" in
+          __import__("inspect").getsource(wl.transfers_out), True)
+
+    now = int(_t.time())
+    F = "SlowFunder" + "f" * 34
+    a, b, c = ("SlowKidA" + "a" * 36, "SlowKidB" + "b" * 36,
+               "SlowKidC" + "c" * 36)
+    _op_fund(F, a, "sl1", now - 900)
+    _op_fund(F, b, "sl2", now - 800)
+    check("the first pass runs", ops.derive(now=now)["skipped"], False)
+    _op_fund(F, c, "sl3", now - 700)
+    soon = ops.derive(now=now + 60)
+    check("new evidence a minute later waits for the clock",
+          (soon["skipped"], "ago" in soon["why"]), (True, True))
+    late = ops.derive(now=now + ops.MIN_EVERY + 1)
+    check("and is derived once MIN_EVERY has passed",
+          (late["skipped"], c in ops.assignments("solana", [a, b, c])),
+          (False, True))
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

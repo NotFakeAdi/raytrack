@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.534",
+        "headline": "All wallets and other heavy pages load faster",
+        "fixed": [
+            "All wallets could sit on its loading skeleton. One step that reads the tokens each wallet sent out took 18 seconds on the full store, and the whole site waited while it ran. It now has an index of its own and takes a fraction of a second.",
+            "The wallet-grouping pass re-ran every few minutes because new trades kept arriving, and each run paused the store for about four seconds. It now runs at most every 15 minutes. A funder you flag still applies straight away.",
+        ],
+    },
+    {
         "version": "2026.09.25.533",
         "headline": "Tokens get their names and market caps again",
         "fixed": [

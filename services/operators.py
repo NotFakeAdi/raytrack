@@ -94,6 +94,8 @@ RECURRING_MIN_TRANSFERS = 2
 MAX_ROWS = _retention.OPERATOR_MAX_ROWS
 
 CURSOR_JOB = "operators:derive"
+# The least time between two passes on new evidence alone (`derive`).
+MIN_EVERY = 900
 
 #: `intel.funder_kind.WALLET`; intel is imported lazily here, like
 #: `relations`, and a test holds the two spellings together.
@@ -568,6 +570,20 @@ def derive(*, force: bool = False, now: int | None = None,
     if not force and prev.get("fingerprint") == fp:
         return {"skipped": True, "why": "no new evidence since the last pass",
                 **{k: prev.get(k) for k in ("groups", "wallets")}}
+    # NEW EVIDENCE WAITS FOR THE CLOCK. With the history backfill writing
+    # trades every minute, `trades` moved on every worker tick and the pass
+    # ran each time: three ~1.3 s GROUP BYs over 1.2M funding edges holding
+    # the store lock (/health store_lock, 2026-10-27, while pages crawled).
+    # A changed rule or version still runs at once: an owner's `/flag` must
+    # settle a group now, not in a quarter of an hour.
+    pfp = prev.get("fingerprint") or {}
+    age = now - int(prev.get("computed_at") or 0)
+    if (not force and 0 <= age < MIN_EVERY
+            and pfp.get("version") == fp["version"]
+            and pfp.get("funder_rule") == fp["funder_rule"]):
+        return {"skipped": True, "why": f"ran {age}s ago; next after "
+                f"{MIN_EVERY}s", **{k: prev.get(k) for k in ("groups",
+                                                             "wallets")}}
 
     from intel import funder_kind
     links, budget = _Links(), {}

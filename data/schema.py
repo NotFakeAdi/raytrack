@@ -2882,6 +2882,13 @@ INDEXES = [
     # busy wallet's every transfer of every token, ~2 s a leg on the event
     # loop (the loop watchdog, 2026-10-21, while the site stopped answering).
     "CREATE INDEX IF NOT EXISTS ix_transfers_from_token ON token_transfers(chain, from_address, token, ts)",
+    # The tokens a batch of wallets SENT (`wallet_ledger.transfers_out`, every
+    # ledger batch). By `ix_transfers_from` it visited each wallet's every
+    # transfer of every kind in a 2M-row table to keep the `transfer_out`
+    # ones: 17.99 s holding the store lock while All wallets loaded (owner,
+    # 2026-10-27: "certain pages load very slow"). Partial and covering, so
+    # the read never touches the table.
+    "CREATE INDEX IF NOT EXISTS ix_transfers_out ON token_transfers(chain, from_address, ts, token, amount_ui, to_address, tx_hash, log_index) WHERE kind='transfer_out'",
     # NULL-SAFE TRANSFER KEY (2026-10-25): the table's UNIQUE key holds two
     # nullable columns, and NULLs are distinct in a unique key, so a
     # transfer with an unknown counterparty was inserted on every

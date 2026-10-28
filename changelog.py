@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.557",
+        "headline": "Good wallets opens at once, and restarts no longer freeze the bot",
+        "changed": [
+            "Good wallets worked out every row's win rates from its full trade history again every ten minutes, while the page waited. Now the last figures, at most an hour old, show straight away and are refreshed in the background. Only the first visit after a restart still waits for them.",
+            "Three jobs that froze the whole bot for 13-22 seconds after every restart (two history-queue updates and a database checkpoint) now run in the background.",
+            "Trimming old buy-outcome rows now deletes in small batches instead of one long delete per wallet that made incoming transactions wait.",
+            "The log of outside API calls is written in the background. It had paused the whole bot for up to 9 seconds while it saved.",
+        ],
+    },
+    {
         "version": "2026.09.25.556",
         "headline": "Pages no longer wait in line behind the bot's own work",
         "changed": [

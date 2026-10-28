@@ -24,6 +24,7 @@ zero -- because zero is a measurement and NULL is the truth.
 """
 from __future__ import annotations
 
+import threading
 import time
 from contextlib import contextmanager
 
@@ -70,6 +71,30 @@ RAW_RETENTION_DAYS = 14
 
 _pending: list[tuple] = []
 _FLUSH_AT = 25
+#: One background flush at a time (`_flush_soon`).
+_flushing = threading.Lock()
+
+
+def _flush_soon() -> None:
+    """Write the buffer in a thread. `record` is called from the event loop
+    (every Helius call, every webhook delivery) and its inline flush held
+    the store's write lock 9 s on the loop (/health store_lock, 2026-10-28,
+    "loading is still slow"). A flush already running takes the rows that
+    arrive meanwhile on its next turn."""
+    if not _flushing.acquire(blocking=False):
+        return
+
+    def run():
+        try:
+            flush_pending()
+        except Exception:                                    # noqa: BLE001
+            pass
+        finally:
+            _flushing.release()
+    try:
+        threading.Thread(target=run, name="usage-flush", daemon=True).start()
+    except Exception:                                        # noqa: BLE001
+        _flushing.release()
 
 
 def record(source: str, category: str, *, chain: str | None = None,
@@ -93,8 +118,10 @@ def record(source: str, category: str, *, chain: str | None = None,
         source, category, chain, (entity or "")[:120], 1 if cache_hit else 0,
         latency_ms, 1 if ok else 0, status, retries,
         1 if rate_limited else 0, est_cost, int(time.time())))
-    if flush or len(_pending) >= _FLUSH_AT:
+    if flush:
         flush_pending()
+    elif len(_pending) >= _FLUSH_AT:
+        _flush_soon()
 
 
 def flush_pending() -> int:

@@ -102,19 +102,43 @@ def prune_forward_returns(keep: int = FORWARD_KEEP_PER_WALLET,
     computed over these same newest rows.
     """
     now = int(time.time())
+    keep = max(1, int(keep))
     over = engine.query(
         "SELECT chain, wallet FROM buy_forward_returns GROUP BY chain, wallet "
-        "HAVING COUNT(*) > ? LIMIT ?", (int(keep), int(wallets))) or []
+        "HAVING COUNT(*) > ? LIMIT ?", (keep, int(wallets))) or []
     removed = 0
     for r in over:
-        removed += engine.affected(
-            "DELETE FROM buy_forward_returns WHERE chain=? AND wallet=? "
-            "AND NOT (COALESCE(capture_state,'')='OPEN' AND buy_ts >= ?) "
-            "AND id NOT IN (SELECT id FROM buy_forward_returns "
-            "WHERE chain=? AND wallet=? ORDER BY buy_ts DESC, id DESC LIMIT ?)",
-            (r["chain"], r["wallet"], now - FORWARD_OPEN_GRACE,
-             r["chain"], r["wallet"], int(keep)))
+        # IN STEPS (.557): one DELETE of a wallet's whole excess held the
+        # store's write lock 1-9 s a wallet (/health store_lock, 2026-10-28),
+        # and the webhook's writes on the event loop waited behind it. The
+        # keep-th newest row (the same buy_ts DESC, id DESC order) is the
+        # edge; everything older than it goes FORWARD_DELETE_STEP at a time.
+        edge = engine.one(
+            "SELECT buy_ts, id FROM buy_forward_returns WHERE chain=? AND "
+            "wallet=? ORDER BY buy_ts DESC, id DESC LIMIT 1 OFFSET ?",
+            (r["chain"], r["wallet"], keep - 1))
+        if not edge:
+            continue
+        for _ in range(FORWARD_DELETE_MAX_STEPS):
+            n = engine.affected(
+                "DELETE FROM buy_forward_returns WHERE id IN ("
+                "SELECT id FROM buy_forward_returns WHERE chain=? AND wallet=? "
+                "AND (buy_ts < ? OR (buy_ts = ? AND id < ?)) "
+                "AND NOT (COALESCE(capture_state,'')='OPEN' AND buy_ts >= ?) "
+                "LIMIT ?)",
+                (r["chain"], r["wallet"], edge["buy_ts"], edge["buy_ts"],
+                 edge["id"], now - FORWARD_OPEN_GRACE, FORWARD_DELETE_STEP))
+            removed += n
+            if n < FORWARD_DELETE_STEP:
+                break
+            time.sleep(0.05)        # the loop's writes get the lock between
     return removed
+
+
+#: Rows per DELETE when a wallet's forward rows are trimmed, and a ceiling on
+#: steps per wallet per pass (the rest go on the next pass).
+FORWARD_DELETE_STEP = 200
+FORWARD_DELETE_MAX_STEPS = 50
 
 
 #: The ceilings for the operator and cleanup tables. Here, not in the

@@ -125,9 +125,10 @@ def lock_status() -> dict:
 #   - a reader that fails is closed and the statement runs on the one
 #     connection (a TEMP table, a schema not there yet): never a new error.
 # `STORE_READERS=0` is the old behaviour exactly.
-READERS = max(0, int(os.getenv("STORE_READERS", "4") or 0))
-#: Each reader's page cache. The writer keeps its 64 MB; 4 x 16 MB is the
-#: most this adds to the process (a Railway OOM restarts the bot).
+READERS = max(0, int(os.getenv("STORE_READERS", "6") or 0))
+#: Each reader's page cache. The writer keeps its 64 MB; 6 x 16 MB is the
+#: most this adds to the process (a Railway OOM restarts the bot). 6, not
+#: 4: .556's first four minutes had 196 reads wait for a free reader.
 READER_CACHE_KIB = 16384
 #: How long a read waits for a free reader before it takes the one lock
 #: instead (the old path, never an error).

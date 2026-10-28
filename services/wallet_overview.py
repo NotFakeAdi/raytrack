@@ -112,6 +112,12 @@ WIN_RATE_MIN_GRADED = _wq.CONCERN_MIN_POSITIONS
 #: How long a wallet's window records are reused. A page that switches
 #: 30D -> 60D -> 90D, or re-polls, reads no trades inside it.
 RECORD_TTL = 600
+#: Past RECORD_TTL and under this, an entry is SERVED and rebuilt in a
+#: background thread (owner, 2026-10-28: "loading is still slow"): the Good
+#: wallets list replayed every row's ledger inside the request every ten
+#: minutes. Only a wallet with no entry this young is built while the page
+#: waits, so a window's record shown is at most an hour old.
+RECORD_STALE_S = 3600
 #: Wallets per ledger batch (`wallet_ledger.ledgers` caps one at 500; 100
 #: is one trades read, the size `wallet_quality.iter_wallets` uses).
 RECORD_BATCH = 100
@@ -274,13 +280,15 @@ def records_from(hz: dict | None, windows: tuple = WIN_HORIZONS) -> dict:
 def window_records(chain: str, wallets: list) -> dict | None:
     """{address: {"30d": rec, "60d": rec, "90d": rec, "lifetime": rec,
     "last_trade_ts": ts}} for one chain's wallets -- the visible page, not
-    the store. Cached per wallet for `RECORD_TTL`; the misses are ONE ledger
-    batch under a per-chain build lock. None when the read failed: a failed
+    the store. Cached per wallet for `RECORD_TTL`, then served while a thread
+    rebuilds it up to `RECORD_STALE_S`; the misses are ONE ledger batch under
+    a per-chain build lock. None when the read failed: a failed
     read is never a finding, so the caller must not read it as "no trades"."""
     try:
         ch = (chain or "").strip().lower()
         addrs = list(dict.fromkeys(norm_address(ch, w) for w in wallets or [] if w))
         out: dict = {}
+        stale: list = []
 
         def take(keys: list) -> list:
             t = time.time()
@@ -288,35 +296,79 @@ def window_records(chain: str, wallets: list) -> dict | None:
             with _lock:
                 for a in keys:
                     hit = _rec_cache.get((ch, a))
-                    if hit and t - hit[0] < RECORD_TTL:
+                    age = t - hit[0] if hit else None
+                    if hit and age < RECORD_TTL:
                         out[a] = hit[1]
+                    elif hit and age < RECORD_STALE_S:
+                        out[a] = hit[1]
+                        if a not in stale:
+                            stale.append(a)
                     else:
                         miss.append(a)
             return miss
 
         miss = take(addrs)
-        if not miss:
-            return out
-        with _rec_lock(ch):
-            # SECOND LOOK, INSIDE THE LOCK: whoever was ahead of us may have
-            # built these wallets while we waited.
-            miss = take(miss)
-            if miss:
-                built = _build_records(ch, miss)
-                t = time.time()
-                with _lock:
-                    # Bounded by what pages showed: expired entries go.
-                    for k in [k for k, v in _rec_cache.items()
-                              if t - v[0] >= RECORD_TTL]:
-                        del _rec_cache[k]
-                    for a, e in built.items():
-                        _rec_cache[(ch, a)] = (t, e)
-                out.update(built)
+        if miss:
+            with _rec_lock(ch):
+                # SECOND LOOK, INSIDE THE LOCK: whoever was ahead of us may
+                # have built these wallets while we waited.
+                miss = take(miss)
+                if miss:
+                    out.update(_store_records(ch, _build_records(ch, miss)))
+        if stale:
+            _refresh_later(ch, stale)
         return out
     except Exception as e:                                   # noqa: BLE001
         print("[wallet_overview] window records failed", type(e).__name__,
               str(e)[:120])
         return None
+
+
+def _store_records(ch: str, built: dict) -> dict:
+    t = time.time()
+    with _lock:
+        # Bounded by what pages showed: entries too old to serve go.
+        for k in [k for k, v in _rec_cache.items() if t - v[0] >= RECORD_STALE_S]:
+            del _rec_cache[k]
+        for a, e in built.items():
+            _rec_cache[(ch, a)] = (t, e)
+    return built
+
+
+#: Chains with a background rebuild in flight: one at a time per chain.
+_refreshing: set = set()
+
+
+def _refresh_later(ch: str, wallets: list) -> None:
+    """Rebuild served-stale entries in a thread, never inside the request.
+    A failed rebuild keeps the entries it had (they age out at
+    RECORD_STALE_S and are then built while the page waits)."""
+    with _lock:
+        if ch in _refreshing:
+            return
+        _refreshing.add(ch)
+
+    def run():
+        try:
+            with _rec_lock(ch):
+                t = time.time()
+                with _lock:
+                    due = [a for a in wallets
+                           if (h := _rec_cache.get((ch, a))) is None
+                           or t - h[0] >= RECORD_TTL]
+                if due:
+                    _store_records(ch, _build_records(ch, due))
+        except Exception as e:                               # noqa: BLE001
+            print("[wallet_overview] background records failed",
+                  type(e).__name__, str(e)[:120])
+        finally:
+            with _lock:
+                _refreshing.discard(ch)
+    try:
+        threading.Thread(target=run, name="records-refresh", daemon=True).start()
+    except Exception:                                        # noqa: BLE001
+        with _lock:
+            _refreshing.discard(ch)
 
 
 def _attach_records(rows: list, win: str) -> str | None:

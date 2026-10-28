@@ -26246,7 +26246,8 @@ def test_the_api_usage_retention_policy_is_actually_called():
     app = io.open("app.py", encoding="utf-8").read()
 
     # The helper is not the point; somebody must invoke it.
-    called = re.findall(r"datausage\.prune\(\)", app)
+    # CHANGED (.557): the boot call runs in a thread, handed over uncalled.
+    called = re.findall(r"datausage\.prune\(\)|asyncio\.to_thread\(datausage\.prune\)", app)
     check("data.usage.prune is called from app.py", len(called) >= 1, True)
     check("at boot, when the disk is most likely to be full",
           "_reclaim_store_space" in app, True)
@@ -26264,10 +26265,12 @@ def test_the_api_usage_retention_policy_is_actually_called():
     # checkpoint has handed some back.
     # The CALL expressions, not the prose: this function's docstring names
     # `db.prune()` while explaining the bug, and a naive index() finds that.
-    boot = app.split("async def _reclaim_store_space")[1][:2600]
+    boot = app.split("async def _reclaim_store_space")[1][:3000]
+    # CHANGED (.557): both run in a thread now (15 s on the loop at boot),
+    # awaited in the same order.
     check("the WAL checkpoint runs BEFORE the prune",
-          boot.index("dataengine.checkpoint()")
-          < boot.index("datausage.prune()"), True)
+          boot.index("asyncio.to_thread(dataengine.checkpoint)")
+          < boot.index("asyncio.to_thread(datausage.prune)"), True)
 
     from data import engine
     check("the engine can truncate the write-ahead log",
@@ -68914,8 +68917,9 @@ def test_every_never_read_solana_wallet_is_queued_below_discovery():
     finally:
         BF.queued_background = saved
     src = io.open("services/wallet_backfill.py", encoding="utf-8").read()
+    # CHANGED (.557): in a thread, off the event loop.
     check("the worker runs it on its own clock",
-          "if queued := registry_sweep():" in src, True)
+          "if queued := await asyncio.to_thread(registry_sweep):" in src, True)
 
 
 def test_history_reads_can_run_on_their_own_helius_key():
@@ -83370,10 +83374,36 @@ def test_good_wallet_win_rates_are_one_batched_cached_read_per_page():
         check("and the roster header replays no ledger",
               (roster["good"], batches), (6, before))
         reads(limit=6, horizon="30d")
+        # CHANGED (.557, owner 2026-10-28: "loading is still slow"): past
+        # RECORD_TTL an entry is SERVED at once and rebuilt in a thread;
+        # only one past RECORD_STALE_S is read while the page waits.
         for key, (_ts, entry) in list(WO._rec_cache.items()):
             WO._rec_cache[key] = (_ts - WO.RECORD_TTL - 1, entry)
+        later, real_later = [], WO._refresh_later
+        WO._refresh_later = lambda ch, ws: later.append((ch, len(ws)))
+        try:
+            _, served = reads(limit=6, horizon="30d")
+        finally:
+            WO._refresh_later = real_later
+        check("an expired entry is served at once, its rebuild handed to a thread",
+              (seen["trades"], len(served["rows"]),
+               all(r["record"] for r in served["rows"]), later),
+              (0, 6, True, [("solana", 6)]))
+        seen["trades"] = 0
+        WO._refresh_later("solana", [k[1] for k in WO._rec_cache])
+        for _ in range(100):
+            if not WO._refreshing:
+                break
+            _t.sleep(0.05)
+        check("and the thread rebuilds them in one read",
+              (seen["trades"],
+               all(_t.time() - v[0] < WO.RECORD_TTL for v in WO._rec_cache.values())),
+              (1, True))
+        for key, (_ts, entry) in list(WO._rec_cache.items()):
+            WO._rec_cache[key] = (_ts - WO.RECORD_STALE_S - 1, entry)
         reads(limit=6, horizon="30d")
-        check("an expired entry is read again, once", seen["trades"], 1)
+        check("one too old to serve is read while the page waits, once",
+              seen["trades"], 1)
     finally:
         engine.query, wl.ledgers = real_query, real_ledgers
         WO.clear_cache()
@@ -97571,6 +97601,86 @@ def test_owner_the_row_count_gives_the_lock_back_as_long_as_it_held_it():
           slept[:3], [0.5, store.COUNT_PAUSE_MIN_S, store.COUNT_PAUSE_MAX_S])
     check("a step is far under the 100,000 ids that held 1-4 s",
           store.COUNT_STEP_ROWS <= 20_000, True)
+
+
+def test_owner_long_writes_are_stepped_or_off_the_loop():
+    """.556 live (2026-10-28, "loading is still slow"): /health showed the
+    remaining holds -- prune_forward_returns' one DELETE per wallet (1-9 s
+    of the write lock), and backfill_worker's two start-up UPDATEs over
+    wallet_backfills ON the event loop (13-22 s frozen after each deploy),
+    with registry_sweep on the loop beside them. The trim is in steps of
+    FORWARD_DELETE_STEP, keeping the same rows; the rest run in threads."""
+    import inspect
+    import time as _t
+    from data import engine, retention
+    from services import forward_returns as fr
+    from services import wallet_backfill as wb
+    _fresh_store()
+    now = int(_t.time())
+    W = "Step" + "5" * 40
+    for i in range(12):
+        buy = {"chain": "solana", "wallet": W, "token": f"St{i}" + "9" * 40,
+               "tx_hash": f"st{i}", "id": i, "ts": now - 200 * 86400 + i * 60,
+               "price_usd": 1.0, "usd": 10.0}
+        fr._store(buy, fr.measure(1.0, buy["ts"], [(buy["ts"] + 3600, 1.5)]),
+                  {"state": "MEASURED", "value": 0.5, "exit_price_usd": None,
+                   "why": None}, now)
+    deletes = []
+    real = engine.affected
+
+    def spy(sql, params=()):
+        if sql.lstrip().upper().startswith("DELETE"):
+            deletes.append(sql)
+        return real(sql, params)
+    keep_step = retention.FORWARD_DELETE_STEP
+    retention.FORWARD_DELETE_STEP = 3
+    engine.affected = spy
+    try:
+        removed = retention.prune_forward_returns(keep=4)
+    finally:
+        engine.affected = real
+        retention.FORWARD_DELETE_STEP = keep_step
+    left = sorted(r["trade_id"] for r in engine.query(
+        "SELECT trade_id FROM buy_forward_returns WHERE wallet=?", (W,)))
+    check("the newest kept, the rest gone in steps of the step size",
+          (removed, left, len(deletes) >= 3), (8, [8, 9, 10, 11], True))
+    src = inspect.getsource(wb.worker)
+    check("the start-up UPDATEs and the registry sweep run in threads",
+          (src.count("await asyncio.to_thread(\n            engine.execute,"),
+           "await asyncio.to_thread(registry_sweep)" in src,
+           "if queued := registry_sweep():" in src), (2, True, False))
+
+
+def test_owner_api_usage_is_written_off_the_calling_thread():
+    """.556 live (2026-10-28): `data.usage.record` flushed its buffer INLINE
+    every 25 calls -- from the event loop (every Helius call, every webhook
+    delivery) -- and that INSERT held the store's write lock 9 s on the
+    loop. The 25th call now hands the rows to a thread and returns; a
+    report (or flush=True) still writes at once."""
+    import threading
+    import time as _t
+    from data import engine, usage
+    _fresh_store()
+    usage._pending.clear()
+    writers = []
+    real = engine.executemany
+
+    def spy(sql, rows, **kw):
+        writers.append(threading.current_thread().name)
+        return real(sql, rows, **kw)
+    engine.executemany = spy
+    try:
+        for i in range(usage._FLUSH_AT):
+            usage.record("helius", "getSignatures", chain="solana")
+        for _ in range(100):
+            if writers and not usage._flushing.locked():
+                break
+            _t.sleep(0.02)
+    finally:
+        engine.executemany = real
+    n = engine.scalar("SELECT COUNT(*) AS n FROM api_usage WHERE source='helius'")
+    check("the 25th call returns; a thread writes the rows",
+          (writers, n, usage._pending), (["usage-flush"], usage._FLUSH_AT, []))
 
 
 def test_owner_reads_do_not_queue_behind_the_one_lock():

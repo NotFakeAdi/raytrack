@@ -3558,8 +3558,12 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     # would never be picked up -- the eight on /health. Scheduled once per
     # process; a row that already stopped for a stated reason carries a
     # `resume` note and is left alone.
+    # IN A THREAD (.557): each UPDATE walks wallet_backfills, and on the
+    # event loop they froze the whole bot 13-22 s after every deploy
+    # (/health loop stalls at app.py backfill_worker, 2026-10-28).
     try:
-        engine.execute(
+        await asyncio.to_thread(
+            engine.execute,
             "UPDATE wallet_backfills SET next_run_ts=? WHERE state=? AND "
             "next_run_ts IS NULL AND COALESCE(detail,'') NOT LIKE ?",
             (_now(), PARTIAL, '%"resume"%'), write=True)
@@ -3568,7 +3572,8 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
     # Discovery reads that stopped after their one pass (before .186) carry
     # that as their reason; they resume under the new rule.
     try:
-        engine.execute(
+        await asyncio.to_thread(
+            engine.execute,
             "UPDATE wallet_backfills SET next_run_ts=? WHERE state=? AND "
             "requested_by='discovery' AND COALESCE(detail,'') LIKE ?",
             (_now(), PARTIAL, '%one bounded pass%'), write=True)
@@ -3583,7 +3588,10 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
         if time.time() - last_registry >= REGISTRY_SWEEP_EVERY:
             last_registry = time.time()
             try:
-                if queued := registry_sweep():
+                # In a thread, like the dormant sweep below: it reads the
+                # registry and writes the queue, and the loop carries the
+                # webhook and every page.
+                if queued := await asyncio.to_thread(registry_sweep):
                     print(f"[backfill] registry sweep queued {queued}")
             except Exception as e:                           # noqa: BLE001
                 print("[backfill registry sweep]", type(e).__name__, str(e)[:100])

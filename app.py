@@ -1774,15 +1774,18 @@ async def _reclaim_store_space() -> None:
     has freed some.
     """
     await asyncio.sleep(3)
+    # Both IN A THREAD (.557): on the loop the checkpoint froze the bot 15 s
+    # after every deploy (/health loop stalls, 2026-10-28) -- the same lesson
+    # as the retention run below.
     try:
         from data import engine as dataengine
-        print("[boot] wal checkpoint", dataengine.checkpoint())
+        print("[boot] wal checkpoint", await asyncio.to_thread(dataengine.checkpoint))
     except Exception as e:
         print("[boot] wal checkpoint failed", type(e).__name__, e)
     pruned = None
     try:
         from data import usage as datausage
-        pruned = datausage.prune()
+        pruned = await asyncio.to_thread(datausage.prune)
         print(f"[boot] api_usage pruned {pruned} rows")
     except Exception as e:
         # On a volume with nothing left, even a DELETE can fail: it is a
@@ -1805,7 +1808,7 @@ async def _reclaim_store_space() -> None:
             from data import store as ds
             rescue = dataretention.drop_retired_tables()
             print("[boot] store FULL -- retired tables dropped:", rescue)
-            ck = dataengine.checkpoint()
+            ck = await asyncio.to_thread(dataengine.checkpoint)
             print("[boot] wal checkpoint (retry)", ck)
             # Into /health, not only the log. The first attempt failed with
             # an OperationalError that went nowhere a person could read it.

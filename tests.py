@@ -97651,6 +97651,52 @@ def test_owner_long_writes_are_stepped_or_off_the_loop():
            "if queued := registry_sweep():" in src), (2, True, False))
 
 
+def test_owner_the_ops_digest_is_composed_off_the_loop():
+    """.558's boot (2026-10-28): the ops digest is due at every boot, and
+    its summary's grouped counts read for 108.6 s ON the event loop -- the
+    bot answered nothing for most of the deploy. The summary and the held
+    backlog's reads and writes run in threads; the order is unchanged."""
+    import asyncio
+    import inspect
+    import threading
+    from ops import digest as DG
+    seen = []
+    keep = (DG.summary, DG._held)
+    main = []
+
+    def summary(now=None):
+        seen.append(("summary", threading.current_thread() is not main[0]))
+        return "digest"
+
+    def held():
+        seen.append(("held", threading.current_thread() is not main[0]))
+        return []
+    sent = []
+
+    def notify(cat, text, meta):
+        sent.append(text)
+
+    async def go():
+        main.append(threading.current_thread())
+        return await DG.send(notify=notify)
+    keep_enabled, keep_sender = DG.c.enabled, DG.DEL.SENDER
+    try:
+        DG.summary, DG._held = summary, held
+        DG.c.enabled = lambda: True
+        DG.DEL.SENDER = object()
+        out = asyncio.run(go())
+    finally:
+        DG.summary, DG._held = keep
+        DG.c.enabled, DG.DEL.SENDER = keep_enabled, keep_sender
+    check("the backlog read, then the summary, both off the loop's thread",
+          (seen, sent, out.get("summary_sent")),
+          ([("held", True), ("summary", True)], ["digest"], True))
+    src = inspect.getsource(DG.send)
+    check("its store writes are handed to threads too",
+          ("D.record_delivery(int(" in src.replace("asyncio.to_thread(D.record_delivery, int(", ""),
+           src.count("await asyncio.to_thread(")), (False, 5))
+
+
 def test_owner_the_log_is_folded_off_the_lock_and_truncate_never_waits_long():
     """.557 live (2026-10-28, "loading is still slow"): two checkpoints held
     the store's write lock exactly the 15 s busy timeout, waiting for the

@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.559",
+        "headline": "The bot answers sooner after a restart",
+        "changed": [
+            "The operations digest, written at every start-up, was put together on the bot's main loop. Its counts took up to 108 seconds on a freshly started database, and the bot answered nothing meanwhile. It is now put together in the background.",
+        ],
+    },
+    {
         "version": "2026.09.25.558",
         "headline": "Incoming transactions and database upkeep no longer pause the bot",
         "changed": [

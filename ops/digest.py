@@ -21,6 +21,7 @@ trading room the incident counts it never asked for.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 
 from audit import render
@@ -260,6 +261,24 @@ def backlog_card(dest: dict, rows: list) -> str:
 
 
 @safe({})
+def _held() -> list:
+    """[(destination, its digest rows)] for every unpaused room holding any.
+    Read in a thread by `send`: these are store reads, and `send` runs on
+    the event loop."""
+    out = []
+    for dest in D.all_rows(include_unauthorized=False):
+        if dest.get("paused"):
+            continue
+        rows = DEL.deferred_for(int(dest["id"]), limit=500)
+        # Observe mode defers everything, including things a room asked
+        # to have immediately. Those are not digest items and flushing
+        # them here would turn the safety switch into a delivery route.
+        rows = [r for r in rows if r.get("mode") == c.DIGEST]
+        if rows:
+            out.append((dest, rows))
+    return out
+
+
 async def send(now: int | None = None, *, notify=None) -> dict:
     """Send the digest and flush each destination's held backlog."""
     now = int(now or _now())
@@ -275,16 +294,7 @@ async def send(now: int | None = None, *, notify=None) -> dict:
     # The backlog first. If the summary fails, the held items have still
     # gone out -- they are somebody's signals and this module is only
     # carrying them.
-    for dest in D.all_rows(include_unauthorized=False):
-        if dest.get("paused"):
-            continue
-        rows = DEL.deferred_for(int(dest["id"]), limit=500)
-        # Observe mode defers everything, including things a room asked
-        # to have immediately. Those are not digest items and flushing
-        # them here would turn the safety switch into a delivery route.
-        rows = [r for r in rows if r.get("mode") == c.DIGEST]
-        if not rows:
-            continue
+    for dest, rows in await asyncio.to_thread(_held):
         # Sent DIRECTLY to the room that deferred it, not routed again.
         # Re-routing a digest would run it through the policy a second
         # time -- and a room whose SYSTEM family is off would then never
@@ -297,20 +307,25 @@ async def send(now: int | None = None, *, notify=None) -> dict:
                                    "destination_id": int(dest["id"])})
         except Exception as e:                               # noqa: BLE001
             out.setdefault("errors", []).append(f"{type(e).__name__}")
-            D.record_delivery(int(dest["id"]), False, type(e).__name__,
-                              now=now)
+            await asyncio.to_thread(D.record_delivery, int(dest["id"]), False,
+                                    type(e).__name__, now=now)
             continue
         if mid is None:
             out.setdefault("errors", []).append("no message id")
             continue
-        D.record_delivery(int(dest["id"]), True, now=now)
-        DEL.mark_digested([int(r["id"]) for r in rows],
-                          str(mid) if mid else None, now=now)
+        await asyncio.to_thread(D.record_delivery, int(dest["id"]), True, now=now)
+        await asyncio.to_thread(DEL.mark_digested, [int(r["id"]) for r in rows],
+                                str(mid) if mid else None, now=now)
         out["destinations"] += 1
         out["items"] += len(rows)
 
     try:
-        got = notify(c.INCIDENT, summary(now=now), {"digest": "summary"})
+        # Composed IN A THREAD (.559): its grouped counts read for 108 s on a
+        # cold store at boot -- the digest is due at every boot -- and on the
+        # event loop that was the bot answering nothing for most of every
+        # deploy (/health loop stalls, 2026-10-28, "loading is slow").
+        text = await asyncio.to_thread(summary, now=now)
+        got = notify(c.INCIDENT, text, {"digest": "summary"})
         if hasattr(got, "__await__"):
             await got
         out["summary_sent"] = True

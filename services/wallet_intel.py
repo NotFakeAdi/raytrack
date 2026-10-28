@@ -362,7 +362,9 @@ def discovery_stats(chain: str, wallet: str) -> dict:
         "SELECT COUNT(*) AS closed, "
         "SUM(CASE WHEN p.realised_usd > 0 THEN 1 ELSE 0 END) AS wins, "
         "SUM(p.realised_usd) AS total FROM positions p "
-        "WHERE p.chain=? AND p.wallet=? AND p.closed_ts IS NOT NULL "
+        # `+`: the wallet's own key, never the chain-wide closed index
+        # (wallet_perf._positions, .561).
+        "WHERE p.chain=? AND p.wallet=? AND +p.closed_ts IS NOT NULL "
         "AND p.sells > 0 AND EXISTS (SELECT 1 FROM trades t WHERE "
         "t.chain=p.chain AND t.wallet=p.wallet AND t.token=p.token AND "
         "t.side='buy' AND t.usd IS NOT NULL) AND EXISTS (SELECT 1 FROM "

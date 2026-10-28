@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.561",
+        "headline": "Wallet pages show recent trades, and open much faster",
+        "changed": [
+            "A wallet's page now shows its recent trades where Wins &amp; losses was: the 10 newest buys and sells, newest first, with the size, what each did (new position, added, or the realised P&amp;L and how much was sold), the market cap at the trade and the transaction. Show more adds 10 at a time. Every win and loss is still under Full analysis.",
+            "A wallet page's profile took up to 100 seconds: one read went through every closed position on Solana to find one wallet's. It now reads only that wallet's positions.",
+            "The operations coverage check, which read for up to 2.5 minutes, keeps its answer for 10 minutes instead of asking again every time.",
+        ],
+    },
+    {
         "version": "2026.09.25.560",
         "headline": "Health now shows which pages are slow",
         "changed": [

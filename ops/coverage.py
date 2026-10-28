@@ -51,16 +51,44 @@ def _now() -> int:
     return int(time.time())
 
 
+#: How long one `_latest` answer is reused. The freshness ceilings above
+#: are 6-48 HOURS, so a reading this old says the same thing; asked fresh,
+#: `MAX(ts) FROM trades WHERE chain=?` has no index that answers it (the
+#: trade indexes lead with chain, wallet / token) and read for 152 s on
+#: production (/health store_lock.readers.recent_slow, 2026-10-28) -- per
+#: digest, per ops page, per /coverage. A failed read is never kept.
+LATEST_TTL_S = 600
+_latest_cache: dict = {}
+
+
+def _register_latest_reset() -> None:
+    """A fresh store (tests) forgets the readings, or one test would read
+    another's store through this cache."""
+    from data import store as _store
+    if _latest_cache.clear not in _store.ON_RESET:
+        _store.ON_RESET.append(_latest_cache.clear)
+
+
+_register_latest_reset()
+
+
 @safe(None)
 def _latest(table: str, column: str, where: str = "",
             args: tuple = ()) -> int | None:
-    """The newest timestamp in one table. One indexed MAX, never a scan."""
+    """The newest timestamp in one table, reused for LATEST_TTL_S."""
+    key = (table, column, where, tuple(args))
+    hit = _latest_cache.get(key)
+    if hit and time.time() - hit[0] < LATEST_TTL_S:
+        return hit[1]
     sql = f"SELECT MAX({column}) AS t FROM {table}"
     if where:
         sql += f" WHERE {where}"
     row = engine.one(sql, args)
     v = (row or {}).get("t")
-    return int(v) if v else None
+    got = int(v) if v else None
+    if row is not None:
+        _latest_cache[key] = (time.time(), got)
+    return got
 
 
 def _scan_filter() -> tuple[str, tuple]:

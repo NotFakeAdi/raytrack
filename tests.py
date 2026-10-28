@@ -48555,7 +48555,8 @@ def test_redesign_the_wallet_profile_is_a_hero_then_main_and_side():
     check("the realised line is drawn ONCE: Full analysis's charts no longer repeat it",
           ("Realised P&amp;L over time" in perf, "Realised P&L over time" in charts,
            "p?.series" in charts), (True, False, False))
-    wl = wi[wi.index("export function WinsLosses"):wi.index("export function Outcomes")]
+    # CHANGED (.561): Recent trades sits between WinsLosses and Outcomes.
+    wl = wi[wi.index("export function WinsLosses"):wi.index("const RECENT_HEAD")]
     check("Wins & losses: ONE table of row cards, the ROI and the hold paired beneath",
           ('<Table variant="cards"' in wl, "[...wins, ...losses].map((r) => winRow(chain, r, mc))" in wl,
            wl.count("<Table"), '<span className="pair" title={outcomeHover(r)}>' in wi,
@@ -97649,6 +97650,132 @@ def test_owner_long_writes_are_stepped_or_off_the_loop():
           (src.count("await asyncio.to_thread(\n            engine.execute,"),
            "await asyncio.to_thread(registry_sweep)" in src,
            "if queued := registry_sweep():" in src), (2, True, False))
+
+
+def test_owner_the_wallet_page_shows_recent_trades_instead_of_wins_and_losses():
+    """The owner (2026-10-28), of a wallet page's Wins & losses card: "I want
+    recent trades instead of wins and losses". The main column's results slot
+    is Recent trades, drawn from the document's own `trades` (newest first,
+    no second read): the 10 newest, more 10 at a time, every cell saying
+    something (a buy is "new position" / "added", a sell its realised P&L and
+    the share sold), the cap column left out when no trade shown has one.
+    Every win and loss stays in Full analysis."""
+    import io
+    page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
+    wi = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    slot = page[page.index('<section id="results">'):]
+    slot = slot[:slot.index("</section>")]
+    check("the results slot is Recent trades, from the document's trades",
+          ("<RecentTrades chain={w.chain} t={w.trades} />" in slot, "<WinsLosses" in page),
+          (True, False))
+    rt = wi[wi.index("export function RecentTrades"):wi.index("export function Outcomes")]
+    row = wi[wi.index("function recentRow"):wi.index("export function RecentTrades")]
+    check("row cards, ten at a time, the cap column dropped when nothing has one",
+          ('<Table variant="cards"' in rt, "rows.slice(0, shown)" in rt,
+           "setShown((n) => n + RECENT_STEP)" in rt,
+           "visible.some((r) => r.mcap_usd != null)" in rt),
+          (True, True, True, True))
+    check("a buy says what it did, a sell its result and the share sold",
+          ('{before > 0 ? "added" : "new position"}' in row,
+           '"sold all" : `sold ${sold.toFixed(0)}%`' in row,
+           '<Money value={r.realised_usd} tone missing="this sell could not be valued" />' in row),
+          (True, True, True))
+    check("every win and loss is still in Full analysis",
+          "<Outcomes " in page, True)
+    # The document carries the trades the card reads, newest first.
+    from services import wallet_ledger as wl
+    import inspect
+    check("the ledger's trade rows are newest first by default",
+          'order_by: str = "ts"' in inspect.getsource(wl.trade_rows)
+          and 'order_dir: str = "desc"' in inspect.getsource(wl.trade_rows), True)
+
+
+def test_owner_a_wallets_positions_are_read_by_its_own_key():
+    """.560 live (2026-10-28, the owner's wallet page stuck on its skeleton):
+    the profile route took 99.9 s, 87 of them ONE read -- `wallet_perf.
+    _positions`, whose `ORDER BY closed_ts` made SQLite walk
+    `ix_positions_closed`, every closed position on the chain, for one
+    wallet. `+closed_ts` keeps those columns off that index; the plans are
+    measured, and the rows and their order are unchanged."""
+    import inspect
+    import time as _t
+    from data import engine, repo
+    from services import wallet_perf as wp
+    from services import wallet_intel as wi
+    _fresh_store()
+    now = int(_t.time())
+    W, X = "PosKey" + "a" * 38, "PosKey" + "b" * 38
+    for w in (W, X):
+        for i in range(4):
+            engine.execute(
+                "INSERT INTO positions(chain, wallet, token, qty, cost_usd, "
+                "realised_usd, buys, sells, opened_ts, closed_ts) "
+                "VALUES('solana',?,?,0,100,?,1,1,?,?)",
+                (w, f"PkTok{i}" + "t" * 37, 10.0 * i, now - 9000 + i, now - 5000 + i * 100),
+                write=True)
+    closed, open_now = wp._positions("solana", W, now - 86400)
+    check("one wallet's closed positions, newest first, nobody else's",
+          [r["closed_ts"] for r in closed], [now - 5000 + i * 100 for i in (3, 2, 1, 0)])
+    src = inspect.getsource(wp._positions) + inspect.getsource(wp)
+    sql = [s for s in (
+        "SELECT token FROM positions WHERE chain=? AND wallet=? AND +closed_ts IS NOT NULL "
+        "AND +closed_ts >= ? ORDER BY +closed_ts DESC LIMIT 1000",
+        "SELECT COUNT(*) AS n FROM positions WHERE chain=? AND wallet=? "
+        "AND +closed_ts IS NULL AND qty > 0")]
+    with engine._lock:
+        plans = [" ".join(str(r[3]) for r in engine.connect().execute(
+            "EXPLAIN QUERY PLAN " + q, ("solana", W, 0)[:q.count("?")]).fetchall()) for q in sql]
+    check("both read by the wallet's key, never the chain's closed index",
+          [("(chain=? AND wallet=?)" in p, "ix_positions_closed" in p) for p in plans],
+          [(True, False), (True, False)])
+    check("the three one-wallet reads keep the column off the index",
+          ("ORDER BY +closed_ts DESC LIMIT 1000" in inspect.getsource(wp._positions),
+           "AND +closed_ts IS NULL AND qty > 0" in inspect.getsource(wp._positions),
+           "ORDER BY +p.closed_ts DESC LIMIT ?" in src,
+           "AND +p.closed_ts IS NOT NULL" in inspect.getsource(wi)),
+          (True, True, True, True))
+
+
+def test_owner_the_coverage_check_reuses_its_newest_row_reads():
+    """.560 live (2026-10-28): ops coverage's `MAX(ts) FROM trades WHERE
+    chain=?` -- no index answers it -- read for 152 s, holding a read
+    connection while 191 reads fell back to the lock. An answer is reused
+    for LATEST_TTL_S (the ceilings are hours); a failed read is not kept;
+    a fresh store forgets them."""
+    import time as _t
+    from data import engine
+    from ops import coverage as cov
+    _fresh_store()
+    seen = []
+    real = engine.one
+
+    def spy(sql, params=()):
+        seen.append(sql)
+        return real(sql, params)
+    engine.one = spy
+    try:
+        a = cov._latest("trades", "ts", "chain=?", ("solana",))
+        b = cov._latest("trades", "ts", "chain=?", ("solana",))
+        n_cached = len(seen)
+        key = ("trades", "ts", "chain=?", ("solana",))
+        cov._latest_cache[key] = (_t.time() - cov.LATEST_TTL_S - 1, None)
+        cov._latest("trades", "ts", "chain=?", ("solana",))
+        n_expired = len(seen)
+    finally:
+        engine.one = real
+    check("asked once inside the TTL, again after it",
+          (a, b, n_cached, n_expired), (None, None, 1, 2))
+    engine.one = lambda sql, params=(): None
+    try:
+        cov._latest_cache.clear()
+        cov._latest("trades", "ts", "chain=?", ("base",))
+    finally:
+        engine.one = real
+    check("a read that did not answer is not kept",
+          ("trades", "ts", "chain=?", ("base",)) in cov._latest_cache, False)
+    cov._latest("trades", "ts", "chain=?", ("solana",))
+    _fresh_store()
+    check("a fresh store forgets the readings", cov._latest_cache, {})
 
 
 def test_owner_the_ops_digest_is_composed_off_the_loop():

@@ -172,18 +172,25 @@ def _positions(chain: str, addr: str, cut: int | None) -> tuple[list, dict]:
     than whichever ones the planner happened to reach first.
     """
     args: list = [chain, addr]
+    # `+closed_ts` everywhere (.561): with a bare column SQLite answered
+    # from `ix_positions_closed` -- EVERY closed position on the chain, in
+    # closed order, filtered to this wallet one row at a time -- and the
+    # wallet page's profile read took 87 s on production (/health
+    # store_lock.readers.recent_slow, 2026-10-28). The unary plus keeps the
+    # column off that index, so the wallet's own key (chain, wallet) is used
+    # and its rows are sorted: the same rows, the same order.
     clause = ""
     if cut is not None:
-        clause = " AND closed_ts >= ?"
+        clause = " AND +closed_ts >= ?"
         args.append(cut)
     closed = engine.query(
         f"SELECT token, qty, cost_usd, realised_usd, buys, sells, opened_ts, "
         f"closed_ts FROM positions WHERE chain=? AND wallet=? "
-        f"AND closed_ts IS NOT NULL{clause} "
-        f"ORDER BY closed_ts DESC LIMIT 1000", tuple(args)) or []
+        f"AND +closed_ts IS NOT NULL{clause} "
+        f"ORDER BY +closed_ts DESC LIMIT 1000", tuple(args)) or []
     open_now = engine.one(
         "SELECT COUNT(*) AS n, SUM(cost_usd) AS cost FROM positions "
-        "WHERE chain=? AND wallet=? AND closed_ts IS NULL AND qty > 0",
+        "WHERE chain=? AND wallet=? AND +closed_ts IS NULL AND qty > 0",
         (chain, addr)) or {}
     return closed, open_now
 
@@ -304,14 +311,16 @@ def profit_capture(chain: str, wallet: str, window: str = DEFAULT_WINDOW,
     args: list = [chain, addr]
     clause = ""
     if cut is not None:
-        clause = " AND p.closed_ts >= ?"
+        clause = " AND +p.closed_ts >= ?"
         args.append(cut)
 
+    # `+` keeps `ix_positions_closed` (the whole chain) out of a one-wallet
+    # read, as in `_positions`.
     closed = engine.query(
         f"SELECT p.token, p.cost_usd, p.realised_usd, p.buys, p.sells, "
         f"p.opened_ts, p.closed_ts FROM positions p "
-        f"WHERE p.chain=? AND p.wallet=? AND p.closed_ts IS NOT NULL "
-        f"AND p.cost_usd > 0{clause} ORDER BY p.closed_ts DESC LIMIT ?",
+        f"WHERE p.chain=? AND p.wallet=? AND +p.closed_ts IS NOT NULL "
+        f"AND p.cost_usd > 0{clause} ORDER BY +p.closed_ts DESC LIMIT ?",
         tuple(args) + (limit,)) or []
     if not closed:
         return {"rows": [], "median_capture": None, "measured": 0,

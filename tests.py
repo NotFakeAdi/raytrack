@@ -58024,10 +58024,12 @@ def test_a_batch_endpoint_called_one_at_a_time_is_a_batch_endpoint_wasted():
     check("and parses a chunk at a time", "parse_page(" in pages, True)
     check("resuming from the chunk it read, not the block it fetched",
           'chunk[-1].get("signature")' in pages, True)
-    # A page is still 100 transactions: every budget in the module was
-    # measured in pages of that size.
+    # A page is still at most 100 PARSED transactions: every budget in the
+    # module was measured in pages of that size. CHANGED (.564): it gathers
+    # up to PARSE_CHUNK successful ones across failed signatures, bounded by
+    # PAGE_SIGNATURES_MAX (test_owner_a_spammed_wallet_*).
     check("a page is still the parse chunk",
-          "buf[:solana_history.PARSE_CHUNK]" in pages, True)
+          "while (n_live < solana_history.PARSE_CHUNK" in pages, True)
 
     # 3. THE REPAIR SWEEP SENDS ONE BATCH.
     app_src = open("app.py", encoding="utf-8").read()
@@ -97952,6 +97954,64 @@ def test_owner_a_page_opens_without_a_second_refresh():
         app._THREAD_LIMITER = keep
     check("/health says how busy the request thread pool is",
           tp, {"size": 40, "busy": 7, "waiting": 2})
+
+
+def test_owner_a_spammed_wallet_is_read_past_other_bots_failures():
+    """The owner (2026-10-28), of a $129K wallet "History read part-way --
+    2,200 transactions, 32 trades recorded. page_budget": "dont know why bot
+    isn't able to read this wallet and others". Measured on chain: 995 of
+    its newest 1,000 signatures were OTHER bots' failed transactions naming
+    it (~2,000 an hour), and a page was 100 signatures, failed ones
+    included -- the budget was spent on about an hour of its history. A page
+    now gathers up to PARSE_CHUNK SUCCESSFUL transactions across the failed
+    ones, never more than PAGE_SIGNATURES_MAX signatures, and never skips
+    one: every successful signature is parsed exactly once, in order, and
+    each page resumes from the last signature it passed."""
+    import asyncio
+    from providers import solana_history as sh
+    from providers.core import Result
+    from services import wallet_backfill as wb
+    N, EVERY = 2000, 50
+    sigs = [{"signature": f"sp{i:05d}", **({} if i % EVERY == 0 else {"err": {"x": 1}})}
+            for i in range(N)]
+    parsed = []
+
+    async def signature_block(wallet, before=None, limit=None):
+        at = 0 if before is None else next(i for i, x in enumerate(sigs)
+                                           if x["signature"] == before) + 1
+        block = sigs[at:at + 500]
+        return Result("ok", {"sigs": block, "more": at + 500 < N}, provider="helius")
+
+    async def parse_page(signatures):
+        parsed.append(list(signatures))
+        return Result("ok", {"txs": [{"signature": x, "timestamp": 1_790_000_000 - i}
+                                     for i, x in enumerate(signatures)]}, provider="helius")
+    keep = (sh.signature_block, sh.parse_page, wb.PAGE_SIGNATURES_MAX)
+
+    async def run(budget, row):
+        out = []
+        async for pg in wb._solana_pages(row, budget, None):
+            out.append(pg)
+        return out
+    try:
+        sh.signature_block, sh.parse_page = signature_block, parse_page
+        one = asyncio.run(run(1, {"wallet": "SpamW" + "s" * 39}))
+        check("one page gathers every successful one it can reach, across blocks",
+              (len(parsed), len(parsed[0]), one[0]["seen"], one[0]["cursor"]),
+              (1, N // EVERY, N, None))
+        parsed.clear()
+        wb.PAGE_SIGNATURES_MAX = 600
+        pages = asyncio.run(run(10, {"wallet": "SpamW" + "s" * 39}))
+        flat = [x for p in parsed for x in p]
+        live = [x["signature"] for x in sigs if "err" not in x]
+        check("capped pages: never past the ceiling, every success once, in order",
+              (max(pg["seen"] for pg in pages) <= 600, flat == live,
+               [pg["cursor"] for pg in pages][:2]),
+              (True, True, ["sp00599", "sp01199"]))
+    finally:
+        sh.signature_block, sh.parse_page, wb.PAGE_SIGNATURES_MAX = keep
+    check("/health counts what the parse was asked for and what it returned",
+          sorted(wb._parse_stats() or {}), ["asked", "calls", "returned"])
 
 
 def test_owner_the_ops_digest_is_composed_off_the_loop():

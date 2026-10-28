@@ -118,6 +118,14 @@ async def signature_block(wallet: str, *, before: str | None = None,
                   provider="helius")
 
 
+#: What the enhanced parse was ASKED for and what it RETURNED, process-wide
+#: (/health providers.backfill.parse). A wallet's own trades were missing
+#: while other wallets' dust to it was read (owner, 2026-10-28); its own
+#: were version-1 transactions. A parse that returns fewer than it was
+#: asked for is what that looks like from here.
+PARSE_STATS = {"asked": 0, "returned": 0, "calls": 0}
+
+
 async def parse_page(signatures: list) -> Result:
     """The enhanced parse of up to PARSE_CHUNK signatures: {"txs": [...]}.
 
@@ -136,6 +144,9 @@ async def parse_page(signatures: list) -> Result:
             txs = await h.parse_transactions(live)
     except Exception as e:                                   # noqa: BLE001
         return _fail(e)
+    PARSE_STATS["calls"] += 1
+    PARSE_STATS["asked"] += len(live)
+    PARSE_STATS["returned"] += len(txs or [])
     return Result(OK, {"txs": txs}, provider="helius")
 
 

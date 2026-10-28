@@ -2597,6 +2597,11 @@ def _persist_snapshot(chain: str, wallet: str, rows: list, provider: str, *,
 
 # ----------------------------------------------------------------- history --
 
+#: The most signatures one Solana page may pass over (failed ones included)
+#: while it gathers PARSE_CHUNK successful transactions (`_solana_pages`).
+PAGE_SIGNATURES_MAX = 10_000
+
+
 async def _solana_pages(row: dict, budget: int, prices_for,
                         priority: int = 5):
     """Yield (read, oldest_ts, cursor, done) per page from Helius.
@@ -2634,20 +2639,42 @@ async def _solana_pages(row: dict, budget: int, prices_for,
     buf: list = []          # signatures fetched and not yet parsed, newest first
     exhausted = False       # the last block came back short: there is no more
     while pages < budget:
-        if not buf:
-            if exhausted:
-                return
-            br = await solana_history.signature_block(wallet, before=before)
-            if not br.ok:
-                yield {"error": br}
-                return
-            buf = (br.data or {}).get("sigs") or []
-            exhausted = not (br.data or {}).get("more")
+        # A PAGE IS UP TO PARSE_CHUNK *SUCCESSFUL* TRANSACTIONS (.564; owner,
+        # 2026-10-28: "dont know why bot isn't able to read this wallet and
+        # others"). It was 100 SIGNATURES, failed ones included, and failed
+        # ones are never parsed: a whale that other bots name in their failing
+        # transactions (995 of its newest 1,000 measured, ~2,000 an hour) spent
+        # its whole page budget on 2,200 signatures -- about an hour of its
+        # history, 32 trades. Passing a failed signature costs only its share
+        # of a signatures call (a credit per block); the parse is the 100-
+        # credit call, and a page still parses at most PARSE_CHUNK. A page
+        # stops at PAGE_SIGNATURES_MAX signatures, so a wallet that is nothing
+        # but noise cannot run a pass away.
+        chunk: list = []
+        n_live = 0
+        while (n_live < solana_history.PARSE_CHUNK
+               and len(chunk) < PAGE_SIGNATURES_MAX):
             if not buf:
-                return
-            before = buf[-1].get("signature")
-        chunk, buf = (buf[:solana_history.PARSE_CHUNK],
-                      buf[solana_history.PARSE_CHUNK:])
+                if exhausted:
+                    break
+                br = await solana_history.signature_block(wallet, before=before)
+                if not br.ok:
+                    yield {"error": br}
+                    return
+                buf = (br.data or {}).get("sigs") or []
+                exhausted = not (br.data or {}).get("more")
+                if not buf:
+                    exhausted = True
+                    break
+                before = buf[-1].get("signature")
+            x = buf.pop(0)
+            chunk.append(x)
+            if not x.get("err"):
+                n_live += 1
+            if phase == "new" and newest_ref and x.get("signature") == newest_ref:
+                break           # the mark: nothing past it is new
+        if not chunk:
+            return
         live = [x["signature"] for x in chunk if not x.get("err")]
         # Phase A: the newest transaction an earlier read stored, and every
         # one after it in the chunk, is already in the ledger -- and was
@@ -3907,6 +3934,14 @@ def sweep(limit: int = SWEEP_BATCH, now: int | None = None) -> int:
 # ---------------------------------------------------------------- metrics --
 
 @safe({})
+def _parse_stats() -> dict | None:
+    try:
+        from providers import solana_history as _sh
+        return dict(_sh.PARSE_STATS)
+    except Exception:                                        # noqa: BLE001
+        return None
+
+
 def metrics(window: int = 86400) -> dict:
     """Queue health: depth, age, latency, retries, failures, stale rows."""
     now = _now()
@@ -3953,6 +3988,9 @@ def metrics(window: int = 86400) -> dict:
         # How many history keys stand behind that allowance (120 each).
         "history_keys": history_keys_usable(),
         "pages_last_hour": sum(n for t, n in list(_bg_pages) if t >= hour_cut),
+        # Successful transactions sent to the enhanced parse, and how many
+        # came back (this process): a gap is transactions it would not read.
+        "parse": _parse_stats(),
         "queue_cap": background_queue_cap(),
         "evm_reread": evm_reread_status(),
         "queue_depth": by_state.get(QUEUED, 0),

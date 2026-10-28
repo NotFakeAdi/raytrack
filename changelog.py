@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.564",
+        "headline": "Busy wallets are read past other bots' failed transactions",
+        "changed": [
+            "Some wallets are named in thousands of other bots' failed transactions every hour. The history reader counted those against its budget, so it stopped after about an hour of such a wallet's history with almost no trades found. It now skips them and fills each page with real transactions, so it reads much further back on the same budget.",
+            "The health report now counts how many transactions were sent to be read and how many came back, to check whether Solana's newer transaction format is being missed.",
+        ],
+    },
+    {
         "version": "2026.09.25.563",
         "headline": "Pages open without refreshing twice",
         "changed": [

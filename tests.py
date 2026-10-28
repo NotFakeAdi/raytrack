@@ -97512,6 +97512,48 @@ def test_owner_a_big_table_is_counted_a_range_at_a_time():
 
 
 
+def test_owner_the_row_count_gives_the_lock_back_as_long_as_it_held_it():
+    """.553 live (2026-10-28, the owner's "wallet status" while /admin and
+    /health timed out): every slow store-lock hold was the "intel-counts"
+    thread, 1-4 s per 100,000-id step, back to back with a 20 ms breath
+    (the lock is not fair), while the webhook's writes waited 2.5-7.5 s.
+    Steps are smaller now and after each one the counter waits at least as
+    long as it held the lock, bounded both ways."""
+    from data import engine, repo, store
+    _fresh_store()
+    for i in range(6):
+        repo.record_funding("solana", {"src": f"PauseSrc{i}" + "s" * 34,
+                                       "dst": f"PauseDst{i}" + "d" * 34,
+                                       "sig": f"pause{i}", "ts": 1000 + i,
+                                       "usd": 1.0})
+    holds = iter([0.5, 0.001, 9.0] * 10)
+    clock = {"t": 100.0}
+    real_scalar, real_mono, real_sleep = engine.scalar, store.time.monotonic, store.time.sleep
+    slept = []
+
+    def slow_scalar(sql, params=(), default=None):
+        got = real_scalar(sql, params, default)
+        if "id >= ?" in sql:
+            clock["t"] += next(holds)       # the statement "held" this long
+        return got
+    keep = store.COUNT_STEP_ROWS
+    store.COUNT_STEP_ROWS = 2
+    engine.scalar = slow_scalar
+    store.time.monotonic = lambda: clock["t"]
+    store.time.sleep = slept.append
+    try:
+        n = store.count_rows("funding_edges")
+    finally:
+        engine.scalar = real_scalar
+        store.time.monotonic, store.time.sleep = real_mono, real_sleep
+        store.COUNT_STEP_ROWS = keep
+    check("still the whole count", n, real_scalar("SELECT COUNT(*) AS n FROM funding_edges"))
+    check("each pause is the hold, floored and capped",
+          slept[:3], [0.5, store.COUNT_PAUSE_MIN_S, store.COUNT_PAUSE_MAX_S])
+    check("a step is far under the 100,000 ids that held 1-4 s",
+          store.COUNT_STEP_ROWS <= 20_000, True)
+
+
 def test_owner_health_reads_scoring_progress_from_a_background_count():
     """The slow-pages pass (2026-10-27): /health's wallet scoring progress
     -- nine sub-counts in one statement -- ran inline whenever its 2-minute

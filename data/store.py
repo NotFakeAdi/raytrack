@@ -112,8 +112,17 @@ def note_reclaim(what: dict) -> None:
     _RECLAIM.update(what)
 
 
-#: Rows per statement when a big table is counted (`count_rows`).
-COUNT_STEP_ROWS = 100_000
+#: Rows per statement when a big table is counted (`count_rows`). 100,000
+#: held the lock 1-4 s a step on production (.553 /health store_lock, every
+#: slow hold "intel-counts"), back to back, while the webhook's writes
+#: waited 2.5-7.5 s each and /health took over two minutes to answer.
+COUNT_STEP_ROWS = 20_000
+#: After each step the counter waits AT LEAST as long as the step held the
+#: lock (`threading.Lock` is not fair: a 20 ms breath after a 3 s hold let
+#: the counter take the lock straight back), so it never holds more than
+#: about half of it. Bounded so a cold step cannot stall the count.
+COUNT_PAUSE_MIN_S = 0.02
+COUNT_PAUSE_MAX_S = 2.0
 
 
 def count_rows(table: str) -> int | None:
@@ -143,14 +152,16 @@ def count_rows(table: str) -> int | None:
         return 0
     total, at = 0, int(lo)
     while at <= int(hi):
+        began = time.monotonic()
         n = engine.scalar(f"SELECT COUNT(*) AS n FROM {table} "
                           f"WHERE id >= ? AND id < ?",
                           (at, at + COUNT_STEP_ROWS), default=None)
+        held = time.monotonic() - began
         if n is None:
             return None
         total += int(n)
         at += COUNT_STEP_ROWS
-        time.sleep(0.02)
+        time.sleep(min(COUNT_PAUSE_MAX_S, max(COUNT_PAUSE_MIN_S, held)))
     return total
 
 

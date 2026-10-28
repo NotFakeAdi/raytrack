@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.555",
+        "headline": "A background count no longer holds up pages and alerts",
+        "changed": [
+            "The background count of the biggest tables now works in smaller pieces and steps aside after each one. It had been holding the database for seconds at a time, so pages timed out and incoming transactions waited behind it.",
+        ],
+    },
+    {
         "version": "2026.09.25.554",
         "headline": "Good wallets by realised P&amp;L, and the 30-day record on every row",
         "changed": [

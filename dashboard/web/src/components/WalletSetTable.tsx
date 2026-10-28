@@ -209,6 +209,14 @@ export interface SetPayload {
   groups?: Record<string, number> | null;
   group_labels?: Record<string, string>;
   groups_error?: string | null;
+  /** The whole roster's sections (`groups` counts the P&L band's rows). */
+  groups_all?: Record<string, number> | null;
+  /** GOOD: the P&L band applied (null = every band), the server's bands
+   *  with each one's count over the rows the other filters keep, and the
+   *  wallets whose realised P&L is unknown (in no band, never $0). */
+  pnl?: string | null;
+  pnl_bands?: { key: string; label: string; n: number | null }[] | null;
+  pnl_unknown?: number | null;
   truncated?: boolean | null;
   grouped_max?: number | null;
   /** Rows per chain over the WHOLE list (every chain, the list's other
@@ -546,7 +554,7 @@ function GoodList({ p, columns, all, mode, sort, onSort, detail, empty }: {
 export default function WalletSetTable({ label, title, defaultOrder = "evidence",
                                          blurb, from, tracked, track, empty,
                                          tableNote, controls, lead, layout = "set",
-                                         horizon, feature = "quality" }: {
+                                         horizon, pnl, bands, feature = "quality" }: {
   /** DORMANT, FRESHIE, WHALE or RICH: the stored characteristic. GOOD: the
    *  good-wallet roster (the 2026-10-09 brief). WATCH: worth watching. */
   label: string;
@@ -579,6 +587,12 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
   /** The win-rate window (30d / 60d / 90d), owned by the page's URL. Sent to
    *  the list AND the export; the server recalculates from the ledger. */
   horizon?: string;
+  /** The P&L band (Good wallets' strip), owned by the page's URL. Sent to
+   *  the list AND the export, so the file is the band on screen. */
+  pnl?: string;
+  /** What the page draws at the top of the list's card from the list's own
+   *  payload (Good wallets' P&L band strip), above the labelled fields. */
+  bands?: (d: SetPayload | null) => ReactNode;
   /** Which chains the chain tabs offer: these lists are STORED VERDICTS
    *  (roster, characteristics), judged from the trades a history read
    *  stored, so "quality" -- a chain with no history path is hidden with
@@ -591,6 +605,7 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
   const scope = {
     ...(tracked && tracked !== "all" ? { tracked } : {}),
     ...(horizon ? { horizon } : {}),
+    ...(pnl ? { pnl } : {}),
   };
   const live = useLive<SetPayload>(
     `/intel/characteristic/${label}?${filterParams({ ...f, ...scope, limit: PAGE, offset })}`,
@@ -813,7 +828,7 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       } },
     { key: "win_rate", label: `Win rate ${sel.toUpperCase()}`, abbr: `WR ${SEL}`,
       align: "right",
-      hint: `Completed positions closed in the selected window (${SEL}) that made money, from the ledger; the other two windows small beneath. Sorts by the selected window. A dash: not enough completed trades in that window (hover for why) — never 0%.`,
+      hint: `Completed positions closed in the selected window (${SEL}) that made money, from the ledger; the other two windows small beneath. Sorts by the selected window. Under the win-rate floor the window's tally is shown instead ("1 of 2 won"), never a percent; a dash: nothing closed there (hover for why) — never 0%.`,
       sort: (r) => rateOf(recOf(r, sel)),
       cell: (r) => {
         const x = recOf(r, sel);
@@ -838,6 +853,17 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
           : life != null ? { label: "Lifetime", o: life, rec: lifeAll } : null;
         const rest = alt && alt.label !== "Lifetime"
           ? others.filter((w) => w.h.toUpperCase() !== alt.label) : others;
+        // The selected window's closes UNDER the win-rate floor (owner,
+        // 2026-10-28: "please add 30 days winrate as well" over "90D · no
+        // 30D" on wallets with a 30D realised): its tally, never a percent
+        // -- the record refuses "100% of 2" and the page agrees with it.
+        // A window the ledger REFUSED for coverage (seen 20 days, not 30) has
+        // no tally, but the span it saw may: its days said beside it, so it
+        // is never read as the full window's.
+        const part = (x as { partial?: { win_rate: number; days: number } | null } | null)?.partial;
+        const thin = v != null ? null
+          : x?.graded ? `${SEL} ${num(x.winning)} of ${num(x.graded)} won`
+          : part ? `${SEL} ${part.win_rate.toFixed(0)}% · ${part.days}d seen` : null;
         const tally = (rec: typeof x) => rec ? `${num(rec.winning)} won, ${num(rec.losing)} lost of ${num(rec.graded)} graded` : "";
         return (
           // The decision figure, BIG (175.jpg's leading value); the other
@@ -850,9 +876,10 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
               : alt ? <b className="gw-alt">{alt.o.toFixed(0)}%</b>
               : <b className="gw-none"><span className="muted">—</span></b>}
             {/* Nothing measured anywhere: the dash alone, its why on hover. */}
-            {(alt || rest.length > 0) && (
+            {(alt || thin || rest.length > 0) && (
               <span className="gw-wr-more">
-                {alt && <i className="gw-basis">{alt.label}{` · no ${SEL}`}</i>}
+                {alt && <i className="gw-basis">{alt.label}{thin ? "" : ` · no ${SEL}`}</i>}
+                {thin && <i className="gw-thin">{thin}</i>}
                 {rest.map((w) => <i key={w.h}>{`${w.h.toUpperCase()} ${w.o!.toFixed(0)}%`}</i>)}
               </span>
             )}
@@ -1011,6 +1038,7 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
           </>}
         >
           <div className="gw-body" ref={measure}>
+            {bands?.(d ?? null)}
             {/* The labelled fields (172.jpg): the window, the chain, the
                 order; Columns on the right. Outside the read's Body, so a
                 30D -> 60D switch never takes the controls away while the

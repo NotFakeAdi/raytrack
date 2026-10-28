@@ -2202,7 +2202,8 @@ CHARACTERISTIC_COLUMNS = [
 @safe({"rows": [], "meta": {}})
 def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
                           limit: int = MAX_ROWS, tracked: str = "all",
-                          horizon: str | None = None, **_ignored) -> dict:
+                          horizon: str | None = None, pnl: str | None = None,
+                          **_ignored) -> dict:
     """One characteristic list (FRESHIE, WHALE, RICH, DORMANT, GOOD -- the
     good-wallet roster -- or WATCH, the worth-watching research list),
     through `wallet_overview.members` -- the rows the page lists -- in the
@@ -2214,7 +2215,7 @@ def gather_characteristic(*, label: str, chain=None, order: str = "evidence",
     cap = max(1, min(int(limit), MAX_ROWS))
     got = _wo.members(label, chain or None, limit=cap, offset=0,
                       order=order, tracked=tracked or "all",
-                      horizon=horizon) or {}
+                      horizon=horizon, pnl=pnl) or {}
     rows = []
     for r in got.get("rows") or []:
         x = dict(r)

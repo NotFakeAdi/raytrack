@@ -133,6 +133,44 @@ interface Roster {
  *  row from the same cached read, so the other two show beneath it. */
 const WIN_HORIZONS = ["30d", "60d", "90d"] as const;
 
+/** The P&L band strip's keys before the first answer (the server's
+ *  `wallet_overview.PNL_KEYS`; a test holds this copy to it). The labels and
+ *  counts are always the payload's. */
+const PNL_KEYS = ["u2k", "2k-5k", "5k-10k", "10k-50k", "50k-100k", "100k+", "unknown"] as const;
+
+/** The Good wallets P&L bands (owner, 2026-10-28: "categorize all good
+ *  wallets ... PNL under 2k ... PNL 100k+ ... horizontally, and I can ...
+ *  press button to swap to them"): one row of buttons over the roster, each
+ *  with its count, pressing one lists that band. Banded on the LIFETIME
+ *  realised P&L the row's Realised cell leads with; the bands are the
+ *  server's and every known figure is in exactly one. "Unknown" is shown
+ *  only while it holds a wallet: an unknown P&L is never put in a band. */
+function PnlBands({ d, value, onChange }: {
+  d: SetPayload | null; value: string; onChange: (v: string) => void;
+}) {
+  const bands = d?.pnl_bands;
+  const n = (k: number | null | undefined) => (k == null ? null : num(k));
+  const all = bands ? bands.reduce((s, b) => s + (b.n ?? 0), 0) + (d?.pnl_unknown ?? 0) : null;
+  const opt = (v: string, label: string, count: string | null) =>
+    [v, <span className="seg-n-wrap" key={v || "all"}>
+      {label}{count != null && <span className="seg-n">{count}</span>}
+    </span>] as [string, React.ReactNode];
+  const options = [
+    opt("", "All", all == null ? null : num(all)),
+    ...(bands ?? []).map((b) => opt(b.key, b.label, n(b.n))),
+    ...(d?.pnl_unknown || value === "unknown"
+      ? [opt("unknown", "P&L unknown", n(d?.pnl_unknown))] : []),
+  ];
+  // Before the first answer: the strip holds its place, no counts.
+  if (!bands) return null;
+  return (
+    <div className="gw-bands">
+      <Segmented label="Realised P&L" value={value} onChange={onChange} options={options}
+                 title="Lifetime realised P&L, from the stored verdict: the figure the Realised column leads with. Press a band to list only its wallets." />
+    </div>
+  );
+}
+
 const word = (s: string | null | undefined) => (s ?? "").replace(/_/g, " ").toLowerCase();
 
 /** The rule, once, in the words `wallet_roster.judge` decides it by. */
@@ -234,7 +272,8 @@ function RosterFigures({ live, list, horizon }: {
   }
   const H = horizon.toUpperCase();
   const loading = !d;
-  const g = list?.grouped ? list.groups : null;
+  // The WHOLE roster's sections: `groups` counts only a P&L band's rows.
+  const g = list?.grouped ? (list.groups_all ?? list.groups) : null;
   const groupsLine = [g
     ? [g.top_traders ? `${num(g.top_traders)} top traders` : "",
        g.holders ? `${num(g.holders)} holders` : "",
@@ -452,6 +491,8 @@ export default function GoodWallets() {
   const [chain] = useUrlState<string>("chain", "");
   // The win-rate window (master prompt 7.1): the column's value and sort.
   const [horizon, setHorizon] = useUrlState<string>("horizon", WIN_HORIZONS[0], WIN_HORIZONS);
+  // The P&L band: a filter, so a switch starts the list at row 1.
+  const [pnl, setPnl] = useUrlState<string>("pnl", "", ["", ...PNL_KEYS]);
   const q = chain ? `?chain=${encodeURIComponent(chain)}` : "";
   // ONE read of the roster for the figures, the changes and the Removed by
   // you list.
@@ -490,6 +531,8 @@ export default function GoodWallets() {
         title="Good wallets"
         layout="good"
         horizon={horizon}
+        pnl={pnl}
+        bands={(d) => <PnlBands d={d} value={pnl} onChange={setPnl} />}
         from="Good wallets"
         track
         lead={(d) => <RosterFigures live={roster} list={d} horizon={horizon} />}

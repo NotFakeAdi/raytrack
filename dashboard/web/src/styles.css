@@ -5066,6 +5066,15 @@ td.right .pair, .right > .pair { align-items: flex-end; }
    pills, like the Chain and Sort fields beside it (172.jpg). */
 .gw-toolbar > .filter-group { flex-direction: column; align-items: flex-start; gap: 6px; }
 .gw-toolbar > .filter-group > label { color: var(--dim); }
+/* The P&L band strip: ONE horizontal row across the card, above the
+   fields; it scrolls sideways inside itself on a narrow screen (the
+   Segmented's own fade), never the page. */
+.gw-bands { margin: 0 0 var(--sp-4); padding: 0 0 var(--sp-4); border-bottom: 1px solid var(--line);
+  min-width: 0; }
+.gw-bands > .filter-group { display: flex; flex-direction: column; align-items: stretch; gap: 6px;
+  min-width: 0; max-width: 100%; }
+.gw-bands > .filter-group > label { color: var(--dim); }
+.gw-bands .tabs { max-width: 100%; overflow-x: auto; }
 .gw-chain { min-width: 0; max-width: 100%; }
 .gw-chain:not(:has(.tabs)) { display: none; }
 .gw-sort > select { min-width: 180px; }
@@ -5145,6 +5154,7 @@ button.gw-th.on .sort-mark { color: inherit; }
 .gw-wr-more > i { font-style: normal; white-space: nowrap; }
 .gw-list:not([data-mode="wide"]) .gw-row .gw-wr > span.gw-wr-more { justify-content: flex-start; }
 .gw-wr-more > i.gw-basis { color: var(--dim); font-weight: var(--fw-medium); }
+.gw-wr-more > i.gw-thin { color: var(--text); font-weight: var(--fw-medium); }
 
 /* The wallet: an identicon from the address (one of the accent hues on its
    own tint -- a face to find the row by, never a verdict), the name, the

@@ -84091,9 +84091,12 @@ def test_ux_good_wallets_leads_with_one_line_and_the_roster_figures():
            'label="Under the rule"' in figs, 'tone={d?.lapsed ? "warn" : undefined}' in figs,
            "<ReadFailedBlock" in figs, "?? 0" in figs),
           (True, True, True, True, True, True, True, False))
-    check("no new toggle: the one control is still the win-rate window",
+    # CHANGED (.554, owner 2026-10-28: "categorize all good wallets ... PNL
+    # under 2k ... PNL 100k+ ... press button to swap to them"): the P&L band
+    # strip is the second control, asked for by name; still no new read.
+    check("no new toggle: the win-rate window and the asked-for P&L bands",
           (page.count("<Segmented"), page.count("useLive<"), "box={good ? true" in
-           src("components/WalletSetTable.tsx")), (1, 1, False))
+           src("components/WalletSetTable.tsx")), (2, 1, False))
     check("the figures' classes are defined",
           [c for c in (".sum-row {", ".gw-rebuild {") if c not in _css_code()], [])
 
@@ -97836,11 +97839,98 @@ def test_owner_good_wallets_win_rate_has_no_empty_spaces():
           (True, True, True))
     check("an unmeasured selected window shows a labelled record, not a bare dash",
           ('<b className="gw-alt">{alt.o.toFixed(0)}%</b>' in wst,
-           '{alt.label}{` · no ${SEL}`}' in wst), (True, True))
+           # CHANGED (.554): "no 30D" only when 30D has no tally to show.
+           '{alt.label}{thin ? "" : ` · no ${SEL}`}' in wst), (True, True))
     check("the realised cell leaves out an unmeasured window",
           ("`${SEL} —`" in wst,
            "{x?.realised_usd != null && <span>{`${SEL} ${usd(x.realised_usd)}`}</span>}" in wst),
           (False, True))
+
+def test_owner_good_wallets_are_banded_by_realised_pnl():
+    """The owner (2026-10-28): "in the roster, categorize all good wallets.
+    Like PNL under 2k, PNL under 5k, PNL under 10k, then PNL 10-50k, PNL
+    50-100k, PNL 100k+ ... horizontally, and I can ... press button to swap
+    to them". The bands are the server's, contiguous at their edges (a loss
+    is under $2k; $2,000 is $2k-5k, never both), an unknown P&L is in NO
+    band (never $0), each count is the list the button opens, the band
+    reaches the route AND the export, and the page's strip reads them."""
+    from services import wallet_overview as wo
+    from services import wallet_export as we
+    _fresh_store()
+    from data import repo
+    figs = {"neg": -500.0, "a": 1_999.99, "b": 2_000.0, "c": 9_999.0,
+            "d": 10_000.0, "e": 50_000.0, "f": 100_000.0, "g": 250_000.0,
+            "unk": None}
+    want = {"neg": "u2k", "a": "u2k", "b": "2k-5k", "c": "5k-10k",
+            "d": "10k-50k", "e": "50k-100k", "f": "100k+", "g": "100k+",
+            "unk": "unknown"}
+    W = {k: _roster_wallet("Pnl", i) for i, k in enumerate(figs)}
+    for k, w in W.items():
+        _roster_put(w, _roster_q("CONSISTENT"), realised=figs[k])
+        repo.roster_join("solana", w, 1_790_000_000, "CONSISTENT", "qa")
+    check("one band per figure, edges in the upper band, unknown apart",
+          {k: wo.pnl_band(v) for k, v in figs.items()}, want)
+    whole = wo.members(wo.GOOD, None, limit=50)
+    counts = {b["key"]: b["n"] for b in whole["pnl_bands"]}
+    check("each band's count, and unknown counted apart",
+          (counts, whole["pnl_unknown"], whole["pnl"], whole["total"]),
+          ({"u2k": 2, "2k-5k": 1, "5k-10k": 1, "10k-50k": 1, "50k-100k": 1,
+            "100k+": 2}, 1, None, 9))
+    for key in wo.PNL_KEYS:
+        got = wo.members(wo.GOOD, None, limit=50, pnl=key)
+        listed = {r["wallet"] for r in got["rows"]}
+        check(f"band {key} lists exactly its wallets, total = its count",
+              (listed, got["total"], got["pnl"]),
+              ({W[k] for k, b in want.items() if b == key},
+               counts.get(key, whole["pnl_unknown"]), key))
+    big = wo.members(wo.GOOD, None, limit=50, pnl="100k+")
+    check("the sections count the band; the whole roster's stay apart",
+          (sum((big["groups"] or {}).values()), sum((big["groups_all"] or {}).values())),
+          (2, 9))
+    rows = we.gather_characteristic(label=wo.GOOD, pnl="u2k").get("rows") or []
+    check("the export is the band on screen",
+          {r["wallet"] for r in rows}, {W["neg"], W["a"]})
+    import dashboard.api as api
+    import inspect
+    src = inspect.getsource(api.intel_characteristic) + inspect.getsource(
+        api.intel_characteristic_export)
+    check("the route and the export both take the band",
+          src.count("pnl=_walletui_pnl(pnl)"), 2)
+    try:
+        api._walletui_pnl("1m+")
+        refused = False
+    except Exception as e:                                   # noqa: BLE001
+        refused = getattr(e, "status_code", None) == 400
+    check("an unknown band is a 400, never the whole roster", refused, True)
+    gw = open("dashboard/web/src/pages/GoodWallets.tsx", encoding="utf-8").read()
+    wst = open("dashboard/web/src/components/WalletSetTable.tsx", encoding="utf-8").read()
+    import re
+    keys = re.search(r"const PNL_KEYS = \[(.*?)\] as const;", gw)
+    check("the page's band keys are the server's",
+          tuple(re.findall(r'"([^"]+)"', keys.group(1))) if keys else None,
+          wo.PNL_KEYS)
+    check("the strip draws the payload's bands and the list sends the band",
+          ("(bands ?? []).map((b) => opt(b.key, b.label, n(b.n)))" in gw,
+           "bands={(d) => <PnlBands d={d} value={pnl} onChange={setPnl} />}" in gw,
+           "...(pnl ? { pnl } : {})," in wst), (True, True, True))
+
+def test_owner_good_wallets_shows_a_thin_30d_as_its_tally():
+    """The owner (2026-10-28), over rows reading "90D · no 30D" beside a 30D
+    realised: "also please add 30 days winrate as well". A selected window
+    under the win-rate floor shows its TALLY ("30D 1 of 2 won") -- never a
+    percent, which the record refuses -- and the tally is really in the
+    payload for such a window."""
+    from services import wallet_overview as wo
+    wst = open("dashboard/web/src/components/WalletSetTable.tsx", encoding="utf-8").read()
+    rec = wo._win_record({"state": "measured", "closed_positions": 2,
+                          "graded_positions": 2, "winning_positions": 1,
+                          "losing_positions": 1, "position_win_rate": 50.0}, "30d")
+    check("a thin window carries its tally and no rate",
+          (rec["state"], rec["win_rate"], rec["winning"], rec["graded"]),
+          ("insufficient", None, 1, 2))
+    check("the cell draws the tally, not a percent",
+          ("`${SEL} ${num(x.winning)} of ${num(x.graded)} won`" in wst,
+           '{thin && <i className="gw-thin">{thin}</i>}' in wst), (True, True))
 
 def test_owner_a_10k_watch_card_links_its_funder_and_says_more():
     """The owner (2026-10-28), of a $10.0k watch card: "cant go on funded by

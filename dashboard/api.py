@@ -3117,6 +3117,19 @@ def _walletui_horizon(horizon: str | None) -> str | None:
     return v
 
 
+def _walletui_pnl(pnl: str | None) -> str | None:
+    """The Good wallets P&L band: none, or one of `PNL_KEYS`. An unknown
+    value is a 400 -- read as "every band" a typo would serve the whole
+    roster under a band's name."""
+    from services import wallet_overview as _wo
+    v = (pnl or "").strip().lower()
+    if not v:
+        return None
+    if v not in _wo.PNL_KEYS:
+        raise HTTPException(400, f"pnl must be one of {list(_wo.PNL_KEYS)}")
+    return v
+
+
 @router.get("/intel/characteristic/{label}")
 def intel_characteristic(label: str, chain: str | None = None,
                          order: str = "evidence",
@@ -3124,6 +3137,7 @@ def intel_characteristic(label: str, chain: str | None = None,
                          offset: int = Query(0, ge=0),
                          tracked: str = Query("all"),
                          horizon: str | None = Query(None),
+                         pnl: str | None = Query(None),
                          authorization: str | None = Header(default=None)):
     """Freshies, Whales, Rich or classified Dormant wallets: the stored
     verdicts carrying the label -- the rows the overview tile counts. GOOD
@@ -3138,7 +3152,8 @@ def intel_characteristic(label: str, chain: str | None = None,
     return {"ok": True, **_wo.members(lab, chain or None, limit=limit,
                                       offset=offset, order=order,
                                       tracked=_walletui_tracked(tracked),
-                                      horizon=_walletui_horizon(horizon))}
+                                      horizon=_walletui_horizon(horizon),
+                                      pnl=_walletui_pnl(pnl))}
 
 
 @router.get("/intel/characteristic/{label}/export")
@@ -3148,6 +3163,7 @@ def intel_characteristic_export(label: str, fmt: str = Query("xlsx"),
                                 limit: int = Query(5000, ge=1, le=5000),
                                 tracked: str = Query("all"),
                                 horizon: str | None = Query(None),
+                                pnl: str | None = Query(None),
                                 authorization: str | None = Header(default=None)):
     """The whole list the page shows, in its order and under its Tracked
     filter, with the verdicts -- and the selected window's win rate when
@@ -3160,7 +3176,7 @@ def intel_characteristic_export(label: str, fmt: str = Query("xlsx"),
     return _walletui_file("characteristic", fmt, wallet_export.gather_characteristic(
         label=lab, chain=chain or None, order=order, limit=limit,
         tracked=_walletui_tracked(tracked),
-        horizon=_walletui_horizon(horizon)))
+        horizon=_walletui_horizon(horizon), pnl=_walletui_pnl(pnl)))
 
 
 @router.get("/candidates/export")

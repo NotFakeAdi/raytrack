@@ -532,6 +532,34 @@ FOUND_GROUP_LABELS = {TOP_TRADERS: "Top traders", HOLDERS: "Notable holders",
 #: at most this many rows -- and a payload that hit the cap says so
 #: (`truncated`), never a silent cut.
 GROUPED_MAX = 2000
+#: The Good wallets P&L bands (owner, 2026-10-28: "categorize all good
+#: wallets. Like PNL under 2k, PNL under 5k, PNL under 10k, then PNL
+#: 10-50k, PNL 50-100k, PNL 100k+"): (key, label, from, below) over the
+#: LIFETIME realised P&L the row's Realised cell leads with
+#: (`wallet_verdicts.realised_usd`). Contiguous, no overlap: every known
+#: figure is in exactly one band, a loss in the first. Unknown is in none
+#: -- it is never $0 -- and is counted apart (`PNL_UNKNOWN`).
+PNL_BANDS = (("u2k", "Under $2k", None, 2_000),
+             ("2k-5k", "$2k–5k", 2_000, 5_000),
+             ("5k-10k", "$5k–10k", 5_000, 10_000),
+             ("10k-50k", "$10k–50k", 10_000, 50_000),
+             ("50k-100k", "$50k–100k", 50_000, 100_000),
+             ("100k+", "$100k+", 100_000, None))
+PNL_UNKNOWN = "unknown"
+PNL_KEYS = tuple(b[0] for b in PNL_BANDS) + (PNL_UNKNOWN,)
+
+
+def pnl_band(realised) -> str:
+    """The ONE band decision for a realised P&L figure; None -> unknown."""
+    if realised is None:
+        return PNL_UNKNOWN
+    v = float(realised)
+    for key, _label, lo, hi in PNL_BANDS:
+        if (lo is None or v >= lo) and (hi is None or v < hi):
+            return key
+    return PNL_UNKNOWN                                       # NaN only
+
+
 #: The Top traders tab's order: P&L $ on the token the wallet was found on.
 PNL_ORDER = "pnl"
 _GROUP_CHUNK = 400
@@ -779,7 +807,8 @@ def _characteristics(chain: str | None, total: int) -> dict:
 def members(label: str, chain: str | None = None, *, limit: int = 50,
             offset: int = 0, order: str = "evidence",
             tracked: str = "all", horizon: str | None = None,
-            found: str | None = None, grouped: bool = True) -> dict:
+            found: str | None = None, grouped: bool = True,
+            pnl: str | None = None) -> dict:
     """The wallets whose STORED verdict carries `label` (DORMANT, FRESHIE,
     WHALE, RICH): the list behind the overview's tile, read from the same
     rows the tile counts. GOOD is the good-wallet roster (`wallet_roster`),
@@ -810,6 +839,9 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
                 "error": f"label must be one of {labels()}"}
     fnd = found if found in FOUND_GROUPS else None
     group = lab == GOOD and (grouped or fnd is not None)
+    # A P&L band filters the whole roster read (`PNL_BANDS`), so only a
+    # grouped GOOD read takes one; anywhere else it is not applied.
+    band = pnl if group and pnl in PNL_KEYS else None
     by_pnl = group and order == PNL_ORDER and fnd == TOP_TRADERS
     order = order if order in MEMBER_ORDERS else "evidence"
     tracked = tracked if tracked in TRACKED else "all"
@@ -913,7 +945,7 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
                                                 x.get("recent_form")})
                                   if on_roster else [])
         out.append(x)
-    groups = groups_error = None
+    groups = groups_all = groups_error = pnl_counts = None
     if group:
         try:
             fg = found_groups(out)
@@ -930,13 +962,30 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
                         "chain": chain, "found": fnd, "groups": None,
                         "error": groups_error}
         else:
-            groups = {g: 0 for g in FOUND_GROUPS}
+            groups_all = {g: 0 for g in FOUND_GROUPS}
             for x in out:
                 x.update(fg.get((x.get("chain") or "", x["wallet"])) or {})
-                groups[x.get("found_group") or OTHER] += 1
+                groups_all[x.get("found_group") or OTHER] += 1
+            groups = groups_all
             if fnd:
                 out = [x for x in out if x.get("found_group") == fnd]
                 total = len(out)
+    if group:
+        # The P&L bands: each counted over the rows every OTHER filter keeps
+        # (a band that says 12 opens a list of 12), then the band applied.
+        # The section dividers count the band's rows (`groups`); the whole
+        # roster's sections stay in `groups_all` for the figures row.
+        pnl_counts = {k: 0 for k in PNL_KEYS}
+        for x in out:
+            pnl_counts[pnl_band(x.get("realised_usd"))] += 1
+        if band:
+            out = [x for x in out if pnl_band(x.get("realised_usd")) == band]
+            total = len(out)
+            if groups is not None:
+                groups = {g: 0 for g in FOUND_GROUPS}
+                for x in out:
+                    groups[x.get("found_group") or OTHER] += 1
+        if groups is not None:
             if by_pnl:
                 # Known P&L first, largest first; unknown last, never $0.
                 out.sort(key=lambda x: (_pnl_key(x.get("play")) is None,
@@ -995,7 +1044,15 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
             "found": fnd, "groups": groups,
             "group_order": list(FOUND_GROUPS),
             "group_labels": dict(FOUND_GROUP_LABELS),
-            "groups_error": groups_error,
+            "groups_error": groups_error, "groups_all": groups_all,
+            # The P&L band strip: the vocabulary (served, so the page's
+            # buttons are the server's), each band's count over the rows the
+            # other filters keep, and the band applied (None = every band).
+            "pnl": band,
+            "pnl_bands": ([{"key": k, "label": lab_, "n": (pnl_counts or {}).get(k)}
+                           for k, lab_, _lo, _hi in PNL_BANDS]
+                          if group else None),
+            "pnl_unknown": (pnl_counts or {}).get(PNL_UNKNOWN) if group else None,
             "truncated": truncated, "grouped_max": GROUPED_MAX if group else None,
             # The win-rate selector's vocabulary, served so the page's
             # buttons are the server's (a test holds its fallback to it).

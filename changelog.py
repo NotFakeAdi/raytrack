@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.554",
+        "headline": "Good wallets by realised P&amp;L, and the 30-day record on every row",
+        "changed": [
+            "Good wallets has a row of buttons across the top of the roster: All, Under $2k, $2k-5k, $5k-10k, $10k-50k, $50k-100k and $100k+, each with its count. Press one to list only those wallets. A wallet whose P&amp;L is not known is in its own button, never counted as $0.",
+            "A wallet with too few 30-day closes for a win rate now shows its 30-day tally instead of \"no 30D\", for example \"30D 1 of 2 won\". One seen for less than 30 days shows the days it was seen, for example \"30D 69% · 20d seen\".",
+        ],
+    },
+    {
         "version": "2026.09.25.553",
         "headline": "Alerts scale with the buy: $10k+ is a BIG BUY with its chart",
         "changed": [

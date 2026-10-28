@@ -173,6 +173,8 @@ async def lifespan(_: FastAPI):
         print('[boot] wallet-first engine NOT installed',
               type(e).__name__, e)
     asyncio.create_task(_reclaim_store_space())
+    # The write-ahead log folded off the lock, every CHECKPOINT_EVERY_S.
+    asyncio.create_task(_checkpoint_loop())
     # Rows the old writers filed under the wrong chain (CUBE twice on the
     # Tokens page, 2026-10-15), re-filed from stored evidence. Once: a
     # schema_meta marker, bounded, in a thread; counts on /health.
@@ -1747,6 +1749,27 @@ async def _repair_misreads_on_boot(delay: float = 20.0) -> None:
         print("[boot] misread repair failed", type(e).__name__)
 
 
+async def _checkpoint_loop() -> None:
+    """Fold the store's write-ahead log every CHECKPOINT_EVERY_S on a
+    connection of its own, off the lock and off the loop (.558). Left to
+    SQLite, a COMMIT that crossed 1000 log pages copied and synced the log
+    inside the write lock: 1-9 s for a 200-row DELETE or one trade on .557,
+    with the webhook's writes waiting. Once this loop runs, commits only do
+    it past the safety net (`engine.WAL_AUTOCHECKPOINT_PAGES`)."""
+    from data import engine as dataengine
+    await asyncio.sleep(20)
+    try:
+        await asyncio.to_thread(dataengine.take_over_checkpoints)
+    except Exception as e:                                   # noqa: BLE001
+        print("[checkpoint] take over failed", type(e).__name__)
+    while True:
+        try:
+            await asyncio.to_thread(dataengine.passive_checkpoint)
+        except Exception as e:                               # noqa: BLE001
+            print("[checkpoint]", type(e).__name__)
+        await asyncio.sleep(dataengine.CHECKPOINT_EVERY_S)
+
+
 async def _reclaim_store_space() -> None:
     """Give the store its disk back, before anything else needs to write.
 
@@ -1859,7 +1882,7 @@ async def _reclaim_store_space() -> None:
 
     try:
         from data import engine as dataengine, store as datastore
-        ck = dataengine.checkpoint()
+        ck = await asyncio.to_thread(dataengine.checkpoint)
         disk = dataengine.disk()
         print("[boot] store disk", disk)
         datastore.note_reclaim({"pruned": pruned, "after": ck, "disk": disk})
@@ -3172,7 +3195,12 @@ async def hook(req: Request):
         if (feed == "transfers"
                 or str(tx.get("type") or "").upper() in ("SWAP", "")
                 or tx.get("feePayer") in tracked):
-            _record_tx(tx)
+            # IN A THREAD (.558): on the loop, this write waited for any
+            # background write holding the store and froze the whole bot
+            # with it -- 7.8 s at 13:28 on .557 (/health loop stalls,
+            # 2026-10-28, "loading is still slow"). Awaited, so the order
+            # of everything after it is unchanged.
+            await asyncio.to_thread(_record_tx, tx)
         # One read of the payload, three kinds of fact out of it. The legs are
         # what the tracked-wallet alerts have always run on; the transfers and
         # funding are what used to be dropped, which is why two tables in the
@@ -3187,7 +3215,9 @@ async def hook(req: Request):
                     in transfer_feed.LIVE_TRADE_TYPES]
         for leg in legs:
             await _on_leg(leg)
-        _record_flows(tx, read)
+        # In a thread for the same reason, awaited: `_transfer_alerts` below
+        # still runs only after these rows are stored.
+        await asyncio.to_thread(_record_flows, tx, read)
         # The tracked wallets' own feed (`?feed=transfers`): their legs were
         # read above like any feed's (a sell Helius does not type as SWAP
         # reaches `evaluate` from here); the watched pools are not on it.

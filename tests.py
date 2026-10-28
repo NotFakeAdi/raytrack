@@ -97651,6 +97651,134 @@ def test_owner_long_writes_are_stepped_or_off_the_loop():
            "if queued := registry_sweep():" in src), (2, True, False))
 
 
+def test_owner_the_log_is_folded_off_the_lock_and_truncate_never_waits_long():
+    """.557 live (2026-10-28, "loading is still slow"): two checkpoints held
+    the store's write lock exactly the 15 s busy timeout, waiting for the
+    read connections, and ordinary commits copied the log inline (1-9 s for
+    a 200-row DELETE). The log is folded on a connection of its own with no
+    lock (PASSIVE); the TRUNCATE under the lock waits at most
+    TRUNCATE_BUSY_MS for a reader; the app's loop takes checkpoints over and
+    commits keep only a safety net."""
+    import sqlite3
+    import threading
+    import time as _t
+    import inspect
+    import app
+    from data import engine, repo
+    _fresh_store()
+    for i in range(30):
+        repo.record_funding("solana", {"src": f"CkSrc{i}" + "s" * 37,
+                                       "dst": f"CkDst{i}" + "d" * 37,
+                                       "sig": f"ck{i}", "ts": 1000 + i, "usd": 1.0})
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with engine._lock:
+            held.set()
+            release.wait(10)
+    t = threading.Thread(target=holder, daemon=True)
+    t.start()
+    held.wait(5)
+    got = {}
+    p = threading.Thread(target=lambda: got.setdefault("r", engine.passive_checkpoint()),
+                         daemon=True)
+    p.start()
+    p.join(5)
+    done_while_held = not p.is_alive()
+    release.set()
+    t.join(5)
+    check("the log is folded while another thread holds the lock",
+          (done_while_held, isinstance(got.get("r"), dict)), (True, True))
+    # A reader inside a read transaction: TRUNCATE cannot finish, and must
+    # give up quickly rather than hold the lock 15 s.
+    rd = sqlite3.connect(engine.SQLITE_PATH, isolation_level=None)
+    try:
+        rd.execute("BEGIN")
+        rd.execute("SELECT COUNT(*) FROM funding_edges").fetchone()
+        repo.record_funding("solana", {"src": "CkSrcZ" + "s" * 38, "dst": "CkDstZ" + "d" * 38,
+                                       "sig": "ckz", "ts": 2000, "usd": 1.0})
+        t0 = _t.perf_counter()
+        out = engine.checkpoint()
+        took = _t.perf_counter() - t0
+    finally:
+        rd.execute("ROLLBACK")
+        rd.close()
+    check("TRUNCATE under a busy reader returns in well under a second",
+          (took < 1.5, "busy" in out), (True, True))
+    with engine._lock:
+        timeout_after = engine.connect().execute("PRAGMA busy_timeout").fetchone()[0]
+    check("and the one connection's busy timeout is put back", timeout_after, 15000)
+    try:
+        check("the app's loop takes checkpoints over", engine.take_over_checkpoints(), True)
+        with engine._lock:
+            auto = engine.connect().execute("PRAGMA wal_autocheckpoint").fetchone()[0]
+        check("commits keep only the safety net", auto, engine.WAL_AUTOCHECKPOINT_PAGES)
+    finally:
+        engine.CHECKPOINT_STATS["owned"] = False
+        with engine._lock:
+            engine.connect().execute("PRAGMA wal_autocheckpoint=1000")
+    src = inspect.getsource(app)
+    check("the app starts the loop, and the boot's checkpoints run in threads",
+          ("asyncio.create_task(_checkpoint_loop())" in src,
+           "await asyncio.to_thread(dataengine.passive_checkpoint)" in src,
+           "ck = dataengine.checkpoint()" in src,
+           "ck = await asyncio.to_thread(dataengine.checkpoint)" in src),
+          (True, True, False, True))
+    check("/health says how the checkpoints go",
+          sorted(engine.lock_status()["checkpoints"]),
+          ["busy", "errors", "last_ms", "max_ms", "owned", "runs"])
+
+
+def test_owner_the_webhooks_side_writes_leave_the_loop_in_order():
+    """.557 live (2026-10-28, "loading is still slow"): the webhook stored
+    each transaction sample (`_record_tx`) and its transfers / funding
+    (`_record_flows`) ON the event loop, so a background write holding the
+    store froze the whole bot behind it (7.8 s at 13:28). Both run in a
+    thread now, awaited: the flows are still stored before the transfer
+    replies go out."""
+    import asyncio
+    import threading
+    import app
+    order = []
+    keep = (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+            app.db.mark_seen, app._transfer_alerts)
+    main = threading.current_thread().name
+
+    async def on_leg(leg):
+        order.append(("leg", threading.current_thread().name))
+
+    async def replies(read):
+        order.append(("replies", threading.current_thread().name))
+
+    class Req:
+        query_params = {"feed": "transfers"}
+        headers = {}
+
+        async def json(self):
+            return [{"signature": "side1", "type": "TRANSFER",
+                     "feePayer": "F" * 44, "timestamp": 1}]
+    try:
+        app._on_leg = on_leg
+        app._record_tx = lambda tx: order.append(("tx", threading.current_thread().name))
+        app._record_flows = lambda tx, read: order.append(("flows", threading.current_thread().name))
+        app._transfer_alerts = replies
+        app.db.mark_seen = lambda sig: True
+        app.flows.read = lambda tx, tracked: {"legs": [{"type": "SWAP"}],
+                                              "transfers": [], "funding": []}
+        try:
+            asyncio.run(app.hook(Req(), authorization=None))
+        except TypeError:
+            asyncio.run(app.hook(Req()))
+    finally:
+        (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+         app.db.mark_seen, app._transfer_alerts) = keep
+    check("the same steps in the same order",
+          [k for k, _ in order], ["tx", "leg", "flows", "replies"])
+    check("the two side writes ran off the loop's thread",
+          [(k, n == main) for k, n in order if k in ("tx", "flows")],
+          [("tx", False), ("flows", False)])
+
+
 def test_owner_api_usage_is_written_off_the_calling_thread():
     """.556 live (2026-10-28): `data.usage.record` flushed its buffer INLINE
     every 25 calls -- from the event loop (every Helius call, every webhook

@@ -189,6 +189,20 @@ Three rules the schema enforces, each of which was a bug once:
   open. /health `store_lock.readers`: reads, waits, fallbacks, errors.
   `count_rows` steps by rowid on SQLite when a table has no `id`, and
   pauses as long as each step held. `test_owner_reads_do_not_queue_*`.
+- **The WAL is folded OFF the lock (`.558`).** `engine.passive_checkpoint`
+  (its own connection, PASSIVE, no `_lock`) runs every
+  `CHECKPOINT_EVERY_S` from `app._checkpoint_loop`, which also calls
+  `take_over_checkpoints` (commits checkpoint inline only past
+  `WAL_AUTOCHECKPOINT_PAGES`, a safety net; SQLite's 1000 made a commit
+  copy and sync the log inside the write lock: 1-9 s writes).
+  `engine.checkpoint` folds first, then TRUNCATEs under the lock waiting
+  at most `TRUNCATE_BUSY_MS` for readers (it held the lock the full 15 s
+  busy timeout waiting on the read connections). /health
+  `store_lock.checkpoints`. Writes from the event loop wait on the lock
+  however short the statement: a side-effect write in a loop path goes in
+  `asyncio.to_thread`, awaited (the webhook's `_record_tx` /
+  `_record_flows`, `data.usage` flushes, the backfill worker's boot
+  UPDATEs and `registry_sweep`).
 - **/health reports the disk** -- room left, the db and its `-wal` sized
   separately, the biggest tables, and what the last reclaim managed. None of
   it existed while a full volume spent a day presenting as a tracking bug. A

@@ -103,7 +103,8 @@ def lock_status() -> dict:
     """The slow holds of the store lock, for /health. Reads memory only."""
     return {**LOCK_STATS, "slow_s": LOCK_SLOW_S, "recent": list(_holds[:12]),
             "readers": {**READER_STATS, "size": READERS, "open": _ropen,
-                        "cache_kib": READER_CACHE_KIB}}
+                        "cache_kib": READER_CACHE_KIB},
+            "checkpoints": dict(CHECKPOINT_STATS)}
 
 
 # ------------------------------------------------------- read connections ---
@@ -457,7 +458,9 @@ def connect():
                                "PRAGMA foreign_keys=ON",
                                "PRAGMA cache_size=-65536",
                                "PRAGMA temp_store=MEMORY",
-                               "PRAGMA busy_timeout=15000"):
+                               "PRAGMA busy_timeout=15000",
+                               *((f"PRAGMA wal_autocheckpoint={WAL_AUTOCHECKPOINT_PAGES}",)
+                                 if CHECKPOINT_STATS["owned"] else ())):
                     try:
                         _conn.execute(pragma)
                     except sqlite3.Error as e:
@@ -1010,6 +1013,59 @@ def disk(force: bool = False) -> dict:
     return {**out, "measured_age_s": 0.0}
 
 
+#: How long the TRUNCATE step may wait for readers while it holds the lock.
+TRUNCATE_BUSY_MS = 250
+#: The app's checkpoint loop (`app._checkpoint_loop`) folds the log this
+#: often, off the lock; while it runs, a commit checkpoints inline only past
+#: WAL_AUTOCHECKPOINT_PAGES (a safety net), not SQLite's default 1000 -- a
+#: commit that crosses it copies (and syncs) the log INSIDE the write lock,
+#: the 1-9 s writes .557 measured for a 200-row DELETE or one trade.
+CHECKPOINT_EVERY_S = 10.0
+WAL_AUTOCHECKPOINT_PAGES = 20000
+CHECKPOINT_STATS = {"runs": 0, "errors": 0, "last_ms": None, "max_ms": 0.0,
+                    "busy": None, "owned": False}
+
+
+def passive_checkpoint() -> dict | None:
+    """Copy the write-ahead log into the database on a connection of its
+    own, under no lock: readers and the writer carry on (SQLite's PASSIVE
+    mode never waits on them). None when there is nothing to do it on."""
+    if _backend != "sqlite" or _conn is None:
+        return None
+    c = None
+    try:
+        t0 = time.perf_counter()
+        c = sqlite3.connect(SQLITE_PATH, timeout=5, isolation_level=None)
+        row = c.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone() or (None, None, None)
+        ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        CHECKPOINT_STATS.update(runs=CHECKPOINT_STATS["runs"] + 1, last_ms=ms,
+                                max_ms=max(CHECKPOINT_STATS["max_ms"], ms),
+                                busy=row[0])
+        return {"busy": row[0], "log": row[1], "copied": row[2], "ms": ms}
+    except Exception:                                        # noqa: BLE001
+        CHECKPOINT_STATS["errors"] += 1
+        return None
+    finally:
+        if c is not None:
+            try:
+                c.close()
+            except Exception:                                # noqa: BLE001
+                pass
+
+
+def take_over_checkpoints() -> bool:
+    """The app's checkpoint loop is running: commits stop checkpointing at
+    SQLite's default 1000 pages and only past the safety net. Applied again
+    on a reconnect (`connect`)."""
+    CHECKPOINT_STATS["owned"] = True
+    c = connect()
+    if c is None or _backend != "sqlite":
+        return False
+    with _lock:
+        c.execute(f"PRAGMA wal_autocheckpoint={WAL_AUTOCHECKPOINT_PAGES}")
+    return True
+
+
 def checkpoint() -> dict:
     """Fold the write-ahead log back into the database and truncate it.
 
@@ -1036,13 +1092,25 @@ def checkpoint() -> dict:
         c = connect()
         if c is None:
             return {"error": "store unavailable"}
+        # The log is FOLDED first on a connection of its own, with no lock:
+        # a PASSIVE checkpoint runs beside readers and the writer. Then the
+        # TRUNCATE under the lock has nothing left to copy and waits at most
+        # TRUNCATE_BUSY_MS for readers -- it held the write lock exactly the
+        # 15 s busy timeout twice on .557 (/health store_lock, 2026-10-28),
+        # waiting for the read connections. A reader still busy means the
+        # file is not shrunk this time (`busy` 1), never a long hold.
+        passive_checkpoint()
         # Under the lock: retention runs in a thread (boot's reclaim and
         # the worker's hourly pass, `offloop`), and the one shared
         # connection must not take this pragma between another thread's
         # statements. `_lock` is a leaf: nothing is acquired under it.
         with _lock:
             held_from = time.perf_counter()
-            row = c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            c.execute(f"PRAGMA busy_timeout={TRUNCATE_BUSY_MS}")
+            try:
+                row = c.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            finally:
+                c.execute("PRAGMA busy_timeout=15000")
             _note_hold(time.perf_counter() - held_from, "wal_checkpoint")
         after = 0
         try:

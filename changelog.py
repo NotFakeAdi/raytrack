@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.558",
+        "headline": "Incoming transactions and database upkeep no longer pause the bot",
+        "changed": [
+            "Each incoming transaction's sample and its transfers are saved in the background. While another job was writing, saving them had paused the whole bot for up to 8 seconds.",
+            "The database's write log is folded back into the main file every 10 seconds without blocking anything. Doing it inside ordinary saves made some saves take 1-9 seconds, and the hourly clean-up held everything for 15 seconds waiting on readers.",
+        ],
+    },
+    {
         "version": "2026.09.25.557",
         "headline": "Good wallets opens at once, and restarts no longer freeze the bot",
         "changed": [

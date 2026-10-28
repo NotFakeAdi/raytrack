@@ -20,7 +20,7 @@ Railway, so a source change nobody rebuilt is a source change nobody deployed.
 ```bash
 cd dashboard/web && npm run build   # tsc -b && vite build
 ```
-
+
 **The build says what it was built from (2026-10-24).** `vite.config.ts`
 writes `dist/build.json` (entry chunk, release, a CONTENT hash of `src/` +
 `build_info.SOURCE_FILES`, CRLF folded) and defines `__RAYTRACK_SRC_HASH__`;
@@ -183,6 +183,18 @@ holds one `<Suspense>` around the keyed `.route-view`.
 `test_dashboard_pages_are_code_split` fails on an eager page import, so a
 new page is added in that form. A chunk a deploy deleted reloads the tab
 once (`reloadForNewBuild` in `ErrorBoundary.tsx`, plus `vite:preloadError`).
+
+**THE COINQUANT PASS (owner, 2026-10-29; `test_owner_the_dashboard_follows_the_coinquant_reference`)
+is the current look**, after the monid pass (.550): the reference's
+violet-black tokens, DARK the default again (index.html and `theme.ts`
+agree), Geist at regular weight (`--fw-display`) for text, titles and
+figures, aqua mono eyebrows, pill buttons, `--glow` on `.shell main`, Pulse's
+band a glowing card. Neutral headline figures are drawn in `--grad` with
+`background-clip: text` (the `.shell :is(...)` rule in the block before the
+reduced-motion guard; toned figures excluded by `:not`). TRAP: a clipped
+gradient paints only inside the element's own box, so a figure that
+OVERFLOWS its grid column vanishes past the edge instead of spilling --
+Pulse's phone card drew "1" as two dots. Give a gradient figure its room.
 
 **THE 2026-10-24 REDESIGN block (end of styles.css) SUPERSEDES the row-card
 look** (references 218-221): `table.row-cards`, the wide Good list and the

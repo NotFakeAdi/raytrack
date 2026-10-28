@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.566",
+        "headline": "The dashboard takes its look from coinquant.ai",
+        "changed": [
+            "The dashboard opens dark by default, in coinquant's violet-black: dark cards with a fine edge, soft white text and indigo as the one action colour. Light is still one press away on the top bar.",
+            "Titles and headline numbers use one clean font at regular weight. Counts and rates are drawn in coinquant's violet-to-aqua gradient. Money still shows green or red, and warnings amber.",
+            "Each page title has a small aqua label above it, buttons are rounded pills, and a faint violet glow sits behind the top of every page. Pulse opens with a glowing hero instead of the solid blue banner.",
+        ],
+    },
+    {
         "version": "2026.09.25.565",
         "headline": "Recent plays say only what the record shows; scan records load once",
         "changed": [

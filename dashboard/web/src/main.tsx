@@ -63,10 +63,12 @@ import { RouteError, reloadForNewBuild } from "./components/ErrorBoundary";
 // nothing loaded it, so every Windows screen drew Segoe UI. Only the
 // subsets a page's text needs are fetched (unicode-range).
 import "@fontsource-variable/inter";
-// THE MONID PASS (owner, 2026-10-28: "https://monid.ai/ reference"):
-// Outfit sets titles and figures, JetBrains Mono the overlines and codes.
-// Both were named in a stack nothing loaded, like Inter before v3.
-import "@fontsource-variable/outfit";
+// THE COINQUANT PASS (owner, 2026-10-29: "https://www.coinquant.ai/ ...
+// this site looks good"): Geist sets the text, titles and figures -- the
+// free neo-grotesk nearest the reference's PP Neue Montreal -- and JetBrains
+// Mono the overlines and codes (kept from the monid pass, which brought
+// Outfit; nothing names Outfit now, so it is no longer loaded).
+import "@fontsource-variable/geist";
 import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
 

@@ -25,44 +25,54 @@
 :root {
   color-scheme: dark;
 
-  /* SURFACES (the redesign override, 2026-10-15, redesign_brief.md "Concrete
-     direction"): SURFACES, NOT BORDERS. A near-black canvas, the shell one
-     step up, cards clearly lighter at a 16px radius, raised layers above
-     them. Solid, darkest at the back: a pinned table cell paints --panel. */
-  --bg: #0a0a0b;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
-  --bg-1: #0d0d0f;          /* shell chrome: sidebar, a step off the canvas (v3, 2026-10-25) */
-  --panel: #131315;         /* surface 1: cards, panels, table head, sticky cells */
-  --panel-2: #19191c;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
-  --raise: #1f1f23;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
+  /* SURFACES (THE COINQUANT PASS, owner 2026-10-29: "https://www.coinquant.ai/
+     ... this site looks good. The way its designed"): the reference's
+     violet-black -- a #0a090f canvas, #13131a cards on a #222130 hairline,
+     raised layers a step up the same blue-violet ramp. Solid, darkest at the
+     back: a pinned table cell paints --panel. */
+  --bg: #0a090f;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
+  --bg-1: #0c0c11;          /* shell chrome: the sidebar, a breath off the canvas */
+  --panel: #13131a;         /* surface 1: cards, panels, table head, sticky cells */
+  --panel-2: #1a1924;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
+  --raise: #1c1b27;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
   --field: var(--bg);       /* input / select / textarea / search fill: darker than the card */
   --well: var(--bg);        /* inset: segmented track, meter and hbar tracks, code, pre */
-  --btn-hover: #232327;                     /* the button family's hover fill */
-  --topbar-bg: rgba(10, 10, 11, 0.94);       /* the sticky top bar: the canvas at 0.94 */
+  --btn-hover: #222130;                     /* the button family's hover fill */
+  --topbar-bg: rgba(10, 9, 15, 0.92);        /* the sticky top bar: the reference's dark glass */
   --canvas-grid: none;                      /* no canvas decoration */
-  --hover: rgba(255, 255, 255, 0.045);
-  --selected: rgba(61, 82, 255, 0.12);   /* hovered/selected clickable row */
-  --scrim: rgba(0, 0, 0, 0.66);           /* every overlay veil */
+  /* THE REFERENCE'S GLOW: a violet light behind the top of every page (it
+     scrolls away with the header; never fixed, never under a table). */
+  --glow: radial-gradient(52% 460px at 78% -120px, rgba(128, 98, 241, 0.2), transparent 72%),
+    radial-gradient(40% 380px at 18% -160px, rgba(88, 84, 255, 0.12), transparent 70%);
+  --hover: rgba(174, 177, 206, 0.05);
+  --selected: rgba(88, 84, 255, 0.12);   /* hovered/selected clickable row */
+  --scrim: rgba(5, 4, 10, 0.7);           /* every overlay veil */
 
-  /* EDGES: barely there. Surface contrast draws the card; a line is a hint. */
-  --line-soft: rgba(255, 255, 255, 0.06);   /* card edges, row dividers */
-  --line: rgba(255, 255, 255, 0.09);        /* control borders */
-  --line-strong: rgba(255, 255, 255, 0.15); /* hover borders, popover and modal edges */
+  /* EDGES: the reference draws its cards with a hairline. */
+  --line-soft: #222130;     /* card edges, row dividers */
+  --line: #2c2b3a;          /* control borders */
+  --line-strong: #44455f;   /* hover borders, popover and modal edges */
 
-  /* TEXT: contrast measured on --panel (and every surface it is drawn on) */
-  --text: #f2f2f3;          /* primary */
-  --dim: #bdbdc2;           /* secondary */
-  --muted: #95959c;         /* labels, meta: AA on every surface, --raise included */
-  --faint: #5e5e66;         /* disabled + decoration ONLY, never words someone must read */
+  /* TEXT: the reference's lavender whites; contrast measured on --panel (and
+     every surface it is drawn on) */
+  --text: #f3f5ff;          /* primary */
+  --dim: #b4b7d3;           /* secondary */
+  --muted: #8c8faf;         /* labels, meta: AA on every surface, --raise included */
+  --faint: #55566f;         /* disabled + decoration ONLY, never words someone must read */
 
-  /* THE ONE ACCENT: blue, with cyan as its second voice (identity, progress). */
-  --accent: #7c8aff;          /* links, indicators, sorted header, focus outline */
-  --accent-strong: #3048ff;   /* fills under white text */
-  --accent-strong-hover: #2236e8;   /* hover goes DEEPER, never lighter */
-  --accent-soft: rgba(61, 82, 255, 0.16);   /* active nav, chip on */
-  --accent-line: rgba(110, 128, 255, 0.45);   /* lit borders */
-  --cyan: #9aa5ff;            /* the accent's second voice: the progress fill's far end, the wordmark */
-  --ring: 0 0 0 3px rgba(61, 82, 255, 0.35);
-  --selection: rgba(61, 82, 255, 0.4);
+  /* THE ONE ACCENT: the reference's indigo, aqua its second voice. */
+  --accent: #8d8aff;          /* links, indicators, sorted header, focus outline */
+  --accent-strong: #5854ff;   /* fills under white text (the reference's "Run backtest") */
+  --accent-strong-hover: #4541e6;   /* hover goes DEEPER, never lighter */
+  --accent-soft: rgba(88, 84, 255, 0.18);   /* active nav, chip on */
+  --accent-line: rgba(120, 116, 255, 0.5);   /* lit borders */
+  --cyan: #3ee6d0;            /* the accent's second voice: overlines, an avatar hue */
+  /* THE FIGURE GRADIENT: the reference's violet-to-aqua on its headline
+     numbers and hero words. Neutral figures and the wordmark only -- a money
+     figure keeps its up/down colour. */
+  --grad: linear-gradient(90deg, #8062f1 0%, #0bffdb 100%);
+  --ring: 0 0 0 3px rgba(88, 84, 255, 0.4);
+  --selection: rgba(88, 84, 255, 0.4);
   /* TEXT ON A SOLID FILL: never #fff and never var(--bg) (the canvas is not "text on amber") */
   --on-accent: #ffffff;       /* on --accent-strong */
   --on-status: #0a0c11;       /* on a solid --bad (the bell count) */
@@ -70,21 +80,21 @@
   --on-warn-fill: var(--on-warn); /* on a --warn-fill bar */
 
   /* SEMANTIC: healthy/degraded/failed AND money up/down. No decoration uses these. */
-  --ok: #3ccf8e;   --ok-soft: rgba(60, 207, 142, 0.13);   --ok-line: rgba(60, 207, 142, 0.36);
-  --warn: #f2b84b; --warn-soft: rgba(242, 184, 75, 0.12); --warn-line: rgba(242, 184, 75, 0.38);
+  --ok: #3df57b;   --ok-soft: rgba(61, 245, 123, 0.11);   --ok-line: rgba(61, 245, 123, 0.34);
+  --warn: #ffbf00; --warn-soft: rgba(255, 191, 0, 0.11);  --warn-line: rgba(255, 191, 0, 0.36);
   /* A warn BAR's fill: the text tone here; light keeps its own (below). */
   --warn-fill: var(--warn);
-  --bad: #f47476;  --bad-soft: rgba(244, 116, 118, 0.12); --bad-line: rgba(244, 116, 118, 0.38);
-  --info: #4fb8f0; --info-soft: rgba(79, 184, 240, 0.13); --info-line: rgba(79, 184, 240, 0.36);
+  --bad: #f25c5c;  --bad-soft: rgba(242, 92, 92, 0.11);   --bad-line: rgba(242, 92, 92, 0.38);
+  --info: #46b8f7; --info-soft: rgba(70, 184, 247, 0.12); --info-line: rgba(70, 184, 247, 0.36);
   --up: var(--ok);
   --down: var(--bad);
 
   /* CATEGORIES: what a wallet IS. Hues kept off the green/amber/red axis, so FRESH never reads
      as profit and RICH never as a warning. Text + outline only, never a fill. */
-  --whale: #a3a4ff;         /* periwinkle, NOT a twin of --accent */
-  --dormant: #b794f6;
+  --whale: #a5c8fc;         /* ice blue, NOT a twin of --accent */
+  --dormant: #c09bf7;
   --fresh: #5eead4;
-  --smart: #d4b483;         /* rich / smart money */
+  --smart: #d9ba88;         /* rich / smart money */
   /* CHAINS: colour the 6px dot only; the chain word stays --dim */
   --chain-solana: #b98cff; --chain-ethereum: #9aa6bf; --chain-base: #4f8bff;
   --chain-bnb: #f0b90b;    --chain-robinhood: #5ee6a8;
@@ -93,24 +103,29 @@
   --chart-4: var(--smart);  --chart-grid: var(--line);
   /* HIT-RATE RUNGS (the Signal Scoreboard): 2x / 5x / 10x as three depths of
      the money green, nested -- every 10x is a 5x and every 5x a 2x */
-  --rung-2: rgba(60, 207, 142, 0.36); --rung-5: rgba(60, 207, 142, 0.66);
-  --rung-10: #3ccf8e;
+  --rung-2: rgba(61, 245, 123, 0.34); --rung-5: rgba(61, 245, 123, 0.64);
+  --rung-10: #3df57b;
 
   /* IDENTITY: the RayTrack mark (lib/icons.tsx RayMark, a self-contained
-     dark tile) and the wordmark's accent. */
-  --identity: #7c8aff;
-  --beam: linear-gradient(135deg, #3048ff 0%, #7c8aff 100%);
-  /* PROGRESS: the thick bar's fill (ProgressBar size="lg"), accent to cyan. */
-  --progress-fill: linear-gradient(90deg, #3048ff 0%, #2236e8 100%);   /* white text AA at both ends */
+     dark tile) and the wordmark, drawn in the figure gradient. */
+  --identity: #8d8aff;
+  --beam: linear-gradient(90deg, #8062f1 0%, #0bffdb 100%);
+  /* PROGRESS: the thick bar's fill (ProgressBar size="lg"), the indigo. */
+  --progress-fill: linear-gradient(90deg, #5854ff 0%, #4541e6 100%);   /* white text AA at both ends */
 
   /* TYPE (the redesign brief: big, confident type, labels in sentence case).
      Standard weights only (400/500/600/700): Inter is never loaded, and on
      Windows the stack falls back to Segoe UI, where 550/650/750 round
      unpredictably. */
-  --font: 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  /* THE MONID PASS (owner, 2026-10-28): a geometric display face for titles
-     and figures, as the reference sets its headings; Inter stays the body. */
-  --font-display: 'Outfit Variable', 'Outfit', var(--font);
+  /* THE COINQUANT PASS (owner, 2026-10-29): the reference sets everything in
+     a neo-grotesk (PP Neue Montreal, a paid face) at REGULAR weight; Geist
+     (bundled, @fontsource-variable/geist) is the free face closest to it.
+     Inter stays loaded as the fallback. */
+  --font: 'Geist Variable', 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: 'Geist Variable', var(--font);
+  /* Titles and headline figures are REGULAR, faintly open -- the reference's
+     52px hero and 64px metrics are weight 400 at +0.5px. */
+  --fw-display: 400; --ls-display: 0.005em;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --fs-tag: 11px;       /* tags/pills only (the one place caps survive: tiny status pills) */
   --fs-xs: 12px;        /* fine print: a chip, a kbd, a foot */
@@ -121,6 +136,7 @@
   --fs-lg: 16px;        /* card / section / modal titles */
   --fs-xl: 20px;        /* evidence figures, holding value */
   --fs-h1: 36px;        /* page and detail titles (24px on a phone) */
+  --fs-hero: 52px;      /* the landing hero's title: the reference's 52px */
   --fs-num: 24px;       /* a figure in a tile */
   --fs-num-lg: 34px;    /* THE KPI value */
   --fs-board: 44px;     /* the Signal Scoreboard's hit rates: the page's whole point */
@@ -151,7 +167,7 @@
   --r-pill: 999px;
 
   /* ELEVATION: three levels and an edge */
-  --shadow: 0 1px 0 rgba(255, 255, 255, 0.035) inset, 0 12px 28px -18px rgba(0, 0, 0, 0.8);   /* cards (v3) */
+  --shadow: 0 1px 0 rgba(243, 245, 255, 0.03) inset;      /* cards: the hairline draws them, no drop */
   --shadow-pop: 0 16px 40px -10px rgba(0, 0, 0, 0.72);      /* menus, tooltips, toasts */
   --shadow-overlay: 0 28px 72px -12px rgba(0, 0, 0, 0.78);  /* drawer, modal, palette */
   --edge-shadow: rgba(0, 0, 0, 0.45);                       /* table scroll edges, pinned-column edge */
@@ -176,7 +192,7 @@
   --cell-x: 16px; --cell-y: 15px; --cell-fs: var(--fs-md);
   --box-max-h: min(72vh, 880px);
   --pick-w: 38px;
-  --scroll-thumb: rgba(140, 158, 196, 0.42);
+  --scroll-thumb: rgba(140, 143, 175, 0.42);
   --chart-area-alpha: 0.28;   /* the KPI sparkline's area fill (.kpi-spark stop) */
   /* ProgressBar's highlight, swept inside the fill only while work runs */
   --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
@@ -209,40 +225,44 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* SURFACES: a soft grey-blue canvas, white cards, filled fields */
-  --bg: #fafafa;
+  /* SURFACES: the coinquant pass in daylight -- a faintly lavender canvas,
+     white cards on a hairline, filled fields */
+  --bg: #f7f7fb;
   --bg-1: #ffffff;
   --panel: #ffffff;
-  --panel-2: #f5f5f5;
+  --panel-2: #f4f4f9;
   --raise: #ffffff;         /* popovers and toasts stand off by --line-strong + --shadow-pop */
   --field: #ffffff;         /* a filled field on a white card, never the canvas */
-  --well: #f0f0f0;
-  --btn-hover: #ebebeb;     /* --raise is white here, so a hover on it would go LIGHTER */
-  --topbar-bg: rgba(255, 255, 255, 0.94);
+  --well: #eeeef5;
+  --btn-hover: #ebebf3;     /* --raise is white here, so a hover on it would go LIGHTER */
+  --topbar-bg: rgba(255, 255, 255, 0.92);
   --canvas-grid: none;
-  --hover: rgba(0, 0, 0, 0.035);
-  --selected: rgba(0, 22, 215, 0.06);
-  --scrim: rgba(18, 18, 18, 0.34);
+  --glow: radial-gradient(52% 460px at 78% -120px, rgba(128, 98, 241, 0.1), transparent 72%),
+    radial-gradient(40% 380px at 18% -160px, rgba(11, 190, 170, 0.06), transparent 70%);
+  --hover: rgba(20, 19, 28, 0.035);
+  --selected: rgba(79, 75, 240, 0.06);
+  --scrim: rgba(18, 17, 28, 0.34);
 
-  --line-soft: #ebebeb;
-  --line: #e0e0e0;          /* subtle: the text carries the meaning */
-  --line-strong: #cfcfcf;
+  --line-soft: #ebebf2;
+  --line: #e0e0ea;          /* subtle: the text carries the meaning */
+  --line-strong: #cdcdda;
 
   /* TEXT */
-  --text: #1e1e1e;
-  --dim: #3d3d3d;
-  --muted: #616161;
-  --faint: #878787;         /* disabled + decoration ONLY, 3:1 on every light surface */
+  --text: #14131c;
+  --dim: #383848;
+  --muted: #5d5e72;
+  --faint: #85869a;         /* disabled + decoration ONLY, 3:1 on every light surface */
 
-  /* THE ONE ACCENT: a restrained blue, cyan its second voice */
-  --accent: #0016d7;
-  --accent-strong: #0016d7;
-  --accent-strong-hover: #0011a8;
-  --accent-soft: rgba(0, 22, 215, 0.08);
-  --accent-line: rgba(0, 22, 215, 0.35);
-  --cyan: #2f45ff;
-  --ring: 0 0 0 3px rgba(0, 22, 215, 0.18);
-  --selection: rgba(0, 22, 215, 0.16);
+  /* THE ONE ACCENT: the reference's indigo, deepened for white; teal its second voice */
+  --accent: #4f4bf0;
+  --accent-strong: #4f4bf0;
+  --accent-strong-hover: #3c38d6;
+  --accent-soft: rgba(79, 75, 240, 0.08);
+  --accent-line: rgba(79, 75, 240, 0.35);
+  --cyan: #0b7285;
+  --grad: linear-gradient(90deg, #6a45e0 0%, #0a8a80 100%);
+  --ring: 0 0 0 3px rgba(79, 75, 240, 0.2);
+  --selection: rgba(79, 75, 240, 0.16);
   --on-accent: #ffffff;
   --on-status: #ffffff;
   --on-warn: #ffffff;                /* on --warn #8f5400 */
@@ -261,7 +281,7 @@
   --info: #0b6a9f; --info-soft: rgba(11, 106, 159, 0.08); --info-line: rgba(11, 106, 159, 0.32);
 
   /* CATEGORIES: text + outline, off the green/amber/red axis AND off the accent */
-  --whale: #4338ca;         /* indigo */
+  --whale: #1d5fa8;         /* blue, off the indigo accent */
   --dormant: #7a3fd6;       /* violet */
   --fresh: #096a5f;         /* teal, never read as --ok */
   --smart: #7a5b24;         /* tan, never read as --warn */
@@ -270,9 +290,9 @@
   --chain-bnb: #9c7400;    --chain-robinhood: #0f9a63;
 
   /* IDENTITY: the wordmark's accent stays legible on white */
-  --identity: #0016d7;
-  --beam: linear-gradient(135deg, #0016d7 0%, #3d50ff 100%);
-  --progress-fill: linear-gradient(90deg, #0016d7 0%, #0011a8 100%);
+  --identity: #4f4bf0;
+  --beam: linear-gradient(90deg, #6a45e0 0%, #0a8a80 100%);
+  --progress-fill: linear-gradient(90deg, #4f4bf0 0%, #3c38d6 100%);
 
   /* ELEVATION: soft and slate-tinted, never black */
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
@@ -336,8 +356,8 @@ code { font-family: var(--font-mono); font-size: 0.9em; }
 .bad { color: var(--bad); }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-h1 { font-size: var(--fs-h1); margin: 0; font-weight: var(--fw-semibold);
-  letter-spacing: var(--ls-title); line-height: var(--lh-tight); }
+h1 { font-size: var(--fs-h1); margin: 0; font-weight: var(--fw-display);
+  letter-spacing: var(--ls-display); line-height: var(--lh-tight); }
 h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-regular);
   margin-left: 10px; letter-spacing: 0; }
 .icon { flex: none; display: inline-block; vertical-align: middle; }
@@ -385,16 +405,14 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
        .sum-value, .pk-fig, .sv-n, .stat-value, .brand-text, .gate-brand h1) {
   font-family: var(--font-display); }
 
-/* THE OVERLINE PILL above a page title (PageHeader): the page's group in
-   tracked mono capitals with the accent dot -- the reference's
-   "LIVE - 2900+ TOOLS" chip. A place, never a claim about the data. */
-.ph-over { display: inline-flex; align-items: center; gap: 8px; width: fit-content; height: 26px;
-  padding: 0 12px; border: 1px solid var(--line); border-radius: var(--r-pill);
-  background: var(--panel); color: var(--muted); font-family: var(--font-mono);
-  font-size: var(--fs-tag); letter-spacing: 0.1em; text-transform: uppercase; line-height: 1;
-  margin-bottom: var(--sp-2); }
-.ph-over::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--accent); }
+/* THE OVERLINE above a page title (PageHeader): the page's group in
+   tracked mono capitals. The coinquant pass (2026-10-29) draws it as the
+   reference's eyebrow ("STRATEGY BUILDER"): aqua mono caps, no pill. A
+   place, never a claim about the data. */
+.ph-over { display: inline-flex; align-items: center; width: fit-content; height: 20px;
+  color: var(--cyan); font-family: var(--font-mono);
+  font-size: var(--fs-xs); letter-spacing: 0.16em; text-transform: uppercase; line-height: 1;
+  margin-bottom: var(--sp-1); }
 
 /* The page header. `.sub` is a subtitle UNDER the title, never a sentence
    squeezed beside it, and it stops at a readable measure: some pages had
@@ -448,32 +466,26 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
 .check-now > span { white-space: normal; overflow-wrap: anywhere; }
 /* With the overline above the title, the actions line up with the TITLE. */
 .ph-main:has(> .ph-over) + .ph-actions { margin-top: 34px; }
-/* THE BAND (PageHeader `band`, Pulse; the monid pass, 2026-10-28): the
-   reference's Rankings header -- a solid accent card, the title centred in
-   white over its purpose, the actions under them. */
+/* THE BAND (PageHeader `band`, Pulse): the landing page's hero. The monid
+   pass (2026-10-28) made it a solid accent card; the coinquant pass
+   (2026-10-29) makes it the reference's hero -- the card surface under the
+   violet glow on a hairline, a big regular-weight title in the figure
+   gradient (the rule with the other gradient figures, in the coinquant
+   block), its purpose and actions centred under it. */
 .page-head.ph.ph-band { display: flex; flex-direction: column; align-items: center; text-align: center;
-  gap: var(--sp-4); padding: 32px var(--sp-8) 30px; border-radius: var(--r-lg);
-  background: var(--accent-strong); color: var(--on-accent); }
+  gap: var(--sp-4); padding: 44px var(--sp-8) 40px; border-radius: var(--r-xl);
+  border: 1px solid var(--line-soft); background: var(--glow), var(--panel); color: var(--text); }
 .ph-band > .ph-main { align-items: center; }
 .ph-band .ph-title { justify-content: center; }
-.ph-band .ph-title > h1 { color: var(--on-accent); }
-/* `.page-head` too: v3's `.shell .ph-purpose` and `.shell .note-tip` come later. */
-.page-head.ph-band .ph-purpose { color: var(--on-accent); opacity: 0.88; }
-.ph-band > .ph-main > .ph-over { background: transparent; color: var(--on-accent);
-  border-color: color-mix(in srgb, var(--on-accent) 40%, transparent); }
-.ph-band > .ph-main > .ph-over::before { background: var(--on-accent); }
-.page-head.ph-band .note-tip { color: var(--on-accent);
-  background: color-mix(in srgb, var(--on-accent) 18%, transparent); }
+.ph-band .ph-title > h1 { font-size: var(--fs-hero); letter-spacing: var(--ls-display); }
+/* `.page-head` too: v3's `.shell .ph-purpose` comes later. */
+.page-head.ph-band .ph-purpose { color: var(--dim); font-size: var(--fs-lg); }
 .ph-band > .ph-main:has(> .ph-over) + .ph-actions { margin-top: 0; justify-content: center; }
-.ph-band .ph-actions button:not(.primary) { background: transparent; color: var(--on-accent);
-  border-color: color-mix(in srgb, var(--on-accent) 45%, transparent); }
-.ph-band .ph-actions button:not(.primary):hover { background: color-mix(in srgb, var(--on-accent) 14%, transparent); }
-.ph-band .ph-actions button.active { background: var(--on-accent); color: var(--accent-strong);
-  border-color: var(--on-accent); }
 @container page (max-width: 640px) {
   .page-head.ph { grid-template-columns: minmax(0, 1fr); }
   .ph-main:has(> .ph-over) + .ph-actions { margin-top: 0; }
-  .page-head.ph.ph-band { padding: 28px var(--sp-4); }
+  .page-head.ph.ph-band { padding: 32px var(--sp-4) 28px; }
+  .ph-band .ph-title > h1 { font-size: var(--fs-h1); }
   .ph-actions { justify-content: flex-start; min-height: 0; }
   .ph-actions > .ph-primary { order: -1; }
 }
@@ -1025,7 +1037,7 @@ a.entity:hover { color: var(--accent); border-bottom-color: var(--accent);
 button, .button-link, .btn, .back-btn, .col-chooser > .chip, .ws-menu > .chip {
   display: inline-flex; align-items: center; gap: 8px; height: var(--control-h); padding: 0 14px;
   border-radius: var(--r-md); background: var(--panel-2); border: 1px solid var(--line);
-  color: var(--text); font-family: var(--font); font-size: var(--fs-md); font-weight: var(--fw-semibold);
+  color: var(--text); font-family: var(--font); font-size: var(--fs-md); font-weight: var(--fw-medium);
   text-transform: none; letter-spacing: normal; white-space: nowrap; cursor: pointer;
   text-decoration: none;
   transition: border-color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out),
@@ -5661,7 +5673,10 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 /* -- the sidebar --------------------------------------------------------- */
 .shell .sidenav { background: var(--bg-1); border-right: 1px solid var(--line-soft); }
 .shell .brand-row { padding: 22px 22px 18px; }
-.shell .brand-text { font-size: 20px; font-weight: var(--fw-semibold); color: var(--accent); }
+/* The wordmark in the figure gradient (the coinquant pass): the identity
+   beam, on the word itself. The descriptor keeps its own --muted. */
+.shell .brand-text { font-size: 20px; font-weight: var(--fw-medium); background-image: var(--beam);
+  -webkit-background-clip: text; background-clip: text; color: transparent; }
 .shell .nav-scroll { padding: 2px 14px 16px; }
 .shell .nav-group { margin-bottom: 16px; }
 .shell .nav-title { padding: 4px 10px 8px; }
@@ -5676,7 +5691,7 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 /* The page you are on: the reference's pale accent pill, accent text and
    glyph (the monid pass, 2026-10-28). */
 .shell .sidenav .nav-group a.active { background: var(--accent-soft); color: var(--accent);
-  font-weight: var(--fw-semibold); box-shadow: none; }
+  font-weight: var(--fw-medium); box-shadow: none; }
 .shell .sidenav .nav-group a.active .icon { background: transparent; color: var(--accent); }
 .shell .nav-foot { padding: 12px 14px 16px; }
 .shell .statusbar.at-side { background: var(--panel); border-color: var(--line-soft); }
@@ -5688,7 +5703,9 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 .shell .topbar button.round { background: var(--panel); border-color: var(--line-soft); box-shadow: none; }
 .shell .topbar button.round:hover { background: var(--btn-hover); }
 
-.shell main { padding-top: 28px; }
+/* The reference's glow behind the top of every page: a background of
+   `main` itself, so it scrolls away with the header (never fixed). */
+.shell main { padding-top: 28px; background: var(--glow) no-repeat; }
 
 /* -- the workspace switcher ---------------------------------------------- */
 .shell .ws-bar { border-bottom: 0; gap: var(--sp-2); align-items: center; margin-bottom: 28px; }
@@ -5698,7 +5715,7 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
   font-weight: var(--fw-medium); color: var(--muted); }
 .shell .ws-tabs a:hover { background: var(--hover); }
 .shell .ws-tabs a.active { box-shadow: none; background: var(--accent-soft); color: var(--accent);
-  font-weight: var(--fw-semibold); }
+  font-weight: var(--fw-medium); }
 /* The glide carries the same fill; its caps keep the corners (the slice
    rules zero the inner ones). */
 .shell .ws-tabs > .glide > i { box-shadow: none; background: var(--accent-soft); }
@@ -5712,8 +5729,8 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 
 /* -- the page header ----------------------------------------------------- */
 .shell .page-head { margin: 0 0 28px; }
-.shell .page-head > h1, .shell .ph-title > h1 { font-size: var(--fs-h1); font-weight: var(--fw-semibold);
-  letter-spacing: -0.025em; }
+.shell .page-head > h1, .shell .ph-title > h1 { font-size: var(--fs-h1); font-weight: var(--fw-display);
+  letter-spacing: var(--ls-display); }
 .shell .ph-main { gap: var(--sp-2); }
 .shell .ph-purpose, .shell .page-head > .sub { font-size: 15px; max-width: 96ch; color: var(--muted); }
 .shell .ph-count { font-size: var(--fs-lg); }
@@ -5725,9 +5742,10 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 /* -- cards and buttons --------------------------------------------------- */
 .shell .panel, .shell .card { border-color: var(--line-soft); box-shadow: var(--shadow); }
 .shell .panel > header { min-height: 60px; padding-top: 20px; }
-.shell :where(.panel h2, .card-title) { font-size: 17px; letter-spacing: -0.012em; }
-.shell button, .shell .button-link { border-radius: 11px; }
-.shell button.tiny, .shell .button-link.tiny { border-radius: 8px; }
+.shell :where(.panel h2, .card-title) { font-size: 17px; font-weight: var(--fw-medium); letter-spacing: 0; }
+/* The reference's buttons are pills (`border-radius: 200px`), tiny ones too. */
+.shell button, .shell .button-link { border-radius: var(--r-pill); }
+.shell button.tiny, .shell .button-link.tiny { border-radius: var(--r-pill); }
 
 /* -- KPI cards with an identity ------------------------------------------ */
 /* The gap is set as `--gap`, the variable SummaryRow's column math reads:
@@ -5736,7 +5754,7 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 .shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) > .sum-tile {
   padding: 22px 24px 24px; gap: 14px; border-radius: var(--r-lg); }
 .shell main .sum-row:not(.panel .sum-row):not(.card .sum-row) .sum-value {
-  font-size: var(--fs-num-lg); font-weight: var(--fw-semibold); letter-spacing: -0.03em; }
+  font-size: var(--fs-num-lg); font-weight: var(--fw-display); letter-spacing: -0.01em; }
 .shell .sum-head { gap: 10px; }
 .shell .sum-label { font-size: var(--fs-label); font-weight: var(--fw-medium); color: var(--muted); }
 /* The chip: the accent's soft fill and the accent's glyph; a toned tile
@@ -5757,12 +5775,12 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 /* Pulse's four: the same card, its figure as big. */
 .shell .pulse-kpis { gap: 16px; margin-bottom: 28px; }
 .shell .pk-card { padding: 22px 24px; border-radius: var(--r-lg); }
-.shell .pk-fig { font-size: var(--fs-num-lg); font-weight: var(--fw-semibold); letter-spacing: -0.03em; }
+.shell .pk-fig { font-size: var(--fs-num-lg); font-weight: var(--fw-display); letter-spacing: -0.01em; }
 /* The filter tiles: the same card; the chosen one ringed in the accent. */
 .shell .sv-row { --sv-gap: 16px; margin-bottom: 28px; }
 .shell .sv-tile { padding: 22px 24px; border-radius: var(--r-lg); }
 .shell .sv-tile .sv-icon { width: 34px; height: 34px; border-radius: 11px; }
-.shell .sv-n { font-size: var(--fs-num-lg); font-weight: var(--fw-semibold); letter-spacing: -0.03em; }
+.shell .sv-n { font-size: var(--fs-num-lg); font-weight: var(--fw-display); letter-spacing: -0.01em; }
 
 /* -- tables -------------------------------------------------------------- */
 /* A rule, not a band: the card's own (opaque) surface over a hairline. */
@@ -5802,17 +5820,17 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 .shell .scan-hero > .panel > header { padding-top: 26px; min-height: 70px; }
 .shell .scan-hero > .panel > header h2 { font-size: 22px; letter-spacing: -0.02em; }
 .shell .discover-input .lfield > :is(select, input) { height: 52px; font-size: 15px; border-radius: 12px; }
-.shell .discover-input button.scan-go { height: 52px; padding: 0 32px; border-radius: 12px; font-size: 15px; }
+.shell .discover-input button.scan-go { height: 52px; padding: 0 32px; border-radius: var(--r-pill); font-size: 15px; }
 
 /* -- a wallet profile is a page ------------------------------------------ */
 .shell .card.wd-hero { background: transparent; border: 0; box-shadow: none; border-radius: 0;
   padding: var(--sp-2) 0 var(--sp-6); gap: 28px; }
 .shell .wd-avatar { width: 68px; height: 68px; border-radius: 50%; font-size: 22px; }
-.shell .wd-name > h1 { font-size: var(--fs-h1); font-weight: var(--fw-bold); letter-spacing: -0.03em; }
+.shell .wd-name > h1 { font-size: var(--fs-h1); font-weight: var(--fw-display); letter-spacing: var(--ls-display); }
 .shell .wd-figs { gap: 16px; }
 .shell .wd-figs > .wd-fig { background: var(--panel); border-radius: var(--r-lg); box-shadow: var(--shadow);
   padding: 22px 24px 24px; }
-.shell .wd-fig-value { font-weight: var(--fw-semibold); letter-spacing: -0.03em; }
+.shell .wd-fig-value { font-weight: var(--fw-display); letter-spacing: -0.01em; }
 .shell .wd-hero-foot { padding-top: var(--sp-6); }
 
 /* -- MOTION (owner, 2026-10-25: "it feels static ... literally 0
@@ -5887,11 +5905,47 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 .shell .tb-place { display: flex; flex-direction: column; justify-content: center; min-width: 0;
   flex: 0 1 auto; margin-right: var(--sp-4); line-height: 1.2; }
 .shell .tb-place > span { font-size: var(--fs-xs); font-weight: var(--fw-medium); color: var(--muted); }
-.shell .tb-place > b { font-size: var(--fs-lg); font-weight: var(--fw-semibold); color: var(--text);
+.shell .tb-place > b { font-size: var(--fs-lg); font-weight: var(--fw-medium); color: var(--text);
   letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   max-width: 28ch; animation: place-in var(--dur-base) var(--ease-out); }
 @keyframes place-in { from { opacity: 0; transform: translateX(-6px); } }
 @media (max-width: 900px) { .shell .tb-place { display: none; } }
+
+/* ==========================================================================
+   THE COINQUANT PASS (owner, 2026-10-29: "https://www.coinquant.ai/ ... if
+   you can take reference, this site looks good. The way its designed").
+   What the reference is, in one place so a later pass sees it whole:
+     - a violet-black canvas (#0a090f), #13131a cards on a #222130 hairline,
+       lavender-white text, indigo #5854ff the one action colour (tokens);
+     - ONE neo-grotesk at REGULAR weight for titles and figures (Geist for
+       the reference's paid PP Neue Montreal), faintly open tracking
+       (`--fw-display`, `--ls-display`; the v3 rules above read them);
+     - headline figures and hero words in a violet-to-aqua gradient
+       (`--grad`), the wordmark in the identity beam;
+     - aqua mono-caps eyebrows over titles (`.ph-over`);
+     - pill buttons, a violet glow behind the top of each page (`--glow` on
+       `main`), the landing hero a glowing card (`.ph-band`).
+   Dark is the default theme again (the reference is a dark site); light
+   keeps the same shapes on a lavender-white canvas.
+   ========================================================================== */
+
+/* FIGURES IN THE GRADIENT: a NEUTRAL headline figure -- a count, a rate, a
+   word -- never one carrying a tone. Money up/down and a warning keep their
+   colour (the `:not`s), and so does a child that sets its own (the wallet
+   page's "+$9.8K" span, "across 21 tokens"). */
+.shell :is(.sum-value:not(.ok, .warn, .bad, .muted), .pk-fig:not(.up), .sv-n,
+  .kpi-value:not(.ok, .warn, .bad), .wd-fig-value, .ph-band .ph-title > h1) {
+  background-image: var(--grad); -webkit-background-clip: text; background-clip: text;
+  color: transparent; }
+/* A clipped gradient paints only inside the figure's own box, so a figure
+   that overflowed its column VANISHED where it used to spill: Pulse's
+   phone cards drew "Events today 1" as two dots beside the mini bars and
+   cut "9m ago". The phone card sets its figure at tile size and narrows
+   the bars, so the figure has its room. */
+@container page (max-width: 560px) {
+  .shell .pk-fig { font-size: var(--fs-num); }
+  .shell .pk-card > .mini-bars { width: 56px; gap: 2px; }
+}
 
 /* §44 REDUCED MOTION: the global guard, LAST so nothing above outranks it.
    The audit found three leaks, each a place that decided for itself: the

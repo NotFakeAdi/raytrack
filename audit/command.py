@@ -846,7 +846,7 @@ def _cancel(task) -> None:
         task.cancel()
 
 
-async def _scan_chart(client, mint: str) -> str | None:
+async def _scan_chart(client, mint: str, word: str = "at scan") -> str | None:
     """The public URL of this scan's chart, or None (.184).
 
     The chart is the card's LINK PREVIEW, large and above the text -- a photo
@@ -861,7 +861,8 @@ async def _scan_chart(client, mint: str) -> str | None:
         from . import chains as _chains
         m = await market_for(client, mint)
         ch = _chains.from_index((m or {}).get("chainId")) if m else None
-        key = await chart.scan_shot(client, m, ch.gecko if ch else None)
+        key = await chart.scan_shot(client, m, ch.gecko if ch else None,
+                                    word=word)
     except Exception as e:                                   # noqa: BLE001
         print("[scan chart]", type(e).__name__, str(e)[:80])
         return None

@@ -281,7 +281,8 @@ def wallet_alert(hit: dict, alert_id: int | None = None) -> dict | None:
         # stay, for the ledger and for the generic card when this one
         # cannot be drawn.
         text=cards.wallet_alert(hit),
-        reply_markup=render.alert_keyboard(chain, token, wallet),
+        reply_markup=render.alert_keyboard(chain, token, wallet,
+                                           venues=render.watch_venues(hit)),
         # One coin, one conversation: the next card about it replies here,
         # and this wallet's next card replies to this one first.
         thread=f"{chain}:{token}", actor=wallet or None,

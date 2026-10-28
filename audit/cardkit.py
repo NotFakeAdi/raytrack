@@ -162,7 +162,13 @@ SECTIONS_MAX, SECTION_ROWS = 2, 5
 # No second threshold anywhere: `ai/tiers.BIG_BUY_USD` READS `SIZE_FULL`.
 
 SIZE_STANDARD, SIZE_DETAILED, SIZE_FULL = 500, 1000, 5000
-SIZE_TIERS = ("compact", "standard", "detailed", "full")
+# THE TOP TIER (owner, 2026-10-28: "every buy above 5k gets the best
+# attention to details. above 10k even better"): "full" plus the line-1 word
+# BIG BUY, the token's chart as the message's large preview (`app.
+# _big_chart`) and the venue buttons. Every "full" reader takes it through
+# `tier_at_least`, so a $10k buy never gets LESS than a $5k one.
+SIZE_MAJOR = 10000
+SIZE_TIERS = ("compact", "standard", "detailed", "full", "major")
 _SIZE_RANK = {t: i for i, t in enumerate(SIZE_TIERS)}
 
 
@@ -191,7 +197,9 @@ def size_tier(usd, *, floor: bool = False, dormant: bool = False) -> str:
         v = None
     # NaN fails every comparison and inf is no size anybody paid: unknown.
     if v is not None and not floor and v == v and v != float("inf"):
-        if v >= full:
+        if v >= SIZE_MAJOR:
+            tier = "major"
+        elif v >= full:
             tier = "full"
         elif v >= det:
             tier = "detailed"
@@ -200,6 +208,29 @@ def size_tier(usd, *, floor: bool = False, dormant: bool = False) -> str:
     if dormant and _SIZE_RANK[tier] < _SIZE_RANK["detailed"]:
         tier = "detailed"
     return tier
+
+
+def tier_at_least(tier: str | None, floor: str) -> bool:
+    """Is `tier` this size or bigger -- the ONE way a card asks "full or
+    more?" (a `tier == "full"` test would hand the $10k tier less)."""
+    return _SIZE_RANK.get(tier or "", -1) >= _SIZE_RANK[floor]
+
+
+#: Line 1's word for the top tier's buy.
+BIG_BUY = "BIG BUY"
+
+
+def venue_row(chain, mint) -> list[dict]:
+    """The trading sites for a token as url buttons (`TRADE_SITES`, full
+    names): a big buy's one-tap way to the token on GMGN / Photon /
+    Birdeye. Never Chart or Dashboard -- the card's text links those
+    (S9)."""
+    names = {"PH": "Photon", "BE": "Birdeye"}
+    if not mint:
+        return []
+    key = chains.get(chain).key if chain else "solana"
+    return venue_buttons((names.get(label, label), template.format(mint))
+                         for label, template in TRADE_SITES.get(key, ()))
 
 
 class CardBudgetError(AssertionError):
@@ -292,6 +323,9 @@ LABELS: frozenset[str] = frozenset({
     # record, form, roster place, activity, its calls; the signals.
     "Form", "Roster", "Activity", "Calls", "Age", "Silent", "Linked",
     "Early",
+    # A wallet with no recent form: its lifetime word under its own label
+    # (owner, 2026-10-28: "Form lifetime unproven" read as a form).
+    "Lifetime",
 })
 
 #: CAPS words that may appear below line 1 (units and acronyms).

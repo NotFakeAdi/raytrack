@@ -534,7 +534,8 @@ def watch_card(hit: dict, state: dict | None = "room",
         text = render.alert_card(hit)
     st = None if state == "room" else state
     kb = render.alert_keyboard(hit.get("chain") or "solana", hit.get("mint"),
-                               hit.get("owner"), st)
+                               hit.get("owner"), st,
+                               venues=render.watch_venues(hit))
     return text, kb
 
 
@@ -547,7 +548,8 @@ def home_copy(hit: dict) -> tuple[str, dict]:
     with public_url():
         text = cards.wallet_alert(payload)
     return text, render.alert_keyboard(hit.get("chain") or "solana",
-                                       hit.get("mint"), hit.get("owner"))
+                                       hit.get("mint"), hit.get("owner"),
+                                       venues=render.watch_venues(hit))
 
 
 def tracked_trade(body: str, *, wallet=UNCLE, mint=BOCCA, room=DM_ROOM,
@@ -682,6 +684,7 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
     import alerts
     import flows
     import trackprefs
+    from audit import cardkit as ck
     from services import alert_brief
     now = int(time.time()) - int(late_s or 0)
     after = _bag_after_buy(before, qty, usd, now)
@@ -708,7 +711,7 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
     floor = flows.usd_floor(leg, flows.value_leg(leg, px)[1])
     tier = alerts.buy_tier(usd, floor=floor, verdict=v)
     brief = None
-    if tier in ("detailed", "full"):
+    if ck.tier_at_least(tier, "detailed"):
         dormant = alerts.verdict_dormant(v)
         got = brief_raw(now) if raw is None else raw
         names_run = alert_brief.plan(tier, dormant=dormant)
@@ -716,7 +719,7 @@ def tracked_buy(*, state=None, wallet=UNCLE, tok=BOCCA_TOK, sol=7.3,
             {n: got[n] for n in names_run if n in got}, tier=tier, at=now,
             dormant=dormant, failed=[n for n in names_run if n not in got])
         brief["token_buys"] = after.get("buys")
-        if tier == "full" and market:
+        if ck.tier_at_least(tier, "full") and market:
             tok = {**tok, **{k: x for k, x in market.items() if x}}
     with nicknames(NAMES if names is None else names), public_url(), \
             room_state(state):
@@ -1181,6 +1184,15 @@ TIER_FIXTURES: list[Fixture] = [
                                       "created_ts": int(time.time())
                                       - 3 * DAY_S}),
           note="Signals box, market context"),
+    # THE TOP TIER (owner, 2026-10-28: "above 10k even better"): BIG BUY on
+    # line 1; the chart rides as the message's preview, outside the text.
+    _tier("tracked buy tier · major, $15k BIG BUY by a good wallet",
+          lambda: tracked_buy(state=OFF, sol=100.0, usd=100.0 * SOL_PX,
+                              verdict=GOOD_ROW, tok=LIQ_TOK, raw=_full_raw(),
+                              market={"volume24h": 1_240_000.0,
+                                      "created_ts": int(time.time())
+                                      - 3 * DAY_S}),
+          note="BIG BUY, Signals box, chart preview"),
     # The LARGEST card buy_card can build (review, 2026-10-21: no fixture
     # built it, and it was 21 lines against a 20-line budget): a full BUY
     # MORE with its 💡 note, a 5-row Wallet box, a 3-row Signals box, the
@@ -1483,12 +1495,18 @@ ALERT_FIXTURES: list[Fixture] = [
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=EVM_BUYER, mint=PEPE, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="tier detailed, EVM record"),
-    _f("watch tier · full $12k whale, no record yet (Wallet + Signals)",
-       lambda: watch_card(full_hit(), OFF), kind="buy", budget="detail",
+    _f("watch tier · full $7k whale, no record yet (Wallet + Signals)",
+       lambda: watch_card(full_hit(buyUsd=7000.0), OFF), kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "watching_room"},
        wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
        renderer="render.watch_alert", note="tier full"),
-    _f("watch tier · full $12k whale · home copy",
+    # $10k+ (owner, 2026-10-28): BIG BUY, the venue row, the chart preview.
+    _f("watch tier · BIG BUY $12k whale, no record yet (Wallet + Signals)",
+       lambda: watch_card(full_hit(), OFF), kind="buy", budget="detail",
+       traits={"token", "single_wallet", "unsolicited", "watching_room"},
+       wallet=BUYER, mint=ASTEROID, state=OFF, group="5A Watch alerts",
+       renderer="render.watch_alert", note="tier major"),
+    _f("watch tier · BIG BUY $12k whale · home copy",
        lambda: home_copy(full_hit()), kind="buy", budget="detail",
        traits={"token", "single_wallet", "unsolicited", "home_copy"},
        wallet=BUYER, mint=ASTEROID, group="5A Watch alerts",
@@ -1941,7 +1959,7 @@ def tg_html_errors(text: str) -> list[str]:
 _TRADE_HEAD = re.compile(
     r'^(?P<i>\S+) <b>(?P<t>[^<]+)</b>(?P<sep> · | )<a href="[^"]+">[^<]+</a>'
     r'(?: on [^<]+)?$')
-_TRADE_EVENTS = {"buy": ("BUY", "BUY MORE"), "sell": ("SELL", "SOLD ALL"),
+_TRADE_EVENTS = {"buy": ("BUY", "BUY MORE", "BIG BUY"), "sell": ("SELL", "SOLD ALL"),
                  "moved": ("MOVED OUT",)}
 _TRADE_VERB = {"buy": " swapped ", "sell": " sold ", "moved": " sent "}
 #: F4 without 👤: the trade card's wallet line is the owner's call.

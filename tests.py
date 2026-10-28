@@ -9334,8 +9334,10 @@ def test_a_top_up_is_rendered_as_a_top_up():
                              "reasons": [], "gmgn": None, "token": {},
                              "position": None,
                              "usdKnown": True, "usdTotal": 260000}, -1)
+    # BUY, or BIG BUY at $10k+ (owner, 2026-10-28).
     check("a first buy still gets the first-buy card",
-          (first.startswith("🟢 <b>BUY"), "· first buy" in first), (True, True))
+          (first.startswith(("🟢 <b>BUY", "🟢 <b>BIG BUY")), "· first buy" in first),
+          (True, True))
 
 
 def test_a_bridge_solver_is_not_a_whale():
@@ -93071,11 +93073,13 @@ def test_owner_one_size_decider_tiers_every_card_by_its_known_size():
     from ai import tiers
     from audit import cardkit as ck
     T = ck.size_tier
+    # CHANGED (owner, 2026-10-28: "above 10k even better"): $10k+ is the
+    # MAJOR tier, above full.
     check("every boundary, on its own side",
           [T(0), T(499.99), T(500), T(999.99), T(1000), T(4999.99), T(5000),
-           T(250_000)],
+           T(9999.99), T(10_000), T(250_000)],
           ["compact", "compact", "standard", "standard", "detailed",
-           "detailed", "full", "full"])
+           "detailed", "full", "full", "major", "major"])
     check("the bars are the spec's numbers",
           (ck.SIZE_STANDARD, ck.SIZE_DETAILED, ck.SIZE_FULL), (500, 1000, 5000))
     check("an unpriced buy (None, never $0) and a floor are compact",
@@ -93088,7 +93092,8 @@ def test_owner_one_size_decider_tiers_every_card_by_its_known_size():
           [T(None, dormant=True), T(120, dormant=True), T(700, dormant=True),
            T(9_000, floor=True, dormant=True)],
           ["detailed"] * 4)
-    check("dormancy never lowers a tier", T(25_000, dormant=True), "full")
+    check("dormancy never lowers a tier", (T(25_000, dormant=True), T(6_000, dormant=True)),
+          ("major", "full"))
     # CHANGED (review, 2026-10-21): `bars=` / `enabled=` claimed a room
     # setting no caller passes and no room has (the "tick the box" quote
     # was the Track modal's, .493) -- removed, not documented around.
@@ -97860,7 +97865,7 @@ def test_owner_a_10k_watch_card_links_its_funder_and_says_more():
           ('"usd": (first or {}).get("usd")' in src,
            '"tx": (first or {}).get("tx_hash")' in src), (True, True))
     card = next(f for f in cf.ALERT_FIXTURES
-                if f.name.startswith("watch tier · full $12k whale, no")).build()[0]
+                if f.name.startswith("watch tier · BIG BUY $12k whale, no")).build()[0]
     funded = next(l for l in card.split("\n") if l.startswith("Funded"))
     check("the funder is a link, and so is its funding Tx",
           ('<a href="https://gmgn.ai/sol/address/' in funded,
@@ -97875,6 +97880,63 @@ def test_owner_a_10k_watch_card_links_its_funder_and_says_more():
     detail = inspect.getsource(render._detail_card)
     check("the verdict line skips what the top already said",
           "*(x for x in top if x), *sections, *rows" in detail, True)
+
+def test_owner_big_buys_get_the_best_card_and_10k_gets_more():
+    """The owner (2026-10-28): "every buy above 5k gets the best attention
+    to details. above 10k even better, above 2k-5k, decent ... use the best
+    formatting that tg can provide." A fifth size tier, MAJOR at $10k+,
+    that every "full" reader takes through `tier_at_least` (a $10k buy never
+    gets less than a $5k one); it says BIG BUY on line 1 and carries the
+    token's chart as the message's LARGE preview (`app._big_chart`, the
+    /scan chart, drawn BESIDE the reads the card already waits on and
+    capped), and every $1k+ watch card carries the trading venues as a row
+    of url buttons. A refused picture never costs the card."""
+    import inspect
+    import app as A
+    import alerts
+    from audit import cardkit as ck, render
+    import tools.card_fixtures as cf
+    check("$10k+ is the major tier, $5k-10k still full, $1k-5k detailed",
+          (ck.size_tier(12_000), ck.size_tier(7_000), ck.size_tier(2_400)),
+          ("major", "full", "detailed"))
+    check("major reads as full and detailed everywhere",
+          (ck.tier_at_least("major", "full"), ck.tier_at_least("full", "major"),
+           "major" in render.DETAIL_TIERS), (True, False, True))
+    big = next(f for f in cf.ALERT_FIXTURES
+               if f.name.startswith("watch tier · BIG BUY $12k whale, no")).build()
+    full = next(f for f in cf.ALERT_FIXTURES
+                if f.name.startswith("watch tier · full $7k whale")).build()
+    check("line 1 says BIG BUY at $10k+, BUY below",
+          (big[0].startswith("🟢 <b>BIG BUY $12.0k</b>"),
+           full[0].startswith("🟢 <b>BUY $7.0k</b>")), (True, True))
+    check("both keep the Wallet and Signals boxes",
+          all("<b>Wallet</b>" in t and "<b>Signals</b>" in t
+              for t in (big[0], full[0])), True)
+    rows = [[b["text"] for b in r] for r in big[1]["inline_keyboard"]]
+    check("a big watch card's keyboard: copy, venues, tracking",
+          rows, [["📋 Copy wallet", "📋 Copy CA"], ["GMGN", "Photon", "Birdeye"],
+                 ["🔔 Track token"]])
+    tracked = next(f for f in cf.ALERT_FIXTURES
+                   if f.name.startswith("tracked buy tier · major")).build()[0]
+    check("a tracked $15k buy says BIG BUY and keeps every full-tier box",
+          (tracked.startswith("🟢 <b>BIG BUY $15.0k</b>"), "<b>Signals</b>" in tracked,
+           "token 3d old" in tracked), (True, True, True))
+    enrich_big = inspect.getsource(A._enrich_big)
+    evaluate = inspect.getsource(A.evaluate)
+    check("the chart is drawn beside the reads, for major only, on both paths",
+          ('_big_chart(hit.get("mint")' in enrich_big and 'size == "major"' in enrich_big,
+           '_big_chart(mint, "solana")' in evaluate and 'tier == "major"' in evaluate,
+           "preview=preview" in evaluate), (True, True, True))
+    check("and capped, so it never holds a card long",
+          ("asyncio.wait_for(" in inspect.getsource(A._big_chart),
+           A.BIG_CHART_WAIT_S <= 6), (True, True))
+    send = inspect.getsource(A._send_watch_card)
+    deliver = inspect.getsource(alerts.deliver)
+    check("the chart is the LARGE preview above the card, and a refusal resends without it",
+          ("preview_options(preview)" in send, "A refused picture must never cost the card" in send,
+           '"show_above_text": True' in deliver,
+           "A refused picture must never cost the card" in deliver),
+          (True, True, True, True))
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

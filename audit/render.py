@@ -3777,7 +3777,7 @@ def _good_word(verdict: dict | None) -> str | None:
 
 _DORMANT_LABELS = ("dormant_7d", "dormant_10d")
 #: The card sizes that are DETAIL cards.
-DETAIL_TIERS = ("detailed", "full")
+DETAIL_TIERS = ("detailed", "full", "major")
 
 
 def watch_tier(hit: dict) -> str:
@@ -4145,7 +4145,7 @@ def _detail_card(head_html: str, top: list, rows: list, hit: dict,
     (`detail_section`, `_with_tails`) and `cardkit.card` sheds the last box
     whole before `fit` could reach the CA."""
     sections = [_wallet_section(hit, intel, dormancy_shown)]
-    if tier == "full":
+    if cardkit.tier_at_least(tier, "full"):
         sections.append(_signals_section(
             intel, chains.chain_for(hit.get("mint") or addr, hit.get("chain")),
             hit.get("ts")))
@@ -4196,8 +4196,11 @@ def watch_alert(hit: dict) -> str:
          ("worth", _worth_row(hit, read)),
          ("record", None if detail else _record_row(verdict))],
         ("bought", "liq", "record"))
+    # $10k+: line 1 says BIG BUY (owner, 2026-10-28: "above 10k even
+    # better"); the chart rides as the message's preview (`app._big_chart`).
     head = cardkit.head("buy", _buy_figure(hit), chain=chain,
-                        mint=hit.get("mint"), symbol=hit.get("symbol"))
+                        mint=hit.get("mint"), symbol=hit.get("symbol"),
+                        tag=cardkit.BIG_BUY if tier == "major" else None)
     why_line = _why_line(hit, intel, verdict)
     top = [cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
                        phrase=phrase, money_shown=shown), why_line]
@@ -6382,16 +6385,29 @@ def track_keyboard(chain: str, token: str, state: dict | None = None) -> dict:
     return {"inline_keyboard": cardkit.track_controls(chain, token, state)}
 
 
+def watch_venues(hit: dict) -> bool:
+    """Does this watch buy's card carry the venue row: a DETAIL card ($1k+
+    or a dormant first buy, `watch_tier`) -- the ONE decision the room's
+    send and the home copy both read."""
+    return watch_tier(hit) in DETAIL_TIERS
+
+
 def alert_keyboard(chain: str, token: str, wallet: str | None,
-                   state: dict | None = None) -> dict:
+                   state: dict | None = None, venues: bool = False) -> dict:
     """A wallet alert's buttons (CARD SYSTEM v3): the copy row first --
     "if a wallet buys, at least let me copy it" -- then ONE tracking button
     whose label is this room's state ("🔔 Track token" / "⚙️ Tracking on" /
     "▶️ Resume tracking"; SS9, tracking is never hidden). With no state --
     the home room's copy of an alert raised in another room -- the copy row
     alone: tracking is a fact about a room, and a card routed from elsewhere
-    does not know this room's."""
+    does not know this room's.
+
+    `venues` (a $1k+ watch buy, `watch_tier`; owner, 2026-10-28: "use the
+    best formatting that tg can provide"): the token's trading sites as one
+    row of url buttons between the copy row and the tracking button -- one
+    tap from a big buy to a place to act on it."""
     return cardkit.keyboard(cardkit.copy_buttons(wallet, token),
+                            cardkit.venue_row(chain, token) if venues else [],
                             cardkit.track_button(chain, token, state))
 
 

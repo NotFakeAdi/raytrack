@@ -283,7 +283,7 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
 DORMANT_LABELS = ("dormant_7d", "dormant_10d")
 
 #: The card sizes that read the wallet's past (`for_big_buy`).
-BIG_SIZES = ("detailed", "full")
+BIG_SIZES = ("detailed", "full", "major")
 #: Tracked entries read for the potential verdict's calls -- the Tracked
 #: page's own cut (`entry_outcomes.for_wallets`' default).
 CALLS_ROWS = 50

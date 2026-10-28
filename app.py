@@ -52,6 +52,7 @@ from data import followup as datafollowup
 from data import record as datarecord
 from services import tracking_service
 from services import wallet_intel, wallet_tracking
+from audit import cardkit as audit_cardkit
 from audit import chart as audit_chart
 from audit import render as audit_render
 from audit import watch
@@ -1142,6 +1143,8 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
     paid = dict(change=change, sig=leg.get("sig"),
                 stable=leg.get("usd_quote") or 0.0,
                 stable_sym=leg.get("quote_stable"))
+    # A $10k+ buy's chart (`_big_chart`): the card's large preview.
+    preview = None
     if side == "sell":
         text = alerts.sell_card(wallet, tok, sol, usd, qty, vname, pos, held,
                                 None, px, **paid)
@@ -1157,22 +1160,27 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         floor = flows.usd_floor(leg, basis)
         tier = alerts.buy_tier(usd, floor=floor, verdict=verdict)
         brief = None
-        if tier in ("detailed", "full"):
+        if audit_cardkit.tier_at_least(tier, "detailed"):
             # ONE thread hop for every new read of this leg, before the
             # per-room loop: never per read, never per room (the alert path
-            # reads, never builds -- `services/alert_brief`).
+            # reads, never builds -- `services/alert_brief`). A $10k+ buy's
+            # chart is drawn BESIDE it, never after (`_big_chart`).
             from services import alert_brief
+            chart = (asyncio.create_task(_big_chart(mint, "solana"))
+                     if tier == "major" else None)
             try:
                 brief = await asyncio.to_thread(
                     alert_brief.gather, wallet, mint, tier=tier, at=ts,
                     dormant=alerts.verdict_dormant(verdict))
             except Exception as e:                           # noqa: BLE001
                 print("[alert brief]", type(e).__name__, str(e)[:120])
+            if chart is not None:
+                preview = await chart
             # What the ledger's bag already says (zero reads): how many buys
             # of this token are on record, this one included.
             if brief is not None and not leg.get("ledger_unread"):
                 brief["token_buys"] = (leg.get("pos_after") or {}).get("buys")
-            if tier == "full":
+            if audit_cardkit.tier_at_least(tier, "full"):
                 m = _leg_market(mint)
                 tok = {**tok, **{k: v for k, v in (
                     ("volume24h", m.get("vol")),
@@ -1192,7 +1200,7 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         kind=side, wallet=wallet, leg=leg,
         recheck=lambda r: personal.still_wants(r, wallet), signals=sigs,
         card_kind=lambda fired: trackprefs.card_kind(side, change, fired),
-        record=record, since=change.get("opened_ts"))
+        record=record, since=change.get("opened_ts"), preview=preview)
     # Only a BUY starts the token's cooldown: a sell card is a follow-up,
     # not buy noise, and must not silence the next buy either.
     if landed and side == "buy":
@@ -3269,7 +3277,8 @@ def _alert_send_kw(hit: dict, chat_id: int) -> dict:
     """
     kw = {"reply_markup": audit_render.alert_keyboard(
         _hit_chain(hit), hit.get("mint") or "",
-        hit.get("owner"), _track_state(hit, chat_id))}
+        hit.get("owner"), _track_state(hit, chat_id),
+        venues=audit_render.watch_venues(hit))}
     if hit.get("kind") == "dca" and hit.get("owner"):
         try:
             mid = datastore.repo.alert_message_for(
@@ -3310,13 +3319,46 @@ async def _enrich_big(hit: dict, extra: dict) -> dict:
     `_enrich`: a failure leaves the card as the enrichment had it."""
     try:
         from ai import enrich as ai_enrich
-        if ai_enrich.watch_size(hit) not in ai_enrich.BIG_SIZES:
+        size = ai_enrich.watch_size(hit)
+        if size not in ai_enrich.BIG_SIZES:
             return extra
+        # A $10k+ buy's chart, drawn BESIDE the reads (`_big_chart`) and
+        # kept on the hit for every room's send.
+        chart = (asyncio.create_task(_big_chart(hit.get("mint"),
+                                                hit.get("chain")))
+                 if size == "major" else None)
         got = await asyncio.to_thread(ai_enrich.for_big_buy, hit, extra)
+        if chart is not None:
+            hit["chartPreview"] = await chart
     except Exception as e:
         print("[enrich big]", type(e).__name__, str(e)[:100])
         return extra
     return {**extra, **got} if got else extra
+
+
+#: How long a $10k+ buy's card waits for its chart. It is drawn BESIDE the
+#: reads the card already waits on, so this is the most it ever adds.
+BIG_CHART_WAIT_S = 5.0
+
+
+async def _big_chart(mint: str | None, chain: str | None = None) -> str | None:
+    """A $10k+ buy's price chart as the card's LARGE PREVIEW (owner,
+    2026-10-28: "above 10k even better ... use the best formatting that tg
+    can provide"): the /scan chart (`audit.command._scan_chart`, one
+    `market_for` read and GeckoTerminal's candles, kept and served at
+    `/chart/{key}.png`), stamped "at buy". None -- the card goes without a
+    picture, exactly as before -- with no PUBLIC_URL, no candles, a draw
+    that failed, or past BIG_CHART_WAIT_S."""
+    if not mint:
+        return None
+    try:
+        from audit import command as audit_command
+        return await asyncio.wait_for(
+            audit_command._scan_chart(client, mint, word="at buy"),
+            BIG_CHART_WAIT_S)
+    except Exception as e:                                   # noqa: BLE001
+        print("[big chart]", type(e).__name__, str(e)[:80])
+        return None
 
 
 # What a Base swap was paid in, priced. WETH and the two stables cover very
@@ -3378,10 +3420,19 @@ async def _send_watch_card(hit: dict, chat_id, extra, tag: str) -> bool:
         watch.funnel("render_error", mint)
         print(f"[{tag}] card not written:", type(e).__name__, str(e)[:100])
         return False
+    from audit import command as audit_command
+    preview = hit.get("chartPreview")
     try:
         sent = await commands.tg(
             client, "sendMessage", chat_id=chat_id, text=text,
-            parse_mode="HTML", disable_web_page_preview=True, **kw)
+            parse_mode="HTML",
+            link_preview_options=audit_command.preview_options(preview), **kw)
+        if preview and not (sent or {}).get("ok")                 and (sent or {}).get("kind") != commands.TG_NETWORK:
+            # A refused picture must never cost the card: the same card
+            # again, without it.
+            sent = await commands.tg(
+                client, "sendMessage", chat_id=chat_id, text=text,
+                parse_mode="HTML", disable_web_page_preview=True, **kw)
     except Exception as e:                                   # noqa: BLE001
         watch.funnel("send_error", mint)
         print(f"[{tag}]", type(e).__name__, str(e)[:100])

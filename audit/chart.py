@@ -345,7 +345,7 @@ def shot(key: str) -> bytes | None:
 
 
 async def scan_shot(client: httpx.AsyncClient, market: dict | None,
-                    network: str | None) -> str | None:
+                    network: str | None, word: str = "at scan") -> str | None:
     """Draw the market as it is at this scan and keep it; the key, or None.
 
     None for a chain GeckoTerminal does not index, a token with no pool or
@@ -355,7 +355,8 @@ async def scan_shot(client: httpx.AsyncClient, market: dict | None,
     if not market or not network:
         return None
     import datetime as dt
-    stamp = "at scan " + dt.datetime.now(dt.timezone.utc).strftime("%H:%M UTC")
+    # "at scan" for /scan, "at buy" for a $10k+ buy's card (2026-10-28).
+    stamp = f"{word} " + dt.datetime.now(dt.timezone.utc).strftime("%H:%M UTC")
     try:
         png = await render_market(client, market, network=network, stamp=stamp)
     except Exception as e:

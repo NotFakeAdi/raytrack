@@ -277,7 +277,8 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                   record: dict | None = None,
                   chain: str = "solana",
                   since: int | None = None,
-                  until: int | None = None) -> list[tuple[int, int]]:
+                  until: int | None = None,
+                  preview: str | None = None) -> list[tuple[int, int]]:
     """Send a tracked-wallet alert to exactly the people who asked for it.
 
     Every recipient goes through the same gate, in this order, and every
@@ -487,12 +488,26 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
                    "reply_markup": alert_buttons(
                        to, mint, None if members else wallet,
                        track=bool(members) or ck_kind_tracks(ck))}
+        if preview:
+            # A $10k+ buy's chart as the message's LARGE preview, above the
+            # card (`app._big_chart`; owner, 2026-10-28).
+            payload.pop("disable_web_page_preview")
+            payload["link_preview_options"] = {
+                "url": preview, "prefer_large_media": True,
+                "show_above_text": True}
         if reply_to:
             payload.update(reply_to_message_id=int(reply_to),
                            allow_sending_without_reply=True)
         try:
             resp = await client.post(API.format(TELEGRAM_TOKEN), timeout=20,
                                      json=payload)
+            if resp.status_code != 200 and preview:
+                # A refused picture must never cost the card: the same card
+                # again, without it.
+                payload.pop("link_preview_options", None)
+                payload["disable_web_page_preview"] = True
+                resp = await client.post(API.format(TELEGRAM_TOKEN),
+                                         timeout=20, json=payload)
             if resp.status_code == 200:
                 db.notify_sent(nid)
                 mid = (resp.json().get("result") or {}).get("message_id")
@@ -1536,7 +1551,7 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     # always does, with the same function): a fixture or a test that leaves
     # it out gets the card production would send for this size.
     tier = buy_tier(usd, floor=usd_floor, verdict=v) if tier is None else tier
-    big = tier in ("detailed", "full")
+    big = kit.tier_at_least(tier, "detailed")
     # `recipient`: the wallet the tokens were DELIVERED to (`flows.
     # destination_buy`, the $FTR report). The buyer's own balance does not
     # include this buy, so "after minus this buy" would invent a bag -- and
@@ -1567,7 +1582,7 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
             holds, f"was {kit.amount(before)} before" if before else None,
             None if usd_floor else _upnl_words(ch, tok, held))
     context = (_market_context(tok, ch.get("at") or (brief or {}).get("at"))
-               if tier == "full" else ())
+               if kit.tier_at_least(tier, "full") else ())
     # No bag average entry beside "Sent to": it is the payer's own bag.
     body = [sentence, holds, _buy_market(tok, price, {} if recipient else ch,
                                          context=context, floor=usd_floor),
@@ -1603,7 +1618,7 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
                 _token_row(brief), _age_row(brief)]
             shown = [r for r in rows if r][:kit.SECTION_ROWS]
             sections.append(kit.detail_section("Wallet", *shown))
-            if tier == "full":
+            if kit.tier_at_least(tier, "full"):
                 sig_rows = _signal_rows(brief)[:4][:kit.SECTION_ROWS]
                 shown += sig_rows
                 sections.append(kit.detail_section("Signals", *sig_rows))
@@ -1617,7 +1632,10 @@ def buy_card(wallet: str, tok: dict, sol: float, usd, qty: float,
     fig = (kit.money(usd) if tier != "compact" and usd and not usd_floor
            else None)
     return kit.trade_card(
-        kit.trade_head("buy", "BUY MORE" if before else "BUY", fig,
+        # $10k+ says BIG BUY (owner, 2026-10-28: "above 10k even better");
+        # its chart rides as the message's preview (`app._big_chart`).
+        kit.trade_head("buy", "BUY MORE" if before
+                       else kit.BIG_BUY if tier == "major" else "BUY", fig,
                        chain="solana", mint=mint, symbol=sym, venue=venue),
         _trade_who(wallet, v), body,
         sections=[s for s in sections if s], verdict_html=verdict_html,

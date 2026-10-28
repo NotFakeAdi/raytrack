@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.553",
+        "headline": "Alerts scale with the buy: $10k+ is a BIG BUY with its chart",
+        "changed": [
+            "Buys of $10k or more say BIG BUY on the first line and arrive with the token's price chart as a large picture above the card. If the chart cannot be drawn within a few seconds, the card goes without it.",
+            "$5k-$10k buys keep the full card: the market box, the Wallet box, the Signals box (funder and its Tx, linked wallets, early wins) and the closing verdict.",
+            "$1k-$5k buys get the detailed card: what the wallet got and its share of the market cap, 24h volume, the Wallet box and the verdict.",
+            "Watch alerts of $1k+ have a row of buttons to open the token on GMGN, Photon and Birdeye.",
+        ],
+    },
+    {
         "version": "2026.09.25.552",
         "headline": "Big watch alerts: a clickable funder, its Tx, and more on the buy",
         "changed": [

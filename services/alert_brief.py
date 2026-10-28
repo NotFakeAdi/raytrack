@@ -59,7 +59,7 @@ def plan(tier: str, *, dormant: bool = False) -> tuple:
     """The named reads a tier earns. Compact and standard: none -- the
     verdict row the card already reads is all they print. A dormant
     wallet's detailed card adds `intel` (its prior wake-ups)."""
-    if tier == "full":
+    if tier in ("full", "major"):
         return FULL_READS
     if tier == "detailed":
         return DETAILED_READS + (("intel",) if dormant else ())

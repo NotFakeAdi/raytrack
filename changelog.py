@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.563",
+        "headline": "Pages open without refreshing twice",
+        "changed": [
+            "When a page took longer than 45 seconds to build, the dashboard gave up and waited several minutes before asking again, so you had to refresh by hand. It now asks again within 3 seconds, by which time the server has usually finished.",
+            "Pages that were opened before (the Command Centre, wallet pages, API usage) now show their last copy straight away and refresh it in the background, instead of making you wait for a full rebuild every time it expires.",
+        ],
+    },
+    {
         "version": "2026.09.25.562",
         "headline": "Wallet pages show plays, not single trades, and load faster",
         "changed": [

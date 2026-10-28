@@ -180,9 +180,57 @@ _CACHE_GUARD = threading.Lock()
 _CACHE_BUILDS: dict = {}
 
 
-def _cached(key, seconds: float, build):
+#: Past its TTL and under this age, a cached answer is SERVED and rebuilt in
+#: a thread (owner, 2026-10-28: "anything I open I gotta refresh the browser
+#: 2 times"): an expired key made the next reader wait for the whole build --
+#: a wallet document 45-107 s on production -- and the page's 45 s client
+#: timeout gave up first. Only a key never built (or evicted by a mutation,
+#: which every write route does) is built while the reader waits.
+STALE_SERVE_S = 300
+#: Background rebuilds at once, over every key: past it the stale answer is
+#: served and the next reader tries again.
+_STALE_BUILDS = threading.BoundedSemaphore(3)
+
+
+def _rebuild_later(key, build) -> None:
+    if not _STALE_BUILDS.acquire(blocking=False):
+        return
+    with _CACHE_GUARD:
+        if key in _CACHE_BUILDS:            # a build is already running
+            _STALE_BUILDS.release()
+            return
+        lock = _CACHE_BUILDS.setdefault(key, threading.Lock())
+
+    def run():
+        try:
+            with lock:
+                _RESPONSE_CACHE[key] = (time.time(), build())
+        except Exception as e:                               # noqa: BLE001
+            # The stale answer stays; the next reader past STALE_SERVE_S
+            # builds it while waiting and sees the failure itself.
+            print("[api] background rebuild failed", type(e).__name__)
+        finally:
+            with _CACHE_GUARD:
+                if _CACHE_BUILDS.get(key) is lock:
+                    _CACHE_BUILDS.pop(key, None)
+            _STALE_BUILDS.release()
+    try:
+        threading.Thread(target=run, name="stale-rebuild", daemon=True).start()
+    except Exception:                                        # noqa: BLE001
+        with _CACHE_GUARD:
+            if _CACHE_BUILDS.get(key) is lock:
+                _CACHE_BUILDS.pop(key, None)
+        _STALE_BUILDS.release()
+
+
+def _cached(key, seconds: float, build, *, stale: bool = True):
+    """`stale=False` for a value whose age is the point (the wallet ledger's
+    5 s replay the backfill poll watches fill in): never served past TTL."""
     hit = _RESPONSE_CACHE.get(key)
     if hit and time.time() - hit[0] < seconds:
+        return hit[1]
+    if stale and hit and time.time() - hit[0] < seconds + STALE_SERVE_S:
+        _rebuild_later(key, build)
         return hit[1]
     with _CACHE_GUARD:
         lock = _CACHE_BUILDS.setdefault(key, threading.Lock())
@@ -795,7 +843,7 @@ def _book_pair(chain: str, address: str, max_age: float = 15):
     # Through `book_for`, so the paged tables value a bag the wallet no longer
     # holds the same way the page does -- one reconciliation, not two.
     return _cached(("wallet-ledger", chain, addr), max_age,
-                   lambda: wallet_terminal.book_for(chain, addr))
+                   lambda: wallet_terminal.book_for(chain, addr), stale=False)
 
 
 @router.get("/wallets/{chain}/{address}/intelligence")

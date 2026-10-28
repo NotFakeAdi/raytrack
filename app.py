@@ -175,6 +175,15 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_reclaim_store_space())
     # The write-ahead log folded off the lock, every CHECKPOINT_EVERY_S.
     asyncio.create_task(_checkpoint_loop())
+    # The request thread pool, read by /health (`_with_loop`): a sync route
+    # waits here for a free thread, which no route timing can tell apart from
+    # slow work (.562: /discovery/runs/{id}/wallets 19 s, 0.4 s of it store).
+    global _THREAD_LIMITER
+    try:
+        import anyio.to_thread as _anyio_thread
+        _THREAD_LIMITER = _anyio_thread.current_default_thread_limiter()
+    except Exception:                                        # noqa: BLE001
+        _THREAD_LIMITER = None
     # Rows the old writers filed under the wrong chain (CUBE twice on the
     # Tokens page, 2026-10-15), re-filed from stored evidence. Once: a
     # schema_meta marker, bounded, in a thread; counts on /health.
@@ -4573,6 +4582,9 @@ async def health():
     return _with_loop(doc)
 
 
+_THREAD_LIMITER = None
+
+
 def _with_loop(doc: dict) -> dict:
     """The loop watchdog's stalls, read NOW (the rest of the doc is cached)."""
     try:
@@ -4594,6 +4606,14 @@ def _with_loop(doc: dict) -> dict:
     try:
         from dashboard.api import latency_snapshot
         doc.setdefault("state", {})["api_latency"] = latency_snapshot(top=10)
+    except Exception:                                        # noqa: BLE001
+        pass
+    try:
+        if _THREAD_LIMITER is not None:
+            st = _THREAD_LIMITER.statistics()
+            doc.setdefault("state", {})["threadpool"] = {
+                "size": int(_THREAD_LIMITER.total_tokens),
+                "busy": int(st.borrowed_tokens), "waiting": int(st.tasks_waiting)}
     except Exception:                                        # noqa: BLE001
         pass
     return doc

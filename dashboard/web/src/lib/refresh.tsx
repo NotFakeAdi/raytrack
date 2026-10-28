@@ -119,6 +119,9 @@ const EVICT_AFTER_MS = 5 * 60 * 1000;
  * read that is never coming back, not a performance budget.
  */
 const TIMEOUT_MS = 45 * 1000;
+/** After a timeout, how soon to ask again, and for how many in a row. */
+const TIMEOUT_RETRY_MS = 3 * 1000;
+const TIMEOUT_RETRIES = 2;
 
 let nextId = 1;
 
@@ -164,10 +167,17 @@ function schedule(path: string) {
     e.timer = null;
   }
   const every = everyOf(e);
-  if (!every || clock.paused || e.subs.size === 0) return;
+  // A TIMEOUT is asked again SOON, not after the backoff (owner, 2026-10-28:
+  // "anything I open I gotta refresh the browser 2 times"). The server keeps
+  // building after the browser gives up and caches the answer, so the next
+  // ask is usually instant -- the refresh the owner was doing by hand. Only
+  // the first TIMEOUT_RETRIES timeouts in a row; past them, the backoff. A
+  // one-shot read (no interval) is asked again too: it has no next tick.
+  const soon = e.cause === "timeout" && e.failures <= TIMEOUT_RETRIES && !clock.hidden;
+  if ((!every && !soon) || clock.paused || e.subs.size === 0) return;
   const backoff = Math.min(MAX_BACKOFF, 2 ** Math.min(e.failures, 3));
-  const delay =
-    every * 1000 * clock.speed * backoff * (clock.hidden ? HIDDEN_SLOWDOWN : 1);
+  const delay = soon ? TIMEOUT_RETRY_MS
+    : every * 1000 * clock.speed * backoff * (clock.hidden ? HIDDEN_SLOWDOWN : 1);
   e.timer = window.setTimeout(() => {
     e.timer = null;
     void fetchPath(path);

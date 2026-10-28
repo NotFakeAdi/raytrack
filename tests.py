@@ -97888,6 +97888,72 @@ def test_owner_the_coverage_check_reuses_its_newest_row_reads():
     check("a fresh store forgets the readings", cov._latest_cache, {})
 
 
+def test_owner_a_page_opens_without_a_second_refresh():
+    """The owner (2026-10-28): "anything I open I gotta refresh the browser
+    2 times for it to start opening required things". A first build past
+    the client's 45 s timeout was answered by a backoff of TWICE the page's
+    interval (3 min for a wallet), while the server finished and cached it
+    -- the owner's refresh found it. Now (1) a timeout is asked again in
+    TIMEOUT_RETRY_MS, a one-shot read too, for TIMEOUT_RETRIES in a row;
+    (2) a cached answer past its TTL is SERVED while a thread rebuilds it,
+    up to STALE_SERVE_S, except the wallet ledger whose age is the point;
+    (3) /health says how busy the request thread pool is."""
+    import io
+    import time as _t
+    from dashboard import api
+    api._RESPONSE_CACHE.clear()
+    builds = []
+
+    def build():
+        builds.append(1)
+        return {"n": len(builds)}
+    first = api._cached(("t-stale",), 15, build)
+    api._RESPONSE_CACHE[("t-stale",)] = (_t.time() - 20, first)
+    served = api._cached(("t-stale",), 15, build)
+    for _ in range(100):
+        if len(builds) >= 2 and ("t-stale",) not in api._CACHE_BUILDS:
+            break
+        _t.sleep(0.02)
+    check("past its TTL the last answer is served at once and rebuilt behind it",
+          (served, len(builds), api._RESPONSE_CACHE[("t-stale",)][1]),
+          ({"n": 1}, 2, {"n": 2}))
+    api._RESPONSE_CACHE[("t-stale",)] = (_t.time() - 15 - api.STALE_SERVE_S - 1, {"n": 2})
+    check("one too old to serve is built while the reader waits",
+          api._cached(("t-stale",), 15, build), {"n": 3})
+    api._RESPONSE_CACHE[("t-led",)] = (_t.time() - 20, {"old": True})
+    check("stale=False never serves past the TTL",
+          api._cached(("t-led",), 5, lambda: {"old": False}, stale=False), {"old": False})
+    import inspect
+    check("the wallet ledger's replay is never served stale",
+          "wallet_terminal.book_for(chain, addr), stale=False)" in inspect.getsource(api._book_pair),
+          True)
+    api._RESPONSE_CACHE.clear()
+    rf = io.open("dashboard/web/src/lib/refresh.tsx", encoding="utf-8").read()
+    sch = rf[rf.index("function schedule("):rf.index("async function fetchPath(")]
+    check("a timeout is asked again soon -- a one-shot read too -- then the backoff",
+          ('const soon = e.cause === "timeout" && e.failures <= TIMEOUT_RETRIES && !clock.hidden;' in sch,
+           "if ((!every && !soon) || clock.paused || e.subs.size === 0) return;" in sch,
+           "const delay = soon ? TIMEOUT_RETRY_MS" in sch,
+           "const TIMEOUT_RETRY_MS = 3 * 1000;" in rf), (True, True, True, True))
+    import app
+    keep = app._THREAD_LIMITER
+
+    class Lim:
+        total_tokens = 40
+
+        def statistics(self):
+            class S:
+                borrowed_tokens, tasks_waiting = 7, 2
+            return S()
+    app._THREAD_LIMITER = Lim()
+    try:
+        tp = (app._with_loop({}).get("state") or {}).get("threadpool")
+    finally:
+        app._THREAD_LIMITER = keep
+    check("/health says how busy the request thread pool is",
+          tp, {"size": 40, "busy": 7, "waiting": 2})
+
+
 def test_owner_the_ops_digest_is_composed_off_the_loop():
     """.558's boot (2026-10-28): the ops digest is due at every boot, and
     its summary's grouped counts read for 108.6 s ON the event loop -- the

@@ -4587,6 +4587,15 @@ def _with_loop(doc: dict) -> dict:
         doc.setdefault("state", {})["store_lock"] = _eng.lock_status()
     except Exception:                                        # noqa: BLE001
         pass
+    # The slowest dashboard routes (owner, 2026-10-28: a wallet page stuck
+    # loading after every fix measured clean): route TEMPLATES and timings
+    # only -- no address, no payload -- so a slow page is named here, where
+    # it can be read without the admin token. Memory only.
+    try:
+        from dashboard.api import latency_snapshot
+        doc.setdefault("state", {})["api_latency"] = latency_snapshot(top=10)
+    except Exception:                                        # noqa: BLE001
+        pass
     return doc
 
 

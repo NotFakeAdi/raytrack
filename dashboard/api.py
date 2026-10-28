@@ -128,6 +128,7 @@ def latency_snapshot(top: int = 15) -> list:
         out.append({"route": route, "calls": b["n"], "errors": b["errors"],
                     "p50_ms": round(s[len(s) // 2], 1),
                     "p95_ms": round(s[min(len(s) - 1, int(len(s) * 0.95))], 1),
+                    "max_ms": round(s[-1], 1),
                     "queries_p50": q[len(q) // 2] if q else None,
                     "queries_max": q[-1] if q else None,
                     "db_ms_avg": round(sum(dbm) / len(dbm), 1) if dbm else None,

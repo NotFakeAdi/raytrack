@@ -103,7 +103,8 @@ def lock_status() -> dict:
     """The slow holds of the store lock, for /health. Reads memory only."""
     return {**LOCK_STATS, "slow_s": LOCK_SLOW_S, "recent": list(_holds[:12]),
             "readers": {**READER_STATS, "size": READERS, "open": _ropen,
-                        "cache_kib": READER_CACHE_KIB},
+                        "cache_kib": READER_CACHE_KIB,
+                        "recent_slow": list(_slow_reads[:12])},
             "checkpoints": dict(CHECKPOINT_STATS)}
 
 
@@ -134,7 +135,13 @@ READER_CACHE_KIB = 16384
 #: How long a read waits for a free reader before it takes the one lock
 #: instead (the old path, never an error).
 READER_WAIT_S = 2.0
-READER_STATS = {"reads": 0, "fallbacks": 0, "waits": 0, "errors": 0}
+READER_STATS = {"reads": 0, "fallbacks": 0, "waits": 0, "errors": 0,
+                "slow": 0, "max_s": 0.0}
+#: Reads on a reader taking LOCK_SLOW_S or more, with the reader's stack,
+#: newest first (owner, 2026-10-28: a wallet page slow on production while
+#: its whole document builds in ~200 ms locally -- a read slow on the disk
+#: holds no lock, so nothing else would name it).
+_slow_reads: list = []
 _rcond = threading.Condition(threading.Lock())   # a LEAF: nothing taken under it
 _rpool: list = []
 _ropen = 0
@@ -256,11 +263,23 @@ def _reader_rows(sql: str, params: tuple):
         return None
     try:
         cur = c.cursor()
+        began = time.perf_counter()
         try:
             cur.execute(sql, params)
             out = _rows(cur)
         finally:
             cur.close()
+        took = time.perf_counter() - began
+        if took >= LOCK_SLOW_S:
+            try:
+                READER_STATS["slow"] += 1
+                READER_STATS["max_s"] = max(READER_STATS["max_s"], round(took, 2))
+                _slow_reads.insert(0, {"at": int(time.time()), "s": round(took, 2),
+                                       "thread": threading.current_thread().name,
+                                       "where": _where(3)})
+                del _slow_reads[LOCK_RING:]
+            except Exception:                                # noqa: BLE001
+                pass
     except sqlite3.Error:
         READER_STATS["errors"] += 1
         _give_reader(c, gen, broken=True)

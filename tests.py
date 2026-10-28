@@ -97950,7 +97950,30 @@ def test_owner_reads_do_not_queue_behind_the_one_lock():
         engine.READERS = keep
     check("/health says how the readers are used",
           sorted(engine.lock_status()["readers"]),
-          ["cache_kib", "errors", "fallbacks", "open", "reads", "size", "waits"])
+          ["cache_kib", "errors", "fallbacks", "max_s", "open", "reads",
+           "recent_slow", "size", "slow", "waits"])
+    # .560: a read slow on the disk holds no lock, so it is named here.
+    keep_slow = engine.LOCK_SLOW_S
+    engine.LOCK_SLOW_S = 0.0
+    try:
+        engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+    finally:
+        engine.LOCK_SLOW_S = keep_slow
+    slow = engine.lock_status()["readers"]["recent_slow"]
+    check("a slow reader read is named with its stack, newest first",
+          (bool(slow), sorted(slow[0]) if slow else None),
+          (True, ["at", "s", "thread", "where"]))
+    import inspect
+    import app
+    from dashboard import api as _api
+    _api._LATENCY.clear()
+    _api.record_latency("/admin/api/wallets/{chain}/{address}/intelligence", 900.0, 200,
+                        queries=40, db_ms=700.0)
+    row = (app._with_loop({}).get("state") or {}).get("api_latency") or [{}]
+    check("/health names the slowest dashboard routes by template, with their max",
+          (row[0].get("route"), row[0].get("max_ms"), row[0].get("queries_p50")),
+          ("/admin/api/wallets/{chain}/{address}/intelligence", 900.0, 40))
+    _api._LATENCY.clear()
 
 
 def test_owner_a_table_with_no_id_is_counted_a_rowid_range_at_a_time():

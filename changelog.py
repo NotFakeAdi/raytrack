@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.560",
+        "headline": "Health now shows which pages are slow",
+        "changed": [
+            "The health report lists the slowest dashboard pages, with how long each takes and how much of that is the database, and names any single database read that takes a second or more. A slow page can now be measured on the live site instead of guessed at.",
+        ],
+    },
+    {
         "version": "2026.09.25.559",
         "headline": "The bot answers sooner after a restart",
         "changed": [

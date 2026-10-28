@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.551",
+        "headline": "Faster pages, and a cleaner win rate on Good wallets",
+        "fixed": [
+            "Pages could take 40-50 seconds to load. The wallet-history worker was saving each page of history in a way that froze the whole web server whenever another job was busy with the database. It now saves in the background, so pages keep answering.",
+        ],
+        "changed": [
+            "Good wallets: the win-rate column lists only windows that were actually measured, and they wrap onto a second line instead of being cut off (no more \"60D — · 90D —\" or \"90D 5...\").",
+            "Good wallets: a wallet with no trades closed in the chosen window shows its longest measured record (or lifetime) as the figure, labelled, for example \"Lifetime · no 30D\". Realised P&amp;L no longer prints \"30D —\".",
+        ],
+    },
+    {
         "version": "2026.09.25.550",
         "headline": "The dashboard has a new look, modelled on monid.ai",
         "changed": [

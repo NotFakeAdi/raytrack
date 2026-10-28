@@ -818,25 +818,44 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
       cell: (r) => {
         const x = recOf(r, sel);
         const v = rateOf(x);
-        // A window that measured nothing (a quiet member) shows the
-        // LIFETIME record beside its dash, labelled -- never in its place.
-        const life = v == null ? rateOf(r.record_all ?? null) : null;
-        const lifeAll = r.record_all;
+        // NO EMPTY SPACES (owner, 2026-10-28: "winrate needs fixing and
+        // formatting ... I dont want empty spaces"): only MEASURED windows
+        // are listed beneath, each a whole item that wraps rather than
+        // being cut ("90D 5..."), and a window that measured nothing is
+        // left out instead of printed as "60D —".
+        const others = WR_WINDOWS.filter((h) => h !== sel)
+          .map((h) => ({ h, o: rateOf(recOf(r, h)), rec: recOf(r, h) }))
+          .filter((w) => w.o != null);
+        const lifeAll = r.record_all ?? null;
+        const life = rateOf(lifeAll);
+        // The selected window unmeasured (a quiet member): the big figure is
+        // the best record there IS -- a longer window, else the lifetime --
+        // drawn in the quieter tone and LABELLED with its basis, never
+        // passed off as the selected window.
+        const alt = v != null ? null
+          : others.length ? { label: others[others.length - 1].h.toUpperCase(),
+                              o: others[others.length - 1].o!, rec: others[others.length - 1].rec }
+          : life != null ? { label: "Lifetime", o: life, rec: lifeAll } : null;
+        const rest = alt && alt.label !== "Lifetime"
+          ? others.filter((w) => w.h.toUpperCase() !== alt.label) : others;
+        const tally = (rec: typeof x) => rec ? `${num(rec.winning)} won, ${num(rec.losing)} lost of ${num(rec.graded)} graded` : "";
         return (
           // The decision figure, BIG (175.jpg's leading value); the other
-          // two windows stacked small beneath it.
+          // measured windows small beneath it.
           <span className="pair gw-wr"
-                title={v != null ? `${SEL}: ${num(x!.winning)} won, ${num(x!.losing)} lost of ${num(x!.graded)} graded`
+                title={v != null ? `${SEL}: ${tally(x)}`
                   : `${SEL}: ${(x?.why || d?.record_error || "not measured").replace(/\.$/, "")}`
-                    + (life != null && lifeAll ? `. Lifetime: ${num(lifeAll.winning)} won, ${num(lifeAll.losing)} lost of ${num(lifeAll.graded)} graded` : "")}>
-            {v != null ? <b>{v.toFixed(0)}%</b> : <b className="gw-none"><span className="muted">—</span></b>}
-            <span>
-              {[...(life != null ? [`Lifetime ${life.toFixed(0)}%`] : []),
-                ...WR_WINDOWS.filter((h) => h !== sel).map((h) => {
-                  const o = rateOf(recOf(r, h));
-                  return `${h.toUpperCase()} ${o != null ? `${o.toFixed(0)}%` : "—"}`;
-                })].join(" · ")}
-            </span>
+                    + (alt ? `. ${alt.label}: ${tally(alt.rec)}` : "")}>
+            {v != null ? <b>{v.toFixed(0)}%</b>
+              : alt ? <b className="gw-alt">{alt.o.toFixed(0)}%</b>
+              : <b className="gw-none"><span className="muted">—</span></b>}
+            {/* Nothing measured anywhere: the dash alone, its why on hover. */}
+            {(alt || rest.length > 0) && (
+              <span className="gw-wr-more">
+                {alt && <i className="gw-basis">{alt.label}{` · no ${SEL}`}</i>}
+                {rest.map((w) => <i key={w.h}>{`${w.h.toUpperCase()} ${w.o!.toFixed(0)}%`}</i>)}
+              </span>
+            )}
           </span>
         );
       } },
@@ -850,7 +869,9 @@ export default function WalletSetTable({ label, title, defaultOrder = "evidence"
             {r.realised_usd != null
               ? <b className={r.realised_usd >= 0 ? "ok" : "bad"}>{usd(r.realised_usd)}</b>
               : <b><span className="muted">—</span></b>}
-            <span>{x?.realised_usd != null ? `${SEL} ${usd(x.realised_usd)}` : `${SEL} —`}</span>
+            {/* The window's figure only when measured: "30D —" was an empty
+                space (owner, 2026-10-28). */}
+            {x?.realised_usd != null && <span>{`${SEL} ${usd(x.realised_usd)}`}</span>}
           </span>
         );
       } },

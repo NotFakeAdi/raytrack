@@ -5135,6 +5135,16 @@ button.gw-th.on .sort-mark { color: inherit; }
 .gw-row .gw-wr > b { font-size: var(--fs-num); font-weight: var(--fw-bold); line-height: 1.1;
   letter-spacing: var(--ls-tight); }
 .gw-row .gw-wr > b.gw-none { font-weight: var(--fw-semibold); }
+/* A record that is not the selected window's: the quieter tone, its basis
+   said under it (the owner, 2026-10-28: no empty spaces). */
+.gw-row .gw-wr > b.gw-alt { color: var(--dim); }
+/* The other measured windows: whole items that WRAP onto a second line,
+   never one string cut to "90D 5..." (the `.pair > span` ellipsis). */
+.gw-row .gw-wr > span.gw-wr-more { display: flex; flex-wrap: wrap; justify-content: flex-end;
+  gap: 0 8px; overflow: visible; white-space: normal; }
+.gw-wr-more > i { font-style: normal; white-space: nowrap; }
+.gw-list:not([data-mode="wide"]) .gw-row .gw-wr > span.gw-wr-more { justify-content: flex-start; }
+.gw-wr-more > i.gw-basis { color: var(--dim); font-weight: var(--fw-medium); }
 
 /* The wallet: an identicon from the address (one of the accent hues on its
    own tint -- a face to find the row by, never a verdict), the name, the

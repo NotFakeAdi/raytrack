@@ -97720,9 +97720,11 @@ def test_owner_an_opened_good_wallet_stops_being_new_and_quiet_ones_show_lifetim
     check("expanding a new row marks it opened, at once and on the server",
           ("if (!isOpen && fresh(r)) markSeen(r);" in wst,
            "/roster/opened`" in wst), (True, True))
+    # CHANGED (owner, 2026-10-28, "I dont want empty spaces"): the lifetime
+    # is the big figure when no window measured, labelled with its basis.
     check("each row carries its lifetime record, shown labelled",
           ('x["record_all"] = e.get("all")' in inspect.getsource(wo._attach_records),
-           "`Lifetime ${life.toFixed(0)}%`" in wst), (True, True))
+           '{ label: "Lifetime", o: life, rec: lifeAll }' in wst), (True, True))
 
 
 def test_owner_a_good_wallets_win_rate_bar_opens_its_wallet():
@@ -97781,6 +97783,57 @@ def test_owner_the_dashboard_follows_the_monid_reference():
     check("the token screen opens with the reference's hero line",
           ('<p className="gate-title">' in app, ".gate-title > em {" in css), (True, True))
 
+
+def test_owner_slow_pages_the_history_worker_writes_off_the_loop():
+    """The owner (2026-10-28): "loading certain categories is still very
+    slow ... Sometimes it takes 40-50 seconds." /health's loop watchdog
+    named the history worker every time: `run` wrote each page's trades,
+    transfers and funding, the holdings snapshot, the position rebuild and
+    its own close ON THE EVENT LOOP, and each write waited for the store's
+    one lock -- 34s behind the All wallets rebuild's 16s read, 103s at
+    worst -- while every dashboard request waited with it. Every store
+    write in `run` now goes through a thread."""
+    import inspect
+    from services import wallet_backfill as wb
+    run = inspect.getsource(wb.run)
+    snap = inspect.getsource(wb.snapshot_holdings)
+    check("a page's rows are written in a thread",
+          ("await asyncio.to_thread(write, chain, addr, read," in run,
+           "got = write(chain" in run), (True, False))
+    check("the touched positions are rebuilt in a thread",
+          "await asyncio.to_thread(rebuild_positions, chain, addr, touched)" in run, True)
+    check("the pass closes its row in a thread",
+          "await asyncio.to_thread(\n        engine.execute," in run, True)
+    check("the holdings snapshot is persisted in a thread",
+          ("await asyncio.to_thread(_persist_snapshot," in snap,
+           "got = _persist_snapshot(" in snap), (True, False))
+
+
+def test_owner_good_wallets_win_rate_has_no_empty_spaces():
+    """The owner (2026-10-28), of the Good wallets win-rate cells ("60D — ·
+    90D —", "60D 55% · 90D 5..."): "winrate needs fixing and formatting as
+    well. I dont want empty spaces". Beneath the big figure only MEASURED
+    windows are listed, each a whole item that wraps (never one string
+    ellipsised); an unmeasured selected window shows the best record there
+    is, labelled with its basis; the realised cell drops "30D —"."""
+    src = lambda p: open(p, encoding="utf-8").read()
+    wst = src("dashboard/web/src/components/WalletSetTable.tsx")
+    css = src("dashboard/web/src/styles.css")
+    check("an unmeasured window is never printed as a dash beneath",
+          ('`${h.toUpperCase()} ${o != null ? `${o.toFixed(0)}%` : "—"}`' in wst,
+           ".filter((w) => w.o != null);" in wst), (False, True))
+    check("each window is its own item, wrapping instead of cut",
+          ('<span className="gw-wr-more">' in wst,
+           ".gw-row .gw-wr > span.gw-wr-more { display: flex; flex-wrap: wrap;" in css,
+           ".gw-wr-more > i { font-style: normal; white-space: nowrap; }" in css),
+          (True, True, True))
+    check("an unmeasured selected window shows a labelled record, not a bare dash",
+          ('<b className="gw-alt">{alt.o.toFixed(0)}%</b>' in wst,
+           '{alt.label}{` · no ${SEL}`}' in wst), (True, True))
+    check("the realised cell leaves out an unmeasured window",
+          ("`${SEL} —`" in wst,
+           "{x?.realised_usd != null && <span>{`${SEL} ${usd(x.realised_usd)}`}</span>}" in wst),
+          (False, True))
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

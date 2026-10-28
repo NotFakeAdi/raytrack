@@ -2223,10 +2223,11 @@ def write(chain: str, wallet: str, read: dict, *, source: str,
 def rebuild_positions(chain: str, wallet: str, tokens) -> int:
     """Rebuild each touched position once, through the one accounting path.
 
-    Capped like the webhook's (`repo.LIVE_REBUILD_MAX_ROWS`): `run` calls
-    this on the event loop, and a busy wallet's backfill touches exactly
-    the pairs too big to rebuild there -- those are marked due and the
-    worker rebuilds them in a thread."""
+    Capped like the webhook's (`repo.LIVE_REBUILD_MAX_ROWS`): a busy
+    wallet's backfill touches exactly the pairs too big to rebuild inline
+    -- those are marked due and the worker rebuilds them. `run` calls this
+    in a thread (2026-10-28): even capped, on the loop it waited for the
+    store lock behind every other reader."""
     from data import repo
     n = 0
     for token in tokens or ():
@@ -2435,8 +2436,12 @@ async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1,
         if not (r.ok or r.state == "partial"):
             continue
         rows = [x for x in (r.data or {}).get("rows") or [] if x.get("qty")]
-        got = _persist_snapshot(chain, wallet, rows, r.provider,
-                                more=bool((r.data or {}).get("more")))
+        # In a thread, like every store write `run` makes (owner,
+        # 2026-10-28: "40-50 seconds" page loads): on the loop it waited
+        # for the store lock behind a 16s rebuild and every request froze.
+        got = await asyncio.to_thread(_persist_snapshot, chain, wallet, rows,
+                                      r.provider,
+                                      more=bool((r.data or {}).get("more")))
         return {**got, "tried": tried}
     return {"state": "unavailable", "tried": tried}
 
@@ -3224,8 +3229,12 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                     read[k] = [x for x in read[k] if (x.get("ts") or 0) >= bound]
                 stopped = "age_bound"
             px = await _prices.native_prices(chain, _need_prices(read))
-            got = write(chain, addr, read, source=f"{prov}_backfill",
-                        prices=px)
+            # OFF THE LOOP (owner, 2026-10-28: pages took "40-50 seconds").
+            # Each row waits for the store's one lock; on the loop a page
+            # waited 34s behind the All wallets rebuild's read, and every
+            # dashboard request and webhook delivery waited with it.
+            got = await asyncio.to_thread(write, chain, addr, read,
+                                          source=f"{prov}_backfill", prices=px)
             for k in counts:
                 counts[k] += got[k]
             touched |= got["touched"]
@@ -3321,7 +3330,7 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         if is_promising_job(row):
             # And against the promising share of that hour.
             _promising_pages.append((time.time(), int(pages)))
-    rebuild_positions(chain, addr, touched)
+    await asyncio.to_thread(rebuild_positions, chain, addr, touched)
     await _name_tokens(chain, touched)
     elapsed = round(time.time() - t0, 2)
     if provider_used is None and not refresh:
@@ -3497,7 +3506,10 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                                 "oldest_ts": run_oldest,
                                 "newest_ts": run_newest,
                                 "from_top": from_top, **counts}})
-    engine.execute(
+    # In a thread like the page writes above: the pass's close waits for
+    # the store lock too.
+    await asyncio.to_thread(
+        engine.execute,
         "UPDATE wallet_backfills SET state=?, finished_ts=?, next_run_ts=?, "
         "provider=?, cursor=?, newest_ref=?, pages=pages+?, tx_seen=tx_seen+?, "
         "trades_new=trades_new+?, transfers_new=transfers_new+?, "

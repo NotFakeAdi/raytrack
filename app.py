@@ -4489,7 +4489,11 @@ def _provider_health() -> dict:
                  "pages_per_hour", "pages_last_hour", "queue_cap",
                  "evm_reread",
                  # The working history keys the allowance scales with.
-                 "history_keys")}
+                 "history_keys",
+                 # What the enhanced parse was asked for and returned
+                 # (.564): metrics() had it and this list did not, so
+                 # /health said nothing for the figure .564 shipped to read.
+                 "parse")}
         # The tracked wallets' newest-page refresh: its clock and its page
         # cost beside the hourly background allowance it is not counted in.
         back["tracked_refresh"] = wallet_backfill.tracked_refresh_health()
@@ -4606,6 +4610,12 @@ def _with_loop(doc: dict) -> dict:
     try:
         from dashboard.api import latency_snapshot
         doc.setdefault("state", {})["api_latency"] = latency_snapshot(top=10)
+    except Exception:                                        # noqa: BLE001
+        pass
+    # Where slow wallet pages spent their time, step by step (no address).
+    try:
+        from services import wallet_terminal as _wt
+        doc.setdefault("state", {})["wallet_docs_slow"] = list(_wt.SLOW_DOCS[:6])
     except Exception:                                        # noqa: BLE001
         pass
     try:

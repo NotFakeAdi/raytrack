@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.565",
+        "headline": "Recent plays say only what the record shows; scan records load once",
+        "changed": [
+            "A token sold with no recorded buy now says \"sold · no buy on record\" instead of \"sold all\" beside 0 buys. A partly sold play never shows 100%, and one 90% or more sold says \"mostly sold\".",
+            "A scan's records are built once even when the page asks again, and later opens show the last copy straight away while a fresh one builds. A cold build took 68 seconds and a retry started a second one beside it.",
+            "The health report now shows where slow wallet pages spend their time, and the transaction-read counter added in the last release.",
+        ],
+    },
+    {
         "version": "2026.09.25.564",
         "headline": "Busy wallets are read past other bots' failed transactions",
         "changed": [

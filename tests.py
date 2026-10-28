@@ -97059,8 +97059,10 @@ def test_owner_more_helius_keys_read_more_history_pages_an_hour():
             else:
                 os.environ[k] = v
         HQ.reset_for_tests()
+    # CHANGED (.565): "parse" follows it in the list now.
+    src_ph = inspect.getsource(app._provider_health)
     check("/health copies the key count beside the allowance",
-          '"history_keys")}' in inspect.getsource(app), True)
+          ('"history_keys",' in src_ph, '"parse")}' in src_ph), (True, True))
 
 
 def test_owner_a_bulk_scans_unqueued_wallets_join_the_line_when_it_has_room():
@@ -98012,6 +98014,109 @@ def test_owner_a_spammed_wallet_is_read_past_other_bots_failures():
         sh.signature_block, sh.parse_page, wb.PAGE_SIGNATURES_MAX = keep
     check("/health counts what the parse was asked for and what it returned",
           sorted(wb._parse_stats() or {}), ["asked", "calls", "returned"])
+
+
+def test_owner_plays_never_claim_more_than_the_record_and_pages_say_where_time_went():
+    """The owner's Recent plays screenshot (2026-10-28): "sold all" beside
+    "0 buys", and "partly sold" beside "100%". A play with no recorded buy
+    says "sold · no buy on record" and claims no share; a share is rounded
+    DOWN, so an open bag never reads 100%, 90%+ being "mostly sold". And
+    the measurements .564 shipped reach /health: the parse counter (it was
+    left out of /health's list), and the slowest wallet documents' steps."""
+    import io
+    wi = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
+    row = wi[wi.index("function playRow"):wi.index("export function RecentPlays")]
+    check("no buy on record: no 'all', no share, said",
+          ('const [word, tone] = noBuy ? ["sold · no buy on record", "muted"]' in row,
+           "const sold = noBuy ? null" in row, ">no buy on record</span>" in row),
+          (True, True, True))
+    check("a share rounds down; 90%+ open is mostly sold",
+          ("`${Math.floor(r.sold_pct)}%`" in row, "r.sold_pct.toFixed(0)" in row,
+           '(r.sold_pct ?? 0) >= MOSTLY_SOLD ? ["mostly sold", "warn"]' in row),
+          (True, False, True))
+    import inspect
+    import app
+    check("/health passes the parse counter through",
+          '"parse")}' in inspect.getsource(app._provider_health), True)
+    from services import wallet_terminal as wt
+    from data import repo
+    import time as _t
+    from types import SimpleNamespace as NS
+    _fresh_store()
+    W = "SlowDoc" + "s" * 37
+    for i in range(3):
+        repo.record_trade(NS(chain="solana", tx_hash=f"sd{i}", wallet=W,
+                             token=f"SdTok{i}" + "t" * 38, side="buy", qty=10,
+                             usd=10.0, price_usd=1.0, quote_symbol="SOL",
+                             ts=int(_t.time()) - 3600, venue="pump", source="test"))
+    keep = wt.SLOW_DOC_S
+    wt.SLOW_DOCS.clear()
+    wt.SLOW_DOC_S = 0.0
+    try:
+        wt.intelligence("solana", W)
+    finally:
+        wt.SLOW_DOC_S = keep
+    got = wt.SLOW_DOCS[0] if wt.SLOW_DOCS else {}
+    check("a slow wallet document is kept with its steps, no address",
+          (sorted(got), got.get("trades"),
+           bool(got.get("slowest")) and all(isinstance(k, str) and isinstance(v, float)
+                                            for k, v in got["slowest"]),
+           W in str(got)),
+          (["at", "s", "slowest", "tokens", "trades"], 3, True, False))
+    doc = app._with_loop({})
+    check("/health carries them", "wallet_docs_slow" in (doc.get("state") or {}), True)
+    wt.SLOW_DOCS.clear()
+
+
+def test_owner_a_scans_records_build_once_and_serve_while_rebuilding():
+    """.564 live (2026-10-28): a scan's records (`run_records`, up to 500
+    wallets' ledgers) took 68 s cold, cached a minute, with no single-
+    flight -- the client's retry after its 45 s timeout started a SECOND
+    build beside the first. One build per (run, window); past the TTL the
+    last answer is served while a thread rebuilds it; a fresh store forgets
+    them."""
+    import threading
+    import time as _t
+    from services import wallet_discovery as wd
+    from data import store
+    builds = []
+    gate = threading.Event()
+
+    def build(run_id, days, key):
+        builds.append(key)
+        gate.wait(2)
+        out = {"rows": {}, "summary": {"n": len(builds)}, "days": days}
+        wd._records_cache[key] = (_t.time(), out)
+        return out
+    keep = wd._build_run_records
+    wd._records_cache.clear()
+    wd._build_run_records = build
+    try:
+        got = []
+        ts = [threading.Thread(target=lambda: got.append(wd.run_records(77, 30)))
+              for _ in range(3)]
+        for t in ts:
+            t.start()
+        _t.sleep(0.2)
+        gate.set()
+        for t in ts:
+            t.join(5)
+        check("three readers at once, one build", (len(builds), len(got)), (1, 3))
+        key = (77, 30)
+        wd._records_cache[key] = (_t.time() - wd.RECORDS_TTL_S - 1, {"summary": {"n": "old"}})
+        gate.set()
+        served = wd.run_records(77, 30)
+        for _ in range(100):
+            if key not in wd._records_building:
+                break
+            _t.sleep(0.02)
+        check("past the TTL the last answer is served, rebuilt behind it",
+              (served["summary"]["n"], len(builds), wd._records_cache[key][1]["summary"]["n"]),
+              ("old", 2, 2))
+    finally:
+        wd._build_run_records = keep
+    check("a fresh store forgets them", wd._records_cache.clear in store.ON_RESET, True)
+    wd._records_cache.clear()
 
 
 def test_owner_the_ops_digest_is_composed_off_the_loop():

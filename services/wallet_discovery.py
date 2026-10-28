@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import threading
 import time
 
 from data import engine, registry
@@ -1837,8 +1838,69 @@ def run_records(run_id: int, days: int = 30) -> dict:
     days = int(days) if int(days) in RECORD_WINDOWS else 30
     key = (int(run_id), days)
     hit = _records_cache.get(key)
-    if hit and _time.time() - hit[0] < 60:
+    age = _time.time() - hit[0] if hit else None
+    if hit and age < RECORDS_TTL_S:
         return hit[1]
+    # SERVED while a thread rebuilds it, and ONE build per key (.565; owner,
+    # 2026-10-28: pages needing "refresh 2 times"). The build replays up to
+    # 500 wallets' ledgers -- 68 s cold on production -- and the client's
+    # retry after its 45 s timeout started a SECOND full build beside the
+    # first. Only a key never built (or older than RECORDS_STALE_S) waits.
+    if hit and age < RECORDS_TTL_S + RECORDS_STALE_S:
+        _records_later(run_id, days, key)
+        return hit[1]
+    with _records_lock(key):
+        hit = _records_cache.get(key)
+        if hit and _time.time() - hit[0] < RECORDS_TTL_S:
+            return hit[1]
+        return _build_run_records(run_id, days, key)
+
+
+#: How long a run's records are reused, and how long past that they are
+#: served while a thread rebuilds them (`run_records`).
+RECORDS_TTL_S = 60
+RECORDS_STALE_S = 1800
+
+
+def _register_records_reset() -> None:
+    """Run ids restart with a fresh store (tests): its answers go with it."""
+    from data import store as _store
+    if _records_cache.clear not in _store.ON_RESET:
+        _store.ON_RESET.append(_records_cache.clear)
+_records_guard = threading.Lock()
+_records_locks: dict = {}
+_records_building: set = set()
+
+
+def _records_lock(key) -> threading.Lock:
+    with _records_guard:
+        return _records_locks.setdefault(key, threading.Lock())
+
+
+def _records_later(run_id: int, days: int, key) -> None:
+    with _records_guard:
+        if key in _records_building:
+            return
+        _records_building.add(key)
+
+    def run():
+        try:
+            with _records_lock(key):
+                _build_run_records(run_id, days, key)
+        except Exception as e:                               # noqa: BLE001
+            print("[discovery] background records failed", type(e).__name__)
+        finally:
+            with _records_guard:
+                _records_building.discard(key)
+    try:
+        threading.Thread(target=run, name="run-records", daemon=True).start()
+    except Exception:                                        # noqa: BLE001
+        with _records_guard:
+            _records_building.discard(key)
+
+
+def _build_run_records(run_id: int, days: int, key) -> dict:
+    import time as _time
     run = engine.one("SELECT chain, token FROM discovery_runs WHERE id=?", (run_id,))
     if not run:
         return {"rows": {}, "summary": {}, "days": days}
@@ -4714,3 +4776,6 @@ def scan_top_traders(chain: str | None, token: str | None, *,
         return out
     except Exception:                                        # noqa: BLE001
         return None
+
+
+_register_records_reset()

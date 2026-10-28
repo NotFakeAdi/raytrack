@@ -1023,19 +1023,29 @@ export function WinsLosses({ chain, o }: { chain: string; o: Intel["outcomes"] |
 const PLAYS_HEAD = ["Token", "Put in", "Sold", "Result", "Held"];
 const PLAYS_ALIGN: ("left" | "right" | undefined)[] = [undefined, "right", "right", "right", "right"];
 const PLAYS_STEP = 10;
+/** A partly sold play at or past this share of what it bought is "mostly sold". */
+const MOSTLY_SOLD = 90;
 const PLAY_STATE: Record<string, [string, string]> = {
   OPEN: ["holding", "ok"], PARTIAL: ["partly sold", "warn"],
   CLOSED: ["sold all", "muted"], TRANSFERRED: ["sent out", "muted"],
 };
 
 function playRow(chain: string, r: TokenRow, verified: boolean): React.ReactNode[] {
-  const [word, tone] = PLAY_STATE[r.status] ?? [r.status.toLowerCase(), "muted"];
+  const noBuy = !r.buys;
+  // The owner's screenshot (2026-10-28): "sold all" over "0 buys", and
+  // "partly sold" over "100%". A play with no recorded buy sold what it got
+  // some other way -- never "all" of anything; and a share is ROUNDED DOWN,
+  // so an open bag never reads 100%, with 90%+ called "mostly sold".
+  const [word, tone] = noBuy ? ["sold · no buy on record", "muted"]
+    : r.status === "PARTIAL" && (r.sold_pct ?? 0) >= MOSTLY_SOLD ? ["mostly sold", "warn"]
+    : PLAY_STATE[r.status] ?? [r.status.toLowerCase(), "muted"];
   const open = r.status === "OPEN" || r.status === "PARTIAL";
   const when = r.last_ts ?? r.last_sell_ts ?? r.first_buy_ts;
-  const sold = r.status === "CLOSED" ? "all"
+  const sold = noBuy ? null
+    : r.status === "CLOSED" ? "all"
     : r.sold_more_than_bought ? "more than bought"
     : r.sold_pct == null ? null
-    : r.sold_pct <= 0 ? "none" : `${r.sold_pct.toFixed(0)}%`;
+    : r.sold_pct <= 0 ? "none" : `${Math.floor(r.sold_pct)}%`;
   return [
     <span className="pair">
       <b><TokenLink chain={chain} token={r.token} symbol={r.symbol} /></b>
@@ -1045,9 +1055,11 @@ function playRow(chain: string, r: TokenRow, verified: boolean): React.ReactNode
       </span>
     </span>,
     <span className="pair">
-      <b><Money value={r.capital_usd} state="not_measured"
-                missing="no buy of it could be priced — the quantities are exact, the cost is not" /></b>
-      <span>{`${num(r.buys)} buy${r.buys === 1 ? "" : "s"}`}</span>
+      <b>{noBuy
+        ? <span className="muted" title="No buy of this token is recorded: it came in some other way, or before RayTrack's record">no buy on record</span>
+        : <Money value={r.capital_usd} state="not_measured"
+                 missing="no buy of it could be priced — the quantities are exact, the cost is not" />}</b>
+      {!noBuy && <span>{`${num(r.buys)} buy${r.buys === 1 ? "" : "s"}`}</span>}
     </span>,
     <span className="pair" title={r.sold_more_than_bought
       ? "It sold more than its recorded buys: some of it was held before RayTrack's record, so no share is claimed"

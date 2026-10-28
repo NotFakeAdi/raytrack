@@ -2069,6 +2069,18 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     """
     addr = norm_address(chain, wallet)
     want = set(sections or SECTIONS)
+    # Where a slow document's time went (owner, 2026-10-28: a wallet page
+    # 45-129 s on production while every section builds in milliseconds
+    # locally): each step's seconds, the slowest builds kept for /health
+    # (`SLOW_DOCS`, no address). Timing only; nothing below changes.
+    import time as _t
+    spent: dict = {}
+    mark = [_t.perf_counter()]
+
+    def lap(name: str) -> None:
+        now = _t.perf_counter()
+        spent[name] = spent.get(name, 0.0) + (now - mark[0])
+        mark[0] = now
     if book is None or port is None:
         book, port = book_for(chain, addr)
     else:
@@ -2077,8 +2089,10 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
         # into each token's book. It writes into copies instead.
         book = {**book, "books": {t: dict(b) for t, b
                                   in (book.get("books") or {}).items()}}
+    lap("book")
     prof = profile(chain, addr, book, port)
     mode = prof.get("coverage_mode")
+    lap("profile")
     # The canonical holdings (balance-led, ledger-costed), computed once and
     # read by financials, holdings, positions and the reconciliation alike.
     canon = ledger.holdings(book, limit=5, **balances_of(port))
@@ -2103,6 +2117,7 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     _fill_holdings_from_scan(canon, scans)
     _name_rows(chain, [disc.get("found"), disc.get("latest"),
                        *(canon.get("all") or [])])
+    lap("holdings_discovery_names")
 
     if "profile" in want:
         out["profile"] = prof
@@ -2172,9 +2187,11 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
             } for b in closed],
             "holding_verified": _holding_verified(mode, port),
         }
+    lap("financials_performance_positions")
     if "outcomes" in want:
         out["outcomes"] = outcomes_for(chain, addr, book,
                                        order_by=outcome_order)
+        lap("outcomes")
     if "tokens" in want:
         out["token_performance"] = ledger.token_rows(book, limit=50)
         # The page's Recent plays (owner, 2026-10-28: "full play or partial
@@ -2183,15 +2200,19 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
         out["plays"] = ledger.token_rows(book, order_by="recent", limit=PLAYS_SHOWN)
     if "trades" in want:
         out["trades"] = ledger.trade_rows(book, limit=trades_limit)
+    lap("tokens_trades")
     if "activity" in want:
         out["activity"] = activity(chain, addr, book, limit=activity_limit)
+        lap("activity")
     if "freshie" in want:
         out["freshie"] = freshie(chain, addr, book, prof,
                                  disc or discovery(chain, addr, None))
     if "dormant" in want:
         out["dormant"] = _with_reentry(dormant(chain, addr, book), book)
+    lap("freshie_dormant")
     if "inflows" in want:
         out["inflows"] = inflows(chain, addr, book)
+        lap("inflows")
     if "behaviour" in want:
         out["behaviour"] = ledger.behaviour(book)
     # Parts 24/25: how it trades, and whether it just stopped trading like
@@ -2202,19 +2223,26 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
             out["dna"] = _dna.dna(chain, addr)
         if "behaviour_change" in want:
             out["behaviour_change"] = _dna.behaviour(chain, addr)
+    lap("behaviour_dna")
     if "leader_follower" in want:
         from services import signal_review as _sr
         out["leader_follower"] = _sr.leader_follower(chain, addr)
+        lap("leader_follower")
     if "quality" in want:
         out["quality"] = quality(chain, addr, book, prof, port, hz=hz)
+        lap("quality")
     if "funding" in want:
         out["funding"] = funding(chain, addr)
+        lap("funding")
     if "relationships" in want:
         out["relationships"] = relationships(chain, addr, book)
+        lap("relationships")
     if "alerts" in want:
         out["alerts"] = alerts(chain, addr)
+        lap("alerts")
     if "coverage" in want:
         out["coverage"] = coverage(chain, addr, book, port, mode)
+        lap("coverage")
     if replay_token:
         out["replay"] = ledger.replay_for(book, norm_address(chain, replay_token))
     out["reconciliation"] = reconcile(
@@ -2231,7 +2259,26 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
         "states": list(ledger.STATES),
     }
     out["methodology"] = METHODOLOGY
+    lap("reconcile")
+    total = sum(spent.values())
+    if total >= SLOW_DOC_S:
+        try:
+            SLOW_DOCS.insert(0, {
+                "at": int(_t.time()), "s": round(total, 2),
+                "trades": len(book.get("trades") or []),
+                "tokens": len(book.get("books") or {}),
+                "slowest": sorted(((k, round(v, 2)) for k, v in spent.items()),
+                                  key=lambda kv: -kv[1])[:5]})
+            del SLOW_DOCS[10:]
+        except Exception:                                    # noqa: BLE001
+            pass
     return out
+
+
+#: Wallet documents that took SLOW_DOC_S or more, newest first: where the
+#: time went, step by step (/health `wallet_docs_slow`). No address.
+SLOW_DOC_S = 2.0
+SLOW_DOCS: list = []
 
 
 def _money(v) -> str:

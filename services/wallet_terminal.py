@@ -53,6 +53,8 @@ SECTIONS = (
 # unbounded, and every list below has a ceiling for the wallet with nine
 # thousand sightings.
 MAX_OBSERVATIONS = 200
+#: Recent plays the wallet page can show (ten at a time).
+PLAYS_SHOWN = 30
 MAX_TRANSFERS = 400
 MAX_FUNDING = 200
 MAX_ALERTS = 200
@@ -2175,6 +2177,10 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
                                        order_by=outcome_order)
     if "tokens" in want:
         out["token_performance"] = ledger.token_rows(book, limit=50)
+        # The page's Recent plays (owner, 2026-10-28: "full play or partial
+        # holds, no transaction by transaction history"): one row per token,
+        # its latest trade first, from the same replay -- no second read.
+        out["plays"] = ledger.token_rows(book, order_by="recent", limit=PLAYS_SHOWN)
     if "trades" in want:
         out["trades"] = ledger.trade_rows(book, limit=trades_limit)
     if "activity" in want:

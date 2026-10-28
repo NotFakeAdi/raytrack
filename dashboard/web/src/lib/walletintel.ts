@@ -499,6 +499,11 @@ export interface TokenRow {
   last_sell_ts: number | null;
   hold_seconds: number | null;
   cost_coverage: number | null;
+  /** The play's latest trade; the share of what it BOUGHT that it sold (a
+   *  quantity; null when it sold more than its recorded buys). */
+  last_ts?: number | null;
+  sold_pct?: number | null;
+  sold_more_than_bought?: boolean;
 }
 
 /** One outcome cell filled by the server (`token_candles.cells`): the
@@ -738,6 +743,8 @@ export interface Intel {
   outcomes: { wins: OutcomeRow[]; losses: OutcomeRow[]; order_by: string;
               measured: number; note: string };
   token_performance: { rows: TokenRow[]; total: number; sortable: string[] };
+  /** The page's Recent plays: the same rows, latest trade first. */
+  plays?: { rows: TokenRow[]; total: number };
   trades: { rows: TradeRow[]; total: number; limit: number; offset: number;
             sortable: string[]; truncated: boolean };
   activity: { rows: ActivityRow[]; total: number; kinds: string[] };

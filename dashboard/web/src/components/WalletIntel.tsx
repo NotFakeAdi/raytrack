@@ -1009,74 +1009,88 @@ export function WinsLosses({ chain, o }: { chain: string; o: Intel["outcomes"] |
 }
 
 /**
- * RECENT TRADES on the page (owner, 2026-10-28: "I want recent trades
- * instead of wins and losses"): the wallet's newest buys and sells, from the
- * document's own `trades` (the ledger's replay, newest first -- no second
- * read), as row cards like the rest of the main column. Every cell says
- * something: a buy's result is "new position" / "added", a sell's is its
- * realised P&L with the share of the bag it sold beneath. Full analysis
- * keeps every win and loss.
+ * RECENT PLAYS on the page (owner, 2026-10-28: "I want recent trades
+ * instead of wins and losses", then, of a swap-by-swap list: "full play or
+ * partial holds, no transaction by transaction history"). One row per
+ * TOKEN, its latest trade first, from the document's own `plays` (the
+ * ledger's per-token books -- no second read): how the play stands
+ * (holding / partly sold / sold all / sent out), what went in, how much of
+ * what it bought it has sold, and the result. A closed play shows its
+ * realised P&L; an open one its total with the realised part beneath, and
+ * "if still held" while the holding is unverified. Every win and loss is
+ * still in Full analysis.
  */
-const RECENT_HEAD = ["Token", "Size", "Result", "MC at trade", "Tx"];
-const RECENT_ALIGN: ("left" | "right" | undefined)[] = [undefined, "right", "right", "right", "right"];
-const RECENT_STEP = 10;
-const RECENT_MC = 3;
+const PLAYS_HEAD = ["Token", "Put in", "Sold", "Result", "Held"];
+const PLAYS_ALIGN: ("left" | "right" | undefined)[] = [undefined, "right", "right", "right", "right"];
+const PLAYS_STEP = 10;
+const PLAY_STATE: Record<string, [string, string]> = {
+  OPEN: ["holding", "ok"], PARTIAL: ["partly sold", "warn"],
+  CLOSED: ["sold all", "muted"], TRANSFERRED: ["sent out", "muted"],
+};
 
-function recentRow(chain: string, r: TradeRow): React.ReactNode[] {
-  const buy = r.side === "buy";
-  const before = r.position_before || 0;
-  const sold = !buy && before > 0 ? Math.min(100, (100 * (before - (r.position_after || 0))) / before) : null;
-  const href = r.tx_hash ? explorer(chain, "tx", r.tx_hash) : null;
+function playRow(chain: string, r: TokenRow, verified: boolean): React.ReactNode[] {
+  const [word, tone] = PLAY_STATE[r.status] ?? [r.status.toLowerCase(), "muted"];
+  const open = r.status === "OPEN" || r.status === "PARTIAL";
+  const when = r.last_ts ?? r.last_sell_ts ?? r.first_buy_ts;
+  const sold = r.status === "CLOSED" ? "all"
+    : r.sold_more_than_bought ? "more than bought"
+    : r.sold_pct == null ? null
+    : r.sold_pct <= 0 ? "none" : `${r.sold_pct.toFixed(0)}%`;
   return [
     <span className="pair">
       <b><TokenLink chain={chain} token={r.token} symbol={r.symbol} /></b>
-      <span title={stamp(r.ts)}>
-        <span className={buy ? "ok" : "bad"}>{buy ? "BUY" : "SELL"}</span>
-        {` · ${ago(r.ts)} ago`}
+      <span>
+        <span className={tone}>{word}</span>
+        {when ? <span title={stamp(when)}>{` · ${ago(when)} ago`}</span> : null}
       </span>
     </span>,
-    <Money value={r.usd} state="not_measured"
-           missing={r.usd_basis === "unpriced_payment"
-             ? "paid in a token nothing would price — the quantity is exact, the cost is not"
-             : "no price was available for this trade"} />,
-    buy
-      ? <span className="muted" title="A buy realises nothing — it moves cost, not profit">
-          {before > 0 ? "added" : "new position"}
+    <span className="pair">
+      <b><Money value={r.capital_usd} state="not_measured"
+                missing="no buy of it could be priced — the quantities are exact, the cost is not" /></b>
+      <span>{`${num(r.buys)} buy${r.buys === 1 ? "" : "s"}`}</span>
+    </span>,
+    <span className="pair" title={r.sold_more_than_bought
+      ? "It sold more than its recorded buys: some of it was held before RayTrack's record, so no share is claimed"
+      : "Of the quantity it bought"}>
+      <b>{sold ?? <span className="muted">—</span>}</b>
+      <span>{`${num(r.sells)} sell${r.sells === 1 ? "" : "s"}`}</span>
+    </span>,
+    open
+      ? <span className="pair" title={verified ? undefined
+          : "The holding is not verified from a balance read: the open part is valued as if still held"}>
+          <b><Money value={r.total_pnl_usd} tone state={r.price_state}
+                    missing="no stored price for what it still holds" /></b>
+          <span>{r.realised_usd != null && r.sells ? `realised ${usd(r.realised_usd)}`
+                 : verified ? "open" : "if still held"}</span>
         </span>
       : <span className="pair">
-          <b><Money value={r.realised_usd} tone missing="this sell could not be valued" /></b>
-          {sold != null && <span>{(r.position_after || 0) <= 0 ? "sold all" : `sold ${sold.toFixed(0)}%`}</span>}
+          <b><Money value={r.realised_usd} tone state={r.realised_state}
+                    missing="no sell of it could be priced" /></b>
+          {r.roi_pct != null && <span>{pct(r.roi_pct)}</span>}
         </span>,
-    <Cap value={r.mcap_usd} basis={r.mcap_basis} kind={r.mcap_kind} />,
-    r.tx_hash
-      ? (href
-          ? <a href={href} target="_blank" rel="noreferrer" className="mono small">{short(r.tx_hash, 4, 4)}</a>
-          : <code className="mono small">{short(r.tx_hash, 4, 4)}</code>)
-      : <span className="muted" title="No transaction recorded for this trade">—</span>,
+    r.hold_seconds != null ? dur(r.hold_seconds) : <span className="muted">—</span>,
   ];
 }
 
-export function RecentTrades({ chain, t }: { chain: string; t: Intel["trades"] | undefined }) {
-  const [shown, setShown] = useState(RECENT_STEP);
-  const rows = t?.rows ?? [];
+export function RecentPlays({ chain, p, verified }: {
+  chain: string; p: Intel["plays"] | undefined; verified: boolean;
+}) {
+  const [shown, setShown] = useState(PLAYS_STEP);
+  const rows = p?.rows ?? [];
   if (!rows.length) return null;
-  const total = t?.total ?? rows.length;
+  const total = p?.total ?? rows.length;
   const visible = rows.slice(0, shown);
-  // No trade on screen with a cap: the column is left out, never a column
-  // of dashes (Wins & losses' rule, `hasMc`).
-  const mc = visible.some((r) => r.mcap_usd != null);
-  const drop = (xs: any[]) => (mc ? xs : xs.filter((_, i) => i !== RECENT_MC));
   return (
-    <Panel title="Recent trades"
-           note={`The ${num(visible.length)} newest of ${num(total)} recorded trades, newest first.${mc ? " Market caps are the reading at each trade." : ""}`}
+    <Panel title="Recent plays"
+           note={`${num(visible.length)} of the ${num(total)} tokens it traded, latest trade first: each one whole, not trade by trade.`}
            actions={shown < rows.length
-             ? <button type="button" className="ghost tiny" onClick={() => setShown((n) => n + RECENT_STEP)}>
-                 Show {num(Math.min(RECENT_STEP, rows.length - shown))} more
+             ? <button type="button" className="ghost tiny" onClick={() => setShown((n) => n + PLAYS_STEP)}>
+                 Show {num(Math.min(PLAYS_STEP, rows.length - shown))} more
                </button>
              : undefined}>
       <div className="wd-rows">
-        <Table variant="cards" head={drop(RECENT_HEAD)} align={drop(RECENT_ALIGN)}
-               rows={visible.map((r) => drop(recentRow(chain, r)))} />
+        <Table variant="cards" head={PLAYS_HEAD} align={PLAYS_ALIGN}
+               rows={visible.map((r) => playRow(chain, r, verified))} />
       </div>
     </Panel>
   );

@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.562",
+        "headline": "Wallet pages show plays, not single trades, and load faster",
+        "changed": [
+            "Recent trades is now Recent plays: one row per token, latest activity first, saying whether the wallet still holds it, sold part or sold all, what it put in, how much of what it bought it sold, and the result. No more swap-by-swap list.",
+            "The leader/follower check behind a wallet page read every buy of every other wallet in each token, which took up to 75 seconds. It now reads only the two hours around this wallet's first buy, with the same result.",
+        ],
+    },
+    {
         "version": "2026.09.25.561",
         "headline": "Wallet pages show recent trades, and open much faster",
         "changed": [

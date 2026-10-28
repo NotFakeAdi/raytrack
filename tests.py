@@ -48555,8 +48555,8 @@ def test_redesign_the_wallet_profile_is_a_hero_then_main_and_side():
     check("the realised line is drawn ONCE: Full analysis's charts no longer repeat it",
           ("Realised P&amp;L over time" in perf, "Realised P&L over time" in charts,
            "p?.series" in charts), (True, False, False))
-    # CHANGED (.561): Recent trades sits between WinsLosses and Outcomes.
-    wl = wi[wi.index("export function WinsLosses"):wi.index("const RECENT_HEAD")]
+    # CHANGED (.561): Recent plays sits between WinsLosses and Outcomes.
+    wl = wi[wi.index("export function WinsLosses"):wi.index("const PLAYS_HEAD")]
     check("Wins & losses: ONE table of row cards, the ROI and the hold paired beneath",
           ('<Table variant="cards"' in wl, "[...wins, ...losses].map((r) => winRow(chain, r, mc))" in wl,
            wl.count("<Table"), '<span className="pair" title={outcomeHover(r)}>' in wi,
@@ -97652,42 +97652,152 @@ def test_owner_long_writes_are_stepped_or_off_the_loop():
            "if queued := registry_sweep():" in src), (2, True, False))
 
 
-def test_owner_the_wallet_page_shows_recent_trades_instead_of_wins_and_losses():
-    """The owner (2026-10-28), of a wallet page's Wins & losses card: "I want
-    recent trades instead of wins and losses". The main column's results slot
-    is Recent trades, drawn from the document's own `trades` (newest first,
-    no second read): the 10 newest, more 10 at a time, every cell saying
-    something (a buy is "new position" / "added", a sell its realised P&L and
-    the share sold), the cap column left out when no trade shown has one.
-    Every win and loss stays in Full analysis."""
+def test_owner_the_wallet_page_shows_recent_plays_not_trade_by_trade():
+    """The owner (2026-10-28), of the wallet page's Wins & losses: "I want
+    recent trades instead of wins and losses" -- then, of a swap-by-swap
+    list: "full play or partial holds, no transaction by transaction
+    history". The results slot is Recent plays: ONE row per token, its
+    LATEST trade first (an add after the last sell is recent), from the
+    document's own `plays` (the ledger's books, no second read): how the
+    play stands, what went in, the share of what it BOUGHT that it sold (a
+    quantity; none claimed when it sold more than its recorded buys), the
+    result. Every win and loss stays in Full analysis."""
     import io
+    import time as _t
+    from types import SimpleNamespace as NS
+    from data import repo
+    from services import wallet_ledger as wl, wallet_terminal as wt
+    _fresh_store()
+    now = int(_t.time())
+    W = "PlayW" + "p" * 39
+
+    def trade(tok, side, qty, usd, ago_h, n):
+        repo.record_trade(NS(chain="solana", tx_hash=f"pl-{tok[:4]}-{n}", wallet=W,
+                             token=tok, side=side, qty=qty, usd=usd,
+                             price_usd=usd / qty, quote_symbol="SOL",
+                             ts=now - ago_h * 3600, venue="pump", source="test"))
+    A, B, C, D = ("PlayA" + "a" * 39, "PlayB" + "b" * 39,
+                  "PlayC" + "c" * 39, "PlayD" + "d" * 39)
+    trade(A, "buy", 100, 100, 50, 1)          # closed long ago
+    trade(A, "sell", 100, 180, 40, 2)
+    trade(B, "buy", 100, 100, 30, 1)          # partly sold
+    trade(B, "sell", 40, 60, 20, 2)
+    trade(C, "buy", 100, 100, 60, 1)          # sold, then ADDED recently
+    trade(C, "sell", 50, 70, 55, 2)
+    trade(C, "buy", 50, 50, 2, 3)
+    trade(D, "buy", 10, 100, 25, 1)           # sold more than recorded buys
+    trade(D, "sell", 30, 150, 24, 2)
+    book, port = wt.book_for("solana", W)
+    doc = wt.intelligence("solana", W, book=book, port=port)
+    rows = {r["token"]: r for r in (doc.get("plays") or {}).get("rows") or []}
+    check("one row per token, the latest trade first (an add counts)",
+          [r["token"] for r in doc["plays"]["rows"]], [C, B, D, A])
+    check("the share of what it bought that it sold; none claimed past its buys",
+          ((rows[A]["status"], rows[A]["sold_pct"]),
+           (rows[B]["status"], round(rows[B]["sold_pct"])),
+           (rows[C]["status"], round(rows[C]["sold_pct"])),
+           (rows[D]["sold_pct"], rows[D]["sold_more_than_bought"])),
+          (("CLOSED", 100.0), ("PARTIAL", 40), ("PARTIAL", 33), (None, True)))
+    check("its latest trade is the play's own newest event",
+          rows[C]["last_ts"], now - 2 * 3600)
     page = io.open("dashboard/web/src/pages/WalletDetail.tsx", encoding="utf-8").read()
     wi = io.open("dashboard/web/src/components/WalletIntel.tsx", encoding="utf-8").read()
     slot = page[page.index('<section id="results">'):]
     slot = slot[:slot.index("</section>")]
-    check("the results slot is Recent trades, from the document's trades",
-          ("<RecentTrades chain={w.chain} t={w.trades} />" in slot, "<WinsLosses" in page),
-          (True, False))
-    rt = wi[wi.index("export function RecentTrades"):wi.index("export function Outcomes")]
-    row = wi[wi.index("function recentRow"):wi.index("export function RecentTrades")]
-    check("row cards, ten at a time, the cap column dropped when nothing has one",
-          ('<Table variant="cards"' in rt, "rows.slice(0, shown)" in rt,
-           "setShown((n) => n + RECENT_STEP)" in rt,
-           "visible.some((r) => r.mcap_usd != null)" in rt),
-          (True, True, True, True))
-    check("a buy says what it did, a sell its result and the share sold",
-          ('{before > 0 ? "added" : "new position"}' in row,
-           '"sold all" : `sold ${sold.toFixed(0)}%`' in row,
-           '<Money value={r.realised_usd} tone missing="this sell could not be valued" />' in row),
-          (True, True, True))
-    check("every win and loss is still in Full analysis",
-          "<Outcomes " in page, True)
-    # The document carries the trades the card reads, newest first.
-    from services import wallet_ledger as wl
-    import inspect
-    check("the ledger's trade rows are newest first by default",
-          'order_by: str = "ts"' in inspect.getsource(wl.trade_rows)
-          and 'order_dir: str = "desc"' in inspect.getsource(wl.trade_rows), True)
+    check("the results slot is Recent plays from the document's plays",
+          ("<RecentPlays chain={w.chain} p={w.plays}" in slot,
+           "<RecentTrades" in page, "<WinsLosses" in page), (True, False, False))
+    rp = wi[wi.index("const PLAYS_HEAD"):wi.index("export function Outcomes")]
+    check("row cards, ten at a time; a state word, put in, sold, result, held",
+          ('<Table variant="cards"' in rp, "rows.slice(0, shown)" in rp,
+           'const PLAYS_HEAD = ["Token", "Put in", "Sold", "Result", "Held"];' in rp,
+           'r.sold_more_than_bought ? "more than bought"' in rp,
+           '"if still held"' in rp), (True, True, True, True, True))
+    check("every win and loss is still in Full analysis", "<Outcomes " in page, True)
+
+
+def test_owner_leader_follower_reads_inside_the_window_with_the_same_answer():
+    """.561 live (2026-10-28): the wallet page's document took 45-107 s, one
+    read of it 75 s -- `signal_review.leader_follower`, which joined every
+    buy by every other wallet, all time, in the wallet's last 50 tokens. It
+    reads inside FOLLOW_WINDOW now, and a wallet with an EARLIER buy before
+    the window is left out by key: on cases built to trip it (an early buyer
+    who re-buys inside the window, buys on both sides, the edges) the answer
+    is the whole-history query's, row for row."""
+    import time as _t
+    from data import engine
+    from services import signal_review as sr
+    _fresh_store()
+    now = int(_t.time())
+    W = sr.FOLLOW_WINDOW
+    n = [0]
+
+    def buy(w, tok, ts, side="buy"):
+        n[0] += 1
+        engine.execute(
+            "INSERT INTO trades(chain,tx_hash,wallet,token,side,qty,usd,ts,source)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
+            ("solana", f"lw{n[0]}", w, tok, side, 1, 10.0, ts, "t"), write=True)
+    for i in range(5):
+        t0 = now - (20 - i) * 86400
+        tok = f"LwTok{i}"
+        buy("Me", tok, t0)
+        buy("Me", tok, t0 + 7200)                 # its own later add
+        buy("Follow", tok, t0 + 600)              # inside, after
+        buy("Lead", tok, t0 - 900)                # inside, before
+        buy("Early", tok, t0 - W - 60)            # first buy OUTSIDE ...
+        buy("Early", tok, t0 + 300)               # ... re-buys inside: not a follower
+        buy("Edge", tok, t0 + W)                  # exactly on the edge
+        buy("Late", tok, t0 + W + 1)              # just past it
+        buy("Seller", tok, t0 + 100, side="sell")  # a sale is never a buy
+    old = engine.query(
+        "SELECT o.wallet, t.token, MIN(o.ts) - t.ts AS delay FROM "
+        "(SELECT token, MIN(ts) AS ts FROM trades WHERE chain=? AND wallet=? "
+        " AND side='buy' GROUP BY token ORDER BY ts DESC LIMIT ?) t "
+        "JOIN trades o ON o.chain=? AND o.token=t.token AND o.side='buy' "
+        "AND o.wallet<>? GROUP BY o.wallet, t.token",
+        ("solana", "Me", sr.TOKENS_CAP, "solana", "Me"))
+    kept = sorted((r["wallet"], r["token"], r["delay"]) for r in old
+                  if r["delay"] is not None and r["delay"] != 0 and abs(r["delay"]) <= W)
+    seen = []
+    real = engine.query
+
+    def spy(sql, params=()):
+        rows = real(sql, params)
+        if "o.ts >= t.ts - ?" in sql:
+            seen.extend(sorted((r["wallet"], r["token"], r["delay"]) for r in rows))
+        return rows
+    engine.query = spy
+    try:
+        lf = sr.leader_follower("solana", "Me")
+    finally:
+        engine.query = real
+    check("the windowed read keeps exactly the rows the whole-history one would",
+          sorted(x for x in seen if x[2] != 0 and abs(x[2]) <= W), kept)
+    check("and the answer: Follow follows, Lead leads, Early is neither",
+          (sorted(r["wallet"] for r in lf["followers"]),
+           sorted(r["wallet"] for r in lf["leaders"])),
+          (["Edge", "Follow"], ["Lead"]))
+    # The plan of the SHIPPED statement, captured from the call itself.
+    shipped = []
+
+    def grab(sql, params=()):
+        if "o.ts >= t.ts - ?" in sql:
+            shipped.append((sql, params))
+        return real(sql, params)
+    engine.query = grab
+    try:
+        sr.leader_follower("solana", "Me")
+    finally:
+        engine.query = real
+    with engine._lock:
+        plan = " | ".join(str(r[3]) for r in engine.connect().execute(
+            "EXPLAIN QUERY PLAN " + shipped[0][0], shipped[0][1]).fetchall())
+    check("the wallet's tokens first; others' buys by token and time; the "
+          "earlier buy by key -- never a walk of the chain's trades",
+          ("SEARCH o USING INDEX ix_trades_token (chain=? AND token=? AND ts>? AND ts<?)" in plan,
+           "ix_trades_wallet_token (chain=? AND wallet=? AND token=? AND ts<?)" in plan,
+           "ix_trades_wallet (chain=?)" in plan), (True, True, False))
 
 
 def test_owner_a_wallets_positions_are_read_by_its_own_key():

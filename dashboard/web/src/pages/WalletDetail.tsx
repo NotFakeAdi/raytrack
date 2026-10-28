@@ -69,7 +69,7 @@ import {
   AlertHistory, Behaviour, BehaviourChangePanel, ConfidenceLine, Coverage,
   DormantEvidence, DormantLine, FoundBecause, FreshieEvidence, Funding, Inflows,
   OpenPositions, OutsideLedger, Outcomes, PnlPanel, ReconciliationNotes, WalletDNAPanel,
-  WalletKpis, RecentTrades, LeaderFollowerPanel, dur,
+  WalletKpis, RecentPlays, LeaderFollowerPanel, dur,
 } from "../components/WalletIntel";
 import { api } from "../lib/api";
 import { useLive } from "../lib/refresh";
@@ -781,11 +781,15 @@ export default function WalletDetail() {
                                             ?? w.financials?.holding_verified) === true} />
                 </section>
 
-                {/* Recent trades in the place Wins & losses held (owner,
+                {/* Recent plays in the place Wins & losses held (owner,
                     2026-10-28: "I want recent trades instead of wins and
-                    losses"); every win and loss is still in Full analysis. */}
+                    losses" ... "full play or partial holds, no transaction
+                    by transaction history"); every win and loss is still in
+                    Full analysis. */}
                 <section id="results">
-                  <RecentTrades chain={w.chain} t={w.trades} />
+                  <RecentPlays chain={w.chain} p={w.plays}
+                               verified={(w.positions?.holding_verified
+                                          ?? w.financials?.holding_verified) === true} />
                 </section>
               </div>
 

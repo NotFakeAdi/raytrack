@@ -2179,6 +2179,19 @@ def token_rows(book: dict, *, status: str | None = None,
                  # Emptied by a transfer, not a sale (section 31).
                  "TRANSFERRED" if b.get("closed_by") == "transfer" else
                  "CLOSED")
+        # The play as a whole (owner, 2026-10-28: "full play or partial
+        # holds, no transaction by transaction history"): when it last
+        # moved, and how much of what it BOUGHT it has sold -- quantities,
+        # never dollars (a sale's price says nothing about its share). A
+        # wallet selling more than its recorded buys held tokens from before
+        # the record: no share is claimed for it.
+        evs = b.get("events") or []
+        bought = sum(float(e.get("qty") or 0) for e in evs if e.get("side") == "buy")
+        sold = sum(float(e.get("qty") or 0) for e in evs if e.get("side") == "sell")
+        oversold = bought > 0 and sold > bought * (1 + QTY_TOLERANCE)
+        sold_pct = (None if bought <= 0 or oversold
+                    else min(100.0, 100.0 * sold / bought))
+        last_ts = max((e.get("ts") or 0 for e in evs), default=0) or None
         rows.append({
             "token": b["token"], "symbol": b["symbol"],
             "buys": b["buys"], "sells": b["sells"],
@@ -2197,6 +2210,9 @@ def token_rows(book: dict, *, status: str | None = None,
             "last_sell_ts": b["last_sell_ts"],
             "hold_seconds": b["hold_seconds"],
             "cost_coverage": b["cost_coverage"],
+            "last_ts": last_ts,
+            "sold_pct": sold_pct,
+            "sold_more_than_bought": oversold,
         })
     if status:
         rows = [r for r in rows if r["status"] == status.upper()]
@@ -2205,7 +2221,8 @@ def token_rows(book: dict, *, status: str | None = None,
             "unrealised": lambda r: r["unrealised_usd"] or 0,
             "capital": lambda r: r["capital_usd"] or 0,
             "roi": lambda r: r["roi_pct"] or 0,
-            "recent": lambda r: r["last_sell_ts"] or r["first_buy_ts"] or 0,
+            # The play's LATEST trade: an add after the last sell is recent.
+            "recent": lambda r: r["last_ts"] or r["last_sell_ts"] or r["first_buy_ts"] or 0,
             "trades": lambda r: (r["buys"] or 0) + (r["sells"] or 0)}
     rows.sort(key=keys.get(order_by, keys["total"]),
               reverse=(order_dir or "desc").lower() != "asc")

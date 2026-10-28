@@ -90,13 +90,31 @@ def postmortem(alert_id: int) -> dict:
 
 def leader_follower(chain: str, wallet: str) -> dict:
     addr = norm_address(chain, wallet)
+    # INSIDE THE WINDOW, the same answer (.562): the join read EVERY buy by
+    # every other wallet, all time, in each of the wallet's last TOKENS_CAP
+    # tokens -- 75 s on production for one wallet page (/health
+    # store_lock.readers.recent_slow, 2026-10-28). Only a wallet whose FIRST
+    # buy of the token lands within FOLLOW_WINDOW of this one's counts, so
+    # the other wallets' buys are read inside that window (`ix_trades_token`
+    # is (chain, token, ts)) and one with an EARLIER buy before the window is
+    # left out by key (`ix_trades_wallet_token`): its first buy was outside,
+    # exactly as the whole-history MIN said. CROSS JOIN fixes the loop order
+    # (SQLite and Postgres alike): with a plain JOIN SQLite walked
+    # `ix_trades_wallet (chain=?)` -- every trade on the chain -- and matched
+    # the tokens after; measured, test_owner_leader_follower_reads_inside_*.
     rows = engine.query(
         "SELECT o.wallet, t.token, MIN(o.ts) - t.ts AS delay FROM "
         "(SELECT token, MIN(ts) AS ts FROM trades WHERE chain=? AND wallet=? "
         " AND side='buy' GROUP BY token ORDER BY ts DESC LIMIT ?) t "
-        "JOIN trades o ON o.chain=? AND o.token=t.token AND o.side='buy' "
-        "AND o.wallet<>? GROUP BY o.wallet, t.token",
-        (chain, addr, TOKENS_CAP, chain, addr)) or []
+        "CROSS JOIN trades o "
+        "WHERE o.chain=? AND o.token=t.token AND o.side='buy' "
+        "AND o.wallet<>? AND o.ts >= t.ts - ? AND o.ts <= t.ts + ? "
+        "AND NOT EXISTS (SELECT 1 FROM trades e WHERE e.chain=o.chain "
+        " AND e.wallet=o.wallet AND e.token=o.token AND e.side='buy' "
+        " AND e.ts < t.ts - ?) "
+        "GROUP BY o.wallet, t.token",
+        (chain, addr, TOKENS_CAP, chain, addr, FOLLOW_WINDOW, FOLLOW_WINDOW,
+         FOLLOW_WINDOW)) or []
     followers: dict[str, list] = {}
     leaders: dict[str, list] = {}
     for r in rows:

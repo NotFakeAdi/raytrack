@@ -174,6 +174,21 @@ Three rules the schema enforces, each of which was a bug once:
     under `_lock`; every prune / reclaim step takes `db._step()`, which
     checks it BEFORE `conn()` -- a step after close would reopen the file
     during shutdown and never close it.
+- **Reads have their own connections (SQLite, `.556`; owner: "Loading is
+  slow ... I said like 5 times").** `engine.query` sends a plain SELECT to
+  a pool of `READERS` (env `STORE_READERS`, 4; 0 = the old one-lock path)
+  read-only WAL connections, `READER_CACHE_KIB` each, never under `_lock`;
+  `connect()` returns an open connection without the lock. A read stays on
+  the one connection when its thread holds `_lock` (a write block), when
+  its OWN thread left uncommitted work (`_pending`, cleared by any commit
+  or rollback -- another thread's open write never sends a read back to
+  the lock), for anything but SELECT / a DML-free WITH (`_read_only`), and
+  when a reader fails (closed, the statement re-run on the lock -- a TEMP
+  table, a missing schema). `close()` closes the readers (a generation
+  counter retires one still out), or a reset test store keeps the old file
+  open. /health `store_lock.readers`: reads, waits, fallbacks, errors.
+  `count_rows` steps by rowid on SQLite when a table has no `id`, and
+  pauses as long as each step held. `test_owner_reads_do_not_queue_*`.
 - **/health reports the disk** -- room left, the db and its `-wal` sized
   separately, the biggest tables, and what the last reclaim managed. None of
   it existed while a full volume spent a day presenting as a tracking bug. A

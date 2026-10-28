@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.556",
+        "headline": "Pages no longer wait in line behind the bot's own work",
+        "changed": [
+            "Every page, alert and background job used to read the database through one shared connection, one at a time, so a dashboard page waited behind every incoming transaction and every background pass. Reads now have their own connections and run alongside the bot's writes instead of queueing behind them.",
+            "The background count of the biggest tables now reads every table in small pieces, including the three it still read in one go (wallet links, wallet profiles and alert scores).",
+        ],
+    },
+    {
         "version": "2026.09.25.555",
         "headline": "A background count no longer holds up pages and alerts",
         "changed": [

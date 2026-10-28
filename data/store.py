@@ -127,7 +127,8 @@ COUNT_PAUSE_MAX_S = 2.0
 
 def count_rows(table: str) -> int | None:
     """COUNT(*) of `table`, a range of ids per statement when it has an
-    integer `id` key, with a breath outside the lock between ranges.
+    integer `id` key (else, on SQLite, of rowids), with a breath outside the
+    lock between ranges as long as the range held it.
 
     One COUNT over 1.86M trades held the store's one lock 25 s on a cold
     page cache (/health store_lock, 2026-10-27); a thread does not shorten a
@@ -138,13 +139,20 @@ def count_rows(table: str) -> int | None:
     ddl = schema.TABLES.get(table) or ""
     if not table.replace("_", "").isalnum():
         return None
-    if not re.search(r"^\s*id\s+PK_", ddl, re.M):
+    if re.search(r"^\s*id\s+PK_", ddl, re.M):
+        col = "id"
+    elif not engine.is_postgres() and "WITHOUT ROWID" not in ddl.upper():
+        # A table with no `id` was ONE whole COUNT: wallet_relationships
+        # (389K rows) held the lock 6.7 s right after .555 booted. On SQLite
+        # every ordinary table is keyed by its rowid, so it steps the same.
+        col = "rowid"
+    else:
         return engine.scalar(f"SELECT COUNT(*) AS n FROM {table}",
                              default=None)
     # TWO statements: SQLite answers a lone MIN or MAX from the key, but
     # MIN and MAX together is a scan of the table -- 24.5 s on trades (.541).
-    lo_row = engine.one(f"SELECT MIN(id) AS v FROM {table}")
-    hi_row = engine.one(f"SELECT MAX(id) AS v FROM {table}")
+    lo_row = engine.one(f"SELECT MIN({col}) AS v FROM {table}")
+    hi_row = engine.one(f"SELECT MAX({col}) AS v FROM {table}")
     if lo_row is None or hi_row is None:
         return None
     lo, hi = lo_row.get("v"), hi_row.get("v")
@@ -154,7 +162,7 @@ def count_rows(table: str) -> int | None:
     while at <= int(hi):
         began = time.monotonic()
         n = engine.scalar(f"SELECT COUNT(*) AS n FROM {table} "
-                          f"WHERE id >= ? AND id < ?",
+                          f"WHERE {col} >= ? AND {col} < ?",
                           (at, at + COUNT_STEP_ROWS), default=None)
         held = time.monotonic() - began
         if n is None:

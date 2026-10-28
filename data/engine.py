@@ -101,7 +101,171 @@ def _note_hold(held: float, what: str) -> None:
 
 def lock_status() -> dict:
     """The slow holds of the store lock, for /health. Reads memory only."""
-    return {**LOCK_STATS, "slow_s": LOCK_SLOW_S, "recent": list(_holds[:12])}
+    return {**LOCK_STATS, "slow_s": LOCK_SLOW_S, "recent": list(_holds[:12]),
+            "readers": {**READER_STATS, "size": READERS, "open": _ropen,
+                        "cache_kib": READER_CACHE_KIB}}
+
+
+# ------------------------------------------------------- read connections ---
+#
+# READS NO LONGER QUEUE BEHIND THE ONE LOCK (owner, 2026-10-28: "Loading is
+# slow as fuck. I need it fixed. I said like 5 times"). Every read and write
+# in the process shared ONE connection under ONE lock, so a dashboard page
+# waited behind every webhook write, every worker pass and the background
+# row count: /health on .553/.555 showed holds of 6-10 s back to back and
+# /admin timing out at 30 s. The store is in WAL mode, where readers on
+# their OWN connections run beside the writer and beside each other. So a
+# plain SELECT goes to a small pool of read-only connections (SQLite only);
+# writes, and every read that must see this connection's uncommitted work,
+# stay on the one connection exactly as before:
+#   - a thread already holding `_lock` (a write block) reads on it;
+#   - while the connection has an open transaction (a DML that did not
+#     commit yet), every read uses it, so nothing reads around its own write;
+#   - anything that is not a SELECT (or a WITH with no DML) uses it;
+#   - a reader that fails is closed and the statement runs on the one
+#     connection (a TEMP table, a schema not there yet): never a new error.
+# `STORE_READERS=0` is the old behaviour exactly.
+READERS = max(0, int(os.getenv("STORE_READERS", "4") or 0))
+#: Each reader's page cache. The writer keeps its 64 MB; 4 x 16 MB is the
+#: most this adds to the process (a Railway OOM restarts the bot).
+READER_CACHE_KIB = 16384
+#: How long a read waits for a free reader before it takes the one lock
+#: instead (the old path, never an error).
+READER_WAIT_S = 2.0
+READER_STATS = {"reads": 0, "fallbacks": 0, "waits": 0, "errors": 0}
+_rcond = threading.Condition(threading.Lock())   # a LEAF: nothing taken under it
+_rpool: list = []
+_ropen = 0
+_rgen = 0
+_DML = re.compile(r"\b(INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER)\b", re.I)
+
+
+def _read_only(sql: str) -> bool:
+    head = sql.lstrip()[:6].upper()
+    if head == "SELECT":
+        return not re.search(r"\bRETURNING\b", sql, re.I)
+    return head.startswith("WITH") and not _DML.search(sql)
+
+
+#: Threads that left uncommitted work on the one connection (a DML run
+#: without `write=True`): their reads stay on it until a commit or rollback.
+#: Another thread's open write never sends a read back to the lock -- that
+#: read takes the last committed state instead of waiting for the writer.
+_pending: set = set()
+
+
+def _use_reader(sql: str) -> bool:
+    if READERS <= 0 or _backend != "sqlite" or _conn is None:
+        return False
+    owned = getattr(_lock, "_is_owned", None)
+    if owned is None or owned():
+        return False
+    if _pending and threading.get_ident() in _pending:
+        try:
+            if _conn.in_transaction:
+                return False
+        except Exception:                                    # noqa: BLE001
+            return False
+    return _read_only(sql)
+
+
+def _open_reader():
+    c = sqlite3.connect(SQLITE_PATH, timeout=15, check_same_thread=False,
+                        isolation_level=None)
+    c.row_factory = sqlite3.Row
+    _portable_functions(c)
+    for pragma in ("PRAGMA query_only=ON",
+                   f"PRAGMA cache_size=-{READER_CACHE_KIB}",
+                   "PRAGMA temp_store=MEMORY",
+                   "PRAGMA busy_timeout=15000"):
+        c.execute(pragma)
+    return c
+
+
+def _take_reader():
+    """(connection, generation), or (None, None) when none came free in
+    READER_WAIT_S or one would not open -- the caller takes the lock."""
+    global _ropen
+    with _rcond:
+        waited = False
+        deadline = time.monotonic() + READER_WAIT_S
+        while True:
+            if _rpool:
+                return _rpool.pop(), _rgen
+            if _ropen < READERS:
+                _ropen += 1
+                gen = _rgen
+                break
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None, None
+            if not waited:
+                READER_STATS["waits"] += 1
+                waited = True
+            _rcond.wait(left)
+    try:
+        return _open_reader(), gen
+    except Exception:                                        # noqa: BLE001
+        with _rcond:
+            if gen == _rgen:
+                _ropen -= 1
+            _rcond.notify()
+        return None, None
+
+
+def _give_reader(c, gen, broken: bool = False) -> None:
+    global _ropen
+    with _rcond:
+        if not broken and gen == _rgen:
+            _rpool.append(c)
+            c = None
+        elif gen == _rgen:
+            _ropen -= 1
+        _rcond.notify()
+    if c is not None:
+        try:
+            c.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
+def _close_readers() -> None:
+    """Every idle reader closed; one still out is closed when it comes back
+    (its generation is old). A reset store must not keep the old file open."""
+    global _ropen, _rgen
+    with _rcond:
+        idle = list(_rpool)
+        _rpool.clear()
+        _ropen = 0
+        _rgen += 1
+        _rcond.notify_all()
+    for c in idle:
+        try:
+            c.close()
+        except Exception:                                    # noqa: BLE001
+            pass
+
+
+def _reader_rows(sql: str, params: tuple):
+    """Rows from a reader, or None when the caller must use the one lock."""
+    c, gen = _take_reader()
+    if c is None:
+        READER_STATS["fallbacks"] += 1
+        return None
+    try:
+        cur = c.cursor()
+        try:
+            cur.execute(sql, params)
+            out = _rows(cur)
+        finally:
+            cur.close()
+    except sqlite3.Error:
+        READER_STATS["errors"] += 1
+        _give_reader(c, gen, broken=True)
+        return None
+    _give_reader(c, gen)
+    READER_STATS["reads"] += 1
+    return out
 
 
 _conn = None
@@ -222,6 +386,12 @@ def connect():
     reused, and every webhook event writes at least once.
     """
     global _conn, _backend, _failed
+    # An open connection is returned WITHOUT the lock: every read asks for
+    # it first, and taking the lock just to look at a global queued the
+    # read connections behind the writer all over again.
+    got = _conn
+    if got is not None:
+        return got
     with _lock:
         if _conn is not None:
             return _conn
@@ -353,6 +523,8 @@ def _bools_as_ints(conn) -> None:
 
 def close() -> None:
     global _conn, _backend
+    _close_readers()
+    _pending.clear()
     with _lock:
         if _conn is not None:
             try:
@@ -399,17 +571,25 @@ def cursor(write: bool = False):
             yield cur
             if write:
                 c.commit()
+                _pending.clear()        # everyone's open work committed
         except Exception:
             try:
                 c.rollback()
             except Exception:
                 pass
+            _pending.clear()
             raise
         finally:
             try:
                 cur.close()
             except Exception:
                 pass
+            if not write and _backend == "sqlite":
+                try:
+                    if c.in_transaction:
+                        _pending.add(threading.get_ident())
+                except Exception:                            # noqa: BLE001
+                    pass
             _note_hold(time.perf_counter() - held_from,
                        "write" if write else "read")
 
@@ -514,7 +694,14 @@ def affected(sql: str, params: tuple = ()) -> int:
 
 
 def query(sql: str, params: tuple = ()) -> list[dict]:
-    """Rows as plain dicts, on both backends. [] when the store is down."""
+    """Rows as plain dicts, on both backends. [] when the store is down.
+    A plain read goes to a read connection when it can (`_use_reader`)."""
+    if connect() is not None and _use_reader(sql):
+        t0 = time.perf_counter()
+        out = _reader_rows(sql, params)
+        if out is not None:
+            _count(sql, t0, write=False)
+            return out
     with cursor() as cur:
         if cur is None:
             return []

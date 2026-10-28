@@ -88470,7 +88470,14 @@ def test_review_stalls_the_cotrading_read_is_paged_and_finds_the_same_tokens():
     try:
         WI.QUIET_TOKEN_PAGE = 2
         engine._lock = held
-        paged = sorted((r["chain"], r["token"]) for r in WI._quiet_tokens(cutoff))
+        # CHANGED (.556): a plain read now runs on a read connection, never
+        # under the lock; with the readers off (the old path) each page is
+        # still one short hold, which is what is measured here.
+        keep_readers, engine.READERS = engine.READERS, 0
+        try:
+            paged = sorted((r["chain"], r["token"]) for r in WI._quiet_tokens(cutoff))
+        finally:
+            engine.READERS = keep_readers
         engine._lock = keep[1]
         check("paged, the same quiet tokens as the one statement",
               (paged, len(paged), held.holds >= 3), (whole, 4, True))
@@ -97285,6 +97292,10 @@ def test_owner_the_storage_audit_counts_one_table_per_hold():
 
     def spy_one(sql, params=()):
         seen.append(sql)
+        # CHANGED (.556): a table with no id is counted from its rowid ends
+        # first, so the refusal is injected there too.
+        if "FROM wallet_roster" in sql and "MIN(" in sql:
+            raise RuntimeError("refused")
         return real_one(sql, params)
     engine.scalar, engine.one = spy, spy_one
     keep_sleep = store.time.sleep
@@ -97297,7 +97308,8 @@ def test_owner_the_storage_audit_counts_one_table_per_hold():
     # CHANGED (2026-10-27): an id-keyed table is counted by `count_rows`
     # (MIN/MAX(id), then ranges), so "asked" is a COUNT or that MIN/MAX.
     asked = {t for t in schema.TABLES for s in seen
-             if f"FROM {t} " in s + " " and ("COUNT(*)" in s or "MIN(id)" in s)}
+             if f"FROM {t} " in s + " " and ("COUNT(*)" in s or "MIN(id)" in s
+                                             or "MIN(rowid)" in s)}
     check("every table asked on its own, never a UNION",
           (len(asked) >= len(schema.TABLES) - 2,
            any("UNION" in s for s in seen)), (True, False))
@@ -97437,12 +97449,16 @@ def test_owner_health_never_counts_tables_inline():
     _fresh_store()
     store._INTEL_CACHE.update({"ts": 0.0, "rows": {}})
     seen = []
-    real = engine.scalar
+    real, real_one = engine.scalar, engine.one
 
     def spy(sql, params=(), default=None):
         seen.append((sql, __import__("threading").current_thread().name))
         return real(sql, params, default)
-    engine.scalar = spy
+
+    def spy_one(sql, params=()):
+        seen.append((sql, __import__("threading").current_thread().name))
+        return real_one(sql, params)
+    engine.scalar, engine.one = spy, spy_one
     try:
         first = store.health().get("intel")
         for _ in range(100):
@@ -97450,8 +97466,11 @@ def test_owner_health_never_counts_tables_inline():
                 break
             _t.sleep(0.05)
     finally:
-        engine.scalar = real
-    counts = [n for s, n in seen if "COUNT(*)" in s]
+        engine.scalar, engine.one = real, real_one
+    # CHANGED (.556): an empty table is answered from its key's ends
+    # (MIN/MAX of id or rowid) with no COUNT at all, so every counting
+    # statement is looked at, not only COUNT(*).
+    counts = [n for s, n in seen if "COUNT(*)" in s or "MIN(" in s or "MAX(" in s]
     check("before any count, /health says MEASURING, not zero",
           (first or {}).get("state"), "MEASURING")
     check("and every COUNT ran in the background thread",
@@ -97552,6 +97571,146 @@ def test_owner_the_row_count_gives_the_lock_back_as_long_as_it_held_it():
           slept[:3], [0.5, store.COUNT_PAUSE_MIN_S, store.COUNT_PAUSE_MAX_S])
     check("a step is far under the 100,000 ids that held 1-4 s",
           store.COUNT_STEP_ROWS <= 20_000, True)
+
+
+def test_owner_reads_do_not_queue_behind_the_one_lock():
+    """The owner (2026-10-28, the Good wallets roster stuck on "loading..."):
+    "Loading is slow as fuck. I need it fixed. I said like 5 times". Every
+    read waited for the ONE store lock behind every write and worker pass.
+    A plain SELECT now runs on a read connection (WAL) while the lock is
+    held; a read inside a write block sees that block's uncommitted rows; a
+    reset store closes its readers; a write never goes to a reader; and
+    STORE_READERS=0 is the old path."""
+    import threading
+    from data import engine, repo
+    _fresh_store()
+    for i in range(3):
+        repo.record_funding("solana", {"src": f"RdSrc{i}" + "s" * 37,
+                                       "dst": f"RdDst{i}" + "d" * 37,
+                                       "sig": f"rd{i}", "ts": 1000 + i, "usd": 1.0})
+    held, release = threading.Event(), threading.Event()
+
+    def holder():
+        with engine._lock:
+            held.set()
+            release.wait(10)
+    t = threading.Thread(target=holder, daemon=True)
+    t.start()
+    held.wait(5)
+    got = {}
+
+    def reader():
+        got["n"] = engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+    before = engine.READER_STATS["reads"]
+    r = threading.Thread(target=reader, daemon=True)
+    r.start()
+    r.join(5)
+    answered_while_held = not r.is_alive()
+    release.set()
+    t.join(5)
+    r.join(5)
+    check("a plain read answers while another thread holds the lock",
+          (answered_while_held, got.get("n"), engine.READER_STATS["reads"] > before),
+          (True, 3, True))
+    with engine.cursor(write=True) as cur:
+        cur.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd) "
+                    "VALUES('solana',?,?,?,?,1.0)", ("RdSrcX" + "s" * 38,
+                                                    "RdDstX" + "d" * 38, "rdx", 2000))
+        inside = engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+    check("a read inside a write block sees the block's own rows", inside, 4)
+    engine.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd) "
+                   "VALUES('solana',?,?,?,?,1.0)", ("RdSrcY" + "s" * 38,
+                                                   "RdDstY" + "d" * 38, "rdy", 2001))
+    uncommitted = engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+    other = {}
+
+    def other_thread():
+        before_reads = engine.READER_STATS["reads"]
+        other["n"] = engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+        other["reader"] = engine.READER_STATS["reads"] > before_reads
+    o = threading.Thread(target=other_thread, daemon=True)
+    o.start()
+    o.join(5)
+    engine.execute("SELECT 1", write=True)        # commits the open write
+    check("an uncommitted write is never read around by its own thread", uncommitted, 5)
+    check("another thread reads the committed state on a reader, never waiting",
+          (other.get("n"), other.get("reader"), engine._pending), (4, True, set()))
+    check("only a plain read goes to a reader",
+          (engine._read_only("SELECT 1"), engine._read_only("  select x from t"),
+           engine._read_only("INSERT INTO t VALUES(1) RETURNING id"),
+           engine._read_only("SELECT 1 RETURNING x"),
+           engine._read_only("WITH a AS (SELECT 1) SELECT * FROM a"),
+           engine._read_only("WITH a AS (SELECT 1) DELETE FROM t"),
+           engine._read_only("PRAGMA table_info(t)")),
+          (True, True, False, False, True, False, False))
+    old, gen = list(engine._rpool), engine._rgen
+    _fresh_store()
+
+    def closed(c):
+        try:
+            c.execute("SELECT 1")
+            return False
+        except Exception:                                    # noqa: BLE001
+            return True
+    check("a reset store's readers are closed, and the new file is read",
+          (len(old) > 0, all(closed(c) for c in old), engine._rgen > gen,
+           engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")),
+          (True, True, True, 0))
+    keep = engine.READERS
+    engine.READERS = 0
+    try:
+        before = engine.READER_STATS["reads"]
+        engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+        check("STORE_READERS=0 is the old path", engine.READER_STATS["reads"], before)
+    finally:
+        engine.READERS = keep
+    check("/health says how the readers are used",
+          sorted(engine.lock_status()["readers"]),
+          ["cache_kib", "errors", "fallbacks", "open", "reads", "size", "waits"])
+
+
+def test_owner_a_table_with_no_id_is_counted_a_rowid_range_at_a_time():
+    """.555 live (2026-10-28): right after boot "intel-counts" still held the
+    lock 6.7 s -- wallet_relationships, wallet_profiles and alert_intel have
+    no `id` column, so they were ONE whole COUNT. On SQLite they step by
+    rowid like the rest, ends read from the key, and the total is the same."""
+    from data import engine, store
+    from intel import relations
+    _fresh_store()
+    for i in range(9):
+        relations.record("solana", f"RelA{i}" + "a" * 39, f"RelB{i}" + "b" * 39,
+                         "co_trading", 50.0, "possible", {"n": i})
+    seen = []
+    real = engine.scalar
+    real_one = engine.one
+
+    def spy(sql, params=(), default=None):
+        seen.append(sql)
+        return real(sql, params, default)
+
+    def spy_one(sql, params=()):
+        seen.append(sql)
+        return real_one(sql, params)
+    keep = store.COUNT_STEP_ROWS
+    store.COUNT_STEP_ROWS = 2
+    engine.scalar, engine.one = spy, spy_one
+    try:
+        n = store.count_rows("wallet_relationships")
+    finally:
+        engine.scalar, engine.one = real, real_one
+        store.COUNT_STEP_ROWS = keep
+    check("the stepped count equals the whole count",
+          n, real("SELECT COUNT(*) AS n FROM wallet_relationships"))
+    check("in rowid ranges, never one statement over the table",
+          (len([s for s in seen if "rowid >= ?" in s]) >= 4,
+           any(s.strip().endswith("FROM wallet_relationships") and "COUNT(*)" in s
+               for s in seen)), (True, False))
+    with engine._lock:
+        plans = [" ".join(str(r[3]) for r in engine.connect().execute(
+            "EXPLAIN QUERY PLAN " + s).fetchall()) for s in seen
+            if "MIN(rowid)" in s or "MAX(rowid)" in s]
+    check("its ends are two keyed reads, never a scan",
+          (len(plans), any("SCAN" in p for p in plans)), (2, False))
 
 
 def test_owner_health_reads_scoring_progress_from_a_background_count():

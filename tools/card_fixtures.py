@@ -325,7 +325,11 @@ FULL_CONNECTIONS = {
                  "kinds": ["co_trading"],
                  "evidence": [{"kind": "co_trading",
                                "text": "entered 4 of the same tokens"}]}],
-    "funder": {"address": FUNDER, "kind": "WALLET"},
+    # With the funding edge's own facts (`_first_with_kind`, 2026-10-28):
+    # the card links the funder, its Tx and what it sent when.
+    "funder": {"address": FUNDER, "kind": "WALLET", "usd": 1240.0,
+               "ts": int(time.time()) - 33 * 86400,
+               "tx": "3yQhZpYf8gWZ1nC5kq7sLx2Vt9Ue4RbJmD6aHcFwKiNo"},
     "reason": None,
     "note": "exchange funding is excluded"}
 

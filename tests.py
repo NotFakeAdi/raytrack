@@ -7607,11 +7607,13 @@ def test_any_alert_card_is_short_precise_and_lets_you_copy_the_buyer():
           first[2], "💤 Silent 33d (usually 2h) · verified")
     # CHANGED (owner, 2026-10-21): on the DETAIL card the record moves out
     # of the panel into the Wallet box, beside its form and our calls.
+    # CHANGED (owner, 2026-10-28, "more info as its a 10k buy"): a detail
+    # card's Liq row carries the 24h volume while it fits.
     check("the panel: the market with the room's move, worth, record",
           [l for l in first if l.startswith(("<blockquote>MC", "Liq", "Worth",
                                               "Record"))],
           ["<blockquote>MC <b>$4.9M</b> · ▲ 58% since you watched",
-           "Liq <b>$332k</b> · 24h ▲ 45x",
+           "Liq <b>$332k</b> · 24h ▲ 45x · Vol $1.8M",
            "Worth <b>$312k</b> · 36 earlier txs here</blockquote>",
            "Record <b>+$42.6k</b> verified"])
     check("the Wallet box under it, and the buyer whole in the foot",
@@ -97834,6 +97836,45 @@ def test_owner_good_wallets_win_rate_has_no_empty_spaces():
           ("`${SEL} —`" in wst,
            "{x?.realised_usd != null && <span>{`${SEL} ${usd(x.realised_usd)}`}</span>}" in wst),
           (False, True))
+
+def test_owner_a_10k_watch_card_links_its_funder_and_says_more():
+    """The owner (2026-10-28), of a $10.0k watch card: "cant go on funded by
+    wallet or tx, improper formatting of this alert. It should contain more
+    info as its a 10k buy." The Signals box's funder was plain text; now it
+    links the funder's wallet and its funding transaction, with what it
+    sent and when while the row fits (the same first-funder row the alert
+    path already reads -- `tx_hash` joins the SELECT, no new query). A
+    detail card's panel adds what the wallet got and the buy against the
+    cap, and the 24h volume; a wallet with no recent form says "Lifetime
+    unproven", never "Form lifetime unproven"; and the 🧭 line no longer
+    repeats a verdict the why line already said."""
+    import inspect
+    from audit import render
+    from intel import connections
+    import tools.card_fixtures as cf
+    first = inspect.getsource(connections._first_with_kind)
+    check("the first-funder read carries its transaction",
+          "e.tx_hash AS tx_hash" in first, True)
+    src = inspect.getsource(connections.for_wallet)
+    check("and the payload hands the card its money, time and tx",
+          ('"usd": (first or {}).get("usd")' in src,
+           '"tx": (first or {}).get("tx_hash")' in src), (True, True))
+    card = next(f for f in cf.ALERT_FIXTURES
+                if f.name.startswith("watch tier · full $12k whale, no")).build()[0]
+    funded = next(l for l in card.split("\n") if l.startswith("Funded"))
+    check("the funder is a link, and so is its funding Tx",
+          ('<a href="https://gmgn.ai/sol/address/' in funded,
+           '<a href="https://solscan.io/tx/' in funded and ">Tx</a>" in funded),
+          (True, True))
+    check("the panel says what it got, against the cap, and the volume",
+          ("Got <b>9.9M $ASTEROID</b> · 0.24% of MC" in card, "· Vol $1.8M" in card),
+          (True, True))
+    check("a lifetime-only record is labelled Lifetime",
+          render._form_row({"lifetime_quality": "UNPROVEN"}),
+          "Lifetime <b>unproven</b>")
+    detail = inspect.getsource(render._detail_card)
+    check("the verdict line skips what the top already said",
+          "*(x for x in top if x), *sections, *rows" in detail, True)
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

@@ -3417,6 +3417,25 @@ def _buy_figure(hit: dict) -> str | None:
     return f"AT LEAST {money(v)}" if hit.get("buyUsdIsFloor") else money(v)
 
 
+def _bought_row(hit: dict) -> str | None:
+    """A DETAIL card's `Got 9.87M $X · 0.24% of MC` for a PRICED buy (owner,
+    2026-10-28, of a $10k card: "It should contain more info as its a 10k
+    buy"): what the wallet received, and the buy against the cap the card
+    printed -- a ratio of two dollar figures, never a share of supply,
+    which a circulating-supply cap would misstate. Only when the cap fits
+    the buy (`cap_fits`, the MC row's own test); an unpriced buy keeps
+    `_got_row`."""
+    usd, q, mc = hit.get("buyUsd"), hit.get("qty"), hit.get("mcap")
+    if not (usd and q) or hit.get("buyUsdIsFloor"):
+        return None
+    row = cardkit.row("Got", cardkit.qty(q, hit.get("symbol")))
+    share = None
+    if mc and not hit.get("marketMisread") and cardkit.cap_fits(mc, usd):
+        pct = usd / mc * 100
+        share = (f"{pct:.2f}% of MC" if pct >= 0.01 else "under 0.01% of MC")
+    return _with_tails(row, share)
+
+
 def _got_row(hit: dict) -> str | None:
     """An unpriced buy's only measure: the quantity it got, never "$0"."""
     if hit.get("buyUsd"):
@@ -3464,7 +3483,7 @@ def sent_to_line(chain, recipient, held_html: str | None = None) -> str | None:
                               if held_html else None)
 
 
-def _market_rows(hit: dict) -> list:
+def _market_rows(hit: dict, vol: bool = False) -> list:
     """The market as one row -- `MC $4.9M · Liq $332k · 24h ▲ 45%` -- or two
     when THIS room has a "since you watched" move of 5% or more.
 
@@ -3498,11 +3517,16 @@ def _market_rows(hit: dict) -> list:
         if abs(delta) >= 5:
             since = f"{cardkit.move(delta)} since you watched"
     value = money(mc) if mc else None
+    # A detail card's 24h volume (owner, 2026-10-28, of a $10k card: "It
+    # should contain more info"), from the reading the card already has.
+    traded = (f"Vol {money(t['volume24h'])}"
+              if vol and t.get("volume24h") else None)
     if since and liq:
         return [cardkit.row("MC", value, since, missing="unavailable"),
-                cardkit.row("Liq", money(liq), day)]
+                _with_tails(cardkit.row("Liq", money(liq), day), traded)]
     tails = [x for x in (f"Liq {money(liq)}" if liq else None, since, day) if x]
-    return [cardkit.row("MC", value, *tails[:2], missing="unavailable")]
+    return [_with_tails(cardkit.row("MC", value, *tails[:2], missing="unavailable"),
+                        traded)]
 
 
 def _history_bits(hit: dict) -> list[str]:
@@ -3943,8 +3967,11 @@ def _form_row(v: dict) -> str | None:
         win = _won(v.get("win_rate_90d_pct"), v.get("graded_90d"))
         return _with_tails(cardkit.row("Form", f"{rf.lower()} in 90d"),
                            win, esc(life) if life else None)
-    if life:
-        return cardkit.row("Form", esc(life))
+    if life and lq:
+        # No recent form: the lifetime word under its own label. "Form
+        # lifetime unproven" read as a form (owner, 2026-10-28: "improper
+        # formatting of this alert").
+        return cardkit.row("Lifetime", esc(str(lq).lower().replace("_", " ")))
     return None
 
 
@@ -4008,19 +4035,36 @@ _FUNDER_WORDS = {"WALLET": "a wallet", "EXCHANGE": "an exchange",
 _LINKED_SHOWN = 5
 
 
-def _signals_section(intel: dict) -> str | None:
+def _funded_row(chain, f: dict, now=None) -> str | None:
+    """`Funded by a wallet · 5Xbh…rgLa · $1.2k 33d ago · Tx`: the first
+    funder LINKED to its wallet page, then -- each only while the row fits
+    LINE_MAX -- what it sent and when, and the funding transaction (owner,
+    2026-10-28: "cant go on funded by wallet or tx"; the address was plain
+    text). An unpriced edge says no money; an unread kind says nothing."""
+    kind = _FUNDER_WORDS.get(f.get("kind") or "")
+    if not (kind and f.get("address")):
+        return None
+    row = cardkit.row("Funded", f"by {kind}",
+                      cardkit.wallet_link(chain, f["address"]))
+    usd, ts = f.get("usd"), f.get("ts")
+    ago = (f"{cardkit.dur(max(0, int(now or time.time()) - int(ts)))} ago"
+           if ts else None)
+    paid = money(usd) if usd else None
+    when = (f"{paid} {ago}" if paid and ago else paid or ago, paid, ago)
+    tx = (cardkit.link(cardkit.url(chain, "tx", f["tx"]), "Tx")
+          if f.get("tx") else None)
+    # The transaction first: it is the way in the owner asked for.
+    return _with_tails(row, tx, tuple(w for w in when if w) or None)
+
+
+def _signals_section(intel: dict, chain=None, now=None) -> str | None:
     """The FULL card's "Signals" box ($5k+): who funded it (its first
     funder's stored kind, from the connections the L3 path already read),
     the wallets it is linked to (possible / likely / strong -- never "same
     owner"), and the excavated winners it was early in. Each only when
     stored; none known, no box."""
     conn = intel.get("connections") or {}
-    rows = []
-    f = conn.get("funder") or {}
-    kind = _FUNDER_WORDS.get(f.get("kind") or "")
-    if kind and f.get("address"):
-        rows.append(cardkit.row("Funded", f"by {kind}",
-                                esc(cardkit.short(f["address"]))))
+    rows = [_funded_row(chain, conn.get("funder") or {}, now)]
     related = conn.get("related") or []
     if related:
         # The count from BEFORE `for_wallet` cut its list to five
@@ -4102,9 +4146,13 @@ def _detail_card(head_html: str, top: list, rows: list, hit: dict,
     whole before `fit` could reach the CA."""
     sections = [_wallet_section(hit, intel, dormancy_shown)]
     if tier == "full":
-        sections.append(_signals_section(intel))
+        sections.append(_signals_section(
+            intel, chains.chain_for(hit.get("mint") or addr, hit.get("chain")),
+            hit.get("ts")))
     sections = [s for s in sections if s]
-    said = cardkit.visible("\n".join([*sections, *rows]))
+    # The top's why line counts as said too: "⛔ Do not follow · poor"
+    # over "🧭 Poor record — inconsistent" said the verdict twice.
+    said = cardkit.visible("\n".join([*(x for x in top if x), *sections, *rows]))
     return cardkit.card(
         head_html, top=top, panel_html=cardkit.panel(*rows),
         sections=sections,
@@ -4141,11 +4189,13 @@ def watch_alert(hit: dict) -> str:
     detail = tier in DETAIL_TIERS
     rows = _trim_rows(
         [*(("mc" if i == 0 else "liq", r)
-           for i, r in enumerate(_market_rows(hit))),
-         ("got", _got_row(hit)), ("sent", _sent_row(hit)),
+           for i, r in enumerate(_market_rows(hit, vol=detail))),
+         ("got", _got_row(hit)),
+         ("bought", _bought_row(hit) if detail else None),
+         ("sent", _sent_row(hit)),
          ("worth", _worth_row(hit, read)),
          ("record", None if detail else _record_row(verdict))],
-        ("liq", "record"))
+        ("bought", "liq", "record"))
     head = cardkit.head("buy", _buy_figure(hit), chain=chain,
                         mint=hit.get("mint"), symbol=hit.get("symbol"))
     why_line = _why_line(hit, intel, verdict)

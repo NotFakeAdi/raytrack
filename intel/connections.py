@@ -145,7 +145,7 @@ def _first_with_kind(chain: str, me: str) -> dict | None:
     trip (the alert path's budget): the earliest edge into `me`, its
     source's live fan-out and its `funder_kinds` row."""
     r = engine.one(
-        "SELECT e.src AS src, e.usd AS usd, e.ts AS ts, "
+        "SELECT e.src AS src, e.usd AS usd, e.ts AS ts, e.tx_hash AS tx_hash, "
         "e.confidence AS confidence, e.is_exchange AS is_exchange, "
         "(SELECT COUNT(DISTINCT x.dst) FROM funding_edges x WHERE "
         "x.chain=e.chain AND x.src=e.src) AS n, k.kind AS kind, "
@@ -321,8 +321,14 @@ def for_wallet(chain: str, wallet: str, *, limit: int = 5) -> dict:
         # from the read above -- no second query. A $5k+ card's Signals box
         # says who funded the buyer (owner, 2026-10-21); `kind` None is "not
         # classified yet", which a card leaves unsaid.
+        # With the funding edge's own facts from the same row (owner,
+        # 2026-10-28, on a $10k card: "cant go on funded by wallet or tx"):
+        # the card links the funder and its funding transaction.
         "funder": ({"address": src,
-                    "kind": (info.get(src) or {}).get("kind")}
+                    "kind": (info.get(src) or {}).get("kind"),
+                    "usd": (first or {}).get("usd"),
+                    "ts": (first or {}).get("ts"),
+                    "tx": (first or {}).get("tx_hash")}
                    if src else None),
         # Said explicitly so a card can print "no non-exchange relationship
         # found" rather than an empty section, which reads as broken.

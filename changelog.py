@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.552",
+        "headline": "Big watch alerts: a clickable funder, its Tx, and more on the buy",
+        "changed": [
+            "Watch alerts of $5k+: in Signals, the wallet that funded the buyer is now a link, followed by a Tx link to the funding transaction and what it sent.",
+            "Watch alerts of $1k+: the top box also says how many tokens the wallet got and the buy as a share of the market cap, and the token's 24h volume.",
+            "A wallet with no recent form now reads \"Lifetime unproven\" instead of \"Form lifetime unproven\", and the closing 🧭 line no longer repeats a verdict already said at the top.",
+        ],
+    },
+    {
         "version": "2026.09.25.551",
         "headline": "Faster pages, and a cleaner win rate on Good wallets",
         "fixed": [

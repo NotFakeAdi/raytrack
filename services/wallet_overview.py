@@ -143,6 +143,8 @@ def _rec_lock(chain: str) -> threading.Lock:
 #: inside RECORD_STALE_S, so its rows are always served from memory.
 WARM_EVERY_S = 1800.0
 WARM_WHILE_READ_S = 3600.0
+#: Rows the warm build reads: past the roster's size (193 on 2026-10-29).
+WARM_ROWS = 1000
 _WARM_THREAD = "good-wallets-warm"
 _warm = {"at": 0.0, "read": 0.0, "running": False}
 
@@ -159,8 +161,12 @@ def keep_warm() -> bool:
 
     def run():
         try:
-            members(GOOD, None, limit=50, offset=0, order="evidence",
+            _load_rec_snapshot()
+            # The WHOLE roster's records, not the first page: a P&L band or
+            # a sort shows other wallets, and each was a cold replay.
+            members(GOOD, None, limit=WARM_ROWS, offset=0, order="evidence",
                     horizon=WIN_HORIZONS[0])
+            _save_rec_snapshot()
         except Exception as e:                               # noqa: BLE001
             print("[good wallets] warm", type(e).__name__, str(e)[:100])
         finally:
@@ -329,6 +335,8 @@ def window_records(chain: str, wallets: list) -> dict | None:
         out: dict = {}
         stale: list = []
 
+        _load_rec_snapshot()
+
         def take(keys: list) -> list:
             t = time.time()
             miss = []
@@ -338,7 +346,8 @@ def window_records(chain: str, wallets: list) -> dict | None:
                     age = t - hit[0] if hit else None
                     if hit and age < RECORD_TTL:
                         out[a] = hit[1]
-                    elif hit and age < RECORD_STALE_S:
+                    elif hit and age < (SNAPSHOT_STALE_S if (ch, a) in _rec_from_disk
+                                        else RECORD_STALE_S):
                         out[a] = hit[1]
                         if a not in stale:
                             stale.append(a)
@@ -366,12 +375,60 @@ def window_records(chain: str, wallets: list) -> dict | None:
 def _store_records(ch: str, built: dict) -> dict:
     t = time.time()
     with _lock:
-        # Bounded by what pages showed: entries too old to serve go.
-        for k in [k for k, v in _rec_cache.items() if t - v[0] >= RECORD_STALE_S]:
+        # Bounded by what pages showed: entries too old to serve go (a
+        # snapshot's entry at its own longer bound).
+        for k in [k for k, v in _rec_cache.items()
+                  if t - v[0] >= (SNAPSHOT_STALE_S if k in _rec_from_disk
+                                  else RECORD_STALE_S)]:
             del _rec_cache[k]
+            _rec_from_disk.discard(k)
         for a, e in built.items():
             _rec_cache[(ch, a)] = (t, e)
+            _rec_from_disk.discard((ch, a))
     return built
+
+
+#: THE RECORDS KEPT ACROSS A RESTART (owner, 2026-10-29: "slow" -- Good
+#: wallets 37-81 s on the first load after each release). After every warm
+#: build the cache is written to the store (`data.page_snapshots`), read
+#: once per process, and its entries served as OLD copies up to
+#: SNAPSHOT_STALE_S while they rebuild behind the page, never as fresh.
+SNAPSHOT_NAME = "good_wallet_records"
+SNAPSHOT_STALE_S = 12 * 3600.0
+_rec_from_disk: set = set()
+_rec_snap_loaded = [False]
+
+
+def _load_rec_snapshot() -> int:
+    """Seed the record cache from the last snapshot, once per process,
+    never over an entry already built. The entries it added."""
+    if _rec_snap_loaded[0]:
+        return 0
+    _rec_snap_loaded[0] = True
+    from data import page_snapshots
+    got = page_snapshots.load(SNAPSHOT_NAME)
+    if not got or not isinstance(got[1], list):
+        return 0
+    t, n = time.time(), 0
+    with _lock:
+        for row in got[1]:
+            try:
+                ch, a, at, entry = row
+            except (TypeError, ValueError):
+                continue
+            if t - float(at) >= SNAPSHOT_STALE_S or (ch, a) in _rec_cache:
+                continue
+            _rec_cache[(ch, a)] = (float(at), entry)
+            _rec_from_disk.add((ch, a))
+            n += 1
+    return n
+
+
+def _save_rec_snapshot() -> bool:
+    from data import page_snapshots
+    with _lock:
+        rows = [[ch, a, at, e] for (ch, a), (at, e) in _rec_cache.items()]
+    return page_snapshots.save(SNAPSHOT_NAME, rows) if rows else False
 
 
 #: Chains with a background rebuild in flight: one at a time per chain.

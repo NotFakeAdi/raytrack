@@ -443,9 +443,16 @@ def _read(table: str, cols: str, where: str, lo: int, cutoff: int,
              or 0)
     if hi <= lo:
         return [], lo
+    # THE ID RANGE, NEVER AN INDEX ON `chain` (owner, 2026-10-29: "slow").
+    # Written `chain=?`, SQLite answered from `ix_trades_wallet_token`'s
+    # chain prefix -- every Solana trade, then a sort by id -- and on
+    # production this one read held a read connection for 312 s. `|| ''`
+    # leaves the term unindexable (on Postgres too), so the rowid range
+    # between the cursor and the head is all that is read; `where` keeps
+    # its other columns unindexable the same way (`kind || ''`).
     rows = engine.query(
-        f"SELECT {cols} FROM {table} WHERE id > ? AND id <= ? AND chain=? "
-        f"AND {where} ORDER BY id LIMIT ?",
+        f"SELECT {cols} FROM {table} WHERE id > ? AND id <= ? "
+        f"AND chain || '' = ? AND {where} ORDER BY id LIMIT ?",
         (lo, hi, CHAIN, cutoff, int(limit))) or []
     if len(rows) >= int(limit):
         hi = int(rows[-1]["id"])
@@ -501,7 +508,7 @@ def entries_pass(*, now: int | None = None, limit: int = TRADES_PER_PASS,
         xc = _start(JOB_TRANSFERS, "token_transfers", t)
         rows, end_x = _read(
             "token_transfers", "id, from_address, token, ts",
-            "kind='transfer_out' AND (ts IS NULL OR ts >= ?)", xc, cutoff,
+            "kind || '' = 'transfer_out' AND (ts IS NULL OR ts >= ?)", xc, cutoff,
             limit)
         for r in rows:
             if not take(r["from_address"], r["token"], r["id"], "x"):

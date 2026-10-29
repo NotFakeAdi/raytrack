@@ -2404,6 +2404,8 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     ck = (chain or "", order or "recent")
     if not _fresh:
         _LAST_READ[0] = time.time()
+        if ck == WARM_KEY:
+            _load_snapshot()
     hit = None if _fresh else _DISCOVERED_CACHE.get(ck)
     age = time.time() - hit[0] if hit else None
     # STALE WHILE IT REBUILDS (owner, 2026-10-27: All wallets sat on its
@@ -2412,7 +2414,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     # the viewer waiting. A list under `_DISCOVERED_STALE_S` is served at
     # once while ONE thread rebuilds it; only a cold cache waits.
     if hit and (age < _DISCOVERED_TTL or (
-            age < _DISCOVERED_STALE_S and _rebuild_behind(ck))):
+            age < _servable_s(ck) and _rebuild_behind(ck))):
         return {**_discovered_page(hit[1], fa, limit, offset, vf, gf),
                 "chains": _discovered_chains()}
     # ONE BUILD AT A TIME (owner, 2026-10-29: "every fucking opening
@@ -2425,7 +2427,7 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     with _BUILD_LOCK:
         if not _fresh:
             hit = _DISCOVERED_CACHE.get(ck)
-            if hit and time.time() - hit[0] < _DISCOVERED_STALE_S:
+            if hit and time.time() - hit[0] < _servable_s(ck):
                 return {**_discovered_page(hit[1], fa, limit, offset, vf, gf),
                         "chains": _discovered_chains()}
         return _build_discovered(ck, chain, order, fa, limit, offset, vf, gf)
@@ -2651,7 +2653,13 @@ def _build_discovered(ck: tuple, chain: str | None, order: str, fa: str,
     unknown = [x for x in out if key(x) is None]
     known.sort(key=key, reverse=True)
     ordered = known + unknown
-    _DISCOVERED_CACHE[ck] = (time.time(), ordered)
+    built = time.time()
+    _DISCOVERED_CACHE[ck] = (built, ordered)
+    _FROM_DISK.discard(ck)
+    if ck == WARM_KEY and built - _SNAP_SAVED[0] >= SNAPSHOT_EVERY_S:
+        _SNAP_SAVED[0] = built
+        from data import page_snapshots
+        page_snapshots.save(SNAPSHOT_NAME, ordered, built)
     # Bounded: five chains times five orders is the whole key space, but it
     # is reachable from a query string and a cache nobody bounds is a leak.
     if len(_DISCOVERED_CACHE) > 40:
@@ -2670,8 +2678,8 @@ def _discovered_chains() -> list | None:
     build is fresh (a chain-filtered read builds only its own chain):
     unknown, so the strip hides nothing and keeps the last answer."""
     now = time.time()
-    for (c, _o), (at, rows) in list(_DISCOVERED_CACHE.items()):
-        if c == "" and now - at < _DISCOVERED_STALE_S:
+    for (c, o), (at, rows) in list(_DISCOVERED_CACHE.items()):
+        if c == "" and now - at < _servable_s((c, o)):
             return sorted({r["chain"] for r in rows if r.get("chain")})
     return None
 
@@ -2867,12 +2875,61 @@ WARM_EVERY_S = 240.0
 WARM_WHILE_READ_S = 1800.0
 
 
+#: The default view: what the boot warm-up builds and the snapshot keeps.
+WARM_KEY = ("", "recent")
+#: THE LAST BUILT LIST, KEPT ACROSS A RESTART (owner, 2026-10-29: "slow",
+#: All wallets on its skeleton right after .569 deployed). Every release
+#: empties the cache above, so the first visitor paid a 30 s+ cold build
+#: while the new process's boot passes held the disk. The default list is
+#: written to the store (`data.page_snapshots`) at most every
+#: SNAPSHOT_EVERY_S, read once per process, and served as an OLD copy -- up
+#: to SNAPSHOT_STALE_S, while one rebuild runs behind it.
+SNAPSHOT_NAME = "all_wallets"
+SNAPSHOT_EVERY_S = 900.0
+SNAPSHOT_STALE_S = 12 * 3600.0
+_FROM_DISK: set = set()
+_SNAP_SAVED = [0.0]
+_SNAP_LOADED = [False]
+
+
+def _servable_s(ck: tuple) -> float:
+    """How old a cached list may be and still be served while it rebuilds:
+    a snapshot loaded at boot gets SNAPSHOT_STALE_S, a built one the usual
+    `_DISCOVERED_STALE_S`."""
+    return SNAPSHOT_STALE_S if ck in _FROM_DISK else _DISCOVERED_STALE_S
+
+
+def _load_snapshot() -> bool:
+    """Put the last saved default list in the cache, once per process and
+    only when nothing newer is there. True when it loaded one."""
+    if _SNAP_LOADED[0]:
+        return False
+    _SNAP_LOADED[0] = True
+    if WARM_KEY in _DISCOVERED_CACHE:
+        return False
+    from data import page_snapshots
+    got = page_snapshots.load(SNAPSHOT_NAME)
+    if not got or not isinstance(got[1], list):
+        return False
+    built_at, rows = got
+    if time.time() - built_at >= SNAPSHOT_STALE_S:
+        return False
+    _DISCOVERED_CACHE.setdefault(WARM_KEY, (built_at, rows))
+    _FROM_DISK.add(WARM_KEY)
+    return True
+
+
 def keep_warm() -> bool:
     """Start a background rebuild of the default list when it is missing
     (a fresh process) or older than WARM_EVERY_S while somebody is using
-    the page. Starts a thread and returns at once: safe on the loop."""
-    ck = ("", "recent")
+    the page. Starts a thread and returns at once: safe on the loop. A
+    fresh process first takes the saved snapshot, so the page has a list
+    while the rebuild runs."""
+    ck = WARM_KEY
+    _load_snapshot()
     hit = _DISCOVERED_CACHE.get(ck)
+    if hit and ck in _FROM_DISK:
+        return _rebuild_behind(ck)
     now = time.time()
     if hit and (now - hit[0] < WARM_EVERY_S
                 or now - _LAST_READ[0] > WARM_WHILE_READ_S):

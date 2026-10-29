@@ -189,6 +189,16 @@ Three rules the schema enforces, each of which was a bug once:
   open. /health `store_lock.readers`: reads, waits, fallbacks, errors.
   `count_rows` steps by rowid on SQLite when a table has no `id`, and
   pauses as long as each step held. `test_owner_reads_do_not_queue_*`.
+  **A cursor read is the id range, never an index on `chain` (`.570`).**
+  `WHERE id > ? AND id <= ? AND chain=? ... ORDER BY id` made SQLite walk
+  `ix_trades_wallet_token`'s chain prefix -- every Solana trade -- and sort:
+  the tracked-outcomes entries pass held a reader 312-549 s on production,
+  every pass. Write `chain || '' = ?` (and `kind || ''` etc.) so only the
+  rowid range is read; check EXPLAIN QUERY PLAN says INTEGER PRIMARY KEY.
+  **Built pages survive a restart (`.570`, `data/page_snapshots.py`):** a
+  gzipped copy in `schema_meta` (`page_snapshot:<name>`), served as an OLD
+  copy up to 12 h while one rebuild runs -- All wallets' default list and
+  Good wallets' records.
   **The event loop never waits for a reader (`.569`):** on a thread
   running a loop (`_on_loop`), a full pool means the one connection at
   once (`loop_fallbacks` on /health); a worker thread may hold all but

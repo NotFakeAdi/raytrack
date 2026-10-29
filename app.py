@@ -202,6 +202,7 @@ async def lifespan(_: FastAPI):
     asyncio.create_task(_warm_chart())
     asyncio.create_task(_explain_addressing())
     asyncio.create_task(_recover_scans())
+    asyncio.create_task(_warm_pages_on_boot())
     _worker = asyncio.create_task(followup_worker())
     # v35: bounded wallet-history backfills, one at a time, only for wallets
     # somebody asked about. Idle it is one indexed query every few seconds,
@@ -320,6 +321,22 @@ async def _warm_chart() -> None:
         print("[boot] chart renderer warm")
     except Exception as e:
         print("[boot] chart warm-up failed", type(e).__name__, e)
+
+
+async def _warm_pages_on_boot() -> None:
+    """All wallets and Good wallets built the moment the process is up
+    (owner, 2026-10-29: "slow", All wallets on its skeleton right after
+    .569 deployed). Their warm-ups ran only from the follow-up worker AFTER
+    its first round of store passes -- retention alone took 36 s on boot --
+    so the first visitor after every release paid the whole cold build.
+    Each starts its own thread and returns; the worker keeps them warm."""
+    await asyncio.sleep(2)
+    for name in ("wallet_discovery", "wallet_overview"):
+        try:
+            mod = __import__(f"services.{name}", fromlist=["keep_warm"])
+            mod.keep_warm()
+        except Exception as e:
+            print("[boot] page warm-up", name, type(e).__name__, str(e)[:90])
 
 
 async def _recover_scans() -> None:

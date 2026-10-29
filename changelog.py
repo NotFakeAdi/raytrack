@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.570",
+        "headline": "Pages open straight away after a release; one background read no longer chokes the disk",
+        "changed": [
+            "A background check of tracked wallets' new trades was reading every Solana trade on record each time, instead of only the new ones. One read took up to 9 minutes and slowed every page, Discovery and its wallet categories included. It now reads only the new trades.",
+            "All wallets and Good wallets now keep their last built copy, so right after a release they open with that copy straight away while a fresh one builds. Before, the first visit after each release waited 1-5 minutes. Both are also built as soon as the bot starts, instead of after its first round of upkeep.",
+            "The health report's table counts are refreshed every hour instead of every 10 minutes: each count reads the biggest tables in full.",
+        ],
+    },
+    {
         "version": "2026.09.25.569",
         "headline": "The earlier look is back, and heavy pages can no longer freeze the bot",
         "changed": [

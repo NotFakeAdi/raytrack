@@ -99028,7 +99028,7 @@ def test_owner_the_loop_never_waits_for_a_read_connection():
         settle()
         check("a fresh process builds Good wallets' default page before anyone asks",
               (started, calls),
-              (True, [("GOOD", None, {"limit": 50, "offset": 0, "order": "evidence",
+              (True, [("GOOD", None, {"limit": wo.WARM_ROWS, "offset": 0, "order": "evidence",
                                       "horizon": "30d"})]))
         check("a fresh build is not repeated", wo.keep_warm(), False)
         wo._warm["at"] = _t.time() - wo.WARM_EVERY_S - 1
@@ -99046,6 +99046,134 @@ def test_owner_the_loop_never_waits_for_a_read_connection():
           wo._warm["read"] > 0, True)
     check("the worker calls it (the CALL, not just the helper)",
           "_wo_warm.keep_warm()" in open("app.py", encoding="utf-8").read(), True)
+
+
+def test_owner_a_restart_serves_the_last_built_lists_and_reads_only_new_rows():
+    """The owner (2026-10-29), right after .569 deployed: "slow" -- All
+    wallets on its skeleton. Three causes on /health: (1) every release
+    empties the in-memory lists, so the first visitor paid the whole cold
+    build (All wallets 30 s+, Good wallets 37-81 s); (2) the warm-ups ran
+    only after the follow-up worker's first round of store passes; (3) the
+    tracked-outcomes entries pass held a read connection for 312 s, because
+    `chain=?` made SQLite walk an index of every Solana trade instead of the
+    id range past its cursor. Now the last built lists are kept in the store
+    and served (as old copies, while one rebuild runs) after a restart, the
+    warm-ups start at boot, and the cursor reads use the id range."""
+    import threading as _th
+    import time as _t
+    from data import engine, page_snapshots as PS
+    from services import tracked_outcomes as TO
+    from services import wallet_discovery as wd
+    from services import wallet_overview as wo
+    _discovery_store("disc_restart.db")
+    check("a snapshot round-trips through the store",
+          (PS.save("t", [{"a": 1}], 123.0), PS.load("t"), PS.load("none")),
+          (True, (123.0, [{"a": 1}]), None))
+    wd._DISCOVERED_CACHE.clear()
+    w = "0x" + "e6" * 20
+    rid = wd.start_run("base", "0x" + "f7" * 20, symbol="T", source="DASHBOARD")
+    wd.analyse("base", "0x" + "f7" * 20,
+               [{"address": w, "labels": [], "usd": 150_000, "rank": 1,
+                 "scan": {"worth_usd": 400_000}}],
+               run_id=rid, symbol="T", queue_history=False)
+    keep_saved = wd._SNAP_SAVED[0]
+    wd._SNAP_SAVED[0] = 0.0
+    built = wd.discovered_wallets()
+    check("a built default list is kept in the store",
+          [r["wallet"] for r in (PS.load(wd.SNAPSHOT_NAME) or (0, []))[1]],
+          [r["wallet"] for r in built["rows"]])
+    # A restart some minutes later: memory empty, the snapshot (a list two
+    # minutes old -- past the 30 s it is fresh for) not yet read here.
+    PS.save(wd.SNAPSHOT_NAME, built_rows := (PS.load(wd.SNAPSHOT_NAME) or (0, []))[1],
+            _t.time() - 120)
+    check("(the snapshot holds the list)", len(built_rows), 1)
+    wd._DISCOVERED_CACHE.clear()
+    wd._FROM_DISK.clear()
+    wd._SNAP_LOADED[0] = False
+    real, builds, gate = wd._build_discovered, [], _th.Event()
+
+    def slow(*a, **k):
+        builds.append(1)
+        gate.wait(5)
+        return real(*a, **k)
+    wd._build_discovered = slow
+    try:
+        t0 = _t.monotonic()
+        served = wd.discovered_wallets()
+        check("after a restart the last list is served at once, not built first",
+              ([r["wallet"] for r in served["rows"]], _t.monotonic() - t0 < 2,
+               wd.WARM_KEY in wd._FROM_DISK), ([w], True, True))
+        gate.set()
+        for _ in range(100):
+            if not wd._REBUILDING:
+                break
+            _t.sleep(0.05)
+        check("while ONE rebuild ran behind it, which replaced the old copy",
+              (len(builds), wd.WARM_KEY in wd._FROM_DISK), (1, False))
+        at, rows = wd._DISCOVERED_CACHE[wd.WARM_KEY]
+        PS.save(wd.SNAPSHOT_NAME, rows, _t.time() - wd.SNAPSHOT_STALE_S - 1)
+        wd._DISCOVERED_CACHE.clear()
+        wd._SNAP_LOADED[0] = False
+        check("a snapshot past its bound is never served", wd._load_snapshot(), False)
+    finally:
+        wd._build_discovered = real
+        wd._DISCOVERED_CACHE.clear()
+        wd._FROM_DISK.clear()
+        wd._SNAP_SAVED[0] = keep_saved
+        _t.sleep(0.2)
+    # Good wallets' records: kept, and served after a restart unbuilt.
+    keep_cache = dict(wo._rec_cache)
+    real_build, rebuilt = wo._build_records, []
+
+    def no_build(ch, addrs):
+        rebuilt.append(list(addrs))
+        return {}
+    try:
+        wo._rec_cache.clear()
+        wo._rec_cache[("solana", "RecW" + "r" * 40)] = (_t.time() - 4000, {"30d": {"x": 1}})
+        check("the records are kept in the store", wo._save_rec_snapshot(), True)
+        wo._rec_cache.clear()
+        wo._rec_from_disk.clear()
+        wo._rec_snap_loaded[0] = False
+        wo._build_records = no_build
+        got = wo.window_records("solana", ["RecW" + "r" * 40])
+        check("after a restart a record over an hour old is served, not rebuilt inline",
+              (got, ("solana", "RecW" + "r" * 40) in wo._rec_from_disk),
+              ({"RecW" + "r" * 40: {"30d": {"x": 1}}}, True))
+    finally:
+        wo._build_records = real_build
+        wo._rec_cache.clear()
+        wo._rec_cache.update(keep_cache)
+        wo._rec_from_disk.clear()
+        _t.sleep(0.2)
+    src = open("app.py", encoding="utf-8").read()
+    check("the warm-ups start at boot, not after the worker's first passes",
+          ("asyncio.create_task(_warm_pages_on_boot())" in src,
+           '("wallet_discovery", "wallet_overview")' in src), (True, True))
+    # The cursor reads: the id range, never an index on chain.
+    seen: list = []
+    real_q = engine.query
+
+    def spy(sql, params=()):
+        seen.append(sql)
+        return real_q(sql, params)
+    engine.query = spy
+    try:
+        repo_trade = ("INSERT INTO trades(chain, tx_hash, wallet, token, side, ts) "
+                      "VALUES('solana','sigR','WR','TR','buy',?)")
+        engine.execute(repo_trade, (int(_t.time()),), write=True)
+        TO._read("trades", "id, wallet, token, ts", "ts >= ?", 0, 0, 10)
+    finally:
+        engine.query = real_q
+    sql = next((s for s in seen if "FROM trades WHERE id >" in s), "")
+    with engine.cursor() as cur:
+        cur.execute("EXPLAIN QUERY PLAN " + sql, (0, 10, "solana", 0, 10))
+        plan = " ".join(str(r[3]) for r in cur.fetchall())
+    check("the entries pass reads trades by the id range past its cursor",
+          ("INTEGER PRIMARY KEY" in plan, "ix_trades" in plan), (True, False))
+    check("and its transfers read keeps `kind` off the index too",
+          "kind || '' = 'transfer_out'" in open("services/tracked_outcomes.py",
+                                               encoding="utf-8").read(), True)
 
 
 def test_owner_slow_pages_the_history_worker_writes_off_the_loop():

@@ -600,7 +600,11 @@ _INTEL_EVERY = 60.0
 
 
 #: How old the background count may get before /health asks for another.
-_INTEL_REFRESH_S = 600.0
+#: An hour, not ten minutes (2026-10-29: "slow"): each count steps through
+#: every row of the biggest tables, and on production its reads sat beside
+#: every dashboard page's in /health's slow list -- for a number nobody
+#: needs fresher than the hour.
+_INTEL_REFRESH_S = 3600.0
 _INTEL_BUSY = __import__("threading").Lock()
 
 

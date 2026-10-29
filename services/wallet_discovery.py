@@ -2402,6 +2402,8 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
     # seconds late; the alternative was rebuilding the same list for a
     # pager click.
     ck = (chain or "", order or "recent")
+    if not _fresh:
+        _LAST_READ[0] = time.time()
     hit = None if _fresh else _DISCOVERED_CACHE.get(ck)
     age = time.time() - hit[0] if hit else None
     # STALE WHILE IT REBUILDS (owner, 2026-10-27: All wallets sat on its
@@ -2413,7 +2415,26 @@ def discovered_wallets(*, chain: str | None = None, order: str = "recent",
             age < _DISCOVERED_STALE_S and _rebuild_behind(ck))):
         return {**_discovered_page(hit[1], fa, limit, offset, vf, gf),
                 "chains": _discovered_chains()}
+    # ONE BUILD AT A TIME (owner, 2026-10-29: "every fucking opening
+    # category is slow" -- All wallets on its skeleton for minutes). Every
+    # request that found the list cold built it, the page's own poll
+    # included: /health caught five builds of the same list at once, each
+    # 30 s+, holding all six read connections, while Good wallets waited
+    # 53-105 s and the chain strip 26 s for a reader. One build runs; a
+    # request arriving meanwhile waits for it and is served what it built.
+    with _BUILD_LOCK:
+        if not _fresh:
+            hit = _DISCOVERED_CACHE.get(ck)
+            if hit and time.time() - hit[0] < _DISCOVERED_STALE_S:
+                return {**_discovered_page(hit[1], fa, limit, offset, vf, gf),
+                        "chains": _discovered_chains()}
+        return _build_discovered(ck, chain, order, fa, limit, offset, vf, gf)
 
+
+def _build_discovered(ck: tuple, chain: str | None, order: str, fa: str,
+                      limit: int, offset: int, vf: str, gf: str) -> dict:
+    """The whole (chain, order) list, built, cached and paged. Called only
+    under `_BUILD_LOCK` (`discovered_wallets`)."""
     where = ["d.excluded=0", "r.notable IS NOT NULL"]
     args: list = []
     if chain:
@@ -2829,10 +2850,44 @@ def _attach_found_from(rows: list) -> None:
 # The ordered list, per (chain, order). See `discovered_wallets`.
 _DISCOVERED_CACHE: dict = {}
 _DISCOVERED_TTL = 30.0
-# How old a list may be served while a rebuild runs behind it.
-_DISCOVERED_STALE_S = 600.0
+# How old a list may be served while a rebuild runs behind it. An hour, not
+# ten minutes (2026-10-29): the owner coming back to the page after a break
+# waited out a whole cold build; the copy is replaced on the page's next poll.
+_DISCOVERED_STALE_S = 3600.0
 _REBUILDING: set = set()
 _REBUILD_LOCK = __import__("threading").Lock()
+#: Held for every build of the list (`discovered_wallets`): never two at once.
+_BUILD_LOCK = threading.Lock()
+#: When a person last asked for the list (`keep_warm`).
+_LAST_READ = [0.0]
+#: The default view (every chain, newest found) is rebuilt this often while
+#: the page has been read inside WARM_WHILE_READ_S, and once at boot, so
+#: opening All wallets serves a built list instead of waiting for one.
+WARM_EVERY_S = 240.0
+WARM_WHILE_READ_S = 1800.0
+
+
+def keep_warm() -> bool:
+    """Start a background rebuild of the default list when it is missing
+    (a fresh process) or older than WARM_EVERY_S while somebody is using
+    the page. Starts a thread and returns at once: safe on the loop."""
+    ck = ("", "recent")
+    hit = _DISCOVERED_CACHE.get(ck)
+    now = time.time()
+    if hit and (now - hit[0] < WARM_EVERY_S
+                or now - _LAST_READ[0] > WARM_WHILE_READ_S):
+        return False
+    return _rebuild_behind(ck)
+
+
+def expire_discovered() -> None:
+    """Every cached list made due for a rebuild WITHOUT dropping it: the next
+    read serves it while one rebuild runs behind. `clear()` made that read a
+    cold build -- a Track or a Run check now press put the owner back on the
+    skeleton for the whole build."""
+    due = time.time() - _DISCOVERED_TTL - 1
+    for k, (at, rows) in list(_DISCOVERED_CACHE.items()):
+        _DISCOVERED_CACHE[k] = (min(at, due), rows)
 
 
 def _rebuild_behind(ck: tuple) -> bool:

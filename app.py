@@ -2764,6 +2764,16 @@ async def followup_worker() -> None:
             except Exception as e:
                 print("[discovery]", type(e).__name__, str(e)[:90])
 
+            # All wallets built before anybody opens it, and kept built
+            # while the dashboard is in use (2026-10-29: the page sat on its
+            # skeleton through a 30 s+ cold build). Starts one thread and
+            # returns; the build itself never runs on the loop.
+            try:
+                from services import wallet_discovery as _wd_warm
+                _wd_warm.keep_warm()
+            except Exception as e:
+                print("[discovery] keep warm", type(e).__name__, str(e)[:90])
+
             # Co-trading edges the observations already prove. Guarded hard
             # against relating everyone to everyone -- see derive_cotrading
             # for the three thresholds.

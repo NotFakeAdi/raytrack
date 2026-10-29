@@ -251,9 +251,11 @@ def check_now(now: int | None = None, wait: float = WAIT_S) -> dict:
         print("[wallet check] record", type(e).__name__, str(e)[:100])
     try:
         # All wallets' list is cached 30s; the press's "refresh the lists"
-        # must show the new history states and verdicts, not that copy.
+        # must show the new history states and verdicts, not that copy. Made
+        # DUE, never dropped (2026-10-29): the next read serves the old copy
+        # while one rebuild runs, and the page's next poll gets the new one.
         from services import wallet_discovery as wd
-        wd._DISCOVERED_CACHE.clear()
+        wd.expire_discovered()
     except Exception:                                        # noqa: BLE001
         pass
     return out

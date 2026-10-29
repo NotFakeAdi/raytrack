@@ -1200,6 +1200,20 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   `tracked_count` is its chip. Unreadable -> no rows + `error`, count None,
   and the export's meta `complete` False with the error -- never "nobody
   is tracked".
+- **All wallets is built ONCE at a time (`.567`; owner, 2026-10-29:
+  "every fucking opening category is slow").** Every request that found
+  the list cold built it -- the page's poll too -- and /health caught five
+  30 s+ builds at once holding all six read connections, so every OTHER
+  page starved (Good wallets 53-105 s). `discovered_wallets` builds under
+  `_BUILD_LOCK` (`_build_discovered`, never called without it; a waiter
+  re-checks the cache and is served the build), `keep_warm` (the follow-up
+  worker, after the rescore pass) builds the default list at boot and every
+  `WARM_EVERY_S` while it was read inside `WARM_WHILE_READ_S`, and a press
+  calls `expire_discovered` (due, kept: served while one rebuild runs),
+  never `_DISCOVERED_CACHE.clear()` -- except the manual roster
+  remove/restore, whose rows must say REMOVED on the next read. A new
+  heavy cached list gets the same single flight, or it starves the pool.
+  `test_owner_all_wallets_builds_once_however_many_ask`.
 
 ### Tracked-wallet cards: the record, the thread, exits, transfers
 

@@ -43994,11 +43994,19 @@ def test_the_backfill_worker_runs_the_urgent_job_first_and_survives_a_crash():
                 break
         stop.set()
         await asyncio.wait_for(task, 2)
-    wb.run = fake_run
+    # The idle slot names queued tokens over Helius (`describe_pass`). Left
+    # live, a worker that reached it before `stop` (the job pick waits in a
+    # thread since .567) made a REAL getAssetBatch call on the developer's
+    # key, whose "max usage reached" tripped the quota for every later test.
+    saved_describe = wb.describe_pass
+
+    async def no_describe(**kw):
+        return 0
+    wb.run, wb.describe_pass = fake_run, no_describe
     try:
         asyncio.run(drive())
     finally:
-        wb.run = saved
+        wb.run, wb.describe_pass = saved, saved_describe
     check("the explicit investigation ran first", order[:2], [b, a])
     got = wb.get("solana", b)
     check("the crash is recorded as FAILED with a retry, not lost",
@@ -98844,6 +98852,96 @@ def test_owner_the_dashboard_follows_the_coinquant_reference():
     check("a phone's Pulse figure gets its room (the gradient clips to its box)",
           len(phone) == 2 and ".shell .pk-card > .mini-bars { width: 56px;" in phone[1][:200],
           True)
+
+
+def test_owner_all_wallets_builds_once_however_many_ask():
+    """The owner (2026-10-29): "website loading is slow ... every fucking
+    opening category is slow", then All wallets on its skeleton "for
+    minutes". /health had FIVE builds of the same cold list running at once
+    (every request that found it cold built it, the page's poll included),
+    30 s+ each, holding all six read connections -- Good wallets waited
+    53-105 s and the chain strip 26 s behind them. One build runs and the
+    rest are served what it built; the default list is built before anyone
+    asks; a press makes the list due instead of dropping it."""
+    import threading as _th
+    import time as _t
+    from services import wallet_discovery as wd
+    _discovery_store("disc_one_build.db")
+    wd._DISCOVERED_CACHE.clear()
+    w = "0x" + "c4" * 20
+    rid = wd.start_run("base", "0x" + "d5" * 20, symbol="T", source="DASHBOARD")
+    wd.analyse("base", "0x" + "d5" * 20,
+               [{"address": w, "labels": [], "usd": 150_000, "rank": 1,
+                 "scan": {"worth_usd": 400_000}}],
+               run_id=rid, symbol="T", queue_history=False)
+    real, builds = wd._build_discovered, []
+
+    def slow(*a, **k):
+        builds.append(1)
+        _t.sleep(0.3)
+        return real(*a, **k)
+    wd._build_discovered = slow
+    try:
+        got: list = []
+        ts = [_th.Thread(target=lambda: got.append(wd.discovered_wallets()))
+              for _ in range(5)]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(10)
+        check("five cold requests at once build the list ONCE",
+              (len(builds), len(got)), (1, 5))
+        check("and every one of them is served the built rows",
+              all([r["wallet"] for r in g["rows"]] == [w] for g in got), True)
+        builds.clear()
+        wd.expire_discovered()
+        check("a press makes the list due, never drops it",
+              ("", "recent") in wd._DISCOVERED_CACHE, True)
+        served = wd.discovered_wallets()
+        check("the next read is served the kept copy at once",
+              [r["wallet"] for r in served["rows"]], [w])
+        for _ in range(100):
+            if not wd._REBUILDING:
+                break
+            _t.sleep(0.05)
+        check("while ONE rebuild ran behind it", len(builds), 1)
+        builds.clear()
+        wd._DISCOVERED_CACHE.clear()
+        check("a fresh process builds the default list before anyone asks",
+              wd.keep_warm(), True)
+        for _ in range(100):
+            if not wd._REBUILDING:
+                break
+            _t.sleep(0.05)
+        check("and it is there", (("", "recent") in wd._DISCOVERED_CACHE,
+                                  len(builds)), (True, 1))
+        check("a fresh list is not rebuilt", wd.keep_warm(), False)
+        at, rows = wd._DISCOVERED_CACHE[("", "recent")]
+        wd._DISCOVERED_CACHE[("", "recent")] = (at - wd.WARM_EVERY_S - 1, rows)
+        wd._LAST_READ[0] = _t.time() - wd.WARM_WHILE_READ_S - 1
+        check("nor an old one nobody is reading", wd.keep_warm(), False)
+    finally:
+        wd._build_discovered = real
+        wd._DISCOVERED_CACHE.clear()
+    src = {f: open(f, encoding="utf-8").read() for f in
+           ("app.py", "services/wallet_check.py", "dashboard/api.py",
+            "services/wallet_backfill.py")}
+    check("the worker keeps it warm (the CALL, not just the helper)",
+          "_wd_warm.keep_warm()" in src["app.py"], True)
+    # A manual roster removal still CLEARS (its rows must say "removed by
+    # you" on the next read, not one poll later): the one clear left.
+    check("Run check now and Track make the list due instead of clearing it",
+          ("wd.expire_discovered()" in src["services/wallet_check.py"],
+           "_wd.expire_discovered()" in src["dashboard/api.py"],
+           "_DISCOVERED_CACHE.clear()" in src["services/wallet_check.py"],
+           src["dashboard/api.py"].count("_DISCOVERED_CACHE.clear()")),
+          (True, True, False, 1))
+    check("the history worker's claim and pick wait in a thread, not on the loop",
+          ("await asyncio.to_thread(_claim, chain, addr, now)" in
+           src["services/wallet_backfill.py"],
+           "job = await asyncio.to_thread(next_job)" in
+           src["services/wallet_backfill.py"]),
+          (True, True))
 
 
 def test_owner_slow_pages_the_history_worker_writes_off_the_loop():

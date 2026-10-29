@@ -2103,7 +2103,7 @@ async def wallet_track(chain: str, address: str, request: Request,
         _RESPONSE_CACHE.pop(k, None)
     try:
         from services import wallet_discovery as _wd
-        _wd._DISCOVERED_CACHE.clear()
+        _wd.expire_discovered()
     except Exception:                                        # noqa: BLE001
         pass
     labels = {r["id"]: r["label"] for r in _personal.tracking_rooms()}

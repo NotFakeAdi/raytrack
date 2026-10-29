@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.567",
+        "headline": "One slow list no longer holds up every page",
+        "changed": [
+            "All wallets was being built again for every request that found it out of date, including the page's own refresh. Five copies ran at once, each over 30 seconds, and used up every database connection the dashboard reads through, so Good wallets took 53-105 seconds and other pages waited too. Now only one build runs, and everyone asking at that moment gets its result.",
+            "All wallets is built when the bot starts and kept up to date while the dashboard is in use, so opening it shows the list straight away. After Run check now or Track, the page keeps showing the current list while the new one builds, instead of going blank.",
+            "The wallet history reader no longer waits on the database on the bot's main thread. Those waits were freezing every page for 2-6 seconds at a time, several times an hour.",
+        ],
+    },
+    {
         "version": "2026.09.25.566",
         "headline": "The dashboard takes its look from coinquant.ai",
         "changed": [

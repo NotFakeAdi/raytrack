@@ -942,9 +942,12 @@ _promising_state: dict = {"measured_at": None, "population": None,
 
 def _forget_page_budgets() -> None:
     """A fresh store starts a fresh hour. Tests only (`data.store.ON_RESET`):
-    in production the two lists are never cleared, only aged out."""
+    in production the two lists are never cleared, only aged out. The
+    tokens waiting to be named go too: one test's queue made a later test's
+    worker call Helius for real (.567's suite)."""
     _bg_pages.clear()
     _promising_pages.clear()
+    _describe_queue.clear()
 
 
 def _register_budget_reset() -> None:
@@ -3158,7 +3161,10 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
     now = _now()
     if not get(chain, addr):
         request(chain, addr, priority=5, reason="run without a request")
-    if not _claim(chain, addr, now):
+    # In a thread: a write waits for the store's one lock, and on the loop
+    # that wait froze every dashboard request (/health 2026-10-29: 2-4 s
+    # stalls here, several an hour).
+    if not await asyncio.to_thread(_claim, chain, addr, now):
         return status(chain, addr)
     row = get(chain, addr) or {}
     detail = engine.decode(row.get("detail")) or {}
@@ -3697,7 +3703,9 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
                       str(e)[:100])
         job = None
         try:
-            job = next_job()
+            # A thread, like `_claim`: a 5.9 s loop stall was this read
+            # waiting for a free read connection (/health 2026-10-29).
+            job = await asyncio.to_thread(next_job)
         except Exception:                                    # noqa: BLE001
             job = None
         if not job:

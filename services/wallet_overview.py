@@ -134,6 +134,45 @@ def _rec_lock(chain: str) -> threading.Lock:
         return _rec_builds.setdefault(chain, threading.Lock())
 
 
+#: GOOD WALLETS BUILT BEFORE ANYONE OPENS IT (owner, 2026-10-29: "every
+#: fucking opening category is slow"). The records above live in memory, so
+#: after every restart the page's first load replayed every row's ledger
+#: inside the request: 81 s on .567. The default view (every chain, by
+#: evidence, the first window, the first page) is built at boot and again
+#: every WARM_EVERY_S while somebody read it inside WARM_WHILE_READ_S --
+#: inside RECORD_STALE_S, so its rows are always served from memory.
+WARM_EVERY_S = 1800.0
+WARM_WHILE_READ_S = 3600.0
+_WARM_THREAD = "good-wallets-warm"
+_warm = {"at": 0.0, "read": 0.0, "running": False}
+
+
+def keep_warm() -> bool:
+    """Start the default Good wallets build in a thread when it is due.
+    Returns at once: safe on the loop. True when a build started."""
+    now = time.time()
+    if _warm["running"] or (_warm["at"] and (
+            now - _warm["at"] < WARM_EVERY_S
+            or now - _warm["read"] > WARM_WHILE_READ_S)):
+        return False
+    _warm["running"], _warm["at"] = True, now
+
+    def run():
+        try:
+            members(GOOD, None, limit=50, offset=0, order="evidence",
+                    horizon=WIN_HORIZONS[0])
+        except Exception as e:                               # noqa: BLE001
+            print("[good wallets] warm", type(e).__name__, str(e)[:100])
+        finally:
+            _warm["running"] = False
+    try:
+        threading.Thread(target=run, name=_WARM_THREAD, daemon=True).start()
+        return True
+    except Exception:                                        # noqa: BLE001
+        _warm["running"] = False
+        return False
+
+
 def _win_record(h: dict | None, horizon: str) -> dict:
     """One wallet's win rate over one window, copied from the ledger's
     horizon row -- no arithmetic of its own. A WIN is a graded (fully
@@ -889,6 +928,8 @@ def members(label: str, chain: str | None = None, *, limit: int = 50,
     if not lab:
         return {"rows": [], "total": 0, "label": label,
                 "error": f"label must be one of {labels()}"}
+    if lab == GOOD and threading.current_thread().name != _WARM_THREAD:
+        _warm["read"] = time.time()
     fnd = found if found in FOUND_GROUPS else None
     group = lab == GOOD and (grouped or fnd is not None)
     # A P&L band filters the whole roster read (`PNL_BANDS`), so only a

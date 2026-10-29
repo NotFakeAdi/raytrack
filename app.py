@@ -2773,6 +2773,12 @@ async def followup_worker() -> None:
                 _wd_warm.keep_warm()
             except Exception as e:
                 print("[discovery] keep warm", type(e).__name__, str(e)[:90])
+            # And Good wallets' default page (81 s cold on .567's boot).
+            try:
+                from services import wallet_overview as _wo_warm
+                _wo_warm.keep_warm()
+            except Exception as e:
+                print("[good wallets] keep warm", type(e).__name__, str(e)[:90])
 
             # Co-trading edges the observations already prove. Guarded hard
             # against relating everyone to everyone -- see derive_cotrading

@@ -1213,7 +1213,11 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   never `_DISCOVERED_CACHE.clear()` -- except the manual roster
   remove/restore, whose rows must say REMOVED on the next read. A new
   heavy cached list gets the same single flight, or it starves the pool.
-  `test_owner_all_wallets_builds_once_however_many_ask`.
+  `test_owner_all_wallets_builds_once_however_many_ask`. Good wallets'
+  default page has the same warm-up (`.569`, `wallet_overview.keep_warm`:
+  members(GOOD, by evidence, 30d, first 50) at boot and every
+  `WARM_EVERY_S` while a person read it -- the warm's own read never counts;
+  81 s cold after .567's restart).
 
 ### Tracked-wallet cards: the record, the thread, exits, transfers
 

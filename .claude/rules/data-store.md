@@ -189,6 +189,14 @@ Three rules the schema enforces, each of which was a bug once:
   open. /health `store_lock.readers`: reads, waits, fallbacks, errors.
   `count_rows` steps by rowid on SQLite when a table has no `id`, and
   pauses as long as each step held. `test_owner_reads_do_not_queue_*`.
+  **The event loop never waits for a reader (`.569`):** on a thread
+  running a loop (`_on_loop`), a full pool means the one connection at
+  once (`loop_fallbacks` on /health); a worker thread may hold all but
+  `LOOP_RESERVE` readers and waits `READER_WAIT_S` (15 s) before taking the
+  lock -- a heavy page read that gave up after 2 s took the lock every
+  write waits for. .567's /health had the webhook's alert delivery waiting
+  2.5 s here behind Good wallets' page builds.
+  `test_owner_the_loop_never_waits_for_a_read_connection`.
 - **The WAL is folded OFF the lock (`.558`).** `engine.passive_checkpoint`
   (its own connection, PASSIVE, no `_lock`) runs every
   `CHECKPOINT_EVERY_S` from `app._checkpoint_loop`, which also calls

@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.569",
+        "headline": "Heavy pages can no longer freeze the bot",
+        "changed": [
+            "When the dashboard's heavy pages were using every database read connection, the bot's main thread queued behind them. That froze every page and even delayed live alert delivery by 2-6 seconds. One connection is now always kept for the main thread, and if even that one is busy it reads through the main connection immediately instead of waiting.",
+            "Good wallets is now built when the bot starts and kept up to date while the page is in use. Its first load after the last restart took 81 seconds.",
+            "The first few minutes after any release are still slower than normal while the bot catches up.",
+        ],
+    },
+    {
         "version": "2026.09.25.568",
         "headline": "The dashboard takes its look from cubes.cafe",
         "changed": [

@@ -31,6 +31,7 @@ changing it. The old bot keeps working if every line below is deleted.
 from __future__ import annotations
 from audit.redact import redact
 
+import asyncio
 import json
 import os
 import re
@@ -132,11 +133,17 @@ READERS = max(0, int(os.getenv("STORE_READERS", "6") or 0))
 #: most this adds to the process (a Railway OOM restarts the bot). 6, not
 #: 4: .556's first four minutes had 196 reads wait for a free reader.
 READER_CACHE_KIB = 16384
-#: How long a read waits for a free reader before it takes the one lock
-#: instead (the old path, never an error).
-READER_WAIT_S = 2.0
+#: How long a WORKER thread's read (a dashboard page, an off-loop pass) waits
+#: for a free reader before it takes the one lock instead (the old path,
+#: never an error). Fifteen seconds, not two (2026-10-29): a heavy page read
+#: that gave up took the lock every write waits for -- the loop's included --
+#: 55 times in .567's first three minutes. The EVENT LOOP never waits here.
+READER_WAIT_S = 15.0
+#: Readers a worker thread may never take: kept for the event loop, whose
+#: every wait froze every request (`_take_reader`).
+LOOP_RESERVE = 1
 READER_STATS = {"reads": 0, "fallbacks": 0, "waits": 0, "errors": 0,
-                "slow": 0, "max_s": 0.0}
+                "slow": 0, "max_s": 0.0, "loop_fallbacks": 0}
 #: Reads on a reader taking LOCK_SLOW_S or more, with the reader's stack,
 #: newest first (owner, 2026-10-28: a wallet page slow on production while
 #: its whole document builds in ~200 ms locally -- a read slow on the disk
@@ -191,22 +198,44 @@ def _open_reader():
     return c
 
 
+def _on_loop() -> bool:
+    """True on a thread running an event loop (the webhook, every worker's
+    awaits)."""
+    try:
+        return asyncio._get_running_loop() is not None
+    except Exception:                                        # noqa: BLE001
+        return False
+
+
 def _take_reader():
     """(connection, generation), or (None, None) when none came free in
-    READER_WAIT_S or one would not open -- the caller takes the lock."""
+    time or one would not open -- the caller takes the lock.
+
+    THE EVENT LOOP NEVER WAITS FOR A READER (owner, 2026-10-29: "every
+    fucking opening category is slow"). /health on .567: the webhook's
+    alert delivery (`tracked_alerts.claim`) and the scan queue's claim sat
+    2.5-5.8 s in this wait while Good wallets' page builds held all six,
+    and every request froze with them. On the loop a busy pool means the
+    one connection at once; a worker thread may hold all but LOOP_RESERVE
+    readers and waits up to READER_WAIT_S for one."""
     global _ropen
+    loop = _on_loop()
+    cap = READERS if loop else max(1, READERS - LOOP_RESERVE)
     with _rcond:
         waited = False
-        deadline = time.monotonic() + READER_WAIT_S
+        deadline = time.monotonic() + (0.0 if loop else READER_WAIT_S)
         while True:
-            if _rpool:
-                return _rpool.pop(), _rgen
-            if _ropen < READERS:
-                _ropen += 1
-                gen = _rgen
-                break
+            if _ropen - len(_rpool) < cap:
+                if _rpool:
+                    return _rpool.pop(), _rgen
+                if _ropen < READERS:
+                    _ropen += 1
+                    gen = _rgen
+                    break
             left = deadline - time.monotonic()
             if left <= 0:
+                if loop:
+                    READER_STATS["loop_fallbacks"] += 1
                 return None, None
             if not waited:
                 READER_STATS["waits"] += 1

@@ -98435,10 +98435,13 @@ def test_owner_reads_do_not_queue_behind_the_one_lock():
         check("STORE_READERS=0 is the old path", engine.READER_STATS["reads"], before)
     finally:
         engine.READERS = keep
+    # CHANGED (.569, 2026-10-29): `loop_fallbacks` -- the event loop's reads
+    # that found every reader out and went straight to the one connection
+    # (test_owner_the_loop_never_waits_for_a_read_connection).
     check("/health says how the readers are used",
           sorted(engine.lock_status()["readers"]),
-          ["cache_kib", "errors", "fallbacks", "max_s", "open", "reads",
-           "recent_slow", "size", "slow", "waits"])
+          ["cache_kib", "errors", "fallbacks", "loop_fallbacks", "max_s", "open",
+           "reads", "recent_slow", "size", "slow", "waits"])
     # .560: a read slow on the disk holds no lock, so it is named here.
     keep_slow = engine.LOCK_SLOW_S
     engine.LOCK_SLOW_S = 0.0
@@ -98977,6 +98980,94 @@ def test_owner_all_wallets_builds_once_however_many_ask():
            "job = await asyncio.to_thread(next_job)" in
            src["services/wallet_backfill.py"]),
           (True, True))
+
+
+def test_owner_the_loop_never_waits_for_a_read_connection():
+    """The owner (2026-10-29), after .567 shipped: still slow. /health on
+    .567 had the webhook's alert delivery (`tracked_alerts.claim`) and the
+    scan queue's claim waiting 2.5-5.8 s for a read connection while Good
+    wallets' page builds held all six -- and on the event loop every such
+    wait froze every request. On the loop a full pool now means the one
+    connection at once; a worker thread can never take the last reader and
+    waits longer before falling back to the lock every write needs. And
+    Good wallets' default page is built at boot and kept built: its first
+    load after .567's restart took 81 s."""
+    import asyncio
+    import time as _t
+    from data import engine
+    _fresh_store()
+    keep = (engine.READERS, engine.READER_WAIT_S)
+    engine.READERS, engine.READER_WAIT_S = 2, 0.3
+    engine._close_readers()
+    held: list = []
+
+    async def on_loop():
+        return engine._take_reader()
+
+    async def read_on_loop():
+        return engine.scalar("SELECT 1 AS n")
+    try:
+        c1 = engine._take_reader()
+        held.append(c1)
+        t0 = _t.monotonic()
+        c2 = engine._take_reader()
+        waited = _t.monotonic() - t0
+        check("a worker takes a reader, never the last one: that is the loop's",
+              (c1[0] is not None, c2[0], waited >= 0.25), (True, None, True))
+        c3 = asyncio.run(on_loop())
+        held.append(c3)
+        before = engine.READER_STATS["loop_fallbacks"]
+        t0 = _t.monotonic()
+        c4 = asyncio.run(on_loop())
+        check("the loop takes the kept one, and with none free it never waits",
+              (c3[0] is not None, c4[0], _t.monotonic() - t0 < 0.1,
+               engine.READER_STATS["loop_fallbacks"] - before), (True, None, True, 1))
+        check("a loop read with every reader out still answers, on the one connection",
+              asyncio.run(read_on_loop()), 1)
+    finally:
+        for c, g in held:
+            if c is not None:
+                engine._give_reader(c, g)
+        engine.READERS, engine.READER_WAIT_S = keep
+        engine._close_readers()
+    from services import wallet_overview as wo
+    real, calls = wo.members, []
+
+    def fake(label, chain=None, **kw):
+        calls.append((label, chain, kw))
+        return {"rows": []}
+
+    def settle():
+        for _ in range(100):
+            if not wo._warm["running"]:
+                return
+            _t.sleep(0.02)
+    saved = dict(wo._warm)
+    wo.members = fake
+    try:
+        wo._warm.update(at=0.0, read=0.0, running=False)
+        started = wo.keep_warm()
+        settle()
+        check("a fresh process builds Good wallets' default page before anyone asks",
+              (started, calls),
+              (True, [("GOOD", None, {"limit": 50, "offset": 0, "order": "evidence",
+                                      "horizon": "30d"})]))
+        check("a fresh build is not repeated", wo.keep_warm(), False)
+        wo._warm["at"] = _t.time() - wo.WARM_EVERY_S - 1
+        check("nor an old one nobody reads", wo.keep_warm(), False)
+        wo._warm["read"] = _t.time()
+        check("an old one somebody reads is built again", wo.keep_warm(), True)
+        settle()
+    finally:
+        wo.members = real
+        wo._warm.clear()
+        wo._warm.update(saved)
+    wo._warm["read"] = 0.0
+    wo.members("GOOD", None, limit=1)
+    check("a person's Good wallets read is what keeps it warm",
+          wo._warm["read"] > 0, True)
+    check("the worker calls it (the CALL, not just the helper)",
+          "_wo_warm.keep_warm()" in open("app.py", encoding="utf-8").read(), True)
 
 
 def test_owner_slow_pages_the_history_worker_writes_off_the_loop():

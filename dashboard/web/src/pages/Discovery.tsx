@@ -3449,11 +3449,15 @@ function TokenChart({ chain, token, symbol }: {
   const gt = GT_SLUG[chain], ds = DS_CHAIN[chain];
   // undefined = looking, null = the list answered with no pool.
   const [pool, setPool] = useState<string | null | undefined>(undefined);
+  // When GeckoTerminal says the charted pool was created (its list's
+  // `pool_created_at`); null when the pool came from DexScreener.
+  const [born, setBorn] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!gt || !ds || !token) return;
     let gone = false;
     setPool(undefined);
+    setBorn(null);
     setFailed(false);
     // GECKOTERMINAL'S OWN POOL LIST FIRST (owner, 2026-10-17: a Twin chart
     // read "No data here" -- DexScreener's deepest pair was Twin/PUMP on
@@ -3473,7 +3477,7 @@ function TokenChart({ chain, token, symbol }: {
         return best?.pairAddress ?? null;
       });
     json(`https://api.geckoterminal.com/api/v2/networks/${gt}/tokens/${encodeURIComponent(token)}/pools?page=1&sort=h24_volume_usd_desc`)
-      .then((d: { data?: { attributes?: { address?: string };
+      .then((d: { data?: { attributes?: { address?: string; pool_created_at?: string };
                            relationships?: { dex?: { data?: { id?: string } } } }[] }) => {
         // NOT THE BONDING CURVE (owner, 2026-10-17: "it's showing the
         // pumpfun chart I think before bonding"): GeckoTerminal lists a
@@ -3485,6 +3489,8 @@ function TokenChart({ chain, token, symbol }: {
           /pump-?fun|launchlab|launchpad|dbc|bonding|moonshot|boop/i.test(
             p.relationships?.dex?.data?.id ?? "");
         const pick = pools.find((p) => !curve(p)) ?? pools[0];
+        const at = Date.parse(pick?.attributes?.pool_created_at ?? "");
+        if (!gone && pick && Number.isFinite(at)) setBorn(at);
         return pick?.attributes?.address ?? fromDs();
       })
       .catch(() => fromDs())
@@ -3496,16 +3502,23 @@ function TokenChart({ chain, token, symbol }: {
   const light = document.documentElement.getAttribute("data-theme") === "light";
   const page = pool ? `https://www.geckoterminal.com/${gt}/pools/${pool}`
     : `https://dexscreener.com/${ds}/${encodeURIComponent(token)}`;
+  // CANDLES SIZED TO THE POOL'S AGE (owner, 2026-10-29: "it's bugging" --
+  // a $BUG chart an hour old drew four 15-minute candles against the right
+  // edge of an empty chart). GeckoTerminal opens the embed at the asked
+  // resolution whatever the history, so a young pool gets finer candles.
+  const age = born == null ? null : Date.now() - born;
+  const [res, resWords] = age == null || age >= 12 * 3_600_000 ? ["15m", "15-minute"]
+    : age >= 2 * 3_600_000 ? ["5m", "5-minute"] : ["1m", "1-minute"];
   return (
-    <Panel title="Live chart" note="market cap, 15-minute candles, updating live (GeckoTerminal)"
+    <Panel title="Live chart" note={`market cap, ${resWords} candles, updating live (GeckoTerminal)`}
            actions={<a className="button-link tiny" href={page} target="_blank"
                        rel="noreferrer noopener">Open full chart ↗</a>}>
       <div className="token-chart">
         {pool ? (
-          <iframe key={`${gt}:${pool}:${light}`}
+          <iframe key={`${gt}:${pool}:${light}:${res}`}
                   title={`${symbol ? `$${symbol}` : "Token"} live chart`}
                   src={`${page}?embed=1&info=0&swaps=0&grayscale=0&light_chart=${light ? 1 : 0}`
-                       + "&chart_type=market_cap&resolution=15m"}
+                       + `&chart_type=market_cap&resolution=${res}`}
                   loading="lazy" referrerPolicy="no-referrer" />
         ) : (
           <p className="muted small token-chart-note">

@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.571",
+        "headline": "A new coin's live chart fills the chart",
+        "changed": [
+            "Discovery's live chart now picks its candle size from how old the coin's pool is: 1-minute candles under 2 hours old, 5-minute under 12 hours, 15-minute after that. A coin an hour old used to show four 15-minute candles squeezed against the right edge of an empty chart. The note above the chart says which size is shown.",
+        ],
+    },
+    {
         "version": "2026.09.25.570",
         "headline": "Pages open straight away after a release; one background read no longer chokes the disk",
         "changed": [

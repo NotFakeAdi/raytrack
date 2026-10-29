@@ -41468,6 +41468,18 @@ def test_owner_discovery_result_fills_its_empty_right_column_with_the_live_chart
           (bool(re.search(r"\{run\.wallet_check && \(\s*<TokenChart", page)),
            ".result-side > .card:last-child { flex: 1 1 auto; }" in css,
            ".token-chart > iframe { flex: 1;" in css), (True, True, True))
+    # Owner, 2026-10-29: "it's bugging" -- an hour-old $BUG pool drew four
+    # 15-minute candles against the right edge of an empty chart. The
+    # candle size follows the pool's age (GeckoTerminal's `pool_created_at`),
+    # the note names the size shown, and the embed re-opens on a change.
+    check("a young pool gets finer candles, said in the note",
+          ("pool_created_at" in comp,
+           'age >= 12 * 3_600_000 ? ["15m", "15-minute"]' in comp,
+           'age >= 2 * 3_600_000 ? ["5m", "5-minute"] : ["1m", "1-minute"]' in comp,
+           "&resolution=${res}" in comp, "resolution=15m" in comp,
+           "note={`market cap, ${resWords} candles" in comp,
+           "key={`${gt}:${pool}:${light}:${res}`}" in comp),
+          (True, True, True, True, False, True, True))
 
 
 def test_owner_dormantlist_reads_as_a_summary_then_one_box_per_wallet():

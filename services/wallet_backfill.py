@@ -948,6 +948,7 @@ def _forget_page_budgets() -> None:
     _bg_pages.clear()
     _promising_pages.clear()
     _describe_queue.clear()
+    _unprofiled.update(at=0.0, rows=[])
 
 
 def _register_budget_reset() -> None:
@@ -2309,6 +2310,29 @@ def want_described(chain: str, tokens) -> int:
     return len(_describe_queue) - before
 
 
+#: THE "NO PROFILE YET" LIST, READ RARELY (owner, 2026-10-29: "slow").
+#: `incremental.unprofiled` groups EVERY trade against the profiles table:
+#: 210 s on production, every PROFILE_EVERY, and on the event loop -- the
+#: whole bot froze for it. It is asked for UNPROFILED_BATCH wallets at most
+#: every UNPROFILED_EVERY_S and each pass takes its few off the front.
+UNPROFILED_BATCH = 500
+UNPROFILED_EVERY_S = 6 * 3600
+_unprofiled = {"at": 0.0, "rows": []}
+
+
+def _unprofiled_batch(limit: int) -> list:
+    """The next `limit` wallets with trades and no profile, from the list
+    read at most every UNPROFILED_EVERY_S (refilled early once used up)."""
+    now = time.time()
+    if not _unprofiled["rows"] and now - _unprofiled["at"] >= UNPROFILED_EVERY_S:
+        from intel import incremental
+        _unprofiled["rows"] = list(incremental.unprofiled(limit=UNPROFILED_BATCH) or [])
+        _unprofiled["at"] = now
+    take, _unprofiled["rows"] = (_unprofiled["rows"][:limit],
+                                 _unprofiled["rows"][limit:])
+    return take
+
+
 def profile_pass(limit: int = PROFILE_BATCH) -> dict:
     """Build the wallet profiles the scorers read. Costs no provider call.
 
@@ -2327,7 +2351,7 @@ def profile_pass(limit: int = PROFILE_BATCH) -> dict:
     """
     from intel import incremental
     built = refreshed = 0
-    fresh = incremental.unprofiled(limit=limit) or []
+    fresh = _unprofiled_batch(limit)
     for row in fresh:
         if incremental.refresh(row["chain"], row["wallet"], force=True):
             built += 1
@@ -3715,7 +3739,9 @@ async def worker(poll: float = 5.0, stop: asyncio.Event | None = None) -> None:
             if time.time() - last_profile >= PROFILE_EVERY:
                 last_profile = time.time()
                 try:
-                    got = profile_pass()
+                    # In a thread: profile builds walk whole histories, and
+                    # on the loop this pass froze the bot 210 s (.571 /health).
+                    got = await asyncio.to_thread(profile_pass)
                     if got["built"] or got["refreshed"]:
                         print(f"[backfill] profiles built {got['built']} "
                               f"refreshed {got['refreshed']}")

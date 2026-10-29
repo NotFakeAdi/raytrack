@@ -28230,10 +28230,35 @@ def test_the_scorers_third_axis_actually_gets_built():
     # Assert the CALL, not the helper: a pass nothing invokes passed its own
     # test for four releases once already.
     src = inspect.getsource(bf.worker)
-    check("the worker runs it on its own clock",
-          "profile_pass()" in src and "PROFILE_EVERY" in src, True)
+    # CHANGED (.572, 2026-10-29): in a thread -- on the loop the pass's
+    # "no profile yet" read froze the bot 210 s on production.
+    check("the worker runs it on its own clock, in a thread",
+          "asyncio.to_thread(profile_pass)" in src and "PROFILE_EVERY" in src, True)
     check("in the idle slot, so it never delays a queued read",
-          src.index("profile_pass()") > src.index("if not job:"), True)
+          src.index("asyncio.to_thread(profile_pass)") > src.index("if not job:"), True)
+    # And the "no profile yet" read -- every trade grouped against the
+    # profiles -- is asked rarely: a batch read once feeds many passes.
+    asked: list = []
+    real_unp = incremental.unprofiled
+
+    def counting(limit=20, min_trades=1):
+        asked.append(limit)
+        return [{"chain": "solana", "wallet": f"Unp{i}" + "u" * 40, "n": 9}
+                for i in range(12)]
+    incremental.unprofiled = counting
+    bf._unprofiled.update(at=0.0, rows=[])
+    try:
+        first = [r["wallet"] for r in bf._unprofiled_batch(5)]
+        second = [r["wallet"] for r in bf._unprofiled_batch(5)]
+        third = bf._unprofiled_batch(5)
+        check("one read of the whole batch feeds the passes that follow",
+              (asked, len(set(first + second)), len(third)),
+              ([bf.UNPROFILED_BATCH], 10, 2))
+        check("and a used-up list is not read again before its clock",
+              (bf._unprofiled_batch(5), len(asked)), ([], 1))
+    finally:
+        incremental.unprofiled = real_unp
+        bf._unprofiled.update(at=0.0, rows=[])
 
 
 def test_a_funding_cluster_is_written_now_that_funding_edges_have_writers():

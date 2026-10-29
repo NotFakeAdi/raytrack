@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.572",
+        "headline": "No more multi-minute freezes from wallet profiling",
+        "changed": [
+            "Every 10 minutes the bot looked for wallets without a profile by counting every trade on record, on the thread that serves every page and alert. On production that froze the whole bot for about 3.5 minutes each time. The lookup now runs at most every 6 hours, in the background, and its list feeds the passes in between.",
+        ],
+    },
+    {
         "version": "2026.09.25.571",
         "headline": "A scan's wallets show right under the category you click; pages no longer queue behind background work",
         "changed": [

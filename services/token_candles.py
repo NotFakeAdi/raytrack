@@ -78,6 +78,8 @@ MAX_WANT = 500
 #: has no snapshot since, a few windows per sweep.
 SWEEP_EVERY = 15 * 60
 SWEEP_TOKENS = 8
+#: How many of the newest-inserted trades the sweep groups (`sweep`).
+SWEEP_ROWS = 50_000
 
 PAGE, SWEEP = 0, 5
 
@@ -644,12 +646,22 @@ def sweep(now: int | None = None, limit: int = SWEEP_TOKENS) -> int:
     from data import engine
     t = int(now or _now())
     ret = _retention()
+    # THE NEWEST ROWS ONLY (owner, 2026-10-29: "web is slow as fuck"). The
+    # GROUP BY over every trade of the last ~190 days ran 302 s on .572's
+    # boot -- on the store's one connection, so every write, the event
+    # loop's included, waited for it. A position traded lately has its
+    # trades among the newest inserted rows; the sweep reads those
+    # (SWEEP_ROWS, the rowid range) and groups them. The rows sit in a
+    # LIMITed subquery: written flat, SQLite walked `ix_trades_wallet_token`
+    # whole to get the GROUP BY's order, testing the id on every entry.
     rows = engine.query(
         "SELECT chain, token, wallet, "
-        "MIN(CASE WHEN side='buy' THEN ts END) AS a, MAX(ts) AS z "
-        "FROM trades WHERE ts >= ? AND token IS NOT NULL "
+        "MIN(CASE WHEN side='buy' THEN ts END) AS a, MAX(ts) AS z FROM "
+        "(SELECT chain, token, wallet, side, ts FROM trades "
+        " WHERE id > (SELECT COALESCE(MAX(id), 0) FROM trades) - ? "
+        " AND ts >= ? AND token IS NOT NULL LIMIT ?) "
         "GROUP BY chain, token, wallet ORDER BY MAX(ts) DESC LIMIT 200",
-        (t - ret,)) or []
+        (SWEEP_ROWS, t - ret, SWEEP_ROWS)) or []
     by: dict = {}
     for r in rows:
         if r.get("a") is not None:

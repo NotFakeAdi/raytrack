@@ -138,8 +138,12 @@ READER_CACHE_KIB = 16384
 #: for a free reader before it takes the one lock instead (the old path,
 #: never an error). Fifteen seconds, not two (2026-10-29): a heavy read that
 #: gave up took the lock every write waits for -- the loop's included -- 55
-#: times in .567's first three minutes. The EVENT LOOP never waits here.
-READER_WAIT_S = 15.0
+#: times in .567's first three minutes. Ten MINUTES, not fifteen seconds
+#: (.573): the candle sweep gave up at boot, ran its 302 s GROUP BY on the
+#: one connection, and a webhook-loop write waited 264 s behind it -- the
+#: whole bot frozen. Background work can wait for a reader; writes cannot
+#: wait for background work. The EVENT LOOP never waits here.
+READER_WAIT_S = 600.0
 #: How long a DASHBOARD REQUEST's read waits (`_REQUEST` is set). Short: a
 #: page makes ten or thirty small reads, and at fifteen seconds each the
 #: scan queue's 11 took 66 s on .570's boot (owner: "slow").

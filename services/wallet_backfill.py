@@ -2273,6 +2273,7 @@ async def _describe_tokens(chain: str, missing: list) -> int:
         r = await solana_history.assets(missing[i:i + 200])
         if not r.ok:
             break
+        batch = []
         for mint, a in (r.data or {}).items():
             fields = {k: v for k, v in (("symbol", a.get("symbol")),
                                         ("decimals", a.get("decimals")),
@@ -2280,9 +2281,18 @@ async def _describe_tokens(chain: str, missing: list) -> int:
                                                     if a.get("supply") else None)))
                       if v is not None}
             if fields:
-                repo.upsert_token(chain, mint, **fields)
-                n += 1
+                batch.append((mint, fields))
+        # The writes in a thread: on the loop, one waited 264 s for the
+        # store's lock at .572's boot and froze the whole bot.
+        n += await asyncio.to_thread(_upsert_tokens, chain, batch)
     return n
+
+
+def _upsert_tokens(chain: str, batch: list) -> int:
+    from data import repo
+    for mint, fields in batch:
+        repo.upsert_token(chain, mint, **fields)
+    return len(batch)
 
 
 SUPPLY_CATCHUP = 2000       # tokens per process start, 200 per Helius call

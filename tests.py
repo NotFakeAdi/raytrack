@@ -99278,6 +99278,48 @@ def test_owner_a_restart_serves_the_last_built_lists_and_reads_only_new_rows():
                                                encoding="utf-8").read(), True)
 
 
+def test_owner_web_slow_a_background_read_never_takes_the_write_lock():
+    """The owner (2026-10-29, as .572 booted): "web is slow as fuck".
+    /health: the candle sweep's GROUP BY over ~190 days of trades ran 302 s
+    on the store's ONE connection (every reader was busy at boot and a
+    background read gave up after 15 s), and the history worker's
+    token-naming write on the event loop waited 264 s behind it -- the
+    whole bot frozen. The sweep groups the newest rows only, a background
+    read waits for a reader instead of taking the lock, and the naming
+    writes run in a thread."""
+    import inspect
+    from data import engine
+    from services import token_candles as TC
+    from services import wallet_backfill as WB
+    _fresh_store()
+    src = inspect.getsource(TC.sweep)
+    asked: list = []
+    real_q = engine.query
+
+    def spy(sql, params=()):
+        asked.append((sql, params))
+        return real_q(sql, params)
+    engine.query = spy
+    try:
+        TC.sweep()
+    finally:
+        engine.query = real_q
+    sql, params = next(((s, p) for s, p in asked if "GROUP BY chain, token, wallet" in s),
+                       ("", ()))
+    with engine.cursor() as cur:
+        cur.execute("EXPLAIN QUERY PLAN " + sql, params)
+        plan = " ".join(str(r[3]) for r in cur.fetchall())
+    check("the candle sweep groups only the newest rows (the rowid range)",
+          (bool(sql), "INTEGER PRIMARY KEY" in plan, "ix_trades_wallet_token" in plan),
+          (True, True, False))
+    check("a background read waits minutes for a reader before the lock",
+          engine.READER_WAIT_S >= 300, True)
+    worker = inspect.getsource(WB._describe_tokens)
+    check("the naming writes run in a thread, off the loop",
+          ("await asyncio.to_thread(_upsert_tokens, chain, batch)" in worker,
+           "repo.upsert_token(" in worker), (True, False))
+
+
 def test_owner_slow_pages_the_history_worker_writes_off_the_loop():
     """The owner (2026-10-28): "loading certain categories is still very
     slow ... Sometimes it takes 40-50 seconds." /health's loop watchdog

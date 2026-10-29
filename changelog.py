@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.573",
+        "headline": "No more 4-minute freeze after a release",
+        "changed": [
+            "Right after the last release the bot froze for about 4.5 minutes. A background search for charts to fill grouped every trade from the last six months and held the database's write lock while doing it, so every write, including ones on the bot's main thread, had to wait. That search now reads only the newest trades.",
+            "Background work now waits for a free read connection instead of taking the write lock, and the token-naming step no longer writes from the bot's main thread.",
+        ],
+    },
+    {
         "version": "2026.09.25.572",
         "headline": "No more multi-minute freezes from wallet profiling",
         "changed": [

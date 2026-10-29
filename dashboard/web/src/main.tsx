@@ -63,12 +63,11 @@ import { RouteError, reloadForNewBuild } from "./components/ErrorBoundary";
 // nothing loaded it, so every Windows screen drew Segoe UI. Only the
 // subsets a page's text needs are fetched (unicode-range).
 import "@fontsource-variable/inter";
-// THE COINQUANT PASS (owner, 2026-10-29: "https://www.coinquant.ai/ ...
-// this site looks good"): Geist sets the text, titles and figures -- the
-// free neo-grotesk nearest the reference's PP Neue Montreal -- and JetBrains
-// Mono the overlines and codes (kept from the monid pass, which brought
-// Outfit; nothing names Outfit now, so it is no longer loaded).
-import "@fontsource-variable/geist";
+// THE CUBES PASS (owner, 2026-10-29: "https://cubes.cafe/ take references
+// from this web"): the reference sets titles and figures in Space Grotesk
+// and everything else in Inter, codes in JetBrains Mono. Geist (the
+// coinquant pass) is named by nothing now, so it is no longer loaded.
+import "@fontsource-variable/space-grotesk";
 import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
 

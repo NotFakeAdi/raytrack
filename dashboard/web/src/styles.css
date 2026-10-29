@@ -25,67 +25,74 @@
 :root {
   color-scheme: dark;
 
-  /* SURFACES (THE COINQUANT PASS, owner 2026-10-29: "https://www.coinquant.ai/
-     ... this site looks good. The way its designed"): the reference's
-     violet-black -- a #0a090f canvas, #13131a cards on a #222130 hairline,
-     raised layers a step up the same blue-violet ramp. Solid, darkest at the
-     back: a pinned table cell paints --panel. */
-  --bg: #0a090f;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
-  --bg-1: #0c0c11;          /* shell chrome: the sidebar, a breath off the canvas */
-  --panel: #13131a;         /* surface 1: cards, panels, table head, sticky cells */
-  --panel-2: #1a1924;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
-  --raise: #1c1b27;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
-  --field: var(--bg);       /* input / select / textarea / search fill: darker than the card */
-  --well: var(--bg);        /* inset: segmented track, meter and hbar tracks, code, pre */
-  --btn-hover: #222130;                     /* the button family's hover fill */
-  --topbar-bg: rgba(10, 9, 15, 0.92);        /* the sticky top bar: the reference's dark glass */
-  --canvas-grid: none;                      /* no canvas decoration */
-  /* THE REFERENCE'S GLOW: a violet light behind the top of every page (it
-     scrolls away with the header; never fixed, never under a table). */
-  --glow: radial-gradient(52% 460px at 78% -120px, rgba(128, 98, 241, 0.2), transparent 72%),
-    radial-gradient(40% 380px at 18% -160px, rgba(88, 84, 255, 0.12), transparent 70%);
-  --hover: rgba(174, 177, 206, 0.05);
-  --selected: rgba(88, 84, 255, 0.12);   /* hovered/selected clickable row */
-  --scrim: rgba(5, 4, 10, 0.7);           /* every overlay veil */
+  /* SURFACES (THE CUBES PASS, owner 2026-10-29: "https://cubes.cafe/ take
+     references from this web and adapt to raytrack web accordingly"): the
+     reference's pure black -- a #000 canvas, near-black cards on a #1f1f1f
+     hairline, raised layers a step up a NEUTRAL grey ramp (no violet, no
+     blue cast). Solid, darkest at the back: a pinned table cell paints
+     --panel. */
+  --bg: #000000;            /* the page canvas ONLY (inputs are --field, tracks and code --well) */
+  --bg-1: #050505;          /* shell chrome: the sidebar, a breath off the canvas */
+  --panel: #0b0b0c;         /* surface 1: cards, panels, table head, sticky cells */
+  --panel-2: #121213;       /* surface 2: tiles inside a card, secondary buttons, drawer head */
+  --raise: #161617;         /* surface 3: popovers, menus, tooltips, palette, toasts, the lit segment */
+  --field: #0f0f10;         /* input / select / textarea / search fill: the reference's dark pill */
+  --well: #101011;          /* inset: segmented track, meter and hbar tracks, code, pre */
+  --btn-hover: #1c1c1d;                     /* the button family's hover fill */
+  --topbar-bg: rgba(0, 0, 0, 0.9);          /* the sticky top bar: black glass, unblurred */
+  --canvas-grid: none;                      /* no canvas decoration (the dots live on the hero) */
+  /* THE REFERENCE'S DOT GRID: a faint dot every 22px inside its framed hero. */
+  --dots: radial-gradient(circle, rgba(255, 255, 255, 0.07) 1px, transparent 1.5px);
+  /* THE REFERENCE'S EDGE LIGHT: a faint magenta and a faint blue behind the
+     top of the page (it scrolls away with the header; never fixed, never
+     under a table). Two gradients, always: the hero lists a size per layer. */
+  --glow: radial-gradient(42% 420px at 10% -140px, rgba(236, 72, 153, 0.09), transparent 72%),
+    radial-gradient(46% 460px at 90% -160px, rgba(59, 130, 246, 0.1), transparent 72%);
+  --hover: rgba(255, 255, 255, 0.04);
+  --selected: rgba(255, 255, 255, 0.07);  /* hovered/selected clickable row */
+  --scrim: rgba(0, 0, 0, 0.72);           /* every overlay veil */
 
-  /* EDGES: the reference draws its cards with a hairline. */
-  --line-soft: #222130;     /* card edges, row dividers */
-  --line: #2c2b3a;          /* control borders */
-  --line-strong: #44455f;   /* hover borders, popover and modal edges */
+  /* EDGES: the reference draws its cards with a #1f1f1f hairline. */
+  --line-soft: #1a1a1a;     /* card edges, row dividers */
+  --line: #262626;          /* control borders */
+  --line-strong: #3d3d3d;   /* hover borders, popover and modal edges, the hero's corner marks */
 
-  /* TEXT: the reference's lavender whites; contrast measured on --panel (and
-     every surface it is drawn on) */
-  --text: #f3f5ff;          /* primary */
-  --dim: #b4b7d3;           /* secondary */
-  --muted: #8c8faf;         /* labels, meta: AA on every surface, --raise included */
-  --faint: #55566f;         /* disabled + decoration ONLY, never words someone must read */
+  /* TEXT: the reference's neutral whites and greys; contrast measured on
+     --panel (and every surface it is drawn on) */
+  --text: #fafafa;          /* primary */
+  --dim: #d4d4d4;           /* secondary */
+  --muted: #a3a3a3;         /* labels, meta: AA on every surface, --raise included */
+  --faint: #525252;         /* disabled + decoration ONLY, never words someone must read */
 
-  /* THE ONE ACCENT: the reference's indigo, aqua its second voice. */
-  --accent: #8d8aff;          /* links, indicators, sorted header, focus outline */
-  --accent-strong: #5854ff;   /* fills under white text (the reference's "Run backtest") */
-  --accent-strong-hover: #4541e6;   /* hover goes DEEPER, never lighter */
-  --accent-soft: rgba(88, 84, 255, 0.18);   /* active nav, chip on */
-  --accent-line: rgba(120, 116, 255, 0.5);   /* lit borders */
-  --cyan: #3ee6d0;            /* the accent's second voice: overlines, an avatar hue */
-  /* THE FIGURE GRADIENT: the reference's violet-to-aqua on its headline
-     numbers and hero words. Neutral figures and the wordmark only -- a money
-     figure keeps its up/down colour. */
-  --grad: linear-gradient(90deg, #8062f1 0%, #0bffdb 100%);
-  --ring: 0 0 0 3px rgba(88, 84, 255, 0.4);
-  --selection: rgba(88, 84, 255, 0.4);
+  /* THE ONE ACCENT: the reference's blue for links and indicators; its
+     action colour is WHITE -- the "Enter" button and the lit segment are a
+     white pill with near-black words. */
+  --accent: #60a5fa;          /* links, indicators, sorted header, focus outline */
+  --accent-strong: #fafafa;   /* fills under --on-accent words (the reference's "Enter") */
+  --accent-strong-hover: #e0e0e0;   /* hover goes DEEPER, never lighter */
+  --accent-soft: rgba(255, 255, 255, 0.08);   /* active nav, chip on: the reference's lit tab */
+  --accent-line: rgba(255, 255, 255, 0.24);   /* lit borders */
+  --cyan: #22d3ee;            /* the reference's "brain" cyan: an avatar hue, the odd mark */
+  /* The coinquant pass's figure gradient is retired: the reference's
+     headlines are plain white. Kept as a neutral sheen for the wordmark. */
+  --grad: linear-gradient(180deg, #ffffff 0%, #b5b5b5 100%);
+  --ring: 0 0 0 3px rgba(96, 165, 250, 0.42);
+  --selection: rgba(96, 165, 250, 0.35);
   /* TEXT ON A SOLID FILL: never #fff and never var(--bg) (the canvas is not "text on amber") */
-  --on-accent: #ffffff;       /* on --accent-strong */
+  --on-accent: #0f121a;       /* words on the action fill: the reference's near-black on white */
   --on-status: #0a0c11;       /* on a solid --bad (the bell count) */
   --on-warn: #0a0c11;         /* on a solid --warn */
   --on-warn-fill: var(--on-warn); /* on a --warn-fill bar */
 
   /* SEMANTIC: healthy/degraded/failed AND money up/down. No decoration uses these. */
-  --ok: #3df57b;   --ok-soft: rgba(61, 245, 123, 0.11);   --ok-line: rgba(61, 245, 123, 0.34);
-  --warn: #ffbf00; --warn-soft: rgba(255, 191, 0, 0.11);  --warn-line: rgba(255, 191, 0, 0.36);
+  /* The reference's mint success, amber warning and soft blue info; its red
+     is lifted to read as text on black. */
+  --ok: #5ee6a8;   --ok-soft: rgba(94, 230, 168, 0.11);   --ok-line: rgba(94, 230, 168, 0.34);
+  --warn: #fcd34d; --warn-soft: rgba(252, 211, 77, 0.11); --warn-line: rgba(252, 211, 77, 0.36);
   /* A warn BAR's fill: the text tone here; light keeps its own (below). */
   --warn-fill: var(--warn);
-  --bad: #f25c5c;  --bad-soft: rgba(242, 92, 92, 0.11);   --bad-line: rgba(242, 92, 92, 0.38);
-  --info: #46b8f7; --info-soft: rgba(70, 184, 247, 0.12); --info-line: rgba(70, 184, 247, 0.36);
+  --bad: #f87171;  --bad-soft: rgba(248, 113, 113, 0.11); --bad-line: rgba(248, 113, 113, 0.38);
+  --info: #6aa8fb; --info-soft: rgba(106, 168, 251, 0.12); --info-line: rgba(106, 168, 251, 0.36);
   --up: var(--ok);
   --down: var(--bad);
 
@@ -103,29 +110,28 @@
   --chart-4: var(--smart);  --chart-grid: var(--line);
   /* HIT-RATE RUNGS (the Signal Scoreboard): 2x / 5x / 10x as three depths of
      the money green, nested -- every 10x is a 5x and every 5x a 2x */
-  --rung-2: rgba(61, 245, 123, 0.34); --rung-5: rgba(61, 245, 123, 0.64);
-  --rung-10: #3df57b;
+  --rung-2: rgba(94, 230, 168, 0.34); --rung-5: rgba(94, 230, 168, 0.64);
+  --rung-10: #5ee6a8;
 
   /* IDENTITY: the RayTrack mark (lib/icons.tsx RayMark, a self-contained
-     dark tile) and the wordmark, drawn in the figure gradient. */
-  --identity: #8d8aff;
-  --beam: linear-gradient(90deg, #8062f1 0%, #0bffdb 100%);
-  /* PROGRESS: the thick bar's fill (ProgressBar size="lg"), the indigo. */
-  --progress-fill: linear-gradient(90deg, #5854ff 0%, #4541e6 100%);   /* white text AA at both ends */
+     dark tile) and the wordmark: white, like the reference's CUBES. */
+  --identity: #fafafa;
+  --beam: linear-gradient(180deg, #ffffff 0%, #b5b5b5 100%);
+  /* PROGRESS: the thick bar's fill (ProgressBar size="lg"): the white action
+     colour, its --on-accent words AA at both ends. */
+  --progress-fill: linear-gradient(90deg, #fafafa 0%, #d9d9d9 100%);
 
   /* TYPE (the redesign brief: big, confident type, labels in sentence case).
      Standard weights only (400/500/600/700): Inter is never loaded, and on
      Windows the stack falls back to Segoe UI, where 550/650/750 round
      unpredictably. */
-  /* THE COINQUANT PASS (owner, 2026-10-29): the reference sets everything in
-     a neo-grotesk (PP Neue Montreal, a paid face) at REGULAR weight; Geist
-     (bundled, @fontsource-variable/geist) is the free face closest to it.
-     Inter stays loaded as the fallback. */
-  --font: 'Geist Variable', 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', ui-sans-serif, system-ui, -apple-system, sans-serif;
-  --font-display: 'Geist Variable', var(--font);
-  /* Titles and headline figures are REGULAR, faintly open -- the reference's
-     52px hero and 64px metrics are weight 400 at +0.5px. */
-  --fw-display: 400; --ls-display: 0.005em;
+  /* THE CUBES PASS (owner, 2026-10-29): the reference sets its text in Inter
+     and its titles in Space Grotesk (both bundled, @fontsource-variable). */
+  --font: 'Inter Variable', 'Inter', 'Segoe UI Variable Text', 'Segoe UI', ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-display: 'Space Grotesk Variable', var(--font);
+  /* Titles and headline figures are SEMIBOLD and drawn in tight -- the
+     reference's 48px hero is weight 600 at -0.025em. */
+  --fw-display: 600; --ls-display: -0.025em;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --fs-tag: 11px;       /* tags/pills only (the one place caps survive: tiny status pills) */
   --fs-xs: 12px;        /* fine print: a chip, a kbd, a foot */
@@ -136,7 +142,7 @@
   --fs-lg: 16px;        /* card / section / modal titles */
   --fs-xl: 20px;        /* evidence figures, holding value */
   --fs-h1: 36px;        /* page and detail titles (24px on a phone) */
-  --fs-hero: 52px;      /* the landing hero's title: the reference's 52px */
+  --fs-hero: 48px;      /* the landing hero's title: the reference's 48px */
   --fs-num: 24px;       /* a figure in a tile */
   --fs-num-lg: 34px;    /* THE KPI value */
   --fs-board: 44px;     /* the Signal Scoreboard's hit rates: the page's whole point */
@@ -164,10 +170,13 @@
   --r-pop: 12px;   /* menus, tooltips, toasts, state blocks */
   --r-lg: 16px;    /* CARDS: panels, cards, the filter band */
   --r-xl: 20px;    /* modal, palette, detail header */
+  --r-frame: 28px; /* the reference's framed hero (Pulse's band) */
   --r-pill: 999px;
 
   /* ELEVATION: three levels and an edge */
-  --shadow: 0 1px 0 rgba(243, 245, 255, 0.03) inset;      /* cards: the hairline draws them, no drop */
+  --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;      /* cards: the hairline draws them, no drop */
+  /* The reference's white button wears a soft white halo. */
+  --cta-glow: 0 0 28px rgba(255, 255, 255, 0.12);
   --shadow-pop: 0 16px 40px -10px rgba(0, 0, 0, 0.72);      /* menus, tooltips, toasts */
   --shadow-overlay: 0 28px 72px -12px rgba(0, 0, 0, 0.78);  /* drawer, modal, palette */
   --edge-shadow: rgba(0, 0, 0, 0.45);                       /* table scroll edges, pinned-column edge */
@@ -192,7 +201,7 @@
   --cell-x: 16px; --cell-y: 15px; --cell-fs: var(--fs-md);
   --box-max-h: min(72vh, 880px);
   --pick-w: 38px;
-  --scroll-thumb: rgba(140, 143, 175, 0.42);
+  --scroll-thumb: rgba(163, 163, 163, 0.4);
   --chart-area-alpha: 0.28;   /* the KPI sparkline's area fill (.kpi-spark stop) */
   /* ProgressBar's highlight, swept inside the fill only while work runs */
   --sheen: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
@@ -225,44 +234,46 @@
 :root[data-theme="light"] {
   color-scheme: light;
 
-  /* SURFACES: the coinquant pass in daylight -- a faintly lavender canvas,
-     white cards on a hairline, filled fields */
-  --bg: #f7f7fb;
+  /* SURFACES: the cubes pass in daylight -- the reference's own light theme,
+     a cool grey canvas, white cards on a grey hairline, filled fields */
+  --bg: #f3f4f7;
   --bg-1: #ffffff;
   --panel: #ffffff;
-  --panel-2: #f4f4f9;
+  --panel-2: #f5f6f8;
   --raise: #ffffff;         /* popovers and toasts stand off by --line-strong + --shadow-pop */
   --field: #ffffff;         /* a filled field on a white card, never the canvas */
-  --well: #eeeef5;
-  --btn-hover: #ebebf3;     /* --raise is white here, so a hover on it would go LIGHTER */
-  --topbar-bg: rgba(255, 255, 255, 0.92);
+  --well: #eceef2;
+  --btn-hover: #e9ebef;     /* --raise is white here, so a hover on it would go LIGHTER */
+  --topbar-bg: rgba(243, 244, 247, 0.94);
   --canvas-grid: none;
-  --glow: radial-gradient(52% 460px at 78% -120px, rgba(128, 98, 241, 0.1), transparent 72%),
-    radial-gradient(40% 380px at 18% -160px, rgba(11, 190, 170, 0.06), transparent 70%);
-  --hover: rgba(20, 19, 28, 0.035);
-  --selected: rgba(79, 75, 240, 0.06);
-  --scrim: rgba(18, 17, 28, 0.34);
+  --dots: radial-gradient(circle, rgba(19, 22, 31, 0.08) 1px, transparent 1.5px);
+  --glow: radial-gradient(42% 420px at 10% -140px, rgba(236, 72, 153, 0.05), transparent 72%),
+    radial-gradient(46% 460px at 90% -160px, rgba(37, 99, 235, 0.06), transparent 72%);
+  --hover: rgba(19, 22, 31, 0.035);
+  --selected: rgba(19, 22, 31, 0.06);
+  --scrim: rgba(19, 22, 31, 0.34);
 
-  --line-soft: #ebebf2;
-  --line: #e0e0ea;          /* subtle: the text carries the meaning */
-  --line-strong: #cdcdda;
+  --line-soft: #e4e6eb;
+  --line: #d6d9e0;          /* subtle: the text carries the meaning */
+  --line-strong: #c2c7d1;
 
-  /* TEXT */
-  --text: #14131c;
-  --dim: #383848;
-  --muted: #5d5e72;
-  --faint: #85869a;         /* disabled + decoration ONLY, 3:1 on every light surface */
+  /* TEXT: the reference's ink and slate */
+  --text: #13161f;
+  --dim: #343a46;
+  --muted: #515866;
+  --faint: #7d838f;         /* disabled + decoration ONLY, 3:1 on every light surface */
 
-  /* THE ONE ACCENT: the reference's indigo, deepened for white; teal its second voice */
-  --accent: #4f4bf0;
-  --accent-strong: #4f4bf0;
-  --accent-strong-hover: #3c38d6;
-  --accent-soft: rgba(79, 75, 240, 0.08);
-  --accent-line: rgba(79, 75, 240, 0.35);
+  /* THE ONE ACCENT: the reference's deep blue for links; its action colour
+     inverts to INK -- a near-black pill with white words */
+  --accent: #0a54cc;
+  --accent-strong: #13161f;
+  --accent-strong-hover: #000000;
+  --accent-soft: rgba(19, 22, 31, 0.07);
+  --accent-line: rgba(19, 22, 31, 0.28);
   --cyan: #0b7285;
-  --grad: linear-gradient(90deg, #6a45e0 0%, #0a8a80 100%);
-  --ring: 0 0 0 3px rgba(79, 75, 240, 0.2);
-  --selection: rgba(79, 75, 240, 0.16);
+  --grad: linear-gradient(180deg, #13161f 0%, #4b5260 100%);
+  --ring: 0 0 0 3px rgba(10, 84, 204, 0.22);
+  --selection: rgba(10, 84, 204, 0.16);
   --on-accent: #ffffff;
   --on-status: #ffffff;
   --on-warn: #ffffff;                /* on --warn #8f5400 */
@@ -289,13 +300,14 @@
   --chain-solana: #8a3ffc; --chain-ethereum: #62708c; --chain-base: #2a62f0;
   --chain-bnb: #9c7400;    --chain-robinhood: #0f9a63;
 
-  /* IDENTITY: the wordmark's accent stays legible on white */
-  --identity: #4f4bf0;
-  --beam: linear-gradient(90deg, #6a45e0 0%, #0a8a80 100%);
-  --progress-fill: linear-gradient(90deg, #4f4bf0 0%, #3c38d6 100%);
+  /* IDENTITY: the wordmark in ink, like the reference on white */
+  --identity: #13161f;
+  --beam: linear-gradient(180deg, #13161f 0%, #4b5260 100%);
+  --progress-fill: linear-gradient(90deg, #13161f 0%, #2b303b 100%);
 
   /* ELEVATION: soft and slate-tinted, never black */
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --cta-glow: 0 6px 18px -6px rgba(19, 22, 31, 0.35);
   --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.05), 0 16px 36px -10px rgba(0, 0, 0, 0.14);
   --shadow-overlay: 0 28px 72px -12px rgba(0, 0, 0, 0.22);
   --edge-shadow: rgba(0, 0, 0, 0.08);
@@ -405,14 +417,15 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
        .sum-value, .pk-fig, .sv-n, .stat-value, .brand-text, .gate-brand h1) {
   font-family: var(--font-display); }
 
-/* THE OVERLINE above a page title (PageHeader): the page's group in
-   tracked mono capitals. The coinquant pass (2026-10-29) draws it as the
-   reference's eyebrow ("STRATEGY BUILDER"): aqua mono caps, no pill. A
-   place, never a claim about the data. */
-.ph-over { display: inline-flex; align-items: center; width: fit-content; height: 20px;
-  color: var(--cyan); font-family: var(--font-mono);
-  font-size: var(--fs-xs); letter-spacing: 0.16em; text-transform: uppercase; line-height: 1;
+/* THE OVERLINE above a page title (PageHeader): the page's group. The cubes
+   pass (2026-10-29) draws it as the reference's eyebrow ("CUBES AI —
+   POWERED BY YOUR BRAIN"): grey semibold capitals tracked wide, led by a
+   short rule. A place, never a claim about the data. */
+.ph-over { display: inline-flex; align-items: center; gap: 10px; width: fit-content; height: 20px;
+  color: var(--muted); font-family: var(--font); font-weight: var(--fw-semibold);
+  font-size: var(--fs-tag); letter-spacing: 0.28em; text-transform: uppercase; line-height: 1;
   margin-bottom: var(--sp-1); }
+.ph-over::before { content: ""; width: 18px; height: 1px; background: currentColor; }
 
 /* The page header. `.sub` is a subtitle UNDER the title, never a sentence
    squeezed beside it, and it stops at a readable measure: some pages had
@@ -473,8 +486,22 @@ h1 .sub { font-size: var(--fs-md); color: var(--muted); font-weight: var(--fw-re
    gradient (the rule with the other gradient figures, in the coinquant
    block), its purpose and actions centred under it. */
 .page-head.ph.ph-band { display: flex; flex-direction: column; align-items: center; text-align: center;
-  gap: var(--sp-4); padding: 44px var(--sp-8) 40px; border-radius: var(--r-xl);
-  border: 1px solid var(--line-soft); background: var(--glow), var(--panel); color: var(--text); }
+  gap: var(--sp-4); padding: 52px var(--sp-8) 48px; border-radius: var(--r-frame);
+  position: relative; isolation: isolate;
+  border: 1px solid var(--line-soft); color: var(--text);
+  /* The cubes pass: the reference's framed hero -- a dot grid over the edge
+     light over the card. `--glow` is always two layers, so three sizes. */
+  background-color: var(--panel); background-image: var(--dots), var(--glow);
+  background-size: 22px 22px, auto, auto; background-repeat: repeat, no-repeat, no-repeat; }
+/* Its corner marks: a short L at each corner, inset from the frame. */
+.page-head.ph.ph-band::before { content: ""; position: absolute; inset: 14px; z-index: -1;
+  pointer-events: none;
+  --m: linear-gradient(var(--line-strong), var(--line-strong));
+  background: var(--m) left top / 16px 1px, var(--m) left top / 1px 16px,
+    var(--m) right top / 16px 1px, var(--m) right top / 1px 16px,
+    var(--m) left bottom / 16px 1px, var(--m) left bottom / 1px 16px,
+    var(--m) right bottom / 16px 1px, var(--m) right bottom / 1px 16px;
+  background-repeat: no-repeat; }
 .ph-band > .ph-main { align-items: center; }
 .ph-band .ph-title { justify-content: center; }
 .ph-band .ph-title > h1 { font-size: var(--fs-hero); letter-spacing: var(--ls-display); }
@@ -5673,10 +5700,10 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 /* -- the sidebar --------------------------------------------------------- */
 .shell .sidenav { background: var(--bg-1); border-right: 1px solid var(--line-soft); }
 .shell .brand-row { padding: 22px 22px 18px; }
-/* The wordmark in the figure gradient (the coinquant pass): the identity
-   beam, on the word itself. The descriptor keeps its own --muted. */
-.shell .brand-text { font-size: 20px; font-weight: var(--fw-medium); background-image: var(--beam);
-  -webkit-background-clip: text; background-clip: text; color: transparent; }
+/* The wordmark in the identity colour (the cubes pass: the reference's
+   CUBES is plain white, set tight). The descriptor keeps its own --muted. */
+.shell .brand-text { font-size: 20px; font-weight: var(--fw-semibold); color: var(--identity);
+  letter-spacing: -0.02em; }
 .shell .nav-scroll { padding: 2px 14px 16px; }
 .shell .nav-group { margin-bottom: 16px; }
 .shell .nav-title { padding: 4px 10px 8px; }
@@ -5743,9 +5770,10 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 .shell .panel, .shell .card { border-color: var(--line-soft); box-shadow: var(--shadow); }
 .shell .panel > header { min-height: 60px; padding-top: 20px; }
 .shell :where(.panel h2, .card-title) { font-size: 17px; font-weight: var(--fw-medium); letter-spacing: 0; }
-/* The reference's buttons are pills (`border-radius: 200px`), tiny ones too. */
-.shell button, .shell .button-link { border-radius: var(--r-pill); }
-.shell button.tiny, .shell .button-link.tiny { border-radius: var(--r-pill); }
+/* The reference's buttons are softly squared (its "Enter" is 12px), tiny
+   ones a step tighter; segmented tabs stay pills (the cubes block). */
+.shell button, .shell .button-link { border-radius: var(--r-pop); }
+.shell button.tiny, .shell .button-link.tiny { border-radius: var(--r-sm); }
 
 /* -- KPI cards with an identity ------------------------------------------ */
 /* The gap is set as `--gap`, the variable SummaryRow's column math reads:
@@ -5912,36 +5940,57 @@ html body { font-feature-settings: "cv11", "ss01"; text-rendering: optimizeLegib
 @media (max-width: 900px) { .shell .tb-place { display: none; } }
 
 /* ==========================================================================
-   THE COINQUANT PASS (owner, 2026-10-29: "https://www.coinquant.ai/ ... if
-   you can take reference, this site looks good. The way its designed").
-   What the reference is, in one place so a later pass sees it whole:
-     - a violet-black canvas (#0a090f), #13131a cards on a #222130 hairline,
-       lavender-white text, indigo #5854ff the one action colour (tokens);
-     - ONE neo-grotesk at REGULAR weight for titles and figures (Geist for
-       the reference's paid PP Neue Montreal), faintly open tracking
-       (`--fw-display`, `--ls-display`; the v3 rules above read them);
-     - headline figures and hero words in a violet-to-aqua gradient
-       (`--grad`), the wordmark in the identity beam;
-     - aqua mono-caps eyebrows over titles (`.ph-over`);
-     - pill buttons, a violet glow behind the top of each page (`--glow` on
-       `main`), the landing hero a glowing card (`.ph-band`).
-   Dark is the default theme again (the reference is a dark site); light
-   keeps the same shapes on a lavender-white canvas.
+   THE CUBES PASS (owner, 2026-10-29: "https://cubes.cafe/ take references
+   from this web and adapt to raytrack web accordingly"; it replaces the
+   coinquant pass of the same day). What the reference is, in one place so
+   a later pass sees it whole:
+     - a PURE BLACK canvas, near-black cards on a #1f1f1f hairline, neutral
+       white and grey text -- no violet, no blue cast (tokens);
+     - titles and figures in Space Grotesk 600 drawn in tight, text in Inter
+       (`--font-display`, `--fw-display`, `--ls-display`);
+     - WHITE as the action colour: the "Enter" button and the lit segment
+       are a white fill with near-black words (`--accent-strong`,
+       `--on-accent`), the button with a soft white halo (`--cta-glow`);
+       blue only for links and indicators (`--accent`);
+     - segmented controls as a dark capsule holding a white pill;
+     - grey semibold eyebrows tracked wide, led by a short rule (`.ph-over`);
+     - a framed hero: 28px corners, a dot grid, corner marks (`.ph-band`);
+     - a near-opaque black top bar on a hairline (unblurred: see below).
+   Figures are plain text again: the coinquant gradient is gone, so money
+   keeps its green / red by the ordinary tone classes.
    ========================================================================== */
 
-/* FIGURES IN THE GRADIENT: a NEUTRAL headline figure -- a count, a rate, a
-   word -- never one carrying a tone. Money up/down and a warning keep their
-   colour (the `:not`s), and so does a child that sets its own (the wallet
-   page's "+$9.8K" span, "across 21 tokens"). */
-.shell :is(.sum-value:not(.ok, .warn, .bad, .muted), .pk-fig:not(.up), .sv-n,
-  .kpi-value:not(.ok, .warn, .bad), .wd-fig-value, .ph-band .ph-title > h1) {
-  background-image: var(--grad); -webkit-background-clip: text; background-clip: text;
-  color: transparent; }
-/* A clipped gradient paints only inside the figure's own box, so a figure
-   that overflowed its column VANISHED where it used to spill: Pulse's
-   phone cards drew "Events today 1" as two dots beside the mini bars and
-   cut "9m ago". The phone card sets its figure at tile size and narrows
-   the bars, so the figure has its room. */
+/* THE ACTION COLOUR wears the reference's halo; hover deepens the white. */
+.shell :is(button.primary, .button-link.primary) { box-shadow: var(--cta-glow);
+  font-weight: var(--fw-semibold); }
+
+/* SEGMENTED CONTROLS: the reference's dark capsule (#1a1a1a at half) on a
+   faint hairline, the lit option a white pill (`.tabs button.active` already
+   paints --accent-strong under --on-accent). */
+.shell .tabs { background: var(--well); border-color: var(--line-soft); border-radius: var(--r-pill); }
+.shell .tabs button { border-radius: var(--r-pill); font-weight: var(--fw-medium); }
+
+/* ROUND THINGS STAY ROUND: the 12px button rule above would square these. */
+.shell .avatar { border-radius: 50%; }
+.shell :is(.topbar button, .refresh-controls button, .status-pill, .chips button,
+  .section-jump button, .filter-chip, .discover-input button.scan-go) {
+  border-radius: var(--r-pill); }
+
+/* THE PAGE YOU ARE ON: the reference's lit nav item ("Explore") is WHITE on
+   a soft grey fill -- blue is for links, never for where you are. */
+.shell .sidenav .nav-group a.active, .shell .ws-tabs a.active { color: var(--text); }
+.shell .sidenav .nav-group a.active .icon { color: var(--text); }
+
+/* THE TOP BAR: the reference's is blurred glass; ours stays UNBLURRED (a
+   sticky bar's backdrop blur repaints under every scroll -- the 2026-10-11
+   audit) and near-opaque black instead (`--topbar-bg`). */
+
+/* The hero's title in the display face at the reference's weight. */
+.ph-band .ph-title > h1 { font-weight: var(--fw-display); }
+
+/* Pulse's phone cards set their figure at tile size and narrow the bars, so
+   a figure keeps its room beside them (it was clipped to two dots while the
+   figures were gradient-drawn; spilling is no better). */
 @container page (max-width: 560px) {
   .shell .pk-fig { font-size: var(--fs-num); }
   .shell .pk-card > .mini-bars { width: 56px; gap: 2px; }

@@ -62196,12 +62196,19 @@ def test_the_dashboard_has_two_themes_from_one_token_set():
     # reference's neutral near-white canvas and near-black text.
     # CHANGED (owner, 2026-10-29, the coinquant.ai reference): the canvas
     # and text faintly lavender, as the reference's whites are.
+    # CHANGED (owner, 2026-10-29, the cubes.cafe reference): the reference's
+    # own light theme -- a cool grey canvas and ink text.
     check("light is actually light: a pale canvas and dark text",
           (light.get("--bg", "").lower(), light.get("--text", "").lower()),
-          ("#f7f7fb", "#14131c"))
+          ("#f3f4f7", "#13161f"))
+    # CHANGED (cubes, 2026-10-29): on a PURE BLACK canvas a field and a well
+    # are a step up from it (the reference's dark search pill), never the
+    # canvas itself -- still their own tokens, now with their own values.
     check("the canvas is the canvas only: inputs and wells have their own tokens",
-          (dark.get("--field"), dark.get("--well"), light.get("--field") != light.get("--bg")),
-          ("var(--bg)", "var(--bg)", True))
+          (dark.get("--field") not in (None, dark.get("--bg"), "var(--bg)"),
+           dark.get("--well") not in (None, dark.get("--bg"), "var(--bg)"),
+           light.get("--field") != light.get("--bg")),
+          (True, True, True))
 
     def rgb(h):
         h = h.strip().lstrip("#")
@@ -98759,17 +98766,22 @@ def test_owner_the_dashboard_follows_the_monid_reference():
     # CHANGED (owner, 2026-10-29, the coinquant.ai reference): Geist, not
     # Outfit, is the display face now (test_owner_the_dashboard_follows_
     # _the_coinquant_reference); the mono overlines and the display role stay.
+    # CHANGED (owner, 2026-10-29, the cubes.cafe reference): Space Grotesk is
+    # the display face now (test_owner_the_dashboard_follows_the_cubes_
+    # reference).
     check("the display and mono faces are loaded, not only named",
-          ('import "@fontsource-variable/geist";' in main,
+          ('import "@fontsource-variable/space-grotesk";' in main,
            'import "@fontsource-variable/jetbrains-mono";' in main), (True, True))
     check("titles and headline figures use the display face",
-          ("--font-display: 'Geist Variable'" in css,
+          ("--font-display: 'Space Grotesk Variable'" in css,
            ":where(h1, .card-title, .panel h2" in css), (True, True))
     light = css.split(':root[data-theme="light"] {', 1)[1].split(chr(10) + "}", 1)[0]
     # CHANGED (2026-10-29, coinquant): light's one accent is the reference's
     # indigo on a faintly lavender canvas.
-    check("light's one accent is the reference's indigo",
-          ("  --accent: #4f4bf0;" in light, "  --bg: #f7f7fb;" in light), (True, True))
+    # CHANGED (2026-10-29, cubes): the reference's deep blue for links on its
+    # cool grey canvas; its action colour is ink (`--accent-strong`).
+    check("light's one accent is the reference's blue",
+          ("  --accent: #0a54cc;" in light, "  --bg: #f3f4f7;" in light), (True, True))
     header = src("dashboard/web/src/components/PageHeader.tsx")
     check("every page title has the mono overline naming its group",
           ('{over && <span className="ph-over">{over}</span>}' in header,
@@ -98787,69 +98799,92 @@ def test_owner_the_dashboard_follows_the_monid_reference():
           ('<p className="gate-title">' in app, ".gate-title > em {" in css), (True, True))
 
 
-def test_owner_the_dashboard_follows_the_coinquant_reference():
-    """The owner (2026-10-29): "https://www.coinquant.ai/ if you can take
-    reference, this site looks good. The way its designed." What the
-    reference is, held so a later pass cannot quietly drop it: its
-    violet-black (#0a090f canvas, #13131a cards on a #222130 hairline,
-    indigo #5854ff), dark as the DEFAULT again (it is a dark site), one
-    neo-grotesk (Geist, loaded) at REGULAR weight for titles and figures,
-    neutral headline figures in its violet-to-aqua gradient while a toned
-    figure keeps its tone, aqua mono eyebrows with no pill, pill buttons,
-    the violet glow behind each page's top, and the landing hero a glowing
-    card instead of a solid accent block. And the trap the screenshots
-    caught: a clipped gradient paints only inside the figure's own box, so
-    Pulse's phone card drew "1" as two dots until it got its room."""
+def test_owner_the_dashboard_follows_the_cubes_reference():
+    """The owner (2026-10-29), the same day as the coinquant pass:
+    "https://cubes.cafe/ take references from this web and adapt to raytrack
+    web accordingly". What the reference is, held so a later pass cannot
+    quietly drop it: a PURE BLACK canvas with neutral greys (no violet),
+    dark as the default (kept from coinquant: both are dark sites), titles
+    and figures in Space Grotesk 600 drawn in tight with Inter for text,
+    WHITE as the action colour (the "Enter" button and the lit segment: a
+    white fill under near-black words, with a soft halo), blue only for
+    links, a dark capsule holding a white pill for segmented controls, grey
+    semibold eyebrows tracked wide behind a short rule, and the landing hero
+    a FRAME -- 28px corners, a dot grid, corner marks. Figures are plain
+    text again: the coinquant gradient is gone, so a money figure keeps its
+    tone by the ordinary classes. Replaces the coinquant reference test
+    (its palette, Geist, gradient figures and pill buttons were superseded
+    on purpose)."""
     import re
     src = lambda p: open(p, encoding="utf-8").read()
     css = src("dashboard/web/src/styles.css")
     root = re.search(r"^:root \{(.*?)^\}", css, re.M | re.S).group(1)
     tok = {k: " ".join(v.split()) for k, v in re.findall(r"(--[\w-]+):\s*([^;]+);", root)}
-    check("the reference's palette is the dark token set",
-          (tok.get("--bg"), tok.get("--panel"), tok.get("--line-soft"), tok.get("--accent-strong"),
-           tok.get("--text")),
-          ("#0a090f", "#13131a", "#222130", "#5854ff", "#f3f5ff"))
-    check("its figure gradient and glow are tokens",
-          (tok.get("--grad"), "rgba(128, 98, 241" in tok.get("--glow", "")),
-          ("linear-gradient(90deg, #8062f1 0%, #0bffdb 100%)", True))
+    check("the reference's palette is the dark token set: black, neutral, white action",
+          (tok.get("--bg"), tok.get("--panel"), tok.get("--line"), tok.get("--text"),
+           tok.get("--muted"), tok.get("--accent-strong"), tok.get("--on-accent")),
+          ("#000000", "#0b0b0c", "#262626", "#fafafa", "#a3a3a3", "#fafafa", "#0f121a"))
+    check("no violet left in the dark set",
+          any(v in root for v in ("#0a090f", "#13131a", "#5854ff", "#8062f1")), False)
     theme = _tsx_code("dashboard/web/src/lib/theme.ts")
     page = src("dashboard/web/index.html")
     check("dark is the default until someone chooses, before paint and after",
           ('PREFS.includes(raw) ? raw : "dark"' in theme,
-           ': p !== "system" ? "dark"' in page), (True, True))
+           ': p !== "system" ? "dark"' in page,
+           '<meta name="theme-color" content="#000000" />' in page), (True, True, True))
     main = src("dashboard/web/src/main.tsx")
-    check("Geist is loaded and sets text, titles and figures",
-          ('import "@fontsource-variable/geist";' in main,
-           "--font: 'Geist Variable'" in css, "--font-display: 'Geist Variable'" in css,
-           "@fontsource-variable/outfit" in main), (True, True, True, False))
-    check("titles and headline figures are regular weight",
-          (tok.get("--fw-display"),
+    pkg = src("dashboard/web/package.json")
+    check("Space Grotesk is loaded and sets titles and figures; Inter the text; Geist gone",
+          ('import "@fontsource-variable/space-grotesk";' in main,
+           '"@fontsource-variable/space-grotesk"' in pkg,
+           "--font-display: 'Space Grotesk Variable', var(--font);" in css,
+           tok.get("--font", "").startswith("'Inter Variable'"),
+           "@fontsource-variable/geist" in main + pkg),
+          (True, True, True, True, False))
+    check("titles and headline figures are semibold, drawn in tight",
+          (tok.get("--fw-display"), tok.get("--ls-display"),
            "h1 { font-size: var(--fs-h1); margin: 0; font-weight: var(--fw-display);" in css,
-           ".shell .ph-title > h1 { font-size: var(--fs-h1); font-weight: var(--fw-display);" in css,
            ".shell .pk-fig { font-size: var(--fs-num-lg); font-weight: var(--fw-display);" in css),
-          ("400", True, True, True))
-    grad = re.search(r"^\.shell :is\(\.sum-value:not\(\.ok, \.warn, \.bad, \.muted\), "
-                     r"\.pk-fig:not\(\.up\)[^{]*\{([^}]*)\}", css, re.M)
-    check("a neutral figure is drawn in the gradient; a toned one is excluded",
-          (bool(grad), bool(grad) and "background-clip: text;" in grad.group(1),
-           bool(grad) and "color: transparent;" in grad.group(1),
-           bool(grad) and ".kpi-value:not(.ok, .warn, .bad)" in grad.group(0)),
-          (True, True, True, True))
+          ("600", "-0.025em", True, True))
+    check("figures are plain text: no gradient clipped into any figure",
+          ("background-clip: text" in css, "-webkit-background-clip: text" in css),
+          (False, False))
+    check("the white button wears the reference's halo",
+          (".shell :is(button.primary, .button-link.primary) { box-shadow: var(--cta-glow);" in css,
+           tok.get("--cta-glow")), (True, "0 0 28px rgba(255, 255, 255, 0.12)"))
+    check("segmented controls: a dark capsule, pill options, the lit one white",
+          (".shell .tabs { background: var(--well); border-color: var(--line-soft); "
+           "border-radius: var(--r-pill); }" in css,
+           ".shell .tabs button { border-radius: var(--r-pill);" in css,
+           ".tabs button.active { color: var(--on-accent); background: var(--accent-strong);" in css),
+          (True, True, True))
+    check("buttons are softly squared, round things stay round",
+          (".shell button, .shell .button-link { border-radius: var(--r-pop); }" in css,
+           ".shell .avatar { border-radius: 50%; }" in css), (True, True))
     over = re.search(r"^\.ph-over \{([^}]*)\}", css, re.M).group(1)
-    check("the eyebrow is aqua mono caps, not a pill",
-          ("color: var(--cyan);" in over, "font-family: var(--font-mono);" in over,
-           "border-radius" in over, "background" in over, ".ph-over::before" in css),
-          (True, True, False, False, False))
+    check("the eyebrow is grey semibold capitals tracked wide, led by a rule",
+          ("color: var(--muted);" in over, "letter-spacing: 0.28em;" in over,
+           "font-weight: var(--fw-semibold);" in over, "background" in over,
+           ".ph-over::before { content: \"\"; width: 18px; height: 1px;" in css),
+          (True, True, True, False, True))
     band = re.search(r"^\.page-head\.ph\.ph-band \{([^}]*)\}", css, re.M).group(1)
-    check("the landing hero glows on the card surface, never a solid accent",
-          ("background: var(--glow), var(--panel);" in band, "accent-strong" in band,
-           ".ph-band .ph-title > h1 { font-size: var(--fs-hero);" in css), (True, False, True))
-    check("buttons are the reference's pills and every page has its glow",
-          (".shell button, .shell .button-link { border-radius: var(--r-pill); }" in css,
-           ".shell main { padding-top: 28px; background: var(--glow) no-repeat; }" in css),
-          (True, True))
+    check("the landing hero is a frame: 28px corners, dot grid, corner marks",
+          ("border-radius: var(--r-frame);" in band, tok.get("--r-frame"),
+           "background-image: var(--dots), var(--glow);" in band,
+           "background-size: 22px 22px, auto, auto;" in band,
+           ".page-head.ph.ph-band::before { content: \"\"; position: absolute; inset: 14px;" in css),
+          (True, "28px", True, True, True))
+    check("--glow stays two layers (the hero lists a size per layer)",
+          [len(re.findall(r"radial-gradient\(", b)) for b in re.findall(
+              r"--glow:([^;]+);", css)], [2, 2])
+    # The reference's bar is blurred glass; ours stays unblurred (a sticky
+    # bar's blur repaints under every scroll: test_the_dashboard_is_one_
+    # visual_system), so its near-opaque black is the token.
+    check("the top bar is near-opaque black, never blurred",
+          (tok.get("--topbar-bg"), "backdrop-filter" in css),
+          ("rgba(0, 0, 0, 0.9)", False))
     phone = css.split("@container page (max-width: 560px) {" + chr(10) + "  .shell .pk-fig", 1)
-    check("a phone's Pulse figure gets its room (the gradient clips to its box)",
+    check("a phone's Pulse figure keeps its room beside the bars",
           len(phone) == 2 and ".shell .pk-card > .mini-bars { width: 56px;" in phone[1][:200],
           True)
 

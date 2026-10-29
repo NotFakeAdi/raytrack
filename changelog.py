@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.568",
+        "headline": "The dashboard takes its look from cubes.cafe",
+        "changed": [
+            "Pure black background with neutral greys instead of violet. White is now the action colour: the main buttons and the chosen option in every switch are white with dark text, and the page you are on is lit white in the menu. Blue is kept for links only.",
+            "Titles and big numbers use Space Grotesk, with Inter for everything else. Numbers are plain white again, so money still shows green or red. Each page title has a small grey label above it, led by a short line.",
+            "Pulse opens with a framed panel like cubes.cafe's: rounded corners, corner marks and a faint dot grid. The top bar is near-solid black. Light mode follows cubes.cafe's own light theme.",
+        ],
+    },
+    {
         "version": "2026.09.25.567",
         "headline": "One slow list no longer holds up every page",
         "changed": [

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="color-scheme" content="dark light" />
-    <meta name="theme-color" content="#0a090f" />
+    <meta name="theme-color" content="#000000" />
     <!-- The theme, before the first paint. A classic inline script runs
          before the stylesheet applies and before React mounts, so a reload
          never flashes dark-then-light. The attribute goes on <html>: the
@@ -32,7 +32,7 @@
         d.style.colorScheme = t;
         if (t === "light") {
           var m = document.querySelector('meta[name="theme-color"]');
-          if (m) m.setAttribute("content", "#f7f7fb");
+          if (m) m.setAttribute("content", "#f3f4f7");
         }
       })();
     </script>

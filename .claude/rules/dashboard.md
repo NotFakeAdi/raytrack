@@ -184,17 +184,24 @@ holds one `<Suspense>` around the keyed `.route-view`.
 new page is added in that form. A chunk a deploy deleted reloads the tab
 once (`reloadForNewBuild` in `ErrorBoundary.tsx`, plus `vite:preloadError`).
 
-**THE COINQUANT PASS (owner, 2026-10-29; `test_owner_the_dashboard_follows_the_coinquant_reference`)
-is the current look**, after the monid pass (.550): the reference's
-violet-black tokens, DARK the default again (index.html and `theme.ts`
-agree), Geist at regular weight (`--fw-display`) for text, titles and
-figures, aqua mono eyebrows, pill buttons, `--glow` on `.shell main`, Pulse's
-band a glowing card. Neutral headline figures are drawn in `--grad` with
-`background-clip: text` (the `.shell :is(...)` rule in the block before the
-reduced-motion guard; toned figures excluded by `:not`). TRAP: a clipped
-gradient paints only inside the element's own box, so a figure that
-OVERFLOWS its grid column vanishes past the edge instead of spilling --
-Pulse's phone card drew "1" as two dots. Give a gradient figure its room.
+**THE CUBES PASS (owner, 2026-10-29, .568; `test_owner_the_dashboard_follows_the_cubes_reference`)
+is the current look**, replacing the coinquant pass (.566) the same day:
+PURE BLACK neutral tokens, DARK the default (index.html and `theme.ts`
+agree), Space Grotesk 600 at -0.025em (`--font-display`, `--fw-display`)
+for titles and figures over Inter, WHITE as the action colour
+(`--accent-strong` #fafafa under `--on-accent` #0f121a: every primary
+button, active tab, avatar and the thick progress bar read those two, so
+they invert together; light inverts to ink under white), blue `--accent`
+for links only, grey wide-tracked eyebrows with a rule, 12px buttons with
+round things re-rounded in the cubes block, Pulse's band a 28px FRAME
+(`--dots` + `--glow` with three `background-size`s -- `--glow` must stay
+two layers in both themes, a test counts them -- and `::before` corner
+marks). No gradient-clipped figures any more (the coinquant trap: a
+clipped gradient vanishes past its box). TRAP for the token tests: they
+parse `--name: value;` out of `:root` naively, so a COMMENT containing
+`--other-token: words;` overwrites that token's value -- never write a
+token name followed by a colon inside a comment. The references change
+week to week: ask which is current before restyling.
 
 **THE 2026-10-24 REDESIGN block (end of styles.css) SUPERSEDES the row-card
 look** (references 218-221): `table.row-cards`, the wide Good list and the

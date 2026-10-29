@@ -17,8 +17,9 @@ tool somebody was handed, and release notes for it are noise.
 RELEASES = [
     {
         "version": "2026.09.25.569",
-        "headline": "Heavy pages can no longer freeze the bot",
+        "headline": "The earlier look is back, and heavy pages can no longer freeze the bot",
         "changed": [
+            "The dashboard looks as it did before the cubes.cafe change: the violet-black colours, the Geist font, gradient numbers and pill buttons. The only part kept from cubes.cafe is Pulse's banner, which now has a rounded frame with small corner marks and a faint dot grid.",
             "When the dashboard's heavy pages were using every database read connection, the bot's main thread queued behind them. That froze every page and even delayed live alert delivery by 2-6 seconds. One connection is now always kept for the main thread, and if even that one is busy it reads through the main connection immediately instead of waiting.",
             "Good wallets is now built when the bot starts and kept up to date while the page is in use. Its first load after the last restart took 81 seconds.",
             "The first few minutes after any release are still slower than normal while the bot catches up.",

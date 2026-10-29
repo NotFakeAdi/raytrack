@@ -17,8 +17,11 @@ tool somebody was handed, and release notes for it are noise.
 RELEASES = [
     {
         "version": "2026.09.25.571",
-        "headline": "A new coin's live chart fills the chart",
+        "headline": "A scan's wallets show right under the category you click; pages no longer queue behind background work",
         "changed": [
+            "On a Discovery scan, clicking Whales, Rich, Dormants or Freshies now shows that category's wallets straight under the tiles. The Top candidates cards moved below the list: they sat in between, so the wallets were off screen.",
+            "Pages now always have database connections of their own. Background work (building lists, upkeep) can no longer take every connection, and a page's small reads wait at most 2 seconds instead of 15. Right after the last release, the scan queue's 11 small reads took 66 seconds because background reads held every connection.",
+            "The operations check of each chain's newest trade reads only the newest trades. It was reading every Solana trade (174 seconds).",
             "Discovery's live chart now picks its candle size from how old the coin's pool is: 1-minute candles under 2 hours old, 5-minute under 12 hours, 15-minute after that. A coin an hour old used to show four 15-minute candles squeezed against the right edge of an empty chart. The note above the chart says which size is shown.",
         ],
     },

@@ -2523,73 +2523,6 @@ export default function Discovery() {
             );
           })()}
 
-          {/* §32: "why this wallet?" is one of the most prominent things on
-              the page, not something behind a click. */}
-          {top.length === 0 && rows.some((r) => !r.excluded) && (
-            <div className="gap-note">
-              No wallet in this run has enough record to be a top candidate
-              yet. The kept list below still has them, marked as thin.
-            </div>
-          )}
-          {top.length > 0 && (
-            <Panel title="Top candidates" note="why each one ranks — only wallets with enough record to judge">
-              <div className="candidates">
-                {top.map((w) => (
-                  <div className="candidate" key={w.wallet}>
-                    <div className="cand-head">
-                      <span className="cand-rank">#{w.rank}</span>
-                      <WalletLink chain={w.chain} address={w.wallet}
-                                  from={run ? `discovery:${run}` : "discovery"} />
-                      <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}>
-                        {w.label ?? "—"}
-                      </Badge>
-                    </div>
-                    <div className="cand-scores">
-                      <span><em>Discovery</em><b><Score v={w.discovery_score ?? w.alpha_quality} /></b></span>
-                      <span><em>Early</em><b><Score v={w.early_entry} /></b></span>
-                      <span><em>Trust</em><b><Score v={w.trust_score} /></b></span>
-                      <span><em>Automation</em><b><Score v={w.bot_score} /></b></span>
-                      <span><em>Sample</em><b>{num(w.sample_size)}</b></span>
-                      <span><em>Tokens</em><b>{num(w.token_metrics?.scan?.gmgn_tokens ?? null)}</b></span>
-                      <span><em>Wealth</em><b>{usd(w.token_metrics?.scan?.worth_usd ?? null)}</b></span>
-                    </div>
-                    <h4 className="sub-head" style={{ margin: "8px 0 4px" }}>Why</h4>
-                    <ul className="cand-why" style={{ display: "block" }}>
-                      {(w.evidence?.alpha ?? []).slice(0, 5).map((e, i) => (
-                        <li key={i}>✓ {e}</li>
-                      ))}
-                      {!(w.evidence?.alpha ?? []).length && <li className="muted">no reasons recorded</li>}
-                    </ul>
-                    {/* Cautions are shown, not hidden. A capped score with no
-                        visible reason is a number somebody acts on. */}
-                    {(w.evidence?.cautions ?? []).map((c, i) => (
-                      <div className="cand-caution" key={i}>! {c}</div>
-                    ))}
-                    <h4 className="sub-head" style={{ margin: "8px 0 4px" }}>Missing evidence</h4>
-                    <div className="small muted">
-                      {(w.evidence?.missing ?? []).length
-                        ? (w.evidence?.missing ?? []).join(", ")
-                        : "nothing named — every input this score reads was present"}
-                    </div>
-                    {/* OPEN + ••• and Compare, never the full WalletActions
-                        row: its eleven controls were 573px in a 356px card,
-                        so card #1's "txt copy explorer compare" was drawn
-                        under card #2's buttons and a phone scrolled the whole
-                        page sideways to 613px (the qa-discovery audit, H1/H2).
-                        The rest sit in the row menu, as on every table. */}
-                    <div className="cand-actions">
-                      <WalletRowActions chain={w.chain} address={w.wallet} />
-                      <button className="tiny" title="compare the top candidates side by side"
-                              onClick={() => nav(
-                                `/admin/compare?w=${top.map((x) => `${x.chain}:${x.wallet}`).join(",")}`)}>
-                        compare
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </Panel>
-          )}
 
           {/* The run's top wallets in five numbers, over the chosen window
               (asked: "average entry of holders, all wallets, average exit,
@@ -2750,6 +2683,79 @@ export default function Discovery() {
               />
             )}
           </Panel>
+
+          {/* BELOW THE WALLETS (owner, 2026-10-29: "these dormants are way
+              below. I want them to show up as I click dormant or whale or
+              anything"): the candidate cards sat between the category
+              tiles and the category's own list, so a click on Dormants
+              showed the cards and the owner missed the list under them. */}
+          {/* §32: "why this wallet?" is one of the most prominent things on
+              the page, not something behind a click. */}
+          {top.length === 0 && rows.some((r) => !r.excluded) && (
+            <div className="gap-note">
+              No wallet in this run has enough record to be a top candidate
+              yet. The kept list above still has them, marked as thin.
+            </div>
+          )}
+          {top.length > 0 && (
+            <Panel title="Top candidates" note="why each one ranks — only wallets with enough record to judge">
+              <div className="candidates">
+                {top.map((w) => (
+                  <div className="candidate" key={w.wallet}>
+                    <div className="cand-head">
+                      <span className="cand-rank">#{w.rank}</span>
+                      <WalletLink chain={w.chain} address={w.wallet}
+                                  from={run ? `discovery:${run}` : "discovery"} />
+                      <Badge tone={LABEL_TONE[w.label ?? ""] ?? "muted"}>
+                        {w.label ?? "—"}
+                      </Badge>
+                    </div>
+                    <div className="cand-scores">
+                      <span><em>Discovery</em><b><Score v={w.discovery_score ?? w.alpha_quality} /></b></span>
+                      <span><em>Early</em><b><Score v={w.early_entry} /></b></span>
+                      <span><em>Trust</em><b><Score v={w.trust_score} /></b></span>
+                      <span><em>Automation</em><b><Score v={w.bot_score} /></b></span>
+                      <span><em>Sample</em><b>{num(w.sample_size)}</b></span>
+                      <span><em>Tokens</em><b>{num(w.token_metrics?.scan?.gmgn_tokens ?? null)}</b></span>
+                      <span><em>Wealth</em><b>{usd(w.token_metrics?.scan?.worth_usd ?? null)}</b></span>
+                    </div>
+                    <h4 className="sub-head" style={{ margin: "8px 0 4px" }}>Why</h4>
+                    <ul className="cand-why" style={{ display: "block" }}>
+                      {(w.evidence?.alpha ?? []).slice(0, 5).map((e, i) => (
+                        <li key={i}>✓ {e}</li>
+                      ))}
+                      {!(w.evidence?.alpha ?? []).length && <li className="muted">no reasons recorded</li>}
+                    </ul>
+                    {/* Cautions are shown, not hidden. A capped score with no
+                        visible reason is a number somebody acts on. */}
+                    {(w.evidence?.cautions ?? []).map((c, i) => (
+                      <div className="cand-caution" key={i}>! {c}</div>
+                    ))}
+                    <h4 className="sub-head" style={{ margin: "8px 0 4px" }}>Missing evidence</h4>
+                    <div className="small muted">
+                      {(w.evidence?.missing ?? []).length
+                        ? (w.evidence?.missing ?? []).join(", ")
+                        : "nothing named — every input this score reads was present"}
+                    </div>
+                    {/* OPEN + ••• and Compare, never the full WalletActions
+                        row: its eleven controls were 573px in a 356px card,
+                        so card #1's "txt copy explorer compare" was drawn
+                        under card #2's buttons and a phone scrolled the whole
+                        page sideways to 613px (the qa-discovery audit, H1/H2).
+                        The rest sit in the row menu, as on every table. */}
+                    <div className="cand-actions">
+                      <WalletRowActions chain={w.chain} address={w.wallet} />
+                      <button className="tiny" title="compare the top candidates side by side"
+                              onClick={() => nav(
+                                `/admin/compare?w=${top.map((x) => `${x.chain}:${x.wallet}`).join(",")}`)}>
+                        compare
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Panel>
+          )}
 
           </>}
 

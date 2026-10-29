@@ -99020,6 +99020,71 @@ def test_owner_the_loop_never_waits_for_a_read_connection():
                 engine._give_reader(c, g)
         engine.READERS, engine.READER_WAIT_S = keep
         engine._close_readers()
+    # .571 (.570's boot: the scan queue's 11 small reads took 66 s behind
+    # minutes-long warm-up reads): background work can never take the
+    # readers kept for dashboard requests, and a request waits briefly.
+    keep2 = (engine.READERS, engine.READER_WAIT_S, engine.REQUEST_WAIT_S)
+    engine.READERS, engine.READER_WAIT_S, engine.REQUEST_WAIT_S = 4, 0.3, 0.2
+    engine._close_readers()
+    held = []
+    try:
+        b1 = engine._take_reader()
+        held.append(b1)
+        b2 = engine._take_reader()
+        check("background work takes only what is left after the loop's and the pages'",
+              (b1[0] is not None, b2[0], engine.READERS - engine.LOOP_RESERVE
+               - engine.REQUEST_RESERVE), (True, None, 1))
+        tok = engine.begin_request()
+        try:
+            r1, r2 = engine._take_reader(), engine._take_reader()
+            held += [r1, r2]
+            t0 = _t.monotonic()
+            r3 = engine._take_reader()
+            waited = _t.monotonic() - t0
+        finally:
+            engine.end_request(tok)
+        check("a page's reads take the kept readers, and wait briefly when none is left",
+              (r1[0] is not None, r2[0] is not None, r3[0], waited < 0.29),
+              (True, True, None, True))
+        l4 = asyncio.run(on_loop())
+        held.append(l4)
+        check("and the loop still has its own", l4[0] is not None, True)
+    finally:
+        for c, g in held:
+            if c is not None:
+                engine._give_reader(c, g)
+        engine.READERS, engine.READER_WAIT_S, engine.REQUEST_WAIT_S = keep2
+        engine._close_readers()
+    # The ops coverage check: a chain's newest trade from the newest rows
+    # (`MAX(ts) WHERE chain=?` read every Solana trade: 174 s on .570's boot).
+    from ops import coverage as cov
+    now = int(_t.time())
+    engine.execute("INSERT INTO trades(chain, tx_hash, wallet, token, side, ts) "
+                   "VALUES('solana','sigCov','WCov','TCov','buy',?)", (now - 60,),
+                   write=True)
+    cov._latest_cache.clear()
+    asked: list = []
+    real_one = engine.one
+
+    def spy_one(sql, params=()):
+        asked.append(" ".join(sql.split()))
+        return real_one(sql, params)
+    engine.one = spy_one
+    try:
+        got = cov._latest_trade("solana", now)
+    finally:
+        engine.one = real_one
+    check("a live chain's newest trade comes from the newest rows, never the full MAX",
+          (got, any("chain || '' = ?" in q for q in asked),
+           any(q.endswith("FROM trades WHERE chain=?") for q in asked)),
+          (now - 60, True, False))
+    cov._latest_cache.clear()
+    check("a chain the newest rows do not hold is asked in full (quick: few rows)",
+          cov._latest_trade("base", now), None)
+    check("by_chain reads trades through it",
+          'cov' and '_latest_trade(ch, now)' in open("ops/coverage.py", encoding="utf-8").read(),
+          True)
+    cov._latest_cache.clear()
     from services import wallet_overview as wo
     real, calls = wo.members, []
 

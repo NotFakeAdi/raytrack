@@ -199,6 +199,14 @@ Three rules the schema enforces, each of which was a bug once:
   gzipped copy in `schema_meta` (`page_snapshot:<name>`), served as an OLD
   copy up to 12 h while one rebuild runs -- All wallets' default list and
   Good wallets' records.
+  **Readers in three classes (`.571`):** the loop takes any and never
+  waits; a dashboard request (`_REQUEST` set by the admin middleware,
+  inherited by its threadpool / `to_thread` work) takes all but
+  `LOOP_RESERVE` and waits `REQUEST_WAIT_S` (2 s); background work (a warm-up
+  thread, an off-loop pass -- no `_REQUEST`) all but `LOOP_RESERVE +
+  REQUEST_RESERVE`, waiting `READER_WAIT_S`. `READERS` 8. A thread started
+  from a request does NOT inherit `_REQUEST` (threading copies no context):
+  it is background, which is right for a rebuild behind a page.
   **The event loop never waits for a reader (`.569`):** on a thread
   running a loop (`_on_loop`), a full pool means the one connection at
   once (`loop_fallbacks` on /health); a worker thread may hold all but

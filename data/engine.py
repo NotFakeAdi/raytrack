@@ -128,20 +128,29 @@ def lock_status() -> dict:
 #   - a reader that fails is closed and the statement runs on the one
 #     connection (a TEMP table, a schema not there yet): never a new error.
 # `STORE_READERS=0` is the old behaviour exactly.
-READERS = max(0, int(os.getenv("STORE_READERS", "6") or 0))
-#: Each reader's page cache. The writer keeps its 64 MB; 6 x 16 MB is the
+READERS = max(0, int(os.getenv("STORE_READERS", "8") or 0))
+#: Each reader's page cache. The writer keeps its 64 MB; 8 x 16 MB is the
 #: most this adds to the process (a Railway OOM restarts the bot). 6, not
-#: 4: .556's first four minutes had 196 reads wait for a free reader.
+#: 4: .556's first four minutes had 196 reads wait for a free reader; 8, not
+#: 6 (.571): the boot warm-ups and passes hold several for minutes each.
 READER_CACHE_KIB = 16384
-#: How long a WORKER thread's read (a dashboard page, an off-loop pass) waits
+#: How long a BACKGROUND thread's read (a warm-up, an off-loop pass) waits
 #: for a free reader before it takes the one lock instead (the old path,
-#: never an error). Fifteen seconds, not two (2026-10-29): a heavy page read
-#: that gave up took the lock every write waits for -- the loop's included --
-#: 55 times in .567's first three minutes. The EVENT LOOP never waits here.
+#: never an error). Fifteen seconds, not two (2026-10-29): a heavy read that
+#: gave up took the lock every write waits for -- the loop's included -- 55
+#: times in .567's first three minutes. The EVENT LOOP never waits here.
 READER_WAIT_S = 15.0
+#: How long a DASHBOARD REQUEST's read waits (`_REQUEST` is set). Short: a
+#: page makes ten or thirty small reads, and at fifteen seconds each the
+#: scan queue's 11 took 66 s on .570's boot (owner: "slow").
+REQUEST_WAIT_S = 2.0
 #: Readers a worker thread may never take: kept for the event loop, whose
 #: every wait froze every request (`_take_reader`).
 LOOP_RESERVE = 1
+#: And readers BACKGROUND work may never take: kept for dashboard requests,
+#: so a warm-up or a boot pass holding readers for minutes cannot leave a
+#: page's small reads queueing behind it (.570's boot).
+REQUEST_RESERVE = 2
 READER_STATS = {"reads": 0, "fallbacks": 0, "waits": 0, "errors": 0,
                 "slow": 0, "max_s": 0.0, "loop_fallbacks": 0}
 #: Reads on a reader taking LOCK_SLOW_S or more, with the reader's stack,
@@ -217,13 +226,23 @@ def _take_reader():
     2.5-5.8 s in this wait while Good wallets' page builds held all six,
     and every request froze with them. On the loop a busy pool means the
     one connection at once; a worker thread may hold all but LOOP_RESERVE
-    readers and waits up to READER_WAIT_S for one."""
+    readers and waits up to READER_WAIT_S for one.
+
+    THREE CLASSES (.571): the loop may take every reader and never waits; a
+    dashboard request (`_REQUEST` set) all but LOOP_RESERVE, waiting
+    REQUEST_WAIT_S; background work all but LOOP_RESERVE + REQUEST_RESERVE,
+    waiting READER_WAIT_S -- so minutes-long background reads can never
+    take the readers a page's small reads need."""
     global _ropen
     loop = _on_loop()
-    cap = READERS if loop else max(1, READERS - LOOP_RESERVE)
+    request = not loop and _REQUEST.get() is not None
+    cap = (READERS if loop else
+           max(1, READERS - LOOP_RESERVE) if request else
+           max(1, READERS - LOOP_RESERVE - REQUEST_RESERVE))
     with _rcond:
         waited = False
-        deadline = time.monotonic() + (0.0 if loop else READER_WAIT_S)
+        deadline = time.monotonic() + (0.0 if loop else
+                                       REQUEST_WAIT_S if request else READER_WAIT_S)
         while True:
             if _ropen - len(_rpool) < cap:
                 if _rpool:

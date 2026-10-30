@@ -15,7 +15,6 @@ called, were deleted on the 2026-10-09 brief.)
     positions   quantity, cost, realised and unrealised P&L
     features    countable facts about a wallet, or None
     scores      ten independent judgements, each carrying its evidence
-    funding     who paid for whom
     relations   links between wallets, and a refusal to over-read them
     profile     all of it, in one document, with its own data_quality
     incremental new activity updates what it touches, and nothing else

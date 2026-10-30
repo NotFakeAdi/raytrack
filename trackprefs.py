@@ -144,7 +144,6 @@ def stamp(chat_id) -> None:
 PER_CHAT_KEYS = ("min_buy_sol", "min_sell_sol", "alert_a_sells",
                  "min_buy_usd", "min_sell_usd", "min_new_usd", "min_dca_usd",
                  "min_change_usd", "min_exit_usd",
-                 "min_airdrop_usd", "min_mint_usd",
                  "cluster_min_wallets", "cluster_min_usd")
 
 
@@ -225,11 +224,8 @@ def passes(chat_id, leg: dict | None, cluster_n: int = 0,
 # balance read after the trade and the ledger's position before and after
 # (`position_change`) -- so the alert path gains no provider call.
 #
-# Mints and airdrops are deliberately absent: an inbound token carries no
-# price and no decision. A transfer OUT is a follow-up (`transfer_out`),
-# offered only while the second Helius webhook streams tracked wallets'
-# transactions -- every type (`commands.sync_transfers_webhook`); the main
-# one is SWAP-only, so without it the box could not fire.
+# Token transfers (moved out, airdrops, mints) are not offered: they were
+# removed entire (owner, 2026-10-30).
 
 #: Buys of one token inside the window that make it "heavy DCA".
 DCA_MIN_BUYS = 3
@@ -277,7 +273,7 @@ ALERT_KINDS: dict[str, dict] = {
     # reply to that buy's card. Reported with a tracked buy at $338k that
     # went ~12x: "the bot didn't alert about it being 2-3x up even, or the
     # wallet position if wallet sold any, or it took profits, or
-    # transferred". The POSITION UPDATES (exit, transfer_out) go wherever
+    # transferred". The POSITION UPDATES (exit) go wherever
     # the wallet is tracked (owner, 2026-10-10: "send the update where its
     # being tracked as well in form of reply cards") -- a reply to the
     # room's entry card for this position, else a standalone card that
@@ -293,59 +289,25 @@ ALERT_KINDS: dict[str, dict] = {
                   "what": "the token reaching 2x, 3x, 5x, 10x and up of its "
                           "price at this wallet's buy, as a reply to the "
                           "buy card"},
-    "transfer_out": {"label": "Tokens moved out", "usd_key": None,
-                     "sol_key": None, "streamed": "transfers",
-                     "what": "the wallet moving a held token to another "
-                             "address -- not a sale; offered only while "
-                             "RayTrack streams this wallet's transfers"},
-    # A token ARRIVING (owner's Track list: "token mints ... airdrops").
-    # Classified by `flows.read` on the tracked wallets' own webhook, which
-    # carries every transaction type -- so, like a transfer out, offered
-    # only while it streams. Valued ONLY at RayTrack's last stored price
-    # under 24h old (`app._received`): an inbound token has no trade to
-    # size it, and a provider call per dust airdrop would be a bill nobody
-    # chose. A token with no stored price is recorded, not alerted.
-    "airdrop": {"label": "Airdrops received", "usd_key": "min_airdrop_usd",
-                "sol_key": None, "streamed": "transfers",
-                "what": "a token one transaction handed to this wallet and "
-                        "others at once (likely an airdrop), worth at least "
-                        "its number (blank: $10 and up) at RayTrack's last stored price "
-                        "under 24h old -- a token with no stored price is "
-                        "recorded, not alerted; never trading profit"},
-    "mint": {"label": "Token mints", "usd_key": "min_mint_usd",
-             "sol_key": None, "streamed": "transfers",
-             "what": "tokens minted to this wallet (Helius types the "
-                     "transaction as a mint), worth at least its number (blank: $10 and up) at "
-                     "RayTrack's last stored price under 24h old -- a token "
-                     "with no stored price is recorded, not alerted; not a "
-                     "trade"},
 }
-
-#: The categories about a token ARRIVING rather than a trade. Opt-in: never
-#: in `DEFAULT_ALERTS`, never a follow-up, so a list that never ticked one
-#: has it off. Inbound tokens are the commonest spam a tracked wallet gets
-#: (a scam airdrop to every active wallet), and a default-on box would page
-#: every room for each one that happens to have a price.
-INBOUND_KINDS = ("airdrop", "mint")
 
 #: The follow-up categories. An entry saved before they existed was never
 #: SHOWN them, so it has them on (`kinds_on`); one saved since has whatever
 #: its person ticked.
-FOLLOWUP_KINDS = ("exit", "multiples", "transfer_out")
+FOLLOWUP_KINDS = ("exit", "multiples")
 
 #: The POSITION UPDATES -- take profit, trim at a loss, full exit (the
-#: "exit" category) and tokens moved out: what became of a bag RayTrack saw
-#: the wallet open. One rule for both, from either trigger (the live
-#: webhook in `app.evaluate` / `app._transfer_out`, or the catch-up in
-#: `services/tracked_outcomes.position_pass`), judged by `clears_position`.
-POSITION_KINDS = ("exit", "transfer_out")
+#: "exit" category): what became of a bag RayTrack saw the wallet open.
+#: From either trigger (the live webhook in `app.evaluate`, or the catch-up
+#: in `services/tracked_outcomes.position_pass`), judged by
+#: `clears_position`.
+POSITION_KINDS = ("exit",)
 
 #: What every list saved before the follow-ups existed was offered.
 LEGACY_OFFERED = ("buy", "sell", "new_position", "dca", "large_change")
 
-#: What a new Track starts with: every category behind its bar, except the
-#: inbound ones (`INBOUND_KINDS`), which somebody must tick.
-DEFAULT_ALERTS = [k for k in ALERT_KINDS if k not in INBOUND_KINDS]
+#: What a new Track starts with: every category behind its bar.
+DEFAULT_ALERTS = list(ALERT_KINDS)
 
 #: The USD settings a per-wallet override may name.
 USD_KEYS = tuple(dict.fromkeys(k["usd_key"] for k in ALERT_KINDS.values()
@@ -355,9 +317,6 @@ USD_KEYS = tuple(dict.fromkeys(k["usd_key"] for k in ALERT_KINDS.values()
 #: A ledger bag at or under this share of what it held before the sell is
 #: flat -- selling "everything" routinely leaves a rounding remainder.
 EXIT_DUST = 0.001
-
-#: A transfer out of under this share of the bag is dust, not a card.
-TRANSFER_MIN_SHARE = 0.05
 
 #: Minutes one room waits, after a sell card for a wallet and token, before
 #: the next one about the same pair (`app.evaluate`). Reported (release
@@ -386,8 +345,8 @@ def position_change(side: str, *, qty, usd, held=None, before: dict | None = Non
                     recipient: str | None = None,
                     ledger_busy: int | None = None) -> dict:
     """What ONE leg did to the position, read from RayTrack's own ledger:
-    the bag just before the leg and just after it, transfers out included
-    (`app._ledger_bag`, one read, `positions`-shaped).
+    the bag just before the leg and just after it (`app._ledger_bag`, one
+    read, `positions`-shaped).
 
     Reported with a tracked wallet that took profit on a ~12x and was never
     told about: "or the wallet position if wallet sold any, or it took
@@ -604,22 +563,6 @@ def position_size(proceeds, cost_out) -> float | None:
     return max(known) if known else None
 
 
-def transfer_share(qty, held, before: dict | None) -> float | None:
-    """The share of the bag a transfer out moved, or None when it cannot be
-    known. `held` is the chain's balance AFTER the move (None when the read
-    failed): qty / (held + qty). Unread, it is known only when the move
-    took the WHOLE bag the ledger held (earlier transfers already out of
-    it). One rule for the live reply (`app._transfer_out`) and the catch-up
-    (`services/tracked_outcomes.position_pass`)."""
-    qty = _num(qty)
-    if qty <= 0:
-        return None
-    if held is not None:
-        return qty / (_num(held) + qty)
-    bag = _num((before or {}).get("qty"))
-    return 1.0 if bag > 0 and qty >= bag * (1 - EXIT_DUST) else None
-
-
 def card_kind(side: str, change: dict | None, fired) -> str:
     """The kind of card ONE room gets for this leg (`data.tracked_alerts`):
     a sell is what the ledger says it was (exit / take_profit / trim /
@@ -805,7 +748,7 @@ def clears(chat_id, kind: str, sig: dict, wallet_bars: dict | None = None,
     spec = ALERT_KINDS[kind]
     usd_key = spec["usd_key"]
     if usd_key is None:
-        # A follow-up with no size bar (a price rung, a transfer): its own
+        # A follow-up with no size bar (a price rung): its own
         # rule decided it matters, and dollars are not that rule.
         return True
     sol_key = spec["sol_key"] or ("min_sell_sol" if side == "sell"

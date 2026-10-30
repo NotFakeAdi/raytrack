@@ -19,7 +19,7 @@ seven hundred can be excluded first.
 ## What this module does NOT do
 
 It builds no scorer of its own. Bot, market-maker, arbitrage, sniper and whale
-come from `intel/scores.py`; CEX from `intel/funding.is_exchange`; trust from
+come from `intel/scores.py`; CEX from `audit/known_services`; trust from
 `intel/trust.py`; early entry from `intel/early.py`; alpha from
 `intel/alpha.py`; the permanent wallet record from `data/registry.py`. A
 second copy of any of those would drift from the one the alert path uses,
@@ -59,7 +59,7 @@ from data.repo import safe
 from intel import alpha as _alpha
 from intel.alpha import INSUFFICIENT
 from intel import early as _early
-from intel import funding as _funding
+from audit.known_services import is_service
 
 # How many holders one run will look at, and how many of those get the
 # expensive treatment. The second number is the one that costs money.
@@ -281,7 +281,7 @@ def _free_exclusion(chain: str, wallet: str, labels: list) -> tuple | None:
     """
     have = {str(l).lower() for l in (labels or [])}
 
-    if _funding.is_exchange(chain, wallet):
+    if is_service(chain, wallet):
         return (CEX, "known centralised exchange or custodian address", "high")
     if have & {"exchange", "cex"}:
         return (CEX, "labelled as an exchange address", "high")

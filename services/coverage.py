@@ -1,8 +1,8 @@
 """What RayTrack actually holds, per component, said out loud.
 
 `data_quality = "thin"` is one word for six different situations, and the six
-are not interchangeable: a wallet with no trades and a wallet with no funding
-edges are both "thin" and nothing downstream can tell them apart. §24 asks for
+are not interchangeable: a wallet with no trades and a wallet with no
+relationships are both "thin" and nothing downstream can tell them apart. §24 asks for
 component coverage instead, and this is that.
 
 ## The finding this module exists to report
@@ -17,9 +17,7 @@ schema **has no writer at all**:
 | `trades` | `repo.ingest_trade` | alerted buys, and since 2026-09-15 every tracked wallet's webhook buy AND sell |
 | `positions` | folded from those trades | closes for tracked wallets; still never for untracked ones |
 | `transactions` | `repo.record_transaction` | tracked wallets' signed transactions, from the webhook |
-| `token_transfers` | `repo.record_flow`, from the webhook | tracked wallets, since 2026-09-18 |
-| `funding_edges` | `repo.record_funding`, from the webhook | tracked wallets, since 2026-09-18 |
-| `wallet_relationships` | `intel.relations.record` | the co-trading pass, and the funding-cluster pass since .198 |
+| `wallet_relationships` | `intel.relations.record` | the co-trading pass |
 
 `transaction_events` and `swaps` were in this table as "no writer" for a
 month and never got one; they are in `schema.DROPPED_TABLES` now, so the
@@ -45,13 +43,13 @@ from data.repo import safe
 # The components a reader actually asks about, in the order they are shown.
 # Each names the table it is measured from, because a coverage figure whose
 # source is not obvious is a coverage figure nobody can check.
-COMPONENTS = ("history", "trades", "positions", "funding", "relationships",
+COMPONENTS = ("history", "trades", "positions", "relationships",
               "first_activity")
 
 # What each component is worth to a wallet being judgeable at all. Used only
 # for the single roll-up figure; the per-component detail is what matters and
 # is never collapsed away.
-WEIGHTS = {"history": 25, "trades": 25, "positions": 20, "funding": 10,
+WEIGHTS = {"history": 30, "trades": 25, "positions": 25,
            "relationships": 10, "first_activity": 10}
 
 # The five words. Deliberately the brief's vocabulary (§34) rather than a
@@ -98,8 +96,6 @@ def for_wallet(chain: str, wallet: str) -> dict:
                    "SUM(CASE WHEN closed_ts IS NOT NULL THEN 1 ELSE 0 END) AS closed "
                    "FROM positions WHERE chain=? AND wallet=?",
                    (chain, addr)) or {}
-    f = engine.one("SELECT COUNT(*) AS n FROM funding_edges "
-                   "WHERE chain=? AND dst=?", (chain, addr)) or {}
     r = engine.one("SELECT COUNT(*) AS n FROM wallet_relationships "
                    "WHERE chain=? AND (wallet_a=? OR wallet_b=?)",
                    (chain, addr, addr)) or {}
@@ -152,15 +148,8 @@ def for_wallet(chain: str, wallet: str) -> dict:
         "value": positions,
     }
 
-    # 4/5. Funding and relationships. Both tables currently have no writer, so
-    #      this is nearly always NONE — and it says so rather than leaving the
-    #      Connections panel to imply the wallet has no connections.
-    out["funding"] = {
-        "state": HIGH if (f.get("n") or 0) else NONE,
-        "detail": (f"{f['n']} funding edge(s)" if f.get("n") else
-                   "no funding edges — nothing currently writes them"),
-        "value": f.get("n") or 0,
-    }
+    # 4. Relationships: NONE says so rather than leaving the Connections
+    #    panel to imply the wallet has no connections.
     out["relationships"] = {
         "state": HIGH if (r.get("n") or 0) else NONE,
         "detail": (f"{r['n']} relationship(s)" if r.get("n") else
@@ -219,28 +208,10 @@ SOURCES = {
                   "win rate, realised PnL, hold time, profit capture"),
     "transactions": ("tracked wallets' signed transactions, from the webhook",
                      "bot and machine scores, which need 30 transactions"),
-    "token_transfers": ("the Helius webhook, for tracked wallets, and the "
-                        "history backfill for investigated ones: transfers, "
-                        "airdrops, claims and mints that were not trades",
-                        "airdrops, free value, and transfer-based inference"),
-    "funding_edges": ("the Helius webhook, for tracked wallets, and the "
-                      "history backfill for investigated ones: native and "
-                      "stablecoin movement that was not a trade",
-                      "funding links, first non-CEX funder, freshie evidence"),
-    # BOTH passes, because both write it. Naming one sent anybody asking
-    # "why is Connections empty" to look at half the machinery -- and the
-    # funding pass is the half that runs on EVM, where the co-trading pass
-    # has the least to work with.
     "wallet_relationships": ("the co-trading pass "
-                             "(`wallet_intel.derive_cotrading`) and the "
-                             "funding pass "
-                             "(`wallet_intel.derive_funding_relationships`), "
-                             "both through `intel.relations.record`",
+                             "(`wallet_intel.derive_cotrading`), through "
+                             "`intel.relations.record`",
                              "the Connections panel"),
-    "wallet_clusters": ("the funding-cluster pass "
-                        "(`wallet_intel.derive_clusters`, .198), over the "
-                        "funding edges the webhook and the backfill write",
-                        "cluster views"),
 }
 
 

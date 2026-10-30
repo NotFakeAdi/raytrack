@@ -76,10 +76,10 @@ docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md.)
 - **Nothing is blended.** `nansen_reconciliations` has no winner column and
   no averaged value. `CONFLICT` is separate from `DISAGREE`: a number can
   be split the difference and a claim cannot.
-- **§19: a label never sets `funding_edges.is_exchange`.** RayTrack's
-  canonical claim that an ADDRESS is a service is the funding allowlist;
-  the edge flag is directional and means the money came FROM a service.
-  `repo.service_flags` was fixed once for exactly this conflation.
+- **§19: a label never sets RayTrack's service claim.** RayTrack's
+  canonical claim that an ADDRESS is a service is the allowlist
+  (`audit/known_services`); a Nansen label is compared with it and a
+  disagreement shown, never merged.
 - **A timeframe is part of a fact's identity.** The net flow endpoint
   returns four windows on one record; they are stored as four facts. There
   is no "the" net flow.

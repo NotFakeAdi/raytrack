@@ -566,43 +566,13 @@ def _record_leg(leg: dict) -> None:
         print("[trade record]", type(e).__name__)
 
 
-def _record_flows(tx: dict, read: dict) -> None:
-    """The half of a tracked wallet's activity that is not a trade.
-
-    Transfers, airdrops, claims and funding were parsed out of this payload
-    and thrown away -- which is why `token_transfers` and `funding_edges` had
-    no writer at all, and why "where did this wallet's money come from" could
-    not be answered about the wallets the bot follows most closely.
-
-    Deliberately AFTER the trade legs and deliberately separate: an airdrop is
-    not trading capital, and a wallet that was handed a bag and sold it has
-    not made a trading profit. Wrapped, like every other writer here, so a
-    store that will not open costs a row rather than a webhook.
-    """
-    try:
-        from data import repo as _repo
-        for row in read.get("transfers") or []:
-            _repo.record_flow("solana", row)
-        for row in read.get("funding") or []:
-            if row.get("asset") == "SOL" and row.get("usd") is None:
-                hit = enrich._cache.get("__sol__")
-                if hit and time.time() - hit[0] <= LEG_PRICE_MAX_AGE:
-                    px = (hit[1] or {}).get("p") or 0.0
-                    if px > 0:
-                        row = {**row, "usd": round(row["amount"] * float(px), 2)}
-            _repo.record_funding("solana", row)
-    except Exception as e:                                   # noqa: BLE001
-        print("[flow record]", type(e).__name__)
-
-
 def parse(tx: dict) -> list[dict]:
     """Extract trade legs for tracked wallets in one transaction.
 
     Each leg carries the SOL moved, the token quantity, and the venue, so the
     alert card can show the whole trade rather than just its SOL side.
 
-    The reading itself lives in `flows.py` now, alongside the transfers and
-    funding out of the same payload -- and it reads the payment the way
+    The reading itself lives in `flows.py` now -- and it reads the payment the way
     `audit/watch.py :: buys` does, which this did not. Sizing from the native
     balance change alone meant a purchase paid for in USDC, or in wrapped SOL
     the wallet already held, arrived as the transaction fee: the same bug that
@@ -1013,7 +983,7 @@ def _fold_bag(rows: list, wallet: str, mint: str) -> dict | None:
 
 def _ledger_bag(wallet: str, mint: str, sig: str | None) -> dict | None:
     """The ledger's bag of this token just BEFORE and just AFTER one
-    transaction (`sig`), transfers out included: {"before", "after"}, each
+    transaction (`sig`): {"before", "after"}, each
     a `positions`-shaped dict or None. None when the store or the fold
     could not answer -- the caller then says less, never more.
 
@@ -1236,161 +1206,6 @@ async def evaluate(leg: dict, covered: set | None = None) -> None:
         sol_spent, usd_spent = _followup_sizes(leg, usd, basis)
         _schedule(landed, mint, "buy", tok, wallet, sol_spent,
                   usd_spent=usd_spent, fill=(usd, qty), at=ts)
-
-
-async def _transfer_alerts(read: dict) -> None:
-    """A tracked wallet moving a token it HOLDS (per the ledger) to another
-    address: a reply to the buy card in every room that got one.
-
-    Reported with a tracked buy that went ~12x: "...or it took profits, or
-    transferred or anything like that". Transfers arrive on the second
-    Helius webhook (`commands.sync_transfers_webhook`, tracked wallets only,
-    every transaction type since 2026-10-10) -- and only there: `hook`
-    calls this for that feed alone, and a row from a trade-typed
-    transaction (which that feed now carries too) is skipped here. Reported
-    (release review): a SWAP-feed dump of a rugged bag for under the trade
-    floor (0.002 SOL) became a transfer_out row and got "MOVED OUT 100% of
-    the bag ... not proceeds" -- it was a sale. `read["slot"]` is the
-    transaction's slot, so the balance is read no older than it. Never
-    raises into the webhook.
-
-    A token ARRIVING -- an airdrop or a mint (`trackprefs.INBOUND_KINDS`,
-    the owner's Track list) -- goes to `_received`, under the SAME type
-    rule: only from a non-trade transaction. A SWAP- or UNKNOWN-typed
-    "airdrop" is a bundled buy (one fee payer buying for several wallets
-    has exactly the shape of one sender handing a token to 3+ wallets) or a
-    buy too small to be a leg -- recorded, never alerted. A plain transfer
-    IN is never alerted: where it came from is not established. The main
-    (SWAP-only) webhook never carries a TRANSFER or TOKEN_MINT transaction,
-    so it can never win the `mark_seen` race for one and skip this."""
-    import transfer_feed
-    if not transfer_feed.enabled():
-        return
-    for row in read.get("transfers") or []:
-        if (row.get("tx_type") or "").upper() not in flows.NON_TRADE_TYPES:
-            continue
-        out = row.get("kind") == "transfer_out" and row.get("direction") == "out"
-        arrived = (row.get("direction") == "in"
-                   and row.get("kind") in trackprefs.INBOUND_KINDS)
-        if not (out or arrived):
-            continue
-        try:
-            if out:
-                await _transfer_out(row, slot=read.get("slot"))
-            else:
-                await _received(row)
-        except Exception as e:                               # noqa: BLE001
-            print("[transfer alert]", type(e).__name__, str(e)[:120])
-
-
-async def _received(row: dict) -> None:
-    """One airdrop / mint row -> a 🪂 AIRDROP / ✨ MINTED card, or nothing.
-
-    Owner's Track list: "token mints ... airdrops", wherever the data
-    exists. Tracked wallets are airdropped scam tokens constantly, so every
-    gate here costs nothing and writes nothing until a room will hear it:
-      1. only rooms that TICKED the kind (opt-in, `kinds_on`) -- none, done;
-      2. the value from RayTrack's last STORED price under 24h old
-         (`alerts.inbound_price`, one indexed read, no provider) -- an
-         unpriced token is never a size;
-      3. at least one of those rooms' bars cleared (`trackprefs.
-         significant`, the wallet's bar, then the room's, then the default).
-    A row that fails any of them writes no `tracked_alerts` or
-    `notifications` row -- like a leg under the alert floor: spam airdrops
-    would be a row per room per dust token (the ~2,000 rows/day lesson).
-    Only then `alerts.deliver_received` (`enrich.token` for the symbol) goes
-    to EVERY recipient, so a room that did not tick it or whose bar it
-    missed is recorded SUPPRESSED with why. Alerted only from the transfers
-    feed (`_transfer_alerts`), never from the history backfill."""
-    kind = row.get("kind")
-    wallet, mint, sig = row.get("wallet"), row.get("token"), row.get("sig")
-    qty = float(row.get("qty") or 0.0)
-    if kind not in trackprefs.INBOUND_KINDS or not (wallet and mint and sig) \
-            or qty <= 0:
-        return
-    ts = int(row.get("ts") or time.time())
-    recips = personal.recipients(wallet, ts=ts)
-    wanting = [r for r in recips if kind in trackprefs.kinds_on(
-        r["chat_id"], r.get("alerts_on"), r.get("alerts_offered"))]
-    if not wanting:
-        return
-    price = alerts.inbound_price(mint)
-    p = (price or {}).get("price_usd")
-    value = float(p) * qty if p else None
-    # Dust is never an alert, here too (review, 2026-10-21): a ticked
-    # Airdrops box with no number is every size, and scam airdrops worth
-    # cents arrive all day -- the same $ floor a stable-paid leg has.
-    if value is None or value < trackprefs.MIN_LEG_USD:
-        return
-    sigs = {kind: {"usd": value, "sol": 0.0}}
-    if not any(trackprefs.significant(
-            r["chat_id"], sigs, r.get("alerts_on"), r.get("thresholds"),
-            side="buy", offered=r.get("alerts_offered"))[0] for r in wanting):
-        return
-    await alerts.deliver_received(
-        client, kind=kind, wallet=wallet, mint=mint, sig=sig, qty=qty,
-        price=price, counterparty=row.get("counterparty"),
-        recipients=row.get("recipients"), recips=recips,
-        recheck=lambda r: personal.still_wants(r, wallet), at=ts)
-
-
-async def _transfer_out(row: dict, slot: int | None = None) -> None:
-    """One transfer_out row -> a 📤 MOVED OUT position update, or nothing.
-
-    Nothing unless the ledger -- trades AND earlier transfers out
-    (`_ledger_bag`) -- held an open bag of the token just before it, and
-    some entry tracking the wallet still alerts. Then `alerts.
-    deliver_transfer` -- the ONE delivery the position catch-up
-    (`services/tracked_outcomes.position_pass`) also ends in -- sends it
-    to every such room: a reply to the room's entry card for THIS bag,
-    else standalone when it clears the exit bar (owner, 2026-10-10: "send
-    the update where its being tracked as well in form of reply cards").
-    A room that unticked "Tokens moved out" is SUPPRESSED, not skipped. The
-    share of the bag must be KNOWN (the chain's balance after it, or a move
-    of the whole ledger bag) and at least 5%; when it is not, the rooms
-    that would have been told are recorded SUPPRESSED with why, so the
-    catch-up -- which reads "no row in any room" as "never handled" --
-    never second-guesses this decision with a later balance.
-
-    Findings from the release review: a room whose only buy card was for a
-    position closed months ago got the reply threaded under it (the thread
-    is THIS bag's since it opened); the crumbs a FULL EXIT leaves (under
-    `EXIT_DUST` of the bag) still read as an open bag, so sweeping them out
-    posted "MOVED OUT · 100% of the bag"; and the balance was read at
-    `finalized`, before the transfer landed, so a full move printed "50%
-    of the bag"."""
-    wallet, mint, sig = row.get("wallet"), row.get("token"), row.get("sig")
-    qty = float(row.get("qty") or 0.0)
-    if not (wallet and mint and sig) or qty <= 0:
-        return
-    bag = _ledger_bag(wallet, mint, sig) or {}
-    before = bag.get("before")
-    if not trackprefs._is_open(before):
-        return
-    ts = int(row.get("ts") or time.time())
-    recips = personal.recipients(wallet, ts=ts)
-    if not recips:
-        return
-    # Read at `confirmed`, no older than this transaction: what it holds
-    # AFTER the move, so qty / (held + qty) is the share it moved.
-    held = await enrich.holdings(client, wallet, mint, slot=slot)
-    share = trackprefs.transfer_share(qty, held, before)
-    if share is None or share < trackprefs.TRANSFER_MIN_SHARE:
-        told = [r for r in recips if "transfer_out" in trackprefs.kinds_on(
-            r["chat_id"], r.get("alerts_on"), r.get("alerts_offered"))]
-        alerts.suppress(
-            told, event_id=f"transfer_out:{sig}:{wallet}:{mint}",
-            kind="transfer_out", mint=mint, wallet=wallet,
-            why=(alerts.TRANSFER_UNKNOWN if share is None
-                 else alerts.TRANSFER_DUST),
-            record={"tx_hash": sig, "qty": qty,
-                    "detail": {"share": share, "held_after": held}})
-        return
-    await alerts.deliver_transfer(
-        client, wallet=wallet, mint=mint, sig=sig, qty=qty, share=share,
-        before=before, after=bag.get("after"), held=held,
-        counterparty=row.get("counterparty"), recips=recips,
-        recheck=lambda r: personal.still_wants(r, wallet), at=ts)
 
 
 async def _announce_release() -> None:
@@ -2762,17 +2577,17 @@ async def followup_worker() -> None:
             # staleness-filtered so it cannot grow into the most expensive
             # thing the bot does; it reads stored rows only.
             #
-            # These three IN A THREAD (`offloop`): a hundred and fifty
-            # rescores, the co-trading pair join and the funding slice are
+            # These IN A THREAD (`offloop`): a hundred and fifty
+            # rescores and the co-trading pair join are
             # hundreds of store statements a minute, all of them on the
             # event loop until 2026-10-21 (the loop watchdog). A thread does
             # not shorten a statement: the store's one lock is held for each
             # whole one, and the loop's store calls wait for it. Co-trading's
             # opening read was ONE statement over every token (a 6.7 s hold
             # on a seeded 1M-observation store) and is paged now
-            # (`wallet_intel._quiet_tokens`, 56 ms there). The rescoring and
-            # the funding slice are per-wallet / per-slice statements, NOT
-            # measured at production size (the review, 2026-10-21).
+            # (`wallet_intel._quiet_tokens`, 56 ms there). The rescoring is
+            # per-wallet statements, NOT measured at production size (the
+            # review, 2026-10-21).
             try:
                 if (n := await offloop.run(
                         "discovery_rescore", wallet_intel.refresh_all_discovery,
@@ -2807,63 +2622,19 @@ async def followup_worker() -> None:
             except Exception as e:
                 print("[relations]", type(e).__name__, str(e)[:90])
 
-            # Repair the service flags on stored funding edges, a slice at
-            # a time. Until a row is reconciled it may still carry the old
-            # either-end meaning of `is_exchange` -- and every such row is an
-            # edge excluded from the relationship graph. Bounded, resumable,
-            # and it stops once it has caught up.
+            # OPERATOR GROUPS from the links that remain -- trading together,
+            # the same deployer, coordinated buys (funding links were removed
+            # entire, owner 2026-10-30). Twenty wallets one operator runs are
+            # one opinion, not twenty. Incremental, cheap when nothing changed
+            # (a fingerprint). In a THREAD: store time on the loop that
+            # answers webhooks.
             try:
-                got = await offloop.run("funding_reconcile",
-                                        wallet_intel.reconcile_funding_pass,
-                                        busy={}) or {}
-                if got.get("changed"):
-                    print(f"[funding] reconciled {got['changed']} flag(s), "
-                          f"{got.get('cleared', 0)} edge(s) released")
-            except Exception as e:
-                print("[funding]", type(e).__name__, str(e)[:90])
-
-            # THE LINKS: the shared-funder relationships, the funding
-            # clusters and the operator groups, under the funder rule
-            # (`services/funder_rebuild.links_pass`).
-            #
-            # The shared-funder edges had no writer at all: `wallet_
-            # relationships` read ZERO on production against 50,460 funding
-            # edges and 119 clusters, because co-trading was the only writer
-            # and `derive_clusters` builds clusters straight from funding.
-            # The funding clusters (.198) had no caller although
-            # `funding_edges` has been written since `.150`. OPERATORS come
-            # right after the clusters they read: twenty wallets one operator
-            # funded are one opinion, not twenty. Incremental, and cheap when
-            # nothing changed (a cursor and a fingerprint).
-            #
-            # THE FUNDER RULE (owner, 2026-10-14: a 25-wallet "operator"
-            # drawn through airdrop-like funders -- "apply these changes
-            # globally to all existing wallets and for future"): only a
-            # WALLET funder links. The one-off rebuild of links already
-            # stored runs in its OWN thread, once per `funder_kind.
-            # RULE_VERSION`; until it has run (or tried) the derivations
-            # wait, so its before/after counts on /health are honest.
-            #
-            # In a THREAD: the operator pass alone measured 1.32 s of
-            # synchronous store time with the kind reads (the review), on
-            # the loop that answers webhooks.
-            try:
-                from services import funder_rebuild as _fr
-                lp = await asyncio.to_thread(_fr.links_pass)
-                if lp.get("rebuild_started"):
-                    print("[relations] funder-rule rebuild started")
-                if lp.get("relationships"):
-                    print(f"[relations] {lp['relationships']} shared-funder "
-                          f"pair(s)")
-                if lp.get("clusters"):
-                    print(f"[relations] {lp['clusters']} funding cluster(s)")
-                og = lp.get("operators") or {}
+                from services import operators as _ops
+                og = await asyncio.to_thread(_ops.derive) or {}
                 if og and not og.get("skipped"):
                     print("[operators]", og)
-                for step, err in (lp.get("errors") or {}).items():
-                    print(f"[relations] {step}", err)
             except Exception as e:                           # noqa: BLE001
-                print("[relations]", type(e).__name__, str(e)[:90])
+                print("[operators]", type(e).__name__, str(e)[:90])
 
             # And what the WALLET did, which is the half a chart cannot show.
             # Reads rows the bot already wrote -- no chain call, no extra API
@@ -3146,8 +2917,8 @@ async def _on_leg(leg: dict) -> None:
               leg.get("venue"))
     await _warm_sol_price()
     _record_leg(leg)
-    # The ledger's bag just before and just after this leg, transfers out
-    # included -- what the card classifies a sell from (full exit / took
+    # The ledger's bag just before and just after this leg -- what the
+    # card classifies a sell from (full exit / took
     # profit / trimmed) and an add from. ONE read (`_ledger_bag`); a store
     # that cannot answer leaves the stored row after the leg and no
     # "before", so nothing is claimed about what it held.
@@ -3243,12 +3014,11 @@ async def hook(req: Request):
             # 2026-10-28, "loading is still slow"). Awaited, so the order
             # of everything after it is unchanged.
             await asyncio.to_thread(_record_tx, tx)
-        # One read of the payload, three kinds of fact out of it. The legs are
-        # what the tracked-wallet alerts have always run on; the transfers and
-        # funding are what used to be dropped, which is why two tables in the
-        # schema had no writer and an airdrop was invisible.
-        # Only wallets somebody is tracking. The old registry of eighty-nine
-        # is kept as records but no longer read here -- nobody chose it.
+        # One read of the payload: the trade legs the tracked-wallet alerts
+        # run on. (Token transfers and funding were removed entire, owner
+        # 2026-10-30.) Only wallets somebody is tracking. The old registry
+        # of eighty-nine is kept as records but no longer read here --
+        # nobody chose it.
         read = flows.read(tx, tracked)
         legs = read["legs"]
         if feed == "transfers":
@@ -3257,23 +3027,10 @@ async def hook(req: Request):
                     in transfer_feed.LIVE_TRADE_TYPES]
         for leg in legs:
             await _on_leg(leg)
-        # In a thread for the same reason, awaited: `_transfer_alerts` below
-        # still runs only after these rows are stored.
-        await asyncio.to_thread(_record_flows, tx, read)
         # The tracked wallets' own feed (`?feed=transfers`): their legs were
         # read above like any feed's (a sell Helius does not type as SWAP
         # reaches `evaluate` from here); the watched pools are not on it.
         if feed == "transfers":
-            # A held token moved out: recorded above, and now a reply to the
-            # buy card in the rooms that got one. AFTER the record, like a
-            # trade: the fact is durable before any card is tried. ONLY from
-            # this feed, and never for a trade-typed row (`_transfer_alerts`
-            # checks the type): this feed carries swaps too now, and a
-            # "transfer_out" row of a swap is a sale too small to be a trade
-            # leg (release review: a rug dumped for 0.002 SOL got "MOVED OUT
-            # 100% ... not proceeds").
-            read["slot"] = tx.get("slot")
-            await _transfer_alerts(read)
             continue
         # Watched tokens ride the same stream. Separate pass because the two ask
         # opposite questions: the tracker looks for wallets it already follows,
@@ -4775,11 +4532,6 @@ def _health_doc():
         # thread daily; "not measured yet in this process" before the first
         # pass, never zeros (`services/roster_funnel.py`).
         "roster_funnel": _timed(_t, "roster_funnel", _roster_funnel),
-        # LINKED WALLETS under the funder rule (2026-10-14): the one-off
-        # rebuild's operator groups and shared-funder links before / after,
-        # and every classified funder by kind (WALLET / DISTRIBUTOR /
-        # EXCHANGE / PROGRAM). Counts only -- never an address.
-        "linked_funders": _timed(_t, "linked_funders", _linked_funders),
         # TOKENS FILED UNDER THE WRONG CHAIN (the owner, 2026-10-15: CUBE,
         # a Base token, listed as Solana AND Base). What the one-off boot
         # repair moved per table, the addresses it could not resolve from
@@ -5035,16 +4787,6 @@ def _misread_repair() -> dict:
     try:
         from data import misread_repair as _mr
         return _mr.health()
-    except Exception as e:                                   # noqa: BLE001
-        return {"error": type(e).__name__}
-
-
-def _linked_funders() -> dict:
-    """The funder-rule rebuild and the latest operator pass, for /health:
-    counts only (`services/funder_rebuild.health`)."""
-    try:
-        from services import funder_rebuild as _fr
-        return _fr.health()
     except Exception as e:                                   # noqa: BLE001
         return {"error": type(e).__name__}
 

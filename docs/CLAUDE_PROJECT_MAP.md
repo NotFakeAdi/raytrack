@@ -12,7 +12,7 @@ backticks exists.
 |---|---|
 | `app.py` | FastAPI app, the Helius webhook (`parse`, `_record_leg`, `_record_flows`), the follow-up worker, the Base sweep, boot tasks, `/health` |
 | `config.py` | Environment and thresholds. Never hardcode secrets |
-| `flows.py` | One webhook transaction becomes trades, transfers and funding. Pure: no clock, no price, no DB |
+| `flows.py` | One webhook transaction becomes trade legs (token transfers and funding: removed 2026-10-30). Pure: no clock, no price, no DB |
 | `store.py` | The system registry of records (`wallets.json`, 84 rows): /list, /top and the /health counts. NOT the webhook set — `personal.py` is (`.154`) |
 | `db.py` | Legacy SQLite: dedup, cooldowns, follow-ups, events (pruned after 7 days, a rowid step per hold of its lock) |
 | `offloop.py`, `loop_watch.py` | A worker's store pass in a thread (`offloop.run`: one copy per pass, a bounded pool); the event-loop stall watchdog (/health `state.loop`) |
@@ -50,7 +50,7 @@ backticks exists.
 | `data/followup.py`, `services/tracking_service.py` | What the wallet did after the alert, and who asked to hear it |
 | `services/tracked_wallets.py` | THE Track: `/add`, the dashboard Track modal and Candidates all call `track()`; rooms are Home + Godfather only (`personal.tracking_rooms`); `performance()` feeds Tracked Wallet Performance |
 | `services/confluence.py` | Tracked-wallet confluence (2+ independent wallets buying one token in a window) and distribution (3+ selling): one detector over live `trades`, one card per tier |
-| `services/alert_brief.py` | The stored reads behind a size-tiered tracked BUY card: `plan(tier)` names them (none below detailed; entries/trades/facts, +intel for a dormant wallet, +funder at full; <= `MAX_READS` 5), `gather` runs them in `app.evaluate`'s ONE `asyncio.to_thread` hop a leg, `derive`/`brief_from` are pure (the fixtures call them). A failed read is named in `failed` and leaves nothing |
+| `services/alert_brief.py` | The stored reads behind a size-tiered tracked BUY card: `plan(tier)` names them (none below detailed; entries/trades/facts, +intel for a dormant wallet or at full), `gather` runs them in `app.evaluate`'s ONE `asyncio.to_thread` hop a leg, `derive`/`brief_from` are pure (the fixtures call them). A failed read is named in `failed` and leaves nothing |
 | `services/wallet_potential.py` | THE potential verdict on an alert's wallet (`potential(verdict_row, calls, signals)` -> (word, reason)): pure, no store read; Good wallet / under the rule now / Poor record / Not a trader / Worth watching / Too early to judge / the record's word. `calls_line` is the card's Calls row over `tracked_performance.calls_summary` |
 | `services/wallet_roster.py` | THE definition of a good wallet (`is_good`, stored verdict columns), the `wallet_roster` category, its change log, the silent baseline, and the Home-group "Good wallets update" (`digest_pass`): promoted / demoted / went quiet (`went_quiet`) / newly judged from scans and plays (`discovered`, `first_assessed_at`) on ONE card |
 | `services/roster_funnel.py` | WHY the roster is the size it is: every stored verdict at EARLY_EVIDENCE+ replayed (`iter_wallets`) and judged condition by condition by `wallet_quality`'s own `_check` / gate tables -- funnel, per-condition and first fails, vetoes, history, dormancy, counterfactuals on gate COPIES. Daily daemon thread (`kick`); /health `state.roster_funnel` + GET `/wallets/roster/funnel`, counts only |
@@ -94,7 +94,7 @@ backticks exists.
 | `services/watch_passes.py` | The periodic passes over WATCHED tokens: market snapshots (batched), volume regime, live coordination, and the forward-return pass |
 | `services/wallet_quality.py` | THE wallet quality engine. `assess()` is pure: evidence state, trader quality, concerns, characteristics, behaviour, signal quality, data confidence, why_notable / why_not. Separate fields, no single score |
 | `services/tracked_outcomes.py` | What became of every tracked buy: entry rows (`data/entry_outcomes.py`) from trades via the ledger, sampled multiples, and the 2x/3x/5x... REPLY under the buy card in each room that got it; on the follow-up worker |
-| `services/token_map.py` | The token page's smart-money map: good / tracked / dormant wallets in a token, each book from the ONE ledger on that token, and the shared funders a STORED wallet kind links. Built in a thread, cached per token; route in `dashboard/routes_map.py`, drawn by `dashboard/web/src/components/SmartMoneyMap.tsx` |
+| `services/token_map.py` | The token page's smart-money map: good / tracked / dormant wallets in a token, each book from the ONE ledger on that token. Built in a thread, cached per token; route in `dashboard/routes_map.py`, drawn by `dashboard/web/src/components/SmartMoneyMap.tsx` |
 | `services/token_candles.py` | Stored GeckoTerminal candles for wallets' positions (`data/candles.py` writes `token_candles`): the wallet page queues a window (a measured cell appears only in the token's hover on Wins & losses; an unfilled one is left out, never "fetching"), the `candle_worker` fetches a few calls a pass, and `cells()` fills Peak MC / MFE 24h / Capture / Entry timing where snapshots left gaps |
 | `services/forward_returns.py` | What happened AFTER each tracked-wallet buy (+5m..+24h, MFE/MAE, time to peak, peak capture, followability), from stored snapshots only; `buy_forward_returns`, `wallet_forward_stats` |
 | `data/wallet_verdicts.py` | Each wallet's stored quality verdict, refreshed by the evaluator; the ONE read the alert path makes for it |
@@ -104,8 +104,7 @@ backticks exists.
 | `services/wallet_overview.py` | Server-side counts (evidence states, characteristics) and `members(label)`: the Freshies/Whales/Dormant lists; `GOOD`, the good-wallet roster and nothing else (Good wallets; `good_label`, `tracked="no"` = the not-tracked-yet shortlist); `WATCH` (worth watching, `wallet_roster.watch_sql`, its own research page), each row with `tier`/`tier_why` and `tiers` counts. `horizon` (30d, 60d or 90d) attaches the page's `window_records`: the ledger's position win rate per window, one batched read per chain, cached `RECORD_TTL` |
 | `services/query_service.py` | Read-only questions both front ends ask |
 | `services/top_wallets.py` | Top Wallets: ledger P&L per period, sorted server-side over the whole set; one row per operator group |
-| `services/operators.py` | Wallets that are probably one operator (shared private funder, recurring funding, relationships, repeated coordinated buys): POSSIBLE / LIKELY, `wallet_operators` |
-| `intel/funder_kind.py`, `services/funder_rebuild.py` | What a shared funder IS (WALLET / DISTRIBUTOR / EXCHANGE / PROGRAM / CROWD / UNREAD, from stored edges, labels and `/flag`); only a WALLET links. Passes store kinds in `funder_kinds`, which the alert path READS. The resumable once-per-rule-version rebuild of stored links and `links_pass` (the worker's link derivations, in a thread); counts on /health `linked_funders` |
+| `services/operators.py` | Wallets that are probably one operator (same deployer, co-trading, repeated coordinated buys): POSSIBLE / LIKELY, `wallet_operators` |
 | `services/wallet_cleanup.py` | The population classification (preview; `scheduled_preview` daily from the wallet-alpha loop, never over a person's pending preview) and the ACTIVE/EXCLUDED ranking flag (apply). Never deletes; never changes a dormant wallet |
 | `services/discovery_effectiveness.py` | Per discovery source (incl. PLAYS) and period, how many wallets later proved out, from the stored classification; first-sighting and any-sighting views |
 | `services/wallet_dna.py` | Wallet DNA and behaviour change vs its own baseline (descriptive, no score) |
@@ -118,7 +117,7 @@ backticks exists.
 | `intel/trust.py` | How much to believe our own conclusions about a wallet |
 | `intel/style.py` | What kind of trader a wallet behaves like, when there is enough to say |
 | `intel/discovery.py` | How much a wallet has been worth to US |
-| `intel/` | Trades, features, scores, style, trust, discovery, funding, relations, connections, alpha, conviction |
+| `intel/` | Trades, features, scores, style, trust, discovery, relations, connections, alpha, conviction |
 
 ## Operations (routing, supervision, self-repair, dashboard QA)
 
@@ -151,9 +150,9 @@ backticks exists.
 | `data/schema.py` | Every table and index; `SCHEMA_VERSION` |
 | `data/migrate.py` | Boot migrations (`COLUMN_MIGRATIONS`), legacy import (read-only) |
 | `data/engine.py` | Postgres/SQLite over one SQL spelling (`to_pyformat`, `BOOL_`, `GREATEST`) |
-| `data/repo.py` | The only writer (`ingest_trade`, `record_flow`, `record_funding`, `measured_sql`) |
+| `data/repo.py` | The only writer (`ingest_trade`, `measured_sql`) |
 | `data/models.py` | One shape per fact; `norm_address` (EVM lower-cased, Solana never) |
-| `data/cursors.py` | Named job cursors (`pattern_cursors` table, name kept on purpose): `relations:funding`, `funding:flags`, `nansen:*` |
+| `data/cursors.py` | Named job cursors (`pattern_cursors` table, name kept on purpose): forward returns, operators, tracked outcomes, `nansen:*` |
 | `data/retention.py` | Every bound, the retired-table DROP (`schema.DROPPED_TABLES`), the incremental reclaim. No pass deletes a dormant wallet's rows |
 | `data/usage.py`, `data/tracking.py`, `data/performance.py`, `data/daily_report.py` | Provider cost, subscriptions, outcomes, 24h report state |
 

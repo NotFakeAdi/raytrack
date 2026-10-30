@@ -82,7 +82,7 @@ Full map: `docs/CLAUDE_PROJECT_MAP.md`. The files everything touches:
 | `audit/render.py` | Every card. All user-facing wording lives here |
 | `audit/worth.py` | One place that decides what a wallet is worth |
 | `audit/market.py` | Market data: DexScreener → Jupiter (Solana) → GeckoTerminal |
-| `flows.py` | One webhook transaction → trades, transfers, funding. Pure |
+| `flows.py` | One webhook transaction → trade legs. Pure (no transfers or funding: removed 2026-10-30) |
 | `services/wallet_ledger.py` | The ONE place trades become money |
 | `services/wallet_terminal.py` | The wallet investigation document; no arithmetic of its own |
 | `providers/`, `services/wallet_backfill.py` | Optional Zerion/Alchemy/CoinGecko/Etherscan/Solscan; bounded history backfill |
@@ -169,7 +169,7 @@ sends. **Destructive buttons ask first** and name what will go.
   - A low score never suppresses an alert.
   - The alert path reads and never builds; a test counts its queries.
   - Dormancy compares a wallet with its own rhythm.
-  - An exchange is not a relationship.
+  - An exchange is not a relationship. Funding/transfer tables: gone (2026-10-30).
 - **Services** (`services.md`):
   - An alert is a signal, not a subscription. Nothing is sent to a room that
     did not ask.

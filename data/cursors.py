@@ -2,12 +2,8 @@
 
 Moved here from `autonomous/patterns/ledger.py` when the pattern layer was
 retired. The table kept its old name, `pattern_cursors`, on purpose: it holds
-the live `relations:funding` and `funding:flags` cursors that
-`services/wallet_intel.py` resumes from, and the `nansen:*` cadence stamps.
-Renaming or dropping it would reset both wallet-intelligence cursors to zero,
-which means a full rebuild of the relationship graph and a re-read of every
-funding edge on the next pass -- the retirement must not cost the jobs that
-survived it.
+the live job cursors and the `nansen:*` cadence stamps, and renaming it would
+reset every one of them to zero.
 
 One row per (job, chain). `chain` is '' for a job that is not per-chain.
 """

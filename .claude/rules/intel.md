@@ -39,10 +39,23 @@ behaviour. `MIN_SAMPLES` is checked *before* any arithmetic, so a thin wallet
 gets `None` — "we cannot say" — never a low score, which reads as a finding.
 
 **Relationships never claim common ownership.** The levels are possible /
-likely / strong; `confirmed` does not exist. A shared *exchange* funder is
-refused outright rather than scored low, because Binance funds millions of
-wallets and a low score reads as a little evidence rather than none. A funder's
-fan-out travels with every relationship built from it.
+likely / strong; `confirmed` does not exist. A *service* (exchange, router,
+program) as the shared deployer is refused outright rather than scored low,
+because a low score reads as a little evidence rather than none.
+
+**Funding links and token transfers were removed entire** (owner,
+2026-10-30, the 30 GB volume full: "remove funding links and token
+transfers completely ... No trace found"). `token_transfers`,
+`funding_edges`, `funder_kinds`, `wallet_clusters` and `cluster_members` are
+in `schema.DROPPED_TABLES`; `retention.purge_funding_relationships` clears
+the funding relationship kinds, the funding cursors, the moved-out /
+airdrop / mint alert rows and `wallets.funder`. Links between wallets are
+`same_deployer`, `co_trading` and repeated coordinated buys only. Do not
+bring a stored funding or transfer table back without the owner asking.
+`test_owner_funding_links_and_token_transfers_are_gone_without_a_trace`
+fails on a production file that names one. Live reads that store nothing
+stay: /scan's bundle check (holders' funders) and /toptraders' sent-away
+check (`top_traders._sent_out`).
 
 Known gap, stated rather than hidden: nothing yet writes `transactions` rows,
 so the automation features have no samples in production and `bot`/`arbitrage`
@@ -119,9 +132,6 @@ imported for one integer.
   track them asked), and `alerts.cold_line` puts ⚠️ on every tracked buy
   card tier. `volume_surge` / `coordinated_buy` are token signals, not a
   wallet's, so the brake does not apply to them.
-- **A non-trader is decided only under full coverage** (tracked or
-  backfilled, >=3 transfers, 0 trades: `wallet_cleanup.non_traders`). With
-  alerted-buys-only coverage "no trade" is "no trade SEEN".
 
 ## Dormancy is a comparison, not a threshold
 
@@ -153,58 +163,12 @@ the score change. `audit/render.py` reclassifies to RE-ENTRY / INFREQUENT
 TRADER / ACTIVE ROTATOR from the assessment's own `headline`, so the
 vocabulary lives in one module.
 
-### Connections: an exchange is not a relationship
+### Connections: a service is not a relationship
 
-`intel/connections.py`, built on `relations.py` and `funding.py` rather than
-beside them. `A → Binance → B` is sharing a bank; a graph that counts it
-connects the whole chain to itself.
-
-Two guards, catching different things: `funding.is_exchange` catches the hot
-wallets somebody has identified, and `MAX_FANOUT` catches the ones nobody has —
-an unlisted address that funded four thousand wallets is an exchange whether or
-not it is on a list. The fan-out check is a DB query, so it runs on the ranked
-few rather than every candidate; per-candidate it turned a 2-read alert path
-into 12.
-
-**Only a WALLET funder links anybody** (owner, 2026-10-14: a 25-wallet
-"operator" drawn through fan-out-16 funders -- "real wallet or universal
-airdrop wallet or exchange?"). `intel/funder_kind.py` is the ONE classifier,
-from stored edges, labels and the owner's `/flag` (`flag_labels`; a flag
-reaches `wallet_classifications` only when the flagged wallet alerts):
-EXCHANGE (known service, exchange label, fan-out > `EXCHANGE_FAN_OUT` =
-`connections.MAX_FANOUT`), PROGRAM (`KNOWN_PROGRAMS`, program labels),
-DISTRIBUTOR (airdrop label; uniform small amounts in bursts to wallets MOSTLY
-funded first by others; money into wallets >= 5 PERSON-LIKE other funders
-created first -- `_person_roots`), CROWD (past `FUNDER_FAN_OUT_MAX`, nothing
-else known -- never called a distributor), UNREAD (8+ recipients not all
-read), else WALLET. The review's rules, each with its test:
-- **A fleet is one operator.** Recipients whose first money was this funder
-  were CREATED by it (a bundler's identical dust): WALLET, still linking.
-- **No shared LIMIT across a batch** (`_first_edges`: first edge per
-  (src, dst) server-side). A heavy funder starved the batch and a
-  distributor read as WALLET; unread is UNREAD, never WALLET.
-- **The alert path READS kinds** (`funder_kinds`, written by `Memo` in the
-  worker's passes; `stored`/`from_stored`, flags overlaid live). It
-  classified per funder and per related row: 24 round trips, not 12.
-  The budget test seeds a funder of nine. No row under this
-  `RULE_VERSION` = "not classified yet", links nobody. Pages use
-  `verdicts` (stored first, live where none, never writes).
-- **The rebuild** (`services/funder_rebuild`, once per `RULE_VERSION`, own
-  thread): `before` STORED at the start; relationships and kinds resume
-  from a cursor; the operator pass runs on EVERY pass (a cut never keeps a
-  distributor's group); deleted pairs' wallets get their WALLET funders
-  redrawn (`wallet_intel.redraw_funders_of`; the incremental
-  `forget_funder` too -- a pair has ONE row). The worker runs
-  `links_pass` (kick, hold until `ready()`, then the three derivations)
-  in `asyncio.to_thread`; /health `linked_funders`, counts only.
-`relations.funder_strength(kind=)` refuses every kind but WALLET. The
-wallet page's `quality.shared_funders` and the FUNDING list's
-`funder_kind` say each funder's kind ("linked through ... -- not counted");
-a group's `member_tags` mark recipient farms (non-trader under FULL
-coverage, nothing ever sent) and member DISTRIBUTOR / EXCHANGE / PROGRAM
-(never CROWD). Stored edges are tracked/backfilled wallets only: a fan-out
-is "at least N stored wallets" and WALLET means "no distributor evidence
-stored", never verified.
+`intel/connections.py`, built on `relations.py` rather than beside it:
+co-trading and same-deployer rows (`WEIGHTS`), a same-deployer link refused
+when the deployer is a service (`audit/known_services.is_service`, the one
+list).
 
 **"Strong" requires two independent KINDS of evidence.** Five wallets sniping
 the same five launches co-enter constantly without being related — that is a
@@ -219,24 +183,10 @@ staged path.
 
 ### The data foundation (moved from the retired `autonomous.md`)
 
-- **`is_exchange` answers about the SOURCE only.** It was set when EITHER
-  end was a known service, so a deposit TO Binance looked like an
-  exchange-funded wallet and every reader excluding exchange funding threw
-  the row away. `repo.service_flags` returns `is_exchange` (src) and
-  `dst_is_service` separately; `flags_at` NULL means "written under the old
-  meaning, not re-asked yet".
-- **The repair has to RUN.** `repo.reconcile_funding_flags` is pure;
-  `wallet_intel.reconcile_funding_pass` does a bounded slice per pass on the
-  `funding:flags` cursor (`data/cursors.py`) and parks at `MAX(id)` when it
-  catches up. `/admin/api/intel/repair/funding-flags` is a forced re-run.
-- **`wallet_relationships` had no live writer.**
-  `wallet_intel.derive_funding_relationships` is it, on the
-  `relations:funding` cursor; `relations.funder_strength` is the ONE curve
-  it and `shared_funder` read. A funder above `FUNDER_FAN_OUT_MAX` relates
-  nobody. The Data Foundation page (`/intel/foundation`) shows the graph's
-  edge, relationship and cluster counts together so an empty graph cannot
-  look healthy again.
-- **Observation time is not chain time.** `trades.observed_ts`,
-  `funding_edges.first_observed`, `wallet_relationships.first_observed` and
-  `cluster_members.observed_at` say when THIS bot stored a fact; rows written
+- **`wallet_relationships` has one live writer**, the co-trading pass
+  (`wallet_intel.derive_cotrading`). The Data Foundation page
+  (`/intel/foundation`) shows the relationship counts so an empty graph
+  cannot look healthy again.
+- **Observation time is not chain time.** `trades.observed_ts` and
+  `wallet_relationships.first_observed` say when THIS bot stored a fact; rows written
   before each column existed keep NULL and are never backdated from `ts`.

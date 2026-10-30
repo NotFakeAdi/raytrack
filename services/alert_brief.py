@@ -50,7 +50,7 @@ SAME_WAKE_S = 3600
 WAKE_CLASS = "dormant"
 
 DETAILED_READS = ("entries", "trades", "facts")
-FULL_READS = ("entries", "trades", "facts", "intel", "funder")
+FULL_READS = ("entries", "trades", "facts", "intel")
 #: The most new round trips any tier may cost (spec 2026-10-21, section 6).
 MAX_READS = 5
 
@@ -121,22 +121,8 @@ def _read_intel(chain: str, wallet: str, token: str, at: int):
         (chain, wallet, INTEL_LIMIT)) or []
 
 
-def _read_funder(chain: str, wallet: str, token: str, at: int):
-    """ix_funding_dst_ts (chain, dst, ts): the FIRST funding edge on record
-    and its funder's STORED kind (`funder_kinds`, written by the worker's
-    passes -- the alert path reads kinds, never classifies)."""
-    from data import engine
-    return engine.one(
-        "SELECT f.src AS src, f.ts AS ts, f.is_exchange AS is_exchange, "
-        "k.kind AS kind, k.rule_version AS rule_version FROM funding_edges f "
-        "LEFT JOIN funder_kinds k ON k.chain = f.chain AND k.address = f.src "
-        "WHERE f.chain=? AND f.dst=? AND f.ts IS NOT NULL "
-        "ORDER BY f.ts ASC LIMIT 1", (chain, wallet))
-
-
 READS = {"entries": _read_entries, "trades": _read_trades,
-         "facts": _read_facts, "intel": _read_intel,
-         "funder": _read_funder}
+         "facts": _read_facts, "intel": _read_intel}
 
 
 # ----------------------------------------------------------------- derive --
@@ -220,18 +206,6 @@ def derive(name: str, raw, at: int) -> dict:
                            or None} if worth else None),
                 "wakeups": len(events),
                 "wakeups_capped": len(rows) >= INTEL_LIMIT}
-    if name == "funder":
-        from intel import funder_kind as FK
-        r = raw or None
-        if not r or not r.get("src"):
-            return {"funder": None}
-        kind = (r.get("kind") if r.get("rule_version") == FK.RULE_VERSION
-                else None)
-        if kind is None and r.get("is_exchange"):
-            kind = FK.EXCHANGE
-        return {"funder": {"address": r["src"],
-                           "ts": int(_num(r.get("ts")) or 0) or None,
-                           "kind": kind}}
     raise KeyError(name)
 
 

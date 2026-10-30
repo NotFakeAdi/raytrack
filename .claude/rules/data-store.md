@@ -137,9 +137,15 @@ Three rules the schema enforces, each of which was a bug once:
 - **A retired subsystem's tables go in `schema.DROPPED_TABLES`, with their
   indexes out of `INDEXES`** (an index over a dropped table makes migrate
   log an error every boot). **`pattern_cursors` is NOT retired** though its
-  pattern layer is: `data/cursors.py` keeps the live `relations:funding`
-  and `funding:flags` cursors in it, and dropping it rebuilds the
-  relationship graph from zero.
+  pattern layer is: `data/cursors.py` keeps the live job cursors in it
+  (forward returns, the operator pass, tracked outcomes), and dropping it
+  restarts each from zero. A column a store built earlier still holds is
+  cleared by retention, never DROP COLUMN (a table rewrite on a volume
+  that just ran out of room): `wallets.funder` (2026-10-30).
+- **Token transfers and funding links are gone** (owner, 2026-10-30, the
+  30 GB volume full): their five tables are in `DROPPED_TABLES`, the
+  webhook stores trade legs only, and `retention.purge_funding_relationships`
+  clears what they left in the tables that stay. `intel.md` has the rule.
 - **Store passes run OFF the event loop, in short holds** (the loop
   watchdog, 2026-10-21: the site stopped answering). `offloop.run(name,
   fn)` is the one hand-off for a worker's store pass: one copy per name
@@ -164,8 +170,8 @@ Three rules the schema enforces, each of which was a bug once:
     `derive_cotrading`'s opening GROUP BY was ONE statement over every
     token: 6.7 s held on a seeded 1M-observation store. It reads a page of
     tokens per statement now (`wallet_intel._quiet_tokens`, keyset on
-    `ix_obs_token`): 56 ms. The rescoring and the funding slice are
-    per-wallet / per-slice statements, NOT measured at production size.
+    `ix_obs_token`): 56 ms. The rescoring is per-wallet statements, NOT
+    measured at production size.
   - **A figure measured across holds is not one fact.** The reclaim's MB is
     the file's page count either side of EACH step, inside that hold (the
     freelist before the first and after the last counted the loop's inserts
@@ -226,8 +232,8 @@ Three rules the schema enforces, each of which was a bug once:
   busy timeout waiting on the read connections). /health
   `store_lock.checkpoints`. Writes from the event loop wait on the lock
   however short the statement: a side-effect write in a loop path goes in
-  `asyncio.to_thread`, awaited (the webhook's `_record_tx` /
-  `_record_flows`, `data.usage` flushes, the backfill worker's boot
+  `asyncio.to_thread`, awaited (the webhook's `_record_tx`, `data.usage`
+  flushes, the backfill worker's boot
   UPDATEs and `registry_sweep`).
 - **/health reports the disk** -- room left, the db and its `-wal` sized
   separately, the biggest tables, and what the last reclaim managed. None of
@@ -267,14 +273,11 @@ Current numbers live in `dex_pools`, and `dex_pools.market_at` (not
 Venue writes go through `repo.graduated_venue_sql()`: graduation is
 one-way in every writer.
 
-**`token_transfers` has a NULL-SAFE key (2026-10-25).** Its UNIQUE key
-holds the nullable `from_address` / `to_address`, so a transfer with an
-unknown counterparty was inserted on every re-delivery (203 extra rows).
-`migrate.dedupe_token_transfers` folds each group into its earliest row
-(NULL columns filled from later copies) BEFORE the indexes, then
-`ux_transfers_nullsafe` (COALESCE(..., '')) keeps it at zero; both writers
-use a target-less `ON CONFLICT DO NOTHING` so that index fires. The
-columns stay NULL (readers draw a missing counterparty as a dash).
+**A NULLABLE column in a unique key needs a NULL-SAFE index** (2026-10-25,
+the since-dropped `token_transfers`: a row with an unknown counterparty was
+inserted on every re-delivery). A `COALESCE(..., '')` unique index and a
+target-less `ON CONFLICT DO NOTHING` keep it at zero;
+`store._nullsafe_guard` answers such a key from the index's existence.
 
 **`@safe(default)` builds the default fresh on each failure (`.383`).**
 `@safe(list)` used to return the `list` TYPE (truthy, so `f() or []`

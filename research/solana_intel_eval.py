@@ -238,16 +238,9 @@ def layer_states() -> dict:
           {"configured": nansen_cfg, "enabled": nansen_on,
            "nansen_facts": rows("nansen_facts")})
 
-    layer("funding", 5, bool(rows("funding_edges")),
-          "funding_edges is written by the Helius webhook on the running "
-          "bot; this store has no rows",
-          {"funding_edges": rows("funding_edges")})
-
     layer("relationships_clusters", 7, bool(rows("wallet_relationships")),
-          "relationships are derived from stored trades and funding, both "
-          "empty here",
-          {"wallet_relationships": rows("wallet_relationships"),
-           "cluster_members": rows("cluster_members")})
+          "relationships are derived from stored trades, empty here",
+          {"wallet_relationships": rows("wallet_relationships")})
 
     layer("dormant_freshie_whale", 8, bool(trades),
           "these are judgements over a wallet's own trade history, which "

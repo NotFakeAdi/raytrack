@@ -448,8 +448,8 @@ WIRED: dict = {
         "token inside the window, as one warning card"),
     c.BUNDLE_LIKE: (
         "wallet_alpha_alerts.coordinated_buy",
-        "wallets that bought a watched token together, with the window, "
-        "the shared funder where there is one, and the basis -- tracked "
+        "wallets that bought a watched token together, with the window "
+        "and the basis -- tracked "
         "wallets bucketed by timestamp, which is weaker than a holder "
         "scan's slots and says so"),
     c.VOLUME_SURGE: (
@@ -525,10 +525,6 @@ NOT_WIRED: dict = {
         "deliberate. audit/coordination.py sets verified to 0 on every "
         "group and records `verified_why`, because no bundle-proof source "
         "is read. A producer here would be the claim the code refuses",
-    c.FUNDING_LINEAGE:
-        "intel/funding.py is a query layer -- funders_of, chain_to_root, "
-        "siblings. It has no threshold and emits no event, so there is no "
-        "moment at which a lineage becomes news",
     c.ALPHA_CANDIDATE:
         "services/wallet_intel.py :: alpha is a filtered READ of events "
         "other producers already emit, not a producer of its own. Wiring "

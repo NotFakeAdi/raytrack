@@ -1,7 +1,7 @@
 """One shape per fact, whoever it came from.
 
 The point of this module is a negative: nothing downstream of here should be
-able to tell whether a Transfer arrived from Helius, from Blockscout, from an
+able to tell whether a trade arrived from Helius, from Blockscout, from an
 RPC log or from GMGN. Today that knowledge is spread across the readers -- a
 Solana leg carries `sol` and a Base leg carries `usd`, one has a `sig` and the
 other a `tx_hash` -- and every consumer re-learns the difference. That is
@@ -80,7 +80,6 @@ class Wallet:
     worth_usd: float | None = None
     worth_kind: str | None = None        # exact | floor | empty | unpriced | unknown
     position_count: int | None = None
-    funder: str | None = None
     labels: list = field(default_factory=list)
     source: str = ""
 
@@ -140,26 +139,6 @@ class Transaction:
 
 
 @dataclass(slots=True)
-class Transfer:
-    """One token moving between two addresses. The atom every chain agrees on."""
-    chain: str
-    tx_hash: str
-    token: str
-    from_address: str | None = None
-    to_address: str | None = None
-    amount: str | None = None             # raw, as text
-    amount_ui: float | None = None        # decimal-adjusted, when decimals known
-    log_index: int = -1                   # -1 where the chain has no such thing
-    ts: int | None = None
-    source: str = ""
-
-    def __post_init__(self):
-        self.token = norm_address(self.chain, self.token)
-        self.from_address = norm_address(self.chain, self.from_address or "") or None
-        self.to_address = norm_address(self.chain, self.to_address or "") or None
-
-
-@dataclass(slots=True)
 class Swap:
     """Two legs in one transaction: what went in, what came out."""
     chain: str
@@ -212,27 +191,6 @@ class Trade:
 
 
 @dataclass(slots=True)
-class FundingEvent:
-    """Who paid for this wallet's first transaction.
-
-    Its own model because "funded from an exchange 20 minutes before buying" is
-    a signal in its own right, and on Solana it is already read (solana.py ::
-    funder_from) and then thrown away into a string field.
-    """
-    chain: str
-    wallet: str
-    funder: str | None = None
-    tx_hash: str | None = None
-    amount_ui: float | None = None
-    ts: int | None = None
-    source: str = ""
-
-    def __post_init__(self):
-        self.wallet = norm_address(self.chain, self.wallet)
-        self.funder = norm_address(self.chain, self.funder or "") or None
-
-
-@dataclass(slots=True)
 class ContractInteraction:
     """A wallet touching a contract that is not a plain transfer or swap."""
     chain: str
@@ -244,5 +202,3 @@ class ContractInteraction:
     ts: int | None = None
     payload: dict = field(default_factory=dict)
     source: str = ""
-
-

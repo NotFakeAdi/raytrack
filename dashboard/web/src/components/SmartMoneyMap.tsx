@@ -1,7 +1,7 @@
 // THE SMART-MONEY MAP, the token page's centrepiece (the next-level plan the
 // owner approved on 2026-10-21: "which good / tracked / dormant wallets
-// hold it, entry vs now, still holding or trimming, and a bubble map of
-// wallets linked by a shared funder").
+// hold it, entry vs now, still holding or trimming, and a bubble map").
+// The funder lines went with the funding tables (owner, 2026-10-30).
 //
 // ONE read, `services/token_map.py` behind the smart-money route: built in
 // a worker thread from the store, cached per token, never a provider. This
@@ -12,9 +12,8 @@
 //     a bubble per wallet sized by its position, its category as rings of
 //     the category hue (text + outline only, never a fill), its state in
 //     the line (solid = holding, a gap = what it trimmed, dotted = exits
-//     not visible, dashed hollow = out), a ripple on a bag opened in the
-//     last day, and a line to a SHARED FUNDER only when the store calls
-//     that funder a wallet;
+//     not visible, dashed hollow = out), and a ripple on a bag opened in
+//     the last day;
 //   * "Who is in": the same wallets as rows, entry -> now, the state and
 //     the P&L, hovering a row lights its bubble and the other way round.
 // Every figure says its basis; a figure the record cannot produce is a
@@ -28,7 +27,7 @@ import { Freshly, NoteTip, WalletLink, ago, num, short, usd } from "../lib/ui";
 import { useNickname } from "../lib/nicknames";
 import { Ticker } from "./Live";
 import { EmptyBlock, LoadingBlock, NoticeBlock, ReadFailedBlock } from "./StateBlock";
-import { layout, radii, type MapLink, type MapNode, type Placed } from "../lib/bubblemap";
+import { layout, radii, type MapNode, type Placed } from "../lib/bubblemap";
 
 type Cat = "good" | "tracked" | "dormant";
 type Status = "holding" | "trimmed" | "exited" | "moved_out" | "bought" | "held_at_scan"
@@ -73,17 +72,6 @@ export interface MapWallet {
   sells: number;
   new: boolean;
   scan_usd: number | null;
-  funders: string[];
-}
-
-export interface MapFunder {
-  address: string;
-  kind: string | null;
-  counted: boolean;
-  words: string;
-  why: string | null;
-  fan_out: number | null;
-  wallets: string[];
 }
 
 export interface MapFigures {
@@ -115,8 +103,6 @@ export interface MapPayload {
   wallets: MapWallet[];
   not_drawn: number;
   not_booked: number;
-  funders: MapFunder[];
-  funding_cut: boolean;
   counts: Record<string, number>;
   /** The strip, decided by the server (`token_map.figures`): every wallet
    *  in exactly one of held / unseen / out; the P&L total over COMPLETE
@@ -315,7 +301,6 @@ function Pnl({ w }: { w: MapWallet }) {
 
 /** The card that opens over a bubble: everything the row says, plus why. */
 function HoverCard({ w, d, style }: { w: MapWallet; d: MapPayload; style: CSSProperties }) {
-  const shared = d.funders.filter((f) => f.counted && f.wallets.includes(w.wallet));
   return (
     <div className="smm-card" style={style} role="tooltip">
       <div className="smm-card-head">
@@ -333,10 +318,6 @@ function HoverCard({ w, d, style }: { w: MapWallet; d: MapPayload; style: CSSPro
         <div><dt>P&amp;L here</dt><dd><Pnl w={w} /></dd></div>
         <div><dt>Size</dt><dd>{w.size_usd !== null ? `${usd(w.size_usd)} · ${w.size_basis}` : "unknown"}</dd></div>
         {w.first_buy_ts && <div><dt>First buy</dt><dd>{ago(w.first_buy_ts)} ago · {num(w.buys)} buy{w.buys === 1 ? "" : "s"}, {num(w.sells)} sell{w.sells === 1 ? "" : "s"}</dd></div>}
-        {shared.length > 0 && (
-          <div><dt>Shared funder</dt>
-            <dd>{shared.map((f) => `${short(f.address, 4, 4)} (${f.wallets.length} here)`).join(", ")}</dd></div>
-        )}
       </dl>
       {w.status_why && <p className="smm-card-why">{w.status_why}</p>}
       <Link className="smm-card-open" to={`/admin/wallets/${d.chain}/${w.wallet}`}>Open wallet →</Link>
@@ -389,9 +370,6 @@ function Bubbles({ d, focus, setFocus }: {
   const [ref, box] = useBox();
   const navigate = useNavigate();
   const shown = d.wallets;
-  // Memoised on the payload: a hover re-renders this, and a new array per
-  // render would re-run the layout under the pointer.
-  const funders = useMemo(() => d.funders.filter((f) => f.counted), [d.funders]);
   // The last layout, as fractions of its box. The next one STARTS there, so
   // a refresh that resizes bubbles only nudges them: a start slot by size
   // rank swapped two bubbles whenever their bags changed rank.
@@ -404,40 +382,23 @@ function Bubbles({ d, focus, setFocus }: {
     const rs = radii(shown.map((w) => w.size_usd), box.w, box.h);
     const nodes: MapNode[] = shown.map((w, i) => ({
       id: w.wallet, r: rs[i] + Math.max(0, w.cats.length - 1) * 3.5, kind: "wallet" as const }));
-    const ids = new Set(shown.map((w) => w.wallet));
-    const links: MapLink[] = [];
-    for (const f of funders) {
-      const mine = f.wallets.filter((x) => ids.has(x));
-      if (mine.length < 2) continue;
-      nodes.push({ id: `f:${f.address}`, r: 8, kind: "funder" });
-      for (const x of mine) links.push({ a: `f:${f.address}`, b: x });
-    }
     const prev = new Map<string, Placed>();
     for (const n of nodes) {
       const p = last.current.get(n.id);
       if (p) prev.set(n.id, { x: p.fx * box.w, y: p.fy * box.h });
     }
-    const pos = layout(nodes, links, box.w, box.h, undefined, prev);
+    const pos = layout(nodes, box.w, box.h, undefined, prev);
     const r = new Map(shown.map((w, i) => [w.wallet, rs[i]]));
-    return { pos, links, r };
-  }, [shown, funders, box.w, box.h]);
+    return { pos, r };
+  }, [shown, box.w, box.h]);
   useEffect(() => {
     const m = new Map<string, { fx: number; fy: number }>();
     placed.pos.forEach((p, id) => m.set(id, { fx: p.x / box.w, fy: p.y / box.h }));
     last.current = m;
   }, [placed, box.w, box.h]);
 
-  // What lights with the focus: the wallet, the funders it shares and every
-  // wallet on them (a funder in focus lights its wallets).
-  const lit = useMemo(() => {
-    if (!focus) return null;
-    const on = new Set<string>([focus]);
-    for (const l of placed.links) {
-      if (l.a === focus || l.b === focus) { on.add(l.a); on.add(l.b); }
-    }
-    for (const l of placed.links) if (on.has(l.a) && l.a.startsWith("f:")) on.add(l.b);
-    return on;
-  }, [focus, placed.links]);
+  // What lights with the focus: the wallet alone.
+  const lit = useMemo(() => (focus ? new Set<string>([focus]) : null), [focus]);
 
   const fw = focus ? shown.find((w) => w.wallet === focus) ?? null : null;
   const fp = fw ? placed.pos.get(fw.wallet) : null;
@@ -454,34 +415,7 @@ function Bubbles({ d, focus, setFocus }: {
     <div className="smm-figure" ref={ref} data-focusing={focus ? "" : undefined}
          onMouseLeave={() => setFocus(null)}>
       <svg className="smm-svg" width={box.w} height={box.h} viewBox={`0 0 ${box.w} ${box.h}`}
-           role="img" aria-label={`Bubble map of ${shown.length} wallets in this token, linked by shared funders`}>
-        <g>
-          {placed.links.map((l, k) => {
-            const a = placed.pos.get(l.a);
-            const b = placed.pos.get(l.b);
-            if (!a || !b) return null;
-            return (
-              <line key={`${l.a}-${l.b}`} className="smm-link" pathLength={1}
-                    data-lit={lit && lit.has(l.a) && lit.has(l.b) ? "" : undefined}
-                    data-dim={lit && !(lit.has(l.a) && lit.has(l.b)) ? "" : undefined}
-                    style={{ "--i": k } as CSSProperties}
-                    x1={a.x} y1={a.y} x2={b.x} y2={b.y} />
-            );
-          })}
-        </g>
-        {funders.map((f) => {
-          const p = placed.pos.get(`f:${f.address}`);
-          if (!p) return null;
-          const id = `f:${f.address}`;
-          return (
-            <g key={id} className="smm-fnode" style={{ transform: `translate(${p.x}px, ${p.y}px)` }}
-               data-dim={lit && !lit.has(id) ? "" : undefined}
-               onMouseEnter={() => setFocus(id)}>
-              <title>{`Shared funder ${short(f.address, 4, 4)} — funded ${f.wallets.length} of these wallets${f.fan_out ? ` (at least ${f.fan_out} stored wallets in all)` : ""}. Its stored kind is a wallet; shared funding is not common ownership.`}</title>
-              <rect x={-7} y={-7} width={14} height={14} rx={2.5} transform="rotate(45)" />
-            </g>
-          );
-        })}
+           role="img" aria-label={`Bubble map of ${shown.length} wallets in this token`}>
         {shown.map((w, k) => {
           const p = placed.pos.get(w.wallet);
           const r = placed.r.get(w.wallet) ?? 12;
@@ -536,7 +470,6 @@ function Legend({ d }: { d: MapPayload }) {
       <li><i className="lg-ring" />Holding{has(["trimmed"]) ? " · a gap in the ring = share sold" : ""}</li>
       {d.wallets.some(unseen) && <li><i className="lg-ring dotted" />Exits not visible</li>}
       {has(OUT) && <li><i className="lg-ring dashed" />Out</li>}
-      {d.funders.some((f) => f.counted) && <li><i className="lg-funder" />Shared funder (a wallet)</li>}
       {d.wallets.some((w) => w.new) && <li><i className="lg-ping" />Bought in the last day</li>}
       <li>
         Size = position value now, else its cost{d.wallets.some((w) => w.size_basis === "at the scan") ? ", else the scan's value" : ""}
@@ -572,22 +505,9 @@ function Row({ w, d, focus, setFocus }: {
 }
 
 function Foot({ d }: { d: MapPayload }) {
-  const notCounted = d.funders.filter((f) => !f.counted);
-  const byWords = new Map<string, number>();
-  for (const f of notCounted) byWords.set(f.words, (byWords.get(f.words) ?? 0) + 1);
   const ck = d.checked;
   return (
     <footer className="smm-foot">
-      {notCounted.length > 0 && (
-        <p className="smm-foot-line">
-          <b>{num(notCounted.length)} shared funder{notCounted.length === 1 ? "" : "s"} not drawn:</b>{" "}
-          {[...byWords.entries()].map(([words, n]) => `${n} ${words.replace(/^linked through /, "").replace(/ -- not counted$/, "")}`).join("; ")}
-          {" "}— only a funder stored as a wallet links anybody.
-        </p>
-      )}
-      {d.funding_cut && (
-        <p className="smm-foot-line">The funding record was read in part: links shown are at least these.</p>
-      )}
       <p className="smm-foot-line muted">
         Checked {num(ck.traders)}{ck.traders_more ? ` newest (of more)` : ""} wallet{ck.traders === 1 ? "" : "s"} that traded it
         {ck.holders !== null ? ` and the newest holder scan's ${num(ck.holders)} holder${ck.holders === 1 ? "" : "s"}${ck.scan_at ? ` (${ago(ck.scan_at)} ago)` : ""}` : ""}

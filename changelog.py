@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.574",
+        "headline": "Funding links and token transfers are gone, and the space they took is freed",
+        "changed": [
+            "RayTrack no longer records token transfers (tokens moved out, airdrops, mints) or funding links (who sent a wallet its money, shared funders, funding clusters). The five database tables that held them are deleted when the bot starts. They were about 7.7 GB of a 17 GB store, and the volume had filled up.",
+            "Gone with them: the Moved out, Airdrop and Mint alerts and their settings; the Funded row on big-buy cards; the Inflows and Funding sections and the Shared funders panel on wallet pages; the funder lines on the token map; funding links between wallets on the Operators page; and the Not a trader class in Wallet Cleanup.",
+            "Wallets are now linked only by the same deployer, buying together within seconds, and trading the same tokens. A token a wallet sent away now shows as still held on its wallet page.",
+            "/scan's bundle check and /toptraders' sent-away check still read the transaction they are looking at, and store nothing.",
+        ],
+    },
+    {
         "version": "2026.09.25.573",
         "headline": "No more 4-minute freeze after a release",
         "changed": [

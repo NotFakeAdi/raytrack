@@ -11,11 +11,7 @@ of six states describes the pair. A dashboard can show RayTrack, Nansen, the
 difference and the two timestamps; a person decides what it means.
 
 §19 is the sharp case, and it has two halves. RayTrack's canonical claim
-that an ADDRESS is a service is the funding allowlist. `funding_edges.
-is_exchange` is a different thing entirely -- an EDGE property meaning the
-money came FROM a service -- and `repo.service_flags` was fixed once already
-because one writer stamped it when either end matched, recording a wallet
-cashing OUT to Binance as a wallet funded BY Binance.
+that an ADDRESS is a service is the allowlist (`audit/known_services`).
 
 So this module compares Nansen's label against the allowlist, records the
 difference, and does not touch the edge flag at all. A label describes what
@@ -223,12 +219,8 @@ def wallet(chain: str, address: str, *, now: int | None = None) -> dict:
         "asks": FIELDS["wallet_identity"]["asks"]}
 
     # THE §19 CASE. RayTrack's canonical service claim is the allowlist,
-    # which is about the ADDRESS. `funding_edges.is_exchange` is a
-    # DIFFERENT and directional thing -- it means the money came FROM a
-    # service -- and nothing here reads or writes it. A Nansen label
-    # cannot set either one: a label describes what an address is, and the
-    # edge flag describes where money went, and merging them is the exact
-    # conflation `repo.service_flags` was fixed to stop.
+    # which is about the ADDRESS. A Nansen label cannot set it: the two are
+    # compared and a disagreement is shown, never merged.
     svc = compare_claims(
         ("service" if rt_service else "ordinary") if rt_service_known
         else None,

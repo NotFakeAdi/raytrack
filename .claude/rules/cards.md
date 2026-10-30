@@ -67,10 +67,13 @@ records why anything was suppressed. `/list` and `/top` are admin-only.
 
 `audit/coordination.py` is pure and reads scan holders only. VERIFIED is
 always 0 with `verified_why` (no bundle-proof source is read); BUNDLE-LIKE
-needs a shared non-service funder in the slot window; a bare same-slot group
-is COORDINATED ACTIVITY; a funding cluster from one scan is at most POSSIBLE
-CLUSTER. The service list is `audit/known_services.py` -- `intel/funding.py`
-imports it; never add a second list, and never add an address from volume.
+needs a shared non-service funder in the slot window (read live by the
+scan, never stored); a bare same-slot group is COORDINATED ACTIVITY; a
+funding cluster from one scan is at most POSSIBLE CLUSTER. The live
+coordinated-buy card (`intel/coordination_live.py`) is COORDINATED only:
+it has no funding evidence since the funding tables went (2026-10-30). The
+service list is `audit/known_services.py`; never add a second list, and
+never add an address from volume.
 
 ### The card format (`.181`)
 
@@ -122,9 +125,9 @@ refusals in red. A new card goes in the registry or it has not shipped.
 
 **TRACKED TRADE CARDS (owner 2026-10-14, "this alerting is bad, and I cant'
 understand when I look at it ... take reference from second image").** A
-tracked single wallet's own trade -- `alerts.buy_card` / `sell_card` /
-`transfer_card`, live and caught up -- is `cardkit.trade_card`, NOT the v3
-panel: line 1 `{🟢|🔴|📤} <b>{BUY|BUY MORE|SELL n%|SOLD ALL|MOVED OUT n%}</b>
+tracked single wallet's own trade -- `alerts.buy_card` / `sell_card`,
+live and caught up -- is `cardkit.trade_card`, NOT the v3
+panel: line 1 `{🟢|🔴} <b>{BUY|BUY MORE|SELL n%|SOLD ALL}</b>
 {ticker}[ on {venue}]`, `👤 {wallet link}[ · ONE quality word]`, a SENTENCE
 ("… swapped 2.98 SOL ($318) for 23.3M $X @ $0.0000136"), ✊/💸/📊 lines, then
 `💊 $X | DS | GMGN | PH | BE | Tx`, `<code>CA</code>`, `Wallet <code>{full
@@ -214,9 +217,8 @@ trades only, so it never makes a waking alone -- `alerts._waking` needs the
 STORED verdict DORMANT and a recorded silence that agrees (a stale DORMANT
 led "Silent 12m"); a LIMITed read is a floor ("last 20 tracked buys",
 "woke at least 3x"); no verdict row is "not assessed yet"; the 🧭 reason
-drops what the box shows (`_box_facts` -> `potential(shown=)`); a floor has no avg entry either;
-`received_card` carries the Wallet `<code>` line too. The watch cards are
-tiered too (below).
+drops what the box shows (`_box_facts` -> `potential(shown=)`); a floor has no avg entry either.
+The watch cards are tiered too (below).
 
 WATCH cards at those sizes: `render.watch_tier` (size_tier over `buyUsd`,
 a dormant FIRST buy lifted; a top-up never, it carries no gap) is read by

@@ -24,8 +24,8 @@ export interface TrackAlertKind {
   key: string;
   label: string;
   what: string;
-  /** null for a bar-free follow-up (price multiples, tokens moved out):
-   *  it fires on what happened, not on a dollar size, so it has no bar. */
+  /** null for a bar-free follow-up (price multiples): it fires on what
+   *  happened, not on a dollar size, so it has no bar. */
   usd_key: string | null;
 }
 
@@ -54,9 +54,6 @@ export interface TrackVocab {
     unpriced: string;
     /** The dust floor no ticked box goes under (the server's words). */
     dust?: string;
-    /** How an airdrop or a mint is valued (a stored price, not proceeds). */
-    inbound_price?: string;
-    airdrop_recipients?: number;
   };
 }
 

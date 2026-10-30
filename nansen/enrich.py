@@ -97,9 +97,7 @@ def _raytrack_knows_wallet(chain: str, address: str) -> dict:
         "LIMIT 1", ((chain or "").lower(), addr)) or {}
     label = (row.get("label") or "").strip()
     # The canonical service test is the allowlist, which is an ADDRESS-level
-    # claim. `funding_edges.is_exchange` is a different thing -- an edge
-    # property meaning the money came FROM a service -- and is never read
-    # or written here.
+    # claim.
     try:
         from audit.known_services import is_known_funding_service as known
         service = bool(known(chain, addr))

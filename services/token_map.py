@@ -2,8 +2,8 @@
 
 The owner (2026-10-21, the next-level plan he approved with "do it all"):
 "a SMART-MONEY MAP on the token page: which good / tracked / dormant wallets
-hold it, entry vs now, still holding or trimming, and a bubble map of
-wallets linked by a shared funder".
+hold it, entry vs now, still holding or trimming" (its funder links were
+removed with the funding tables, owner 2026-10-30).
 
 ONE build per (chain, token), from what the store already holds -- no
 provider, nothing queued, nothing written:
@@ -17,12 +17,6 @@ provider, nothing queued, nothing written:
            (`wallet_ledger.ledger` with this token's trades prefetched, the
            same pattern `tracked_outcomes._rebuild` uses: its arithmetic is
            per token, so the figures are the wallet page's own)
-  links    a shared funder from `funding_edges`, drawn ONLY when its STORED
-           kind is WALLET (`intel.funder_kind.stored`: the alert path's
-           read, never a classification here). Exchanges, programs,
-           distributors and crowds never link anybody; an unclassified
-           funder links nobody either. A shared funder is never a claim of
-           common ownership -- the words say "shared funder".
 
 Never a claim the data does not support:
   * a bag is "holding" only where the WALLET PAGE calls it held
@@ -70,8 +64,6 @@ BOOK_TRADES_MAX = 2000
 #: Distinct traders of the token read to match the tracking lists against
 #: (ONE read, whatever the size of the lists). A cut is said.
 TRACKED_MATCH_MAX = 20000
-#: Funding rows read per batch of wallets. A cut is said ("at least").
-FUNDING_ROWS_MAX = 4000
 #: A bag is NEW on the map when its first buy is this recent.
 NEW_S = 24 * 3600
 CACHE_TTL_S = 90
@@ -107,10 +99,7 @@ BASIS = ("Positions come from RayTrack's ledger: every trade of a tracked "
          "with a current balance read (valued on what that read holds). "
          "Entry is the cost-weighted average; 'x since entry' is the "
          "newest stored price over it. A P&L with an unpriced sale is "
-         "'priced sells only' and is left out of the total. Links: a "
-         "funder is drawn only when its stored kind is a wallet; "
-         "exchanges, programs and distributors never link, and a shared "
-         "funder is not common ownership.")
+         "'priced sells only' and is left out of the total.")
 
 
 # ------------------------------------------------------------ the cache --
@@ -270,8 +259,8 @@ def _books(chain: str, token: str, wallets: list,
     The ledger is handed only this token's trades -- at most
     `BOOK_TRADES_MAX` per wallet, oldest first (a window over
     `ix_trades_token`, one read per 100 wallets: the read is bounded by the
-    token, never by a bot's ten thousand swaps) -- this token's transfers
-    out (one read, `token=`), the token's stored market, and each wallet's
+    token, never by a bot's ten thousand swaps) -- the token's stored
+    market, and each wallet's
     current balance read (`held`, exactly as `wallet_terminal.book_for`
     reconciles the wallet page's book): its arithmetic is per token, so the
     book is the one the wallet page shows for this token."""
@@ -297,17 +286,11 @@ def _books(chain: str, token: str, wallets: list,
             rows.append(r)
     market = WL.market_map(chain, [token]) or {}
     syms = WL.symbols(chain, [token]) or {}
-    sent = WL.transfers_out(chain, [w for w in wallets if trades.get(w)],
-                            token=token)
     pre = {"trades": trades, "truncated": {w: w in cut for w in wallets},
            "truncated_after_ts": {w: (trades[w][-1]["ts"]
                                       if w in cut and trades[w] else None)
                                   for w in wallets},
-           "market": market, "symbols": syms,
-           # A failed transfer read is not "no transfers": the ledger is
-           # handed None and marks the book (`transfers_read`), and the map
-           # says so in `unread`.
-           "transfers": sent}
+           "market": market, "symbols": syms}
     books = {}
     for w in wallets:
         if not trades.get(w):
@@ -317,8 +300,7 @@ def _books(chain: str, token: str, wallets: list,
         b = (book.get("books") or {}).get(token)
         if b:
             books[w] = b
-    meta = {"market": market.get(token) or {}, "symbol": syms.get(token),
-            "transfers_read": sent is not None}
+    meta = {"market": market.get(token) or {}, "symbol": syms.get(token)}
     return books, meta, cut
 
 
@@ -335,54 +317,6 @@ def _coverage(chain: str, wallets: list, books: dict) -> dict | None:
     except Exception as e:                                   # noqa: BLE001
         print("[token map coverage]", type(e).__name__, str(e)[:100])
         return None
-
-
-def _funders(chain: str, wallets: list) -> tuple[list, bool, bool]:
-    """Shared funders among `wallets`: [{address, kind, counted, words, why,
-    fan_out, wallets}], whether a read was cut, and whether it failed.
-    Only funders reaching two or more of these wallets; kinds from the
-    STORE (`funder_kind.stored`), never classified here."""
-    from intel import funder_kind as FK
-    by_src: dict = {}
-    cut = False
-    try:
-        for part in _batches(wallets):
-            marks = ",".join("?" for _ in part)
-            rows = engine.query(
-                f"SELECT DISTINCT src, dst FROM funding_edges WHERE chain=? "
-                f"AND dst IN ({marks}) LIMIT ?",
-                (chain, *part, FUNDING_ROWS_MAX)) or []
-            cut = cut or len(rows) >= FUNDING_ROWS_MAX
-            for r in rows:
-                by_src.setdefault(r["src"], set()).add(r["dst"])
-    except Exception as e:                                   # noqa: BLE001
-        print("[token map funding]", type(e).__name__, str(e)[:100])
-        return [], False, True
-    shared = {s: d for s, d in by_src.items() if len(d) >= 2}
-    if not shared:
-        return [], cut, False
-    try:
-        kinds = FK.stored(chain, list(shared))
-    except Exception as e:                                   # noqa: BLE001
-        print("[token map kinds]", type(e).__name__, str(e)[:100])
-        return [], cut, True
-    out = []
-    for src, dsts in shared.items():
-        v = kinds.get(norm_address(chain, src)) or {}
-        kind = v.get("kind")
-        counted = kind == FK.WALLET
-        out.append({
-            "address": src, "kind": kind, "counted": counted,
-            "words": ("a shared funder (a wallet)" if counted
-                      else FK.not_counted(kind)),
-            "why": v.get("why") or None,
-            # Stored edges cover tracked and backfilled wallets only, so a
-            # fan-out is a floor: "at least N stored wallets".
-            "fan_out": v.get("fan_out"),
-            "wallets": sorted(dsts)})
-    out.sort(key=lambda f: (not f["counted"], -len(f["wallets"]),
-                            f["address"]))
-    return out, cut, False
 
 
 def _f(v) -> float | None:
@@ -709,10 +643,7 @@ def build(chain: str, token: str, *, now: int | None = None) -> dict:
         unread.append("the balance reads")
         ports = {}
     books, meta, cut = (_books(chain, token, booked, ports) if booked else
-                        ({}, {"market": {}, "symbol": None,
-                              "transfers_read": True}, set()))
-    if not meta.get("transfers_read"):
-        unread.append("tokens sent out (a bag sent away may read as held)")
+                        ({}, {"market": {}, "symbol": None}, set()))
     cov = _coverage(chain, [w for w in booked if w in books], books)
     cov_read = cov is not None
     if not cov_read:
@@ -734,17 +665,6 @@ def build(chain: str, token: str, *, now: int | None = None) -> dict:
     rows.sort(key=lambda r: (-(r["size_usd"] or 0), -(r["last_ts"] or 0)))
     shown = rows[:MAP_MAX]
 
-    funders, funding_cut, funding_failed = _funders(
-        chain, [r["wallet"] for r in shown]) if len(shown) >= 2 else ([], False, False)
-    if funding_failed:
-        unread.append("the funding record")
-    linked: dict = {}
-    for f in funders:
-        if f["counted"]:
-            for w in f["wallets"]:
-                linked.setdefault(w, []).append(f["address"])
-    for r in shown:
-        r["funders"] = linked.get(r["wallet"], [])
 
     m = meta.get("market") or {}
     counts = {c: sum(1 for r in rows if c in r["cats"]) for c in CATS}
@@ -764,8 +684,6 @@ def build(chain: str, token: str, *, now: int | None = None) -> dict:
         "wallets": shown,
         "not_drawn": max(0, len(rows) - len(shown)),
         "not_booked": max(0, found - len(booked)),
-        "funders": funders,
-        "funding_cut": funding_cut,
         "counts": counts,
         "figures": figures(rows),
         "checked": {"traders": len(traders), "traders_more": more,

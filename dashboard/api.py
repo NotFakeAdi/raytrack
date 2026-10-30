@@ -1034,7 +1034,7 @@ def wallet_intelligence_activity(chain: str, address: str,
                                  limit: int = Query(60, ge=1, le=500),
                                  offset: int = Query(0, ge=0),
                                  authorization: str | None = Header(default=None)):
-    """Trades, transfers, funding and alerts on one clock."""
+    """Trades and alerts on one clock."""
     _auth(authorization)
     want = [k.strip().upper() for k in (kinds or "").split(",") if k.strip()]
     bad = [k for k in want if k not in wallet_terminal.ACTIVITY_KINDS]
@@ -2225,36 +2225,17 @@ def intel_health(authorization: str | None = Header(default=None)):
     return wallet_intel.health()
 
 
-# The Data Foundation page and the two forced repairs. They lived in
-# `dashboard/patterns_api.py` (`/patterns/foundation`, `/patterns/repair/*`)
-# and were MOVED, not deleted, when the pattern layer was retired: the graph
-# and the funding flags belong to wallet intelligence, which still runs.
+# The Data Foundation page. It lived in `dashboard/patterns_api.py`
+# (`/patterns/foundation`) and was MOVED, not deleted, when the pattern layer
+# was retired: the graph belongs to wallet intelligence, which still runs.
+# Its two forced repairs (funding flags, funding relationships) went with the
+# funding tables (owner, 2026-10-30).
 @router.get("/intel/foundation")
 def intel_foundation(days: int = Query(90, ge=1, le=365),
                      authorization: str | None = Header(default=None)):
     """Whether the data underneath wallet intelligence can be trusted."""
     _auth(authorization)
     return {"ok": True, **wallet_intel.foundation(days)}
-
-
-@router.post("/intel/repair/funding-flags")
-def intel_repair_funding_flags(batches: int = Query(4, ge=1, le=40),
-                               size: int = Query(500, ge=50, le=2000),
-                               authorization: str | None = Header(default=None)):
-    """Recompute stored funding-edge service flags. Bounded and idempotent."""
-    _auth(authorization)
-    return {"ok": True, **wallet_intel.repair_funding_flags(batches, size)}
-
-
-@router.post("/intel/repair/relationships")
-def intel_repair_relationships(full: bool = Query(False),
-                               authorization: str | None = Header(default=None)):
-    """Derive shared-funder relationships. `full=true` rebuilds from zero,
-    which is what to use after the flag repair changed which edges count."""
-    _auth(authorization)
-    pairs = wallet_intel.derive_funding_relationships(full=bool(full))
-    return {"ok": True, "pairs": pairs, "full": bool(full),
-            "graph": wallet_intel.graph_health()}
 
 
 # Operators, discovery effectiveness and the population cleanup (spec 26,
@@ -2807,7 +2788,7 @@ def intel_wallet_capture(chain: str, address: str, window: str = "all",
 @router.get("/intel/wallets/{chain}/{address}/origin")
 def intel_wallet_origin(chain: str, address: str,
                         authorization: str | None = Header(default=None)):
-    """First trade, first token, first funder -- and how sure we are."""
+    """First trade, first token -- and how sure we are."""
     _auth(authorization)
     return wallet_perf.origin(chain, address)
 

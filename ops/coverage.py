@@ -42,7 +42,7 @@ UNSUPPORTED = "UNSUPPORTED"
 FRESH_S = {
     "scans": 86400,
     "trades": 21600, "alerts": 86400,
-    "wallets": 86400, "funding": 172800, "relationships": 172800,
+    "wallets": 86400, "relationships": 172800,
     "performance": 172800, "clusters": 172800, "behaviour": 172800,
 }
 
@@ -196,8 +196,6 @@ def by_area(now: int | None = None) -> dict:
     return {
         "wallet_cohorts": _state(
             "wallets", _latest("wallet_features", "computed_at"), now=now),
-        "funding": _state("funding", _latest("funding_edges", "ts"),
-                          now=now),
         "relationships": _state("relationships",
                                 _latest("wallet_relationships",
                                         "updated_at"), now=now),

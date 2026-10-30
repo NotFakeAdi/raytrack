@@ -205,8 +205,6 @@ CONVICTION = "CONVICTION"
 BUNDLE_LIKE = "BUNDLE_LIKE"
 VERIFIED_BUNDLE = "VERIFIED_BUNDLE"
 
-FUNDING_LINEAGE = "FUNDING_LINEAGE"
-
 ALPHA_CANDIDATE = "ALPHA_CANDIDATE"
 SMART_MONEY_LIKE = "SMART_MONEY_LIKE_ACTIVITY"
 
@@ -284,7 +282,6 @@ QA_FAILED = "QA_FAILED"
 # make the operator configure 20 individual variables").
 WALLET = "WALLET"
 CLUSTER = "CLUSTER"
-FUNDING = "FUNDING"
 MARKET = "TOKEN_MARKET"
 INTELLIGENCE = "INTELLIGENCE"
 SYSTEM = "SYSTEM"
@@ -296,14 +293,13 @@ QA = "QA"
 #: configure anything in -- "a checkbox that cannot fire must not exist",
 #: one level up. AUTONOMOUS and LEARNING went the same way with their
 #: subsystems.
-FAMILIES = (WALLET, CLUSTER, FUNDING, MARKET, INTELLIGENCE,
+FAMILIES = (WALLET, CLUSTER, MARKET, INTELLIGENCE,
             SYSTEM, SELF_HEAL, QA)
 
 FAMILY_OF = {
     WHALE_BUY: WALLET, FRESHIE_BUY: WALLET, DORMANT_REENTRY: WALLET,
     LARGE_SELL: WALLET, CONVICTION: WALLET,
     BUNDLE_LIKE: CLUSTER, VERIFIED_BUNDLE: CLUSTER,
-    FUNDING_LINEAGE: FUNDING,
     ALPHA_CANDIDATE: INTELLIGENCE, SMART_MONEY_LIKE: INTELLIGENCE,
     # Wallet-first. The buy categories are WALLET because that is the
     # family an operator already routes wallet activity with; the discovery
@@ -331,7 +327,7 @@ CATEGORIES = tuple(FAMILY_OF)
 
 FAMILY_LABEL = {
     WALLET: "Wallet", CLUSTER: "Clusters",
-    FUNDING: "Funding", MARKET: "Token & market",
+    MARKET: "Token & market",
     INTELLIGENCE: "Intelligence",
     SYSTEM: "System", SELF_HEAL: "Self-heal",
     QA: "Dashboard QA",
@@ -390,7 +386,6 @@ DEFAULT_PRIORITY = {
     # warning the owner asked for by name (section 45).
     TRACKED_DISTRIBUTION: P1,
     BUNDLE_LIKE: P2, VERIFIED_BUNDLE: P1,
-    FUNDING_LINEAGE: P2,
     # P2, not P1. A sustained volume move is worth knowing and is not
     # worth interrupting somebody for -- §15's "signal, not spam" applied
     # to the one category most able to fire often.
@@ -460,8 +455,7 @@ PRESETS = {
     "INTELLIGENCE": {
         "label": "Intelligence",
         "why": "what the system concluded, not every event it saw",
-        "families": {INTELLIGENCE: IMMEDIATE,
-                     FUNDING: DIGEST, CLUSTER: DIGEST},
+        "families": {INTELLIGENCE: IMMEDIATE, CLUSTER: DIGEST},
     },
     "OPS": {
         "label": "System & ops",

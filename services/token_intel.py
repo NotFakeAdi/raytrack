@@ -37,22 +37,16 @@ EARLY_UNTIL = 3600          # the buckets that count as "early" for recurrence
 # --------------------------------------------------------------- crowds --
 #
 # Section 26. "5 wallets bought this" read as five independent opinions when
-# three of them shared a private funder -- one operator with three keys
-# presented as agreement. `services/operators` groups such wallets off the
+# three of them were one operator with three keys, presented as agreement. `services/operators` groups such wallets off the
 # alert path; every crowd count here counts a linked group ONCE and prints
 # both numbers, because hiding the raw count would be its own distortion.
 #
-# Evidence words only: "3 share a funder" is a stored fact, "3 are one
-# person" would be an accusation the evidence cannot carry. An exchange
-# funder links nobody (`operators._funder_evidence` refuses it), so two
-# Binance-funded wallets stay two.
+# Evidence words only: "3 share a deployer" is a stored fact, "3 are one
+# person" would be an accusation the evidence cannot carry.
 
-#: How each evidence kind reads beside a count ("3 share a funder"). First
+#: How each evidence kind reads beside a count ("3 share a deployer"). First
 #: match wins, strongest-reading first; a kind with no entry reads "are linked".
-_LINK_WORDS = (("shared_funder", "share a funder"),
-               ("recurring_funding", "are linked by repeated funding"),
-               ("funding_cluster", "share a funding cluster"),
-               ("same_deployer", "share a deployer"),
+_LINK_WORDS = (("same_deployer", "share a deployer"),
                ("coordinated_buys", "repeatedly buy together"),
                ("co_trading", "repeatedly buy together"))
 
@@ -118,7 +112,7 @@ def independent_within(chain: str, subset: list, c: dict) -> int:
 
 
 def crowd_words(c: dict, noun: str = "wallet", *, bold: bool = False) -> str:
-    """'5 wallets (3 independent — 3 share a funder)', or just '5 wallets'
+    """'5 wallets (3 independent — 3 share a deployer)', or just '5 wallets'
     when nothing in the crowd is linked -- no independence is claimed for
     a crowd the operator pass found nothing on."""
     n, ind = int(c.get("wallets") or 0), int(c.get("independent") or 0)
@@ -244,7 +238,7 @@ def early_cohorts(chain: str, token: str, *, launch_ts: int | None = None) -> di
         "chain=? AND token=?", (chain, addr)) or [])}
     out = []
     early_wallets = []
-    # A cohort of five snipers sharing a funder is one early buyer, not five
+    # A cohort of five snipers linked to one operator is one early buyer, not five
     # (section 26). One read for every first buyer; each bucket counts from it.
     linked = crowd(chain, [r["wallet"] for r in firsts])
     for lo, hi, label in BUCKETS:

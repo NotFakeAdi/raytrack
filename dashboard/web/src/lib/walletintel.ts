@@ -14,7 +14,7 @@
 // never claim a context the store does not hold.
 
 import type { State } from "./ui";
-import type { FunderKind, OperatorGroup, SharedFunders } from "./operators";
+import type { OperatorGroup } from "./operators";
 import type { TrackedAlert, TrackedChip } from "./tracked";
 import type { LifeRecord, WindowRecord } from "../components/WalletSetTable";
 
@@ -27,8 +27,7 @@ export type Horizon = (typeof HORIZONS)[number];
 export const HEADLINE_HORIZONS: Horizon[] = ["30d", "60d"];
 
 export const ACTIVITY_KINDS = [
-  "BUY", "SELL", "TRANSFER", "AIRDROP", "CLAIM", "FUNDING", "BRIDGE",
-  "STAKE", "LP", "MINT", "ALERT", "SIGHTING", "STATUS", "OTHER",
+  "BUY", "SELL", "ALERT", "SIGHTING", "STATUS", "OTHER",
 ] as const;
 
 /** Server-side data states, mapped onto the dashboard's own words. */
@@ -297,10 +296,6 @@ export interface WalletQuality {
                 label: string | null } | null;
     removed_known?: boolean;
   } | null;
-  /** Every shared funder of the wallet with its kind, fan-out and whether it
-   *  is counted (2026-10-14) -- present even when no group was drawn, so a
-   *  refused link is said. null = the reader would not load. */
-  shared_funders?: SharedFunders | null;
 }
 
 /** A median with its sample. `n` 0 means unknown -- the value is null. */
@@ -337,9 +332,8 @@ export interface TradeQuality {
   thresholds: { early_age_sec: number; early_move_x: number; late_mfe_pct: number;
                 timing_min_samples: number; entry_context_tol_sec: number };
   reconstruction: {
-    trades: number | null; transfers_out: number | null;
-    internal_transfers: number | null; transferred_positions: number | null;
-    transfers_read: boolean | null; orphan_exits: number | null;
+    trades: number | null; transferred_positions: number | null;
+    orphan_exits: number | null;
     unbacked_proceeds_usd: number | null; positions_without_cost: number | null;
     note: string;
   };
@@ -648,7 +642,6 @@ export interface Intel {
     portfolio_usd: number | null;
     portfolio_state: string;
     portfolio_read_at: number | null;
-    funder: string | null;
     discovery_count: number | null;
     unique_tokens: number | null;
     observed_capital: number | null;
@@ -750,18 +743,6 @@ export interface Intel {
   activity: { rows: ActivityRow[]; total: number; kinds: string[] };
   freshie: Record<string, unknown> & { applies: boolean; state: string };
   dormant: Record<string, unknown> & { applies: boolean; state: string };
-  inflows: {
-    rows: {
-      ts: number; kind: string; direction: string; token: string;
-      symbol: string | null; amount: number | null;
-      value_at_event_usd: number | null; current_value_usd: number | null;
-      price_state: string; counterparty: string | null; source: string | null;
-      tx_type: string | null; tx_hash: string | null; why: string | null;
-      confidence: string | null; recipients: number | null;
-    }[];
-    summary: Record<string, number | null>;
-    state: string; why?: string; note?: string;
-  };
   /** Parts 24/25: descriptive fingerprint and deviations from its own
    *  baseline. Optional: older API responses have neither. */
   dna?: WalletDNA;
@@ -786,23 +767,6 @@ export interface Intel {
     /** Buy/sell sizes, size bands and scaling (metrics). Optional: older
      *  responses have none. */
     size?: SizeProfile;
-  };
-  funding: {
-    rows: Record<string, unknown>[];
-    counterparties: {
-      wallet: string; direction: string; transfers: number; amount: number;
-      usd: number | null; usd_partial: boolean; first_seen: number;
-      last_seen: number; is_exchange: boolean; assets: string[];
-      labels: { label: string; source: string }[]; relationship: string;
-      /** An inbound counterparty's FUNDER kind -- the decision LINKED
-       *  WALLETS reads (2026-10-14). null for outbound rows or a failed read. */
-      funder_kind?: {
-        kind: FunderKind | null; word: string | null; counted: boolean;
-        fan_out: number | null; why: string | null;
-      } | null;
-    }[];
-    state: string; why?: string; note?: string;
-    first_funding?: Record<string, unknown> | null;
   };
   relationships: {
     rows: { wallet: string; kind: string; score: number; confidence: string;
@@ -961,8 +925,6 @@ export interface WalletDNA {
   concentration: DNALine;
   chains: { chain: string; trades: number }[];
   recent: { trades_7d: number; trades_30d: number };
-  funding: { edges: number; from_exchange: number;
-             first: { src: string; usd: number | null; ts: number } | null };
   launchpads: DNALine;
   note: string;
 }

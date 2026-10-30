@@ -726,7 +726,6 @@ def _form_pair(lifetime: str | None, recent: str | None) -> str | None:
 def follow_verdict(*, quality: str, lifetime: str | None, recent: str | None,
                    evidence: str, confidence: str, flags: list, infra: dict,
                    graded: int, closed: int,
-                   non_trader: str | None = None,
                    evidence_missing: list | None = None) -> dict:
     """FOLLOW / WATCH / DO_NOT_FOLLOW / UNPROVEN, with its basis and why.
 
@@ -765,9 +764,6 @@ def follow_verdict(*, quality: str, lifetime: str | None, recent: str | None,
     if (infra or {}).get("excluded_from_rankings"):
         return out("DO_NOT_FOLLOW", "not_a_trader",
                    [f"not a trader: {infra.get('why') or 'infrastructure'}"])
-    if non_trader and not closed:
-        return out("DO_NOT_FOLLOW", "not_a_trader",
-                   [f"not a trader: {non_trader}"])
     bad = [c for c in DO_NOT_FOLLOW_CONCERNS if c in codes
            and (c != "ONE_HIT" or graded >= CONCERN_MIN_POSITIONS)]
     if bad:
@@ -1173,7 +1169,6 @@ def assess(book: dict, hz: dict, ctx: dict | None = None, *,
         evidence=ev["state"], confidence=conf["state"], flags=flags,
         infra=infra, graded=life.get("graded_positions") or 0,
         closed=life.get("closed_positions") or 0,
-        non_trader=None if trades else ctx.get("non_trader"),
         evidence_missing=ev.get("why_not"))
 
     return {

@@ -87,9 +87,8 @@ DROPPED_TABLES = (
     # than journalling millions of rows, which is the only deletion a store
     # this close to full can complete.
     #
-    # `pattern_cursors` is NOT here and must never be: it holds the live
-    # `relations:funding` and `funding:flags` cursors (`data/cursors.py`),
-    # and dropping it would rebuild the relationship graph from zero.
+    # `pattern_cursors` is NOT here and must never be: it holds live job
+    # cursors (`data/cursors.py`).
     #
     # docs/ARCHIVE_AUTONOMOUS_AND_LEARNING.md keeps the architecture and
     # the measured lessons. Child rows first, as above; the two biggest
@@ -142,6 +141,19 @@ DROPPED_TABLES = (
     "swaps",
     "scans",
     "watchlists",
+
+    # TOKEN TRANSFERS AND FUNDING LINKS, removed entire (owner,
+    # 2026-10-30, the 30 GB volume full: "remove funding links and token
+    # transfers completely from raytrack. No trace found."). With them go
+    # the tables built only from them: what kind each funder was, and the
+    # funding-cluster groups. ~7.7 GB of the 17.4 GB store, most of it
+    # indexes. Funding-kind rows of `wallet_relationships` are deleted by
+    # `retention.purge_funding_relationships`.
+    "token_transfers",
+    "funding_edges",
+    "funder_kinds",
+    "cluster_members",
+    "wallet_clusters",
 )
 
 
@@ -151,17 +163,14 @@ DROPPED_TABLES = (
 # every lookup and every ordering the narrow one could serve from the wide
 # one -- the leading columns are identical -- so the narrow index is a
 # second copy of the same keys, paid for on disk and written again on
-# every INSERT. These two were not replaced when their `_ts` versions were
+# every INSERT. A narrow one is not replaced when its wider version is
 # added, because `CREATE INDEX IF NOT EXISTS` adds and never removes: the
-# old pair simply stayed. On `funding_edges` that is 223,185 rows indexed
-# twice over for nothing.
+# old one simply stays.
 #
 # Dropping an index is the safest schema change there is. No row is
 # touched, every query still has a plan, and the worst case is a query
 # reading a slightly wider key.
 DROPPED_INDEXES = (
-    "ix_funding_dst",           # superseded by ix_funding_dst_ts
-    "ix_funding_src",           # superseded by ix_funding_src_ts
     "ix_alertwallets_wallet",   # superseded by ix_alertwallets_wallet_id
 )
 
@@ -209,7 +218,6 @@ CREATE TABLE IF NOT EXISTS wallets (
   worth_usd      REAL_,
   worth_kind     TEXT_,
   position_count INT_,
-  funder         TEXT_,
   first_seen     INT_ NOT NULL,
   last_seen      INT_ NOT NULL,
   UNIQUE (chain, address)
@@ -262,21 +270,6 @@ CREATE TABLE IF NOT EXISTS transactions (
   fee          REAL_,
   source       TEXT_,
   UNIQUE (chain, tx_hash)
-)"""
-
-TABLES["token_transfers"] = """
-CREATE TABLE IF NOT EXISTS token_transfers (
-  id           PK_,
-  chain        TEXT_ NOT NULL,
-  tx_hash      TEXT_ NOT NULL,
-  log_index    INT_ NOT NULL DEFAULT -1,
-  token        TEXT_ NOT NULL,
-  from_address TEXT_,
-  to_address   TEXT_,
-  amount       TEXT_,
-  amount_ui    REAL_,
-  ts           INT_,
-  UNIQUE (chain, tx_hash, log_index, token, from_address, to_address)
 )"""
 
 # A trade is the interpreted form of a swap: which side of it a wallet was on,
@@ -863,8 +856,7 @@ CREATE TABLE IF NOT EXISTS wallet_forward_stats (
 #
 # `message_id` is what a follow-up replies to (a sell, a take-profit, a 2x);
 # `reply_to` is the card THIS one answered. `kind` is the card's own name
-# (buy, add, sell, take_profit, trim, exit, transfer_out, multiple,
-# confluence, ...); `categories` the alert categories that fired for it.
+# (buy, add, sell, take_profit, trim, exit, multiple, confluence, ...); `categories` the alert categories that fired for it.
 # Every key column NOT NULL: a NULL in a unique key turns the dedup off.
 TABLES["tracked_alerts"] = """
 CREATE TABLE IF NOT EXISTS tracked_alerts (
@@ -1203,73 +1195,13 @@ CREATE TABLE IF NOT EXISTS prices (
   PRIMARY KEY (chain, token, ts, source)
 )"""
 
-# Who paid for whom. One row per funding hop, with the evidence attached.
-#
-# confidence matters here more than anywhere: a native transfer straight from
-# A to B is a fact, and "these two were funded by the same exchange hot wallet"
-# is not evidence of anything at all -- exchanges fund millions of wallets.
-# is_exchange marks the funder so the relationship code can refuse to draw a
-# conclusion from it.
-TABLES["funding_edges"] = """
-CREATE TABLE IF NOT EXISTS funding_edges (
-  id          PK_,
-  chain       TEXT_ NOT NULL,
-  src         TEXT_ NOT NULL,
-  dst         TEXT_ NOT NULL,
-  asset       TEXT_,
-  amount      REAL_,
-  usd         REAL_,
-  tx_hash     TEXT_,
-  ts          INT_,
-  confidence  TEXT_ NOT NULL DEFAULT 'high',
-  -- THE SOURCE is a named service, and nothing else. Not "the transaction
-  -- touched an exchange", not "the recipient is one" -- `data/repo.py` used
-  -- to stamp it when either end matched, which recorded a wallet cashing OUT
-  -- to Binance as a wallet funded BY Binance, and every reader dropped that
-  -- real edge as service noise.
-  is_exchange BOOL_ NOT NULL DEFAULT 0,
-  -- The recipient fact, kept rather than conflated. A wallet sending money
-  -- TO an exchange is cashing out, which is worth knowing; it is simply not
-  -- the same claim as the column above. NULL means the row predates the
-  -- split and has not been reconciled, which is distinct from a measured 0.
-  dst_is_service BOOL_,
-  -- When the two flags above were last computed. A flag derived from an
-  -- allowlist is only as current as the list was when it was stamped, and
-  -- adding an address later does not rewrite old rows -- so this is how a
-  -- reader tells a fresh verdict from one taken before the list grew.
-  flags_at    INT_,
-  UNIQUE (chain, src, dst, tx_hash)
-)"""
-
-# What KIND of address each funder is (`intel/funder_kind.py`): WALLET,
-# DISTRIBUTOR, EXCHANGE, PROGRAM, CROWD or UNREAD, as the worker's passes
-# last classified it (`funder_kind.Memo`; `data/repo.py` writes). Only a
-# WALLET links wallets. The escalated alert path (`intel.connections`) READS
-# this row beside the live fan-out and never classifies: classifying there
-# doubled its round trips (the 2026-10-14 review measured 24 against 12). A
-# row from an older `rule_version` is "not classified yet", never trusted.
-# `fan_out` is the floor it was classified at. One row per funder, so it is
-# bounded by the funder population.
-TABLES["funder_kinds"] = """
-CREATE TABLE IF NOT EXISTS funder_kinds (
-  chain        TEXT_ NOT NULL,
-  address      TEXT_ NOT NULL,
-  kind         TEXT_ NOT NULL,
-  rule         TEXT_,
-  fan_out      INT_,
-  why          TEXT_,
-  rule_version INT_ NOT NULL,
-  computed_at  INT_ NOT NULL,
-  PRIMARY KEY (chain, address)
-)"""
-
 # A relationship between two wallets, always with the reason that produced it.
 #
 # Stored as an ordered pair (a < b) so one relationship is one row rather than
-# two that can disagree. `kind` is the mechanism -- shared_funder, co_trading,
-# same_deployer -- and several kinds between the same pair are several rows,
-# because the strength of "funded by the same wallet AND traded the same three
-# tokens within a minute" is the combination, and flattening it to one score
+# two that can disagree. `kind` is the mechanism -- co_trading, same_deployer
+# -- and several kinds between the same pair are several rows, because the
+# strength of "same deployer AND traded the same three tokens within a
+# minute" is the combination, and flattening it to one score
 # loses the ability to say why.
 TABLES["wallet_relationships"] = """
 CREATE TABLE IF NOT EXISTS wallet_relationships (
@@ -1371,28 +1303,6 @@ CREATE TABLE IF NOT EXISTS wallet_cleanup_runs (
   applied       JSON_,
   derivation_version INT_ NOT NULL,
   error         TEXT_
-)"""
-
-TABLES["wallet_clusters"] = """
-CREATE TABLE IF NOT EXISTS wallet_clusters (
-  id         PK_,
-  chain      TEXT_ NOT NULL,
-  kind       TEXT_ NOT NULL,
-  score      REAL_,
-  confidence TEXT_ NOT NULL DEFAULT 'low',
-  evidence   JSON_,
-  size       INT_ NOT NULL DEFAULT 0,
-  created_at INT_ NOT NULL,
-  updated_at INT_ NOT NULL
-)"""
-
-TABLES["cluster_members"] = """
-CREATE TABLE IF NOT EXISTS cluster_members (
-  cluster_id INT_ NOT NULL,
-  chain      TEXT_ NOT NULL,
-  wallet     TEXT_ NOT NULL,
-  role       TEXT_,
-  PRIMARY KEY (cluster_id, chain, wallet)
 )"""
 
 # The canonical profile, cached whole.
@@ -1604,7 +1514,7 @@ CREATE TABLE IF NOT EXISTS daily_reports (
 # page starts and `newest_ref` is the newest transaction already read, so a
 # re-run fetches what is new and then continues backwards, never repeating a
 # page it already paid for. The writes it makes are idempotent on their own
-# keys (trades, token_transfers, funding_edges), which is what makes a crash
+# keys (trades), which is what makes a crash
 # mid-page safe to simply run again.
 #
 # `reached_start` is the difference between "we read ALL of this wallet's
@@ -1630,8 +1540,6 @@ CREATE TABLE IF NOT EXISTS wallet_backfills (
   pages          INT_ NOT NULL DEFAULT 0,
   tx_seen        INT_ NOT NULL DEFAULT 0,
   trades_new     INT_ NOT NULL DEFAULT 0,
-  transfers_new  INT_ NOT NULL DEFAULT 0,
-  funding_new    INT_ NOT NULL DEFAULT 0,
   oldest_ts      INT_,
   newest_ts      INT_,
   reached_start  BOOL_ NOT NULL DEFAULT 0,
@@ -1651,9 +1559,8 @@ CREATE TABLE IF NOT EXISTS wallet_backfills (
 # wrong about what it holds.
 #
 # The NAME outlived the pattern layer that created it, on purpose. It holds
-# the live `relations:funding` and `funding:flags` cursors of the wallet
-# intelligence jobs and the `nansen:*` cadence stamps; renaming it would
-# reset both cursors and rebuild the relationship graph from zero.
+# live job cursors and the `nansen:*` cadence stamps; renaming it would
+# reset them.
 TABLES["pattern_cursors"] = """
 CREATE TABLE IF NOT EXISTS pattern_cursors (
   job        TEXT_ NOT NULL,
@@ -2734,7 +2641,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wallets_chain ON wallets(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tokens_chain ON tokens(chain)",
     "CREATE INDEX IF NOT EXISTS ix_tx_chain_ts ON transactions(chain, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_transfers_token ON token_transfers(chain, token, ts)",
     "CREATE INDEX IF NOT EXISTS ix_trades_wallet ON trades(chain, wallet, ts)",
     "CREATE INDEX IF NOT EXISTS ix_trades_token ON trades(chain, token, ts)",
     "CREATE INDEX IF NOT EXISTS ix_possnap ON position_snapshots(chain, wallet, token, ts)",
@@ -2779,10 +2685,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_usage_source ON api_usage(source, ts)",
     "CREATE INDEX IF NOT EXISTS ix_cache_expiry ON cache_entries(expires_at)",
     "CREATE INDEX IF NOT EXISTS ix_prices_token ON prices(chain, token, ts)",
-    # The (chain, dst) and (chain, src) pair that used to live here is gone:
-    # `ix_funding_dst_ts` and `ix_funding_src_ts` below start with the same
-    # columns and answer everything those two did. See DROPPED_INDEXES, which
-    # removes them from stores that already built them.
     "CREATE INDEX IF NOT EXISTS ix_rel_a ON wallet_relationships(chain, wallet_a)",
     "CREATE INDEX IF NOT EXISTS ix_rel_b ON wallet_relationships(chain, wallet_b)",
     # The operator list groups by id; the cleanup reads one run's rows and
@@ -2792,7 +2694,6 @@ INDEXES = [
     "CREATE INDEX IF NOT EXISTS ix_wclasses_run ON wallet_classes(run_id, class)",
     "CREATE INDEX IF NOT EXISTS ix_wclasses_source ON wallet_classes(first_source, first_seen_at)",
     "CREATE INDEX IF NOT EXISTS ix_wcleanup_created ON wallet_cleanup_runs(created_at)",
-    "CREATE INDEX IF NOT EXISTS ix_cluster_members ON cluster_members(chain, wallet)",
     "CREATE INDEX IF NOT EXISTS ix_profiles_computed ON wallet_profiles(computed_at)",
     "CREATE INDEX IF NOT EXISTS ix_trades_wallet_token ON trades(chain, wallet, token, ts)",
     # Asked by every "did a high score actually do better" question, which
@@ -2879,45 +2780,14 @@ INDEXES = [
     # v24. The wallet intelligence page asks five questions about ONE wallet,
     # and every one of them was a table scan.
     #
-    # "what arrived at this wallet, and what left it" -- the transfer and
-    # airdrop sections. `ix_transfers_token` leads with the token, so a
-    # per-wallet read could not use it.
-    "CREATE INDEX IF NOT EXISTS ix_transfers_to ON token_transfers(chain, to_address, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_transfers_from ON token_transfers(chain, from_address, ts)",
-    # One wallet's transfers out of ONE token: `wallet_ledger.bag_around`,
-    # read on every webhook leg. By (chain, from_address) alone it walked a
-    # busy wallet's every transfer of every token, ~2 s a leg on the event
-    # loop (the loop watchdog, 2026-10-21, while the site stopped answering).
-    "CREATE INDEX IF NOT EXISTS ix_transfers_from_token ON token_transfers(chain, from_address, token, ts)",
-    # The tokens a batch of wallets SENT (`wallet_ledger.transfers_out`, every
-    # ledger batch). By `ix_transfers_from` it visited each wallet's every
-    # transfer of every kind in a 2M-row table to keep the `transfer_out`
-    # ones: 17.99 s holding the store lock while All wallets loaded (owner,
-    # 2026-10-27: "certain pages load very slow"). Partial and covering, so
-    # the read never touches the table.
-    "CREATE INDEX IF NOT EXISTS ix_transfers_out ON token_transfers(chain, from_address, ts, token, amount_ui, to_address, tx_hash, log_index) WHERE kind='transfer_out'",
     # The storage audit's duplicate count (`store.measure_duplicates`) asks
     # only for the rows whose nullable key column IS NULL, and nothing
-    # indexed them: a scan of 1.2M funding edges holding the store lock for
-    # half a minute (2026-10-27). Partial, so each holds only those rows.
-    "CREATE INDEX IF NOT EXISTS ix_funding_nohash ON funding_edges(chain, src, dst, tx_hash) WHERE tx_hash IS NULL",
+    # indexed them: a full scan holding the store lock for half a minute
+    # (2026-10-27). Partial, so each holds only those rows.
     "CREATE INDEX IF NOT EXISTS ix_wevents_nohash ON watch_events(chain, token, wallet, tx_hash, kind) WHERE tx_hash IS NULL",
-    # NULL-SAFE TRANSFER KEY (2026-10-25): the table's UNIQUE key holds two
-    # nullable columns, and NULLs are distinct in a unique key, so a
-    # transfer with an unknown counterparty was inserted on every
-    # re-delivery (203 extra rows). This one reads NULL as ''; the writers
-    # use a target-less ON CONFLICT DO NOTHING so it is the one that fires.
-    # Built after `migrate.dedupe_token_transfers` folds what got in.
-    "CREATE UNIQUE INDEX IF NOT EXISTS ux_transfers_nullsafe ON token_transfers("
-    "chain, tx_hash, log_index, token, (COALESCE(from_address, '')), "
-    "(COALESCE(to_address, '')))",
-    # "who funded this wallet, newest first". The existing pair stops at the
-    # address, so the ordering was a sort of everything that address ever did.
-    "CREATE INDEX IF NOT EXISTS ix_funding_dst_ts ON funding_edges(chain, dst, ts)",
-    "CREATE INDEX IF NOT EXISTS ix_funding_src_ts ON funding_edges(chain, src, ts)",
     # "every alert this wallet has been in". The primary key is
     # (alert_id, chain, wallet), so asking by wallet read the whole table --
-    # on a page that also asks for its trades, its transfers and its funding.
+    # on a page that also asks for its trades.
     # With alert_id last (2026-10-21, the review): `repo.wallet_past` reads
     # a wallet's newest alerts by id, and on (chain, wallet) alone its
     # LIMIT came after joining and sorting EVERY row of a busy wallet (one

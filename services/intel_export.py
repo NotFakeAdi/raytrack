@@ -80,8 +80,8 @@ def export_markdown() -> str:
     # ------------------------------------------------------------ sizes --
     L += ["## What the store held", ""]
     sizes = []
-    for t in ("trades", "transactions", "token_transfers", "funding_edges",
-              "wallet_profiles", "wallet_clusters", "wallet_relationships",
+    for t in ("trades", "transactions",
+              "wallet_profiles", "wallet_relationships",
               "alert_intel", "tokens", "prices",
               "api_usage", "alerts", "discovery_runs", "discovery_wallets"):
         sizes.append([t, _n(f"SELECT COUNT(*) AS n FROM {t}")])
@@ -106,20 +106,6 @@ def export_markdown() -> str:
                      for r in rows])
     else:
         L += ["_None recorded, or the columns differ on this build._"]
-    L += [""]
-
-    # --------------------------------------------------------- clusters --
-    n = _n("SELECT COUNT(*) AS n FROM wallet_clusters")
-    L += [f"## Wallet clusters ({n:,})", ""]
-    rows = _rows("SELECT id, chain, kind, size, confidence, created_at "
-                 "FROM wallet_clusters ORDER BY COALESCE(size,0) DESC "
-                 "LIMIT ?", (CAP,))
-    if rows:
-        L += _table(["id", "chain", "kind", "size", "conf"],
-                    [[r.get("id"), r.get("chain"), r.get("kind"),
-                      r.get("size"), r.get("confidence")] for r in rows])
-    else:
-        L += ["_None recorded._"]
     L += [""]
 
     # ---------------------------------------------------- alert history --

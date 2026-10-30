@@ -45,8 +45,8 @@ const DAY = 86400;
 // server; this list only draws the row before the first answer lands.
 const CHIPS: [string, string][] = [
   ["", "All"], ["buys", "Buys"], ["adds", "Adds"], ["sells", "Sells"],
-  ["take_profit", "Take profit"], ["exit", "Exits"], ["transfers", "Transfers"],
-  ["received", "Received"], ["multiples", "Multiples"], ["confluence", "Confluence"],
+  ["take_profit", "Take profit"], ["exit", "Exits"],
+  ["multiples", "Multiples"], ["confluence", "Confluence"],
   ["notsent", "Not sent"],
 ];
 
@@ -58,8 +58,7 @@ const RANGES: [string, string][] = [
 const FILTER_KEYS = ["kind", "state", "chain", "wallet", "token", "range"] as const;
 
 const TONE: Record<string, "ok" | "bad" | "warn" | "info" | "muted"> = {
-  entry: "ok", exit: "bad", transfer: "warn", multiple: "info", confluence: "info",
-  received: "info",
+  entry: "ok", exit: "bad", multiple: "info", confluence: "info",
 };
 // WHAT happened, coloured by what it means for the money (Track A,
 // 2026-10-14): a take profit is realised profit, never painted as a loss
@@ -68,19 +67,9 @@ const KIND_TONE: Record<string, Tone> = { take_profit: "ok", multiple: "ok" };
 /** Each category tile's edge, the same meaning as its rows' word. */
 const CHIP_TONE: Record<string, Tone> = {
   buys: "ok", adds: "ok", sells: "bad", take_profit: "ok", exit: "bad",
-  transfers: "warn", received: "info", multiples: "ok", confluence: "info",
+  multiples: "ok", confluence: "info",
   notsent: "muted",
 };
-
-// A token moved out or received is not a trade: the card's figure is a
-// VALUE at a stored price (`detail.value_usd`), never proceeds, and a card
-// with none is a dash -- never "unpriced", which is a word about a trade.
-function ValueCell({ detail }: { detail: Record<string, unknown> | null }) {
-  const v = detail?.value_usd;
-  return typeof v === "number"
-    ? <span title="at a stored price, not proceeds">≈{usd(v)} value</span>
-    : <span className="muted" title="no stored price at the card: not a trade, never $0">—</span>;
-}
 
 function times(v: number | null | undefined): string {
   return v === null || v === undefined ? "—" : `${v.toFixed(v >= 10 ? 0 : 1)}x`;
@@ -309,9 +298,7 @@ const RANGE_WORDS: Record<string, string> = {
 function WhyCell({ r }: { r: Row }) {
   const size = r.kind === "multiple"
     ? null
-    : r.group === "received" || r.group === "transfer"
-      ? <ValueCell detail={r.detail} />
-      : r.usd === null
+    : r.usd === null
         ? <span className="muted" title="no USD price at the card: never $0">unpriced</span>
         : <b>{usd(r.usd)}</b>;
   const bits: React.ReactNode[] = [];

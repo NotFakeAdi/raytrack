@@ -151,7 +151,7 @@ def _quote(mint: str | None) -> str | None:
 
 
 def normalise(wallet: str, swaps: list, moves: list) -> dict:
-    """Solscan activities + transfers -> the canonical {legs, transfers, funding}.
+    """Solscan activities + transfers -> the canonical {legs}.
 
     A swap's `routers.token1` is what left the wallet and `token2` what
     arrived. The quote side is valued the way every other leg is (SOL at the
@@ -159,7 +159,7 @@ def normalise(wallet: str, swaps: list, moves: list) -> dict:
     Solscan's own USD `value` for both halves, or is two unpriced legs.
     Transfers that belong to a swap are dropped -- they ARE the swap.
     """
-    legs, transfers, funding = [], [], []
+    legs = []
     swap_tx = set()
     oldest = newest = None
     for a in swaps or []:
@@ -202,34 +202,4 @@ def normalise(wallet: str, swaps: list, moves: list) -> dict:
             continue
         oldest = ts if oldest is None else min(oldest, ts)
         newest = ts if newest is None else max(newest, ts)
-        mint = m.get("token_address")
-        inbound = m.get("flow") == "in"
-        qty = _amt(m.get("amount"), m.get("token_decimals"))
-        if qty <= 0:
-            continue
-        other = m.get("from_address") if inbound else m.get("to_address")
-        q = _quote(mint)
-        if q:
-            funding.append({
-                "sig": sig, "ts": ts, "src": other if inbound else wallet,
-                "dst": wallet if inbound else other,
-                "asset": "SOL" if q == "native" else STABLES.get(mint),
-                "amount": qty, "usd": qty if q == "stable" else None,
-                "kind": "funding_in" if inbound else "funding_out",
-                "signer": None, "tx_type": m.get("activity_type"),
-                "source": "solscan"})
-            continue
-        minted = m.get("activity_type") == "ACTIVITY_SPL_MINT" and inbound
-        transfers.append({
-            "sig": sig, "ts": ts, "wallet": wallet, "token": mint,
-            "direction": "in" if inbound else "out", "counterparty": other,
-            "qty": qty, "kind": "mint" if minted else
-            ("transfer_in" if inbound else "transfer_out"),
-            "why": ("Solscan reports an SPL mint to this wallet" if minted else
-                    "origin unknown — not classified as an airdrop"
-                    if inbound else ""),
-            "tx_type": m.get("activity_type"), "source": "solscan",
-            "signer": None, "recipients": None,
-            "usd": m.get("value"), "confidence": "high"})
-    return {"legs": legs, "transfers": transfers, "funding": funding,
-            "oldest_ts": oldest, "newest_ts": newest}
+    return {"legs": legs, "oldest_ts": oldest, "newest_ts": newest}

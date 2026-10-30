@@ -588,7 +588,7 @@ export default function TokenDetail() {
 
             {/* THE CENTREPIECE (the next-level plan, 2026-10-21): who that
                 matters is in this token -- good, tracked and dormant
-                wallets as a bubble map linked by shared funders, beside
+                wallets as a bubble map, beside
                 the list of them, entry -> now and what each still holds.
                 Its own read and clock (`services/token_map.py`, cached
                 per token on the server), so the page's 30-second detail

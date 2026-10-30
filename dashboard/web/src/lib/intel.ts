@@ -174,10 +174,6 @@ export interface Dossier {
     first_observation: { token: string; symbol: string | null;
                          observed_at: number; alert_type: string | null;
                          source: string } | null;
-    first_funding: { src: string; usd: number | null; ts: number | null;
-                     is_exchange: number } | null;
-    first_non_exchange_funder: { src: string; usd: number | null;
-                                 ts: number | null } | null;
     note: string;
   };
   windows: Record<string, Perf>;

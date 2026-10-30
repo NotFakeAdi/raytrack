@@ -312,26 +312,20 @@ def evm_detailed_hit(**over) -> dict:
     return big(hit)
 
 
-#: `connections.for_wallet`'s answer at L3 ($5k+): two linked wallets, its
-#: first funder a plain wallet the worker classified.
+#: `connections.for_wallet`'s answer at L3 ($5k+): two linked wallets.
 FULL_CONNECTIONS = {
     "available": True, "checked": True, "found": 2,
     "found_total": 2, "strong_total": 1,
     "related": [{"wallet": OTHER, "score": 82.0, "level": "strong",
-                 "kinds": ["direct_funding", "shared_funder"],
-                 "evidence": [{"kind": "direct_funding",
-                               "text": "sent this wallet its funding"}]},
+                 "kinds": ["same_deployer"],
+                 "evidence": [{"kind": "same_deployer",
+                               "text": "launched tokens from the same deployer"}]},
                 {"wallet": WHALE2, "score": 41.0, "level": "possible",
                  "kinds": ["co_trading"],
                  "evidence": [{"kind": "co_trading",
                                "text": "entered 4 of the same tokens"}]}],
-    # With the funding edge's own facts (`_first_with_kind`, 2026-10-28):
-    # the card links the funder, its Tx and what it sent when.
-    "funder": {"address": FUNDER, "kind": "WALLET", "usd": 1240.0,
-               "ts": int(time.time()) - 33 * 86400,
-               "tx": "3yQhZpYf8gWZ1nC5kq7sLx2Vt9Ue4RbJmD6aHcFwKiNo"},
     "reason": None,
-    "note": "exchange funding is excluded"}
+    "note": "exchanges are excluded. Common ownership is never claimed."}
 
 
 def full_hit(**over) -> dict:
@@ -633,12 +627,11 @@ THIN_ROW = verdict_row(
 
 
 def brief_raw(now: int, *, every_s: int = 2 * DAY_S, newest_s: int = 5 * 3600,
-              trades: int = 30, entries=None, facts=None, intel=(),
-              funder=None) -> dict:
-    """What `services/alert_brief`'s five reads RETURN, in production's row
+              trades: int = 30, entries=None, facts=None,
+              intel=()) -> dict:
+    """What `services/alert_brief`'s four reads RETURN, in production's row
     shapes (`_read_trades`: trade times; `_read_entries`: entry rows;
-    `_read_facts`: one row; `_read_intel`: rows per ROOM; `_read_funder`:
-    one edge or None): a wallet trading every `every_s` with its newest
+    `_read_facts`: one row; `_read_intel`: rows per ROOM): a wallet trading every `every_s` with its newest
     trade `newest_s` before this buy. A key left out is a read that FAILED
     (`brief_from(failed=)`)."""
     out = {"trades": [now - newest_s - i * every_s for i in range(trades)],
@@ -651,7 +644,7 @@ def brief_raw(now: int, *, every_s: int = 2 * DAY_S, newest_s: int = 5 * 3600,
            "facts": dict(facts if facts is not None else {
                "first_tx_ts": now - 400 * DAY_S, "tx_count": 3120,
                "tx_count_exact": 1, "early_winners": 0}),
-           "intel": list(intel), "funder": funder}
+           "intel": list(intel)}
     return out
 
 
@@ -838,71 +831,6 @@ def tracked_sell(kind: str, *, verdict=INCONSISTENT) -> tuple[str, dict]:
     return tracked_trade(body, wallet=wallet, mint=tok["mint"])
 
 
-def tracked_transfer(dest: str) -> tuple[str, dict]:
-    """M6 exactly as `alerts.deliver_transfer` builds it: to a known
-    exchange with a fresh stored price, to a plain wallet with no price,
-    the whole bag to a nicknamed wallet caught up late on a stale price,
-    or -- live -- with the ledger's bag after it unread (`cost_unread`)."""
-    import alerts
-    now = int(time.time())
-    kw = dict(sig=SIG, opened_ts=now - 6 * 3600, cost_out=440.0, at=now)
-    if dest == "exchange":
-        to, qty, share = BUYER, 4_036_000.0, 0.4
-        kw["price"] = {"price_usd": 0.000273, "ts": now - 120}
-    elif dest == "wallet":
-        to, qty, share = OTHER, 4_036_000.0, 0.4
-    elif dest == "unread":
-        to, qty, share = OTHER, 4_036_000.0, 0.4
-        kw.update(cost_out=None, cost_unread=True,
-                  price={"price_usd": 0.000273, "ts": now - 120})
-    else:
-        to, qty, share = CALID, 10_090_000.0, 1.0
-        kw.update(cost_out=BAG["cost_usd"], at=now - 2 * 3600,
-                  opened_ts=now - 30 * 3600,
-                  price={"price_usd": 0.000150, "ts": now - 3 * 3600})
-    with nicknames(NAMES), public_url():
-        body = alerts.transfer_card(UNCLE, BOCCA_TOK, qty, share, to,
-                                    verdict=INCONSISTENT, **kw)
-    return tracked_trade(body)
-
-
-def tracked_received(case: str, *, room=DM_ROOM,
-                     state=None) -> tuple[str, dict]:
-    """🪂 AIRDROP / ✨ MINTED through `alerts.received_card` with exactly
-    what `deliver_received` passes it -- `enrich.token`'s answer with the
-    mint, the row's quantity, kind, sender and `recipients`
-    (`flows.read`), the stored snapshot `inbound_price` returned (always
-    under 24h old: an older or missing one never reaches a card), the
-    signature and the chain time -- then this room's meta and the
-    standalone keyboard (`alert_buttons(track=True)`), as `deliver` sends
-    it. `verdict` stands in for the stored verdict row `received_card`
-    reads."""
-    import alerts
-    now = int(time.time())
-    tok = {**BOCCA_TOK, "mint": BOCCA}
-    kw = dict(sig=SIG, at=now, verdict=INCONSISTENT)
-    if case == "airdrop":
-        kind, qty, sender, n = "airdrop", 4_036_000.0, CALID, 41
-        kw["price"] = {"price_usd": 0.000273, "ts": now - 120}
-    elif case == "airdrop_aged":
-        kind, qty, sender, n = "airdrop", 9_100_000.0, OTHER, 6
-        kw["price"] = {"price_usd": 0.000150, "ts": now - 5 * 3600}
-    else:
-        # A mint has no sender in the payload (`fromUserAccount` empty):
-        # `flows.read` stores no counterparty and no recipient count.
-        kind, qty, sender, n = "mint", 20_000_000.0, None, None
-        kw["price"] = {"price_usd": 0.000109, "ts": now - 60}
-    with nicknames(NAMES), public_url(), room_state(state):
-        body = alerts.received_card(UNCLE, tok, qty, kind, sender,
-                                    recipients=n, **kw)
-        # `deliver` adds no room context to a single wallet's card any more
-        # (the tracked trade cards, owner 2026-10-14): the body is the text.
-        text = body
-        kb = alerts.alert_buttons(room["deliver_to"], BOCCA, UNCLE,
-                                  track=alerts.ck_kind_tracks(kind))
-    return text, kb
-
-
 def tracked_followup(state: str) -> tuple[str, dict]:
     """M8b through `alerts.followup_card` and its copy row
     (`alerts.followup_buttons`): up, rugged, no price at the alert, or no
@@ -989,7 +917,7 @@ def _crowd_conf(side: str, many: bool = False) -> dict:
     if many:
         conf.update(independent=4, tier=4, linked_wallets=2,
                     linked_groups=[{"wallets": [WHALE2, FUNDER],
-                                    "evidence": "share a funder"}],
+                                    "evidence": "share a deployer"}],
                     note="Probably one operator, from observable evidence.",
                     unpriced=[{"wallet": DORMANT, "n": 1, "usd": None,
                                "unpriced": 1, "qty": 1000.0,
@@ -1006,7 +934,7 @@ def crowd(side: str, *, many: bool = False,
           state: dict | None = None) -> tuple[str, dict]:
     """M12/M13 through `alerts.confluence_card` as `alerts.deliver` sends a
     crowd card (DYOR alone in the meta; copy CA, venues, the track
-    button). `many`: five members, a funder-linked pair counted once, and
+    button). `many`: five members, a linked pair counted once, and
     one unpriced wallet -- the "and N more" line."""
     import alerts
     from audit import cardkit
@@ -1092,17 +1020,11 @@ _CROWD = {"token", "crowd", "tracked", "unsolicited"}
 _TRADE_BUY = {"token", "single_wallet", "trade", "unsolicited"}
 _TRADE_REPLY = {"token", "single_wallet", "trade", "reply"}
 
-#: Binance's hot wallet (`audit/known_services`): a first funder whose
-#: STORED kind is an exchange.
-FUNDER_CEX = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
-
-
 def _full_raw() -> dict:
-    """A full-tier buy's five reads for a good wallet: its rhythm, six
-    tracked buys, an early buyer in two excavated winners, its worth as its
-    own watch alert stored it three days ago (in two ROOMS -- one event),
-    and its first funder with the kind the worker stored."""
-    from intel import funder_kind as FK
+    """A full-tier buy's four reads for a good wallet: its rhythm, six
+    tracked buys, an early buyer in two excavated winners, and its worth as
+    its own watch alert stored it three days ago (in two ROOMS -- one
+    event)."""
     now = int(time.time())
     return brief_raw(
         now, facts={"first_tx_ts": now - 400 * DAY_S, "tx_count": 3120,
@@ -1112,9 +1034,7 @@ def _full_raw() -> dict:
                 "dormancy_class": None, "event": 11},
                {"token": "W1", "computed_at": now - 3 * DAY_S,
                 "worth_usd": 84_000.0, "worth_kind": "exact",
-                "dormancy_class": None, "event": 11}],
-        funder={"src": FUNDER_CEX, "ts": now - 200 * DAY_S, "is_exchange": 1,
-                "kind": FK.EXCHANGE, "rule_version": FK.RULE_VERSION})
+                "dormancy_class": None, "event": 11}])
 
 
 def _dormant_raw() -> dict:
@@ -1674,27 +1594,6 @@ ALERT_FIXTURES: list[Fixture] = [
        kind="sell", traits=_TRADE_REPLY, wallet=UNCLE, mint=BOCCA,
        group="5A Tracked wallets", renderer="alerts.sell_card",
        reply_to="🟢 BUY $BOCCA on PumpSwap", note="H13"),
-    *[_f(f"moved out · {name} (reply)", (lambda d=d: tracked_transfer(d)),
-         budget="trade", kind="moved", traits=_TRADE_REPLY, wallet=UNCLE,
-         mint=BOCCA, group="5A Tracked wallets",
-         renderer="alerts.transfer_card",
-         reply_to="🟢 BUY $BOCCA on PumpSwap")
-      for name, d in (("to a known exchange", "exchange"),
-                      ("to a wallet, no stored price", "wallet"),
-                      ("whole bag to a named wallet, late, stale price",
-                       "named"),
-                      ("the bag after it not read", "unread"))],
-    # 5A -- a token arriving (airdrop / mint): standalone, Track button
-    *[_f(name, (lambda c=c: tracked_received(c, state=OFF)), kind=kind,
-         traits={"token", "single_wallet", "unsolicited", "tracked"},
-         wallet=UNCLE, mint=BOCCA, state=OFF, group="5A Tracked wallets",
-         renderer="alerts.received_card")
-      for name, c, kind in (
-          ("airdrop · fresh stored price · from a nicknamed sender",
-           "airdrop", "airdrop"),
-          ("airdrop · stored price 5h old (age said)", "airdrop_aged",
-           "airdrop"),
-          ("mint · priced, sender unknown", "mint", "mint"))],
     # 5A M8b -- the tracked follow-up
     *[_f(f"tracked follow-up 1h · {s} (reply)",
          (lambda s=s: tracked_followup(s)), kind="followup_tracked",
@@ -2150,7 +2049,7 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
         out.append("S7 emoji in the meta line")
     # DYOR rides on a CROWD card's meta. A single wallet's card gets no room
     # context from `deliver` any more (the tracked trade cards, owner
-    # 2026-10-14), so the airdrop / mint card carries none either.
+    # 2026-10-14).
     if "crowd" in fx.traits or ("tracked" in fx.traits
                                 and "single_wallet" not in fx.traits):
         if text.count("DYOR") != 1 or "DYOR" not in lines[-1]:
@@ -2610,20 +2509,19 @@ def _volume(**over):
 
 def _coordinated(linked: bool = True, **over):
     """The crowd read is stubbed (no store here): `linked` is the operator
-    pass having found three of the four sharing a funder."""
+    pass having found three of the four sharing a deployer."""
     import asyncio
     import services.wallet_alpha_alerts as wa
     crowd = ({"wallets": 4, "independent": 2, "linked_wallets": 3,
-              "linked_groups": [{"evidence": "share a funder"}],
+              "linked_groups": [{"evidence": "share a deployer"}],
               "note": "Probably one operator, from observable evidence. Not "
                       "proof of common ownership, and never verified.",
               "words": "<b>4</b> wallets (<b>2</b> independent — 3 share a "
-                       "funder)"} if linked else
+                       "deployer)"} if linked else
              {"wallets": 4, "independent": 4, "linked_groups": [],
               "note": None, "words": "<b>4</b> wallets"})
-    group = {"kind": "BUNDLE-LIKE", "wallets": 4, "usd": 31_000.0,
-             "span_seconds": 11, "shared_funder": FUNDER,
-             "shared_funded": 3, "unpriced": 0,
+    group = {"kind": "COORDINATED ACTIVITY", "wallets": 4, "usd": 31_000.0,
+             "span_seconds": 11, "unpriced": 0,
              "members": [UNCLE, CALID, OTHER, WHALE2],
              "basis": "tracked wallets only, bucketed by timestamp rather "
                       "than slot -- a weaker reading than a holder scan's",
@@ -3393,12 +3291,11 @@ OPS_AND_NOTES: list[Fixture] = [
     _f("volume surge · held 2 of the last 3, not in a row",
        lambda: _volume(sustained=2), kind="volume", traits=_TOK, mint=HIGGS,
        group="5A Market signals", renderer="render.volume_surge_card"),
-    _f("coordinated buy · bundle-like, shared funder", _coordinated,
+    _f("coordinated buy · linked members", _coordinated,
        kind="coordinated", traits=_TOK, mint=HIGGS,
        group="5A Market signals", renderer="render.coordinated_card"),
-    _f("coordinated buy · no funder, partly priced",
-       lambda: _coordinated(False, kind="COORDINATED ACTIVITY", usd=2400.0,
-                            unpriced=2, shared_funder=None, shared_funded=0),
+    _f("coordinated buy · unlinked, partly priced",
+       lambda: _coordinated(False, usd=2400.0, unpriced=2),
        kind="coordinated", traits=_TOK, mint=HIGGS,
        group="5A Market signals", renderer="render.coordinated_card",
        note="H2"),

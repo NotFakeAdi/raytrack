@@ -126,11 +126,10 @@ else cost, else the scan's -- the legend says which), category = the RING
 hue (good `--smart`, tracked `--accent`, dormant `--dormant`; a second
 category is an outer ring -- never a fill), state = the line (solid holding,
 a GAP cut out for the share sold, dotted = exits not visible, dashed hollow
-= out), a ripple for a first buy in the last day, a diamond + lines only for
-a funder the server COUNTED (stored kind WALLET). The layout is seeded by the
+= out), and a ripple for a first buy in the last day (no funder lines: they
+went with the funding tables, 2026-10-30). The layout is seeded by the
 address (`hash01`), never `Math.random`: the minute refresh must not
-reshuffle it. Hover (or a row) lights the wallet, its funders and their
-wallets and opens a card inside the figure (not a scroll box, so
+reshuffle it. Hover (or a row) lights the wallet and opens a card inside the figure (not a scroll box, so
 `position: absolute` is safe); a touch shows the card first, a mouse click
 opens the wallet. The trap the gate caught: `stroke-width` may not be
 TRANSITIONED (a layout property to the motion test), and every class needs
@@ -495,7 +494,7 @@ DECISION: the Recent checkup card FIRST (beside the hero that asked), "Why it
 qualified" (that title only for a member still meeting the rule, else
 "Reasons and verdicts"; the verdicts as labelled rows), Found because
 (`FoundBecause`, a card of labelled rows, each only when recorded), Linked
-wallets + Shared funders (their cells step in and wrap at the side's width).
+wallets (its cells step in and wrap at the side's width).
 - ONE HERO / SUMMARY CARD (the UX pass, 2026-10-14, modelled on the owner's
   reference 164.png; it REPLACED the header card + figure strip,
   `test_ux_the_wallet_profile_is_one_summary_card_...`; since 2026-10-15
@@ -560,8 +559,8 @@ wallets + Shared funders (their cells step in and wrap at the side's width).
   line, no refresh button); ONE wins & losses table (`WinsLosses`, 5 + 5;
   Entry timing / MFE 24h / Capture are never columns, only the token's
   hover when measured, and nothing reads "fetching"); Linked wallets in
-  brief (direct links only, five strongest, a funder's `kind`/`label` from
-  the payload as a tag -- the component infers nothing).
+  brief (direct links only, five strongest -- the component infers
+  nothing).
 - Everything else in ONE collapsed `<details className="wd-full">` Full
   analysis, rendered only while open, each block LEFT OUT when it has no
   measured value (`WalletMetrics`, `WalletCharts`, `ForwardReturns`,
@@ -910,12 +909,8 @@ slot.
   existing Alerts slot (`wallet_terminal.alerts()["tracked"]`; no section
   added). `?wallet=` on Tracked Wallets opens that one card.
 - **A bar-free follow-up has no dollar box** in the Track modal: an alert
-  kind whose `usd_key` is null (price multiples, tokens moved out) fires on
-  what happened, not on a size.
-- **Received (airdrop / mint) has its own chip** (`tracked_feed` group
-  `received`). A moved-out or received row's Size cell is
-  `detail.value_usd` as "≈$X value" (a stored price, not proceeds) or a
-  dash -- never "unpriced", a word about a trade.
+  kind whose `usd_key` is null (price multiples) fires on what happened,
+  not on a size.
 - **Naming a wallet in the Track modal re-reads the nickname map**
   (`loadNicknames(true)`): the service writes the canonical nickname, and
   every WalletLink reads the one session map, fetched once -- without the

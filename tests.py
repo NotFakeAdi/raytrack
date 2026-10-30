@@ -7752,62 +7752,6 @@ def test_the_group_replies_still_on_v2_are_in_the_gallery():
                                          "commands._status_lines")), True)
 
 
-def test_a_moved_out_card_never_calls_a_failed_bag_read_cost_not_on_record():
-    """`deliver_transfer` set the moved part's cost to None whenever the bag
-    AFTER was missing -- even with $1.1k of cost in the bag before -- and
-    `transfer_card` printed "Cost not on record" beside the price phrase.
-    On the live path the bag after is missing only when this transfer's own
-    row never reached `token_transfers` (the wrapped write failed): a failed
-    write stated as a fact about the bag. The sell path already said "the
-    bag after it was not read"; this was the half-fixed sibling. Through
-    the CALL: "Cost not read just now", on the record too; "not on record"
-    stays for a bag that had no cost."""
-    import asyncio
-    import time as _t
-    import alerts
-    import enrich
-    _fresh_store()
-    now = int(_t.time())
-    W, M = "MovOut" + "w" * 38, "MovOut" + "m" * 38
-    sent: list = []
-
-    async def token(client, mint, fresh=False):
-        return {"mint": mint, "symbol": "ABC", "price_usd": 0.0018,
-                "mcap": 1_800_000.0, "supply": 1e9}
-
-    async def deliver(client, text, mint, recips, **kw):
-        sent.append((text, (kw.get("record") or {}).get("detail") or {}))
-        return []
-    before = {"qty": 1000.0, "cost_usd": 1100.0, "priced_qty": 1000.0,
-              "realised_usd": 0.0, "opened_ts": now - 3600}
-    saved = (enrich.token, alerts.deliver)
-    try:
-        enrich.token, alerts.deliver = token, deliver
-        for i, (b, after) in enumerate((
-                (before, None),
-                (before, {"qty": 600.0, "cost_usd": 660.0,
-                          "priced_qty": 600.0})), 1):
-            asyncio.run(alerts.deliver_transfer(
-                None, wallet=W, mint=M, sig=f"mo{i}", qty=400.0, share=0.4,
-                before=b, after=after, held=600.0, counterparty=None,
-                recips=[{}]))
-    finally:
-        enrich.token, alerts.deliver = saved
-    (unread, ud), (read, rd) = sent
-    check("the bag after unread: the cost was not read, never 'not on record'",
-          ("Cost <i>not read just now</i>" in unread,
-           "not on record" in unread, ud.get("cost_unread")),
-          (True, False, True))
-    # The trade card (owner 2026-10-14) prints no bold inside a line.
-    check("read: the cost that left the bag",
-          ("📊 Cost $440" in read, rd.get("cost_unread")), (True, None))
-    costless = alerts.transfer_card(
-        W, {"mint": M, "symbol": "ABC"}, 400.0, 0.4, None, verdict=None,
-        price={"price_usd": 0.0018, "ts": now})
-    check("a bag with no cost is still 'not on record'",
-          "Cost <i>not on record</i> · " in costless, True)
-
-
 def test_every_alert_card_follows_the_one_skeleton():
     """Owner, 2026-10-10: "all these alert cards aren't looking good,
     unorganised, poor texting and formatting ... I want every one of them to
@@ -7844,7 +7788,7 @@ def test_every_alert_card_follows_the_one_skeleton():
           {fx.renderer for fx in cf.ALERT_FIXTURES} >= {
               "render.watch_alert", "render.watch_dca",
               "ops.cards.wallet_alert", "alerts.buy_card",
-              "alerts.sell_card", "alerts.transfer_card",
+              "alerts.sell_card",
               "alerts.followup_card", "alerts.confluence_card",
               # the follow-ups and digests
               "render.tracked_multiple", "render.followup",
@@ -7869,7 +7813,7 @@ def test_every_alert_card_follows_the_one_skeleton():
     from audit import render
     from ops import cards as ops_cards
     for fn in (render.watch_alert, render.watch_dca, alerts.buy_card,
-               alerts.sell_card, alerts.transfer_card, alerts.followup_card,
+               alerts.sell_card, alerts.followup_card,
                alerts.confluence_card, render.tracked_multiple,
                render.followup, render.tracking_update,
                render.wallet_track_update, render.roster_update_card,
@@ -7887,8 +7831,7 @@ def test_every_alert_card_follows_the_one_skeleton():
               (True, False))
     trade = {fx.renderer for fx in cf.ALERT_FIXTURES if fx.budget == "trade"}
     check("every tracked trade card is measured by its own TRADE contract",
-          trade, {"alerts.buy_card", "alerts.sell_card",
-                  "alerts.transfer_card"})
+          trade, {"alerts.buy_card", "alerts.sell_card"})
 
     def card(prefix):
         return next(t for n, t in built.items() if n.startswith(prefix))
@@ -7981,10 +7924,6 @@ def test_every_alert_card_follows_the_one_skeleton():
     check("H2 a crowd total with an unpriced trade in it says AT LEAST",
           "<b>CONFLUENCE AT LEAST $7.6k</b>"
           in line1(card("tracked confluence · 5 wallets")), True)
-    check("a transfer is never proceeds",
-          ("≈$1.1k now, not proceeds" in card("moved out · to a known"),
-           "not a sale, no proceeds" in card("moved out · to a wallet")),
-          (True, True))
     # The follow-ups and digests keep every honesty rule through the port.
     blind_fu = card("watch follow-up 1h · a sale nobody could price")
     check("H1 a sale nobody priced: 'unpriced', realised unknown, no $0",
@@ -13428,12 +13367,6 @@ def test_owner_ftr_destination_swap_credits_the_paying_wallet():
           (round(usd, 2), basis), (2500.0, "stablecoin"))
     check("a tracked recipient is NOT a buyer: a token transfer is not a trade",
           [lg for lg in read["legs"] if lg["wallet"] == _FTR_TO], [])
-    row = next((t for t in read["transfers"] if t["wallet"] == _FTR_TO), {})
-    check("it is a transfer in, whose origin is now known",
-          (row.get("kind"), _FTR_PAYER in str(row.get("why"))),
-          ("transfer_in", True))
-    check("and the payer's CASH is a payment, not a funding edge",
-          [f for f in read["funding"] if f.get("asset") == "CASH"], [])
 
     # The tracked trade card, and the caller that hands it the recipient.
     card = alerts.buy_card(_FTR_PAYER, {"mint": _FTR, "symbol": "FTR"},
@@ -13673,12 +13606,10 @@ def test_owner_watchlist_the_real_ftr_buy_is_the_payers_delivered_buy():
            for lg in legs],
           [(_FTR_PAYER, _FTR_REAL_QTY, 3901.22, 0.0, _FTR_REAL_TO)])
     read = flows.read(tx, {_FTR_PAYER, _FTR_REAL_TO})
-    check("the tracked parser: the payer's buy and the recipient's transfer in",
-          ([(lg["wallet"], lg["side"], lg.get("recipient"))
-            for lg in read["legs"]],
-           [(t["wallet"], t["kind"]) for t in read["transfers"]]),
-          ([(_FTR_PAYER, "buy", _FTR_REAL_TO)],
-           [(_FTR_REAL_TO, "transfer_in")]))
+    check("the tracked parser: the payer's buy, and nothing for the recipient",
+          [(lg["wallet"], lg["side"], lg.get("recipient"))
+           for lg in read["legs"]],
+          [(_FTR_PAYER, "buy", _FTR_REAL_TO)])
 
     # Fee accounts and route dust keeping a little of the TOKEN.
     fees = [(_FTR_PHANTOM_FEE, "8psNvFtrFeeAccount11111111111111111111111",
@@ -13854,8 +13785,6 @@ def test_owner_watchlist_a_delivered_buy_closes_the_payers_bag():
     check("the webhook's trade row keeps where the tokens went",
           [(r["tx_hash"], r["recipient"]) for r in rows],
           [("ownbag1", None), (_FTR_REAL_SIG, _FTR_REAL_TO)])
-    check("and nothing else was written for it: no transfer row",
-          engine.scalar("SELECT COUNT(*) FROM token_transfers", default=0), 0)
     book = WL.ledger("solana", _FTR_PAYER)["books"][_FTR]
     check("the ledger: only the payer's own 100k is still in its bag",
           round(book["qty"], 6), 100_000.0)
@@ -25984,12 +25913,12 @@ _ACCEPTED_DUPLICATE_INDEXES = {
 
 
 def test_an_index_whose_columns_start_another_index_is_a_second_copy():
-    """`funding_edges` indexed 223,185 rows twice over for nothing.
+    """An index on (a, b) is a second copy the day (a, b, c) exists.
 
-    `ix_funding_dst (chain, dst)` and `ix_funding_dst_ts (chain, dst, ts)`
-    were both on the table. The wide one answers everything the narrow
-    one could -- same leading columns -- so the narrow one was a second
-    copy of the same keys, costing disk on every page and a write on
+    `ix_alertwallets_wallet (chain, wallet)` and `ix_alertwallets_wallet_id
+    (chain, wallet, alert_id)` were both on `alert_wallets`. The wide one
+    answers everything the narrow one could -- same leading columns -- so
+    the narrow one was a second copy of the same keys, costing disk on every page and a write on
     every INSERT. It survived because `CREATE INDEX IF NOT EXISTS` adds
     and never removes: taking the line out of `schema.INDEXES` would have
     stopped a NEW store building it and left every existing store exactly
@@ -26014,29 +25943,27 @@ def test_an_index_whose_columns_start_another_index_is_a_second_copy():
         def names():
             return {r["name"] for r in e.query(
                 "SELECT name FROM sqlite_master WHERE type='index' "
-                "AND tbl_name='funding_edges'") or []}
+                "AND tbl_name='alert_wallets'") or []}
 
-        check("a new store never builds the narrow pair",
-              names() & {"ix_funding_dst", "ix_funding_src"}, set())
+        check("a new store never builds the narrow one",
+              names() & {"ix_alertwallets_wallet"}, set())
 
         # A store that already built them -- which is every store on the
         # volume today -- has to have them taken away.
-        e.execute("CREATE INDEX IF NOT EXISTS ix_funding_dst "
-                  "ON funding_edges(chain, dst)", write=True)
-        e.execute("CREATE INDEX IF NOT EXISTS ix_funding_src "
-                  "ON funding_edges(chain, src)", write=True)
-        check("an existing store has them", len(
-            names() & {"ix_funding_dst", "ix_funding_src"}), 2)
+        e.execute("CREATE INDEX IF NOT EXISTS ix_alertwallets_wallet "
+                  "ON alert_wallets(chain, wallet)", write=True)
+        check("an existing store has it", len(
+            names() & {"ix_alertwallets_wallet"}), 1)
         # Membership, not the exact list: DROPPED_INDEXES grows, and a
         # test that pins its length fails on the next correct addition
         # rather than on a bug.
-        check("the reclaim pass reports removing them",
-              {"ix_funding_dst", "ix_funding_src"}
+        check("the reclaim pass reports removing it",
+              {"ix_alertwallets_wallet"}
               <= set(retention.drop_retired_indexes()), True)
-        check("and they are gone, not merely unlisted",
-              names() & {"ix_funding_dst", "ix_funding_src"}, set())
+        check("and it is gone, not merely unlisted",
+              names() & {"ix_alertwallets_wallet"}, set())
         check("a second pass is happy",
-              {"ix_funding_dst", "ix_funding_src"}
+              {"ix_alertwallets_wallet"}
               <= set(retention.drop_retired_indexes()), True)
         check("it is wired into the pass that runs",
               "retired_indexes" in (retention.run_all() or {}), True)
@@ -26044,15 +25971,13 @@ def test_an_index_whose_columns_start_another_index_is_a_second_copy():
         # The whole point: every read they served still has an index.
         conn = e.connect()
         for q, args in (
-                ("SELECT * FROM funding_edges WHERE chain=? AND dst=?",
+                ("SELECT * FROM alert_wallets WHERE chain=? AND wallet=?",
                  ("solana", "x")),
-                ("SELECT * FROM funding_edges WHERE chain=? AND src=?",
-                 ("solana", "x")),
-                ("SELECT * FROM funding_edges WHERE chain=? AND dst=? "
-                 "ORDER BY ts DESC", ("solana", "x"))):
+                ("SELECT * FROM alert_wallets WHERE chain=? AND wallet=? "
+                 "ORDER BY alert_id DESC", ("solana", "x"))):
             plan = " ".join(r[3] for r in conn.execute(
                 "EXPLAIN QUERY PLAN " + q, args).fetchall())
-            check("still indexed: " + q[32:60], "USING INDEX" in plan
+            check("still indexed: " + q[30:75], "USING INDEX" in plan
                   or "USING COVERING INDEX" in plan, True)
     finally:
         if keep is None:
@@ -28261,61 +28186,6 @@ def test_the_scorers_third_axis_actually_gets_built():
         bf._unprofiled.update(at=0.0, rows=[])
 
 
-def test_a_funding_cluster_is_written_now_that_funding_edges_have_writers():
-    """Phase 1 (.198). `intel/relations.py :: cluster_from_funder` and
-    `save_cluster` were written and tested and never called, so
-    `wallet_clusters` and `cluster_members` were empty -- `services/
-    coverage.py` said so in its own gap table, and `app.py` carried the
-    reason: funding-based inference had nothing to read because
-    `funding_edges` had no writer.
-
-    That stopped being true in `.150`. It has three writers now (the webhook,
-    the history backfill, and intel/funding), so the pass can run -- and the
-    refusals are that module's own, not a second set: an exchange is not a
-    cluster, and neither is a funder with a crowd behind it."""
-    import io
-    import tempfile, os, inspect
-    from data import engine, store as ds
-    from intel import funding
-    from services import wallet_intel
-    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "clusters.db"))
-
-    F = "Funder" + "f" * 38
-    kids = ["Kid" + str(i) + "k" * 40 for i in range(3)]
-    for i, k in enumerate(kids):
-        funding.record_edge("solana", F, k, tx_hash="0xf" + str(i), ts=1000 + i)
-
-    check("a real funder's group is written", wallet_intel.derive_clusters(), 1)
-    check("with its members",
-          engine.scalar("SELECT COUNT(*) FROM cluster_members", default=0), 3)
-    check("and nothing is claimed above 'strong'",
-          engine.scalar("SELECT confidence FROM wallet_clusters")
-          in ("possible", "likely", "strong"), True)
-    check("running it again does not write the same group twice",
-          wallet_intel.derive_clusters(), 0)
-
-    # The exclusion is the one service list, not a second.
-    EX = next(iter(funding.KNOWN_EXCHANGES["solana"]))
-    for i in range(3):
-        funding.record_edge("solana", EX, "Cust" + str(i) + "c" * 40,
-                            tx_hash="0xe" + str(i), ts=2000 + i)
-    check("an exchange's customers are not a cluster",
-          wallet_intel.derive_clusters(), 0)
-
-    src = inspect.getsource(__import__("app"))
-    # The worker reaches it through the links pass (in a thread, behind the
-    # funder-rule rebuild): `funder_rebuild.links_pass`, behaviour-tested in
-    # test_review_the_worker_holds_its_link_passes_and_runs_them_in_a_thread.
-    from services import funder_rebuild
-    check("and the worker calls it",
-          ("asyncio.to_thread(_fr.links_pass)" in src,
-           "wallet_intel.derive_clusters" in inspect.getsource(
-               funder_rebuild.links_pass)), (True, True))
-    check("the stale 'no writer' note is gone from the coverage page",
-          "save_cluster` has no caller"
-          in io.open("services/coverage.py", encoding="utf-8").read(), False)
-
-
 _BINANCE_SOL = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
 
 
@@ -28326,276 +28196,6 @@ def _foundation_store(name: str):
     from data import store as ds
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
     return int(time.time())
-
-
-def test_is_exchange_means_the_funder_and_only_the_funder():
-    """One column was answering two different questions.
-
-    `funding_edges.is_exchange` is documented on the schema as marking the
-    FUNDER, and every reader in the repo -- relationship derivation,
-    clustering, the funding watcher, the deployer archetypes -- reads it that
-    way. `data/repo.py` was the one writer that stamped it when EITHER end
-    matched, and because the webhook records outbound funding too, a wallet
-    cashing OUT to Binance was stored with the same bit as a wallet funded BY
-    Binance. Every one of those readers then dropped a real funding edge as
-    service noise.
-
-    The recipient fact is not discarded to fix it. "Somebody sent money to an
-    exchange" is a cash-out and is worth knowing; it simply is not the same
-    claim, so it gets its own column.
-    """
-    from data import engine as dbe, repo
-
-    now = _foundation_store("fnd_exchange")
-    w1, w2 = "N0rma1One" + "a" * 35, "N0rma1Two" + "b" * 35
-
-    def edge(src, dst, sig):
-        repo.record_funding("solana", {"src": src, "dst": dst, "sig": sig,
-                                       "ts": now, "usd": 100})
-
-    edge(w1, w2, "t1")                  # ordinary -> ordinary
-    edge(_BINANCE_SOL, w2, "t2")        # FUNDED BY a service
-    edge(w1, _BINANCE_SOL, "t3")        # a CASH-OUT to a service
-
-    got = {r["tx_hash"]: r for r in dbe.query(
-        "SELECT tx_hash, is_exchange, dst_is_service FROM funding_edges") or []}
-    check("an ordinary funder is not a service", got["t1"]["is_exchange"], 0)
-    check("a wallet funded BY a service is flagged",
-          got["t2"]["is_exchange"], 1)
-    check("a wallet cashing OUT to a service is NOT",
-          got["t3"]["is_exchange"], 0)
-    check("and the recipient fact is kept rather than conflated",
-          got["t3"]["dst_is_service"], 1)
-    check("an ordinary edge records neither", got["t1"]["dst_is_service"], 0)
-
-    # Volume is not identity. This is the rule `audit/known_services.py` was
-    # written to protect: a funder of hundreds of wallets is also exactly what
-    # a bot fleet's funder looks like, and that IS the signal.
-    from audit.known_services import is_known_funding_service
-    busy = "Bu5yFunder" + "z" * 34
-    for i in range(50):
-        edge(busy, f"Ch1ld{i}" + "c" * (37 - len(str(i))), f"b{i}")
-    check("an unknown high-volume wallet is not a service",
-          is_known_funding_service("solana", busy), False)
-    check("and its edges are not flagged", dbe.scalar(
-        "SELECT COUNT(*) FROM funding_edges WHERE src=? AND is_exchange=1",
-        (busy,), default=0), 0)
-
-    # Both writers stamp the same columns the same way.
-    from intel import funding
-    funding.record_edge("solana", _BINANCE_SOL, w1, tx_hash="t4", ts=now)
-    row = dbe.one("SELECT is_exchange, dst_is_service, flags_at FROM "
-                  "funding_edges WHERE tx_hash=?", ("t4",)) or {}
-    check("the second writer agrees with the first", row.get("is_exchange"), 1)
-    check("and fills the same columns", row.get("dst_is_service"), 0)
-    check("and stamps when it decided", bool(row.get("flags_at")), True)
-
-
-def test_old_funding_rows_can_be_reconciled_without_inventing_history():
-    """Rows written under the old meaning cannot be told apart by inspection.
-
-    `is_exchange=1` is a legitimate value under both the old rule and the new
-    one, so nothing about a stored row says which one produced it. What CAN
-    be done is re-ask: both flags are derived from the allowlist and the two
-    addresses already on the row, so recomputing them replays a pure function
-    over its own inputs rather than inventing a fact.
-    """
-    from data import engine as dbe, repo
-
-    now = _foundation_store("fnd_reconcile")
-    w1 = "Rec0nc1e" + "r" * 36
-    for src, dst, sig in ((w1, "Ch1ld" + "c" * 39, "r1"),
-                          (_BINANCE_SOL, "Ch1ld2" + "c" * 38, "r2"),
-                          (w1, _BINANCE_SOL, "r3")):
-        repo.record_funding("solana", {"src": src, "dst": dst, "sig": sig,
-                                       "ts": now, "usd": 10})
-    # Put every row back the way the old either-end writer would have left it.
-    dbe.execute("UPDATE funding_edges SET is_exchange=1, dst_is_service=NULL, "
-                "flags_at=NULL", (), write=True)
-
-    got = repo.reconcile_funding_flags(0, 100)
-    check("every row was examined", got["examined"], 3)
-    check("and the wrong ones were corrected", got["changed"], 3)
-    check("two of them were edges wrongly excluded from the graph",
-          got["cleared"], 2)
-    check("nothing was ambiguous", got["ambiguous"], 0)
-    check("and it says it finished", got["done"], True)
-
-    again = repo.reconcile_funding_flags(0, 100)
-    check("running it twice changes nothing", again["changed"], 0)
-    check("and says so rather than silently redoing the work",
-          again["unchanged"], 3)
-
-
-def test_the_flag_repair_runs_by_itself_instead_of_waiting_to_be_called():
-    """A repair reachable only from an admin route is a repair nobody runs.
-
-    Fifty thousand stored edges carry the old either-end meaning, and until
-    each one is re-asked it stays excluded from the relationship graph this
-    phase exists to fill. So the worker does a bounded slice every pass and
-    remembers where it got to: it has to catch up ONCE, and then stop --
-    a pass that cycled forever would re-read the whole table every few
-    minutes for no change at all.
-    """
-    from data import engine as dbe, repo
-    from services import wallet_intel
-
-    now = _foundation_store("fnd_selfheal")
-    for i in range(int(wallet_intel.RECONCILE_PER_PASS * 2.5)):
-        src = _BINANCE_SOL if i % 5 == 0 else "Fnd%s" % str(i).zfill(40)
-        repo.record_funding("solana", {"src": src,
-                                       "dst": "Dst%s" % str(i).zfill(40),
-                                       "sig": "h%d" % i, "ts": now, "usd": 10})
-    total = dbe.scalar("SELECT COUNT(*) FROM funding_edges", default=0)
-    dbe.execute("UPDATE funding_edges SET is_exchange=1, dst_is_service=NULL, "
-                "flags_at=NULL", (), write=True)
-
-    seen, passes = 0, 0
-    while passes < 10:
-        got = wallet_intel.reconcile_funding_pass()
-        seen += int(got.get("examined") or 0)
-        passes += 1
-        if got.get("done"):
-            break
-    check("it catches up over several passes, not one statement", passes, 3)
-    check("and every row was examined exactly once", seen, total)
-    check("none are left unreconciled", dbe.scalar(
-        "SELECT COUNT(*) FROM funding_edges WHERE flags_at IS NULL",
-        default=-1), 0)
-    check("only the listed funders are still flagged", dbe.scalar(
-        "SELECT COUNT(*) FROM funding_edges WHERE is_exchange=1", default=0),
-        total // 5)
-    # And having caught up it stops, rather than sweeping the table forever.
-    check("a pass after catching up reads nothing",
-          wallet_intel.reconcile_funding_pass().get("examined"), 0)
-
-
-def test_health_says_how_far_the_flag_repair_has_got():
-    """"The repair exists" and "the repair has run" are different claims.
-
-    `/health` is the only window into the running bot that needs no admin
-    token, and until this number reached the top every unvisited row was
-    still carrying the old either-end meaning -- which is to say, still
-    excluded from the relationship graph. Without a number, a repair that
-    finished and one that never began look identical from outside.
-
-    It must not be a COUNT: `flags_at IS NULL` has no index, and /health is
-    polled.
-    """
-    from data import engine as dbe, repo, store as ds
-    from services import wallet_intel
-
-    _foundation_store("fnd_health")
-    now = int(time.time())
-    for i in range(12):
-        repo.record_funding("solana", {"src": "Hf%s" % str(i).zfill(41),
-                                       "dst": "Hd%s" % str(i).zfill(41),
-                                       "sig": "hh%d" % i, "ts": now, "usd": 9})
-    dbe.execute("UPDATE funding_edges SET flags_at=NULL", (), write=True)
-
-    ds._INTEL_CACHE["ts"] = 0
-    before = (ds._intel_counts() or {}).get("funding_flags") or {}
-    check("it says it is behind", before.get("state"), "CATCHING UP")
-    check("and by how much", before.get("behind"), 12)
-
-    wallet_intel.reconcile_funding_pass()
-    ds._INTEL_CACHE["ts"] = 0
-    after = (ds._intel_counts() or {}).get("funding_flags") or {}
-    check("and once it is done it says so", after.get("state"), "CAUGHT UP")
-    check("with nothing left behind", after.get("behind"), 0)
-
-    # Cheap by construction. A scan of `flags_at IS NULL` on fifty thousand
-    # rows, every poll, is the version of this that gets reverted.
-    seen = []
-    real = dbe.query
-
-    def spy(sql, *a, **kw):
-        seen.append(str(sql))
-        return real(sql, *a, **kw)
-
-    real_scalar = dbe.scalar
-
-    def spy_scalar(sql, *a, **kw):
-        seen.append(str(sql))
-        return real_scalar(sql, *a, **kw)
-
-    dbe.query, dbe.scalar = spy, spy_scalar
-    try:
-        ds._INTEL_CACHE["ts"] = 0
-        ds._intel_counts()
-    finally:
-        dbe.query, dbe.scalar = real, real_scalar
-    check("no statement scans the unindexed column",
-          any("flags_at IS NULL" in q for q in seen), False)
-
-
-def test_the_relationship_graph_has_a_writer_for_the_table_with_the_volume():
-    """`wallet_relationships` read ZERO on production. Nothing was broken.
-
-    Fifty thousand funding edges, fifty-six thousand trades, a hundred and
-    nineteen clusters -- and no relationships at all. The single live writer
-    was `derive_cotrading`, which reads `wallet_observations` and needs the
-    same two wallets on three separate quiet tokens inside six hours;
-    `relations.shared_funder` and `same_deployer` are reachable only through
-    `relations.between`, whose only callers are in `ai/` and are dead without
-    a Claude key. Meanwhile `derive_clusters` builds clusters STRAIGHT from
-    funding and never touches the relationship table -- so the cluster
-    pipeline had been running on a graph with no edges in it.
-    """
-    from data import engine as dbe, repo
-    from services import wallet_intel
-
-    now = _foundation_store("fnd_relations")
-    funder = "T1ghtFunder" + "f" * 33
-
-    def edge(src, dst, sig):
-        repo.record_funding("solana", {"src": src, "dst": dst, "sig": sig,
-                                       "ts": now, "usd": 500})
-
-    # FIXTURE 1: one funder, three wallets.
-    for i in range(3):
-        edge(funder, f"Ch1ld{i}" + "c" * 37, f"s{i}")
-    # FIXTURE 2: a NAMED exchange funding twenty.
-    for i in range(20):
-        edge(_BINANCE_SOL, f"CexK1d{i}" + "x" * (35 - len(str(i))), f"x{i}")
-    # FIXTURE 3: an ordinary wallet cashing out.
-    edge("Ca5hOut" + "o" * 37, _BINANCE_SOL, "cash")
-
-    n = wallet_intel.derive_funding_relationships()
-    check("the three wallets under one funder are related", n, 3)
-    rows = dbe.query("SELECT wallet_a, wallet_b, kind, score, confidence, "
-                     "evidence FROM wallet_relationships") or []
-    check("every row is a shared-funder edge",
-          sorted({r["kind"] for r in rows}), ["shared_funder"])
-    check("a tight funder is strong evidence",
-          sorted({r["confidence"] for r in rows}), ["strong"])
-    check("the score is on the 0-100 scale the column means",
-          all(10.0 <= float(r["score"]) <= 100.0 for r in rows), True)
-    ev = dbe.decode(rows[0]["evidence"]) or {}
-    check("the evidence names the funder", ev.get("funder"), funder)
-    check("and how many wallets it funded", ev.get("funder_fan_out"), 3)
-    check("and refuses to claim ownership",
-          "not proof of common ownership" in (ev.get("note") or ""), True)
-
-    check("a NAMED exchange relates nobody", dbe.scalar(
-        "SELECT COUNT(*) FROM wallet_relationships WHERE evidence LIKE ?",
-        (f"%{_BINANCE_SOL}%",), default=0), 0)
-
-    # Idempotent, and incremental.
-    check("a full rebuild writes the same rows",
-          wallet_intel.derive_funding_relationships(full=True), 3)
-    check("and the table has not grown", dbe.scalar(
-        "SELECT COUNT(*) FROM wallet_relationships", default=0), 3)
-    check("with no new edges there is no work to do",
-          wallet_intel.derive_funding_relationships(), 0)
-
-    # One curve, not two. The pairwise check and the derivation must agree.
-    from intel import relations
-    check("a named service is worth nothing to either",
-          relations.funder_strength("solana", _BINANCE_SOL, 3), None)
-    check("and a funder of a crowd is refused rather than scored low",
-          relations.funder_strength("solana", funder,
-                                    relations.FUNDER_FAN_OUT_MAX + 1), None)
 
 
 def test_a_trade_records_when_the_chain_did_it_and_when_we_learned_it():
@@ -29010,47 +28610,6 @@ def test_a_provider_error_never_carries_any_of_its_keys():
         os.environ.pop("SECOND_TEST_KEY", None)
 
 
-def test_a_shared_exchange_funder_is_not_a_relationship():
-    """Binance funds millions of wallets.
-
-    Two wallets sharing an exchange hot wallet have nothing to do with each
-    other. This is refused outright rather than scored low -- a low score reads
-    as a small amount of evidence rather than as none.
-    """
-    import tempfile, os
-    from data import store as ds
-    from intel import funding, relations
-    ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "rel.db"))
-
-    EX = list(funding.KNOWN_EXCHANGES["ethereum"])[0]
-    A, B = "0x" + "a" * 40, "0x" + "b" * 40
-    funding.record_edge("ethereum", EX, A, tx_hash="0x1", ts=100)
-    funding.record_edge("ethereum", EX, B, tx_hash="0x2", ts=200)
-    check("the exchange is recognised", funding.is_exchange("ethereum", EX), True)
-    check("and sharing it is no relationship at all",
-          relations.shared_funder("ethereum", A, B), None)
-
-    # A small private funder is a real signal.
-    SMALL = "0x" + "5" * 40
-    C, D = "0x" + "c" * 40, "0x" + "d" * 40
-    funding.record_edge("ethereum", SMALL, C, tx_hash="0x3", ts=100)
-    funding.record_edge("ethereum", SMALL, D, tx_hash="0x4", ts=200)
-    rel = relations.shared_funder("ethereum", C, D)
-    check("a two-wallet funder is a strong link", rel["confidence"], "strong")
-    check("with the fan-out as evidence", rel["evidence"]["funder_fan_out"], 2)
-    check("and the caveat travels with it",
-          "not proof of common ownership" in rel["evidence"]["note"], True)
-
-    # The same funder, spread thin, stops meaning anything.
-    for i in range(40):
-        funding.record_edge("ethereum", SMALL, f"0x{i:040x}", tx_hash=f"0xx{i}",
-                            ts=300 + i)
-    check("a funder spread over forty wallets proves nothing",
-          relations.shared_funder("ethereum", C, D), None)
-    check("and no cluster is built from it",
-          relations.cluster_from_funder("ethereum", SMALL), None)
-
-
 def test_relationships_never_claim_common_ownership():
     """The vocabulary is fixed. `confirmed` does not exist as a level."""
     from intel import relations
@@ -29087,12 +28646,12 @@ def test_relationships_never_claim_common_ownership():
 
 def test_intelligence_keeps_the_chains_apart():
     """The same forty hex digits on two chains are two wallets, and every
-    layer of this engine has to keep them apart -- trades, positions, funding,
+    layer of this engine has to keep them apart -- trades, positions,
     relationships and the profile."""
     import tempfile, os, time
     from data import store as ds
     from data.models import Trade
-    from intel import incremental, profile, funding
+    from intel import incremental, profile
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), "chains.db"))
 
     W, TOK = "0x" + "a" * 40, "0x" + "t" * 40
@@ -29113,11 +28672,6 @@ def test_intelligence_keeps_the_chains_apart():
     check("ethereum sees its own", pe["positions"][0]["qty"], 5.0)
     check("and neither sees the other's",
           pb["pnl"]["invested_usd"] != pe["pnl"]["invested_usd"], True)
-
-    funding.record_edge("base", "0x" + "f" * 40, W, tx_hash="0xf", ts=now - 500)
-    check("funding on base is visible there",
-          len(funding.funders_of("base", W)), 1)
-    check("and not on ethereum", len(funding.funders_of("ethereum", W)), 0)
 
 
 def test_new_activity_does_not_rebuild_the_whole_history():
@@ -29192,8 +28746,7 @@ def test_a_profile_says_how_much_of_it_is_supported():
 
     doc = profile.build("base", W, now=now)
     for section in ("identity", "activity", "balances", "trading", "positions",
-                    "pnl", "scores", "funding", "relationships", "clusters",
-                    "data_quality"):
+                    "pnl", "scores", "relationships", "data_quality"):
         check(f"the profile has {section}", section in doc, True)
 
     q = doc["data_quality"]
@@ -29382,11 +28935,11 @@ def test_claude_tools_are_narrow_and_read_only():
     import inspect
     from ai import tools
 
-    check("thirteen tools", len(tools.REGISTRY), 13)
+    check("twelve tools", len(tools.REGISTRY), 12)
     for name in ("get_wallet_summary", "get_wallet_features",
                  "get_recent_activity", "get_trades", "get_positions",
                  "get_wallet_scores", "get_wallet_classification",
-                 "get_funding_graph", "get_wallet_relationships",
+                 "get_wallet_relationships",
                  "get_token_summary", "get_contract_summary",
                  "compare_wallets", "get_watch_events"):
         check(f"{name} is registered", name in tools.REGISTRY, True)
@@ -30691,49 +30244,6 @@ def test_the_alert_path_does_not_go_and_read_a_blockchain():
           f"(measured {cheap} round trips)", cheap <= 3, True)
     check("and the escalated one genuinely did more work", n > cheap, True)
 
-    # THE FUNDER RULE'S REVIEW: `connections.for_wallet` classified the
-    # wallet's funder and every related row on the escalated path -- 24
-    # round trips against 12 -- and the budget above held only because this
-    # store had no funder at all. Now a funder of NINE (past the distributor
-    # tests' size), written through the production writer, its kind STORED
-    # by the worker's own pass; the alert path reads that row and never
-    # classifies.
-    from data import repo as _repo
-    from intel import funder_kind as _FK
-    from services import wallet_intel as _wi
-    owner = _hit()["owner"]
-    funder = "0x" + "f1" * 20
-    kin = [owner] + [f"0x{0xabc000 + i:040x}" for i in range(8)]
-    for i, k in enumerate(kin):
-        _repo.record_funding("base", {
-            "src": funder, "dst": k, "sig": f"0xfund{i:04d}",
-            "ts": int(time.time()) - 86400 * (i + 1), "asset": "ETH",
-            "amount": 0.5 + i, "usd": None})
-    _wi.derive_funding_relationships()
-    check("the worker's pass stored the funder's kind",
-          (engine.one("SELECT kind, fan_out FROM funder_kinds WHERE "
-                      "chain='base' AND address=?", (funder,)) or {}),
-          {"kind": "WALLET", "fan_out": 9})
-    asked = {"n": 0}
-    real_cm = _FK.classify_many
-
-    def counted_cm(*a, **kw):
-        asked["n"] += 1
-        return real_cm(*a, **kw)
-    _FK.classify_many = counted_cm
-    try:
-        got = e2.for_alert(_hit())
-        n9 = _round_trips(_hit())
-    finally:
-        _FK.classify_many = real_cm
-    related = {r["wallet"] for r in
-               ((got.get("connections") or {}).get("related") or [])}
-    check(f"with a funder of nine, the escalated alert stays bounded "
-          f"(measured {n9} round trips)", n9 <= 10, True)
-    check("and it genuinely read the funder's group (its other recipients "
-          "are related)", len(related & set(kin[1:])), 5)
-    check("without classifying anything on the alert path", asked["n"], 0)
-
     # The funnel itself, asserted -- if one() ever stopped going through
     # query(), the measurement above would silently start under-counting.
     import inspect as _i
@@ -31898,83 +31408,6 @@ def _conn_store(name):
     return ds
 
 
-def _fund(ds, chain, src, dst, usd=1000.0, ts=None):
-    from intel import funding
-    funding.record_edge(chain, src, dst, usd=usd,
-                        tx_hash=f"0x{abs(hash((src, dst))) % (10**60):060x}",
-                        ts=ts or int(time.time()))
-
-
-def test_a_shared_exchange_is_not_a_wallet_connection():
-    """§12 and TEST 9. A → Binance → B is not evidence about A and B."""
-    from intel import connections, funding
-    ds = _conn_store("cex.db")
-
-    # A real Binance hot wallet from the exchange list, so this is the actual
-    # path a production wallet takes rather than a fixture pretending to be one.
-    binance = sorted(funding.KNOWN_EXCHANGES["ethereum"])[0]
-    a, b = "0x" + "a1" * 20, "0x" + "b2" * 20
-    _fund(ds, "ethereum", binance, a)
-    _fund(ds, "ethereum", binance, b)
-
-    check("the funder is recognised as an exchange",
-          funding.is_exchange("ethereum", binance), True)
-    got = connections.for_wallet("ethereum", a)
-    check("the check ran", got["available"], True)
-    check("and found no relationship through the exchange",
-          [r["wallet"] for r in got["related"]], [])
-    check("it says so rather than showing an empty box",
-          "no non-exchange wallet relationship found" in (got["reason"] or ""),
-          True)
-
-    # The stored edge is marked, so nothing downstream can miss it either.
-    row = ds.engine.one("SELECT is_exchange FROM funding_edges WHERE chain=? "
-                        "AND dst=?", ("ethereum", a))
-    check("the edge itself is flagged as exchange funding",
-          bool(row["is_exchange"]), True)
-
-
-def test_direct_non_exchange_funding_is_a_real_connection():
-    """TEST 10. Somebody sent money from one wallet to the other -- a fact,
-    not an inference."""
-    from intel import connections
-    ds = _conn_store("direct.db")
-    a, b = "0x" + "c3" * 20, "0x" + "d4" * 20
-    _fund(ds, "base", a, b, usd=18_000.0)
-
-    got = connections.for_wallet("base", b)
-    check("the funder is found", [r["wallet"] for r in got["related"]], [a])
-    row = got["related"][0]
-    check("it is rated at least likely", row["level"] in ("likely", "strong"),
-          True)
-    check("with the evidence attached",
-          "sent this wallet its funding" in row["evidence"][0]["text"], True)
-    check("and the amount named", "$18.0k" in row["evidence"][0]["text"], True)
-
-    # The other direction is a connection too.
-    back = connections.for_wallet("base", a)
-    check("and it is symmetric", [r["wallet"] for r in back["related"]], [b])
-
-
-def test_a_funder_that_pays_thousands_is_an_exchange_whether_or_not_it_is_listed():
-    """The list can only hold the hot wallets somebody has identified."""
-    from intel import connections
-    ds = _conn_store("fanout.db")
-    hub = "0x" + "ee" * 20
-    kids = [f"0x{i:040x}" for i in range(connections.MAX_FANOUT + 5)]
-    for k in kids:
-        _fund(ds, "base", hub, k)
-
-    check("the hub is not on any exchange list",
-          connections._listed_exchange("base", hub), False)
-    check("but its fan-out gives it away",
-          "behaves like an exchange" in (connections._excluded("base", hub) or ""),
-          True)
-    got = connections.for_wallet("base", kids[0])
-    check("so it produces no relationship",
-          any(r["wallet"] == hub for r in got["related"]), False)
-
-
 def test_one_shared_token_is_not_a_relationship():
     """TEST 11 and 12. Repeated independent evidence is stronger; one
     coincidence is a token being popular."""
@@ -32029,41 +31462,6 @@ def test_connections_never_claim_a_shared_owner():
         check(f"no code claims {banned!r}", banned in code, False)
     check("the levels are possible / likely / strong",
           [n for n, _ in connections.LEVELS], ["strong", "likely", "possible"])
-
-
-def test_a_fresh_wallet_funded_by_an_exchange_is_not_notable():
-    """TEST 8. Most people fund from an exchange -- it is the ABSENCE of a
-    signal, not a mark against the wallet."""
-    from intel import connections, funding
-    ds = _conn_store("fresh.db")
-    binance = sorted(funding.KNOWN_EXCHANGES["ethereum"])[0]
-    cex_kid, friend_kid = "0x" + "aa" * 20, "0x" + "bb" * 20
-    backer = "0x" + "cc" * 20
-    _fund(ds, "ethereum", binance, cex_kid, usd=500.0)
-    _fund(ds, "ethereum", backer, friend_kid, usd=18_000.0)
-
-    from_cex = connections.freshness("ethereum", cex_kid, tx_count=2)
-    from_friend = connections.freshness("ethereum", friend_kid, tx_count=2)
-
-    check("exchange funding is detected", from_cex["funder_is_exchange"], True)
-    check("and scores lower than non-exchange funding",
-          from_cex["confidence"] < from_friend["confidence"], True)
-    check("it is described as ordinary, not suspicious",
-          "tells us nothing about who is behind it" in
-          " ".join(r["text"] for r in from_cex["reasons"]), True)
-    check("the non-exchange one names its funder",
-          from_friend["funder_is_exchange"], False)
-    check("and its opening size",
-          "$18.0k" in " ".join(r["text"] for r in from_friend["reasons"]), True)
-    check("the notable one is marked notable",
-          from_friend["verdict"], "notable")
-
-    # No funding recorded at all is unknown, never "funded by nobody".
-    blank = connections.freshness("ethereum", "0x" + "ff" * 20)
-    check("an unfunded-looking wallet is unknown", blank["confidence"], None)
-    check("with the reason said",
-          "where its money came from is unknown" in
-          " ".join(r["text"] for r in blank["reasons"]), True)
 
 
 def test_relationship_analysis_only_runs_when_the_event_is_worth_it():
@@ -32889,8 +32287,8 @@ def test_no_dead_duplicate_of_the_relationship_reader():
           hasattr(connections, "among"), False)
 
     # The functions that ARE used are untouched.
-    for name in ("for_wallet", "freshness"):
-        check(f"connections.{name} survives", hasattr(connections, name), True)
+    check("connections.for_wallet survives", hasattr(connections, "for_wallet"),
+          True)
 
     # And the one independence reader is actually wired, not merely present.
     import inspect
@@ -33441,7 +32839,7 @@ def test_the_tracking_vocabulary_cannot_offer_what_it_cannot_deliver():
     data does not support" rule wearing a different hat -- somebody selects it,
     saves, and is never told anything, with nothing anywhere saying why. The
     transfer checkbox the brief asked for is absent for exactly this reason:
-    `data/repo.record_transfer` has no caller, so `token_transfers` is empty.
+    RayTrack records no token transfers (removed entire, owner 2026-10-30).
     """
     import ast
     from services import tracking_service as ts
@@ -33459,7 +32857,7 @@ def test_the_tracking_vocabulary_cannot_offer_what_it_cannot_deliver():
     check("and transfer is not offered", "transfer" in ts.EVENTS, False)
     src = open("services/tracking_service.py", encoding="utf-8").read()
     check("with the reason recorded next to it",
-          "record_transfer" in src, True)
+          "records no token transfers" in src, True)
 
     # Every threshold a form can show belongs to an event that reads it.
     used = {spec["threshold"] for spec in ts.EVENTS.values()
@@ -36583,14 +35981,16 @@ def test_the_system_coverage_report_names_the_tables_nothing_writes():
 
     sysrep = coverage.system()
     by_table = {r["table"]: r for r in sysrep["tables"]}
-    for empty in ("transactions", "token_transfers"):
+    for empty in ("transactions",):
         check(f"{empty} is reported empty", by_table[empty]["state"], "NONE")
         check(f"and {empty} says what it costs",
               bool(by_table[empty]["affects"]), True)
-    # The two that never had a writer were DROPPED (schema.DROPPED_TABLES),
-    # so the report no longer offers an empty row that cannot be filled.
+    # Dropped tables (schema.DROPPED_TABLES) -- the two that never had a
+    # writer, and the transfer and funding tables -- are not offered as an
+    # empty row that cannot be filled.
     check("a dropped table is not reported as an empty one",
-          sorted({"transaction_events", "swaps"} & set(by_table)), [])
+          sorted({"transaction_events", "swaps", "token_transfers",
+                  "funding_edges"} & set(by_table)), [])
     check("the consequence is spelled out, not left to be inferred",
           any("structurally unavailable" in l for l in sysrep["limits"]), True)
 
@@ -40283,11 +39683,9 @@ def test_owner_a_busy_wallets_leg_is_folded_without_a_copy_per_row():
     isn't responding". The loop watchdog (.488) showed the event loop held
     ~2 s per webhook leg, over and over, in `_ledger_bag` -> `bag_around` ->
     `fold_bag` -> `replay` -> `_snapshot` (a copy of the position per ROW of
-    the wallet's history in the token, twice per leg) and in its transfers
-    read, which walked the wallet's every transfer of every token. Now the
-    fold copies nothing (same figures) and the read has its own index."""
+    the wallet's history in the token, twice per leg). Now the fold copies
+    nothing (same figures)."""
     import intel.positions as P
-    from data import schema
     from services import wallet_ledger as WL
     rows = []
     for i in range(400):
@@ -40314,9 +39712,6 @@ def test_owner_a_busy_wallets_leg_is_folded_without_a_copy_per_row():
            lean[-1]["position"] is not None, lean[0]["position"]),
           ([], round(end.qty, 6), round(end.cost_basis_usd, 6),
            round(end.realised_usd, 6), 1, True, True, None))
-    check("a wallet's transfers out of ONE token have their own index",
-          any("ON token_transfers(chain, from_address, token, ts)" in i
-              for i in schema.INDEXES), True)
     import inspect
     import time
     import app
@@ -40468,7 +39863,7 @@ def test_owner_a_ticked_blank_box_sends_past_the_room_bar_and_cools_only_its_roo
     sends a $25 buy past a room's $5,000 bar; the token buy cooldown is per
     ROOM now -- a small card in one room never silences a $50k buy in
     another -- and inside a room a buy 3x the card that started it breaks
-    through. A ticked airdrop box with no number still never sends dust."""
+    through."""
     import config
     import trackprefs
     from data import tracked_alerts as TA
@@ -40500,23 +39895,6 @@ def test_owner_a_ticked_blank_box_sends_past_the_room_bar_and_cools_only_its_roo
     finally:
         trackprefs.clear_setting(_CONF_G, "min_buy_usd")
         rig.restore()
-    import asyncio
-    import app
-    from data import repo
-    R = _received_rig()
-    try:
-        w = _conf_wallet(3)
-        R.rig.track(w)
-        R.rig.personal.set_prefs(_CONF_G, _CONF_U, w, alerts_on=["airdrop"],
-                                 thresholds={}, alerts_offered=["airdrop"])
-        dust = "Dust" + "d" * 40
-        repo.snapshot_token("solana", dust, price_usd=0.000004)    # $0.40
-        got = R.push(R.tx("dust1", w, 100_000.0, mint=dust,
-                          sender="Drop" + "d" * 40,
-                          others=("Xrec" + "x" * 40, "Yrec" + "y" * 40)))
-        check("a ticked airdrop box with no number never sends dust", got, [])
-    finally:
-        R.restore()
 
 
 def test_owner_a_cap_that_cannot_hold_its_own_buy_prints_no_multiple():
@@ -41595,48 +40973,6 @@ def test_owner_one_spent_helius_key_never_blocks_a_read_the_pool_can_serve():
           {k: (True, False) for k in srcs})
 
 
-def test_owner_duplicate_transfers_are_folded_and_the_key_is_null_safe():
-    """Oct 15 open item ("67 duplicate token-transfer rows"; 203 in 162
-    groups by 2026-10-25): from_address / to_address are nullable and in the
-    UNIQUE key, NULLs are distinct there, so a transfer with no known
-    counterparty was inserted on every re-delivery. The migration folds each
-    group into its EARLIEST row (a NULL column filled from a later copy),
-    then a NULL-safe unique index keeps it at zero; the writers' target-less
-    ON CONFLICT is what lets that index fire."""
-    import inspect
-    from data import engine, migrate, repo
-    _fresh_store()
-    tok, w = "DupTok" + "t" * 38, "DupWa11et" + "w" * 35
-    row = {"sig": "DUP1", "token": tok, "wallet": w, "direction": "out",
-           "counterparty": None, "qty": 2.0, "ts": 100, "kind": "transfer_out"}
-    first, again = repo.record_flow("solana", row), repo.record_flow("solana", row)
-    check("with the index: the second identical transfer is refused",
-          (first, again), (1, 0))
-    engine.execute("DROP INDEX ux_transfers_nullsafe", write=True)
-    for _ in range(2):
-        engine.execute(
-            "INSERT INTO token_transfers(chain,tx_hash,log_index,token,from_address,"
-            "to_address,amount_ui,ts) VALUES('solana','DUP1',-1,?,?,NULL,2.0,100)",
-            (tok, w), write=True)
-    engine.execute("UPDATE token_transfers SET kind=NULL WHERE id=(SELECT MIN(id) "
-                   "FROM token_transfers)", write=True)
-    engine.execute("UPDATE token_transfers SET kind='transfer_out' WHERE id=(SELECT "
-                   "MAX(id) FROM token_transfers)", write=True)
-    removed = migrate.dedupe_token_transfers()
-    left = engine.query("SELECT id, kind FROM token_transfers") or []
-    check("three copies fold into the earliest, its blank kind filled from a later copy",
-          (removed, len(left), left[0]["kind"], left[0]["id"]), (2, 1, "transfer_out", 1))
-    migrate.migrate()
-    check("migrate rebuilds the NULL-safe index; a re-run removes nothing",
-          (bool(engine.scalar("SELECT COUNT(*) AS n FROM sqlite_master WHERE "
-                              "name='ux_transfers_nullsafe'", default=0)),
-           migrate.dedupe_token_transfers(), repo.record_flow("solana", row)),
-          (True, 0, 0))
-    src = inspect.getsource(repo.record_transfer) + inspect.getsource(repo.record_flow)
-    check("both writers use the target-less conflict clause",
-          (src.count('"ON CONFLICT "'), "ON CONFLICT (chain,tx_hash" in src), (2, False))
-
-
 def test_owner_the_history_queue_scales_with_the_helius_read_speed():
     """Oct 15 open item: "raise the history queue limit to match the new
     read speed". BACKGROUND_QUEUE_CAP was a fixed 60 (ninety minutes at the
@@ -42647,70 +41983,6 @@ def test_owner_tracked_card_a_usd1_paid_trade_is_priced_never_a_stablecoin_trade
           [(b["usd"], b["unpriced"]) for b in seen], [(250.0, False)])
 
 
-def test_an_airdrop_is_not_a_trade_and_a_transfer_is_not_an_airdrop():
-    """Part 13. Free value must never reach trading PnL, and the classifier
-    must not guess: one transaction handing a token to forty wallets is a
-    distribution; one transfer from an address nobody knows is not."""
-    import flows
-
-    W, DROP = "Trk" + "w" * 41, "Drop" + "d" * 40
-    drop = {"signature": "S4", "timestamp": 300, "type": "TRANSFER",
-            "source": "SYSTEM_PROGRAM", "feePayer": "SENDER",
-            "accountData": [{"account": W, "nativeBalanceChange": 0,
-                             "tokenBalanceChanges": []}],
-            "tokenTransfers": [
-                {"mint": DROP, "tokenAmount": 5000, "fromUserAccount": "SENDER",
-                 "toUserAccount": W},
-                {"mint": DROP, "tokenAmount": 5000, "fromUserAccount": "SENDER",
-                 "toUserAccount": "B"},
-                {"mint": DROP, "tokenAmount": 5000, "fromUserAccount": "SENDER",
-                 "toUserAccount": "C"}],
-            "nativeTransfers": []}
-    got = flows.read(drop, {W})
-    check("a distribution produces no trade", got["legs"], [])
-    check("it is classified as an airdrop", got["transfers"][0]["kind"],
-          "airdrop")
-    check("and only as LIKELY one", got["transfers"][0]["confidence"], "likely")
-
-    lone = {**drop, "signature": "S5",
-            "tokenTransfers": [{"mint": DROP, "tokenAmount": 10,
-                                "fromUserAccount": "X", "toUserAccount": W}]}
-    row = flows.read(lone, {W})["transfers"][0]
-    check("a single transfer is NOT called an airdrop", row["kind"],
-          "transfer_in")
-    check("and says why", "origin unknown" in row["why"], True)
-
-
-def test_a_funding_edge_keeps_a_solana_address_as_it_was_written():
-    """base58 is case-sensitive, and `intel/funding.py` lower-cased every
-    address it stored. It had no caller, so nothing had been corrupted yet --
-    the webhook writer added here is the first, and a folded key would have
-    made every funding read come back empty, which reads as a fact about the
-    wallet rather than about the query."""
-    _fresh_store()
-    from data import engine, repo
-    from intel import funding
-
-    W = "Whale" + "W" * 39        # capitals matter
-    CEX = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
-    repo.record_funding("solana", {"sig": "F1", "ts": 10, "src": CEX, "dst": W,
-                                   "asset": "SOL", "amount": 30.0,
-                                   "usd": 4500.0, "kind": "funding_in"})
-    row = engine.one("SELECT src, dst, is_exchange FROM funding_edges")
-    check("the wallet keeps its spelling", row["dst"], W)
-    check("and so does the funder", row["src"], CEX)
-    check("a known exchange is marked at write time", row["is_exchange"], 1)
-    check("and the reader finds it", len(funding.funders_of("solana", W)), 1)
-
-    # EVM still folds, because there the same address arrives three ways.
-    repo.record_funding("ethereum", {"sig": "F2", "ts": 11,
-                                     "src": "0xAAAA" + "b" * 36,
-                                     "dst": "0xCCCC" + "d" * 36,
-                                     "asset": "ETH", "amount": 1.0})
-    evm = engine.one("SELECT dst FROM funding_edges WHERE chain='ethereum'")
-    check("an EVM address is still folded", evm["dst"], "0xcccc" + "d" * 36)
-
-
 def test_an_unpriced_sell_still_takes_its_cost_out_of_the_bag():
     """Leaving the cost behind while the quantity leaves raises the average
     entry on every exit nobody could price, so the wallet then shows a higher
@@ -42837,38 +42109,6 @@ def test_sixty_days_is_never_answered_with_thirty():
           hz["60d"]["covers_full_period"], False)
     check("the realised figure itself is still there to read",
           round(hz["60d"]["realised_usd"]), 500)
-
-
-def test_an_airdrop_is_not_counted_as_trading_profit():
-    """Part 13. A wallet handed a bag and selling it has not made a trading
-    profit, and a page that adds the proceeds to realised PnL ranks a farmer
-    above a trader. The proceeds of a position with no known cost are reported
-    as unbacked, in their own section."""
-    _fresh_store()
-    import time as _t
-    from data import repo
-    from data.models import Trade
-    from services import wallet_terminal
-
-    now = int(_t.time())
-    W, TOK = "Drp" + "w" * 41, "Drp" + "t" * 41
-    repo.record_flow("solana", {"sig": "A1", "ts": now - 3600, "wallet": W,
-                                "token": TOK, "direction": "in",
-                                "counterparty": "Snd" + "x" * 41, "qty": 5000,
-                                "kind": "airdrop", "recipients": 40,
-                                "confidence": "likely",
-                                "why": "one transaction handed this token to 40 wallets"})
-    repo.ingest_trade(Trade(chain="solana", tx_hash="s1", wallet=W, token=TOK,
-                            side="sell", qty=5000, usd=900, ts=now - 60,
-                            source="test"))
-    doc = wallet_terminal.intelligence("solana", W)
-    check("the sale of a free bag realises an UNKNOWN, not a zero",
-          doc["financials"]["realised_usd"], None)
-    check("the proceeds are reported as unbacked",
-          round(doc["financials"]["unbacked_proceeds_usd"]), 900)
-    check("the airdrop is its own event",
-          doc["inflows"]["rows"][0]["kind"], "airdrop")
-    check("and it is not a win", doc["outcomes"]["wins"], [])
 
 
 def test_a_wallet_page_says_which_signal_sent_you_to_it():
@@ -43402,11 +42642,11 @@ def test_etherscan_v2_refuses_base_and_bnb_on_the_free_plan():
         _reset_provider(p)
 
 
-def test_zerion_history_becomes_priced_trades_and_honest_transfers():
+def test_zerion_history_becomes_priced_trades_and_nothing_else():
     """Zerion values every transfer AT THE TIME. A quote-for-token trade is a
     priced buy; token-for-token is two legs priced by Zerion's own values; a
-    plain receive is a transfer_in and is NOT called an airdrop; a claim is a
-    claim; native coming in is funding, not a trade."""
+    receive, a claim or native coming in is not a trade and is not kept
+    (token transfers and funding were removed, 2026-10-30)."""
     from providers import zerion
     W = "0x" + "a" * 40
     TOK = "0x" + "b" * 40
@@ -43455,20 +42695,16 @@ def test_zerion_history_becomes_priced_trades_and_honest_transfers():
     check("token for token is a sell and a buy, each valued by Zerion",
           sorted((l["side"], l["usd"]) for l in legs[1:3]),
           [("buy", 900.0), ("sell", 880.0)])
-    check("a failed transaction moved nothing", len(legs), 3)
-    kinds = {t["sig"]: t["kind"] for t in got["transfers"]}
-    check("a plain receive is a transfer, not an airdrop", kinds["0x03"],
-          "transfer_in")
-    check("a claim is a claim", kinds["0x04"], "claim")
-    check("native in is funding, with its value at the time",
-          (got["funding"][0]["kind"], got["funding"][0]["usd"]),
-          ("funding_in", 5000.0))
+    check("a failed transaction moved nothing, and a receive or claim is "
+          "no trade", len(legs), 3)
+    check("and nothing but legs is returned", sorted(got),
+          ["legs", "newest_ts", "oldest_ts"])
 
 
 def test_evm_transfers_pair_into_trades_only_inside_one_transaction():
     """Etherscan and Alchemy hand back transfers. A swap is give-and-receive
-    in ONE hash; anything unpaired is a transfer -- a lone arrival is never a
-    buy, and one from the zero address is a mint."""
+    in ONE hash; anything unpaired is not a trade and is not kept -- a lone
+    arrival is never a buy."""
     from providers import evm_pairing
     W, TOK, TOK2 = "0x" + "1" * 40, "0x" + "2" * 40, "0x" + "3" * 40
 
@@ -43496,17 +42732,17 @@ def test_evm_transfers_pair_into_trades_only_inside_one_transaction():
     check("token for token is two UNPRICED legs",
           (legs[("0xe", "buy")]["unpriced"], legs[("0xe", "sell")]["unpriced"]),
           (True, True))
-    kinds = {t["sig"]: t["kind"] for t in got["transfers"]}
-    check("from the zero address is a mint", kinds["0xc"], "mint")
-    check("a lone arrival is a transfer, never a buy",
-          (kinds["0xd"], ("0xd", "buy") in legs), ("transfer_in", False))
-    check("WETH arriving alone is funding, not a token position",
-          [f["sig"] for f in got["funding"]], ["0xf"])
+    check("a lone arrival, a mint and WETH alone are never a buy",
+          [k for k in (("0xc", "buy"), ("0xd", "buy"), ("0xf", "buy"))
+           if k in legs], [])
+    check("and nothing but legs is returned", sorted(got),
+          ["legs", "newest_ts", "oldest_ts"])
 
 
 def test_solscan_swaps_are_not_counted_twice_through_their_transfers():
-    """A swap's own SPL transfers ARE the swap. Recording them beside the leg
-    would put a phantom transfer out next to every sell."""
+    """A swap's own SPL transfers ARE the swap: one leg, never a second
+    trade beside it. A transfer is not kept at all (token transfers were
+    removed, 2026-10-30), but it still widens the window read."""
     from providers import solscan
     W, TOK = "W" * 44, "T" * 44
     SOL = "So11111111111111111111111111111111111111112"
@@ -43523,10 +42759,9 @@ def test_solscan_swaps_are_not_counted_twice_through_their_transfers():
     check("the swap is one buy paid in SOL",
           [(l["side"], l["mint"], l["qty"], l["sol"]) for l in got["legs"]],
           [("buy", TOK, 5.0, 2.0)])
-    check("its transfer is not recorded again",
-          [t["sig"] for t in got["transfers"]], ["t2"])
-    check("the real transfer is not an airdrop", got["transfers"][0]["kind"],
-          "transfer_in")
+    check("nothing but legs, and the read window covers the transfer",
+          (sorted(got), got["oldest_ts"], got["newest_ts"]),
+          (["legs", "newest_ts", "oldest_ts"], 1000, 1100))
 
 
 def test_a_backfilled_leg_is_valued_at_that_hours_price_or_not_at_all():
@@ -48189,9 +47424,9 @@ def test_the_wallet_page_is_one_concise_screen():
           ("whyLines(q).slice(from, from + 4)" in why,
            "q?.roster?.good && !lapsed && q.roster.reason ? q.roster.reason.split(" in why,
            why.count("<VerdictChip"), "<CharacteristicChips" in why), (True, True, 3, True))
-    check("linked wallets: one line, the five strongest direct links, a funder's kind as a tag",
-          ("const SHOWN = 5;" in lw, "direct.slice(0, SHOWN)" in lw, "f.label || f.kind" in lw,
-           "through another member of the group" in lw), (True, True, True, False))
+    check("linked wallets: one line, the five strongest direct links",
+          ("const SHOWN = 5;" in lw, "direct.slice(0, SHOWN)" in lw,
+           "through another member of the group" in lw), (True, True, False))
     check("Full analysis leaves out a block with nothing measured",
           ("w.quality?.forward_returns?.stats &&" in page,
            "w.quality?.trade_quality?.measured &&" in page,
@@ -48585,9 +47820,9 @@ def test_redesign_the_wallet_profile_is_a_hero_then_main_and_side():
           [s_ for s_ in ("windows", "holdings", "results", "checkup", "quality", "found", "linked")
            if f'<section id="{s_}"' in main], ["windows", "holdings", "results"])
     check("side is the decision: the checkup first, why, found because, links",
-          [s_ for s_ in ("checkup", "quality", "found", "linked", "funders")
+          [s_ for s_ in ("checkup", "quality", "found", "linked")
            if f'<section id="{s_}"' in side]
-          == ["checkup", "quality", "found", "linked", "funders"]
+          == ["checkup", "quality", "found", "linked"]
           and side.index('id="checkup"') < side.index('id="quality"')
           < side.index('id="found"') < side.index('id="linked"'), True)
     perf = wq[wq.index("export function WalletWindows"):wq.index("const RECENCY")]
@@ -48620,7 +47855,7 @@ def test_redesign_the_wallet_profile_is_a_hero_then_main_and_side():
            "if (f.capital_usd != null)" in found, "if (f.entry_mcap != null)" in found,
            "{!!facts.length && (" in found, "not read" in found), (True, True, True, True, True, False))
     check("the side column's link tables fit it: cells step in and words wrap",
-          (".wd-side > :is(#linked, #funders) { --cell-x: 8px; }" in css,
+          (".wd-side > #linked { --cell-x: 8px; }" in css,
            ".page-grid.with-side { grid-template-columns: minmax(0, 1fr) minmax(300px, 360px); }" in css),
           (True, True))
     check("Full analysis is still ONE collapsed block after the grid",
@@ -48720,17 +47955,6 @@ def test_a_scanned_wallet_page_uses_what_the_scan_read():
     check("and unrealised names the share it is measured over",
           "% costed" in comp, True)
     # (.179's "cost unknown once" was reverted with the layout, on request.)
-
-
-def test_dust_transfers_are_counted_not_listed():
-    """Asked with a screenshot: "for transfers etc. see the amount, if it's
-    $5, $10 then don't add it -- it looks so vague". Transfers and funding
-    counterparties worth under $10 are counted and left out of the lists;
-    the totals still include them, and one unpriced transfer keeps a row."""
-    from services import wallet_terminal as wt
-    check("under $10 is dust", (wt._is_dust(5.0), wt._is_dust(9.99, None)), (True, True))
-    check("$10 and up is listed", wt._is_dust(12.0, 3.0), False)
-    check("an unpriced transfer is not called dust", wt._is_dust(None, None), False)
 
 
 def test_telegram_cards_read_at_a_glance():
@@ -49401,30 +48625,6 @@ def test_a_telegram_scan_and_a_dashboard_scan_land_in_one_ledger():
 
 
 
-def test_cluster_membership_can_now_be_placed_in_time_going_forward():
-    """The table had no timestamp of ANY kind.
-
-    v31 stamps a member when it is first seen in a cluster. Rows written
-    before that stay NULL -- backfilling a stamp would be inventing the
-    moment this bot learned something. (The retired learning layer's
-    as-of reader was the first consumer; the stamp itself is what stays.)
-    """
-    from data import engine as dbe
-    from intel import relations
-
-    now = _scan_store("s45_cluster_time")
-    relations.save_cluster("solana", {
-        "kind": "funding", "score": 1.0, "confidence": "high",
-        "members": ["CW" + "w" * 42, "CX" + "x" * 42], "size": 2,
-        "evidence": {}})
-    rows = dbe.query("SELECT wallet, observed_at FROM cluster_members") or []
-    check("membership is stamped when written", len(rows), 2)
-    check("with a real timestamp",
-          all(r["observed_at"] for r in rows), True)
-    check("and the stamp is when it was written, not before",
-          all(int(r["observed_at"]) >= now - 5 for r in rows), True)
-
-
 # ============================================================================
 # Phase 4.75: what was said at T0, beside what happened.
 #
@@ -49442,54 +48642,6 @@ def _eval_store(name: str):
     from data import store as ds
     ds.reset_for_tests(os.path.join(tempfile.mkdtemp(), f"{name}.db"))
     return int(time.time())
-
-
-def test_funding_first_observed_is_written_once_and_never_backdated():
-    """.211 added the column and no writer, so it filled in never.
-
-    `first_observed` says when THIS BOT saw the hop, which `ts` cannot: on a
-    backfilled edge the two are months apart. Seeing the same hop again
-    advances `last_observed` and must leave `first_observed` exactly where
-    it was -- otherwise the record of when the bot learned something moves
-    every time it is reminded.
-    """
-    import time as _time
-
-    from data import engine as dbe, repo
-
-    now = _eval_store("ev_funding_stamp")
-    chain_ts = now - 90 * 86400
-    repo.record_funding("solana", {"src": "F" + "f" * 43, "dst": "D" + "d" * 43,
-                                   "sig": "s1", "ts": chain_ts, "usd": 10})
-    first = dict(dbe.one("SELECT ts, first_observed, last_observed "
-                         "FROM funding_edges") or {})
-    check("the chain time is the chain time", first["ts"], chain_ts)
-    check("and the observation time is now, not then",
-          first["first_observed"] > chain_ts, True)
-    check("both stamps start together",
-          first["first_observed"], first["last_observed"])
-
-    _time.sleep(1.1)
-    repo.record_funding("solana", {"src": "F" + "f" * 43, "dst": "D" + "d" * 43,
-                                   "sig": "s1", "ts": chain_ts, "usd": 10})
-    again = dict(dbe.one("SELECT first_observed, last_observed "
-                         "FROM funding_edges") or {})
-    check("first_observed did not move",
-          again["first_observed"], first["first_observed"])
-    check("last_observed advanced",
-          again["last_observed"] > first["last_observed"], True)
-    check("and there is still one edge",
-          dbe.scalar("SELECT COUNT(*) FROM funding_edges", default=0), 1)
-
-    # A row written before .212 keeps NULL rather than being dated from
-    # chain time; a later re-sighting of a DIFFERENT hop does not fill it.
-    dbe.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,"
-                "confidence) VALUES(?,?,?,?,?,?)",
-                ("solana", "G" + "g" * 43, "D" + "d" * 43, "old", chain_ts,
-                 "high"), write=True)
-    check("the old row keeps an unknown observation time",
-          dbe.scalar("SELECT first_observed FROM funding_edges WHERE "
-                     "tx_hash='old'", default="missing"), None)
 
 
 def test_a_relationship_records_when_it_was_first_drawn_and_by_which_rule():
@@ -49530,50 +48682,22 @@ def test_a_relationship_records_when_it_was_first_drawn_and_by_which_rule():
 
 
 def test_the_gate_writers_stamp_observation_time_on_a_new_row_only():
-    """All three stamps, through the real writers, in one place.
+    """The relationship stamp, through the real writer.
 
     `.211` shipped these columns with no writer at all and the report said
     they were filling in. They were filling in never. This asserts the
-    write PATH for each -- first observation stamps, repeat sighting does
-    not move the first stamp, and no historical row is rewritten.
+    write PATH -- a first observation stamps, a repeat does not move the
+    first stamp. (The funding-edge and cluster-member stamps went with
+    their tables, owner 2026-10-30.)
     """
-    from data import engine as dbe, repo
+    from data import engine as dbe
     from intel import relations as rel
 
     now = _eval_store("ev_gate_writers")
     a = "Gs" + "a" * 42
     b = "Gd" + "b" * 42
 
-    # FUNDING. Chain time months before the bot ever saw it.
-    old_chain_ts = now - 90 * 86400
-    repo.record_funding("solana", {"src": a, "dst": b, "sig": "gateSig1",
-                                   "ts": old_chain_ts, "amount": 2.0,
-                                   "usd": 300.0, "asset": "SOL",
-                                   "kind": "transfer"})
-    row = dbe.one("SELECT ts, first_observed, last_observed FROM "
-                  "funding_edges WHERE tx_hash=?", ("gateSig1",))
-    check("chain time is what the chain said", row["ts"], old_chain_ts)
-    check("observation time is when THIS BOT saw it",
-          row["first_observed"] >= now - 5, True)
-    check("and the two are not the same clock",
-          row["first_observed"] != row["ts"], True)
-
-    first_seen = row["first_observed"]
-    dbe.execute("UPDATE funding_edges SET last_observed=? WHERE tx_hash=?",
-                (first_seen, "gateSig1"), write=True)
-    repo.record_funding("solana", {"src": a, "dst": b, "sig": "gateSig1",
-                                   "ts": old_chain_ts, "amount": 2.0,
-                                   "usd": 300.0, "asset": "SOL",
-                                   "kind": "transfer"})
-    row = dbe.one("SELECT first_observed, last_observed FROM funding_edges "
-                  "WHERE tx_hash=?", ("gateSig1",))
-    check("a repeat sighting never moves the first stamp",
-          row["first_observed"], first_seen)
-    check("and never moves it backward either",
-          row["last_observed"] >= first_seen, True)
-
-    # RELATIONSHIP.
-    rel.record("solana", a, b, "funded", 60.0, confidence="likely",
+    rel.record("solana", a, b, "co_trading", 60.0, confidence="likely",
                evidence={"why": "gate"})
     row = dbe.one("SELECT first_observed, updated_at, derivation_version "
                   "FROM wallet_relationships WHERE wallet_a=? OR wallet_b=?",
@@ -49586,7 +48710,7 @@ def test_the_gate_writers_stamp_observation_time_on_a_new_row_only():
 
     dbe.execute("UPDATE wallet_relationships SET updated_at=? WHERE "
                 "first_observed=?", (drawn - 1, drawn), write=True)
-    rel.record("solana", a, b, "funded", 90.0, confidence="likely",
+    rel.record("solana", a, b, "co_trading", 90.0, confidence="likely",
                evidence={"why": "re-derived"})
     row = dbe.one("SELECT first_observed, updated_at, score FROM "
                   "wallet_relationships WHERE wallet_a=? OR wallet_b=?",
@@ -49595,30 +48719,6 @@ def test_the_gate_writers_stamp_observation_time_on_a_new_row_only():
     check("and the updated stamp", row["updated_at"] >= drawn, True)
     check("but NOT when the link was first drawn",
           row["first_observed"], drawn)
-
-    # CLUSTER MEMBERSHIP.
-    cid = rel.save_cluster("solana", {"kind": "funded_by_one", "score": 70.0,
-                                      "size": 2, "members": [a, b],
-                                      "evidence": {"why": "gate"}})
-    stamps = [r["observed_at"] for r in (dbe.query(
-        "SELECT observed_at FROM cluster_members WHERE cluster_id=?",
-        (cid,)) or [])]
-    check("every member is stamped when the bot saw it there",
-          len(stamps) == 2 and all(s and s >= now - 5 for s in stamps), True)
-
-    keep = min(stamps)
-    rel.save_cluster("solana", {"kind": "funded_by_one", "score": 70.0,
-                                "size": 2, "members": [a, b],
-                                "evidence": {"why": "again"}})
-    again = dbe.scalar("SELECT MIN(observed_at) AS n FROM cluster_members "
-                       "WHERE cluster_id=?", (cid,), default=0)
-    check("re-deriving the cluster does not move membership forward",
-          again, keep)
-
-    check("and no historical row was invented a stamp",
-          dbe.scalar("SELECT COUNT(*) AS n FROM funding_edges WHERE "
-                     "first_observed IS NOT NULL AND first_observed < ?",
-                     (now - 86400,), default=0), 0)
 
 
 # ============================================================== phase 5 =====
@@ -50051,59 +49151,6 @@ def test_the_two_sources_are_reconciled_and_never_blended():
           rec.compare_numbers(None, 7.0)["state"], nc.NANSEN_ONLY)
     check("which says it is not therefore right",
           "not the right one" in rec.compare_numbers(None, 7.0)["why"], True)
-
-
-def test_a_nansen_service_label_never_writes_raytracks_directional_flag():
-    """§19. RayTrack's `is_exchange` means the money came FROM a service.
-
-    Nansen's label describes the address itself. They are different
-    questions, so a label cannot set the flag -- and the difference is
-    recorded rather than treated as either source being wrong.
-    """
-    from data import engine as dbe
-    from nansen import contract as nc, facts, reconcile as rec
-
-    now = _nansen_store("n_service")
-    addr = "0x" + "d" * 40
-    # Nothing is inserted for RayTrack: its canonical answer to "is this
-    # address a service" is the funding allowlist, and this address is not
-    # on it. `funding_edges.is_exchange` is a DIFFERENT, directional
-    # question and is never read or written by this layer.
-    facts.put_labels("ethereum", addr,
-                     [{"label": "Binance: Hot Wallet", "category": "exchange"}])
-
-    # A real funding edge whose SOURCE flag says the money did not come
-    # from a service. This is the flag a Nansen label must never move.
-    dbe.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,"
-                "is_exchange,confidence) VALUES(?,?,?,?,?,?,?)",
-                ("ethereum", addr.lower(), "0x" + "e" * 40, "0xsvc1",
-                 now - 86400, 0, "high"), write=True)
-    before = dbe.scalar("SELECT is_exchange AS n FROM funding_edges "
-                        "WHERE tx_hash=?", ("0xsvc1",), default=None)
-
-    got = rec.wallet("ethereum", addr)
-
-    after = dbe.scalar("SELECT is_exchange AS n FROM funding_edges "
-                       "WHERE tx_hash=?", ("0xsvc1",), default=None)
-    check("the label was recognised as a service",
-          got["fields"]["wallet_is_service"]["nansen"], True)
-    check("the DIRECTIONAL edge flag was not touched", after, before)
-    check("and is still the measured 0, not a label's opinion", after, 0)
-    check("and the reconciliation says the flag is directional",
-          got["fields"]["wallet_is_service"][
-              "raytrack_flag_is_directional"], True)
-    why = got["fields"]["wallet_is_service"]["why"].lower()
-    check("the difference is recorded rather than resolved",
-          "neither is changed" in why, True)
-    check("and says the directional flag was left alone entirely",
-          "not touched at all" in why, True)
-
-    check("an incompatible pair is CONFLICT, not an average",
-          rec.compare_claims("service", "ordinary",
-                             incompatible=True)["state"], nc.CONFLICT)
-    check("which says it needs a person",
-          "needs a person" in rec.compare_claims(
-              "service", "ordinary", incompatible=True)["why"], True)
 
 
 def test_the_nansen_cost_gate_refuses_by_name_and_never_invents_dollars():
@@ -53013,45 +52060,6 @@ def test_a_page_that_reads_a_deleted_endpoint_is_a_finding():
     os.environ.pop("ADMIN_API_TOKEN", None)
 
 
-def test_received_cards_have_their_own_chip_and_say_value_not_proceeds():
-    """An airdrop or mint card (owner's Track spec) must be findable on
-    Tracked Alerts like every other tracked card ("I wanna see this tracking
-    alert on dashboard in the respective category") -- its own Received
-    chip, a label for every kind a row may carry -- and its Size is a VALUE
-    at a stored price ("≈$X value"), never "unpriced": that word is about a
-    trade, and the card's `usd` is NULL on purpose. The moved-out rows had
-    the same hole (usd NULL, `detail.value_usd` set)."""
-    import io
-    from data import tracked_alerts as TA
-    from services import tracked_feed as tf
-    check("a Received chip, after Transfers",
-          [k for k, _ in tf.CHIPS][[k for k, _ in tf.CHIPS].index("transfers")
-                                   + 1], "received")
-    check("it lists airdrops and mints, and the feed accepts it",
-          (tf.GROUPS["received"], tf.parse_filter("received", None)[0]),
-          (("airdrop", "mint"), ["airdrop", "mint"]))
-    check("every kind a row may carry has a label",
-          [k for k in TA.KINDS if k not in tf.KIND_LABEL], [])
-    check("a received row is its own group, never an entry or an exit",
-          (tf._group_of("airdrop"), tf._group_of("mint")),
-          ("received", "received"))
-    check("and neither is an ENTRY kind a sell would reply to first",
-          [k for k in TA.INBOUND_KINDS if k in TA.ENTRY_KINDS], [])
-    import trackprefs
-    # The store cannot import the alert vocabulary (data/ is additive), so
-    # the two spellings of "inbound" are held together here.
-    check("the record's inbound kinds are the alert path's",
-          TA.INBOUND_KINDS, trackprefs.INBOUND_KINDS)
-    page = io.open("dashboard/web/src/pages/TrackedAlerts.tsx",
-                   encoding="utf-8").read()
-    check("the page's Size cell reads detail.value_usd for received and "
-          "moved-out rows, as a value, never 'unpriced'",
-          ('r.group === "received" || r.group === "transfer"' in page,
-           "detail?.value_usd" in page, "value</span>" in page,
-           'title="at a stored price, not proceeds"' in page,
-           "received: \"info\"" in page), (True, True, True, True, True))
-
-
 @_restores_admin_env
 def test_a_tracked_card_shows_on_the_dashboard_in_its_category_and_leads_to_the_wallet():
     """Reported with a tracked-wallet card ("🟢 BUY $HeeHaw · $1.5k (13.9
@@ -53109,13 +52117,12 @@ def test_a_tracked_card_shows_on_the_dashboard_in_its_category_and_leads_to_the_
         check("every card is listed, with a total for the pager, from the store alone",
               (direct["ok"], direct["total"], r["ok"], r["total"], len(r["rows"]),
                r["provider_calls"]), (True, 5, True, 5, 5, 0))
-        # CHANGED with airdrop / mint cards (owner's Track spec): a
-        # Received chip after Transfers, counting nothing here.
+        # CHANGED (2026-10-30): no Transfers or Received chip, gone with
+        # the token transfers.
         check("each category is a chip counting what it would list",
               {c["key"]: c["n"] for c in r["chips"]},
               {"": 5, "buys": 2, "adds": 0, "sells": 1, "take_profit": 1,
-               "exit": 0, "transfers": 0, "received": 0, "multiples": 1,
-               "confluence": 0, "notsent": 1})
+               "exit": 0, "multiples": 1, "confluence": 0, "notsent": 1})
         rows = {x["kind"] + ":" + x["wallet"][:5]: x for x in r["rows"]}
         b = rows["buy:Calid"]
         check("the owner's card: who by the canonical name, the token, the room by its title",
@@ -53693,120 +52700,6 @@ def io_read(path):
     """A source file, whole (Python and TSX alike)."""
     import io
     return io.open(path, encoding="utf-8").read()
-
-
-def test_airdrops_and_mints_are_offered_only_while_every_transaction_streams_and_say_why():
-    """Owner's Track spec: "Categories where data is available: buys, sells,
-    transfers, token mints, DCA/accumulation, airdrops, important position
-    changes", and services.md: "A checkbox that cannot fire must not
-    exist". Airdrops and mints reach RayTrack only on the tracked wallets'
-    own webhook (every transaction type), so they are offered only while it
-    is SYNCED -- then each has its own dollar bar, says it is valued at a
-    STORED price under 24h, and is opt-in (tracked wallets are airdropped
-    scam tokens all day). Not streaming, every record row that does not
-    alert says WHY, naming the webhook's state -- never a bare "recorded,
-    not alerted", and never its URL, key or address count."""
-    import commands
-    import config
-    import trackprefs
-    import transfer_feed as TF
-    from services import tracked_wallets as tw
-    HOME, ADMIN = -100727272, 7272
-    W = "Drop" + "w" * 40
-    restore_env = _tracking_env(HOME, ADMIN)
-    personal, saved = _personal_sandbox()
-    try:
-        TF.reset_for_tests()
-        TF.note(TF.UNSUPPORTED, addresses=37,
-                why="Helius refused the webhook type for this plan")
-        v = tw.vocabulary()
-        offered = [a["key"] for a in v["alerts"]]
-        check("not streaming: neither airdrops nor mints is offered",
-              ("airdrop" in offered, "mint" in offered), (False, False))
-        rec = {r["key"]: r for r in v["record"]}
-        waits = [rec[k].get("why") or "" for k in ("transfers", "mints",
-                                                    "airdrops")]
-        check("transfers, mints and airdrops each say they wait on the "
-              "webhook, with its state and Helius' words",
-              all("every transaction" in w and "UNSUPPORTED" in w
-                  and "refused the webhook type" in w for w in waits), True)
-        check("never its address count, URL or key",
-              any(x in " ".join(waits) + v["not_alerted_why"]
-                  for x in ("37", "http", "api-key", "api_key")), False)
-        check("every row that does not alert says why",
-              [k for k, r in rec.items() if not r["alert"] and not r.get("why")],
-              [])
-        check("the footnote names the state too",
-              "UNSUPPORTED" in v["not_alerted_why"], True)
-        os.environ["TRACK_TRANSFERS"] = "0"
-        try:
-            off = {r["key"]: r for r in tw.vocabulary()["record"]}
-            check("switched off, the row says so",
-                  "OFF: TRACK_TRANSFERS=0" in (off["airdrops"].get("why") or ""),
-                  True)
-        finally:
-            os.environ.pop("TRACK_TRANSFERS", None)
-
-        TF.note(TF.SYNCED, addresses=3, fingerprint="t", synced=True)
-        v = tw.vocabulary()
-        al = {a["key"]: a for a in v["alerts"]}
-        check("streaming: both are offered, each with its own USD bar",
-              (al.get("airdrop", {}).get("usd_key"),
-               al.get("mint", {}).get("usd_key")),
-              ("min_airdrop_usd", "min_mint_usd"))
-        check("each says it is valued at a stored price, and unpriced is "
-              "recorded, not alerted",
-              all("stored price under 24h" in al[k]["what"]
-                  and "no stored price is recorded, not alerted" in al[k]["what"]
-                  for k in ("airdrop", "mint")), True)
-        check("opt-in: a new Track starts with neither ticked",
-              [k for k in v["defaults"]["alerts_on"]
-               if k in trackprefs.INBOUND_KINDS], [])
-        check("and neither is a follow-up switched on unasked",
-              [k for k in trackprefs.INBOUND_KINDS
-               if k in trackprefs.FOLLOWUP_KINDS + trackprefs.POSITION_KINDS
-               + trackprefs.LEGACY_OFFERED], [])
-        rec = {r["key"]: r for r in v["record"]}
-        check("the record rows alert as them now",
-              (rec["airdrops"]["alert"], rec["mints"]["alert"],
-               rec["airdrops"]["why"], rec["mints"]["why"]),
-              ("airdrop", "mint", None, None))
-        check("a transfer IN is still never alerted, and the row says why",
-              "where it came from is not established"
-              in (rec["transfers"].get("why") or ""), True)
-        check("the rules carry the stored-price sentence and the airdrop "
-              "rule's recipient count",
-              ("stored price under 24h" in v["rules"]["inbound_price"],
-               v["rules"]["airdrop_recipients"]), (True, 3))
-        # CHANGED (owner, 2026-10-21: "tick dependent ... all custom"):
-        # airdrops and mints are opt-in, so only a box TICKED in a Track
-        # turns them on, and a ticked box answers to the wallet's own number
-        # only -- a room bar for them could never apply, so /settings no
-        # longer offers one ("a checkbox that cannot fire must not exist").
-        check("no room bar is offered for an opt-in category it could never hold",
-              any(k in keys for _, keys in commands.SETTING_GROUPS
-                  for k in ("min_airdrop_usd", "min_mint_usd")), False)
-        # The ONE Track: Telegram /add (alerts_on None) and the dashboard.
-        tw.track(W, scope=HOME, user_id=ADMIN)
-        e = personal.get(HOME, ADMIN, W)
-        check("a Track that chose nothing (what /add does) has neither on",
-              [k for k in trackprefs.kinds_on(HOME, e["alerts_on"],
-                                              e.get("alerts_offered"))
-               if k in trackprefs.INBOUND_KINDS], [])
-        tw.track(W, scope=HOME, user_id=ADMIN, alerts_on=["buy", "airdrop"],
-                 thresholds={"min_airdrop_usd": "2500"})
-        e = personal.get(HOME, ADMIN, W)
-        check("ticked in the modal, it is on, with the wallet's own bar",
-              ("airdrop" in trackprefs.kinds_on(HOME, e["alerts_on"],
-                                                e.get("alerts_offered")),
-               "mint" in trackprefs.kinds_on(HOME, e["alerts_on"],
-                                             e.get("alerts_offered")),
-               (e.get("thresholds") or {}).get("min_airdrop_usd")),
-              (True, False, 2500.0))
-    finally:
-        TF.reset_for_tests()
-        _personal_restore(saved)
-        restore_env()
 
 
 @_restores_admin_env
@@ -55446,37 +54339,6 @@ def test_nansen_being_off_creates_no_smart_money_signal():
         elif isinstance(node, _ast.ImportFrom):
             imported.add((node.module or "").split(".")[0])
     check("and no producer imports Nansen", "nansen" in imported, False)
-
-
-@_restores_ops_env
-@_restores_admin_env
-def test_funding_keeps_its_semantics_and_lineage_stays_declared():
-    """§6. The funder is the source; a destination service is not. A
-    high-fanout service does not create a wallet relationship. And
-    FUNDING_LINEAGE has no producer, because intel/funding.py is a query
-    layer with no threshold and no event."""
-    import io as _io
-    from ops import contract as c, producers as P
-    _ops_store("prod-funding.db")
-
-    reg = P.registry()
-    # UNUSUAL_FUNDING was the autonomous engine's funding runner and went
-    # with it; a category nothing can emit is a checkbox that cannot fire.
-    check("UNUSUAL_FUNDING is no longer a category",
-          hasattr(c, "UNUSUAL_FUNDING"), False)
-    check("FUNDING_LINEAGE has no producer", reg[c.FUNDING_LINEAGE]["state"],
-          c.DECLARED)
-    check("because the module is a query layer",
-          "query layer" in reg[c.FUNDING_LINEAGE]["why"], True)
-
-    # The semantics the producer must not disturb still hold upstream.
-    funding = _io.open("intel/funding.py", encoding="utf-8").read()
-    check("the fan-out cut is still there", "def fan_out" in funding, True)
-    check("and the exchange test is still evidence",
-          "def is_exchange" in funding, True)
-    src = _io.open("ops/producers.py", encoding="utf-8").read()
-    check("the producer redefines neither", "fan_out" in src, False)
-
 
 
 @_restores_ops_env
@@ -57511,11 +56373,10 @@ def test_a_store_that_refused_is_not_reported_as_an_empty_one():
     check("not from the LEFT-joined registry row",
           "s.computed_at, w.chain" in src, False)
 
-    # 5. AND COVERAGE NAMES BOTH WRITERS of the relationships table, which
-    # is what somebody asking "why is Connections empty" needs.
+    # 5. AND COVERAGE NAMES THE WRITER of the relationships table, which is
+    # what somebody asking "why is Connections empty" needs.
     cov = open("services/coverage.py", encoding="utf-8").read()
-    for writer in ("derive_cotrading", "derive_funding_relationships"):
-        check(f"coverage names {writer}", writer in cov, True)
+    check("coverage names derive_cotrading", "derive_cotrading" in cov, True)
 
 def test_a_control_that_does_the_opposite_of_its_label_and_a_guard_that_never_fires():
     """The autonomous-ops findings. Four of them are guards written for
@@ -58398,7 +57259,7 @@ def test_no_new_index_duplicates_a_constraint_the_table_already_has():
         for t in tables:
             # CHANGED (2026-10-27): a PARTIAL index is never the wider
             # copy -- it holds only the rows its WHERE keeps, so it cannot
-            # answer the narrow index's reads (`ix_transfers_out`).
+            # answer the narrow index's reads.
             listed = [(r[1], r[3]) for r in conn.execute(
                 "PRAGMA index_list(%s)" % t).fetchall() if not r[4]]
             cols = {}
@@ -59276,8 +58137,8 @@ def test_an_alchemy_backfill_pages_by_its_key_and_resumes_from_its_cursor():
                 "SELECT COUNT(*) AS n FROM trades WHERE wallet=? AND "
                 "side='buy'", (W,))["n"], 10)
             check("no swap was split across a page boundary", engine.one(
-                "SELECT COUNT(*) AS n FROM token_transfers WHERE "
-                "from_address=? OR to_address=?", (W, W))["n"], 0)
+                "SELECT COUNT(*) AS n FROM trades WHERE wallet=?",
+                (W,))["n"], 10)
             check("every page of both directions was read",
                   {k for _, k in calls} >= set(book["from"]) | set(book["to"]),
                   True)
@@ -62610,14 +61471,13 @@ def test_the_retired_engines_tables_go_and_the_wallet_cursors_stay():
 
       * every retired table is in `schema.DROPPED_TABLES`, a fresh store
         builds none of them, and the reclaim pass DROPS them from an old one;
-      * `pattern_cursors` is NOT one of them. It holds the live
-        `relations:funding` and `funding:flags` cursors; dropping it would
-        rebuild the relationship graph from zero. So the rows survive the
-        pass, and `reconcile_funding_pass` really resumes from them -- the
-        CALL, through `data/cursors.py`, not just the table;
-      * wallet profiles, clusters, relationships, trades and alerts are
-        untouched (§20: do not delete intelligence because a retired
-        subsystem also read it).
+      * `pattern_cursors` is NOT one of them. It holds the live job
+        cursors (forward returns, the operator pass, tracked outcomes);
+        dropping it would restart each from zero. So the rows survive the
+        pass;
+      * wallet profiles, relationships, trades and alerts are untouched
+        (§20: do not delete intelligence because a retired subsystem also
+        read it).
     """
     import inspect
     from data import cursors, engine as e, retention as R, schema
@@ -62647,17 +61507,12 @@ def test_the_retired_engines_tables_go_and_the_wallet_cursors_stay():
         e.execute(f"CREATE TABLE {t} (id INTEGER PRIMARY KEY, v TEXT)",
                   write=True)
         e.execute(f"INSERT INTO {t}(v) VALUES('x')", write=True)
-    KEPT = ("wallet_profiles", "wallet_clusters", "wallet_relationships",
-            "trades", "alerts", "funding_edges")
-    from data import repo
+    KEPT = ("wallet_profiles", "wallet_relationships", "trades", "alerts")
     for i in range(5):
-        repo.record_funding("solana", {"src": "RtF" + "f" * 40,
-                                       "dst": "RtC%d" % i + "c" * 39,
-                                       "sig": "rt%d" % i, "ts": 1_700_000_000,
-                                       "usd": 10})
-    top = int(e.scalar("SELECT MAX(id) AS n FROM funding_edges", default=0))
-    cursors.advance("funding:flags", ts=1_700_000_000, row_id=top)
-    cursors.advance("relations:funding", ts=1_700_000_000, row_id=top)
+        _filler_row("RtC%d" % i + "c" * 39, "rt%d" % i, 1_700_000_000)
+    top = int(e.scalar("SELECT MAX(id) AS n FROM trades", default=0))
+    from services import forward_returns
+    cursors.advance(forward_returns.JOB, ts=1_700_000_000, row_id=top)
     before = {t: e.scalar(f"SELECT COUNT(*) AS n FROM {t}", default=None)
               for t in KEPT}
 
@@ -62671,23 +61526,10 @@ def test_the_retired_engines_tables_go_and_the_wallet_cursors_stay():
     check("nothing that still runs lost a row",
           {t: e.scalar(f"SELECT COUNT(*) AS n FROM {t}", default=None)
            for t in KEPT}, before)
-    check("the funding-flag cursor survived the pass",
-          int(cursors.cursor("funding:flags")["cursor_id"]), top)
-    check("and so did the relationship cursor",
-          int(cursors.cursor("relations:funding")["cursor_id"]), top)
-
-    # THE CALL. The worker's repair resumes from the preserved cursor, so
-    # nothing below it is re-read -- a reset cursor would examine all five.
-    from services import wallet_intel
-    done = wallet_intel.reconcile_funding_pass(limit=50)
-    check("the repair resumes past the preserved cursor and re-reads nothing",
-          int(done.get("examined", -1)), 0)
-    check("and it reads the moved cursor module, not the retired one",
-          "data import cursors" in inspect.getsource(
-              wallet_intel.reconcile_funding_pass), True)
-    check("as does the relationship writer",
-          "data import cursors" in inspect.getsource(
-              wallet_intel.derive_funding_relationships), True)
+    check("a live job cursor survived the pass",
+          int(cursors.cursor(forward_returns.JOB)["cursor_id"]), top)
+    check("and its job reads the moved cursor module, not the retired one",
+          "data import cursors" in inspect.getsource(forward_returns), True)
     ds.close()
 
 
@@ -63268,15 +62110,15 @@ def test_a_confluence_card_gets_one_rung_reply_however_many_of_its_wallets_cross
         _personal_restore(saved)
 
 
-def test_a_tracked_wallets_sells_and_transfers_update_its_entry_by_quantity_and_realised_comes_from_the_ledger():
+def test_a_tracked_wallets_sells_update_its_entry_by_quantity_and_realised_comes_from_the_ledger():
     """Reported: "...or the wallet position if wallet sold any, or it took
     profits, or transferred". One entry per position: later buys add to it,
-    a transfer out is quantity that LEFT (never a sale), `sold_share` is a
-    quantity ratio, realised is the ledger's own figure (a bag of unknown
+    `sold_share` is a quantity ratio, a buy delivered to another wallet is
+    quantity that LEFT (never a sale), realised is the ledger's own figure (a bag of unknown
     cost realises UNKNOWN), selling the rest EXITS at the priced sells'
     price over the fill, a buy after an exit is a NEW entry, and a
     backfilled older buy joins the entry the rooms were told about."""
-    from data import repo, entry_outcomes as EO
+    from data import entry_outcomes as EO
     from services import tracked_outcomes as TO, wallet_ledger as WL
     from audit import render
     personal, saved = _outcomes_world()
@@ -63288,15 +62130,8 @@ def test_a_tracked_wallets_sells_and_transfers_update_its_entry_by_quantity_and_
         now = int(time.time())
         T0 = now - 7200
 
-        def move(token, sig, qty, ts):
-            repo.record_flow("solana", {
-                "token": token, "sig": sig, "direction": "out", "wallet": W,
-                "counterparty": DEST, "qty": qty, "ts": ts,
-                "kind": "transfer_out"})
-
         _otrade(W, TOK, "buy", 1000.0, 1000.0, T0, "q1")
         _otrade(W, TOK, "buy", 1000.0, 2000.0, T0 + 60, "q2")
-        move(TOK, "q3", 500.0, T0 + 120)
         _otrade(W, TOK, "sell", 500.0, 1500.0, T0 + 180, "q4")
         _otrade(STRANGER, TOK, "buy", 10.0, 10.0, T0, "q5")
         TO.entries_pass(now=now)
@@ -63305,16 +62140,16 @@ def test_a_tracked_wallets_sells_and_transfers_update_its_entry_by_quantity_and_
         check("two buys are one entry",
               (row["entry_tx"], row["buys"], row["qty_bought"], row["cost_usd"]),
               ("q1", 2, 2000.0, 3000.0))
-        check("a transfer out is quantity that left, not a sale",
+        check("a sale is a quantity share of what was bought",
               (row["state"], row["qty_transferred_out"], row["qty_sold"],
-               row["sold_share"]), ("TRIMMED", 500.0, 500.0, 0.25))
+               row["sold_share"]), ("TRIMMED", 0.0, 500.0, 0.25))
         check("realised is the ledger's figure",
               (round(row["realised_usd"], 6), round(book["realised_usd"], 6)),
               (750.0, 750.0))
         check("an untracked wallet's trades make no entry",
               EO.for_wallets("solana", [STRANGER]), {})
 
-        _otrade(W, TOK, "sell", 1000.0, None, T0 + 240, "q6")
+        _otrade(W, TOK, "sell", 1500.0, None, T0 + 240, "q6")
         TO.entries_pass(now=now)
         got = EO.get("solana", W, TOK, "q1")
         check("selling the rest exits, at the priced sells over the fill",
@@ -63330,12 +62165,11 @@ def test_a_tracked_wallets_sells_and_transfers_update_its_entry_by_quantity_and_
                for r in EO.for_wallets("solana", [W])[W] if r["token"] == TOK],
               [("q7", "HOLDING"), ("q1", "EXITED")])
 
-        _otrade(W, TOK2, "buy", 100.0, 100.0, T0, "m1")
-        move(TOK2, "m2", 100.0, T0 + 60)
+        _otrade(W, TOK2, "buy", 100.0, 100.0, T0, "m1", recipient=DEST)
         _otrade(W, TOK3, "buy", 100.0, None, T0, "n1")
         _otrade(W, TOK3, "sell", 50.0, 400.0, T0 + 60, "n2")
         TO.entries_pass(now=now)
-        check("a bag a transfer emptied is TRANSFERRED, never exited",
+        check("a bag delivered to another wallet is TRANSFERRED, never exited",
               EO.get("solana", W, TOK2, "m1")["state"], "TRANSFERRED")
         n = EO.get("solana", W, TOK3, "n1")
         check("a bag of unknown cost realises UNKNOWN, never 0",
@@ -63355,23 +62189,23 @@ def test_a_tracked_wallets_sells_and_transfers_update_its_entry_by_quantity_and_
               [("q7", 2), ("q1", 2)])
         out = TO.entries_pass(now=now)
         check("nothing new past the cursors reads nothing",
-              (out["trades"], out["transfers"], out["pairs"]), (0, 0, 0))
+              (out["trades"], out["pairs"]), (0, 0))
     finally:
         _personal_restore(saved)
 
 
 def test_a_failed_entry_rebuild_holds_the_cursor_so_the_buy_still_gets_its_entry():
-    """Reviewed: when a wallet's rebuild failed (its transfers read came
-    back None on a store error), `entries_pass` counted it failed and still
+    """Reviewed: when a wallet's rebuild failed (a read came back None on a
+    store error), `entries_pass` counted it failed and still
     moved both cursors past its trades, so the buy got no entry row until
     the wallet traded that token AGAIN -- a bag held to 10x was never
     sampled or announced. The cursors hold below the failed wallet's rows
     and the next pass rebuilds it; a wallet that fails every time is let go
     after HOLD_PASSES, and /health says so."""
     from data import cursors, entry_outcomes as EO
-    from services import tracked_outcomes as TO, wallet_ledger as WL
+    from services import tracked_outcomes as TO
     personal, saved = _outcomes_world()
-    real, hold = WL.transfers_out, TO.HOLD_PASSES
+    real, hold = EO.for_wallets, TO.HOLD_PASSES
     TO._held.clear()
     try:
         W, OK, TOK = "Hxdd" + "w" * 40, "Fine" + "w" * 40, "Hxdd" + "t" * 40
@@ -63380,13 +62214,13 @@ def test_a_failed_entry_rebuild_holds_the_cursor_so_the_buy_still_gets_its_entry
         now = int(time.time())
         _otrade(W, TOK, "buy", 1000.0, 100.0, now - 600, "sigH1")
         _otrade(OK, TOK, "buy", 1000.0, 100.0, now - 500, "sigH2")
-        WL.transfers_out = lambda chain, wallets: (
-            None if W in wallets else real(chain, wallets))
+        EO.for_wallets = lambda chain, wallets, **kw: (
+            None if W in wallets else real(chain, wallets, **kw))
         out = TO.entries_pass(now=now)
         check("the failed wallet has no entry yet; the other one does",
               (EO.open_for("solana", W, TOK), bool(EO.open_for("solana", OK, TOK)),
                out["failed"], out["held"]), (None, True, 1, 1))
-        WL.transfers_out = real
+        EO.for_wallets = real
         TO.entries_pass(now=now)
         check("the next pass re-reads its rows and the buy gets its entry",
               (EO.open_for("solana", W, TOK) or {}).get("entry_tx"), "sigH1")
@@ -63394,8 +62228,8 @@ def test_a_failed_entry_rebuild_holds_the_cursor_so_the_buy_still_gets_its_entry
         W2, TOK2 = "Stck" + "w" * 40, "Stck" + "t" * 40
         _track_for_outcomes(personal, W2, -100751, user=7003, name="stuck")
         _otrade(W2, TOK2, "buy", 1000.0, 100.0, now - 400, "sigH3")
-        WL.transfers_out = lambda chain, wallets: (
-            None if W2 in wallets else real(chain, wallets))
+        EO.for_wallets = lambda chain, wallets, **kw: (
+            None if W2 in wallets else real(chain, wallets, **kw))
         TO.HOLD_PASSES = 1
         TO.entries_pass(now=now)
         held_at = int(cursors.cursor(TO.JOB_TRADES)["cursor_id"])
@@ -63404,7 +62238,7 @@ def test_a_failed_entry_rebuild_holds_the_cursor_so_the_buy_still_gets_its_entry
               (int(cursors.cursor(TO.JOB_TRADES)["cursor_id"]) > held_at,
                "gave up" in (TO.health()["last_error"] or "")), (True, True))
     finally:
-        WL.transfers_out, TO.HOLD_PASSES = real, hold
+        EO.for_wallets, TO.HOLD_PASSES = real, hold
         TO._held.clear()
         _personal_restore(saved)
 
@@ -66072,723 +64906,59 @@ def test_toptraders_answers_in_telegram_and_pages_the_stored_run():
 _BINANCE_SOL = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
 
 
-def _op_fund(src, dst, sig, ts, chain="solana"):
-    from data import repo
-    repo.record_funding(chain, {"src": src, "dst": dst, "sig": sig, "ts": ts,
-                                "usd": 150.0})
-
-
-def _fk_fund(src, dst, sig, ts, amount=None, asset="SOL", usd=None,
-             chain="solana"):
-    """One funding edge through the production writer, with the amount and
-    asset the funder classifier reads (SOL edges carry no USD)."""
-    from data import repo
-    repo.record_funding(chain, {"src": src, "dst": dst, "sig": sig, "ts": ts,
-                                "asset": asset, "amount": amount, "usd": usd})
-
-
-def _fk_seed(now):
-    """The report's shape: a distributor sending uniform dust to twenty
-    EXISTING wallets (each first funded by its own root -- strangers, not a
-    fleet it created) inside an hour, a real wallet funding three with
-    varied amounts, and a named exchange funding two."""
-    D = "DustDistributor" + "d" * 29
-    R = "RealOperator" + "r" * 32
-    dust = [f"DustKid{i:02d}" + "k" * 35 for i in range(20)]
-    real = [f"RealKid{i}" + "q" * 36 for i in range(3)]
-    cex = ["CexKidOne" + "x" * 35, "CexKidTwo" + "y" * 35]
-    for i, k in enumerate(dust):
-        _fk_fund(f"DustRoot{i:02d}" + "o" * 34, k, f"dr{i}",
-                 now - 900_000 - i, amount=3.0 + i)
-        # 0.0100..0.0101 SOL, one every three minutes: uniform, small, a burst.
-        _fk_fund(D, k, f"dd{i}", now - 7200 + i * 180, amount=0.01 + i * 1e-5)
-    for i, (k, amt) in enumerate(zip(real, (1.2, 3.5, 0.4))):
-        _fk_fund(R, k, f"rr{i}", now - 86400 * (i + 1), amount=amt)
-    for i, k in enumerate(cex):
-        _fk_fund(_BINANCE_SOL, k, f"cx{i}", now - 5000 + i, amount=2.0)
-    return D, R, dust, real, cex
-
-
-def test_review_a_heavy_funder_cannot_starve_a_distributor_into_a_wallet():
-    """The funder-rule review, defect 1, reproduced: `_first_edges` put ONE
-    `LIMIT 20*400` across a batch of funders ordered by address. A funder of
-    150 wallets with 60 top-ups each spent it, every funder sorted after it
-    read nothing, and `judge` took "recipients not read" for WALLET -- the
-    dust distributor alone was a DISTRIBUTOR, batched it linked 20 wallets,
-    and its links came and went with the batch it landed in. Now the first
-    edge per (funder, recipient) is read with no shared limit, and a funder
-    big enough for the tests whose recipients were not ALL read is UNREAD,
-    which links nobody."""
-    import time as _t
-    from intel import funder_kind as FK, relations
-    _fresh_store()
-    now = int(_t.time())
-    D, _R, _dust, _real, _cex = _fk_seed(now)
-    heavy = "AAAHeavyFunder" + "a" * 30          # sorts before D
-    for i in range(100):
-        kid = f"HeavyKid{i:03d}" + "h" * 33
-        for j in range(12):
-            _fk_fund(heavy, kid, f"hv{i}-{j}", now - 50_000 - i * 100 - j,
-                     amount=1.0 + i + j / 10)
-    alone = FK.classify_many("solana", [D])[D]
-    both = FK.classify_many("solana", [heavy, D])
-    check("alone, the dust distributor is a DISTRIBUTOR", alone["kind"],
-          "DISTRIBUTOR")
-    check("batched after a funder of 1,200 edges it still is -- every "
-          "recipient was read", (both[D]["kind"], both[D]["rule"]),
-          ("DISTRIBUTOR", "uniform_dust_bursts"))
-    check("and the heavy funder's 100 recipients were read too: a CROWD "
-          "(it created them; nothing else is known)",
-          (both[heavy]["kind"], both[heavy]["fan_out"]), ("CROWD", 100))
-    firsts = FK._first_edges("solana", [heavy, D])
-    check("one first edge per recipient, for every funder in the batch",
-          (len(firsts[heavy]), len(firsts[D])), (100, 20))
-    part = FK.judge("solana", D, fan_out=20, recipients=firsts[D][:5],
-                    roots={})
-    unread = FK.judge("solana", D, fan_out=20, recipients=None)
-    check("a funder of 8+ whose recipients were not all read is UNREAD, "
-          "never WALLET",
-          (part["kind"], part["counted"], unread["kind"]),
-          ("UNREAD", False, "UNREAD"))
-    check("and it says how much was read", "only 5 could be read" in
-          part["why"], True)
-    check("an UNREAD funder links nobody",
-          relations.funder_strength("solana", D, 20, kind=FK.UNREAD), None)
-
-
-def test_review_a_funder_that_created_its_wallets_is_one_operator():
-    """The funder-rule review, defects 3 and 4. (3) The dust rule never
-    asked who CREATED the recipients: twelve fresh wallets whose first money
-    was one funder's identical dust is a bundler's fleet -- one operator --
-    and was called an airdrop distributor, so its group was lost and the
-    confluence de-duplication counted the wallets as independent. Dust
-    decides DISTRIBUTOR only when most recipients had another first funder.
-    (4) The many-unrelated-groups rule counted any unlisted first funder as
-    a stranger's group: an operator who withdrew his fleet from six hot
-    wallets and topped it up from his main wallet was a DISTRIBUTOR. Only
-    person-like first funders count now."""
-    import time as _t
-    from intel import funder_kind as FK
-    from services import operators as ops, wallet_intel
-    _fresh_store()
-    now = int(_t.time())
-    B = "BundlerFleet" + "b" * 32
-    fleet = [f"FreshFleet{i:02d}" + "f" * 34 for i in range(12)]
-    for i, k in enumerate(fleet):
-        _fk_fund(B, k, f"bf{i}", now - 3600 + i * 60, amount=0.01 + i * 1e-5)
-    v = FK.classify("solana", B)
-    check("identical dust that CREATED twelve wallets is one operator's "
-          "fleet: a WALLET", (v["kind"], v["counted"]), ("WALLET", True))
-    check("so the relationship pass links them (66 pairs)",
-          wallet_intel.derive_funding_relationships(), 66)
-    ops.derive(now=now)
-    got = ops.assignments("solana", fleet)
-    check("and the operator pass groups all twelve as one",
-          (len(got), len({g["operator_id"] for g in got.values()})), (12, 1))
-
-    _fresh_store()
-    M = "OperatorMainM" + "m" * 31
-    hots = [f"UnlistedHot{j}" + "h" * 32 for j in range(6)]
-    for j, h in enumerate(hots):
-        for i in range(30):
-            _fk_fund(h, f"HotCust{j}{i:02d}" + "c" * 34, f"hc{j}-{i}",
-                     now - 2_000_000 - i, amount=1.0 + i)
-    withdrawn = [f"WithdrawnFleet{i:02d}" + "w" * 28 for i in range(10)]
-    for i, w in enumerate(withdrawn):
-        _fk_fund(hots[i % 6], w, f"hw{i}", now - 1_000_000 - i,
-                 amount=2.0 + i)
-        _fk_fund(M, w, f"mt{i}", now - 86400 * (i + 1), amount=0.5 + i)
-    v = FK.classify("solana", M)
-    check("an operator topping up a fleet withdrawn from six unlisted hot "
-          "wallets (fan-out 31+) stays a WALLET", (v["kind"], v["rule"]),
-          ("WALLET", "wallet"))
-    X = "StrangerPayerX" + "p" * 30
-    for i in range(10):
-        k = f"PersonKid{i:02d}" + "s" * 33
-        _fk_fund(f"PersonRoot{i:02d}" + "o" * 32, k, f"pr{i}", now - 900_000,
-                 amount=5.0)
-        _fk_fund(X, k, f"xp{i}", now - 86400 * (i + 1), amount=1.0 + i)
-    check("while a payer of wallets ten people created is still a "
-          "DISTRIBUTOR", FK.classify("solana", X)["kind"], "DISTRIBUTOR")
-
-
-def test_review_the_owners_flag_settles_a_funders_kind():
-    """The funder-rule review, defect 5: labels were read only from
-    `wallet_classifications`, which a /flag reaches only when the flagged
-    wallet itself alerts -- a funder almost never does. The owner flagged a
-    funder `airdrop` and it still linked wallets. The flag counts now: in
-    the classifier, on the alert path's stored read (live, before any pass)
-    and in the operator pass's fingerprint (a flag moves no edge)."""
-    import time as _t
-    import flags
-    from intel import connections, funder_kind as FK
-    from services import operators as ops, wallet_intel
-    _fresh_store()
-    now = int(_t.time())
-    F = "OwnerFlagged" + "g" * 32
-    kids = [f"FlagKid{i}" + "k" * 36 for i in range(3)]
-    for i, k in enumerate(kids):
-        _fk_fund(F, k, f"fg{i}", now - 86400 * (i + 1), amount=1.0 + i)
-    pre = connections.for_wallet("solana", kids[0])
-    check("before any pass classified it, the alert path links nobody "
-          "through it (not classified yet)",
-          [x["wallet"] for x in pre["related"]], [])
-    wallet_intel.derive_funding_relationships()
-    ops.derive(now=now)
-    check("unflagged, it is a WALLET and its three are one group",
-          (FK.classify("solana", F)["kind"],
-           len(ops.assignments("solana", kids))), ("WALLET", 3))
-    check("and the alert path relates its siblings",
-          sorted(x["wallet"] for x in connections.for_wallet(
-              "solana", kids[0])["related"] if x["wallet"] in kids),
-          sorted(kids[1:]))
-    # The flag file goes to a temp dir: a test never writes the real one.
-    import pathlib
-    import tempfile
-    saved = (flags.FILE, flags._db)
-    flags.FILE = pathlib.Path(tempfile.mkdtemp()) / "flags.json"
-    flags._db = {}
-    ok, _name = flags.set_flag(F, "airdrop", "", "@owner", 1)
-    try:
-        v = FK.classify("solana", F)
-        check("flagged airdrop, the classifier calls it a DISTRIBUTOR",
-              (ok, v["kind"], v["why"]), (True, "DISTRIBUTOR",
-                                          "labelled airdrop"))
-        check("the alert path's stored read applies the flag at once",
-              [x["wallet"] for x in connections.for_wallet(
-                  "solana", kids[0])["related"]], [])
-        again = ops.derive(now=now + 60)
-        check("the operator pass does not skip a flag, and the group goes",
-              (bool(again.get("skipped")), ops.assignments("solana", kids)),
-              (False, {}))
-    finally:
-        flags.FILE, flags._db = saved
-
-
-def _fk_old_state(D, dust, now):
-    """The OLD rule's stored state for the distributor: every pair of its
-    recipients related through it, and one group, at version 1."""
-    from data import engine
+def _op_same_deployer(deployer, wallet, ts, chain="solana"):
+    """Link `wallet` to every wallet already deployed by `deployer` with a
+    stored `same_deployer` relationship -- the evidence the operator pass
+    reads -- through the production writers (`repo.upsert_contract`,
+    `intel.relations.record`). The funding edges these tests once drew
+    their groups from went with the funding tables (owner, 2026-10-30)."""
+    from data import engine, repo
     from intel import relations
-    from services import operators as ops
-    for i, a in enumerate(dust):
-        for b in dust[i + 1:]:
-            relations.record("solana", a, b, "shared_funder", 50.0,
-                             "possible", {"funder": D, "funder_fan_out": 20})
-    op = ops.operator_id("solana", dust)
-    engine.executemany(
-        "INSERT INTO wallet_operators(chain,wallet,operator_id,strength,"
-        "size,evidence,links,derivation_version,computed_at,"
-        "first_assigned_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-        [("solana", w, op, "POSSIBLE", len(dust), "{}", "[]", 1, now, now)
-         for w in dust])
-    engine.execute("UPDATE wallet_relationships SET derivation_version=1",
-                   write=True)
+    prior = [r["address"] for r in engine.query(
+        "SELECT address FROM contracts WHERE chain=? AND deployer=?",
+        (chain, deployer)) or []]
+    repo.upsert_contract(chain, wallet, deployer=deployer, creation_ts=ts)
+    for p in prior:
+        relations.record(chain, p, wallet, "same_deployer", 90.0, "strong",
+                         {"deployer": deployer})
 
 
-def test_review_the_rebuild_never_lets_a_cut_keep_a_distributor_group():
-    """The funder-rule review, defects 6, 9 and 10. (6) A cut while the
-    rebuild classified every funder skipped the removal steps, and every
-    retry started again from zero: on a large store, permanently PARTIAL
-    with nothing removed. The operator pass now runs on EVERY pass, and the
-    relationship and kind steps resume from a stored cursor. (9) A pair has
-    ONE shared-funder row; deleting a row that named the distributor lost
-    the link a real wallet also drew, and nothing redrew it -- the rebuild
-    and the incremental pass both redraw those wallets' WALLET funders.
-    (10) A first pass that crashed stored nothing, so the retry measured
-    "before" on the changed store: `before` is stored at the start."""
-    import time as _t
-    from data import cursors, engine
-    from intel import relations
-    from services import funder_rebuild as FR, operators as ops, wallet_intel
-
-    def seeded(now):
-        _fresh_store()
-        FR._STATE.update(running=False, tried_at=None, error=None, last=None)
-        D, R, dust, real, cex = _fk_seed(now)
-        W = "SecondRealFunder" + "w" * 28
-        for i, k in enumerate(dust[:2]):
-            _fk_fund(W, k, f"wf{i}", now - 400_000 - i, amount=2.0 + i)
-        _fk_old_state(D, dust, now)
-        return D, W, dust, real
-
-    def pair_funder(a, b):
-        wa, wb = relations._pair("solana", a, b)
-        r = engine.one("SELECT evidence FROM wallet_relationships WHERE "
-                       "chain='solana' AND wallet_a=? AND wallet_b=? AND "
-                       "kind='shared_funder'", (wa, wb))
-        return (engine.decode((r or {}).get("evidence")) or {}).get("funder")
-
-    now = int(_t.time())
-    D, W, dust, real = seeded(now)
-    first = FR.counts()
-    cut = FR.run(budget_s=0, now=now)
-    check("a pass whose budget is spent at once says so",
-          (cut["complete"], "time budget" in (cut["cut"] or ""),
-           FR.pending()), (False, True, True))
-    check("and still removed the distributor's group: the operator pass "
-          "runs whatever the other steps managed",
-          (sorted(ops.assignments("solana", dust[2:])), cut["before"]),
-          ([], first))
-    check("its relationship rows wait for the next pass (resumable)",
-          FR.counts()["shared_funder_relationships"], 190)
-    done = FR.run(now=now)
-    check("the next pass carries on and completes",
-          (done["complete"], done["resumed"], done["before"], FR.pending()),
-          (True, True, first, False))
-    check("the distributor's rows are gone, and the pair a real wallet also "
-          "funded is redrawn through it",
-          (done["relationships_removed_this_pass"], pair_funder(*dust[:2]),
-           done["relationships_redrawn"]), (190, W, 1))
-    check("/health shows no cursor (cursors hold addresses)",
-          "progress" in (FR.health().get("rebuild") or {}), False)
-
-    # (10) The first attempt dies in the operator pass.
-    D, W, dust, real = seeded(now)
-    first = FR.counts()
-    real_derive = ops.derive
-
-    def boom(**_kw):
-        raise RuntimeError("simulated crash")
-    ops.derive = boom
-    crashed = False
-    try:
-        FR.run(now=now)
-    except RuntimeError:
-        crashed = True
-    finally:
-        ops.derive = real_derive
-    stored = FR.stored_doc() or {}
-    check("a first pass that crashed still stored the store it started from",
-          (crashed, stored.get("complete"), stored.get("before")),
-          (True, False, first))
-    ops.derive(force=True, now=now)     # the worker went on, new rule
-    again = FR.run(now=now)
-    check("so the retry's before/after is the rule change's, not the "
-          "already-changed store's",
-          (again["before"], again["removed"]["groups"]),
-          (first, first["groups"] - again["after"]["groups"]))
-
-    # (9), the incremental half: the distributor gains a new recipient after
-    # the cursor; forgetting its rows redraws the real wallet's pair.
-    D, W, dust, real = seeded(now)
-    top = int(engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
-                            default=0) or 0)
-    cursors.advance("relations:funding", ts=now, row_id=top)
-    _fk_fund(D, "LateDustKid" + "l" * 33, "dd-late", now - 7200 + 20 * 180,
-             amount=0.0102)
-    check("before: the real wallet's pair names the distributor",
-          pair_funder(*dust[:2]), D)
-    wallet_intel.derive_funding_relationships()
-    check("the incremental pass forgot the distributor's rows and redrew "
-          "the pair through the real wallet",
-          (pair_funder(*dust[:2]), pair_funder(*dust[2:4])), (W, None))
-
-
-def test_review_the_worker_holds_its_link_passes_and_runs_them_in_a_thread():
-    """The funder-rule review, defects 11 and 12: the worker's wiring was
-    asserted by matching source strings, and the operator pass ran
-    synchronously on the event loop (1.32 s for 2,000 funders with the kind
-    reads). `funder_rebuild.links_pass` is the one sequence -- kick the
-    rebuild, hold the three derivations until it is ready, then run them,
-    each failure named and the rest still run -- and the worker awaits it
-    in a thread. This CALLS it."""
-    import io
-    import time as _t
-    from services import funder_rebuild as FR, operators as ops, wallet_intel
-    _fresh_store()
-    FR._STATE.update(running=False, tried_at=None, error=None, last=None)
-    FR.run(now=int(_t.time()))           # this rule version, complete
-    calls = []
-    saved = (wallet_intel.derive_funding_relationships,
-             wallet_intel.derive_clusters, ops.derive)
-
-    def clusters_fail():
-        calls.append("clusters")
-        raise RuntimeError("simulated")
-    try:
-        wallet_intel.derive_funding_relationships = \
-            lambda: calls.append("relationships") or 3
-        wallet_intel.derive_clusters = lambda: calls.append("clusters") or 1
-        ops.derive = lambda: calls.append("operators") or {"groups": 1}
-        FR._STATE["running"] = True          # a rebuild under way
-        held = FR.links_pass()
-        check("while the rebuild runs, all three derivations are held",
-              (held["ready"], held["rebuild_started"], calls),
-              (False, False, []))
-        FR._STATE["running"] = False
-        ran = FR.links_pass()
-        check("once it is done they run, in order",
-              (ran["ready"], calls, ran["relationships"], ran["clusters"],
-               ran["operators"]),
-              (True, ["relationships", "clusters", "operators"], 3, 1,
-               {"groups": 1}))
-        calls.clear()
-        wallet_intel.derive_clusters = clusters_fail
-        hurt = FR.links_pass()
-        check("a failing step is named, and the next still runs",
-              (calls, "RuntimeError" in hurt["errors"].get("clusters", "")),
-              (["relationships", "clusters", "operators"], True))
-    finally:
-        (wallet_intel.derive_funding_relationships,
-         wallet_intel.derive_clusters, ops.derive) = saved
-        FR._STATE.update(running=False, tried_at=None, error=None, last=None)
-    src = io.open("app.py", encoding="utf-8").read()
-    loop = src.split("async def followup_worker", 1)[1].split(
-        "\nasync def ", 1)[0]
-    check("the worker awaits the links pass in a thread, and no longer runs "
-          "a derivation on the loop",
-          ("await asyncio.to_thread(_fr.links_pass)" in loop,
-           "wallet_intel.derive_funding_relationships()" in loop,
-           "_ops_groups.derive()" in loop), (True, False, False))
-
-
-def test_review_unpriced_evm_dust_is_judged_and_a_crowd_is_not_a_distributor():
-    """The funder-rule review, defects 7 and 8. (8) The native-amount table
-    had no "NATIVE" -- what `providers/evm_pairing.py` writes for an EVM
-    native edge -- and no WBNB, so the dust rule could never fire on an
-    unpriced EVM edge. (7) A fan-out over 25 with nothing else known was
-    called "a likely airdrop / mass distributor", a big operator's main
-    wallet would have been tagged "distributor", and fan-outs -- floors of
-    the stored funding -- were printed as totals."""
-    import time as _t
-    from intel import funder_kind as FK
-    from services import operators as ops
-    _fresh_store()
-    now = int(_t.time())
-    for chain, asset, amt, src, coin in (
-            ("base", "native", 0.002, "0x" + "e7" * 20, "ETH"),
-            ("bnb", "WBNB", 0.01, "0x" + "e8" * 20, "BNB")):
-        for i in range(10):
-            kid = f"0x{0xd00 + i:040x}"
-            _fk_fund(f"0x{0xa00 + i:040x}", kid, f"0xr{chain}{i}",
-                     now - 900_000 - i, asset=coin, amount=0.3, chain=chain)
-            _fk_fund(src, kid, f"0xd{chain}{i}", now - 7200 + i * 120,
-                     asset=asset, amount=amt + i * 1e-6, chain=chain)
-        v = FK.classify(chain, src)
-        check(f"unpriced {asset} dust on {chain} to ten existing wallets in "
-              f"a burst is a DISTRIBUTOR, measured in {coin}",
-              (v["kind"], v["rule"], (v["evidence"] or {}).get("unit")),
-              ("DISTRIBUTOR", "uniform_dust_bursts", coin))
-    C = "BigOperatorMain" + "c" * 29
-    for i in range(30):
-        _fk_fund(C, f"BigFleet{i:02d}" + "z" * 34, f"cz{i}",
-                 now - 86400 * (i + 1), amount=1.0 + i)
-    v = FK.classify("solana", C)
-    check("thirty wallets it created and nothing else known: a CROWD, not "
-          "a distributor, its fan-out said as a floor",
-          (v["kind"], v["counted"], "at least 30 stored wallets" in v["why"],
-           "distributor" in v["why"]), ("CROWD", False, True, False))
-    check("and a group member that is one is not tagged a distributor",
-          ops.member_tags("solana", [C]), {})
-
-
-def test_owner_an_airdrop_distributor_links_nobody_and_a_real_wallet_does():
-    """Owner, 2026-10-14, a wallet page's LINKED WALLETS -- "one of 25
-    wallets probably run by one operator" through shared funders of fan-out
-    15 and 16: "see if it's actually a real wallet or a universal airdrop
-    wallet, or a potential exchange wallet." A shared funder now links only
-    when its KIND is WALLET (`intel/funder_kind.py`), on every derivation
-    path: the relationship pass, the clusters, the operator groups, the
-    pairwise check and the connections view. The others are recorded with
-    their kind and never counted, and the wallet page says so."""
-    import time as _t
-    from data import engine
-    from intel import connections, funder_kind as FK, relations
-    from services import operators as ops, wallet_intel, wallet_terminal as wt
-    _fresh_store()
-    now = int(_t.time())
-    D, R, dust, real, cex = _fk_seed(now)
-
-    d, r, c = (FK.classify("solana", D), FK.classify("solana", R),
-               FK.classify("solana", _BINANCE_SOL))
-    check("uniform dust to twenty wallets in an hour is a DISTRIBUTOR",
-          (d["kind"], d["rule"], d["fan_out"], d["counted"]),
-          ("DISTRIBUTOR", "uniform_dust_bursts", 20, False))
-    check("and the why names what it saw, as a floor, without repeating "
-          "the kind",
-          ("near-identical small amounts" in d["why"], "in bursts" in d["why"],
-           "at least 20 stored wallets" in d["why"],
-           "distributor" in d["why"]), (True, True, True, False))
-    check("a real wallet funding three with varied amounts is a WALLET",
-          (r["kind"], r["counted"]), ("WALLET", True))
-    check("a named exchange is an EXCHANGE", c["kind"], "EXCHANGE")
-    check("the operators module spells WALLET as the classifier does",
-          ops._WALLET, FK.WALLET)
-
-    # The production relationship pass relates only the real wallet's three.
-    n = wallet_intel.derive_funding_relationships()
-    rows = engine.query("SELECT wallet_a, wallet_b, evidence, "
-                        "derivation_version FROM wallet_relationships") or []
-    funders = {(engine.decode(x["evidence"]) or {}).get("funder") for x in rows}
-    check("the relationship pass relates the real wallet's three, nobody else",
-          (n, funders), (3, {R}))
-    check("each row says its funder is a WALLET, under the new version",
-          ({(engine.decode(x["evidence"]) or {}).get("funder_kind")
-            for x in rows}, {x["derivation_version"] for x in rows}),
-          ({"WALLET"}, {relations.DERIVATION_VERSION}))
-    check("the pairwise check refuses the distributor's children",
-          relations.shared_funder("solana", dust[0], dust[1]), None)
-    check("and relates the real wallet's",
-          (relations.shared_funder("solana", real[0], real[1]) or {}).get(
-              "kind"), "shared_funder")
-    wallet_intel.derive_clusters()
-    clustered = {(engine.decode(x["evidence"]) or {}).get("funder")
-                 for x in engine.query("SELECT evidence FROM wallet_clusters")
-                 or []}
-    check("no funding cluster is drawn from the distributor", clustered, {R})
-    conn = connections.for_wallet("solana", dust[0])
-    check("the connections view relates neither the distributor nor its "
-          "other recipients",
-          [x["wallet"] for x in conn["related"]
-           if x["wallet"] == D or x["wallet"] in dust], [])
-    check("while a real wallet's child is related to its funder and siblings",
-          sorted(x["wallet"] for x in connections.for_wallet(
-              "solana", real[0])["related"]), sorted([R] + real[1:]))
-
-    # The operator groups: only the real wallet's three.
-    got = ops.derive(now=now)
-    grouped = ops.assignments("solana", dust + real + cex)
-    check("only the real wallet's three are one group",
-          sorted(grouped), sorted(real))
-    check("the pass counts every funder it classified, by kind",
-          (got["funders_by_kind"]["DISTRIBUTOR"] >= 1,
-           got["funders_by_kind"]["WALLET"] >= 1,
-           got["funders_not_counted"] >= 1), (True, True, True))
-
-    # The wallet page carries each shared funder's kind and fan-out, and
-    # each member's tag, for the LINKED WALLETS panel.
-    doc = wt.intelligence("solana", dust[0], sections=["quality"])
-    q = doc.get("quality") or {}
-    sf = q.get("shared_funders") or {}
-    row = (sf.get("rows") or [{}])[0]
-    check("a distributor's child has no group, and its funder is shown, "
-          "not counted",
-          (q.get("operator_group"), row.get("funder"), row.get("kind"),
-           row.get("fan_out"), row.get("counted")),
-          (None, D, "DISTRIBUTOR", 20, False))
-    check("with the one sentence every surface prints, the kind said once",
-          (row.get("why", "").startswith(
-              "linked through a likely airdrop / mass distributor -- not "
-              "counted"), row.get("why", "").count("distributor")), (True, 1))
-    # The FUNDING section says the same about the same funder (it printed
-    # only `is_exchange`: "funded this wallet" beside "not counted").
-    fund = wt.intelligence("solana", dust[0], sections=["funding"]).get(
-        "funding") or {}
-    cp = next((c for c in fund.get("counterparties") or []
-               if c["wallet"] == D), {})
-    check("the funding list names the funder's kind and does not count it",
-          ((cp.get("funder_kind") or {}).get("kind"),
-           "not counted as a relationship" in cp.get("relationship", "")),
-          ("DISTRIBUTOR", True))
-    mine = wt.intelligence("solana", real[0], sections=["quality"])
-    mq = mine.get("quality") or {}
-    grp = mq.get("operator_group") or {}
-    check("a real wallet's group carries its funder's kind and fan-out",
-          [(f["funder"], f["fan_out"], f["kind"])
-           for f in (grp.get("evidence") or {}).get("funders") or []],
-          [(R, 3, "WALLET")])
-    check("and a member-tag map (empty here: no member is described)",
-          grp.get("member_tags"), {})
-    check("its shared funder is counted",
-          [(x["funder"], x["counted"]) for x in
-           (mq.get("shared_funders") or {}).get("rows") or []], [(R, True)])
-
-    # An unlisted hub past EXCHANGE_FAN_OUT is an exchange.
-    hub = "UnlistedHub" + "h" * 33
-    for i in range(FK.EXCHANGE_FAN_OUT + 1):
-        _fk_fund(hub, f"HubKid{i:04d}" + "z" * 34, f"hb{i}", now - 9000 - i,
-                 amount=1.0 + i)
-    check("an unlisted hub past the exchange fan-out is an EXCHANGE",
-          (FK.classify("solana", hub)["kind"],
-           FK.classify("solana", hub)["rule"]), ("EXCHANGE", "fan_out"))
-    check("connections reads the same one number", connections.MAX_FANOUT,
-          FK.EXCHANGE_FAN_OUT)
-
-
-def test_owner_a_payer_of_strangers_is_a_distributor_and_a_recipient_farm_is_tagged():
-    """The second distributor shape: money into wallets somebody ELSE had
-    already funded, across many different first funders (an airdrop to
-    existing wallets), is not a fleet -- while an operator topping up the
-    wallets he created from one address stays a WALLET. And a linked member
-    with no trade under FULL coverage that only ever receives is tagged a
-    recipient farm on the group, never removed."""
-    import time as _t
-    from data import engine
-    from intel import funder_kind as FK
-    from services import operators as ops
-    _fresh_store()
-    now = int(_t.time())
-    X = "StrangerPayer" + "p" * 31
-    kids = [f"Stranger{i:02d}" + "s" * 34 for i in range(10)]
-    for i, k in enumerate(kids):
-        # Each created by its OWN earlier funder, then paid by X with
-        # varied amounts on different days (not the dust shape).
-        _fk_fund(f"OwnRoot{i:02d}" + "o" * 35, k, f"or{i}", now - 900_000,
-                 amount=5.0)
-        _fk_fund(X, k, f"xp{i}", now - 86400 * (i + 1), amount=1.0 + i)
-    v = FK.classify("solana", X)
-    check("a payer of wallets others created is a DISTRIBUTOR",
-          (v["kind"], v["rule"]), ("DISTRIBUTOR", "many_unrelated_groups"))
-    M, T = "OperatorMain" + "m" * 32, "OperatorTopUp" + "t" * 31
-    fleet = [f"FleetW{i:02d}" + "f" * 36 for i in range(10)]
-    for i, w in enumerate(fleet):
-        _fk_fund(M, w, f"fm{i}", now - 800_000, amount=2.0 + i)
-        _fk_fund(T, w, f"ft{i}", now - 86400 * (i + 1), amount=1.0 + i)
-    check("an operator topping up the wallets he created stays a WALLET",
-          (FK.classify("solana", T)["kind"], FK.classify("solana", M)["kind"]),
-          ("WALLET", "WALLET"))
-
-    # A recipient farm inside a real group: backfilled (full coverage), no
-    # trade, three funding hops in, nothing out.
-    _fresh_store()
-    F = "FarmFunder" + "g" * 34
-    farm, trader = "FarmWallet" + "w" * 34, "TraderWallet" + "u" * 32
-    _fk_fund(F, farm, "fw0", now - 5000, amount=0.7)
-    _fk_fund(F, trader, "fw1", now - 4000, amount=2.4)
-    _fk_fund("OtherOne" + "1" * 36, farm, "fw2", now - 3000, amount=0.3)
-    _fk_fund("OtherTwo" + "2" * 36, farm, "fw3", now - 2000, amount=0.9)
-    _q_trade(trader, "FarmTok", "buy", 300.0, now - 1000, 1)
-    for w in (farm, trader):
-        engine.execute(
-            "INSERT INTO wallet_backfills(chain,wallet,state,priority,reason,"
-            "requested_ts,finished_ts,oldest_ts,reached_start,pages,detail) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            ("solana", w, "COMPLETE", 4, "test", now, now, now - 90 * 86400,
-             1, 2, engine.encode({"stopped": "history_start"})), write=True)
-    ops.derive(force=True, now=now)
-    grp = ops.of_wallet("solana", trader) or {}
-    tags = grp.get("member_tags") or {}
-    check("the farm is still in the group, tagged a recipient farm",
-          (sorted(grp.get("wallets") or []), (tags.get(farm) or {}).get("tag"),
-           trader in tags), (sorted([farm, trader]), "RECIPIENT_FARM", False))
-
-
-def test_owner_the_funder_rule_rebuild_drops_an_existing_distributor_group():
-    """"Apply these changes globally to all existing wallets and for
-    future." A link drawn under the old rule stands until something
-    re-asks it -- the incremental pass only revisits funders with NEW
-    edges -- so `services/funder_rebuild` re-derives every stored link once
-    per rule version, in a thread with a time budget, and reports before /
-    after on /health as COUNTS (no address)."""
-    import io
-    import json
-    import time as _t
-    import app
-    from data import engine
-    from intel import funder_kind as FK, relations
-    from services import funder_rebuild as FR, operators as ops
-    _fresh_store()
-    FR._STATE.update(running=False, tried_at=None, error=None, last=None)
-    now = int(_t.time())
-    D, R, dust, real, cex = _fk_seed(now)
-    # The OLD rule's stored state: every pair under both funders related,
-    # the distributor's cluster saved, both groups assigned at version 1.
-    for f, kids in ((D, dust), (R, real)):
-        for i, a in enumerate(kids):
-            for b in kids[i + 1:]:
-                relations.record("solana", a, b, "shared_funder", 50.0,
-                                 "possible", {"funder": f,
-                                              "funder_fan_out": len(kids)})
-        relations.save_cluster("solana", {
-            "kind": "funded_group", "members": kids, "size": len(kids),
-            "score": 50.0, "confidence": "possible",
-            "evidence": {"funder": f, "fan_out": len(kids)}})
-        op = ops.operator_id("solana", kids)
-        engine.executemany(
-            "INSERT INTO wallet_operators(chain,wallet,operator_id,strength,"
-            "size,evidence,links,derivation_version,computed_at,"
-            "first_assigned_at) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            [("solana", w, op, "POSSIBLE", len(kids), "{}", "[]", 1, now, now)
-             for w in kids])
-    engine.execute("UPDATE wallet_relationships SET derivation_version=1",
-                   write=True)
-    check("the old rule's state is seeded: two groups, 193 pairs",
-          (FR.counts()["groups"], FR.counts()["shared_funder_relationships"]),
-          (2, 190 + 3))
-    check("a rebuild is owed and the worker's derivations wait for it",
-          (FR.pending(), FR.ready()), (True, False))
-
-    doc = FR.run(now=now)
-    print(f"  seeded store: groups {doc['before']['groups']} -> "
-          f"{doc['after']['groups']}, shared-funder relationships "
-          f"{doc['before']['shared_funder_relationships']} -> "
-          f"{doc['after']['shared_funder_relationships']}, clusters "
-          f"{doc['before']['funding_clusters']} -> "
-          f"{doc['after']['funding_clusters']}, funders "
-          f"{doc['funders_by_kind']}")
-    check("the distributor's group and its 190 links are gone, the real one "
-          "kept", (doc["complete"], doc["removed"]["groups"],
-                   doc["removed"]["shared_funder_relationships"],
-                   doc["removed"]["funding_clusters"],
-                   sorted(ops.assignments("solana", dust + real))),
-          (True, 1, 190, 1, sorted(real)))
-    check("the survivors are re-stamped under the new derivation version",
-          {x["derivation_version"] for x in engine.query(
-              "SELECT derivation_version FROM wallet_relationships") or []},
-          {relations.DERIVATION_VERSION})
-    check("funders counted by kind",
-          (doc["funders_by_kind"]["DISTRIBUTOR"],
-           doc["funders_by_kind"]["WALLET"],
-           doc["funders_by_kind"]["EXCHANGE"]), (1, 1, 1))
-    check("it is owed no more, and the derivations run",
-          (FR.pending(), FR.ready()), (False, True))
-    again = FR.run(now=now)
-    check("a second pass removes nothing (idempotent), and before/after still "
-          "says what the rule change removed",
-          (again["relationships_removed_this_pass"],
-           again["clusters_removed_this_pass"], again["removed"]),
-          (0, 0, doc["removed"]))
-
-    h = app._linked_funders()
-    text = json.dumps(h, default=str)
-    check("/health carries the before/after and kinds -- counts only, no "
-          "address anywhere",
-          (h["state"], h["rule_version"], h["rebuild"]["before"]["groups"],
-           h["rebuild"]["after"]["groups"],
-           any(a in text for a in [D, R, _BINANCE_SOL] + dust + real + cex)),
-          ("DONE", FK.RULE_VERSION, 2, 1, False))
-    src = io.open("app.py", encoding="utf-8").read()
-    doc_src = src.split("def _health_doc", 1)[1].split("\ndef ", 1)[0]
-    check("/health builds it", '"linked_funders": _timed(' in doc_src, True)
-    # The worker's wiring is CALLED, not read from the source:
-    # test_review_the_worker_holds_its_link_passes_and_runs_them_in_a_thread.
-    FR._STATE.update(running=False, tried_at=None, error=None, last=None)
-
-
-def test_an_exchange_funded_pair_is_not_an_operator_but_a_private_funder_is():
-    """Twenty wallets funded by one private address read as twenty
-    independent opinions. A shared NON-SERVICE funder now groups them, with
-    POSSIBLE/LIKELY and never 'verified' -- and a shared exchange hot wallet
-    groups nobody, because an exchange is not a relationship. Coordinated
+def test_a_shared_deployer_pair_is_an_operator_but_a_service_deployer_is_not():
+    """Twenty wallets one private address deployed read as twenty
+    independent opinions. A shared NON-SERVICE deployer groups them, with
+    POSSIBLE/LIKELY and never 'verified' -- and a service as the deployer
+    groups nobody, because a service is not a relationship. Coordinated
     buying on its own does not link (snipers co-enter without being
-    related); with a shared funder beside it the group is LIKELY."""
+    related); with a shared deployer beside it the group is LIKELY. (The
+    shared-funder evidence went with the funding tables, owner
+    2026-10-30.)"""
     import time as _t
     from data import engine
     from services import operators as ops
     _fresh_store()
     now = int(_t.time())
-    F = "PrivFunder" + "f" * 34
+    F = "PrivDeployer" + "f" * 32
     a, b = "LinkedA" + "a" * 37, "LinkedB" + "b" * 37
     x, y = "CexKidX" + "x" * 37, "CexKidY" + "y" * 37
-    _op_fund(F, a, "s1", now - 900)
-    _op_fund(F, b, "s2", now - 800)
-    _op_fund(_BINANCE_SOL, x, "s3", now - 700)
-    _op_fund(_BINANCE_SOL, y, "s4", now - 600)
+    _op_same_deployer(F, a, now - 900)
+    _op_same_deployer(F, b, now - 800)
+    _op_same_deployer(_BINANCE_SOL, x, now - 700)
+    _op_same_deployer(_BINANCE_SOL, y, now - 600)
     got = ops.derive(now=now)
     check("a pass ran and wrote the private pair", (got["skipped"],
           got["wallets"]), (False, 2))
     pa, pb = ops.assignments("solana", [a, b, x, y]).get(a), \
         ops.assignments("solana", [a, b]).get(b)
-    check("the privately funded pair is one operator",
+    check("the privately deployed pair is one operator",
           bool(pa) and pa["operator_id"] == (pb or {}).get("operator_id"), True)
     check("one family of evidence is POSSIBLE, not LIKELY", pa["strength"],
           "POSSIBLE")
-    check("the exchange-funded pair is NOT linked",
+    check("the service-deployed pair is NOT linked",
           sorted(ops.assignments("solana", [x, y])), [])
     grp = ops.of_wallet("solana", a)
     check("the group says why, and never claims ownership",
-          ("funded by" in grp["summary"], "verified" in grp["note"].lower()
+          ("deployed by the same address" in grp["summary"],
+           "verified" in grp["note"].lower()
            and "never verified" in grp["note"].lower()), (True, True))
     check("nothing anywhere says the group is verified",
           "VERIFIED" in ops.STRENGTHS, False)
@@ -66806,13 +64976,13 @@ def test_an_exchange_funded_pair_is_not_an_operator_but_a_private_funder_is():
     ops.derive(force=True)
     check("coordinated buying alone links nobody",
           sorted(ops.assignments("solana", [c1, c2, c3])), [])
-    # ...and with a shared private funder beside it, two families: LIKELY.
-    G = "CoordFunder" + "g" * 33
+    # ...and with a shared private deployer beside it, two families: LIKELY.
+    G = "CoordDeployer" + "g" * 31
     for k, w in enumerate((c1, c2, c3)):
-        _op_fund(G, w, f"g{k}", now - 100 + k)
+        _op_same_deployer(G, w, now - 100 + k)
     ops.derive(force=True)
     got = ops.assignments("solana", [c1, c2, c3])
-    check("funding plus coordination is LIKELY",
+    check("a deployer plus coordination is LIKELY",
           sorted({v["strength"] for v in got.values()}), ["LIKELY"])
     check("all three are one group", len({v["operator_id"]
                                           for v in got.values()}), 1)
@@ -66837,8 +65007,8 @@ def test_a_linked_group_counts_once_in_top_wallets():
     for w in (a, b, solo):
         _q_consistent(w, now, n=6)
     F = "TwFunder" + "f" * 36
-    _op_fund(F, a, "t1", now - 500)
-    _op_fund(F, b, "t2", now - 400)
+    _op_same_deployer(F, a, now - 500)
+    _op_same_deployer(F, b, now - 400)
     ops.derive(now=now)
     got = tw.top_wallets(period="all", min_sample=1)
     wallets = [r["wallet"] for r in got["rows"]]
@@ -67034,7 +65204,7 @@ def test_the_operator_table_is_bounded():
     for k in range(3):
         f = f"BndFund{k}" + "f" * 35
         for j in range(2):
-            _op_fund(f, f"BndKid{k}{j}" + "k" * 36, f"b{k}{j}", now - k)
+            _op_same_deployer(f, f"BndKid{k}{j}" + "k" * 36, now - k)
     saved = ops.MAX_ROWS
     try:
         ops.MAX_ROWS = 4
@@ -67051,8 +65221,7 @@ def test_the_operator_table_is_bounded():
           <= set(retention.run_all()), True)
     check("every per-pass read is bounded",
           all(isinstance(v, int) and v > 0 for v in (
-              ops.MAX_FUNDERS_PER_PASS, ops.MAX_RELATIONSHIPS_PER_PASS,
-              ops.MAX_CLUSTERS_PER_PASS, ops.COORD_TOKENS_PER_PASS,
+              ops.MAX_RELATIONSHIPS_PER_PASS, ops.COORD_TOKENS_PER_PASS,
               ops.MAX_GROUP)), True)
 
 
@@ -67066,8 +65235,8 @@ def test_the_operator_cleanup_and_discovery_routes_answer_and_record_who():
     client, head = _admin_client("opsclean.db")
     wc.CHUNK_PAUSE_S = 0
     now = int(_t.time())
-    _op_fund("RtFund" + "f" * 38, "RtKidA" + "a" * 38, "r1", now)
-    _op_fund("RtFund" + "f" * 38, "RtKidB" + "b" * 38, "r2", now)
+    _op_same_deployer("RtFund" + "f" * 38, "RtKidA" + "a" * 38, now)
+    _op_same_deployer("RtFund" + "f" * 38, "RtKidB" + "b" * 38, now)
     for n, w in enumerate(("RtKidA" + "a" * 38, "RtKidB" + "b" * 38)):
         _q_trade(w, "RtTok", "buy", 100.0, now - 100, n)
     refused = client.post("/admin/api/intel/cleanup/apply", headers=head,
@@ -67315,8 +65484,8 @@ def test_pgcheck_seeds_through_the_real_writers_and_sweeps_every_router():
     """When the pattern fixtures were deleted in .387, pgcheck fell from 54
     routes / 440 statements to 5 / 39 -- a Postgres check of almost
     nothing that still printed PARSED. Its fixture is now written by the
-    surviving writers (ingest_trade, record_funding, record_flow,
-    record_alert, record_scan, tracking, watches) and the sweep drives every
+    surviving writers (ingest_trade, record_alert, record_scan, tracking,
+    watches) and the sweep drives every
     GET on all four admin routers. The fixture is asserted by its ROWS, the
     sweep by what it iterates."""
     import inspect
@@ -67325,7 +65494,7 @@ def test_pgcheck_seeds_through_the_real_writers_and_sweeps_every_router():
     from data import engine
     _fresh_store()
     pgcheck.build_fixture(int(_t.time()))
-    for table in ("trades", "positions", "funding_edges", "token_transfers",
+    for table in ("trades", "positions",
                   "alerts", "alert_wallets", "alert_performance",
                   "discovery_runs", "discovery_wallets", "tracking",
                   "token_watches", "wallet_observations"):
@@ -67969,9 +66138,9 @@ def _crowd_token(now):
     trio = ["TrioA" + "a" * 39, "TrioB" + "b" * 39, "TrioC" + "c" * 39]
     pair = ["CexPairX" + "x" * 36, "CexPairY" + "y" * 36]
     for k, w in enumerate(trio):
-        _op_fund(F, w, f"cf{k}", now - 5000 + k)
+        _op_same_deployer(F, w, now - 5000 + k)
     for k, w in enumerate(pair):
-        _op_fund(_BINANCE_SOL, w, f"cx{k}", now - 4000 + k)
+        _op_same_deployer(_BINANCE_SOL, w, now - 4000 + k)
     wid = U.open_watch("solana", T, reason=U.TRACKED_WALLET_BUY, symbol="CRWD",
                        first_wallet=trio[0], mc=500_000.0)
     for k, w in enumerate(trio + pair):
@@ -68173,13 +66342,13 @@ def test_a_coordinated_card_found_late_says_how_long_ago():
            cardkit.width(rows[2]) <= cardkit.LINE_MAX), (True, True))
 
 
-def test_a_funder_linked_trio_counts_once_wherever_a_crowd_is_counted():
+def test_a_linked_trio_counts_once_wherever_a_crowd_is_counted():
     """Section 26. "5 wallets bought this" read as five opinions when three
-    shared a private funder. Token consensus, early cohorts, the multiple-
-    wallet card and the coordinated-buy card now print both numbers -- '5
-    (3 independent - 3 share a funder)' -- from ONE batched read, and an
-    exchange-funded pair stays two, because an exchange is not a
-    relationship. Evidence words only: nothing says 'one owner'."""
+    were one operator. Token consensus, early cohorts, the multiple-wallet
+    card and the coordinated-buy card now print both numbers -- '5 (3
+    independent - 3 share a deployer)' -- from ONE batched read, and a pair
+    a service deployed stays two, because a service is not a relationship.
+    Evidence words only: nothing says 'one owner'."""
     import asyncio
     import time as _t
     from data import engine, universe as U
@@ -68201,12 +66370,12 @@ def test_a_funder_linked_trio_counts_once_wherever_a_crowd_is_counted():
           (con["all"]["wallets"], con["all"]["independent"],
            con["all"]["buying_independent"]), (5, 3, 3))
     check("and says why in evidence words",
-          con["crowd"]["words"], "5 wallets (3 independent — 3 share a funder)")
+          con["crowd"]["words"], "5 wallets (3 independent — 3 share a deployer)")
     coh = TI.early_cohorts("solana", T)
     first = coh["buckets"][0]
     check("early cohorts: the first bucket is 5 buyers, 3 independent",
           (first["wallets"], first["independent"]), (5, 3))
-    check("the exchange-funded pair alone stays two, with no claim",
+    check("the service-deployed pair alone stays two, with no claim",
           (TI.crowd("solana", pair)["independent"],
            TI.crowd_words(TI.crowd("solana", pair))), (2, "2 wallets"))
     check("the watch detail carries the same count",
@@ -68258,12 +66427,12 @@ def test_a_funder_linked_trio_counts_once_wherever_a_crowd_is_counted():
     check("the crowd card counts the trio once",
           ("5 tracked wallets bought in" in multi[0]["text"]
            and "· 3 independent" in multi[0]["text"],
-           "3 share a funder · counted once" in multi[0]["text"]),
+           "3 share a deployer · counted once" in multi[0]["text"]),
           (True, True))
     check("and carries the independent count in its meta",
           (multi[0]["meta"]["wallets"], multi[0]["meta"]["independent"]), (5, 3))
     check("the coordinated card counts the trio once",
-          "<b>5</b> wallets (<b>3</b> independent — 3 share a funder)"
+          "<b>5</b> wallets (<b>3</b> independent — 3 share a deployer)"
           in coord[0]["text"], True)
     for kw in multi + coord:
         low = kw["text"].lower()
@@ -68662,7 +66831,7 @@ def test_the_wallet_intelligence_screens_are_registered_and_careful():
     now = int(_t.time())
     kids = ["LwKidA" + "a" * 38, "LwKidB" + "b" * 38]
     for n, k in enumerate(kids):
-        _op_fund("LwFund" + "f" * 38, k, f"lw{n}", now)
+        _op_same_deployer("LwFund" + "f" * 38, k, now)
         _q_trade(k, "LwTok", "buy", 100.0, now - 100, n)
     ops.derive(force=True, now=now)
     doc = wt.intelligence("solana", kids[0], sections=["quality"])
@@ -69838,53 +68007,6 @@ def test_a_failed_balance_read_is_never_a_full_exit():
         rig.restore()
 
 
-def test_a_bag_moved_out_and_bought_again_is_a_buy_and_selling_it_is_a_full_exit():
-    """Reported (release review): the sell and add classification read the
-    stored `positions` row, which folds TRADES ONLY. A wallet that moved its
-    whole bag out and bought again got "🟢 ADD · held 1.0K before" when it
-    held nothing, and selling that real bag read "TOOK PROFIT · sold 50% ·
-    +$300 (2.0x)" with "Still holds 50%" -- a full exit at +$100 (1.2x), as
-    the dashboard ledger (which replays the transfers) said; and "held"
-    counted from the first buy EVER, two months before. The card reads the
-    ledger WITH its transfers out, in one read (`app._ledger_bag`), and
-    "held" from when this bag opened."""
-    from data import repo as _repo
-    rig = _conf_rig()
-    try:
-        a = _conf_wallet(1)
-        rig.track(a)
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy", "exit"],
-                               thresholds={"min_buy_usd": 50})
-        rig.trade(a, 100.0, qty=1000.0, ago=60 * 86400)
-        _repo.record_flow("solana", {
-            "sig": "moved1", "ts": int(time.time()) - 30 * 86400,
-            "wallet": a, "token": _CONF_T, "direction": "out",
-            "counterparty": "Dest" + "d" * 40, "qty": 1000.0,
-            "kind": "transfer_out", "tx_type": "TRANSFER"})
-        buy = rig.trade(a, 500.0, qty=1000.0, ago=3600)
-        b = buy[0]["text"] if buy else ""
-        # CHANGED for the tracked trade card (owner 2026-10-14): BUY MORE
-        # is the add's word; SOLD ALL the exit's, with what it realised,
-        # the multiple ON its cost and the hold on the 💸 line.
-        # CHANGED (owner, 2026-10-21): $500 is the standard card -- its size
-        # on line 1.
-        check("bought again after moving it all out: a BUY, not an ADD",
-              (b.startswith("🟢 <b>BUY $500</b> · "), "BUY MORE" in b),
-              (True, False))
-        out = rig.trade(a, 600.0, side="sell", qty=1000.0)
-        t = out[0]["text"] if out else ""
-        check("selling that bag is a FULL EXIT at +$100 (1.2x), not a 50% "
-              "take profit",
-              (t.split("\n")[0].startswith("🔴 <b>SOLD ALL</b> "),
-               "💸 Realised +$100 · 1.2x on $500 cost" in t,
-               "50%" in t, "✊ Kept" in t),
-              (True, True, False, False))
-        check("held from when this bag opened, not the first buy ever",
-              "1.2x on $500 cost · held 1h" in t, True)
-    finally:
-        rig.restore()
-
-
 def test_an_add_replies_to_the_rooms_entry_card_and_a_first_buy_starts_the_thread():
     """Reported with a repeat-buy card ("should be a reply message ...
     context isn't clear"), now on the tracked path too: a buy into the bag
@@ -70137,84 +68259,6 @@ def test_a_sell_older_than_the_catch_up_window_gets_no_card():
         rig.restore()
 
 
-def test_a_backfilled_transfer_out_gets_one_catch_up_moved_out_reply():
-    """Owner, 2026-10-10 ("exited, or tp'd etc."), the transfer half: a
-    tracked wallet's transfer out that the live transfers feed never
-    handled is caught up like a sell -- the SAME `alerts.deliver_transfer`
-    card ("📤 MOVED OUT 40% of the bag", what the moved part cost), a reply
-    to the buy card, under the live event id
-    `transfer_out:{sig}:{wallet}:{mint}`, once."""
-    import asyncio
-    import os
-    import app
-    import enrich
-    from data import repo as _repo, tracked_alerts as TA
-    from services import tracked_outcomes as TO
-    rig = _conf_rig()
-    TO._positions_seen.clear()
-    env = os.environ.get("TRACK_TRANSFERS")
-    try:
-        os.environ.pop("TRACK_TRANSFERS", None)
-        a = _conf_wallet(1)
-        rig.track(a)
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
-                               thresholds={"min_buy_usd": 50})
-        rig.trade(a, 100.0, qty=1000.0, ago=7200)
-        mid = len(rig.posts)
-        _repo.record_flow("solana", {
-            "sig": "pu-mv1", "ts": int(time.time()) - 60, "wallet": a,
-            "token": _CONF_T, "direction": "out",
-            "counterparty": "Dest" + "d" * 40, "qty": 400.0,
-            "kind": "transfer_out", "tx_type": "TRANSFER"})
-
-        async def holds(c, w, m, slot=None):
-            return 600.0
-        enrich.holdings = holds
-        # A dust move decided LIVE (3% of the bag) is on the record, so the
-        # catch-up never re-decides it with a later balance.
-        _repo.record_flow("solana", {
-            "sig": "pu-mv0", "ts": int(time.time()) - 120, "wallet": a,
-            "token": _CONF_T, "direction": "out",
-            "counterparty": "Dest" + "d" * 40, "qty": 20.0,
-            "kind": "transfer_out", "tx_type": "TRANSFER"})
-        asyncio.run(app._transfer_out({
-            "sig": "pu-mv0", "wallet": a, "token": _CONF_T, "qty": 20.0,
-            "kind": "transfer_out", "direction": "out",
-            "counterparty": "Dest" + "d" * 40,
-            "ts": int(time.time()) - 120}))
-        import alerts
-        check("the live path's dust decision is recorded, with why",
-              [(r["state"], r["why"]) for r in TA.feed(
-                  wallet=a, kinds=["transfer_out"])],
-              [("SUPPRESSED", alerts.TRANSFER_DUST)])
-        before = len(rig.posts)
-        now = int(time.time()) + 600
-        asyncio.run(TO.position_pass(app.client, now=now))
-        asyncio.run(TO.position_pass(app.client, now=now + 60))
-        got = rig.posts[before:]
-        t = got[0]["text"] if got else ""
-        check("ONE moved-out reply to the buy card",
-              [(p["chat_id"], p.get("reply_to_message_id")) for p in got],
-              [(_CONF_G, mid)])
-        check("the share of the bag and what the moved part cost",
-              (t.startswith("📤 <b>MOVED OUT 40%</b> · "),
-               "📊 Cost $40" in t), (True, True))
-        rows = TA.feed(wallet=a, kinds=["transfer_out"],
-                       states=["SENT"]) or []
-        check("under the live event id, caught up",
-              [(r["event_id"], r["state"], (r.get("detail") or {}).get("via"))
-               for r in rows],
-              [(f"transfer_out:pu-mv1:{a}:{_CONF_T}", "SENT",
-                TO.POSITION_VIA)])
-    finally:
-        if env is None:
-            os.environ.pop("TRACK_TRANSFERS", None)
-        else:
-            os.environ["TRACK_TRANSFERS"] = env
-        TO._positions_seen.clear()
-        rig.restore()
-
-
 def test_a_tracked_card_has_copy_buttons_first_and_every_link_once():
     """Reported: "at least let me copy the buyer" and "I couldn't navigate"
     to the alert on the dashboard. A tracked card's keyboard is the copy row
@@ -70328,421 +68372,6 @@ def test_a_confluence_is_one_record_per_member_and_their_sells_reply_to_it():
         D.all_rows = real
 
 
-def _received_rig():
-    """The webhook path for a token ARRIVING (`app._received`): the
-    confluence rig (personal sandbox, fresh store, Telegram recorder), the
-    tracked wallets' own feed enabled, the webhook secret off, a spy on
-    `enrich.token`, and `push(tx, feed=)` -> what Telegram received.
-    Always `rig.restore()` in a finally."""
-    import types
-    import os
-    from fastapi.testclient import TestClient
-    import app
-    import enrich
-    rig = _conf_rig()
-    saved = (app.WEBHOOK_SECRET, os.environ.get("TRACK_TRANSFERS"),
-             enrich.token)
-    os.environ.pop("TRACK_TRANSFERS", None)
-    app.WEBHOOK_SECRET = ""
-    reads: list = []
-    inner = enrich.token
-
-    async def token(client, mint, fresh=False):
-        reads.append(mint)
-        return await inner(client, mint, fresh)
-    enrich.token = token
-    cl = TestClient(app.app)
-
-    def push(tx, feed="?feed=transfers"):
-        before = len(rig.posts)
-        cl.post(f"/helius{feed}", json=[tx])
-        return rig.posts[before:]
-
-    def restore():
-        app.WEBHOOK_SECRET = saved[0]
-        if saved[1] is None:
-            os.environ.pop("TRACK_TRANSFERS", None)
-        else:
-            os.environ["TRACK_TRANSFERS"] = saved[1]
-        rig.restore()      # puts enrich.token back too
-
-    def tx(sig, to, qty, *, mint, kind="TRANSFER", sender=None, others=()):
-        """A Helius delivery handing `mint` to `to` (and `others`) from
-        `sender` in one transaction; `sender=None` is a mint (no from)."""
-        src = sender or ""
-        legs = [{"mint": mint, "fromUserAccount": src, "toUserAccount": w,
-                 "tokenAmount": qty} for w in (to, *others)]
-        return {"signature": sig, "timestamp": int(time.time()), "slot": 9,
-                "feePayer": sender or to, "fee": 5000, "type": kind,
-                "source": "SYSTEM_PROGRAM", "tokenTransfers": legs,
-                "nativeTransfers": [], "accountData": []}
-    return types.SimpleNamespace(rig=rig, push=push, tx=tx, reads=reads,
-                                 restore=restore)
-
-
-def test_a_priced_airdrop_to_a_tracked_wallet_alerts_once_behind_its_bar():
-    """Owner's Track spec: airdrops as a category where the data exists,
-    and "avoid alerting on tiny transactions". The tracked wallets' own
-    webhook already classified them (`flows.read`: one transaction handing
-    a token to 3+ wallets, `likely`); now a room that TICKED airdrops gets
-    ONE standalone 🪂 card -- valued at RayTrack's last STORED price, "not
-    proceeds", "Likely an airdrop" -- and a room that did not is recorded
-    SUPPRESSED. Under the bar, unpriced, or on a price older than 24h:
-    nothing at all -- no post, no row, no token read (scam airdrops arrive
-    all day). Never from the main SWAP feed, never with TRACK_TRANSFERS
-    off. Through the real webhook (`POST /helius?feed=transfers`)."""
-    import asyncio
-    import os
-    import app
-    from data import engine, repo, tracked_alerts as TA
-    R = _received_rig()
-    rig = R.rig
-    G2, U2 = -100535353, 5353
-    D = "Drop" + "d" * 40
-    X, Y = "Xrec" + "x" * 40, "Yrec" + "y" * 40
-    M, CHEAP, BARE, OLD = ("Air1" + "m" * 40, "Air2" + "m" * 40,
-                           "Air3" + "m" * 40, "Air4" + "m" * 40)
-
-    def rows():
-        return int(engine.scalar("SELECT COUNT(*) FROM tracked_alerts",
-                                 default=0) or 0)
-    try:
-        a = _conf_wallet(1)
-        rig.track(a)
-        # The airdrop bar TYPED (2026-10-21: a ticked box with no number
-        # is every size); the $500 below is what "under the bar" tests.
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "airdrop"],
-                               thresholds={"min_airdrop_usd": 500})
-        rig.track(a, chat=G2, user=U2)
-        rig.personal.set_prefs(G2, U2, a, alerts_on=["buy"])
-        repo.snapshot_token("solana", M, price_usd=0.01)       # $1,000 below
-        repo.snapshot_token("solana", CHEAP, price_usd=0.0001)  # $10
-        repo.snapshot_token("solana", OLD, price_usd=0.01)
-        engine.execute("UPDATE token_performance_snapshots SET ts=? "
-                       "WHERE token=?", (int(time.time()) - 25 * 3600, OLD),
-                       write=True)
-        got = R.push(R.tx("drop1", a, 100_000.0, mint=M, sender=D,
-                          others=(X, Y)))
-        t = got[0]["text"] if got else ""
-        check("ONE card, to the room that ticked airdrops",
-              [p.get("chat_id") for p in got], [_CONF_G])
-        check("🪂 AIRDROP at the stored price, likely, never proceeds",
-              ("🪂 <b>AIRDROP ≈$1k</b>" in t or "🪂 <b>AIRDROP ≈$1.0k</b>" in t,
-               "Likely an airdrop · 3 wallets in one tx" in t,
-               "not proceeds" in t), (True, True, True))
-        check("standalone, with the room's Track button (a first card)",
-              ("reply_to_message_id" in (got[0] if got else {}),
-               "🔔 Track token" in str((got[0] if got else {}).get(
-                   "reply_markup"))), (False, True))
-        fate = sorted((int(r["chat_id"]), r["state"], r.get("usd"),
-                       (r.get("detail") or {}).get("value_usd"))
-                      for r in TA.feed(wallet=a, kinds=["airdrop"]))
-        check("every room's fate is on record: SENT, and SUPPRESSED where "
-              "it was not ticked; usd stays NULL, the value is in detail",
-              fate, sorted([(_CONF_G, "SENT", None, 1000.0),
-                            (G2, "SUPPRESSED", None, 1000.0)]))
-        check("the unticked room's row says why",
-              [r.get("why") for r in TA.feed(wallet=a, kinds=["airdrop"])
-               if int(r["chat_id"]) == G2],
-              ["not a category this wallet alerts on"])
-        check("pushing the same delivery again sends nothing new",
-              R.push(R.tx("drop1", a, 100_000.0, mint=M, sender=D,
-                          others=(X, Y))), [])
-        before = len(rig.posts)
-        asyncio.run(app._received({
-            "sig": "drop1", "wallet": a, "token": M, "qty": 100_000.0,
-            "kind": "airdrop", "direction": "in", "counterparty": D,
-            "recipients": 3, "ts": int(time.time())}))
-        check("and delivering the row twice sends nothing (one event id)",
-              rig.posts[before:], [])
-
-        n0, reads0 = rows(), len(R.reads)
-        quiet = [R.push(R.tx("drop2", a, 100_000.0, mint=CHEAP, sender=D,
-                             others=(X, Y))),
-                 R.push(R.tx("drop3", a, 100_000.0, mint=BARE, sender=D,
-                             others=(X, Y))),
-                 R.push(R.tx("drop4", a, 100_000.0, mint=OLD, sender=D,
-                             others=(X, Y)))]
-        check("under the bar, unpriced, or on a price over 24h old: no card",
-              quiet, [[], [], []])
-        check("and NOTHING written, no token read -- spam costs nothing",
-              (rows() - n0, len(R.reads) - reads0), (0, 0))
-        stored = engine.scalar("SELECT COUNT(*) FROM token_transfers WHERE "
-                               "kind='airdrop' AND to_address=?", (a,), default=0)
-        check("though every one of them is recorded as an airdrop",
-              int(stored or 0), 4)
-
-        os.environ["TRACK_TRANSFERS"] = "0"
-        off = R.push(R.tx("drop5", a, 100_000.0, mint=M, sender=D,
-                          others=(X, Y)))
-        os.environ.pop("TRACK_TRANSFERS", None)
-        check("TRACK_TRANSFERS=0: no card", off, [])
-        check("the main (SWAP) feed never alerts one",
-              R.push(R.tx("drop6", a, 100_000.0, mint=M, sender=D,
-                          others=(X, Y)), feed=""), [])
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "airdrop"],
-                               thresholds={"min_airdrop_usd": 5000})
-        check("the wallet's own bar wins over the default",
-              R.push(R.tx("drop7", a, 100_000.0, mint=M, sender=D,
-                          others=(X, Y))), [])
-    finally:
-        R.restore()
-
-
-def test_a_mint_alerts_and_a_lone_transfer_in_never_does():
-    """Owner's Track spec: token mints as a category where the data exists.
-    A TOKEN_MINT to a tracked wallet that ticked mints is a ✨ MINTED card
-    at the stored price ("not a trade"). A single token arriving from
-    another wallet is a transfer IN -- where it came from is not
-    established -- so it is recorded in token_transfers and never alerted,
-    whatever its value. A SWAP-typed "airdrop" (one sender handing a token
-    to 3+ wallets inside a swap: a bundled buy, or a buy too small to be a
-    leg) and an UNKNOWN-typed one are never an airdrop card -- the release
-    review's rug-dump trap, inbound."""
-    from data import engine, repo
-    R = _received_rig()
-    rig = R.rig
-    D = "Mint" + "d" * 40
-    X, Y = "Xmin" + "x" * 40, "Ymin" + "y" * 40
-    M = "Mnt1" + "m" * 40
-    try:
-        a = _conf_wallet(2)
-        rig.track(a)
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "airdrop", "mint"])
-        repo.snapshot_token("solana", M, price_usd=0.01)
-        got = R.push(R.tx("mint1", a, 100_000.0, mint=M, kind="TOKEN_MINT"))
-        t = got[0]["text"] if got else ""
-        check("a priced mint to a wallet that ticked mints: ONE ✨ card",
-              (len(got), "✨ <b>MINTED" in t, "Minted to this wallet · not a "
-               "trade" in t, "not proceeds" in t), (1, True, True, True))
-        lone = R.push(R.tx("in1", a, 100_000.0, mint=M, sender=D))
-        check("a lone transfer IN: no card", lone, [])
-        stored = engine.scalar(
-            "SELECT COUNT(*) FROM token_transfers WHERE to_address=? AND "
-            "kind='transfer_in'", (a,), default=0)
-        check("but it is recorded as a transfer_in", int(stored or 0), 1)
-        check("a SWAP-typed distribution is never an airdrop card",
-              R.push(R.tx("sw1", a, 100_000.0, mint=M, sender=D,
-                          others=(X, Y), kind="SWAP")), [])
-        check("nor an UNKNOWN-typed one (a bundled buy has its shape)",
-              R.push(R.tx("un1", a, 100_000.0, mint=M, sender=D,
-                          others=(X, Y), kind="UNKNOWN")), [])
-    finally:
-        R.restore()
-
-
-def test_a_held_token_moved_out_replies_to_the_buy_card_with_its_share():
-    """Reported: "...or it took profits, or transferred or anything like
-    that". The webhook was SWAP-only, so a plain transfer never arrived; the
-    second webhook (`?feed=transfers`, same auth header) carries tracked
-    wallets' TRANSFER transactions. A held token moved out is a reply to
-    the buy card in the room that got it -- "📤 MOVED OUT ... 40% of the
-    bag", the destination named from evidence -- once per transfer, never
-    for dust under 5%, never when the share cannot be known, never to a room
-    that unticked it, and not at all with TRACK_TRANSFERS off."""
-    import asyncio
-    import os
-    from fastapi.testclient import TestClient
-    import app
-    import enrich
-    import trackprefs
-    from data import tracked_alerts as TA
-    rig = _conf_rig()
-    real_secret = app.WEBHOOK_SECRET
-    env = os.environ.get("TRACK_TRANSFERS")
-    BIN = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
-    try:
-        os.environ.pop("TRACK_TRANSFERS", None)
-        app.WEBHOOK_SECRET = "hook-secret"
-        a = _conf_wallet(1)
-        rig.track(a)
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "transfer_out"])
-        rig.trade(a, 1000.0, qty=1000.0)
-        mid = len(rig.posts)
-        held = {"v": 600.0}
-
-        async def holdings(c, w, m, slot=None):
-            return held["v"]
-        enrich.holdings = holdings
-
-        def tx(sig, qty, to=BIN):
-            return {"signature": sig, "timestamp": int(time.time()),
-                    "slot": 9, "feePayer": a, "fee": 5000, "type": "TRANSFER",
-                    "source": "SYSTEM_PROGRAM",
-                    "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
-                                        "toUserAccount": to,
-                                        "tokenAmount": qty}],
-                    "nativeTransfers": [], "accountData": []}
-        cl = TestClient(app.app)
-        H = {"authorization": "hook-secret"}
-
-        def push(sig, qty):
-            before = len(rig.posts)
-            r = cl.post("/helius?feed=transfers", json=[tx(sig, qty)],
-                        headers=H)
-            return r.status_code, rig.posts[before:]
-        check("the transfers feed needs the same auth header",
-              cl.post("/helius?feed=transfers", json=[tx("t0", 1.0)]).status_code,
-              401)
-        code, got = push("t1", 400.0)
-        t = got[0]["text"] if got else ""
-        check("accepted, and ONE moved-out card", (code, len(got)), (200, 1))
-        check("the share of the bag and the destination, from evidence",
-              ("📤 <b>MOVED OUT 40%</b>" in t, "✊ Kept 60%" in t,
-               "known exchange" in t, "≈$" in t), (True, True, True, False))
-        check("as a reply to the buy card",
-              got[0].get("reply_to_message_id") if got else None, mid)
-        check("on record, threaded",
-              [(r["state"], r["reply_to"]) for r in TA.feed(
-                  wallet=a, kinds=["transfer_out"])], [("SENT", mid)])
-        before = len(rig.posts)
-        asyncio.run(app._transfer_out({
-            "sig": "t1", "wallet": a, "token": _CONF_T, "qty": 400.0,
-            "kind": "transfer_out", "direction": "out", "counterparty": BIN}))
-        check("the same transfer twice is one card", rig.posts[before:], [])
-        held["v"] = 10_000.0
-        check("dust under 5% of the bag is not a card", push("t2", 20.0)[1], [])
-        held["v"] = None                  # the balance read failed
-        check("a share that cannot be known is not a card",
-              push("t3", 100.0)[1], [])
-        held["v"] = 600.0
-        os.environ["TRACK_TRANSFERS"] = "0"
-        check("TRACK_TRANSFERS off: nothing", push("t4", 50.0)[1], [])
-        os.environ.pop("TRACK_TRANSFERS", None)
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a, alerts_on=["buy"],
-                               alerts_offered=list(trackprefs.ALERT_KINDS))
-        check("a room shown the box that left it unticked: nothing",
-              push("t5", 50.0)[1], [])
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "transfer_out"])
-        # The ledger bag left: 1,000 less every transfer it RECORDED -- 400,
-        # 20, 100 and 50 (t4 was dropped unread while switched off).
-        held["v"] = None
-        code, whole = push("t6", 430.0)
-        check("moving the whole bag the ledger holds is known: 100%",
-              ["<b>MOVED OUT 100%</b>" in p["text"] for p in whole],
-              [True])
-        card = __import__("alerts").transfer_card(
-            a, {"mint": _CONF_T, "symbol": "ABC"}, 100.0, 0.5, "Dest" + "d" * 40,
-            price={"price_usd": 2.0, "ts": int(time.time()) - 600})
-        check("a stored price is a figure with its age, not proceeds",
-              ("≈$200 10m ago, not proceeds" in card,
-               "Destdd…dddd" in card), (True, True))
-    finally:
-        app.WEBHOOK_SECRET = real_secret
-        if env is None:
-            os.environ.pop("TRACK_TRANSFERS", None)
-        else:
-            os.environ["TRACK_TRANSFERS"] = env
-        rig.restore()
-
-
-def test_a_moved_out_reply_goes_only_to_rooms_told_of_this_position():
-    """Reported (release review): `_transfer_out` asked `rooms_for` with no
-    `since`, so a room whose only buy card was for a position closed months
-    ago got "MOVED OUT 100% of the bag" about a re-entry it was never told
-    of, threaded under the old card. It asks since the CURRENT bag opened
-    (`app._ledger_bag` -- not `opened_ts`, the first buy ever): the room
-    that got this bag's buy card gets the reply, under that card.
-
-    CHANGED on purpose for the owner's 2026-10-10 report ("send the update
-    where its being tracked as well"): the room that did NOT get this
-    bag's buy card no longer gets nothing -- it gets the update standalone
-    when the moved part's cost ($100) clears the exit bar -- and still
-    never threaded under the old position's cards."""
-    import asyncio
-    import app
-    from data import engine, repo as _repo
-    rig = _conf_rig()
-    try:
-        a, other = _conf_wallet(1), -100730001
-        rig.track(a)
-        rig.track(a, chat=other, user=7301)
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "transfer_out"],
-                               thresholds={"min_buy_usd": 500})
-        rig.personal.set_prefs(other, 7301, a,
-                               alerts_on=["buy", "transfer_out"],
-                               thresholds={"min_buy_usd": 50})
-        old = rig.trade(a, 1000.0, qty=1000.0, ago=90 * 86400)
-        check("both rooms got the first position's buy card", len(old), 2)
-        rig.trade(a, 3000.0, side="sell", qty=1000.0, ago=80 * 86400)
-        # Sent when that buy and that exit happened, months ago.
-        for sig, ago in (("confsig1", 90), ("confsig2", 80)):
-            engine.execute("UPDATE tracked_alerts SET created_at=? WHERE "
-                           "tx_hash=?", (int(time.time()) - ago * 86400,
-                                         sig), write=True)
-        new = {p["chat_id"]: p
-               for p in rig.trade(a, 100.0, qty=1000.0, ago=600)}
-        check("the re-entry's buy card reached only the room with the lower "
-              "bar", sorted(new), [other])
-        mid = rig.posts.index(new[other]) + 1 if other in new else None
-        before = len(rig.posts)
-        # Stored first, as the webhook does (`_record_flows` before the
-        # alert), so the ledger knows what the moved part cost.
-        _repo.record_flow("solana", {
-            "sig": "mv-new", "ts": int(time.time()), "wallet": a,
-            "token": _CONF_T, "direction": "out",
-            "counterparty": "Dest" + "d" * 40, "qty": 1000.0,
-            "kind": "transfer_out", "tx_type": "TRANSFER"})
-        asyncio.run(app._transfer_out({
-            "sig": "mv-new", "wallet": a, "token": _CONF_T, "qty": 1000.0,
-            "kind": "transfer_out", "direction": "out",
-            "counterparty": "Dest" + "d" * 40, "ts": int(time.time())}))
-        got = rig.posts[before:]
-        check("moving the new bag out replies under THIS bag's buy card in "
-              "the room told of it, and stands alone in the other -- never "
-              "under the old position's cards",
-              sorted((p["chat_id"], p.get("reply_to_message_id"))
-                     for p in got),
-              sorted([(other, mid), (_CONF_G, None)]))
-    finally:
-        rig.restore()
-
-
-def test_sweeping_the_crumbs_of_a_full_exit_is_not_a_moved_out_card():
-    """Reported (release review): after "🚪 FULL EXIT" (the exit classifier
-    calls a bag flat at 0.1% of it) the crumbs still read as an OPEN bag,
-    so moving the 500 left of 1,000,000 out posted "MOVED OUT 500 · 100% of
-    the bag" under the exit card. One dust rule: the bag `_transfer_out`
-    reads (`app._fold_bag`) is closed where the exit classifier said so."""
-    import asyncio
-    import app
-    import enrich
-    rig = _conf_rig()
-    try:
-        a = _conf_wallet(1)
-        rig.track(a)
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "exit", "transfer_out"])
-        rig.trade(a, 1000.0, qty=1_000_000.0)
-
-        async def crumbs(c, w, m, slot=None):
-            return 500.0
-        enrich.holdings = crumbs
-        ex = rig.trade(a, 3000.0, side="sell", qty=999_500.0)
-        check("selling all but 0.05% is a FULL EXIT",
-              [p["text"].split("\n")[0].startswith("🔴 <b>SOLD ALL</b> ")
-               for p in ex], [True])
-
-        async def gone(c, w, m, slot=None):
-            return 0.0
-        enrich.holdings = gone
-        before = len(rig.posts)
-        asyncio.run(app._transfer_out({
-            "sig": "sweep1", "wallet": a, "token": _CONF_T, "qty": 500.0,
-            "kind": "transfer_out", "direction": "out",
-            "counterparty": "Dest" + "d" * 40, "ts": int(time.time())}))
-        check("sweeping the crumbs out after it is no card",
-              rig.posts[before:], [])
-    finally:
-        rig.restore()
-
-
 def test_the_balance_is_read_at_confirmed_and_no_older_than_its_transaction():
     """Reported (release review): `enrich.holdings` passed no commitment, so
     the RPC answered at `finalized`, ~13s behind the `confirmed` transaction
@@ -70784,7 +68413,7 @@ def test_the_balance_is_read_at_confirmed_and_no_older_than_its_transaction():
         a = _conf_wallet(1)
         rig.track(a)
         rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "transfer_out"])
+                               alerts_on=["buy"])
 
         async def seen(c, w, m, slot=None):
             slots.append(slot)
@@ -70794,81 +68423,13 @@ def test_the_balance_is_read_at_confirmed_and_no_older_than_its_transaction():
             "sig": "slotsig1", "wallet": a, "mint": _CONF_T, "side": "buy",
             "qty": 1000.0, "venue": "pumpswap", "ts": int(time.time()),
             "sol": 1000.0 / 150, "slot": 4242}))
-        TestClient(app.app).post("/helius?feed=transfers", json=[{
-            "signature": "slotmv1", "timestamp": int(time.time()), "slot": 9,
-            "feePayer": a, "fee": 5000, "type": "TRANSFER",
-            "source": "SYSTEM_PROGRAM",
-            "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
-                                "toUserAccount": "Dest" + "d" * 40,
-                                "tokenAmount": 400.0}],
-            "nativeTransfers": [], "accountData": []}])
-        check("the sell/buy path and the transfer path both pass their "
-              "transaction's slot", slots, [4242, 9])
+        check("the trade path passes its transaction's slot", slots, [4242])
     finally:
         app.WEBHOOK_SECRET = real_secret
         if env is None:
             os.environ.pop("TRACK_TRANSFERS", None)
         else:
             os.environ["TRACK_TRANSFERS"] = env
-        rig.restore()
-
-
-def test_a_sale_too_small_to_be_a_trade_is_never_a_moved_out_card():
-    """Reported (release review): `_transfer_alerts` ran for the main SWAP
-    feed too. A tracked wallet dumping a rugged bag for 0.002 SOL -- under
-    the trade floor, so no sell leg -- became a transfer_out row, and the
-    room got "📤 MOVED OUT ... 100% of the bag ... not proceeds" for what
-    was a sale. Transfer alerts come from the transfers feed only, and a
-    trade-typed row is never one, whichever feed carries it."""
-    import asyncio
-    from fastapi.testclient import TestClient
-    import app
-    from data import engine
-    rig = _conf_rig()
-    real_secret = app.WEBHOOK_SECRET
-    POOL = "Pool" + "p" * 40
-    try:
-        app.WEBHOOK_SECRET = ""
-        a = _conf_wallet(1)
-        rig.track(a)
-        rig.personal.set_prefs(_CONF_G, _CONF_U, a,
-                               alerts_on=["buy", "transfer_out"])
-        rig.trade(a, 1000.0, qty=1000.0)
-        before = len(rig.posts)
-        asyncio.run(app._transfer_alerts({"transfers": [{
-            "sig": "dust0", "wallet": a, "token": _CONF_T, "qty": 1000.0,
-            "kind": "transfer_out", "direction": "out", "tx_type": "SWAP",
-            "counterparty": POOL, "ts": int(time.time())}]}))
-        check("a trade-typed transfer_out row is never a moved-out card",
-              rig.posts[before:], [])
-        cl = TestClient(app.app)
-        cl.post("/helius", json=[{
-            "signature": "mainmv1", "timestamp": int(time.time()), "slot": 4,
-            "feePayer": a, "fee": 5000, "type": "TRANSFER",
-            "source": "SYSTEM_PROGRAM",
-            "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
-                                "toUserAccount": "Dest" + "d" * 40,
-                                "tokenAmount": 400.0}],
-            "nativeTransfers": [], "accountData": []}])
-        check("the main (SWAP) feed raises no moved-out card at all -- only "
-              "the transfers feed does", rig.posts[before:], [])
-        r = cl.post("/helius", json=[{
-            "signature": "dust1", "timestamp": int(time.time()), "slot": 5,
-            "feePayer": a, "fee": 5000, "type": "SWAP", "source": "PUMP_AMM",
-            "tokenTransfers": [{"mint": _CONF_T, "fromUserAccount": a,
-                                "toUserAccount": POOL, "tokenAmount": 600.0}],
-            "nativeTransfers": [{"fromUserAccount": POOL, "toUserAccount": a,
-                                 "amount": 2_000_000}],
-            "accountData": [{"account": a,
-                             "nativeBalanceChange": 2_000_000 - 5000}]}])
-        stored = engine.one("SELECT kind FROM token_transfers WHERE "
-                            "tx_hash=?", ("dust1",)) or {}
-        check("a 0.002 SOL dump on the SWAP feed is stored as a transfer out "
-              "-- and is no moved-out card",
-              (r.status_code, stored.get("kind"), rig.posts[before:]),
-              (200, "transfer_out", []))
-    finally:
-        app.WEBHOOK_SECRET = real_secret
         rig.restore()
 
 
@@ -70973,8 +68534,8 @@ def test_the_tracked_feed_alerts_on_swap_and_unknown_trades_never_nft_or_lp():
           src.index("LIVE_TRADE_TYPES") < src.index("await _on_leg(leg)"),
           True)
     seen = []
-    keep = (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
-            app.db.mark_seen, app._transfer_alerts)
+    keep = (app._on_leg, app.flows.read, app._record_tx,
+            app.db.mark_seen)
 
     async def on_leg(leg):
         seen.append(leg["type"])
@@ -70990,21 +68551,18 @@ def test_the_tracked_feed_alerts_on_swap_and_unknown_trades_never_nft_or_lp():
             return [{"signature": "nft1"}]
     try:
         app._on_leg = on_leg
-        app._record_flows = lambda *a, **k: None
         app._record_tx = lambda *a, **k: None
-        app._transfer_alerts = nothing
         app.db.mark_seen = lambda sig: True
         app.flows.read = lambda tx, tracked: {"legs": [
             {"type": "NFT_SALE"}, {"type": "ADD_LIQUIDITY"},
-            {"type": "UNKNOWN"}, {"type": "SWAP"}], "transfers": [],
-            "funding": []}
+            {"type": "UNKNOWN"}, {"type": "SWAP"}]}
         try:
             asyncio.run(app.hook(Req(), authorization=None))
         except TypeError:
             asyncio.run(app.hook(Req()))
     finally:
-        (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
-         app.db.mark_seen, app._transfer_alerts) = keep
+        (app._on_leg, app.flows.read, app._record_tx,
+         app.db.mark_seen) = keep
     check("an NFT sale and an LP add are not alerted; UNKNOWN and SWAP are",
           seen, ["UNKNOWN", "SWAP"])
 
@@ -71403,11 +68961,10 @@ def test_a_tracked_wallets_finished_history_is_reread_for_its_newest_page_so_a_m
 def test_a_caught_up_card_measures_the_hold_to_the_sale_and_never_says_still_holds_after_a_later_row():
     """Review of the position catch-up (findings 1 and 3). "held" was
     measured to the moment the card was built: a bag bought and fully sold
-    3 minutes later, caught up two hours on, read "Bag closed · held 2h" --
-    and MOVED OUT the same. And a caught-up partial printed "Still holds
-    70%" while the ledger already had a LATER sell of the pair. Now the
-    hold runs to the sale (`position_change(at=)`, `transfer_card(at=)`), a
-    late card says how late, and a share with later rows after it is
+    3 minutes later, caught up two hours on, read "Bag closed · held 2h".
+    And a caught-up partial printed "Still holds 70%" while the ledger
+    already had a LATER sell of the pair. Now the hold runs to the sale
+    (`position_change(at=)`), a late card says how late, and a share with later rows after it is
     history: "kept 70% after this sale · traded again since"."""
     import asyncio
     import inspect
@@ -71469,15 +69026,6 @@ def test_a_caught_up_card_measures_the_hold_to_the_sale_and_never_says_still_hol
                "Realised −$" in t, "Still holds" in t,
                got[0].get("reply_to_message_id") if got else None),
               (True, True, True, False, mid))
-        card = alerts.transfer_card(
-            a, {"mint": _CONF_T, "symbol": "ABC"}, 400.0, 0.4, None,
-            opened_ts=now - 7200, at=now - 7020)
-        check("MOVED OUT: held to the transfer, and how late",
-              ("· held 3m" in card, card.split("\n")[-1].startswith(
-                  "<i>⏱ 1h 5")), (True, True))
-        check("the catch-up hands the transfer's own time to the card",
-              'at=int(c.get("ts") or t)' in inspect.getsource(
-                  TO._catch_up_transfer), True)
     finally:
         TO._positions_seen.clear()
         rig.restore()
@@ -72012,53 +69560,6 @@ def test_a_webhook_list_helius_did_not_return_is_never_read_as_none():
             os.environ["TRACK_TRANSFERS"] = env
         TF.reset_for_tests()
         _personal_restore(saved)
-
-
-def test_moved_out_is_offered_only_while_transfers_stream_and_a_track_keeps_what_it_offered():
-    """services.md: "A checkbox that cannot fire must not exist." The Track
-    vocabulary offers "Tokens moved out" only while the transfers webhook
-    is SYNCED, and a bar-free category gets no dollar box. `track()`
-    records what its person was offered (server-side, so the modal needs
-    no change): a box they were shown and left unticked stays off, and a
-    category that appeared after they chose is not one they declined."""
-    import trackprefs
-    import transfer_feed as TF
-    from services import tracked_wallets as tw
-    HOME, ADMIN = -100717171, 7171
-    restore_env = _tracking_env(HOME, ADMIN)
-    personal, saved = _personal_sandbox()
-    try:
-        TF.reset_for_tests()
-        v = tw.vocabulary()
-        check("not streaming: no 'Tokens moved out' box",
-              "transfer_out" in [x["key"] for x in v["alerts"]], False)
-        check("a dollar box only for a category with a bar",
-              [b["kind"] for b in v["thresholds"]],
-              [k for k, s in trackprefs.ALERT_KINDS.items() if s["usd_key"]])
-        W1, W2 = "Mov1" + "w" * 40, "Mov2" + "w" * 40
-        tw.track(W1, scope=HOME, user_id=ADMIN, alerts_on=["buy", "exit"])
-        e1 = personal.get(HOME, ADMIN, W1)
-        check("a Track records what its person was offered",
-              e1.get("alerts_offered"), tw.offered_kinds())
-        check("so 'moved out', never shown, is on for them",
-              trackprefs.kinds_on(HOME, e1["alerts_on"], e1["alerts_offered"]),
-              ["buy", "exit", "transfer_out"])
-        TF.note(TF.SYNCED, addresses=2, fingerprint="t", synced=True)
-        check("streaming: the box is offered",
-              "transfer_out" in [x["key"] for x in tw.vocabulary()["alerts"]],
-              True)
-        tw.track(W2, scope=HOME, user_id=ADMIN, alerts_on=["buy", "exit"])
-        e2 = personal.get(HOME, ADMIN, W2)
-        check("shown it and left it unticked: it stays off",
-              trackprefs.kinds_on(HOME, e2["alerts_on"], e2["alerts_offered"]),
-              ["buy", "exit"])
-        check("the new kinds are accepted as categories",
-              tw.clean_alerts_on(["exit", "multiples", "transfer_out", "x"]),
-              ["exit", "multiples", "transfer_out"])
-    finally:
-        TF.reset_for_tests()
-        _personal_restore(saved)
-        restore_env()
 
 
 @_restores_admin_env
@@ -73072,66 +70573,10 @@ def test_owner_a_sale_the_chain_says_left_nothing_never_reads_kept_half():
         rig.restore()
 
 
-def test_owner_a_moved_out_card_never_prices_a_bigger_holding_at_the_ledger_bags_cost():
-    """Review of the 2026-10-20 accuracy branch: the chain held MORE before
-    a move than the ledger's bag (tokens from before tracking), and the
-    transfer card printed the ledger's cost out -- its WHOLE bag's -- as
-    the moved part's: "MOVED OUT 40% · Cost $1.1k" for 1,000 of 2,500
-    tokens whose other 1,500 have no cost on record. Through the CALL
-    (`alerts.deliver_transfer`, the live feed's and the catch-up's one
-    delivery): "Cost partly not on record", the ledger's figure kept on the
-    record apart (and still sizing the bar); a chain the ledger accounts
-    for keeps its cost."""
-    import asyncio
-    import os
-    import time as _t
-    import alerts
-    import enrich
-    _fresh_store()
-    now = int(_t.time())
-    W, M = "MovBig" + "w" * 38, "MovBig" + "m" * 38
-    sent: list = []
-
-    async def token(client, mint, fresh=False):
-        return {"mint": mint, "symbol": "ABC", "price_usd": 0.0018,
-                "mcap": 1_800_000.0, "supply": 1e9}
-
-    async def deliver(client, text, mint, recips, **kw):
-        sent.append((text, (kw.get("record") or {}).get("detail") or {},
-                     (kw.get("signals") or {}).get("transfer_out") or {}))
-        return []
-    before = {"qty": 1000.0, "cost_usd": 1100.0, "priced_qty": 1000.0,
-              "realised_usd": 0.0, "opened_ts": now - 3600}
-    flat = {"qty": 0.0, "cost_usd": 0.0, "priced_qty": 0.0}
-    saved = (enrich.token, alerts.deliver, os.environ.get("CARDKIT_STRICT"))
-    os.environ["CARDKIT_STRICT"] = "1"
-    try:
-        enrich.token, alerts.deliver = token, deliver
-        for i, held, share in ((1, 1500.0, 0.4), (2, 0.0, 1.0)):
-            asyncio.run(alerts.deliver_transfer(
-                None, wallet=W, mint=M, sig=f"mb{i}", qty=1000.0, share=share,
-                before=before, after=flat, held=held, counterparty=None,
-                recips=[{}]))
-    finally:
-        enrich.token, alerts.deliver = saved[0], saved[1]
-        if saved[2] is None:
-            os.environ.pop("CARDKIT_STRICT", None)
-        else:
-            os.environ["CARDKIT_STRICT"] = saved[2]
-    (big, bd, bs), (whole, wd, _ws) = sent
-    check("a bigger holding: partly not on record, never the bag's $1.1k",
-          ("Cost <i>partly not on record</i>" in big, "$1.1k" in big,
-           bd.get("cost_out"), bd.get("cost_partial"), bd.get("ledger_cost_out"),
-           bs.get("usd")),
-          (True, False, None, True, 1100.0, 1100.0))
-    check("a chain the ledger accounts for keeps its cost",
-          ("📊 Cost $1.1k" in whole, wd.get("cost_partial")), (True, None))
-
-
 def test_owner_a_sale_from_a_bigger_holding_never_says_its_multiple_on_the_ledger_bags_cost():
-    """Second review of the 2026-10-20 accuracy branch: the transfer card
-    said "Cost partly not on record" for a move out of a holding bigger
-    than the ledger's bag, while a SALE out of the same holding still said
+    """Second review of the 2026-10-20 accuracy branch: the (since removed)
+    transfer card said "Cost partly not on record" for a move out of a
+    holding bigger than the ledger's bag, while a SALE out of it still said
     "💸 Realised +$800 · 1.8x on $1.0k cost" -- the ledger's whole bag as
     the sold part's cost. ONE rule (`alerts._holding_bigger`) through the
     CALL (`app._on_leg` -> `sell_card` / `trade_record`): the ledger's
@@ -73150,8 +70595,8 @@ def test_owner_a_sale_from_a_bigger_holding_never_says_its_multiple_on_the_ledge
     from services import tracked_outcomes as TO
     check("the catch-up's balance is the post-event one or unread",
           ("if bag.get(\"last\") else None" in inspect.getsource(
-              TO._catch_up_transfer), alerts._holding_bigger(None, 1000.0,
-                                                              1000.0)),
+              TO._catch_up_sell), alerts._holding_bigger(None, 1000.0,
+                                                          1000.0)),
           (True, False))
     rig = _conf_rig()
     strict = os.environ.get("CARDKIT_STRICT")
@@ -73243,8 +70688,6 @@ def test_every_tracked_card_is_a_glance_not_a_report():
         "sell": alerts.sell_card(W, tok, 9.3, 1400.0, 350.0, "PumpSwap", {},
                                  650.0, None, 150.0, verdict=None,
                                  change=tp, sig="S2"),
-        "transfer": alerts.transfer_card(W, tok, 400.0, 0.4, "D" * 44,
-                                         sig="S3"),
     }
     for name, c in single.items():
         check(f"{name}: the TRADE skeleton inside its budget, no box, no fold",
@@ -73506,10 +70949,10 @@ def test_linked_wallets_count_once_in_a_tracked_confluence():
         F = "PrivConfFunder" + "f" * 30
         l1, l2 = _conf_wallet("L1"), _conf_wallet("L2")
         x1, x2, solo = _conf_wallet("X1"), _conf_wallet("X2"), _conf_wallet(9)
-        _op_fund(F, l1, "cfl1", now - 9000)
-        _op_fund(F, l2, "cfl2", now - 8900)
-        _op_fund(_BINANCE_SOL, x1, "cfx1", now - 8800)
-        _op_fund(_BINANCE_SOL, x2, "cfx2", now - 8700)
+        _op_same_deployer(F, l1, now - 9000)
+        _op_same_deployer(F, l2, now - 8900)
+        _op_same_deployer(_BINANCE_SOL, x1, now - 8800)
+        _op_same_deployer(_BINANCE_SOL, x2, now - 8700)
         ops.derive(now=now)
         for w in (l1, l2, x1, x2, solo):
             rig.track(w)
@@ -75101,9 +72544,6 @@ def test_a_poor_one_hit_or_deteriorating_wallet_reads_do_not_follow():
     _, _, q = _q_assess(steady, observed_days=180, history_complete=True,
                         ctx={"labels": ["exchange"]})
     f["exchange"] = q["follow"]
-    _, _, q = _q_assess(steady, observed_days=180, history_complete=True,
-                        ctx={"non_trader": "4 transfers and no trade"})
-    f["stale_non_trader"] = q["follow"]
     check("POOR is DO NOT FOLLOW on the record",
           (f["poor"]["state"], f["poor"]["basis"],
            f["poor"]["why"][0].startswith("poor:")),
@@ -75126,15 +72566,6 @@ def test_a_poor_one_hit_or_deteriorating_wallet_reads_do_not_follow():
           (f["steady"]["state"], f["steady"]["basis"]), ("FOLLOW", "record"))
     check("an exchange is DO NOT FOLLOW: not a trader",
           (f["exchange"]["state"], f["exchange"]["basis"]),
-          ("DO_NOT_FOLLOW", "not_a_trader"))
-    check("a stale non-trader reason never relabels a wallet that trades",
-          f["stale_non_trader"]["state"], "FOLLOW")
-    empty = wl.ledger("solana", "FMover" + "1" * 38)
-    qn = wq.assess(empty, wl.horizons(empty),
-                   {"coverage_mode": "backfilled",
-                    "non_trader": "4 transfers and no trade while backfilled"})
-    check("a wallet that only moves tokens is DO NOT FOLLOW: not a trader",
-          (qn["follow"]["state"], qn["follow"]["basis"]),
           ("DO_NOT_FOLLOW", "not_a_trader"))
     inc = wq.follow_verdict(
         quality="CONSISTENT", lifetime="CONSISTENT", recent="STRONG",
@@ -75320,121 +72751,6 @@ def test_the_same_trade_from_two_providers_leaves_the_verdict_unchanged():
         "SELECT COUNT(*) FROM trades WHERE wallet=?", (W,), default=0), 16)
     check("the verdict is the same, dimension by dimension", verdict(), before)
     check("over the eight positions it saw once", before[-1], 8)
-
-
-def test_a_transfer_only_wallet_is_a_non_trader_left_out_never_deleted():
-    """Owner §26: exclude exchanges, bridges, routers, service wallets,
-    treasury, infrastructure, bots, dust/airdrop wallets and
-    self-transfer-only wallets from trader rankings (keep the records). A
-    transfer-only wallet had no ledger book, so it was missing from rankings
-    only by accident and cleanup filed it as 'insufficient'. Now cleanup's
-    preview names it `non_trader` -- only where RayTrack would have SEEN a
-    trade (tracked or backfilled), with 3+ transfers and none -- excludes it
-    on apply, deletes nothing, leaves a dormant one alone, and says
-    'self-transfer only' when every counterparty is its own operator group.
-    The new bridge / treasury / multisig / vault / distributor / airdrop
-    labels are infrastructure."""
-    import time as _t
-    from data import engine, registry, repo
-    from services import (wallet_cleanup as wc, wallet_ledger as wl,
-                          wallet_quality as wq, wallet_terminal as wt)
-    _fresh_store()
-    wc.CHUNK_PAUSE_S = 0
-    now = int(_t.time())
-    mover, unseen, c, d, trader, sleepy = (
-        "NtMover" + "m" * 37, "NtUnseen" + "u" * 36, "NtSelfC" + "c" * 37,
-        "NtSelfD" + "d" * 37, "NtTrader" + "t" * 36, "NtSleepy" + "s" * 36)
-
-    def backfilled(w):
-        engine.execute(
-            "INSERT INTO wallet_backfills(chain,wallet,state,requested_ts,"
-            "finished_ts,pages,oldest_ts,reached_start) "
-            "VALUES(?,?,?,?,?,?,?,?)",
-            ("solana", w, "COMPLETE", now - 86400, now - 3600, 2,
-             now - 200 * 86400, 1), write=True)
-
-    def moves(w, n, tag):
-        for k in range(n):
-            repo.record_flow("solana", {
-                "wallet": w, "token": f"Air{k}" + "a" * 36,
-                "sig": f"{tag}{k}", "direction": "in" if k % 2 else "out",
-                "counterparty": f"Peer{tag}{k}" + "p" * 30,
-                "ts": now - (k + 1) * 86400, "kind": "transfer_in"})
-
-    for w in (mover, unseen, c, d, trader, sleepy):
-        repo.upsert_wallet("solana", w)
-    for w in (mover, c, d, trader, sleepy):
-        backfilled(w)
-    moves(mover, 4, "mv")
-    moves(unseen, 4, "un")
-    moves(trader, 4, "tr")
-    moves(sleepy, 4, "sl")
-    for k in range(3):                       # C keeps topping up D: one operator
-        _op_fund(c, d, f"self{k}", now - (k + 2) * 86400)
-    _q_wallet(trader, [(f"NT{i}", 1000.0, 1200.0, 30 - i * 5, 29 - i * 5)
-                       for i in range(3)], now)
-    registry.observe("solana", sleepy, source="WATCH_ALERT", token="TokZ",
-                     alert_type="dormant", observed_at=now - 100 * 86400)
-    transfers = engine.scalar("SELECT COUNT(*) FROM token_transfers", default=0)
-    wallets = engine.scalar("SELECT COUNT(*) FROM wallets", default=0)
-
-    run = wc.preview(by="alice", wait=True)["run"]
-    cls = {r["wallet"]: r for r in engine.query(
-        "SELECT wallet, class, reason, proposed_flag, dormant FROM "
-        "wallet_classes") or []}
-    check("the preview finished", run["state"], "previewed")
-    check("a backfilled wallet with 4 transfers and no trade is a non-trader",
-          (cls[mover]["class"], cls[mover]["proposed_flag"]),
-          ("non_trader", "EXCLUDED"))
-    check("with the evidence in its reason",
-          "4 transfers" in cls[mover]["reason"]
-          and "no trade while backfilled" in cls[mover]["reason"], True)
-    check("the same transfers unseen by full coverage are unknown, not a "
-          "finding", (cls[unseen]["class"] in ("insufficient", "recent"),
-                      cls[unseen]["proposed_flag"]), (True, "ACTIVE"))
-    check("a wallet that trades is never a non-trader",
-          cls[trader]["class"] != "non_trader", True)
-    check("every counterparty in its own operator group: self-transfer only",
-          (cls[c]["class"], cls[d]["class"],
-           cls[c]["reason"].startswith("self-transfer only"),
-           cls[d]["reason"].startswith("self-transfer only")),
-          ("non_trader", "non_trader", True, True))
-    check("a dormant non-trader is classified and left alone",
-          (cls[sleepy]["class"], cls[sleepy]["dormant"],
-           cls[sleepy]["proposed_flag"]), ("non_trader", 1, None))
-    check("counted in the run", run["counts"]["non_trader"], 4)
-    check("and offered by the vocabulary as a class that leaves rankings",
-          ("non_trader" in wc.vocabulary()["classes"],
-           "non_trader" in wc.vocabulary()["exclude_classes"]), (True, True))
-
-    done = wc.apply(by="bob")
-    check("apply excludes the non-traders, never the dormant one",
-          (engine.scalar("SELECT ranking_flag FROM wallet_classes WHERE "
-                         "wallet=?", (mover,)),
-           engine.scalar("SELECT ranking_flag FROM wallet_classes WHERE "
-                         "wallet=?", (sleepy,))), ("EXCLUDED", None))
-    check("apply reports it", done["applied"]["excluded"] >= 3, True)
-    check("nothing was deleted",
-          (engine.scalar("SELECT COUNT(*) FROM token_transfers", default=0),
-           engine.scalar("SELECT COUNT(*) FROM wallets", default=0)),
-          (transfers, wallets))
-
-    # The wallet page asks the same helper, only for a no-trade page.
-    prof = {"coverage_mode": "backfilled",
-            "backfill": {"reached_start": True, "age_bounded": False}}
-    book = wl.ledger("solana", mover)
-    page = wt.quality("solana", mover, book, prof, {})
-    check("its page reads DO NOT FOLLOW: not a trader",
-          (page["follow"]["state"], page["follow"]["basis"]),
-          ("DO_NOT_FOLLOW", "not_a_trader"))
-
-    for label in ("bridge", "treasury", "multisig", "vault", "distributor",
-                  "airdrop"):
-        got = wq.infrastructure({"labels": [label]})
-        check(f"a `{label}` label is infrastructure, left out of rankings",
-              (got["excluded_from_rankings"], got["kind"]),
-              (True, "infrastructure"))
-    wc.CHUNK_PAUSE_S = 0.05
 
 
 def test_top_wallets_rows_carry_every_verdict_dimension():
@@ -75664,7 +72980,7 @@ def test_behaviour_reports_buy_and_sell_sizes_size_bands_and_scaling():
     comp = io.open("dashboard/web/src/components/WalletIntel.tsx",
                    encoding="utf-8").read()
     beh = comp[comp.index("export function Behaviour"):
-               comp.index("// ------------------------------------------------- funding")]
+               comp.index("// ---------------------------------------------------------- relationships --")]
     check("shown inside the existing two behaviour panels",
           ("b.size" in beh and "Buys per position" in beh
            and "Sells per position" in beh and "s.bands" in beh
@@ -75934,8 +73250,7 @@ def test_the_wallet_page_shows_trade_quality_below_followability_with_entries_pe
           (True, 2, {"median_share": 1.0, "n": 1},
            {"median_share": 1.0, "n": 1}, {"median_usd": 75.0, "n": 2}))
     check("and how the book was reconstructed",
-          (tq["reconstruction"]["transfers_out"],
-           tq["reconstruction"]["transfers_read"]), (0, True))
+          tq["reconstruction"]["transferred_positions"], 0)
     win = (doc["outcomes"]["wins"] or [{}])[0]
     check("a win carries the entry quality of the buy that opened it",
           (win.get("first_buy_tx"), (win.get("entry") or {}).get("mfe_pct"),
@@ -75990,120 +73305,12 @@ def test_the_wallet_page_shows_trade_quality_below_followability_with_entries_pe
            '"Entry timing"' in wi), (True, True, False))
 
 
-def test_a_token_sent_to_a_linked_wallet_is_not_a_sell_and_grades_nothing():
-    """Owner section 31, reconstruction accuracy: transfers are not trades,
-    internal transfers are not external trades, no invented PnL. The ledger
-    read trades only, so a bag a wallet SENT to its own second wallet stayed
-    open for ever -- marked to today's price as unrealised profit on tokens
-    it no longer had. Transfer-out rows now leave the bag with their share of
-    the cost, realise nothing, are never graded and never count in a win
-    rate; one to a wallet in the same operator group is INTERNAL. A movement
-    seen twice, or also stored as a trade, leaves once."""
-    import time as _t
-    from data import engine, repo
-    from services import operators as ops
-    from services import wallet_ledger as wl
-    from services import wallet_terminal as wt
-    _fresh_store()
-    now = int(_t.time())
-    A, B = "SendrA" + "a" * 38, "TwinB" + "b" * 39
-    C = "Stranger" + "c" * 36
-    _op_fund("PrivF" + "f" * 39, A, "tf1", now - 90 * 86400)
-    _op_fund("PrivF" + "f" * 39, B, "tf2", now - 90 * 86400)
-    ops.derive(force=True, now=now)
-    T, X, Z = "TrT" + "t" * 41, "TrX" + "x" * 41, "TrZ" + "z" * 41
-    d = 86400
-
-    def sent(tok, sig, to, qty, ts):
-        return repo.record_flow("solana", {
-            "token": tok, "sig": sig, "wallet": A, "direction": "out",
-            "counterparty": to, "qty": qty, "kind": "transfer_out", "ts": ts})
-    # T: bought for $100, then the whole bag sent to the twin.
-    _q_trade(A, T, "buy", 100.0, now - 10 * d, 0)
-    sent(T, "tT", B, 100.0, now - 9 * d)
-    check("a redelivered transfer is stored once",
-          (sent(T, "tT", B, 100.0, now - 9 * d),
-           engine.scalar("SELECT COUNT(*) FROM token_transfers WHERE tx_hash='tT'")),
-          (0, 1))
-    # X: bought for $100, half sent to a stranger, the rest sold for $80.
-    _q_trade(A, X, "buy", 100.0, now - 8 * d, 1)
-    sent(X, "tX", C, 50.0, now - 7 * d)
-    _q_trade(A, X, "sell", 80.0, now - 6 * d, 1, qty=50.0)
-    # The same sell, also read as a plain transfer by another reader.
-    engine.execute("INSERT INTO token_transfers(chain,tx_hash,log_index,token,"
-                   "from_address,to_address,amount_ui,ts,kind) "
-                   "VALUES(?,?,?,?,?,?,?,?,?)",
-                   ("solana", f"{A}-1-sell", 3, X, A, "Pool" + "p" * 40, 50.0,
-                    now - 6 * d, "transfer_out"), write=True)
-    # Z: never bought -- an airdropped token passed on is not a position.
-    sent(Z, "tZ", C, 10.0, now - 5 * d)
-    book = wl.ledger("solana", A)
-    t, x = book["books"][T], book["books"][X]
-    check("T left by transfer: closed, no bag, no cost, nothing realised",
-          (t["open"], t["qty"], t["cost_basis_usd"], t["realised_usd"],
-           t["closed_by"], t["internal_transfers"]),
-          (False, 0.0, 0.0, None, "transfer", 1))
-    check("it is not unrealised profit on tokens it no longer has",
-          (t["unrealised_usd"], t["value_usd"]), (None, None))
-    check("X: half left with half its cost; the sold half realised +$30",
-          (x["transferred_cost_usd"], round(x["realised_usd"], 6),
-           round(x["roi_pct"], 6), x["internal_transfers"]),
-          (50.0, 30.0, 60.0, 0))
-    check("the sell also read as a transfer left once, not twice",
-          (x["transfers_out"], x["qty"]), (1, 0.0))
-    check("a token never bought makes no position", Z in book["books"], False)
-    tot = book["totals"]
-    check("transfers are counted apart from trades",
-          (tot["trades"], tot["buys"], tot["sells"], tot["transfers_out"],
-           tot["internal_transfers"], tot["transferred_positions"],
-           tot["transfers_read"]), (3, 2, 1, 2, 1, 1, True))
-    cp = wl.closed_positions(book)
-    check("the transferred round trip is listed apart, never graded",
-          ([p["token"] for p in cp["transferred"]],
-           cp["transferred"][0]["internal"], cp["transferred"][0]["graded"]),
-          ([T], True, False))
-    check("X is a completed, graded position on the cost it traded",
-          [(p["token"], p["graded"], round(p["return_pct"], 6))
-           for p in cp["rows"]], [(X, True, 60.0)])
-    life = wl.horizons(book)["all"]
-    check("the win rate counts the sale, never the transfer",
-          (life["closed_positions"], life["graded_positions"],
-           life["winning_positions"], life["position_win_rate"],
-           life["transferred_out_positions"]), (1, 1, 1, 100.0, 1))
-    batch = wl.ledgers("solana", [A])[A]
-    check("the batched ledger reads the same transfers",
-          (batch["totals"]["transfers_out"], batch["books"][T]["closed_by"],
-           batch["totals"]["realised_usd"]),
-          (2, "transfer", book["totals"]["realised_usd"]))
-    doc = wt.intelligence("solana", A, sections=["positions", "outcomes",
-                                                 "quality"])
-    closed = {r["token"]: r for r in doc["positions"]["closed"]}
-    check("the wallet page's positions say which left by transfer, and why",
-          (closed[T]["closed_by"], "linked wallet" in closed[T]["transfer_note"]),
-          ("transfer", True))
-    check("outcomes never list the transferred bag",
-          [r["token"] for r in doc["outcomes"]["wins"] + doc["outcomes"]["losses"]],
-          [X])
-    rec = doc["quality"]["trade_quality"]["reconstruction"]
-    check("and the trade quality section states the reconstruction",
-          (rec["transfers_out"], rec["internal_transfers"],
-           rec["transferred_positions"]), (2, 1, 1))
-    # The page READS it: the closed-positions row says "sent away" rather
-    # than printing a realised $0, and the token table does not mark it.
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                            "dashboard", "web", "src", "components",
-                            "WalletIntel.tsx"), encoding="utf-8").read()
-    check("the positions table renders the transfer state",
-          ('r.closed_by === "transfer"' in src, '"TRANSFERRED"' in src,
-           "transfer_note" in src), (True, True, True))
-
-
 def test_a_trade_seen_by_the_webhook_and_the_backfill_is_one_trade_with_one_book():
     """Owner section 31: "no duplicate API observations". The webhook stores
     a swap as it happens and the history backfill reads the same transaction
     again later; both write through the trades table's unique key, so the
     second observation adds nothing and the book is identical to one built
-    from a single observation -- the same for a transfer seen twice."""
+    from a single observation."""
     import time as _t
     from data import engine, repo
     from data.models import Trade
@@ -76122,41 +73329,28 @@ def test_a_trade_seen_by_the_webhook_and_the_backfill_is_one_trade_with_one_book
                                 token=T, side="sell", qty=400.0, usd=120.0,
                                 price_usd=0.3, ts=now - 3000,
                                 source="webhook"))
-        repo.record_flow("solana", {"token": T, "sig": f"{w[:6]}-x",
-                                    "wallet": w, "direction": "out",
-                                    "counterparty": "Else" + "e" * 40,
-                                    "qty": 100.0, "kind": "transfer_out",
-                                    "ts": now - 2000})
-    # The backfill reads W1's same three transactions again.
+    # The backfill reads W1's same two transactions again.
     read = {"legs": [
         {"sig": "DupOne-b", "wallet": W1, "mint": T, "side": "buy",
          "qty": 1000.0, "sol": 1.0, "usd_quote": 0.0, "ts": now - 5000,
          "venue": "RAYDIUM", "slot": 1, "unpriced": False},
         {"sig": "DupOne-s", "wallet": W1, "mint": T, "side": "sell",
          "qty": 400.0, "sol": 0.8, "usd_quote": 0.0, "ts": now - 3000,
-         "venue": "RAYDIUM", "slot": 2, "unpriced": False}],
-        "transfers": [{"sig": "DupOne-x", "ts": now - 2000, "wallet": W1,
-                       "token": T, "direction": "out",
-                       "counterparty": "Else" + "e" * 40, "qty": 100.0,
-                       "kind": "transfer_out"}],
-        "funding": []}
+         "venue": "RAYDIUM", "slot": 2, "unpriced": False}]}
     got = wb.write("solana", W1, read, source="backfill",
                    prices={now - 5000: 150.0, now - 3000: 150.0})
-    check("the backfill's second observation adds nothing",
-          (got["trades"], got["transfers"]), (0, 0))
-    check("one row per trade and per transfer",
-          (engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?", (W1,)),
-           engine.scalar("SELECT COUNT(*) FROM token_transfers "
-                         "WHERE from_address=?", (W1,))), (2, 1))
+    check("the backfill's second observation adds nothing", got["trades"], 0)
+    check("one row per trade",
+          engine.scalar("SELECT COUNT(*) FROM trades WHERE wallet=?", (W1,)), 2)
     one, two = wl.ledger("solana", W1), wl.ledger("solana", W2)
     keys = ("trades", "buys", "sells", "realised_usd", "cost_basis_usd",
-            "invested_usd", "transfers_out", "open_positions")
+            "invested_usd", "open_positions")
     check("the twice-observed wallet's book is the once-observed one's",
           {k: one["totals"][k] for k in keys},
           {k: two["totals"][k] for k in keys})
-    check("and the arithmetic is the single observation's: 1000 in, 400 sold, "
-          "100 sent", (one["books"][T]["qty"], round(one["totals"]["realised_usd"], 6)),
-          (500.0, 60.0))
+    check("and the arithmetic is the single observation's: 1000 in, 400 sold",
+          (one["books"][T]["qty"], round(one["totals"]["realised_usd"], 6)),
+          (600.0, 60.0))
 
 # ===========================================================================
 # TOP TRADERS FROM PLAYS, /toptraders QUALITY, DISCOVERY VERDICTS,
@@ -76996,81 +74190,42 @@ def test_a_track_offers_only_alert_categories_that_can_fire():
     """Owner section 39 and services.md: "A checkbox that cannot fire must
     not exist." The modal is built from the vocabulary; every alert it
     offers is one `trackprefs.signals` -- what app.evaluate fires from --
-    can produce, and transfers, mints and airdrops are shown as RECORDED,
-    not alerted while only the swap stream carries the wallet. EVM wallets
-    are saved, not streamed, and get no alert box at all."""
-    import inspect
+    can produce. Token transfers, airdrops and mints are neither recorded
+    nor offered (removed entire, owner 2026-10-30). EVM wallets are saved,
+    not streamed, and get no alert box at all."""
     import io
-    import app
     import trackprefs
-    import transfer_feed as TF
     from services import tracked_wallets as tw
-    # CHANGED with the follow-up categories (exit, price multiples, tokens
-    # moved out). The rule is the same -- every box offered can fire -- and
-    # "moved out" can fire only while the transfers webhook streams, so it is
-    # offered only then.
-    # CHANGED with airdrops and mints (owner's Track spec: "token mints ...
-    # airdrops" where the data exists): they too arrive only on the tracked
-    # wallets' own webhook, so not streaming the offer is every category
-    # WITHOUT `streamed`; streaming, all of them, and nothing is left "not
-    # alerted" (a transfer IN is the transfers row's own `why`).
-    TF.reset_for_tests()
-    try:
-        v = tw.vocabulary()
-        offered = [a["key"] for a in v["alerts"]]
-        check("the modal offers every category the alert path knows that "
-              "can fire now", offered,
-              [k for k, s in trackprefs.ALERT_KINDS.items()
-               if not s.get("streamed")])
-        produced = set()
-        produced |= set(trackprefs.signals("buy", qty=10, held=10,
-                                           pos={"buys": 1}, usd=500.0, sol=3.0))
-        produced |= set(trackprefs.signals("buy", qty=10, held=20, pos={
-            "buys": 3, "buy_sol": 9.0}, usd=500.0, sol=3.0, sol_px=150.0))
-        produced |= set(trackprefs.signals("sell", qty=10, held=1, pos={},
-                                           usd=500.0, sol=3.0))
-        # "exit": a sell the LEDGER reads as a full exit / take profit / trim.
-        ch = trackprefs.position_change(
-            "sell", qty=10, usd=500.0, held=0.0,
-            before={"qty": 10.0, "cost_usd": 100.0, "realised_usd": 0.0},
-            after={"qty": 0.0, "cost_usd": 0.0, "realised_usd": 400.0,
-                   "closed_ts": 1})
-        produced |= set(trackprefs.signals("sell", qty=10, held=0.0, pos={},
-                                           usd=500.0, sol=3.0, change=ch))
-        # The bar-free follow-ups are not a trade's categories: a price rung
-        # comes from the outcome pass over stored prices, a transfer from the
-        # webhook's transfer path.
-        check("a transfer out is produced by the webhook's transfer path",
-              "await _transfer_alerts(read)" in inspect.getsource(app.hook),
-              True)
-        check("and an airdrop or a mint by the same path",
-              "await _received(row)" in inspect.getsource(app._transfer_alerts),
-              True)
-        check("and every one of them can actually be produced",
-              sorted(produced | {"multiples"}), sorted(offered))
-        rec = {r["key"]: r for r in v["record"]}
-        check("the owner's Track list is all recorded",
-              sorted(rec), sorted(["buys", "sells", "transfers", "mints",
-                                   "dca", "airdrops", "position_changes"]))
-        check("transfers, mints and airdrops are recorded, not alerted",
-              sorted(v["not_alerted"]), ["airdrops", "mints", "transfers"])
-        check("and no alert category pretends otherwise",
-              [k for k in offered if k in ("transfer_out", "airdrop", "mint")],
-              [])
-        TF.note(TF.SYNCED, addresses=1, fingerprint="t", synced=True)
-        live = tw.vocabulary()
-        check("while transfers stream, 'Tokens moved out', airdrops and "
-              "mints are offered and nothing is left not alerted",
-              ({"transfer_out", "airdrop", "mint"}
-               <= {a["key"] for a in live["alerts"]},
-               sorted(live["not_alerted"])),
-              (True, []))
-        check("and each can be produced",
-              sorted(produced | {"multiples", "transfer_out", "airdrop",
-                                 "mint"}),
-              sorted(a["key"] for a in live["alerts"]))
-    finally:
-        TF.reset_for_tests()
+    v = tw.vocabulary()
+    offered = [a["key"] for a in v["alerts"]]
+    check("the modal offers every category the alert path knows",
+          offered, list(trackprefs.ALERT_KINDS))
+    produced = set()
+    produced |= set(trackprefs.signals("buy", qty=10, held=10,
+                                       pos={"buys": 1}, usd=500.0, sol=3.0))
+    produced |= set(trackprefs.signals("buy", qty=10, held=20, pos={
+        "buys": 3, "buy_sol": 9.0}, usd=500.0, sol=3.0, sol_px=150.0))
+    produced |= set(trackprefs.signals("sell", qty=10, held=1, pos={},
+                                       usd=500.0, sol=3.0))
+    # "exit": a sell the LEDGER reads as a full exit / take profit / trim.
+    ch = trackprefs.position_change(
+        "sell", qty=10, usd=500.0, held=0.0,
+        before={"qty": 10.0, "cost_usd": 100.0, "realised_usd": 0.0},
+        after={"qty": 0.0, "cost_usd": 0.0, "realised_usd": 400.0,
+               "closed_ts": 1})
+    produced |= set(trackprefs.signals("sell", qty=10, held=0.0, pos={},
+                                       usd=500.0, sol=3.0, change=ch))
+    # A price rung is the one bar-free follow-up: it comes from the outcome
+    # pass over stored prices, not from a trade's categories.
+    check("and every one of them can actually be produced",
+          sorted(produced | {"multiples"}), sorted(offered))
+    rec = {r["key"]: r for r in v["record"]}
+    check("the Track list records trades and what is read from them",
+          sorted(rec), sorted(["buys", "sells", "dca", "position_changes"]))
+    check("and every recorded row alerts",
+          sorted(v["not_alerted"]), [])
+    check("no alert category is a token transfer",
+          [k for k in offered if k in ("transfer_out", "airdrop", "mint")], [])
     check("an EVM wallet gets no alert category",
           tw.clean_alerts_on(["buy", "sell"], "evm"), [])
     check("unknown categories are dropped, not stored",
@@ -77128,7 +74283,7 @@ def test_tracked_alert_thresholds_are_usd_per_category_and_unpriced_is_not_zero(
               len(set(trackprefs.USD_KEYS)), len(barred))
         check("and the bar-free follow-ups have no USD key",
               [k for k, v in trackprefs.ALERT_KINDS.items()
-               if not v["usd_key"]], ["multiples", "transfer_out"])
+               if not v["usd_key"]], ["multiples"])
         check("every bar is a per-chat setting",
               all(k in trackprefs.PER_CHAT_KEYS and k in config.TUNABLE
                   for k in trackprefs.USD_KEYS), True)
@@ -77786,7 +74941,7 @@ def test_every_wallet_category_exports_its_whole_filtered_list_as_xlsx():
     for k in range(2):
         fund = f"WuiFund{k}" + "f" * 36
         for j in range(3):
-            _op_fund(fund, f"WuiKid{k}{j}" + "k" * 36, f"wf{k}{j}", now - k)
+            _op_same_deployer(fund, f"WuiKid{k}{j}" + "k" * 36, now - k)
     ops.derive(force=True, now=now)
     members = sum(len(g["wallets"]) for g in ops.groups(limit=5000)["rows"])
     r, head, rows = sheet("/admin/api/intel/operators/export?fmt=xlsx")
@@ -78037,26 +75192,25 @@ def test_health_names_duplicate_keys_stale_db_files_and_a_runaway_journal():
     _fresh_store()
     keys = {(k["table"], tuple(k["key"])): k["nullable"]
             for k in store.nullable_unique_keys()}
-    check("funding_edges' key is found nullable on tx_hash",
-          keys.get(("funding_edges", ("chain", "src", "dst", "tx_hash"))),
-          ["tx_hash"])
+    check("watch_events' key is found nullable on tx_hash",
+          keys.get(("watch_events", ("chain", "token", "wallet", "tx_hash",
+                                     "kind"))), ["tx_hash"])
     check("the routing key ops.md fixed is not (NOT NULL now)",
           any(t == "notification_routes" for t, _k in keys), False)
+    label = "watch_events(chain, token, wallet, tx_hash, kind)"
+    check("a clean key is measured clean, not left out",
+          (store.measure_duplicates().get(label) or {}).get("groups"), 0)
     for _ in range(3):
         engine.execute(
-            "INSERT INTO funding_edges(chain,src,dst,tx_hash,ts) "
-            "VALUES(?,?,?,?,?)",
-            ("solana", "DupSrc" + "s" * 38, "DupDst" + "d" * 38, None, 1000),
-            write=True)
+            "INSERT INTO watch_events(chain,token,wallet,kind,tx_hash,ts) "
+            "VALUES(?,?,?,?,?,?)",
+            ("solana", "DupTok" + "t" * 38, "DupWal" + "w" * 38, "whale",
+             None, 1000), write=True)
     got = store.measure_duplicates()
-    label = "funding_edges(chain, src, dst, tx_hash)"
     check("the copies a NULL let in are counted",
           (got[label]["groups"], got[label]["extra_rows"]), (1, 2))
     check("and /health names the key",
           label in (store.health().get("duplicate_keys") or {}), True)
-    clean = [v for k, v in got.items() if k.startswith("token_transfers(")]
-    check("a clean key is measured clean, not left out",
-          [v["groups"] for v in clean], [0])
     check("a key the time budget never reached is unknown, not clean",
           set(store.measure_duplicates(budget_s=-1).values()), {None})
 
@@ -78394,42 +75548,6 @@ def test_action_results_reach_one_live_region():
                  cand.index("function CandidateInbox(")]
     check("the inbox says Track/Reject where it stays on screen",
           "toast.ok(" in inbox and "toast.err(" in inbox, True)
-
-
-def test_a_transfer_stored_twice_through_a_null_key_moves_the_bag_once():
-    """/health on .397 (the new storage audit): token_transfers held 49
-    duplicate groups, 61 extra rows. Its unique key names from_address and
-    to_address, both nullable, so a transfer with no recorded counterparty
-    bypassed ON CONFLICT on every redelivery. Since .397 the ledger reads
-    transfer_out rows to take a sent bag down (section 31), so a duplicate
-    would take it down twice. The read keeps one row per natural key."""
-    import time as _t
-    from data import engine
-    from services import wallet_ledger as wl
-    _fresh_store()
-    now = int(_t.time())
-    d = 86400
-    A = "Dup" + "A" * 41
-    T = "DupTok" + "t" * 38
-    _q_trade(A, T, "buy", 100.0, now - 9 * d, 1)
-    # CHANGED (2026-10-25): the NULL-safe key (`ux_transfers_nullsafe`) now
-    # refuses the copy at write time; dropped here to seed the LEGACY rows
-    # the reader must still tolerate (stores from before the dedupe).
-    engine.execute("DROP INDEX IF EXISTS ux_transfers_nullsafe", write=True)
-    for _ in range(2):
-        engine.execute("INSERT INTO token_transfers(chain,tx_hash,log_index,"
-                       "token,from_address,to_address,amount_ui,ts,kind) "
-                       "VALUES(?,?,?,?,?,?,?,?,?)",
-                       ("solana", "dupsend", 0, T, A, None, 40.0,
-                        now - 8 * d, "transfer_out"), write=True)
-    check("the store really holds the copy (the bug the audit found)",
-          engine.scalar("SELECT COUNT(*) FROM token_transfers "
-                        "WHERE tx_hash='dupsend'", default=0), 2)
-    check("the ledger reads it once",
-          len((wl.transfers_out("solana", [A]) or {}).get(A) or []), 1)
-    b = wl.ledger("solana", A)["books"][T]
-    check("and the bag went down by one send, not two",
-          round(b["qty"], 6), 60.0)
 
 
 def test_top_traders_say_where_each_wallet_was_found_and_scroll_in_their_own_box():
@@ -86752,7 +83870,6 @@ def test_no_writer_keeps_its_own_solana_default():
         "services/discovery_queue.py": ("enqueue",),
         "data/registry.py": ("observe",),
         "data/perf_history.py": ("put",),
-        "data/repo.py": ("record_flow",),
         "services/wallet_alpha.py": ("observe_trade",),
         "ops/producers.py": ("wallet_alert",),
         "app.py": ("_hit_chain", "_track_state", "_alert_send_kw",
@@ -87517,9 +84634,8 @@ def test_cube_twice_a_stray_candle_read_never_overwrites_the_real_chains_state()
 
 def test_cube_twice_every_token_keyed_writer_files_an_0x_token_under_evm():
     """The writers the guard did not cover: the Rescan queue, the wallet
-    registry's sightings, the daily performance table (still `or "solana"`)
-    and the transfer recorder. Each handed (solana, 0x...) files it under
-    EVM. And the repair's /health errors are scrubbed of addresses: on
+    registry's sightings and the daily performance table (still `or
+    "solana"`). Each handed (solana, 0x...) files it under EVM. And the repair's /health errors are scrubbed of addresses: on
     Postgres a unique violation's DETAIL quotes the key."""
     from data import chain_repair as CR, engine, perf_history, registry, repo
     from services import discovery_queue as DQ
@@ -87527,15 +84643,11 @@ def test_cube_twice_every_token_keyed_writer_files_an_0x_token_under_evm():
     DQ.enqueue([{"chain": "solana", "token": _CUBE, "symbol": "CUBE"}])
     registry.observe("solana", _CUBE_BUYER, source="WATCH_ALERT", token=_CUBE)
     perf_history.put([{"wallet": _CUBE_BUYER, "trades": 1}])
-    repo.record_flow("solana", {"token": _CUBE, "sig": "0x" + "3" * 64,
-                                "wallet": _CUBE_BUYER, "direction": "out",
-                                "kind": "transfer_out", "qty": 1.0, "ts": 1})
     got = {t: sorted({r["chain"] for r in engine.query(
         f"SELECT chain FROM {t} WHERE {c}=?", (a,)) or []})
         for t, c, a in (("discovery_queue", "token", _CUBE),
                         ("wallet_observations", "token", _CUBE),
-                        ("wallet_perf_daily", "wallet", _CUBE_BUYER),
-                        ("token_transfers", "token", _CUBE))}
+                        ("wallet_perf_daily", "wallet", _CUBE_BUYER))}
     check("no writer files an 0x token or wallet under Solana", got,
           {t: ["base"] for t in got})
     r = CR._Run(1, 10)
@@ -88000,7 +85112,7 @@ def test_owner_every_pass_moved_off_the_loop_keeps_the_loop_ticking():
                 and isinstance(node.args[0], ast.Constant)):
             runs[node.args[0].value] = node
     check("the worker hands each store pass to a thread",
-          {"retention", "discovery_rescore", "cotrading", "funding_reconcile",
+          {"retention", "discovery_rescore", "cotrading",
            "followup_sweep"} <= set(runs), True)
     keep_df = app.datafollowup
     try:
@@ -88013,8 +85125,6 @@ def test_owner_every_pass_moved_off_the_loop_keeps_the_loop_ticking():
                 refresh_all_discovery=blocking("discovery", 0))},
             "cotrading": {"wallet_intel": types.SimpleNamespace(
                 derive_cotrading=blocking("cotrading", 0))},
-            "funding_reconcile": {"wallet_intel": types.SimpleNamespace(
-                reconcile_funding_pass=blocking("funding", {}))},
             "followup_sweep": {"_followup_sweep_due": app._followup_sweep_due},
         }
         for name, ns in stubs.items():
@@ -88070,7 +85180,7 @@ def test_owner_every_pass_moved_off_the_loop_keeps_the_loop_ticking():
     # And nothing on the list is still called bare where it was moved from.
     bare = {"db.prune", "db.reclaim", "dataretention.run_all",
             "wallet_intel.refresh_all_discovery", "wallet_intel.derive_cotrading",
-            "wallet_intel.reconcile_funding_pass", "datafollowup.sweep",
+            "datafollowup.sweep",
             "datafollowup.due", "_repo.rebuild_due_positions",
             "_repo.latest_snapshots", "forward_returns.forward_pass", "analyse"}
     found = []
@@ -90933,7 +88043,7 @@ def test_owner_watchlist_funnel_counts_by_mint_on_health_without_the_store():
         check("the hourly window empties, the since-boot total stays",
               (later["since_boot"], later["last_hour"]), (1, 0))
         # Deliveries, counted by the webhook route itself.
-        keep = (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+        keep = (app._on_leg, app.flows.read, app._record_tx,
                 app.db.mark_seen, app.watch_buys, app.WEBHOOK_SECRET)
 
         async def nothing(*a, **k):
@@ -90948,14 +88058,13 @@ def test_owner_watchlist_funnel_counts_by_mint_on_health_without_the_store():
                         {"signature": "wld2", "type": "SWAP"}]
         try:
             app._on_leg, app.watch_buys = nothing, nothing
-            app._record_flows = app._record_tx = lambda *a, **k: None
+            app._record_tx = lambda *a, **k: None
             app.db.mark_seen = lambda sig: True
-            app.flows.read = lambda tx, tracked: {"legs": [], "transfers": [],
-                                                  "funding": []}
+            app.flows.read = lambda tx, tracked: {"legs": []}
             app.WEBHOOK_SECRET = ""
             asyncio.run(app.hook(Req()))
         finally:
-            (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+            (app._on_leg, app.flows.read, app._record_tx,
              app.db.mark_seen, app.watch_buys, app.WEBHOOK_SECRET) = keep
         d = watch.lookup_health()["funnel"]["deliveries"]["main"]
         check("the main feed's deliveries, per Helius type",
@@ -91606,7 +88715,7 @@ def test_owner_watchlist_review_main_webhook_types_are_one_env_var_to_take_back(
     # The webhook route: which deliveries write a `transactions` row.
     TRACKED, OTHER = "WlTracked" + "t" * 35, "WlOther" + "o" * 37
     recorded: list = []
-    keep = (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+    keep = (app._on_leg, app.flows.read, app._record_tx,
             app.db.mark_seen, app.watch_buys, app.WEBHOOK_SECRET,
             app.personal.tracked_addresses)
 
@@ -91624,16 +88733,14 @@ def test_owner_watchlist_review_main_webhook_types_are_one_env_var_to_take_back(
                      "feePayer": TRACKED}]
     try:
         app._on_leg, app.watch_buys = nothing, nothing
-        app._record_flows = lambda *a, **k: None
         app._record_tx = lambda tx: recorded.append(tx["signature"])
         app.db.mark_seen = lambda sig: True
         app.personal.tracked_addresses = lambda chain="solana": {TRACKED}
-        app.flows.read = lambda tx, tracked: {"legs": [], "transfers": [],
-                                              "funding": []}
+        app.flows.read = lambda tx, tracked: {"legs": []}
         app.WEBHOOK_SECRET = ""
         asyncio.run(app.hook(Req()))
     finally:
-        (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
+        (app._on_leg, app.flows.read, app._record_tx,
          app.db.mark_seen, app.watch_buys, app.WEBHOOK_SECRET,
          app.personal.tracked_addresses) = keep
     check("a main-feed UNKNOWN by an untracked signer writes no transactions "
@@ -93264,7 +90371,7 @@ def test_owner_size_tiered_budgets_are_measured_by_every_checker():
               [(22, 1500, 2, 0, False), (20, 1500, 3, 0, False)])
         check("the section labels are known row labels",
               {"Record", "Form", "Roster", "Activity", "Token", "Calls",
-               "Funded", "Age", "Silent", "Linked", "Early", "Worth"}
+               "Age", "Silent", "Linked", "Early", "Worth"}
               <= ck.LABELS, True)
         good = _detail_trade_card()
         check("a tiered trade card keeps TRADE_DETAIL",
@@ -93370,7 +90477,7 @@ def test_owner_size_tiered_budgets_are_measured_by_every_checker():
         # Never slice: an oversized last section goes whole, the CA stays.
         big = [ck.detail_section("Wallet", ck.row("Record", "+$1")),
                ck.detail_section("Signals", *[ck.row(
-                   "Funded", ck.link("https://x.example/" + "a" * 300, "f"))
+                   "Linked", ck.link("https://x.example/" + "a" * 300, "f"))
                    for _ in range(5)])]
         os.environ["CARDKIT_STRICT"] = "0"
         shed = _detail_trade_card(big, cap=1800)
@@ -93687,7 +90794,6 @@ def test_owner_calls_summary_is_one_count_for_the_page_and_the_card():
 
 # --- Size-tiered tracked BUY cards (owner, 2026-10-21) ---------------------
 
-_TIER_FUNDER = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
 
 
 def _tier_mint(tag) -> str:
@@ -93716,10 +90822,8 @@ def _tier_trades(W, now, *, every_s=2 * 86400, newest_s=5 * 3600 + 600, n=20,
 def _tier_good_wallet(a, now):
     """A good wallet, every fact the bigger card reads stored by its REAL
     writer: the verdict (PROVEN, active), its roster row, a trading rhythm,
-    three tracked entries, an early buy in one excavated winner and its
-    first funder with the kind the worker stored."""
+    three tracked entries and an early buy in one excavated winner."""
     from data import entry_outcomes as EO, repo, universe
-    from intel import funder_kind as FK
     _stored_verdict(wallet=a, characteristics=[],
                     lifetime_quality={"state": "PROVEN"},
                     recent_form={"state": "GOOD"},
@@ -93736,12 +90840,6 @@ def _tier_good_wallet(a, now):
                    "entry_mcap_usd": 120_000.0, "peak_multiple": pk})
     universe.record_buyers("solana", "TierWinner" + "w" * 34,
                            [{"wallet": a, "rank": 3}])
-    repo.record_funding("solana", {"src": _TIER_FUNDER, "dst": a,
-                                   "sig": "tierfund1", "asset": "SOL",
-                                   "amount": 40.0,
-                                   "ts": now - 120 * 86400 - 3600})
-    repo.save_funder_kinds("solana", {_TIER_FUNDER: {"kind": FK.EXCHANGE}},
-                           FK.RULE_VERSION, now)
 
 
 def test_owner_tracked_buy_cards_grow_with_the_size_they_know():
@@ -93828,10 +90926,10 @@ def test_owner_tracked_buy_cards_grow_with_the_size_they_know():
           (f.startswith("🟢 <b>BUY $7.5k</b> · "),
            "token 3d old" in f, "24h vol $1.2M" in f,
            "<blockquote><b>Signals</b>" in f,
-           "an exchange · 120d ago" in ck.visible(f),
+           "Funded" in f,
            "Early <b>buyer in 1 winner</b>" in f,
            ck.violations(f, ck.TRADE_DETAIL)),
-          (True, True, True, True, True, True, []))
+          (True, True, True, True, False, True, []))
     check("an unpriced $1.5k is no size at all: today's card",
           (blind.startswith("🟢 <b>BUY</b> <a "), "<blockquote" in blind,
            "🧭" in blind, "🧠" in blind), (True, False, False, False))
@@ -93941,9 +91039,10 @@ def test_owner_tracked_buy_path_store_round_trips_per_tier():
     check("the verdict is read ONCE a leg, whatever the tier",
           {k: v["verdict"] for k, v in got.items()},
           {k: 1 for k in got})
-    check("new reads per tier: none, none, 3, 5 -- a dormant wallet's 4",
+    # 4 at full since the funder read went with the funding tables.
+    check("new reads per tier: none, none, 3, 4 -- a dormant wallet's 4",
           {k: v["brief"] for k, v in got.items()},
-          {"compact": 0, "standard": 0, "detailed": 3, "full": 5,
+          {"compact": 0, "standard": 0, "detailed": 3, "full": 4,
            "dormant": 4})
     check("within the spec's bound and the brief's own",
           (max(v["brief"] for v in got.values()) <= AB.MAX_READS,
@@ -93983,8 +91082,7 @@ def test_owner_the_buyer_address_is_tap_to_copy():
         if not ok:
             problems[fx.name] = foot
     check("every trade card's foot: the CA, then the wallet in <code>",
-          (kinds, len(trade) > 20, problems), (["buy", "moved", "sell"],
-                                              True, {}))
+          (kinds, len(trade) > 20, problems), (["buy", "sell"], True, {}))
     fx = next(f for f in trade if f.name.startswith("tracked buy · $Tailing"))
     text, kb = fx.build()
     bare = text.replace(f"\nWallet <code>{fx.wallet}</code>", "")
@@ -94451,10 +91549,11 @@ def test_review_tiered_the_largest_card_fits_its_own_budget():
     check("every part of the largest card is there",
           (text.startswith("🟢 <b>BUY MORE $5.4k</b>"), "💡 " in text,
            len(wallet), len(signals), "🧭 " in text, "⏱ " in text,
-           fx.budget), (True, True, 5, 3, True, True, "trade_detail"))
-    check("21 lines: over the old 20, inside TRADE_DETAIL's 22",
-          (len(lines), len(lines) > 20, len(lines) <= ck.TRADE_DETAIL.lines,
-           ck.violations(text, ck.TRADE_DETAIL)), (21, True, True, []))
+           fx.budget), (True, True, 5, 2, True, True, "trade_detail"))
+    # 20 since the Funded row went with the funding tables (2026-10-30).
+    check("20 lines, inside TRADE_DETAIL's 22",
+          (len(lines), len(lines) <= ck.TRADE_DETAIL.lines,
+           ck.violations(text, ck.TRADE_DETAIL)), (20, True, []))
 
 
 def test_review_tiered_the_verdict_line_says_only_what_the_box_does_not():
@@ -94549,34 +91648,6 @@ def test_review_tiered_a_floor_buy_more_prints_no_avg_entry():
           (alerts._buy_market(tok, None, ch, floor=True),
            "avg entry" in (alerts._buy_market(tok, None, ch) or "")),
           ("📊 MC $109k now", True))
-
-
-def test_review_tiered_every_tracked_card_with_a_wallet_carries_its_address():
-    """Review, 2026-10-21 (low): the copy fix ("Cant even copy buyers
-    address but only meme ca") reached the three trade cards and missed
-    `received_card` -- an airdrop or mint arriving at a tracked wallet had
-    no tap-to-copy wallet line. It ends its foot with `Wallet <code>` under
-    the CA now, inside ALERT's 9 lines."""
-    import os
-    from audit import cardkit as ck
-    from tools import card_fixtures as cf
-    saved = os.environ.get("CARDKIT_STRICT")
-    os.environ["CARDKIT_STRICT"] = "1"
-    try:
-        built = {k: cf.tracked_received(k)[0]
-                 for k in ("airdrop", "airdrop_aged", "mint")}
-    finally:
-        if saved is None:
-            os.environ.pop("CARDKIT_STRICT", None)
-        else:
-            os.environ["CARDKIT_STRICT"] = saved
-    want = f"Wallet <code>{cf.UNCLE}</code>"
-    for k, text in built.items():
-        lines = text.split("\n")
-        ca = next(i for i, ln in enumerate(lines) if ln.startswith("CA "))
-        check(f"{k}: the wallet line once, right under the CA, in budget",
-              (text.count(want), lines[ca + 1],
-               ck.violations(text, ck.ALERT)), (1, want, []))
 
 
 def test_review_tiered_the_docstrings_claim_only_what_is_wired():
@@ -94779,12 +91850,12 @@ def test_owner_watch_cards_grow_with_the_buy_size():
 
     full = cf.full_hit()
     f = render.watch_alert(full)
-    check("full: the Signals box -- funder's stored kind, links, winners",
-          ("<b>Signals</b>" in f, "Funded <b>by a wallet</b>" in f,
+    check("full: the Signals box -- links and winners, no funder",
+          ("<b>Signals</b>" in f, "Funded" in f,
            "Linked <b>2 wallets</b> · 1 strong" in f,
            "Early <b>buyer in 2 winners</b>" in f,
            cardkit.violations(f, cardkit.DETAIL)),
-          (True, True, True, True, []))
+          (True, False, True, True, []))
     check("thin history is too early to judge -- never poor, weak or bad",
           ("🧭 Too early to judge" in f,
            any(w in f.lower() for w in ("poor", " weak", " bad"))),
@@ -94793,12 +91864,7 @@ def test_owner_watch_cards_grow_with_the_buy_size():
           "same owner" in f.lower(), False)
     check("a GMGN record is labelled as GMGN's 30 days, never ours",
           "Record <b>+$1.2k</b> in 30d · GMGN" in f, True)
-    full["intel"]["connections"] = {**cf.FULL_CONNECTIONS, "funder": {
-        "address": cf.FUNDER, "kind": None}}
-    check("an unclassified funder is left unsaid, not guessed",
-          "Funded" in render.watch_alert(full), False)
-    full["intel"]["connections"] = {**cf.FULL_CONNECTIONS, "related": [],
-                                    "funder": None}
+    full["intel"]["connections"] = {**cf.FULL_CONNECTIONS, "related": []}
     full["intel"]["past"] = cf.wh_past(early_winners=0)
     check("no signal known, no Signals box (never an empty one)",
           "Signals" in render.watch_alert(cf.big(full)), False)
@@ -95936,18 +93002,15 @@ def test_owner_gecko_rate_limit_falls_back_to_coingecko_keys():
 
 def _map_seed(now: int) -> dict:
     """A token with every kind of wallet the smart-money map draws, written
-    through the real writers (trades, roster, dormancy, funding, kinds, a
-    holder scan). The caller sandboxes `personal` first."""
+    through the real writers (trades, roster, dormancy, a holder scan). The
+    caller sandboxes `personal` first."""
     import personal
     from data import registry, repo
     from data.models import Trade
-    from intel import funder_kind as FK
     from services import scan_diff
     T = "MapTok" + "t" * 38
     W = {k: f"Map{k}" + k[0].lower() * (41 - len(k)) for k in
          ("Good", "Buyer", "Dorm", "Xother", "Holder")}
-    F1, F3 = "MapFundA" + "a" * 36, "MapFundC" + "c" * 36
-    BINANCE = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
     repo.upsert_token("solana", T, symbol="MAPT")
     repo.snapshot_token("solana", T, price_usd=3.0, mcap_usd=3_000_000.0,
                         source="geckoterminal")
@@ -95978,34 +93041,25 @@ def _map_seed(now: int) -> dict:
     for w in (W["Good"], W["Dorm"]):
         personal.add(-100, 1, w, None)
         personal.set_state(-100, 1, w, tracking=True, alerts=True)
-    for i, (src, dst) in enumerate(((F1, "Good"), (F1, "Buyer"),
-                                    (BINANCE, "Good"), (BINANCE, "Dorm"),
-                                    (F3, "Buyer"), (F3, "Dorm"))):
-        repo.record_funding("solana", {"src": src, "dst": W[dst], "sig": f"mf{i}",
-                                       "asset": "SOL", "amount": 1.0,
-                                       "ts": now - 40 * 86400})
-    FK.save("solana", {F1: {"kind": FK.WALLET, "rule": "wallet", "fan_out": 2,
-                            "why": "no distributor evidence stored"}}, now=now)
     scan_diff.capture({"holders": [{"owner": W["Holder"], "positionUsd": 5000.0,
                                     "uiAmount": 1000.0, "labels": ["dormant_200d"]}],
                        "market": {}, "stats": {}, "token": {"symbol": "MAPT"}},
                       chat_id=-100, chain="solana", token=T)
-    return {"T": T, "W": W, "F1": F1, "F3": F3, "BINANCE": BINANCE}
+    return {"T": T, "W": W}
 
 
-def test_owner_next_level_map_who_is_in_from_the_ledger_linked_only_by_wallet_funders():
+def test_owner_next_level_map_who_is_in_from_the_ledger():
     """The owner's plan (2026-10-21, "do it all"): a SMART-MONEY MAP on the
     token page -- "which good / tracked / dormant wallets hold it, entry vs
-    now, still holding or trimming, and a bubble map of wallets linked by a
-    shared funder". `services/token_map.build`, from stored rows only:
+    now, still holding or trimming, and a bubble map". `services/token_map.
+    build`, from stored rows only (the funder lines went with the funding
+    tables, owner 2026-10-30):
       * only good-roster, tracked and dormant wallets are drawn;
       * each book is the ONE ledger's on this token: trimmed is a QUANTITY
         share, "holding" only where exits are visible -- alerted buys only
         is "bought", its open P&L "if still held" -- and a sale nobody
         priced is an UNKNOWN P&L with its why, never $0;
       * a scan's holder RayTrack has no trade for is "held at scan";
-      * a link only through a funder whose STORED kind is a wallet: an
-        exchange and an unclassified funder are listed, never drawn;
       * bounded reads, and nothing written."""
     import time
     from data import registry
@@ -96043,14 +93097,8 @@ def test_owner_next_level_map_who_is_in_from_the_ledger_linked_only_by_wallet_fu
         check("a holder with no recorded trade is the scan's",
               (h["status"], h["size_usd"], h["size_basis"]),
               ("held_at_scan", 5000.0, "at the scan"))
-        f = {x["address"]: x for x in out["funders"]}
-        check("a shared funder stored as a wallet links its wallets",
-              (f[s["F1"]]["counted"], f[s["F1"]]["wallets"], g["funders"], b["funders"]),
-              (True, sorted([W["Good"], W["Buyer"]]), [s["F1"]], [s["F1"]]))
-        check("an exchange and an unclassified funder are listed, never drawn",
-              ((f[s["BINANCE"]]["kind"], f[s["BINANCE"]]["counted"]),
-               (f[s["F3"]]["kind"], f[s["F3"]]["counted"]), d["funders"]),
-              (("EXCHANGE", False), (None, False), []))
+        check("no funder is drawn or carried",
+              ("funders" in out, "funders" in g), (False, False))
         check("the counts and what was checked travel with it",
               (out["counts"]["good"], out["counts"]["tracked"], out["counts"]["dormant"],
                out["checked"]["traders"], out["checked"]["holders"], out["unread"]),
@@ -96058,7 +93106,7 @@ def test_owner_next_level_map_who_is_in_from_the_ledger_linked_only_by_wallet_fu
         # 23 measured: traders, the scan, the roster (traders + holders),
         # tracked (one distinct-traders read), the six dormant sources,
         # the balance reads (2), this token's trades, the market (3),
-        # symbols, transfers out, coverage (2), funding, stored kinds.
+        # symbols, coverage (2).
         check("a bounded number of store reads, and no write",
               (c["n"] <= 23, [q for q in c["sql"]
                               if q.split()[0].upper() in ("INSERT", "UPDATE", "DELETE")]),
@@ -96196,15 +93244,15 @@ def test_owner_next_level_map_is_the_token_pages_centrepiece():
     check("no literal colour in the map's rules",
           re.findall(r"(?<![\w-])#[0-9a-fA-F]{3,8}\b|rgba?\(", block), [])
     check("its motion is keyframes the global reduced-motion guard stills",
-          all(k in block for k in ("@keyframes smm-pop", "@keyframes smm-ping",
-                                   "@keyframes smm-draw")), True)
+          all(k in block for k in ("@keyframes smm-pop", "@keyframes smm-ping")),
+          True)
     check("an unknown figure is a dash with its why, never 0: a row's P&L, "
           "and the strip's total when nothing is priced",
           ('w.pnl_why ?? "not priced"' in smm,
            "f.pnl_usd === null" in smm,
            '"nothing priced"' in smm), (True, True, True))
-    check("a shared funder is never called common ownership",
-          "shared funding is not common ownership" in smm, True)
+    check("and it draws no funder (removed with the funding tables)",
+          "funder" in smm.lower().replace("the funder lines went", ""), False)
 
 
 def _map_tr(T: str, w: str, side: str, usd, qty: float, ts: int, tag: str) -> None:
@@ -96391,14 +93439,13 @@ def test_review_map_a_partly_priced_or_unbacked_sale_is_never_the_whole_figure()
 
 
 def test_review_map_reads_are_bounded_by_the_token_not_the_wallets_histories():
-    """The review (medium): three reads grew with the data, not the token,
-    and the "~21 bounded reads" test seeded 2 tracked wallets and no
-    transfers: (1) `transfers_out` read EVERY transfer of up to 150 wallets
-    across all their tokens; (2) `_tracked` made one query per 200 tracked
-    addresses; (3) `_books` had no cap on trades per wallet. Now: one
-    token-scoped transfer read, one distinct-traders read intersected in
-    Python, and a window over `ix_trades_token` capped per wallet (a cut
-    book is UNREAD, said, never a status)."""
+    """The review (medium): reads grew with the data, not the token, and
+    the "~21 bounded reads" test seeded 2 tracked wallets: `_tracked` made
+    one query per 200 tracked addresses and `_books` had no cap on trades
+    per wallet. Now: one distinct-traders read intersected in Python, and a
+    window over `ix_trades_token` capped per wallet (a cut book is UNREAD,
+    said, never a status). (A third, the transfers read, went with the
+    token transfers, owner 2026-10-30.)"""
     import time
     from data import repo
     from services import token_map
@@ -96413,7 +93460,7 @@ def test_review_map_reads_are_bounded_by_the_token_not_the_wallets_histories():
         with _pulse_counting() as c0:
             first = token_map.build("solana", T, now=now)
         # 250 more tracked addresses, and the map's tracked wallets busy in
-        # ANOTHER token: trades and transfers out there.
+        # ANOTHER token: trades there.
         alpha = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
         for i in range(250):
             tag = alpha[i // len(alpha)] + alpha[i % len(alpha)]
@@ -96421,28 +93468,12 @@ def test_review_map_reads_are_bounded_by_the_token_not_the_wallets_histories():
         OTHER = "MapEvse" + "e" * 37
         for i in range(30):
             _map_tr(OTHER, W["Good"], "buy", 10.0, 10.0, now - 9000 + i, f"x{i}")
-            repo.record_flow("solana", {
-                "token": OTHER, "sig": f"mapsend{i}", "direction": "out",
-                "wallet": W["Good"], "counterparty": "MapDest" + "d" * 37,
-                "qty": 1.0, "ts": now - 8000 + i, "kind": "transfer_out"})
-        asked = []
-        real_out = WL.transfers_out
-
-        def seen_out(chain, wallets, **k):
-            asked.append(k.get("token"))
-            return real_out(chain, wallets, **k)
-        WL.transfers_out = seen_out
-        try:
-            token_map.forget()
-            with _pulse_counting() as c1:
-                again = token_map.build("solana", T, now=now)
-        finally:
-            WL.transfers_out = real_out
+        token_map.forget()
+        with _pulse_counting() as c1:
+            again = token_map.build("solana", T, now=now)
         check("the same number of store reads with 250 more tracked "
-              "addresses and another token's trades and transfers",
+              "addresses and another token's trades",
               (c1["n"], c0["n"] <= 23), (c0["n"], True))
-        check("the transfers read is scoped to THIS token",
-              asked, [T])
         check("... and the map is the same map",
               ([r["wallet"] for r in again["wallets"]],
                again["figures"] == first["figures"]),
@@ -96575,7 +93606,7 @@ def test_review_map_strip_bubbles_and_layout_say_what_the_server_decided():
            "if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;" in smm,
            "onPointerUp" in smm, ".smm-hit {" in block), (True, True, False, True))
     check("the layout starts from the last one's places",
-          ("layout(nodes, links, box.w, box.h, undefined, prev)" in smm,
+          ("layout(nodes, box.w, box.h, undefined, prev)" in smm,
            "last.current = m;" in smm), (True, True))
     node = shutil.which("node")
     if not node:
@@ -96595,10 +93626,10 @@ const b = a.slice();
 [b[2], b[15]] = [b[15], b[2]];
 const nodes = (sz) => { const rs = m.radii(sz, W, H);
   return ids.map((id, i) => ({ id, r: rs[i], kind: "wallet" })); };
-const first = m.layout(nodes(a), [], W, H);
-const cold = m.layout(nodes(b), [], W, H);
-const warm = m.layout(nodes(b), [], W, H, undefined, first);
-const same = m.layout(nodes(a), [], W, H, undefined, first);
+const first = m.layout(nodes(a), W, H);
+const cold = m.layout(nodes(b), W, H);
+const warm = m.layout(nodes(b), W, H, undefined, first);
+const same = m.layout(nodes(a), W, H, undefined, first);
 const d = (p, q) => Math.hypot(p.x - q.x, p.y - q.y);
 const most = (x) => Math.max(...ids.map((id) => d(first.get(id), x.get(id))));
 const rb = m.radii(b, W, H);
@@ -96984,28 +94015,20 @@ def test_owner_slow_website_names_who_held_the_store_lock_and_caches_assets():
           shell.headers.get("cache-control"), "no-store, must-revalidate")
 
 
-def test_owner_slow_website_a_boot_never_rescans_transfers_or_reanalyzes():
+def test_owner_slow_website_a_boot_never_reanalyzes():
     """The store-lock record (2026-10-25, "website loading is very slow"):
-    every boot held the one store lock 95 s for `dedupe_token_transfers`'
-    GROUP BY over 1.6M rows and 135 s for ANALYZE -- each deploy froze the
-    site for minutes. The dedupe runs only until its NULL-safe index exists;
-    ANALYZE only when it never ran, the schema version moved, or a week
-    passed."""
+    every boot held the one store lock 135 s for ANALYZE (and 95 s for a
+    transfer dedupe, gone with the table) -- each deploy froze the site for
+    minutes. ANALYZE runs only when it never ran, the schema version moved,
+    or a week passed."""
     from data import engine, migrate
     _fresh_store()
-    check("the fresh store's boot analyzed once and built the transfer index",
-          (bool(engine.one("SELECT value FROM schema_meta WHERE "
-                           "key='analyzed_at'")),
-           migrate._index_exists("ux_transfers_nullsafe")), (True, True))
-    keep = migrate.dedupe_token_transfers
-    called = []
-    migrate.dedupe_token_transfers = lambda: called.append(1) or 0
-    try:
-        second = migrate.migrate()
-    finally:
-        migrate.dedupe_token_transfers = keep
-    check("the next boot neither rescans transfers nor re-analyzes",
-          (called, second.get("analyzed")), ([], "not due"))
+    check("the fresh store's boot analyzed once",
+          bool(engine.one("SELECT value FROM schema_meta WHERE "
+                          "key='analyzed_at'")), True)
+    second = migrate.migrate()
+    check("the next boot does not re-analyze", second.get("analyzed"),
+          "not due")
     engine.execute("UPDATE schema_meta SET value='1' WHERE key='analyzed_version'",
                    write=True)
     check("a schema change makes ANALYZE due again", migrate._analyze_due(),
@@ -97262,50 +94285,6 @@ def test_owner_wins_and_losses_names_its_tokens_even_with_a_scan_backlog():
 
 
 
-def test_owner_all_wallets_never_holds_the_store_for_its_transfers():
-    """The owner (2026-10-27), All wallets stuck on its skeleton: "certain
-    pages load very slow". /health's store lock named the page's ledger
-    batch: `wallet_ledger.transfers_out` held the one store lock 17.99 s,
-    walking every transfer of every kind its wallets ever made in a
-    2M-row table (`ix_transfers_from`) to keep the `transfer_out` ones --
-    and everything else waited behind it. A partial covering index answers
-    the read without touching the table. And the operator pass, whose
-    fingerprint moved on every trade the backfill wrote, ran three ~1.3 s
-    GROUP BYs every worker tick: new evidence now waits MIN_EVERY."""
-    import time as _t
-    from data import engine
-    from services import operators as ops, wallet_ledger as wl
-    _fresh_store()
-    sql = ("SELECT from_address, to_address, tx_hash, log_index, token, "
-           "amount_ui, ts FROM token_transfers WHERE chain=? AND "
-           "kind='transfer_out' AND from_address IN (?,?) AND amount_ui IS "
-           "NOT NULL AND amount_ui > 0 ORDER BY ts ASC, id ASC")
-    with engine._lock:
-        plan = " ".join(str(r[3]) for r in engine.connect().execute(
-            "EXPLAIN QUERY PLAN " + sql, ("solana", "A", "B")).fetchall())
-    check("the transfers read is answered by the covering partial index",
-          "COVERING INDEX ix_transfers_out" in plan, True)
-    check("and it is the query transfers_out really sends",
-          "kind='transfer_out' AND from_address IN (" in
-          __import__("inspect").getsource(wl.transfers_out), True)
-
-    now = int(_t.time())
-    F = "SlowFunder" + "f" * 34
-    a, b, c = ("SlowKidA" + "a" * 36, "SlowKidB" + "b" * 36,
-               "SlowKidC" + "c" * 36)
-    _op_fund(F, a, "sl1", now - 900)
-    _op_fund(F, b, "sl2", now - 800)
-    check("the first pass runs", ops.derive(now=now)["skipped"], False)
-    _op_fund(F, c, "sl3", now - 700)
-    soon = ops.derive(now=now + 60)
-    check("new evidence a minute later waits for the clock",
-          (soon["skipped"], "ago" in soon["why"]), (True, True))
-    late = ops.derive(now=now + ops.MIN_EVERY + 1)
-    check("and is derived once MIN_EVERY has passed",
-          (late["skipped"], c in ops.assignments("solana", [a, b, c])),
-          (False, True))
-
-
 def test_owner_all_wallets_serves_its_last_list_while_it_rebuilds():
     """The owner (2026-10-27): All wallets "load very slow". Its list is
     rebuilt from a dozen chunked aggregates over every found wallet, and
@@ -97444,16 +94423,11 @@ def test_owner_a_restart_reuses_todays_storage_audit():
 
 def test_owner_the_duplicate_audit_never_scans_a_whole_table():
     """.537's boot (2026-10-27): `measure_duplicates` held the store's one
-    lock 70 s and 33 s. token_transfers' OR-of-NULLs could use no index
-    (2M rows), and funding_edges' `tx_hash IS NULL` had none (1.2M). A key
-    a NULL-safe unique index enforces is answered from the index's
-    existence; every other key's NULL rows have a partial index."""
+    lock 70 s and 33 s over two tables' NULL rows with no index (both since
+    dropped). A key a NULL-safe unique index enforces is answered from the
+    index's existence; every other key's NULL rows have a partial index."""
     from data import engine, store
     _fresh_store()
-    got = store.measure_duplicates()
-    tt = [v for k, v in got.items() if k.startswith("token_transfers(")]
-    check("token_transfers is answered by its NULL-safe key, unscanned",
-          [(v or {}).get("guarded_by") for v in tt], ["ux_transfers_nullsafe"])
     for k in store.nullable_unique_keys():
         if store._nullsafe_guard(k["table"], k["key"]):
             continue
@@ -97563,6 +94537,18 @@ def test_owner_health_never_counts_tables_inline():
           "trades" in (store.health().get("intel") or {}), True)
 
 
+def _filler_row(wallet, sig, ts):
+    """One plain row in an id-keyed table (`trades`), for the store-mechanics
+    tests -- the lock, the readers, the stepped count -- where which table
+    it is is beside the point. They filled `funding_edges` until it was
+    dropped (owner, 2026-10-30)."""
+    from data import engine
+    engine.execute(
+        "INSERT INTO trades(chain,tx_hash,wallet,token,side,ts,source) "
+        "VALUES('solana',?,?,?,'buy',?,'test')",
+        (sig, wallet, "FillTok" + "t" * 37, int(ts)), write=True)
+
+
 def test_owner_a_big_table_is_counted_a_range_at_a_time():
     """.540 live (2026-10-27): the intel counts had moved to a thread, and
     each COUNT still held the store lock 25 s -- a thread does not shorten
@@ -97571,10 +94557,7 @@ def test_owner_a_big_table_is_counted_a_range_at_a_time():
     from data import engine, repo, store
     _fresh_store()
     for i in range(23):
-        repo.record_funding("solana", {"src": f"CntSrc{i}" + "s" * 36,
-                                       "dst": f"CntDst{i}" + "d" * 36,
-                                       "sig": f"cnt{i}", "ts": 1000 + i,
-                                       "usd": 1.0})
+        _filler_row(f"CntSrc{i}" + "s" * 36, f"cnt{i}", 1000 + i)
     seen = []
     real = engine.scalar
 
@@ -97590,15 +94573,15 @@ def test_owner_a_big_table_is_counted_a_range_at_a_time():
     store.COUNT_STEP_ROWS = 5
     engine.scalar, engine.one = spy, spy_one
     try:
-        n = store.count_rows("funding_edges")
+        n = store.count_rows("trades")
     finally:
         engine.scalar, engine.one = real, real_one
         store.COUNT_STEP_ROWS = keep
-    whole = real("SELECT COUNT(*) AS n FROM funding_edges")
+    whole = real("SELECT COUNT(*) AS n FROM trades")
     check("the stepped count equals the whole count", n, whole)
     check("in ranges, never one statement over the table",
           (len([s for s in seen if "id >= ?" in s]) >= 5,
-           any("COUNT(*)" in s and s.strip().endswith("FROM funding_edges")
+           any("COUNT(*)" in s and s.strip().endswith("FROM trades")
                for s in seen)),
           (True, False))
     with engine._lock:
@@ -97625,10 +94608,7 @@ def test_owner_the_row_count_gives_the_lock_back_as_long_as_it_held_it():
     from data import engine, repo, store
     _fresh_store()
     for i in range(6):
-        repo.record_funding("solana", {"src": f"PauseSrc{i}" + "s" * 34,
-                                       "dst": f"PauseDst{i}" + "d" * 34,
-                                       "sig": f"pause{i}", "ts": 1000 + i,
-                                       "usd": 1.0})
+        _filler_row(f"PauseSrc{i}" + "s" * 34, f"pause{i}", 1000 + i)
     holds = iter([0.5, 0.001, 9.0] * 10)
     clock = {"t": 100.0}
     real_scalar, real_mono, real_sleep = engine.scalar, store.time.monotonic, store.time.sleep
@@ -97645,12 +94625,12 @@ def test_owner_the_row_count_gives_the_lock_back_as_long_as_it_held_it():
     store.time.monotonic = lambda: clock["t"]
     store.time.sleep = slept.append
     try:
-        n = store.count_rows("funding_edges")
+        n = store.count_rows("trades")
     finally:
         engine.scalar = real_scalar
         store.time.monotonic, store.time.sleep = real_mono, real_sleep
         store.COUNT_STEP_ROWS = keep
-    check("still the whole count", n, real_scalar("SELECT COUNT(*) AS n FROM funding_edges"))
+    check("still the whole count", n, real_scalar("SELECT COUNT(*) AS n FROM trades"))
     check("each pause is the hold, floored and capped",
           slept[:3], [0.5, store.COUNT_PAUSE_MIN_S, store.COUNT_PAUSE_MAX_S])
     check("a step is far under the 100,000 ids that held 1-4 s",
@@ -98230,9 +95210,7 @@ def test_owner_the_log_is_folded_off_the_lock_and_truncate_never_waits_long():
     from data import engine, repo
     _fresh_store()
     for i in range(30):
-        repo.record_funding("solana", {"src": f"CkSrc{i}" + "s" * 37,
-                                       "dst": f"CkDst{i}" + "d" * 37,
-                                       "sig": f"ck{i}", "ts": 1000 + i, "usd": 1.0})
+        _filler_row(f"CkSrc{i}" + "s" * 37, f"ck{i}", 1000 + i)
     held, release = threading.Event(), threading.Event()
 
     def holder():
@@ -98257,9 +95235,8 @@ def test_owner_the_log_is_folded_off_the_lock_and_truncate_never_waits_long():
     rd = sqlite3.connect(engine.SQLITE_PATH, isolation_level=None)
     try:
         rd.execute("BEGIN")
-        rd.execute("SELECT COUNT(*) FROM funding_edges").fetchone()
-        repo.record_funding("solana", {"src": "CkSrcZ" + "s" * 38, "dst": "CkDstZ" + "d" * 38,
-                                       "sig": "ckz", "ts": 2000, "usd": 1.0})
+        rd.execute("SELECT COUNT(*) FROM trades").fetchone()
+        _filler_row("CkSrcZ" + "s" * 38, "ckz", 2000)
         t0 = _t.perf_counter()
         out = engine.checkpoint()
         took = _t.perf_counter() - t0
@@ -98294,24 +95271,19 @@ def test_owner_the_log_is_folded_off_the_lock_and_truncate_never_waits_long():
 
 def test_owner_the_webhooks_side_writes_leave_the_loop_in_order():
     """.557 live (2026-10-28, "loading is still slow"): the webhook stored
-    each transaction sample (`_record_tx`) and its transfers / funding
-    (`_record_flows`) ON the event loop, so a background write holding the
-    store froze the whole bot behind it (7.8 s at 13:28). Both run in a
-    thread now, awaited: the flows are still stored before the transfer
-    replies go out."""
+    each transaction sample (`_record_tx`) ON the event loop, so a
+    background write holding the store froze the whole bot behind it (7.8 s
+    at 13:28). It runs in a thread now, awaited, before the legs."""
     import asyncio
     import threading
     import app
     order = []
-    keep = (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
-            app.db.mark_seen, app._transfer_alerts)
+    keep = (app._on_leg, app.flows.read, app._record_tx,
+            app.db.mark_seen)
     main = threading.current_thread().name
 
     async def on_leg(leg):
         order.append(("leg", threading.current_thread().name))
-
-    async def replies(read):
-        order.append(("replies", threading.current_thread().name))
 
     class Req:
         query_params = {"feed": "transfers"}
@@ -98323,23 +95295,19 @@ def test_owner_the_webhooks_side_writes_leave_the_loop_in_order():
     try:
         app._on_leg = on_leg
         app._record_tx = lambda tx: order.append(("tx", threading.current_thread().name))
-        app._record_flows = lambda tx, read: order.append(("flows", threading.current_thread().name))
-        app._transfer_alerts = replies
         app.db.mark_seen = lambda sig: True
-        app.flows.read = lambda tx, tracked: {"legs": [{"type": "SWAP"}],
-                                              "transfers": [], "funding": []}
+        app.flows.read = lambda tx, tracked: {"legs": [{"type": "SWAP"}]}
         try:
             asyncio.run(app.hook(Req(), authorization=None))
         except TypeError:
             asyncio.run(app.hook(Req()))
     finally:
-        (app._on_leg, app.flows.read, app._record_flows, app._record_tx,
-         app.db.mark_seen, app._transfer_alerts) = keep
+        (app._on_leg, app.flows.read, app._record_tx,
+         app.db.mark_seen) = keep
     check("the same steps in the same order",
-          [k for k, _ in order], ["tx", "leg", "flows", "replies"])
-    check("the two side writes ran off the loop's thread",
-          [(k, n == main) for k, n in order if k in ("tx", "flows")],
-          [("tx", False), ("flows", False)])
+          [k for k, _ in order], ["tx", "leg"])
+    check("the side write ran off the loop's thread",
+          [(k, n == main) for k, n in order if k == "tx"], [("tx", False)])
 
 
 def test_owner_api_usage_is_written_off_the_calling_thread():
@@ -98386,9 +95354,7 @@ def test_owner_reads_do_not_queue_behind_the_one_lock():
     from data import engine, repo
     _fresh_store()
     for i in range(3):
-        repo.record_funding("solana", {"src": f"RdSrc{i}" + "s" * 37,
-                                       "dst": f"RdDst{i}" + "d" * 37,
-                                       "sig": f"rd{i}", "ts": 1000 + i, "usd": 1.0})
+        _filler_row(f"RdSrc{i}" + "s" * 37, f"rd{i}", 1000 + i)
     held, release = threading.Event(), threading.Event()
 
     def holder():
@@ -98401,7 +95367,7 @@ def test_owner_reads_do_not_queue_behind_the_one_lock():
     got = {}
 
     def reader():
-        got["n"] = engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+        got["n"] = engine.scalar("SELECT COUNT(*) AS n FROM trades")
     before = engine.READER_STATS["reads"]
     r = threading.Thread(target=reader, daemon=True)
     r.start()
@@ -98414,20 +95380,20 @@ def test_owner_reads_do_not_queue_behind_the_one_lock():
           (answered_while_held, got.get("n"), engine.READER_STATS["reads"] > before),
           (True, 3, True))
     with engine.cursor(write=True) as cur:
-        cur.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd) "
-                    "VALUES('solana',?,?,?,?,1.0)", ("RdSrcX" + "s" * 38,
+        cur.execute("INSERT INTO trades(chain,wallet,token,tx_hash,ts,side) "
+                    "VALUES('solana',?,?,?,?,'buy')", ("RdSrcX" + "s" * 38,
                                                     "RdDstX" + "d" * 38, "rdx", 2000))
-        inside = engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+        inside = engine.scalar("SELECT COUNT(*) AS n FROM trades")
     check("a read inside a write block sees the block's own rows", inside, 4)
-    engine.execute("INSERT INTO funding_edges(chain,src,dst,tx_hash,ts,usd) "
-                   "VALUES('solana',?,?,?,?,1.0)", ("RdSrcY" + "s" * 38,
+    engine.execute("INSERT INTO trades(chain,wallet,token,tx_hash,ts,side) "
+                   "VALUES('solana',?,?,?,?,'buy')", ("RdSrcY" + "s" * 38,
                                                    "RdDstY" + "d" * 38, "rdy", 2001))
-    uncommitted = engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+    uncommitted = engine.scalar("SELECT COUNT(*) AS n FROM trades")
     other = {}
 
     def other_thread():
         before_reads = engine.READER_STATS["reads"]
-        other["n"] = engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+        other["n"] = engine.scalar("SELECT COUNT(*) AS n FROM trades")
         other["reader"] = engine.READER_STATS["reads"] > before_reads
     o = threading.Thread(target=other_thread, daemon=True)
     o.start()
@@ -98455,13 +95421,13 @@ def test_owner_reads_do_not_queue_behind_the_one_lock():
             return True
     check("a reset store's readers are closed, and the new file is read",
           (len(old) > 0, all(closed(c) for c in old), engine._rgen > gen,
-           engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")),
+           engine.scalar("SELECT COUNT(*) AS n FROM trades")),
           (True, True, True, 0))
     keep = engine.READERS
     engine.READERS = 0
     try:
         before = engine.READER_STATS["reads"]
-        engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+        engine.scalar("SELECT COUNT(*) AS n FROM trades")
         check("STORE_READERS=0 is the old path", engine.READER_STATS["reads"], before)
     finally:
         engine.READERS = keep
@@ -98476,7 +95442,7 @@ def test_owner_reads_do_not_queue_behind_the_one_lock():
     keep_slow = engine.LOCK_SLOW_S
     engine.LOCK_SLOW_S = 0.0
     try:
-        engine.scalar("SELECT COUNT(*) AS n FROM funding_edges")
+        engine.scalar("SELECT COUNT(*) AS n FROM trades")
     finally:
         engine.LOCK_SLOW_S = keep_slow
     slow = engine.lock_status()["readers"]["recent_slow"]
@@ -99273,9 +96239,6 @@ def test_owner_a_restart_serves_the_last_built_lists_and_reads_only_new_rows():
         plan = " ".join(str(r[3]) for r in cur.fetchall())
     check("the entries pass reads trades by the id range past its cursor",
           ("INTEGER PRIMARY KEY" in plan, "ix_trades" in plan), (True, False))
-    check("and its transfers read keeps `kind` off the index too",
-          "kind || '' = 'transfer_out'" in open("services/tracked_outcomes.py",
-                                               encoding="utf-8").read(), True)
 
 
 def test_owner_web_slow_a_background_read_never_takes_the_write_lock():
@@ -99458,35 +96421,19 @@ def test_owner_good_wallets_shows_a_thin_30d_as_its_tally():
           ("`${SEL} ${num(x.winning)} of ${num(x.graded)} won`" in wst,
            '{thin && <i className="gw-thin">{thin}</i>}' in wst), (True, True))
 
-def test_owner_a_10k_watch_card_links_its_funder_and_says_more():
-    """The owner (2026-10-28), of a $10.0k watch card: "cant go on funded by
-    wallet or tx, improper formatting of this alert. It should contain more
-    info as its a 10k buy." The Signals box's funder was plain text; now it
-    links the funder's wallet and its funding transaction, with what it
-    sent and when while the row fits (the same first-funder row the alert
-    path already reads -- `tx_hash` joins the SELECT, no new query). A
-    detail card's panel adds what the wallet got and the buy against the
-    cap, and the 24h volume; a wallet with no recent form says "Lifetime
-    unproven", never "Form lifetime unproven"; and the 🧭 line no longer
-    repeats a verdict the why line already said."""
+def test_owner_a_10k_watch_card_says_more():
+    """The owner (2026-10-28), of a $10.0k watch card: "improper formatting
+    of this alert. It should contain more info as its a 10k buy." A detail
+    card's panel adds what the wallet got and the buy against the cap, and
+    the 24h volume; a wallet with no recent form says "Lifetime unproven",
+    never "Form lifetime unproven"; and the 🧭 line no longer repeats a
+    verdict the why line already said. (Its funder row went with the
+    funding tables, owner 2026-10-30.)"""
     import inspect
     from audit import render
-    from intel import connections
     import tools.card_fixtures as cf
-    first = inspect.getsource(connections._first_with_kind)
-    check("the first-funder read carries its transaction",
-          "e.tx_hash AS tx_hash" in first, True)
-    src = inspect.getsource(connections.for_wallet)
-    check("and the payload hands the card its money, time and tx",
-          ('"usd": (first or {}).get("usd")' in src,
-           '"tx": (first or {}).get("tx_hash")' in src), (True, True))
     card = next(f for f in cf.ALERT_FIXTURES
                 if f.name.startswith("watch tier · BIG BUY $12k whale, no")).build()[0]
-    funded = next(l for l in card.split("\n") if l.startswith("Funded"))
-    check("the funder is a link, and so is its funding Tx",
-          ('<a href="https://gmgn.ai/sol/address/' in funded,
-           '<a href="https://solscan.io/tx/' in funded and ">Tx</a>" in funded),
-          (True, True))
     check("the panel says what it got, against the cap, and the volume",
           ("Got <b>9.9M $ASTEROID</b> · 0.24% of MC" in card, "· Vol $1.8M" in card),
           (True, True))
@@ -99553,6 +96500,89 @@ def test_owner_big_buys_get_the_best_card_and_10k_gets_more():
            '"show_above_text": True' in deliver,
            "A refused picture must never cost the card" in deliver),
           (True, True, True, True))
+
+def test_owner_funding_links_and_token_transfers_are_gone_without_a_trace():
+    """Owner, 2026-10-30, the 30 GB volume full: "remove funding links and
+    token transfers completely from raytrack. No trace found." Their five
+    tables are DROPPED (the reclaim pass, and the full-volume rescue at
+    boot, unlink them), a fresh store builds none of them, no production
+    file reads or writes them, the rows they left in the tables that stay
+    are purged -- the funding relationship kinds, the funding cursors, the
+    moved-out / airdrop / mint alert history -- and no alert category,
+    setting or page offers them."""
+    import inspect
+    import os
+    import app
+    import config
+    import flows
+    import trackprefs
+    from data import engine, retention, schema
+    gone = ("token_transfers", "funding_edges", "funder_kinds",
+            "cluster_members", "wallet_clusters")
+    check("every table is named for the drop",
+          [t for t in gone if t not in schema.DROPPED_TABLES], [])
+    check("a fresh store builds none of them, nor an index over one",
+          ([t for t in gone if t in schema.TABLES],
+           [i for i in schema.INDEXES if any(f" ON {t}(" in i for t in gone)]),
+          ([], []))
+    check("the full-volume rescue drops them first",
+          "drop_retired_tables" in inspect.getsource(app._reclaim_store_space),
+          True)
+    # No production file names a dropped table: the drop list and the purge
+    # are the only places allowed to.
+    allowed = {os.path.join("data", "schema.py"),
+               os.path.join("data", "retention.py")}
+    named = []
+    for root, dirs, files in os.walk("."):
+        dirs[:] = [d for d in dirs if d not in (
+            ".git", ".claude", "node_modules", "dist", "__pycache__")]
+        for f in files:
+            if not f.endswith((".py", ".ts", ".tsx")) or f in (
+                    "tests.py", "changelog.py", "conftest.py"):
+                continue
+            path = os.path.normpath(os.path.join(root, f))
+            if path in allowed:
+                continue
+            text = open(path, encoding="utf-8", errors="replace").read()
+            named += [f"{path}: {t}" for t in gone if t in text]
+    check("no production file names a dropped table", named, [])
+
+    _fresh_store()
+    now = 1_760_000_000
+    for kind in ("shared_funder", "recurring_funding", "co_trading"):
+        engine.execute(
+            "INSERT INTO wallet_relationships(chain,wallet_a,wallet_b,kind,"
+            "score,confidence,updated_at) VALUES('solana',?,?,?,50,'low',?)",
+            ("TraceA" + "a" * 38, "TraceB" + "b" * 38, kind, now), write=True)
+    engine.execute("INSERT INTO pattern_cursors(job,chain,updated_at) "
+                   "VALUES('relations:funding','',?)", (now,), write=True)
+    for i, kind in enumerate(("transfer_out", "airdrop", "buy")):
+        engine.execute(
+            "INSERT INTO tracked_alerts(chain,token,wallet,kind,event_id,"
+            "chat_id,state,created_at) VALUES('solana',?,?,?,?,-1,'SENT',?)",
+            ("TraceT" + "t" * 38, "TraceA" + "a" * 38, kind, f"trace{i}",
+             now), write=True)
+    got = retention.run_all()
+    check("the reclaim pass purges what funding and transfers left",
+          (got.get("funding_relationships"),
+           sorted(r["kind"] for r in engine.query(
+               "SELECT kind FROM wallet_relationships") or []),
+           engine.scalar("SELECT COUNT(*) AS n FROM pattern_cursors WHERE "
+                         "job='relations:funding'"),
+           sorted(r["kind"] for r in engine.query(
+               "SELECT kind FROM tracked_alerts") or [])),
+          (4, ["co_trading"], 0, ["buy"]))
+    check("a second pass finds nothing", retention.purge_funding_relationships(),
+          0)
+
+    check("no alert category, setting or bar offers them",
+          ([k for k in trackprefs.ALERT_KINDS
+            if k in ("transfer_out", "airdrop", "mint")],
+           [k for k in config.TUNABLE if k in ("min_airdrop_usd", "min_mint_usd")],
+           hasattr(config, "MIN_AIRDROP_USD")), ([], [], False))
+    check("a transaction reads to trade legs only",
+          sorted(flows.read({}, set())), ["legs"])
+
 
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:

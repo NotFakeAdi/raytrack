@@ -9,7 +9,6 @@ worker that has to answer a webhook in seconds.
 So the work is split by what actually changed:
 
     a new trade      -> that ONE position, and the counters
-    a new transfer   -> the funding edge, if it is one
     scores           -> only when enough has changed to move them
 
 The last is the important economy. Scores are computed from features that are

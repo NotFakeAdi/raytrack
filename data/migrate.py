@@ -36,28 +36,16 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     # purpose: an existing row has no status and must not be silently
     # relabelled RAW by a migration -- `_status_of` derives it from `stage`
     # for rows written before this column existed.
-    # v29: `is_exchange` split into the two things it was conflating. The
-    # source flag keeps its name and its meaning narrows to the one every
-    # reader already assumed; the recipient gets its own column instead of
-    # being folded into the same bit.
     # v29: when the bot first stored a trade, as distinct from when the chain
     # produced it. NULL on every existing row means UNKNOWN, and nothing may
     # fill it in from `ts`.
     ("trades", "ADD COLUMN observed_ts INT_"),
-    # v31: when this bot LEARNED a thing, on the three tables that could not
+    # v31: when this bot LEARNED a thing, on the tables that could not
     # answer the question at all. NULL on every existing row and never
     # backfilled -- a fabricated stamp is worse than an honest unknown,
     # because it reads as knowledge. They fill in going forward only.
-    ("funding_edges", "ADD COLUMN first_observed INT_"),
-    ("funding_edges", "ADD COLUMN last_observed INT_"),
     ("wallet_relationships", "ADD COLUMN first_observed INT_"),
     ("wallet_relationships", "ADD COLUMN derivation_version INT_"),
-    # The one that makes cluster membership answerable as-of at all: the row
-    # had no timestamp of any kind, so "was this wallet in that cluster in
-    # March" had no stored answer.
-    ("cluster_members", "ADD COLUMN observed_at INT_"),
-    ("funding_edges", "ADD COLUMN dst_is_service BOOL_"),
-    ("funding_edges", "ADD COLUMN flags_at INT_"),
     # v17: §21. "QUALIFIED: 40" counted every wallet that was not EXCLUDED --
     # including the ones labelled INSUFFICIENT DATA, which are wallets nothing
     # could be established about. A low-sample wallet then sat in the same
@@ -135,29 +123,6 @@ COLUMN_MIGRATIONS: list[tuple[str, str]] = [
     ("wallets", "ADD COLUMN observed_capital REAL_"),
     ("wallets", "ADD COLUMN data_quality TEXT_"),
     ("wallets", "ADD COLUMN profile_refreshed_at INT_"),
-    # v24: what a token movement WAS, not just that it happened.
-    #
-    # `token_transfers` finally has a writer (the Helius webhook, for tracked
-    # wallets), and a row that says only "5,000 of this token arrived" cannot
-    # answer the question the table exists for. `kind` is the classification
-    # flows.py produced, `note` is the evidence for it in words, and
-    # `confidence` keeps "one transaction handed this token to 40 wallets"
-    # (likely an airdrop) apart from "it arrived from an address we know
-    # nothing about" -- which is NOT an airdrop and must never be counted as
-    # free value on that guess.
-    ("token_transfers", "ADD COLUMN kind TEXT_"),
-    ("token_transfers", "ADD COLUMN tx_type TEXT_"),
-    ("token_transfers", "ADD COLUMN source TEXT_"),
-    ("token_transfers", "ADD COLUMN signer TEXT_"),
-    ("token_transfers", "ADD COLUMN usd REAL_"),
-    ("token_transfers", "ADD COLUMN note TEXT_"),
-    ("token_transfers", "ADD COLUMN confidence TEXT_"),
-    ("token_transfers", "ADD COLUMN recipients INT_"),
-    # The same for funding: which transaction shape produced the edge.
-    ("funding_edges", "ADD COLUMN kind TEXT_"),
-    ("funding_edges", "ADD COLUMN tx_type TEXT_"),
-    ("funding_edges", "ADD COLUMN source TEXT_"),
-    ("funding_edges", "ADD COLUMN signer TEXT_"),
     # v24: the market AT THE TRADE, captured when it is free and left NULL
     # otherwise. `market_basis` is what stops this being read as an entry
     # market cap that was measured: 'read_at_detection' is the snapshot the
@@ -425,22 +390,6 @@ def migrate(verbose: bool = False) -> dict:
     # the index was the one deploy without it, and the error was in a list
     # nobody reads.
 
-    # BEFORE the indexes: the NULL-safe transfer key (`schema.INDEXES`,
-    # `ux_transfers_nullsafe`) cannot be built over the duplicates it
-    # forbids.
-    #
-    # ONCE: with the index built nothing can be duplicated again, and the
-    # GROUP BY over 1.6M transfer rows held the store lock 95 s on EVERY
-    # boot (the store-lock record, 2026-10-25: "website loading is very
-    # slow" -- every deploy froze the site for minutes).
-    try:
-        done["transfers_deduped"] = (
-            0 if _index_exists("ux_transfers_nullsafe")
-            else dedupe_token_transfers())
-    except Exception as e:                                   # noqa: BLE001
-        done["errors"].append(
-            f"dedupe transfers: {type(e).__name__}: {redact(e)[:120]}")
-
     for sql in schema.INDEXES:
         try:
             engine.execute(sql, write=True)
@@ -505,65 +454,6 @@ def migrate(verbose: bool = False) -> dict:
     _stamp("schema_version", str(schema.SCHEMA_VERSION))
     _stamp("last_migration", str(engine.now()))
     return done
-
-
-#: Every column a duplicate may carry that its keeper lacks (the base row
-#: from `record_transfer`, the classification from `record_flow`).
-_TRANSFER_FILL = ("amount", "amount_ui", "ts", "kind", "tx_type", "source",
-                  "signer", "usd", "note", "confidence", "recipients")
-_DEDUPE_GROUPS_MAX = 20_000
-
-
-def dedupe_token_transfers() -> int:
-    """Fold the token-transfer rows a NULL let past the unique key (the Oct
-    15 open item, "67 duplicate token-transfer rows"; 203 extra rows in 162
-    groups by 2026-10-25). `from_address` / `to_address` are nullable and in
-    the table's UNIQUE key, and NULLs are distinct in a unique key on both
-    backends (`ops.md`), so `ON CONFLICT` never fired for a transfer with an
-    unknown counterparty and every re-delivery inserted again.
-
-    Each group (the key with NULL read as '') keeps its EARLIEST row; a NULL
-    column on it is filled from the later copies (oldest first -- the
-    classification may have arrived on the second write), then the copies
-    are deleted. Idempotent: a store with no duplicates reads one GROUP BY
-    and changes nothing. Returns the rows removed. The NULL-safe unique
-    index that keeps it at zero is built right after (`ux_transfers_nullsafe`).
-    """
-    groups = engine.query(
-        "SELECT chain, tx_hash, log_index, token, COALESCE(from_address,'') AS f, "
-        "COALESCE(to_address,'') AS t, MIN(id) AS keep FROM token_transfers "
-        "WHERE from_address IS NULL OR to_address IS NULL "
-        "GROUP BY chain, tx_hash, log_index, token, COALESCE(from_address,''), "
-        "COALESCE(to_address,'') HAVING COUNT(*) > 1 LIMIT ?",
-        (_DEDUPE_GROUPS_MAX,)) or []
-    removed = 0
-    cols = ",".join(_TRANSFER_FILL)
-    for g in groups:
-        rows = engine.query(
-            f"SELECT id,{cols} FROM token_transfers WHERE chain=? AND tx_hash=? "
-            "AND log_index=? AND token=? AND COALESCE(from_address,'')=? "
-            "AND COALESCE(to_address,'')=? ORDER BY id",
-            (g["chain"], g["tx_hash"], g["log_index"], g["token"], g["f"],
-             g["t"])) or []
-        if len(rows) < 2:
-            continue
-        keep, rest = rows[0], rows[1:]
-        fill = {}
-        for c in _TRANSFER_FILL:
-            if keep.get(c) is None:
-                got = next((r[c] for r in rest if r.get(c) is not None), None)
-                if got is not None:
-                    fill[c] = got
-        if fill:
-            engine.execute(
-                "UPDATE token_transfers SET "
-                + ",".join(f"{c}=?" for c in fill) + " WHERE id=?",
-                (*fill.values(), keep["id"]), write=True)
-        ids = [r["id"] for r in rest]
-        removed += engine.affected(
-            "DELETE FROM token_transfers WHERE id IN ("
-            + ",".join("?" for _ in ids) + ")", tuple(ids)) or 0
-    return removed
 
 
 #: How often the boot may re-run ANALYZE when the schema has not changed.

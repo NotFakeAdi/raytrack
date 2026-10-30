@@ -48,8 +48,7 @@ KIND_LABEL = {
     "buy": "Buy", "add": "Add", "new_position": "New position", "dca": "DCA",
     "large_change": "Large change", "confluence": "Confluence",
     "sell": "Sell", "trim": "Trim", "take_profit": "Take profit",
-    "exit": "Exit", "transfer_out": "Moved out", "multiple": "Multiple",
-    "airdrop": "Airdrop", "mint": "Mint",
+    "exit": "Exit", "multiple": "Multiple",
 }
 
 #: Every `kind` value the feed accepts besides a single kind, and the kinds
@@ -59,10 +58,6 @@ KIND_LABEL = {
 GROUPS: dict[str, tuple] = {
     "entries": ("buy", "add", "new_position", "dca", "large_change"),
     "exits": ("sell", "trim", "take_profit", "exit"),
-    "transfers": ("transfer_out",),
-    # A token ARRIVING (`alerts.deliver_received`): its value is a stored
-    # price, never a trade, so it is neither an entry nor an exit.
-    "received": TA.INBOUND_KINDS,
     "multiples": ("multiple",),
     "buys": ("buy", "new_position"),
     "adds": ("add", "dca", "large_change"),
@@ -75,7 +70,6 @@ NOT_SENT_STATES = (TA.SUPPRESSED, TA.FAILED)
 #: SPA's fallback list is pinned to this one by a test.
 CHIPS = (("", "All"), ("buys", "Buys"), ("adds", "Adds"), ("sells", "Sells"),
          ("take_profit", "Take profit"), ("exit", "Exits"),
-         ("transfers", "Transfers"), ("received", "Received"),
          ("multiples", "Multiples"),
          ("confluence", "Confluence"), (NOT_SENT, "Not sent"))
 
@@ -187,10 +181,6 @@ def _group_of(kind: str) -> str:
         return "confluence"
     if kind == "multiple":
         return "multiple"
-    if kind == "transfer_out":
-        return "transfer"
-    if kind in TA.INBOUND_KINDS:
-        return "received"
     if kind in TA.EXIT_KINDS:
         return "exit"
     return "entry"

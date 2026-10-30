@@ -202,7 +202,7 @@ async def multiple_wallets(conf: dict, *, text: str,
     `conf` is `services/confluence.evaluate` over the wallets the home room
     can see; `text` is `alerts.confluence_card`, built by the caller with
     the home room's names. Linked wallets were counted once by the detector
-    (section 26), so a funder-linked pair is never announced as a crowd.
+    (section 26), so a linked pair is never announced as a crowd.
     Returns the delivery result plus `reached`: the chat ids now holding the
     card, so the per-room path does not post the same card there again.
     `markup` is the home copy's keyboard (`alerts.alert_buttons(...,

@@ -1,8 +1,8 @@
 // Operators (master spec section 26): wallets that are probably one operator.
 //
-// `services/operators` links wallets on observable evidence -- a shared
-// non-exchange funder, a recurring funding path, the same deployer, buys
-// placed together within seconds on several tokens -- and groups them. The
+// `services/operators` links wallets on observable evidence -- the same
+// deployer, buys placed together within seconds on several tokens -- and
+// groups them. The
 // page lists the groups, biggest first, and opens one to its members and the
 // links between them. Strength is POSSIBLE (one family of evidence) or LIKELY
 // (independent families agree). Nothing here says "verified" or "the same
@@ -22,7 +22,7 @@ import {
 import { REFRESH, useLive } from "../lib/refresh";
 import {
   Action, Badge, Body, Chain, Freshly, Panel, StaleNote, Table,
-  WalletLink, ago, num, short, stamp,
+  WalletLink, ago, num, stamp,
 } from "../lib/ui";
 import { PageHeader } from "../components/PageHeader";
 import { EmptyBlock } from "../components/StateBlock";
@@ -72,7 +72,7 @@ export default function Operators() {
           purpose, the evidence families and the caveat one hover away. */}
       <PageHeader
         purpose="Wallets that observable evidence suggests are probably run by one operator."
-        note="The evidence: a shared funder, a recurring funding path, the same deployer, coordinated buys. A group counts once in Top Traders. Not proof of common ownership."
+        note="The evidence: the same deployer, coordinated buys. A group counts once in Top Traders. Not proof of common ownership."
         meta={<Freshly state={live.state} updatedAt={live.updatedAt} error={live.error}
                        cause={live.cause} />}
       />
@@ -80,8 +80,8 @@ export default function Operators() {
                          ...(view ? [{ what: "the open group", ...one }] : [])]} />
 
       <div className="filters wrap">
-        {/* "history": groups are drawn from funding edges and trades that
-            history reads (and the tracked webhook) store. */}
+        {/* "history": groups are drawn from the trades that history reads
+            (and the tracked webhook) store. */}
         <ChainTabs feature="history" value={String(f.chain)}
                    onChange={(v) => setF((o) => ({ ...o, chain: v }))} />
         <Segmented label="Strength" value={String(f.strength)}
@@ -150,7 +150,7 @@ export default function Operators() {
                   ? "The last pass found no wallets linked strongly enough to group."
                   : "The operator pass has not run yet."}
               checked={f.chain || f.strength ? "every stored group, with the filters above"
-                : lp.ran_at ? "what is stored — funding edges and trades of tracked wallets — not every wallet on chain"
+                : lp.ran_at ? "what is stored — trades of tracked wallets — not every wallet on chain"
                 : undefined}
               why={!(f.chain || f.strength) && !lp.ran_at ? "Recompute runs one now over stored rows." : undefined}
               at={live.updatedAt} />
@@ -204,12 +204,8 @@ function GroupDetail({ g }: { g: OperatorGroup }) {
         })}
         empty="No member is stored for this group."
       />
-      {!!ev.funders?.length && (
-        <p className="muted small">
-          Shared funder{ev.funders.length > 1 ? "s" : ""}:{" "}
-          {ev.funders.map((x) => `${short(x.funder, 6, 4)}${x.fan_out != null ? ` (fan-out ${x.fan_out})` : ""}`).join(" · ")}
-          {ev.coordinated_tokens ? ` · bought together on up to ${ev.coordinated_tokens} tokens` : ""}
-        </p>
+      {!!ev.coordinated_tokens && (
+        <p className="muted small">Bought together on up to {ev.coordinated_tokens} tokens</p>
       )}
       {g.computed_at && <p className="muted small">Derived {stamp(g.computed_at)}.</p>}
     </>

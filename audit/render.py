@@ -1159,19 +1159,9 @@ def _ledger_lines(lg) -> list:
             for t in tops[:3]))
     for x in said[:2]:
         out.append(f"<i>{esc(str(x))}</i>")
-    f = lg.get("first_funding")
-    if isinstance(f, dict) and f.get("src"):
-        amt = (money(f["usd"]) if f.get("usd") is not None
-               else f"{float(f.get('amount') or 0):.3g} {esc(str(f.get('asset') or ''))}")
-        out.append(f"First funded by <code>{esc(_short_addr(f['src']))}</code> "
-                   f"({amt}{', exchange' if f.get('is_exchange') else ''})")
     if isinstance(lg.get("dormant"), dict) and lg["dormant"].get("gap_seconds"):
         out.append(f"Dormant {_gap_words(lg['dormant']['gap_seconds'])} before "
                    f"it woke")
-    fr = lg.get("fresh")
-    if isinstance(fr, dict) and fr.get("funding_to_first_trade_seconds") is not None:
-        out.append(f"Fresh: first buy {_gap_words(fr['funding_to_first_trade_seconds'])}"
-                   f" after its first funding")
     if state in ("QUEUED", "RUNNING") and bf.get("tx_seen"):
         out.append(f"<i>{bf['tx_seen']} transactions read so far; more of this "
                    f"wallet's history is being read — /walletcheck again later "
@@ -3767,8 +3757,7 @@ def _good_word(verdict: dict | None) -> str | None:
 # below, beside its win rate), then a "Wallet" box of what the enrichment
 # already read and the card never printed (the dormancy evidence, the
 # stored record and form, our earlier calls on it, its age), at $5k a
-# "Signals" box (its funder's stored kind, linked wallets, early in
-# winners), and ONE 🧭 line: the potential verdict
+# "Signals" box (linked wallets, early in winners), and ONE 🧭 line: the potential verdict
 # (`services/wallet_potential`, carried in the payload). Every row is only
 # a value that is KNOWN -- unknown is left out, never "0" -- and every row
 # is bounded before it is built (`_with_tails`), so `fit` never reaches
@@ -4023,48 +4012,17 @@ def _wallet_section(hit: dict, intel: dict, dormancy_shown: bool) -> str | None:
         _calls_row(intel), None if fresh_first else _age_row(hit))
 
 
-#: A funder's STORED kind (`intel/funder_kind`) in a card's words. UNREAD
-#: and an unclassified funder (None) are not said: not known is not a kind.
-_FUNDER_WORDS = {"WALLET": "a wallet", "EXCHANGE": "an exchange",
-                 "DISTRIBUTOR": "a distributor", "PROGRAM": "a program",
-                 "CROWD": "a mass funder"}
-
-
 #: How many related wallets `intel.connections.for_wallet` hands a card (its
 #: `limit`); render.py may not import intel, so the number travels here.
 _LINKED_SHOWN = 5
 
 
-def _funded_row(chain, f: dict, now=None) -> str | None:
-    """`Funded by a wallet · 5Xbh…rgLa · $1.2k 33d ago · Tx`: the first
-    funder LINKED to its wallet page, then -- each only while the row fits
-    LINE_MAX -- what it sent and when, and the funding transaction (owner,
-    2026-10-28: "cant go on funded by wallet or tx"; the address was plain
-    text). An unpriced edge says no money; an unread kind says nothing."""
-    kind = _FUNDER_WORDS.get(f.get("kind") or "")
-    if not (kind and f.get("address")):
-        return None
-    row = cardkit.row("Funded", f"by {kind}",
-                      cardkit.wallet_link(chain, f["address"]))
-    usd, ts = f.get("usd"), f.get("ts")
-    ago = (f"{cardkit.dur(max(0, int(now or time.time()) - int(ts)))} ago"
-           if ts else None)
-    paid = money(usd) if usd else None
-    when = (f"{paid} {ago}" if paid and ago else paid or ago, paid, ago)
-    tx = (cardkit.link(cardkit.url(chain, "tx", f["tx"]), "Tx")
-          if f.get("tx") else None)
-    # The transaction first: it is the way in the owner asked for.
-    return _with_tails(row, tx, tuple(w for w in when if w) or None)
-
-
 def _signals_section(intel: dict, chain=None, now=None) -> str | None:
-    """The FULL card's "Signals" box ($5k+): who funded it (its first
-    funder's stored kind, from the connections the L3 path already read),
-    the wallets it is linked to (possible / likely / strong -- never "same
-    owner"), and the excavated winners it was early in. Each only when
-    stored; none known, no box."""
+    """The FULL card's "Signals" box ($5k+): the wallets it is linked to
+    (possible / likely / strong -- never "same owner") and the excavated
+    winners it was early in. Each only when stored; none known, no box."""
     conn = intel.get("connections") or {}
-    rows = [_funded_row(chain, conn.get("funder") or {}, now)]
+    rows = []
     related = conn.get("related") or []
     if related:
         # The count from BEFORE `for_wallet` cut its list to five
@@ -6482,8 +6440,7 @@ def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
                      dashboard: str | None = None) -> str:
     """'🕸 BUNDLE-LIKE · 4 WALLETS · $HIGGS'. THE CARD'S JOB IS THE
     QUALIFIER: "six wallets, $31k, within eleven seconds" reads as proof of
-    a bundle and is not one -- a tight window beside a shared funder is a
-    PATTERN, nothing here says who controls a wallet, and no bundle-proof
+    a bundle and is not one -- a tight window is a PATTERN, nothing here says who controls a wallet, and no bundle-proof
     source is read. So the evidence leads, the reason line says it is not
     proof and never verified, the basis is a row, and the word verified
     never stands as a claim. `crowd` is `token_intel.crowd` with its words:
@@ -6502,7 +6459,6 @@ def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
            if crowd.get("note") else
            cardkit.why("reason", "Not proof of a bundle · never verified"))
     span = group.get("span_seconds")
-    funder = group.get("shared_funder")
     basis = group.get("basis")
     # The sum skips an unpriced buy (it adds nothing), so with any unpriced
     # member trade the figure is a FLOOR: "at least $X", never the total.
@@ -6527,9 +6483,6 @@ def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
         top=[words, why],
         panel_html=cardkit.panel(
             in_row,
-            cardkit.row("Funded", f"{int(group.get('shared_funded') or 0)} by "
-                                  f"one wallet",
-                        cardkit.wallet_link(chain, funder)) if funder else None,
             cardkit.row("MC", money(watch["latest_mc"]))
             if watch.get("latest_mc") else None,
             cardkit.row("Basis", missing=cardkit.clip(basis, 44))
@@ -6540,14 +6493,8 @@ def coordinated_card(watch: dict, group: dict, crowd: dict | None = None,
 
 
 def coordinated_keyboard(group: dict, token: str | None) -> dict:
-    """[📋 Copy funder][📋 Copy CA]: the one address a reader wants from a
-    funded group, whole, and the token's."""
-    out = []
-    if group.get("shared_funder"):
-        out.append({"text": "📋 Copy funder",
-                    "copy_text": {"text": str(group["shared_funder"])}})
-    out += cardkit.copy_buttons(None, token)
-    return cardkit.keyboard(out)
+    """[📋 Copy CA]: the token's address, whole."""
+    return cardkit.keyboard(cardkit.copy_buttons(None, token))
 
 
 def tracking_panel(state: dict, token: str, symbol=None,

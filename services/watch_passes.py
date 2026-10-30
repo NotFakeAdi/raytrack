@@ -95,7 +95,6 @@ async def coordination_pass(limit: int = COORD_PER_PASS) -> dict:
         from intel import coordination_live as CO
         from services import wallet_alpha_alerts as A
         from services.confluence import LIVE_SOURCE
-        from audit.known_services import is_service as _svc
     except Exception as e:                                   # noqa: BLE001
         print("[watch] coordination unavailable", type(e).__name__, str(e)[:90])
         return out
@@ -112,19 +111,7 @@ async def coordination_pass(limit: int = COORD_PER_PASS) -> dict:
             (chain, token, since, LIVE_SOURCE)) or []
         if len(trades) < CO.MIN_GROUP:
             continue
-        # Who funded each of them, in ONE read rather than one per
-        # wallet -- the N+1 this file keeps being warned about.
-        wallets = sorted({r["wallet"] for r in trades})
-        funders = {}
-        if wallets:
-            marks = ",".join("?" for _ in wallets)
-            for f in engine.query(
-                    f"SELECT dst, src FROM funding_edges "
-                    f"WHERE chain=? AND dst IN ({marks}) "
-                    f"AND is_exchange=0", (chain, *wallets)) or []:
-                funders.setdefault(f["dst"], f["src"])
-        found = CO.groups(trades, funders=funders,
-                          is_service=lambda a: _svc(chain, a))
+        found = CO.groups(trades)
         if not found:
             continue
         out["groups"] += len(found)

@@ -191,8 +191,7 @@ def put_labels(chain: str, address: str, rows: list, *,
                now: int | None = None) -> int:
     """Store the labels for one address. `first_observed` never moves.
 
-    Written once and never rewritten, the same rule as `funding_edges`:
-    when RayTrack first saw a label is a fact about RayTrack, and a
+    Written once and never rewritten: when RayTrack first saw a label is a fact about RayTrack, and a
     re-fetch that moved it would erase the only stamp that answers "did we
     know this before the alert".
     """

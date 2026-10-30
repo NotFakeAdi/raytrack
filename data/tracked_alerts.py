@@ -38,12 +38,8 @@ STATES = (SENT, SUPPRESSED, FAILED, PENDING)
 #: and are what a follow-up replies to first.
 ENTRY_KINDS = ("buy", "add", "new_position", "dca", "large_change",
                "confluence")
-EXIT_KINDS = ("sell", "trim", "take_profit", "exit", "transfer_out")
-#: A token ARRIVING (`alerts.deliver_received`). Not an entry: nothing was
-#: bought, so a later sell of an airdropped token threads under it only
-#: through `anchor` (any card about the bag), never as its entry card.
-INBOUND_KINDS = ("airdrop", "mint")
-KINDS = ENTRY_KINDS + EXIT_KINDS + ("multiple",) + INBOUND_KINDS
+EXIT_KINDS = ("sell", "trim", "take_profit", "exit")
+KINDS = ENTRY_KINDS + EXIT_KINDS + ("multiple",)
 
 #: The optional measured columns, NULL unless the caller has them.
 _FIELDS = ("symbol", "user_id", "message_id", "reply_to", "why",

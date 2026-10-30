@@ -291,7 +291,7 @@ def tracked_card(chain: str, token: str, wallet: str, card_kind: str,
     detail = rec.get("detail") or {}
     ck = str(card_kind or "")
     side = ("buy" if ck in _TRACKED_BUY else "sell" if ck in _TRACKED_SELL
-            else "out" if ck == "transfer_out" else "in")
+            else "in")
     return publish(
         "trade", key=f"trade:{chain}:{event_id}", chain=chain, wallet=wallet,
         token=token, symbol=rec.get("symbol") or None, usd=_pos(rec.get("usd")),
@@ -464,11 +464,6 @@ def present(ev: dict, good: frozenset | None) -> dict:
             title = f"Trimmed {sym}" + (f" at {_x(m)}" if m else "")
         elif change == "exit":
             title = f"Sold all of {sym}" + (f" at {_x(m)}" if m else "")
-        elif change == "transfer_out":
-            title = f"Moved {sym} out"
-            sub = "a transfer, not a sale"
-        elif change in ("airdrop", "mint"):
-            title = f"Received {sym} ({change})"
         else:
             title = f"Sold {sym}"
     out.update(cat=cat, tier=tier, good=is_good, good_n=good_n,
@@ -643,7 +638,7 @@ def _warm_tracked(since: int, until: int) -> tuple[list, bool]:
         else:
             ck = str(kind)
             side = ("buy" if ck in _TRACKED_BUY else "sell" if ck in
-                    _TRACKED_SELL else "out" if ck == "transfer_out" else "in")
+                    _TRACKED_SELL else "in")
             key = f"trade:{chain}:{eid}"
             out.setdefault(key, dict(
                 kind="trade", key=key, ts=r["created_at"], chain=chain,

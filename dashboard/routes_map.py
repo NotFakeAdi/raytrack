@@ -5,8 +5,7 @@ routes in its own module, so lanes never edit the same handler).
 
   GET /admin/api/tokens/{chain}/{token}/smart-money
       the good-roster, tracked and dormant wallets that traded or hold the
-      token, each with its ledger book on it, and the funders they share
-      (`services/token_map.py`)
+      token, each with its ledger book on it (`services/token_map.py`)
 
 Nothing here runs on the event loop: the build is in a worker thread
 (`asyncio.to_thread`) and cached per token (`token_map.CACHE_TTL_S`), so the

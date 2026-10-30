@@ -1,7 +1,7 @@
 """One wallet, everything deterministic we know about it, in one document.
 
 Assembled from the tables rather than from the network: by the time this runs,
-the trades, transfers and funding edges are already stored, so a profile is a
+the trades and transactions are already stored, so a profile is a
 few indexed queries and some arithmetic. Nothing here fetches, and nothing here
 decides what to fetch -- that keeps it fast, reproducible, and testable without
 a key.
@@ -21,7 +21,7 @@ import time
 
 from data import engine
 
-from . import features, funding, positions, prices, relations, scores
+from . import features, positions, prices, relations, scores
 
 # Below this many trades, the behavioural scores are computed but the profile
 # is labelled thin -- and `scores.py` will already have returned None for most
@@ -104,7 +104,6 @@ def build(chain: str, wallet: str, *, now: int | None = None,
         tx_count=stored.get("tx_count"),
         tx_count_exact=bool(stored.get("tx_count_exact")))
 
-    root = funding.chain_to_root(chain, w)
     rels = _rows(
         "SELECT wallet_a, wallet_b, kind, score, confidence, evidence FROM "
         "wallet_relationships WHERE chain=? AND (wallet_a=? OR wallet_b=?) "
@@ -134,18 +133,12 @@ def build(chain: str, wallet: str, *, now: int | None = None,
                       sorted(pos, key=lambda x: -(x.invested_usd or 0))[:25]],
         "pnl": _pnl(pos),
         "scores": all_scores,
-        "funding": {
-            "first_funder": (root[0]["from"] if root else None),
-            "reaches_exchange": any(h.get("is_exchange") for h in root),
-            "hops": root,
-        },
         "relationships": [
             {"other": (r["wallet_b"] if r["wallet_a"] == w else r["wallet_a"]),
              "kind": r["kind"], "score": r["score"],
              "confidence": r["confidence"],
              "evidence": engine.decode(r.get("evidence"))}
             for r in rels],
-        "clusters": relations.clusters_for(chain, w),
         "data_quality": _quality(trades, txs, pos, act),
         "computed_at": now,
     }

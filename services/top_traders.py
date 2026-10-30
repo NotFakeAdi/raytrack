@@ -702,8 +702,8 @@ def legs_of(txs: list, mint: str, *, seen: set | None = None) -> list:
     """Every trade of `mint`, one leg per (transaction, fee payer) -- plus
     every movement of it OUT of the fee payer's wallet that was not a trade.
 
-    `flows.read` decides buy/sell/transfer and the payment, exactly as it
-    does for a tracked wallet. Only legs naming THIS mint are kept: a route
+    `flows.read` decides buy/sell and the payment, exactly as it does for a
+    tracked wallet; `_sent_out` the movement out when it was no trade. Only legs naming THIS mint are kept: a route
     that touched it in passing produced no leg for it, and a transfer is a
     transfer, not a trade -- never a buy, a sell, a price or a P&L.
 
@@ -733,18 +733,39 @@ def legs_of(txs: list, mint: str, *, seen: set | None = None) -> list:
             continue
         seen.add((sig, signer))
         got = flows.read(tx, {signer})
-        for leg in got.get("legs") or []:
-            if leg.get("mint") == mint and leg.get("wallet") == signer:
-                out.append(leg)
-        for x in got.get("transfers") or []:
-            if (x.get("token") == mint and x.get("wallet") == signer
-                    and x.get("direction") == "out"
-                    and float(x.get("qty") or 0) > 0):
-                out.append({"sig": sig, "wallet": signer, "mint": mint,
-                            "side": TRANSFER_OUT, "qty": float(x["qty"]),
-                            "ts": int(x.get("ts") or 0), "unpriced": True,
-                            "kind": x.get("kind")})
+        mine = [leg for leg in got.get("legs") or []
+                if leg.get("mint") == mint and leg.get("wallet") == signer]
+        out.extend(mine)
+        if mine:
+            continue
+        sent = _sent_out(tx, signer, mint)
+        if sent > 0:
+            out.append({"sig": sig, "wallet": signer, "mint": mint,
+                        "side": TRANSFER_OUT, "qty": sent,
+                        "ts": int(tx.get("timestamp") or 0),
+                        "unpriced": True})
     return out
+
+
+def _sent_out(tx: dict, wallet: str, mint: str) -> float:
+    """How much of `mint` LEFT `wallet` in a transaction that was no trade
+    for it: what the transfer list sent out less what came back, so a route
+    that passed the token through moved nothing. Read from the transaction
+    in hand and kept nowhere -- RayTrack stores no token transfers (owner,
+    2026-10-30); this only stops a bag that left being marked as held."""
+    net = 0.0
+    for t in tx.get("tokenTransfers") or []:
+        if t.get("mint") != mint:
+            continue
+        try:
+            q = float(t.get("tokenAmount") or 0)
+        except (TypeError, ValueError):
+            continue
+        if t.get("fromUserAccount") == wallet:
+            net += q
+        if t.get("toUserAccount") == wallet:
+            net -= q
+    return net if net > 1e-12 else 0.0
 
 
 async def price_legs(legs: list) -> list:

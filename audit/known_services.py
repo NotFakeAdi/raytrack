@@ -47,10 +47,9 @@ KNOWN_EXCHANGES: dict[str, set[str]] = {
 # PROGRAMS, ROUTERS and pool authorities: code that moves money for everyone,
 # never a person's wallet (owner, 2026-10-14: "see if it's actually a real
 # wallet"). Canonical program ids and the predeployed wrapped-native
-# contracts only -- each is public and fixed. A funder on this list links
-# nobody (`intel/funder_kind.py`). Kept apart from KNOWN_EXCHANGES because a
-# program is not an exchange: `is_service` (and so `funding_edges.
-# is_exchange`) keeps its one meaning.
+# contracts only -- each is public and fixed. Kept apart from
+# KNOWN_EXCHANGES because a program is not an exchange: `is_service` keeps
+# its one meaning.
 KNOWN_PROGRAMS: dict[str, set[str]] = {
     "solana": {
         "11111111111111111111111111111111",               # System program
@@ -109,13 +108,7 @@ def is_known_funding_service(chain: str, address: str) -> bool:
         that appears on the allowlist above.
 
     It does NOT mean the transaction touched a service, that the RECIPIENT is
-    one, or that the address is busy. `funding_edges.is_exchange` answers this
-    question about `src` and nothing else -- the schema comment has always
-    said so ("is_exchange marks the funder"), and `data/repo.py` was the one
-    writer that stamped it when EITHER end matched. On a webhook-written row
-    that meant a wallet cashing OUT to Binance looked like a wallet FUNDED by
-    Binance, and every reader -- relationship derivation, clustering, the
-    funding watcher -- dropped a real edge as service noise.
+    one, or that the address is busy.
 
     Same list, same folding rule, same function body as `is_service`: this is
     a name, not a second implementation, because a second implementation is

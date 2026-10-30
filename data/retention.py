@@ -505,6 +505,86 @@ def drop_retired_indexes() -> list:
     return out
 
 
+#: The relationship kinds drawn from funding, removed with the funding
+#: tables (owner, 2026-10-30: "remove funding links ... completely").
+FUNDING_KINDS = ("shared_funder", "recurring_funding", "funding_cluster",
+                 "funded_group")
+#: The funding passes' cursors in `pattern_cursors`, gone with them.
+FUNDING_CURSORS = ("relations:funding", "funding:flags")
+#: The tracked-alert kinds only token transfers raised (moved out, airdrop,
+#: mint): their history rows go with them.
+TRANSFER_ALERT_KINDS = ("transfer_out", "airdrop", "mint")
+#: Rows deleted per statement, so no one DELETE holds the store's lock long.
+PURGE_STEP = 2000
+
+
+def purge_funding_relationships() -> int:
+    """Delete what funding left in the tables that stay: relationship rows
+    of a funding kind, the funding passes' cursors, and each wallet's stored
+    `funder`. In steps, a short hold each. Idempotent: once they are gone it
+    finds nothing."""
+    marks = ",".join("?" for _ in FUNDING_KINDS)
+    n = 0
+    try:
+        while True:
+            # By the primary key (no rowid on Postgres); SELECT then DELETE,
+            # as Postgres has no DELETE ... LIMIT.
+            rows = engine.query(
+                f"SELECT chain, wallet_a, wallet_b, kind FROM wallet_relationships "
+                f"WHERE kind IN ({marks}) LIMIT ?", (*FUNDING_KINDS, PURGE_STEP)) or []
+            if not rows:
+                break
+            engine.executemany(
+                "DELETE FROM wallet_relationships WHERE chain=? AND wallet_a=? "
+                "AND wallet_b=? AND kind=?",
+                [(r["chain"], r["wallet_a"], r["wallet_b"], r["kind"]) for r in rows])
+            n += len(rows)
+            if len(rows) < PURGE_STEP:
+                break
+        engine.execute(
+            "DELETE FROM pattern_cursors WHERE job IN ("
+            + ",".join("?" for _ in FUNDING_CURSORS) + ")",
+            FUNDING_CURSORS, write=True)
+    except Exception as e:                                   # noqa: BLE001
+        print("[retention] funding relationships", type(e).__name__,
+              str(e)[:120])
+    try:
+        while True:
+            rows = engine.query(
+                "SELECT id FROM tracked_alerts WHERE kind IN ("
+                + ",".join("?" for _ in TRANSFER_ALERT_KINDS) + ") LIMIT ?",
+                (*TRANSFER_ALERT_KINDS, PURGE_STEP)) or []
+            if not rows:
+                break
+            engine.executemany("DELETE FROM tracked_alerts WHERE id=?",
+                               [(r["id"],) for r in rows])
+            n += len(rows)
+            if len(rows) < PURGE_STEP:
+                break
+    except Exception as e:                                   # noqa: BLE001
+        print("[retention] transfer alerts", type(e).__name__, str(e)[:120])
+    # The column left `schema.TABLES` with the rest; a store built before
+    # keeps it, so its values are cleared here (no DROP COLUMN: that
+    # rewrites the whole table on a volume that just ran out of room). A
+    # store built after has no such column, which is the except.
+    try:
+        while True:
+            rows = engine.query(
+                "SELECT chain, address FROM wallets WHERE funder IS NOT NULL "
+                "LIMIT ?", (PURGE_STEP,)) or []
+            if not rows:
+                break
+            engine.executemany(
+                "UPDATE wallets SET funder=NULL WHERE chain=? AND address=?",
+                [(r["chain"], r["address"]) for r in rows])
+            n += len(rows)
+            if len(rows) < PURGE_STEP:
+                break
+    except Exception:                                        # noqa: BLE001
+        pass
+    return n
+
+
 def run_all() -> dict:
     """Every retention policy, once. What the worker calls.
 
@@ -519,6 +599,7 @@ def run_all() -> dict:
     # `emergency_drop_checkpoints` did by hand, once.
     return {"retired_tables": drop_retired_tables(),
             "retired_indexes": drop_retired_indexes(),
+            "funding_relationships": purge_funding_relationships(),
             "api_usage": usage.prune(),
             "expired_cache": prune_expired_cache(),
             "forward_returns": prune_forward_returns(),

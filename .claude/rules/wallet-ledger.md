@@ -45,15 +45,14 @@ never known realises an UNKNOWN, never a zero.
 
 Read `SOURCE_OF_TRUTH.md` before trusting any wallet metric. The short version:
 `transaction_events` and `swaps` never had a writer and are dropped
-(`schema.DROPPED_TABLES`); `wallet_clusters` is filled by the funding-cluster
-pass since `.198`.
+(`schema.DROPPED_TABLES`), and so are the token-transfer and funding tables
+(owner, 2026-10-30: removed entire).
 `trades` gets alerted buys plus, since `.138`, every buy and sell a TRACKED
 wallet makes (from the webhook), and `transactions` gets tracked wallets'
-signed transactions -- so positions close for tracked wallets only. Since
-`.150`, `token_transfers` and `funding_edges` are written from the same
-webhook (`flows.py`), again for tracked wallets only: every other wallet's
-transfers, airdrops and funding are simply not recorded, and the wallet page
-says `alerted_buys_only` rather than showing an empty table as a finding.
+signed transactions -- so positions close for tracked wallets only. Token
+transfers, airdrops and funding are recorded for NO wallet (removed
+2026-10-30), and the wallet page says `alerted_buys_only` rather than
+showing an empty table as a finding.
 Since `.151` there is a third writer: the bounded history BACKFILL of any
 wallet somebody investigated (`services/wallet_backfill.py`,
 `.claude/rules/providers.md`). Its mode is `backfilled`, and its periods
@@ -202,9 +201,8 @@ they read post-buy snapshots, and only tokens watched live have any.
   snapshot. A bag the wallet no longer holds is `not_held` and is never
   unrealised profit. `wallet_terminal.book_for` is the only way to get the
   pair, so the page, its tables and /walletcheck agree.
-- Airdrops/claims/mints never enter trading PnL. A distribution is one
-  tx handing a token to >=3 wallets (`likely`); a lone inbound transfer
-  is `transfer_in`, never called an airdrop.
+- Airdrops/claims/mints never enter trading PnL: they are not recorded at
+  all (2026-10-30).
 - Full methodology: `SOURCE_OF_TRUTH.md`, section "The wallet ledger"
   (grep for it; do not read the file whole).
 
@@ -252,20 +250,15 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   `describe_pass` names and sizes them (Helius DAS, 200 per call) and also
   sweeps unnamed Solana tokens in runs, sightings and trades every 15 minutes.
 
-### Transfers out, trade quality, size (metrics)
+### Deliveries, trade quality, size (metrics)
 
-- **A token sent out is not a sale.** `ledger` reads `token_transfers`
-  rows with `kind='transfer_out'` beside the trades (`transfers_out`, one
-  read per 200 wallets in `ledgers`, internal-tagged in one batched
-  `operators.assignments`) and replays them as side `transfer_out`
-  (`intel/positions.py`): pro-rata quantity AND cost leave, nothing is
-  realised. A round trip a transfer EMPTIED is
+- **A token the wallet SENT away is not seen** (token transfers removed,
+  owner 2026-10-30, accepting it): its bag reads as still held. The only
+  `transfer_out` events left are a delivered buy's, below; `replay`
+  (`intel/positions.py`) still takes their quantity AND cost out and
+  realises nothing, and a round trip one EMPTIED is
   `closed_positions()["transferred"]` -- never graded, never in a win rate
-  or `last100`; a partly transferred one is graded over `traded_cost_usd`.
-  A transfer whose (tx, token) is also a recorded trade IS the trade; a
-  token never bought makes no position. `book["events"]` stays buys and
-  sells only. The stored `positions` row (`repo.apply_trade_to_position`)
-  still folds trades only.
+  or `last100`. `book["events"]` stays buys and sells only.
 - **A buy DELIVERED to another wallet leaves at once** (`trades.recipient`,
   the $FTR review: the payer's bag never closed). `replay`
   (`_with_deliveries`) follows such a buy with its own `transfer_out` --
@@ -280,7 +273,7 @@ trades RayTrack had never seen. Nothing joined them. The rules now:
   a `recipientMixed` window's clips store NO quantity, main's one-row
   rule per clip: the wf/integrate-3 merge dropped both and the payer held
   2,000 tokens it never had).
-  No `token_transfers` row is written for it. The stored row's `closed_ts`
+  The stored row's `closed_ts`
   is `Position.closed_ts` (the later of the last sale and the last
   transfer out): `last_exit_ts` alone left a delivered bag qty 0 and
   "open", and `followup._classify` called the payer 'holding'.
@@ -312,9 +305,9 @@ Reported: a tracked buy at a $338k entry went ~12x and the bot said nothing
 the bag -- and "make a database of its performance over time".
 
 - **One entry row per position** (`tracked_entry_outcomes`, written ONLY by
-  `data/entry_outcomes.py`): `entries_pass` reads trades and `transfer_out`
-  rows of wallets tracked NOW (Solana; EVM lists are save-only) past two
-  cursors (`outcomes:trades`, `outcomes:transfers`) and REBUILDS each touched
+  `data/entry_outcomes.py`): `entries_pass` reads trades of wallets
+  tracked NOW (Solana; EVM lists are save-only) past the `outcomes:trades`
+  cursor and REBUILDS each touched
   (wallet, token) from its whole history through `wallet_ledger.ledger`
   (prefetch of that token's trades). Cycles are cut at the ledger's own
   `Position.is_open`; every money figure is a difference of two ledger
@@ -324,10 +317,10 @@ the bag -- and "make a database of its performance over time".
   backfilled older buy does NOT re-key a row the rooms were told about.
   Cycles opened >30 days ago get no new row. The read filters age IN SQL
   and a short read jumps the cursor to the head (old backfill must never
-  fill the LIMIT); the FIRST run seeds both cursors at the last
+  fill the LIMIT); the FIRST run seeds the cursor at the last
   `SEED_WINDOW` (1 day) -- from id 0 it walked ~350k rows of history for
-  hours ahead of post-deploy buys. A failed rebuild (transfers read None,
-  ledger {}, entries read None, an upsert None) HOLDS both cursors below
+  hours ahead of post-deploy buys. A failed rebuild (ledger {}, entries
+  read None, an upsert None) HOLDS the cursor below
   that wallet's first row, for `HOLD_PASSES`, then lets go with the reason
   on /health; `EO.for_wallets` is None on failure, never {}.
 - **Multiples are PRICE ratios** against the wallet's own fill, folded from

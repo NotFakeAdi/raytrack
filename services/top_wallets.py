@@ -537,9 +537,8 @@ def top_wallets(*, chain: str | None = None, period: str = "30d",
             "applied": bool(dedupe_operators),
             "collapsed_wallets": collapsed,
             "groups_in_view": groups_in_view,
-            "note": ("Wallets that are probably one operator (shared private "
-                     "funder, recurring funding, repeated coordinated buys) "
-                     "are counted once; the others are listed on the row "
+            "note": ("Wallets that are probably one operator (same "
+                     "deployer, repeated coordinated buys) are counted once; the others are listed on the row "
                      "kept. Not proof of common ownership."
                      if dedupe_operators else
                      "Raw list: linked wallets are counted separately."),

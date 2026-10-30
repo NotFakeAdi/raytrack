@@ -51,7 +51,7 @@ import {
 } from "../components/WalletQuality";
 import { ForwardReturns } from "../components/ForwardReturns";
 import { TradeQuality } from "../components/TradeQuality";
-import { LinkedWallets, SharedFundersPanel } from "../components/LinkedWallets";
+import { LinkedWallets } from "../components/LinkedWallets";
 import { NicknameEditor } from "../components/NicknameEditor";
 import {
   CheckupButton, CheckupPanel, checkupPath, type CheckupStatus,
@@ -67,7 +67,7 @@ import { scrollBehavior } from "../lib/motion";
 import { Dossier, Tracking, exportWallet, type Status } from "../lib/intel";
 import {
   AlertHistory, Behaviour, BehaviourChangePanel, ConfidenceLine, Coverage,
-  DormantEvidence, DormantLine, FoundBecause, FreshieEvidence, Funding, Inflows,
+  DormantEvidence, DormantLine, FoundBecause, FreshieEvidence, Relationships,
   OpenPositions, OutsideLedger, Outcomes, PnlPanel, ReconciliationNotes, WalletDNAPanel,
   WalletKpis, RecentPlays, LeaderFollowerPanel, dur,
 } from "../components/WalletIntel";
@@ -399,7 +399,7 @@ export default function WalletDetail() {
   const nick = useNickname(address);
 
   const [horizon, setHorizon] = useUrlState<string>("h", "30d");
-  // One lower section at a time (.172): signal evidence, inflows, behaviour,
+  // One lower section at a time (.172): signal evidence, behaviour,
   // network, alerts, lifecycle and coverage. Empty means none open.
   const [detail, setDetail] = useUrlState<string>("more", "");
   const [outcomeOrder, setOutcomeOrder] = useUrlState<string>("res", "pnl");
@@ -827,11 +827,6 @@ export default function WalletDetail() {
                     <LinkedWallets chain={w.chain} address={w.address} group={group} />
                   </section>
                 )}
-                {(w.quality?.shared_funders?.rows?.length ?? 0) > 0 && (
-                  <section id="funders">
-                    <SharedFundersPanel chain={w.chain} f={w.quality!.shared_funders!} />
-                  </section>
-                )}
               </aside>
             </div>
 
@@ -911,12 +906,10 @@ export default function WalletDetail() {
                        <span className="tabs">
                          <button className={detail === "evidence" ? "active" : ""}
                                  onClick={() => setDetail(detail === "evidence" ? "" : "evidence")}>Signal evidence</button>
-                         <button className={detail === "inflows" ? "active" : ""}
-                                 onClick={() => setDetail(detail === "inflows" ? "" : "inflows")}>Inflows</button>
                          <button className={detail === "behaviour" ? "active" : ""}
                                  onClick={() => setDetail(detail === "behaviour" ? "" : "behaviour")}>Behaviour & DNA</button>
                          <button className={detail === "network" ? "active" : ""}
-                                 onClick={() => setDetail(detail === "network" ? "" : "network")}>Funding & network</button>
+                                 onClick={() => setDetail(detail === "network" ? "" : "network")}>Network</button>
                          <button className={detail === "alerts" ? "active" : ""}
                                  onClick={() => setDetail(detail === "alerts" ? "" : "alerts")}>Alerts</button>
                          <button className={detail === "lifecycle" ? "active" : ""}
@@ -940,9 +933,6 @@ export default function WalletDetail() {
                 </Panel>
               )}
             </>)}
-              {detail === "inflows" && (<>
-              <Inflows chain={w.chain} i={w.inflows} />
-            </>)}
               {detail === "behaviour" && (<>
               <Behaviour b={w.behaviour} />
               <div className="grid two">
@@ -951,7 +941,7 @@ export default function WalletDetail() {
               </div>
             </>)}
               {detail === "network" && (<>
-              <Funding chain={w.chain} f={w.funding} r={w.relationships} />
+              <Relationships chain={w.chain} r={w.relationships} />
               <LeaderFollowerPanel chain={w.chain} l={w.leader_follower} />
             </>)}
               {detail === "alerts" && (<>

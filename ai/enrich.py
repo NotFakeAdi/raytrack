@@ -233,10 +233,6 @@ def for_alert(hit: dict, *, allow_claude: bool = True) -> dict:
         # away from it.
         if connections and _ready() and tier.get("tier", 0) >= tiers.L3:
             out["connections"] = connections.for_wallet(chain, wallet)
-            if "fresh" in labels:
-                out["freshness"] = connections.freshness(
-                    chain, wallet, first_tx_ts=hit.get("firstTxTs"),
-                    tx_count=hit.get("txCount"))
 
         # 5. A BIG or DORMANT buy's card reads its past in `for_big_buy`,
         #    NOT here: this function runs ON the event loop (`app._enrich`),
@@ -550,8 +546,6 @@ def _deterministic(ctx: dict) -> dict:
         "graded_positions": trading.get("graded_positions"),
         "realised_usd": pnl.get("realised_usd"),
         "trade_count": trading.get("trade_count"),
-        "first_funder": (ctx.get("funding") or {}).get("hops", [{}])[0].get("from")
-                        if (ctx.get("funding") or {}).get("hops") else None,
         # Carried onto the card so a reader can weigh the rest of it. A win
         # rate over four positions and one over four hundred look identical
         # without this.

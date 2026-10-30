@@ -235,12 +235,11 @@ def replay(trades: list, *, chain: str = "", wallet: str = "",
     separately, the sale is split along it, and the proceeds of the unpriced
     share are reported as `unbacked_proceeds_usd` rather than as profit.
 
-    A row with `side="transfer_out"` (the ledger passes these from
-    `token_transfers`; trades never carry it) is a third kind of event: it
+    A row with `side="transfer_out"` (a buy carrying a `recipient`,
+    delivered to another wallet, is followed by one: `_with_deliveries`;
+    the top-traders walk passes its own) is a third kind of event: it
     reduces the bag and its cost pro rata and realises nothing -- see that
-    branch below. A caller passing only trades gets exactly the old replay --
-    except that a buy carrying a `recipient` (delivered to another wallet)
-    is followed by its own transfer out (`_with_deliveries`).
+    branch below.
 
     `snapshots=False` leaves `position` None on every event but the last
     (which is the live position either way): a caller that reads only the

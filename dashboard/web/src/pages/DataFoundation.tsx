@@ -1,14 +1,14 @@
 // Whether the record underneath wallet intelligence can be trusted.
 //
-// Three things were wrong when this page was first written, and none of them
+// Two things were wrong when this page was first written, and neither
 // showed up anywhere in the dashboard — which is precisely why they lasted:
 //
-//   · one flag answered two different questions about a transfer, so every
-//     reader that excludes exchange funding was throwing away the wrong half;
-//   · `wallet_relationships` read ZERO beside fifty thousand funding edges,
-//     while the cluster count rose the whole time and looked like health;
+//   · `wallet_relationships` read ZERO for the whole life of the table;
 //   · a trade row could not say whether the bot watched it happen or read it
 //     out of history months later.
+//
+// The funding edges and clusters it once counted were removed entire with
+// the funding tables (owner, 2026-10-30).
 //
 // It was a tab of the Patterns workspace (`patterns/foundation`). The pattern
 // layer was retired; the graph, the trade timing and the outcome horizons are
@@ -43,16 +43,8 @@ const API = "/intel/foundation";
 // against the server when one appears.
 
 interface Graph {
-  funding_edges: number | null;
-  from_a_named_service: number | null;
-  usable_edges: number | null;
-  flags_unreconciled: number | null;
   relationships: number | null;
   relationships_by_kind: Record<string, number> | null;
-  cluster_snapshots: number | null;
-  distinct_clustered_wallets: number | null;
-  cluster_members: number | null;
-  new_edges_24h: number | null;
   new_relationships_24h: number | null;
 }
 
@@ -128,10 +120,7 @@ function WithShare({ n, of }: { n: number | null; of: number | null }) {
  * The relationship graph.
  *
  * `relationships` being zero is the headline, because it was zero on
- * production for the whole life of the table and nothing said so. The cluster
- * numbers sit beside it deliberately: clusters are built STRAIGHT from
- * funding and never touch the relationship table, so a rising cluster count
- * was the thing that made an empty graph look like a working one.
+ * production for the whole life of the table and nothing said so.
  */
 function GraphPanel({ g }: { g: Graph | null }) {
   if (!g || !Object.keys(g).length)
@@ -144,7 +133,6 @@ function GraphPanel({ g }: { g: Graph | null }) {
     );
 
   const empty = g.relationships === 0;
-  const behind = g.flags_unreconciled ?? 0;
 
   return (
     <Panel
@@ -159,16 +147,6 @@ function GraphPanel({ g }: { g: Graph | null }) {
           basis="pairs of wallets linked by evidence"
         />
         <SummaryTile
-          label="Funding edges"
-          value={<Metric value={g.funding_edges} missing="unavailable" />}
-          basis="transfers that could support a link"
-        />
-        <SummaryTile
-          label="Usable for a link"
-          value={<WithShare n={g.usable_edges} of={g.funding_edges} />}
-          basis="the source is not a named service"
-        />
-        <SummaryTile
           label="New in 24h"
           value={<Metric value={g.new_relationships_24h} missing="unavailable" />}
           basis="relationships written in the last day"
@@ -178,20 +156,8 @@ function GraphPanel({ g }: { g: Graph | null }) {
       {empty && (
         <p className="lead-line">
           <b>There are no relationships at all.</b> Not a quiet graph — an
-          empty one, beside {num(g.funding_edges ?? 0)} funding edges. The
-          shared-funder pass writes them; if this stays at zero while the
-          edges grow, that pass is not running.
-        </p>
-      )}
-
-      {behind > 0 && (
-        <p className="lead-line">
-          <b>{num(behind)} transfers have not been re-examined yet.</b> Each
-          one was written when a single flag answered two different questions —
-          whether the SOURCE was a known service and whether the RECIPIENT was
-          — so until it is re-asked it may still be excluded from this graph
-          for the wrong reason. The repair runs a slice at a time in the
-          background; this number falls to zero and stays there.
+          empty one. The co-trading pass writes them; if this stays at zero
+          while trades grow, that pass is not running.
         </p>
       )}
 
@@ -205,25 +171,6 @@ function GraphPanel({ g }: { g: Graph | null }) {
         empty="No relationship of any kind has been written."
       />
 
-      <SummaryRow label="Clusters" min={130}>
-        <SummaryTile
-          label="Cluster snapshots"
-          value={<Metric value={g.cluster_snapshots} missing="unavailable" />}
-          basis="rows written, NOT distinct groups"
-        />
-        <SummaryTile
-          label="Wallets in a cluster"
-          value={<Metric value={g.distinct_clustered_wallets}
-                         missing="unavailable" />}
-          basis="counted once each, however many snapshots name them"
-        />
-      </SummaryRow>
-      <p className="col-note">
-        A cluster snapshot is a row, not a group: a funder that gains one child
-        writes a brand new one. Both numbers are here because the snapshot
-        count rising on its own reads as a graph that is growing, and for most
-        of this store's history it was the only thing growing.
-      </p>
     </Panel>
   );
 }

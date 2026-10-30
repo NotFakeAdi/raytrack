@@ -1209,9 +1209,9 @@ def database_stats() -> dict:
     # another is exactly the sort of thing a loop over table names gets wrong.
     STAMPED = {"alerts": "triggered_at", "trades": "ts",
                "commands": "ts", "watch_events": "ts", "api_usage": "ts",
-               "token_transfers": "ts", "user_activity": "ts",
+               "user_activity": "ts",
                "watch_targets": "started_ts", "prices": "ts",
-               "position_snapshots": "ts", "funding_edges": "ts",
+               "position_snapshots": "ts",
                "token_performance_snapshots": "ts"}
     # Growth and span together, one scan per table, one round trip for all of
     # them. It was two statements per table -- a COUNT with a WHERE and a
@@ -2118,7 +2118,7 @@ def wallet_detail(chain: str, address: str, *, trade_limit: int = 60) -> dict:
 
     stored = engine.one(
         "SELECT chain, address, first_tx_ts, last_tx_ts, tx_count, "
-        "tx_count_exact, worth_usd, worth_kind, position_count, funder, "
+        "tx_count_exact, worth_usd, worth_kind, position_count, "
         "first_seen, last_seen FROM wallets WHERE chain=? AND address=?",
         (chain, addr))
 
@@ -2159,15 +2159,6 @@ def wallet_detail(chain: str, address: str, *, trade_limit: int = 60) -> dict:
     for a in appearances:
         a["labels"] = engine.decode(a.get("labels")) or []
 
-    funding_in = engine.query(
-        "SELECT src, asset, amount, usd, tx_hash, ts, confidence, is_exchange "
-        "FROM funding_edges WHERE chain=? AND dst=? ORDER BY ts LIMIT 20",
-        (chain, addr))
-    funding_out = engine.query(
-        "SELECT dst, asset, amount, usd, tx_hash, ts, confidence, is_exchange "
-        "FROM funding_edges WHERE chain=? AND src=? ORDER BY ts DESC LIMIT 20",
-        (chain, addr))
-
     relationships = engine.query(
         "SELECT wallet_a, wallet_b, kind, score, confidence, evidence, "
         "updated_at FROM wallet_relationships WHERE chain=? AND "
@@ -2189,12 +2180,10 @@ def wallet_detail(chain: str, address: str, *, trade_limit: int = 60) -> dict:
         "trades": trades,
         "positions": positions,
         "alerts": appearances,
-        "funding": {"in": funding_in, "out": funding_out},
         "relationships": relationships,
         "labels": labels,
         "pnl_series": _realised_series(chain, addr),
-        "activity": _wallet_timeline(trades, funding_in, funding_out,
-                                     appearances),
+        "activity": _wallet_timeline(trades, appearances),
         "note": "relationships are possible / likely / strong. Common "
                 "ownership is never claimed.",
     }
@@ -2226,21 +2215,13 @@ def _realised_series(chain: str, wallet: str) -> list[dict]:
             for p in wallet_ledger.series(wallet_ledger.ledger(chain, wallet))]
 
 
-def _wallet_timeline(trades, funding_in, funding_out, alerts) -> list[dict]:
-    """Trades, funding and alert appearances on one clock."""
+def _wallet_timeline(trades, alerts) -> list[dict]:
+    """Trades and alert appearances on one clock."""
     items = []
     for t in trades[:40]:
         items.append({"ts": t.get("ts"), "kind": f"trade_{t.get('side')}",
                       "detail": t.get("symbol") or (t.get("token") or "")[:10],
                       "usd": t.get("usd"), "tx_hash": t.get("tx_hash")})
-    for f in funding_in[:10]:
-        items.append({"ts": f.get("ts"), "kind": "funded_by",
-                      "detail": f.get("src"), "usd": f.get("usd"),
-                      "tx_hash": f.get("tx_hash")})
-    for f in funding_out[:10]:
-        items.append({"ts": f.get("ts"), "kind": "funded",
-                      "detail": f.get("dst"), "usd": f.get("usd"),
-                      "tx_hash": f.get("tx_hash")})
     for a in alerts[:20]:
         items.append({"ts": a.get("triggered_at"), "kind": "alert",
                       "detail": a.get("symbol") or a.get("alert_type"),
@@ -2823,9 +2804,6 @@ def intelligence(limit: int = 15) -> dict:
         "SELECT chain, wallet, COUNT(*) AS trades, MAX(ts) AS last_trade "
         "FROM trades GROUP BY chain, wallet ORDER BY trades DESC LIMIT ?",
         (limit,))
-    clusters = engine.query(
-        "SELECT id, chain, kind, score, confidence, size, updated_at FROM "
-        "wallet_clusters ORDER BY updated_at DESC LIMIT ?", (limit,))
     relations = engine.query(
         "SELECT chain, wallet_a, wallet_b, kind, score, confidence, "
         "updated_at FROM wallet_relationships ORDER BY updated_at DESC "
@@ -2850,9 +2828,6 @@ def intelligence(limit: int = 15) -> dict:
     if not engine.scalar("SELECT COUNT(*) AS n FROM trades", default=0):
         gaps.append("no trades are stored yet, so profit, activity and smart "
                     "money rankings have nothing to rank")
-    if not engine.scalar("SELECT COUNT(*) AS n FROM funding_edges", default=0):
-        gaps.append("no funding edges are stored yet, so relationships and "
-                    "clusters are empty rather than absent")
     # The gap that was missing from the list of gaps.
     if not engine.scalar("SELECT COUNT(*) AS n FROM wallet_scores "
                          "WHERE kind <> 'trust'", default=0):
@@ -2866,7 +2841,7 @@ def intelligence(limit: int = 15) -> dict:
             "kol_like": top("kol_like"), "traders": top("trader"),
             "whales": top("whale"),
             "profitable": profitable, "active": active,
-            "clusters": clusters, "relationships": relations,
+            "relationships": relations,
             "rescored": rescored, "repeat_signals": repeaters,
             "gaps": gaps,
             "note": "a wallet with no score was not judged low — it had too "

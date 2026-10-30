@@ -55,10 +55,9 @@ CHAIN = "solana"
 #: that ladder drives `token_watches` status, so it is not changed for this.
 RUNGS = (2, 3, 5, 10, 20, 50, 100)
 
-#: The cursors, like `forward_returns.JOB`: one per source table, each on
-#: the row id, so a redelivered or backfilled row is read once.
+#: The cursor, like `forward_returns.JOB`: on the trades row id, so a
+#: redelivered or backfilled row is read once.
 JOB_TRADES = "outcomes:trades"
-JOB_TRANSFERS = "outcomes:transfers"
 
 #: Rows read per pass from each table, and (wallet, token) pairs rebuilt.
 #: A history backfill can hand one wallet thousands of trades at once; the
@@ -366,17 +365,11 @@ def _rebuild(wallet: str, tokens: list, now: int, memo: dict,
         f"SELECT {WL._TRADE_COLS} FROM trades WHERE chain=? AND wallet=? "
         f"AND token IN ({marks}) ORDER BY ts ASC, id ASC",
         (CHAIN, wallet, *toks)) or []
-    sent = WL.transfers_out(CHAIN, [wallet])
-    if sent is None:
-        # A failed transfer read is not "no transfers": a bag sent away
-        # would read as still held.
-        out["failed"] += 1
-        return False
     syms = WL.symbols(CHAIN, toks) or {}
     book = WL.ledger(CHAIN, wallet, prefetch={
         "trades": {wallet: trades}, "truncated": {wallet: False},
         "truncated_after_ts": {wallet: None}, "market": {},
-        "symbols": syms, "transfers": sent})
+        "symbols": syms})
     if not book or book.get("books") is None:
         out["failed"] += 1
         return False
@@ -463,16 +456,16 @@ def entries_pass(*, now: int | None = None, limit: int = TRADES_PER_PASS,
                  pairs_cap: int = PAIRS_PER_PASS) -> dict:
     """Bring every touched tracked entry up to date. Store only.
 
-    Reads trades and `transfer_out` rows past their cursors, keeps the
+    Reads trades past their cursor, keeps the
     (wallet, token) pairs of wallets tracked NOW (`personal`), and rebuilds
     each pair's entries from its whole history through the ledger -- so a
     redelivered webhook, an out-of-order trade or a backfilled older buy
     lands on the same rows with the same numbers. Cursors advance only past
-    what was read AND rebuilt: a wallet whose rebuild failed keeps both
-    cursors below its first row read (for up to HOLD_PASSES passes), and an
+    what was read AND rebuilt: a wallet whose rebuild failed keeps the
+    cursor below its first row read (for up to HOLD_PASSES passes), and an
     exception leaves them where they were."""
     t = int(now or _now())
-    out = {"trades": 0, "transfers": 0, "pairs": 0, "opened": 0,
+    out = {"trades": 0, "pairs": 0, "opened": 0,
            "updated": 0, "skipped_old": 0, "failed": 0, "held": 0,
            "error": None}
     try:
@@ -480,7 +473,7 @@ def entries_pass(*, now: int | None = None, limit: int = TRADES_PER_PASS,
         cutoff = t - ENTRY_WINDOW
         pairs: dict = {}
         count = [0]
-        first: dict = {"t": {}, "x": {}}
+        first: dict = {"t": {}}
 
         def take(wallet, token, rid, src) -> bool:
             """False when this row would exceed the pair cap."""
@@ -505,16 +498,6 @@ def entries_pass(*, now: int | None = None, limit: int = TRADES_PER_PASS,
                 end_t = int(r["id"]) - 1
                 break
             out["trades"] += 1
-        xc = _start(JOB_TRANSFERS, "token_transfers", t)
-        rows, end_x = _read(
-            "token_transfers", "id, from_address, token, ts",
-            "kind || '' = 'transfer_out' AND (ts IS NULL OR ts >= ?)", xc, cutoff,
-            limit)
-        for r in rows:
-            if not take(r["from_address"], r["token"], r["id"], "x"):
-                end_x = int(r["id"]) - 1
-                break
-            out["transfers"] += 1
         out["pairs"] = count[0]
         memo: dict = {}
         for wallet, toks in pairs.items():
@@ -536,14 +519,10 @@ def entries_pass(*, now: int | None = None, limit: int = TRADES_PER_PASS,
             out["held"] += 1
             if wallet in first["t"]:
                 end_t = min(end_t, first["t"][wallet] - 1)
-            if wallet in first["x"]:
-                end_x = min(end_x, first["x"][wallet] - 1)
         if len(_held) > 5000:
             _held.clear()
         if end_t > tc:
             cursors.advance(JOB_TRADES, ts=end_t, row_id=end_t)
-        if end_x > xc:
-            cursors.advance(JOB_TRANSFERS, ts=end_x, row_id=end_x)
     except Exception as e:                                   # noqa: BLE001
         out["error"] = _fail("entries", e)
     return out
@@ -1213,16 +1192,15 @@ async def multiples_pass(send, rows: list | None = None, *,
 #: it, so the first pass after a deploy announces nothing older either.
 POSITION_CATCHUP_WINDOW = 6 * 3600
 
-#: The live path's turn: a row stored less than this long ago (trades:
-#: when RayTrack stored it; transfers, which keep no such stamp: chain
-#: time) is left to the webhook that is still deciding it.
+#: The live path's turn: a row stored less than this long ago (when
+#: RayTrack stored it) is left to the webhook that is still deciding it.
 POSITION_GRACE = 5 * 60
 
 #: Position updates delivered per pass (each to all of its rooms). A pass
 #: that reaches it leaves the rest for the next minute.
 POSITION_EVENTS_PER_PASS = 10
 
-#: Candidate rows read per pass from each table, newest first...
+#: Candidate rows read per pass, newest first...
 POSITION_ROWS = 2000
 
 #: ...and examined per pass at most (each is one ledger read of its pair,
@@ -1252,15 +1230,9 @@ def sell_event(sig: str, wallet: str) -> str:
     return f"sell:{sig}:{wallet}"
 
 
-def transfer_event(sig: str, wallet: str, token: str) -> str:
-    """The event id the live path gives a transfer out
-    (`alerts.deliver_transfer`)."""
-    return f"transfer_out:{sig}:{wallet}:{token}"
-
-
 def _position_rows(t: int) -> tuple[list, int] | None:
-    """(the tracked wallets' sells and transfers out inside the window
-    that NO room has a `tracked_alerts` row for, oldest first; how many
+    """(the tracked wallets' sells inside the window that NO room has a
+    `tracked_alerts` row for, oldest first; how many
     already had one). Store only. Sells the live webhook stored are not
     read at all (`LIVE_SOURCE`). None when the store could not say which
     were handled -- a failed read is never "never handled"."""
@@ -1279,16 +1251,6 @@ def _position_rows(t: int) -> tuple[list, int] | None:
                 (CHAIN, *part, lo, hi, LIVE_SOURCE, POSITION_ROWS)) or []:
             rows.append({**r, "what": "sell",
                          "event": sell_event(r["tx_hash"], r["wallet"])})
-        for r in engine.query(
-                "SELECT tx_hash, from_address AS wallet, token, amount_ui AS "
-                "qty, ts, to_address, tx_type FROM token_transfers WHERE "
-                f"chain=? AND from_address IN ({marks}) AND "
-                "kind='transfer_out' AND amount_ui > 0 AND ts >= ? AND "
-                "ts <= ? ORDER BY ts DESC LIMIT ?",
-                (CHAIN, *part, lo, hi, POSITION_ROWS)) or []:
-            rows.append({**r, "what": "transfer",
-                         "event": transfer_event(r["tx_hash"], r["wallet"],
-                                                 r["token"])})
     rows = [r for r in rows if r["event"] not in _positions_seen]
     if not rows:
         return [], 0
@@ -1406,52 +1368,11 @@ async def _catch_up_sell(client, c: dict, t: int) -> dict | None:
     return TA.states_for(CHAIN, event) or {}
 
 
-async def _catch_up_transfer(client, c: dict, t: int) -> dict | None:
-    """One transfer out the live path never handled -> the MOVED OUT
-    update, through `alerts.deliver_transfer` (the live path's own). None
-    when it is not one: the transfers feed is off (the live path would
-    not have sent it either), a trade-typed transaction (on the SWAP feed
-    a "transfer" is a sale too small to be a leg), a transaction that is a
-    recorded trade, a bag RayTrack never saw open, or a share of the bag
-    that cannot be known or is dust."""
-    import alerts
-    import enrich
-    import flows
-    import trackprefs
-    import transfer_feed
-    from services import wallet_ledger as WL
-    if not transfer_feed.enabled():
-        return None
-    if (c.get("tx_type") or "").upper() not in flows.NON_TRADE_TYPES:
-        return None
-    wallet, mint, sig = c["wallet"], c["token"], c["tx_hash"]
-    qty = float(c.get("qty") or 0.0)
-    recips = personal.recipients(wallet, ts=int(c.get("ts") or 0))
-    if not recips or qty <= 0:
-        return None
-    bag = await asyncio.to_thread(WL.bag_around, wallet, mint, sig,
-                                  chain=CHAIN, in_order=True)
-    if bag.get("traded") or not trackprefs._is_open(bag.get("before")):
-        return None
-    held = (await enrich.holdings(client, wallet, mint)
-            if bag.get("last") else None)
-    share = trackprefs.transfer_share(qty, held, bag.get("before"))
-    if share is None or share < trackprefs.TRANSFER_MIN_SHARE:
-        return None
-    await alerts.deliver_transfer(
-        client, wallet=wallet, mint=mint, sig=sig, qty=qty, share=share,
-        before=bag.get("before"), after=bag.get("after"), held=held,
-        counterparty=c.get("to_address"), recips=recips,
-        recheck=lambda r: personal.still_wants(r, wallet), via=POSITION_VIA,
-        until=_until(c, bag, t), at=int(c.get("ts") or t))
-    return TA.states_for(CHAIN, transfer_event(sig, wallet, mint)) or {}
-
-
 async def position_pass(client, *, now: int | None = None,
                         limit: int = POSITION_EVENTS_PER_PASS) -> dict:
     """The CATCH-UP trigger for position updates (take profit, trim at a
-    loss, full exit, tokens moved out): every tracked wallet's sell or
-    transfer out inside POSITION_CATCHUP_WINDOW that the live path NEVER
+    loss, full exit): every tracked wallet's sell inside
+    POSITION_CATCHUP_WINDOW that the live path NEVER
     handled -- its event id has no `tracked_alerts` row in ANY room, and a
     sell was not stored by the webhook itself (`LIVE_SOURCE`) -- is sent
     now, the SAME card to the same rooms by the same gate
@@ -1479,7 +1400,7 @@ async def position_pass(client, *, now: int | None = None,
                     out["deferred"] = True
                     break
                 looked += 1
-                go = _catch_up_sell if c["what"] == "sell" else _catch_up_transfer
+                go = _catch_up_sell
                 try:
                     states = await go(client, c, t)
                 except Exception as e:                       # noqa: BLE001

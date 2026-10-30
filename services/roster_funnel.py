@@ -271,7 +271,7 @@ def scenario(x: dict, tables: dict | None = None) -> dict:
         quality=tq, lifetime=lq, recent=x["recent"],
         evidence=ev["state"], confidence=conf, flags=flags, infra=x["infra"],
         graded=life.get("graded_positions") or 0,
-        closed=life.get("closed_positions") or 0, non_trader=None,
+        closed=life.get("closed_positions") or 0,
         evidence_missing=ev.get("why_not"))
     # Every column `judge` reads, as `assess` stores them -- the activity
     # too, the quiet route's DORMANT half.

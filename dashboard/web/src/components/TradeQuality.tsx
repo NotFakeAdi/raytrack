@@ -108,11 +108,9 @@ export function TradeQuality({ chain, address, t }: {
         </p>
       )}
       <p className="muted small">
-        {r.transfers_read === false
-          ? "Transfers out could not be read, so a bag sent away may still look open. "
-          : r.transfers_out
-            ? `${num(r.transfers_out)} token transfer${r.transfers_out === 1 ? "" : "s"} out${r.internal_transfers ? ` (${num(r.internal_transfers)} to linked wallets)` : ""} — not sales: cost removed, nothing realised${r.transferred_positions ? `, ${num(r.transferred_positions)} position${r.transferred_positions === 1 ? "" : "s"} emptied this way and never graded` : ""}. `
-            : ""}
+        {r.transferred_positions
+          ? `${num(r.transferred_positions)} position${r.transferred_positions === 1 ? "" : "s"} delivered to another wallet — not sold: cost removed, nothing realised, never graded. `
+          : ""}
         {r.orphan_exits ? `${num(r.orphan_exits)} sell${r.orphan_exits === 1 ? "" : "s"} with no recorded buy before ${r.orphan_exits === 1 ? "it" : "them"} — no entry to measure, never profit. ` : ""}
         {r.note}
       </p>

@@ -4,7 +4,7 @@ small pool of their own.
 Owner, 2026-10-21: the site stopped answering because synchronous store
 work ran on the event loop (the loop watchdog, `loop_watch.py`). The
 workers' heavy passes -- the legacy prune, retention, discovery rescoring,
-co-trading, the funding reconcile, the follow-up sweep, forward returns --
+co-trading, the follow-up sweep, forward returns --
 were each called bare inside an `async def`, so the loop that answers the
 webhook, /health and the dashboard waited out every one of them.
 

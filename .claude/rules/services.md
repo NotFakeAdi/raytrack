@@ -111,13 +111,10 @@ dashboard fetches it from `/tracking/vocabulary` rather than keeping a list;
 way `MIN_GRADED` rides in the alert payload.
 
 **A checkbox that cannot fire must not exist.** The brief asked for a
-`transfer` event. It is deliberately absent: until `.150` nothing fed
-`token_transfers`, so the box would have been a control that never does
-anything — the "never print a claim the data does not support" rule wearing a
-different hat. Since `.150` the webhook writes it for TRACKED wallets only, so
-a transfer event would still fire for a token only when a tracked wallet moved
-it; wiring one back in needs that limit printed on the form, not just a
-checkbox.
+`transfer` event. It is deliberately absent: RayTrack records no token
+transfers (removed entire, owner 2026-10-30), so the box would be a control
+that never does anything -- the "never print a claim the data does not
+support" rule wearing a different hat.
 
 **Two ceilings, and the second was not obvious.** `MIN_INTERVAL_SEC` (5m) and
 `MAX_ACTIVE_PER_CHAT` (25) were not enough on their own: measured after the
@@ -626,11 +623,12 @@ Discovery's run page leads with exactly these (the 2026-10-14 report).
     Never one trade: a trade's USD is the fee payer's lamport change, rent
     and tips included (a 0.004 SOL buy implied 2x). Every surface says what
     a bag was valued at and when (`mark_usd`/`mark_ts`, `_mark_words`).
-  - **Tokens sent out leave the bag** (`legs_of` keeps the fee payer's
-    outbound non-trade movements as `transfer_out` rows -> `replay`'s pro
-    rata branch). Never priced, never a trade, never a mark; a wallet seen
-    only sending is not a trader. LIMITATION: an unchecked SPL transfer
-    names no mint, so the walk never sees it.
+  - **Tokens sent out leave the bag** (`legs_of` reads the fee payer's
+    outbound non-trade movement from the transaction in hand,
+    `_sent_out`, as a `transfer_out` row -> `replay`'s pro rata branch;
+    nothing is stored). Never priced, never a trade, never a mark; a wallet
+    seen only sending is not a trader. LIMITATION: an unchecked SPL
+    transfer names no mint, so the walk never sees it.
   - **No realised figure is two facts** (`realised_state`): "none" (never
     sold) or "unknown" (sold, no sale priced; `realised_why`). Every
     surface says "realised unknown" for the second, never "nothing".
@@ -693,18 +691,9 @@ dashboard or an admin is the canonical nickname; a member's never is.
 - **Only categories that can fire are offered** (`trackprefs.ALERT_KINDS`):
   buy, sell, new position, heavy DCA, large position change -- all decided
   in `app.evaluate` from what it already read (`trackprefs.signals`), gated
-  per recipient in `alerts.deliver`. Transfers OUT, airdrops and mints are
-  offered ONLY while the tracked wallets' own webhook is SYNCED; airdrops
-  and mints (`trackprefs.INBOUND_KINDS`) are OPT-IN (never in
-  `DEFAULT_ALERTS`, never follow-ups), from the transfers feed only and a
-  non-trade tx type only (a SWAP/UNKNOWN "airdrop" is a bundled buy), sized
-  ONLY by the last STORED price under 24h (`alerts.inbound_price`, no
-  provider) against their own USD bar (`min_airdrop_usd` / `min_mint_usd`).
-  `app._received` writes NOTHING (no row, no `enrich.token`) unless a room
-  ticked it AND clears its bar -- scam airdrops arrive all day. A transfer
-  IN is recorded, never alerted (origin not established). Every record row
-  that does not alert carries its `why` (the webhook's state, redacted).
-  EVM is save-only.
+  per recipient in `alerts.deliver`. Token transfers out, airdrops and
+  mints are neither recorded nor alerted (removed entire, owner
+  2026-10-30). EVM is save-only.
 - **Bars are dollars per category**; an unpriced leg falls back to the SOL
   bar and is never $0. An entry with no `alerts_on` is a pre-category list
   and keeps its old behaviour (`legacy_alerts`).
@@ -755,7 +744,7 @@ Solana only: nothing streams EVM tracked wallets.
   is `light` (imported, never restated); a buyer whose KNOWN growth is under
   `CONFLUENCE_MIN_ADD_PCT` (0 = off, the default; the owner picks a bar) is
   `light`. Unknown share or growth always counts -- `positions` folds
-  trades only, so a bag moved out reads larger than it is. "first buy on
+  trades only, so a bag sent away reads larger than it is. "first buy on
   record" only when every recorded buy is in the window; never "new
   position".
 - **The 💡 line** (`alerts._crowd_why`) only when there is no 🔗 line (one
@@ -1237,11 +1226,9 @@ any, or it took profits, or transferred".
   buy / add / new_position / dca / large_change (per room, from what fired:
   `trackprefs.card_kind`), sell / trim / take_profit / exit (from the ledger),
   confluence (one row per member, ONE message id; distribution rows are
-  "sell"), transfer_out, airdrop / mint (standalone, `usd` NULL -- the
-  value is `detail.value_usd`, a stored price, never proceeds; not ENTRY
-  kinds). The home group's ops copy is recorded from the
+  "sell"). The home group's ops copy is recorded from the
   message id ops delivery returned (`app._record_home_crowd`).
-- **The thread.** A sell / trim / take_profit / exit / transfer_out REPLIES
+- **The thread.** A sell / trim / take_profit / exit REPLIES
   to the room's ENTRY card for THIS bag (`rooms_for(since=` the bag's
   open`)`), else to `tracked_alerts.anchor(since=)` (any card about this
   bag), else stands alone -- never under a closed bag's card. An add /
@@ -1251,8 +1238,7 @@ any, or it took profits, or transferred".
   2026-10-10: "there was no alert sent about position update when this
   wallet exited, or tp'd etc. only was on dashboard, send the update where
   its being tracked as well in form of reply cards"). Take profit / trim /
-  full exit (`exit`) and moved out (`transfer_out`) are
-  `trackprefs.POSITION_KINDS`: ON for every entry never SHOWN the box
+  full exit (`exit`) are `trackprefs.POSITION_KINDS`: ON for every entry never SHOWN the box
   (sells on or off -- the old "exit only where sells are on" kept a
   sells-off legacy list from ever hearing its wallet close a bag), OFF
   only where its person left it unticked. `clears_position`: the room got
@@ -1266,12 +1252,10 @@ any, or it took profits, or transferred".
   hold as before. `NO_ENTRY_CARD` now gates only a defaulted follow-up that
   is NOT a position update (none reaches `deliver` today).
 - **Two triggers, one card, one event id.** The live webhook
-  (`app.evaluate`, `app._transfer_out`) and the CATCH-UP
-  (`tracked_outcomes.position_pass`, worker clock, `run(client=)`) both
-  build `alerts.sell_card` / `transfer_card` and go through
-  `alerts.deliver` under `sell:{sig}:{wallet}` /
-  `transfer_out:{sig}:{wallet}:{mint}`. The catch-up takes sells and
-  transfers out from the last 6h (chain time) whose event id has NO row in
+  (`app.evaluate`) and the CATCH-UP (`tracked_outcomes.position_pass`,
+  worker clock, `run(client=)`) both build `alerts.sell_card` and go
+  through `alerts.deliver` under `sell:{sig}:{wallet}`. The catch-up takes
+  sells from the last 6h (chain time) whose event id has NO row in
   any room (`tracked_alerts.handled`; a failed read sends nothing), never a
   trade the webhook stored (`LIVE_SOURCE`: decided live, dust included),
   never one stored in the last 5 min; 10 sent / 100 examined a pass;
@@ -1282,12 +1266,11 @@ any, or it took profits, or transferred".
   the sale is the pair's newest row. The dust floor gets the LIVE inputs
   (`_floor_inputs`: stable-paid proceeds as `usd_quote`, SOL-paid as SOL at
   the SOL price; an unread price falls back to dollars). "held" runs to the
-  sale (`position_change(at=)`, `transfer_card(at=)`), a card 10+ min late
+  sale (`position_change(at=)`), a card 10+ min late
   ends "⏱ Xh late" (the trade card, `cards.md`), and a partial with later
   rows of the pair reads
-  "kept N% after this sale · traded again since", never "Still holds". The
-  live transfer path records an unknown / under-5% share SUPPRESSED, so the
-  catch-up never re-decides it with a later balance. A SENT row is never
+  "kept N% after this sale · traded again since", never "Still holds". A
+  SENT row is never
   downgraded (`tracked_alerts.record` guards the upsert) and an event's own
   card never cools it (`sell_cooldown`): a late webhook copy of a caught-up
   sale flipped its row to SUPPRESSED. Rows carry `detail.via`; /health
@@ -1348,9 +1331,9 @@ any, or it took profits, or transferred".
   list read before it is re-read before anything is created or "not there"
   is concluded, and a duplicate at Helius is deleted (keep the first).
   `TRACK_TRANSFERS=0` is OFF. State lives in
-  `transfer_feed` (on /health as `transfers_webhook`, never the key or URL),
-  and the Track vocabulary offers "Tokens moved out", airdrops and mints
-  ONLY while it is SYNCED.
+  `transfer_feed` (on /health as `transfers_webhook`, never the key or
+  URL). It carries the tracked wallets' trades; their token transfers are
+  not stored (removed 2026-10-30).
   Three review traps on that feed: only SWAP and UNKNOWN legs from it reach
   the alert path (`transfer_feed.LIVE_TRADE_TYPES` -- an NFT_SALE or an
   ADD_LIQUIDITY has the shape of a buy and never alerted before); it asks
@@ -1362,18 +1345,6 @@ any, or it took profits, or transferred".
   back or charged to the background hour, and any later request that is
   not a refresh clears its `requested_by` marker -- or a full read asked
   for afterwards ran as one page.
-  Transfer alerts run for the TRANSFERS FEED ONLY, and never for a
-  trade-typed row (that feed carries swaps too now): a transfer_out row of
-  a swap is a sale too small to be a leg (a rug dumped for 0.002 SOL got
-  "MOVED OUT 100%").
-  `app._transfer_out` sends only for a bag the ledger (with earlier
-  transfers, `_ledger_bag`) held open just before, through
-  `alerts.deliver_transfer` (the position rule above: a reply where the
-  room got this bag's entry card, else standalone at the exit bar by the
-  moved part's cost); the share must be KNOWN (chain balance after, or the
-  whole ledger bag) and >= 5% (`trackprefs.transfer_share`); a dollar
-  figure only from a stored snapshot, labelled not proceeds. Event
-  `transfer_out:{sig}:{wallet}:{mint}`.
 - `track()` stores `alerts_offered` (what the vocabulary offered) whenever
   the person chose categories; `describe()` sends `alerts_effective`
   (`kinds_on`, limited to what is offered) and the Track modal pre-fills
@@ -1502,7 +1473,7 @@ provider.
 - **Money is the ONE ledger:** `wallet_ledger.ledger` with this token's
   trades prefetched (the `tracked_outcomes._rebuild` pattern) -- never a
   second replay. Status: trimmed / exited by QUANTITY (moved out when a
-  transfer took more than sales); alerted buys only = "bought", its open
+  delivered buy took more than sales); alerted buys only = "bought", its open
   P&L "if still held"; a P&L whose part is unknown (no price < 24h) is
   None with `pnl_why`, never $0. `x_now` / `x_exit` are price ratios
   against the average entry, never a peak.
@@ -1516,12 +1487,9 @@ provider.
   that sold more than its recorded buys (`unbacked_sells`) is `OVERSOLD`,
   holding unknown -- never "Out". No book and not in the scan is `UNREAD`,
   never "held at the scan"; a failed coverage read joins `unread`. Reads
-  are bounded by the TOKEN (`transfers_out(token=)`, tracked = one DISTINCT
-  over the token's traders). The layout starts from the previous
+  are bounded by the TOKEN (tracked = one DISTINCT over the token's
+  traders). The layout starts from the previous
   positions, so a size change only nudges a bubble; only a left click
   navigates (the bubble is a real link).
-- **Links:** `funding_edges` (DISTINCT src, dst, LIMIT per batch, a cut is
-  `funding_cut`) among the drawn wallets; a funder reaching two is listed
-  with `funder_kind.stored` (the alert path's read, never classified here)
-  and DRAWN only when `counted` (kind WALLET). The words never claim common
-  ownership.
+- **No links are drawn**: the funder lines went with the funding tables
+  (owner, 2026-10-30). The bubbles are the wallets alone.

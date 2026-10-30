@@ -344,7 +344,6 @@ _SEEDED_KEY = "ops_home_routes_seeded"
 HOME_DEFAULTS = {
     c.WALLET: c.IMMEDIATE,
     c.CLUSTER: c.IMMEDIATE,
-    c.FUNDING: c.IMMEDIATE,
     c.MARKET: c.IMMEDIATE,
     c.INTELLIGENCE: c.IMMEDIATE,
     # An explicit OFF rather than NOT_CONFIGURED, which reads as an

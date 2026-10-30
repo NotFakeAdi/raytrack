@@ -5,7 +5,7 @@ Two jobs, and they belong together because the second depends on the first
 being deterministic.
 
 **Structured, never raw.** A model is handed a compact document -- scores with
-their evidence, a P&L summary, the funding root, the top positions -- and never
+their evidence, a P&L summary, the top positions -- and never
 an API response or four thousand transfers. That is cheaper, and it is also
 better: a summary the deterministic engine produced is the same answer every
 time, while a model asked to compute a win rate from a ledger gets it right
@@ -44,7 +44,6 @@ def build(chain: str, wallet: str, *, events: list | None = None) -> dict:
 
     scores = tools.get_wallet_scores(chain, wallet).get("scores") or {}
     feats = tools.get_wallet_features(chain, wallet)
-    fund = tools.get_funding_graph(chain, wallet)
     rels = tools.get_wallet_relationships(chain, wallet)
     pos = tools.get_positions(chain, wallet, limit=8)
     quality = summary.get("data_quality") or {}
@@ -68,9 +67,6 @@ def build(chain: str, wallet: str, *, events: list | None = None) -> dict:
         "scores": scored,
         "entry": (feats or {}).get("entry"),
         "exit": (feats or {}).get("exit"),
-        "funding": {"hops": (fund.get("hops") or [])[:4],
-                    "reaches_exchange": any(h.get("is_exchange")
-                                            for h in (fund.get("hops") or []))},
         "relationships": (rels.get("relationships") or [])[:5],
         "recent_events": (events or [])[:10],
         "data_coverage": quality,
@@ -143,7 +139,7 @@ def compact(ctx: dict, *, max_chars: int = 6000) -> str:
     """
     doc = dict(ctx)
     order = ["recent_events", "positions", "relationships", "entry", "exit",
-             "funding", "activity"]
+             "activity"]
     blob = json.dumps(doc, separators=(",", ":"), default=str)
     dropped = []
     while len(blob) > max_chars and order:

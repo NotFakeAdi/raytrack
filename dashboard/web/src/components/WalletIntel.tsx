@@ -1290,14 +1290,6 @@ export function FreshieEvidence({ chain, f }: { chain: string; f: Intel["freshie
            // A basis nobody recorded is UNKNOWN, not "not read" -- the
            // page has no idea whether anybody tried.
            g.first_transaction_basis ?? STATE_WORD.unknown],
-          ["First funding", g.first_funding?.ts ? stamp(g.first_funding.ts) : "—",
-           g.first_funding ? (
-             <span>
-               <WalletLink chain={chain} address={g.first_funding.src} />
-               {" "}{usd(g.first_funding.usd)}
-               {g.first_funding.is_exchange ? <Badge tone="muted">exchange</Badge> : null}
-             </span>
-           ) : "no funding edge recorded"],
           ["First token interaction",
            g.first_token_interaction?.ts ? stamp(g.first_token_interaction.ts) : "—",
            g.first_token_interaction
@@ -1311,8 +1303,6 @@ export function FreshieEvidence({ chain, f }: { chain: string; f: Intel["freshie
              </span>
            ) : "no buy recorded"],
           ["Wallet age at first buy", dur(g.wallet_age_at_first_buy), "how new it was when it bought"],
-          ["Funding → first trade", dur(g.funding_to_first_trade_seconds),
-           "how long the money sat before it was used"],
         ]}
       />
       {!!(g.subsequent ?? []).length && (
@@ -1413,26 +1403,6 @@ export function DormantEvidence({ chain, d }: { chain: string; d: Intel["dormant
             dense
             head={["When", "What", "Detail"]}
             rows={[
-              /* THE SERVER SAYS WHICH WAY. This compared `f.dst` with
-                 `d.address`, and `d` is the DORMANCY object -- it has no
-                 address on it -- so the test was false on every row and
-                 every funding edge read "out to", with the wallet's own
-                 address printed as the counterparty on the inbound ones.
-                 Being funded during a quiet period and sending money out
-                 during one say opposite things about the silence. */
-              ...(g.during_funding ?? []).map((f: any) => [
-                stamp(f.ts), "funding",
-                <span>
-                  {f.direction === "in" ? "in from " : "out to "}
-                  <WalletLink chain={chain}
-                              address={f.counterparty ?? f.src ?? f.dst} />
-                  {" "}{usd(f.usd)}
-                </span>,
-              ]),
-              ...(g.during_transfers ?? []).map((t: any) => [
-                stamp(t.ts), t.kind ?? "transfer",
-                <TokenLink chain={chain} token={t.token} symbol={null} />,
-              ]),
             ]}
             empty="Nothing recorded during the silence — which is what a real dormancy looks like."
           />
@@ -1451,68 +1421,6 @@ export function DormantEvidence({ chain, d }: { chain: string; d: Intel["dormant
           />
         </div>
       </div>
-    </Panel>
-  );
-}
-
-// ---------------------------------------------------------------- inflows --
-
-export function Inflows({ chain, i }: { chain: string; i: Intel["inflows"] }) {
-  const s = i.summary ?? {};
-  return (
-    <Panel title="Airdrops, claims and transfers in"
-           note={i.note ?? i.why}>
-      {i.state === "not_measured" ? (
-        <p className="empty">{i.why}</p>
-      ) : (
-        <>
-          <div className="stats tight">
-            <Stat label="Free value received"
-                  value={<Money value={s.free_value_received_usd as number} />}
-                  hint={`${num(s.free_events as number)} airdrops, claims or mints`} />
-            <Stat label="Free assets now"
-                  value={<Money value={s.free_value_now_usd as number} />}
-                  hint={s.free_unpriced_count
-                    ? `${num(s.free_unpriced_count as number)} could not be priced` : undefined} />
-            <Stat label="Transferred in"
-                  value={<Money value={s.transferred_in_usd as number} />}
-                  hint="origin not established — not counted as free value" />
-            <Stat label="Realised from unbacked"
-                  value={<Money value={s.realised_from_unbacked_usd as number} />}
-                  hint="proceeds from tokens whose cost was never known" />
-          </div>
-          <Table
-            dense
-            head={["When", "Type", "Token", "Amount", "Value then", "Value now",
-                   "Counterparty", "Why", "Tx"]}
-            rows={(i.rows ?? []).map((r) => [
-              <span title={stamp(r.ts)}>{ago(r.ts)} ago</span>,
-              <Badge tone={r.kind === "airdrop" ? "info"
-                : r.direction === "out" ? "muted" : "warn"}>
-                {r.kind.replace(/_/g, " ")}
-              </Badge>,
-              <TokenLink chain={chain} token={r.token} symbol={r.symbol} />,
-              num(r.amount, 0),
-              <Money value={r.value_at_event_usd} missing="nothing priced it at the time" />,
-              <Money value={r.current_value_usd} state={r.price_state}
-                     missing="no stored price" />,
-              r.counterparty ? <WalletLink chain={chain} address={r.counterparty} /> : "—",
-              <span className="muted small">{r.why}</span>,
-              r.tx_hash && explorer(chain, "tx", r.tx_hash)
-                ? <a href={explorer(chain, "tx", r.tx_hash)!} target="_blank"
-                     rel="noreferrer" className="mono small">{short(r.tx_hash, 4, 4)}</a>
-                : "—",
-            ])}
-            empty="No transfer recorded."
-          />
-          {!!(i as { dust_hidden?: number }).dust_hidden && (
-            <p className="muted small" style={{ margin: "6px 0 0" }}>
-              {num((i as { dust_hidden?: number }).dust_hidden ?? 0)} transfers under $10 not listed — dust
-              and spam airdrops. Their value is still in the totals above.
-            </p>
-          )}
-        </>
-      )}
     </Panel>
   );
 }
@@ -1606,76 +1514,44 @@ export function Behaviour({ b }: { b: Intel["behaviour"] }) {
   );
 }
 
-// ------------------------------------------------- funding, relationships --
+// ---------------------------------------------------------- relationships --
 
-export function Funding({ chain, f, r }: {
-  chain: string; f: Intel["funding"]; r: Intel["relationships"];
+export function Relationships({ chain, r }: {
+  chain: string; r: Intel["relationships"];
 }) {
   return (
-    <div className="grid two">
-      <Panel title="Funding" note={f.note ?? f.why}>
-        {f.state === "not_measured" ? (
-          <p className="empty">{f.why}</p>
-        ) : (
+    <Panel title="Relationships" note={r.note}>
+      <Table
+        dense
+        head={["Wallet", "Mechanism", "Strength", "Confidence", "Last seen"]}
+        rows={(r.rows ?? []).map((x) => [
+          <WalletLink chain={chain} address={x.wallet} />,
+          x.kind.replace(/_/g, " "),
+          x.score?.toFixed(2) ?? "—",
+          <Badge tone={x.confidence === "strong" ? "warn" : "muted"}>{x.confidence}</Badge>,
+          x.last_seen ? `${ago(x.last_seen)} ago` : "—",
+        ])}
+        empty="No observed relationship. Common ownership is never claimed."
+      />
+      {!!(r.shared_activity ?? []).length && (
+        <>
+          <h4>Shared activity</h4>
           <Table
             dense
-            head={["Direction", "Counterparty", "Transfers", "Amount", "USD",
-                   "First", "Last", "What it is"]}
-            rows={(f.counterparties ?? []).map((c) => [
-              <Badge tone={c.direction === "in" ? "info" : "muted"}>{c.direction}</Badge>,
-              <span>
-                <WalletLink chain={chain} address={c.wallet} />
-                {c.is_exchange && <Badge tone="muted">exchange</Badge>}
-                {(c.labels ?? []).map((l) => (
-                  <Badge key={l.label} tone="muted" title={`per ${l.source}`}>{l.label}</Badge>
-                ))}
-              </span>,
-              num(c.transfers),
-              `${num(c.amount, 2)} ${c.assets.join("/")}`,
-              <span title={c.usd_partial ? "Some of these transfers could not be valued" : undefined}>
-                <Money value={c.usd} />{c.usd_partial ? <i className="muted"> ~</i> : null}
-              </span>,
-              `${ago(c.first_seen)} ago`,
-              `${ago(c.last_seen)} ago`,
-              <span className="muted small">{c.relationship}</span>,
+            head={["Wallet", "Tokens in common", "Last seen"]}
+            rows={(r.shared_activity ?? []).map((s) => [
+              <WalletLink chain={chain} address={s.wallet} />,
+              num(s.tokens),
+              `${ago(s.last_seen)} ago`,
             ])}
-            empty="No funding edge recorded."
           />
-        )}
-      </Panel>
-      <Panel title="Relationships" note={r.note}>
-        <Table
-          dense
-          head={["Wallet", "Mechanism", "Strength", "Confidence", "Last seen"]}
-          rows={(r.rows ?? []).map((x) => [
-            <WalletLink chain={chain} address={x.wallet} />,
-            x.kind.replace(/_/g, " "),
-            x.score?.toFixed(2) ?? "—",
-            <Badge tone={x.confidence === "strong" ? "warn" : "muted"}>{x.confidence}</Badge>,
-            x.last_seen ? `${ago(x.last_seen)} ago` : "—",
-          ])}
-          empty="No observed relationship. Common ownership is never claimed."
-        />
-        {!!(r.shared_activity ?? []).length && (
-          <>
-            <h4>Shared activity</h4>
-            <Table
-              dense
-              head={["Wallet", "Tokens in common", "Last seen"]}
-              rows={(r.shared_activity ?? []).map((s) => [
-                <WalletLink chain={chain} address={s.wallet} />,
-                num(s.tokens),
-                `${ago(s.last_seen)} ago`,
-              ])}
-            />
-            <p className="muted small">
-              Seen on the same tokens. That is shared activity, not ownership —
-              a busy launch puts hundreds of unrelated wallets in this table.
-            </p>
-          </>
-        )}
-      </Panel>
-    </div>
+          <p className="muted small">
+            Seen on the same tokens. That is shared activity, not ownership —
+            a busy launch puts hundreds of unrelated wallets in this table.
+          </p>
+        </>
+      )}
+    </Panel>
   );
 }
 
@@ -1823,7 +1699,7 @@ export function Activity({ chain, a, kind, onKind }: {
   return (
     <Panel
       title="Everything, on one clock"
-      note="Trades, transfers, funding and alerts together."
+      note="Trades and alerts together."
       actions={
         <select value={kind} onChange={(e) => onKind(e.target.value)}
                 aria-label="Filter activity">
@@ -1884,10 +1760,6 @@ export function WalletDNAPanel({ d }: { d?: import("../lib/walletintel").WalletD
               value={`${num(d.recent.trades_7d)} / ${num(d.recent.trades_30d)}`}
               hint="trades in the last 7 / 30 days" />
         <Stat label="Chains" value={d.chains.map((c) => `${c.chain} ${c.trades}`).join(" · ") || "—"} />
-        <Stat label="Funding"
-              value={d.funding.edges
-                ? `${num(d.funding.edges)} in · ${num(d.funding.from_exchange)} from exchanges`
-                : <span className="muted">no funding recorded</span>} />
         <Stat label="Launchpads" value={<span className="muted">{d.launchpads.why}</span>} />
       </div>
     </Panel>

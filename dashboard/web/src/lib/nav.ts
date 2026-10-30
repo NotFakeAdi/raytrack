@@ -274,7 +274,7 @@ export const PAGES: PageDef[] = [
   // Hidden; LinkedWallets and Wallet Cleanup still link to Operators.
   { path: "operators", title: "Operators", icon: "users", group: "Monitor",
     workspace: "wallets", hidden: true,
-    keywords: ["linked", "operator", "group", "same funder", "sybil",
+    keywords: ["linked", "operator", "group", "same deployer", "sybil",
                "coordinated", "cluster"] },
   { path: "wallet-cleanup", title: "Wallet Cleanup", icon: "filter",
     group: "Monitor", workspace: "wallets", tabLabel: "Cleanup",
@@ -304,7 +304,7 @@ export const PAGES: PageDef[] = [
   { path: "tracked-alerts", title: "Tracked Alerts", icon: "bell",
     group: "Monitor", workspace: "alerts", tabLabel: "Tracked",
     keywords: ["tracked", "tracked wallet", "buy", "sell", "take profit",
-               "exit", "transfer", "moved out", "multiple", "2x", "milestone",
+               "exit", "multiple", "2x", "milestone",
                "confluence", "not sent", "suppressed", "position",
                "performance over time"] },
   { path: "performance", title: "Signal Outcomes", icon: "chart",
@@ -376,7 +376,7 @@ export const PAGES: PageDef[] = [
   // intelligence, so it moved beside Coverage rather than going too.
   { path: "foundation", title: "Data Foundation", icon: "database",
     group: "System", workspace: "providers", tabLabel: "Foundation",
-    keywords: ["foundation", "graph", "relationship", "funding", "cluster",
+    keywords: ["foundation", "graph", "relationship",
                "timing", "observed", "outcome", "trust", "integrity"] },
 
   { path: "settings", title: "Settings", icon: "sliders", group: "System",

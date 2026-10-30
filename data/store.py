@@ -14,8 +14,8 @@ from audit.redact import redact
 import time
 
 from . import cache, engine, migrate, repo, usage        # noqa: F401  (re-exported)
-from .models import (Contract, ContractInteraction, FundingEvent,  # noqa: F401
-                     Swap, Token, Trade, Transaction, Transfer, Wallet,
+from .models import (Contract, ContractInteraction,  # noqa: F401
+                     Swap, Token, Trade, Transaction, Wallet,
                      key, norm_address)
 
 _setup_done = False
@@ -389,11 +389,9 @@ def measure_duplicates(budget_s: float = _DUP_BUDGET_S) -> dict:
             out[label] = None
             continue
         # A key a NULL-SAFE unique index already enforces cannot hold a
-        # copy, so it is not scanned: token_transfers' OR-of-NULLs could use
-        # no index and scanned 2M rows, 70 s holding the store's one lock
-        # (/health store_lock, 2026-10-27). Only when the store HAS the
-        # index -- it is built after the dedupe, and before it this is a
-        # real question.
+        # copy, so it is not scanned: an OR-of-NULLs could use no index and
+        # scanned 2M rows, 70 s holding the store's one lock (/health
+        # store_lock, 2026-10-27). Only when the store HAS the index.
         guard = _nullsafe_guard(k["table"], k["key"])
         if guard:
             out[label] = {"table": k["table"], "key": k["key"],
@@ -582,19 +580,19 @@ def _index_mb(table: str, rows: list, n: int) -> float:
 
 # Counts only -- never an address, and nothing a key could hide in.
 #
-# The background passes added in `.198` (wallet profiles, funding clusters)
+# The background passes added in `.198` (wallet profiles, relationships)
 # have exactly the failure this project keeps writing rules about: a pass that
 # is off and a pass that is running and finding nothing look identical from
 # outside, and /health is the only window into the running bot. These are the
-# three tables whose emptiness makes a scorer say "not enough evidence", so a
+# tables whose emptiness makes a scorer say "not enough evidence", so a
 # zero here is the answer to "why is that column a dash".
 # `alert_intel` and `trades` joined the list with the (since retired)
 # pattern layer and stay: `alert_intel` is the only table holding moments
 # FROZEN at the time they describe, and an empty one is a different problem
 # from a reader that has not run -- this separates them, from the one window
 # into the bot that does not need an admin token.
-_INTEL_TABLES = ("wallet_profiles", "wallet_clusters", "wallet_relationships",
-                 "alert_intel", "trades", "funding_edges")
+_INTEL_TABLES = ("wallet_profiles", "wallet_relationships", "alert_intel",
+                 "trades")
 _INTEL_CACHE: dict = {"ts": 0.0, "rows": {}}
 _INTEL_EVERY = 60.0
 
@@ -613,7 +611,7 @@ def _intel_cached() -> dict:
     new count started in a thread when it is older than _INTEL_REFRESH_S.
 
     The health route counted inline whenever its 60 s cache had lapsed:
-    COUNT(*) over trades and funding edges, 23.9 s holding the store's one
+    COUNT(*) over trades, 23.9 s holding the store's one
     lock on a cold boot (/health store_lock, 2026-10-27) -- the page that
     reports the stalls caused one each time it was read."""
     import threading
@@ -653,31 +651,6 @@ def _intel_counts(force: bool = False) -> dict:
         except Exception:                                    # noqa: BLE001
             rows[t] = None          # a missing table is not a zero
         _time.sleep(0.05)           # the loop gets the lock between tables
-    # How far the flag repair has got. Not a COUNT: `flags_at IS NULL` has no
-    # index and would scan fifty thousand rows on every poll. The cursor row
-    # and MAX(id) answer the same question off the primary key.
-    #
-    # It is here because "the repair exists" and "the repair has run" are
-    # different claims, and until this number reached the top every unvisited
-    # row was still carrying the old either-end meaning of `is_exchange` --
-    # which is to say, still excluded from the relationship graph. Without a
-    # number nobody can tell a repair that finished from one that never began.
-    try:
-        top = engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
-                            default=0) or 0
-        # Read directly, not through `cursors.cursor`: that one is @safe
-        # and answers zeros on a failed read, which would print an
-        # unreadable store as a repair that has not started.
-        got = engine.one("SELECT cursor_id FROM pattern_cursors WHERE job=?",
-                         ("funding:flags",)) or {}
-        through = int(got.get("cursor_id") or 0)
-        rows["funding_flags"] = {
-            "reconciled_through": through, "top": int(top),
-            "behind": max(0, int(top) - through),
-            "state": "CAUGHT UP" if through >= int(top) else "CATCHING UP",
-        }
-    except Exception:                                        # noqa: BLE001
-        rows["funding_flags"] = None    # unreadable is not finished
     _INTEL_CACHE["ts"], _INTEL_CACHE["rows"] = now, rows
     return rows
 

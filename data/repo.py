@@ -134,7 +134,7 @@ def upsert_wallet(chain: str, address: str, **fields) -> None:
         return
     now = _now()
     cols = ("first_tx_ts", "last_tx_ts", "tx_count", "tx_count_exact",
-            "worth_usd", "worth_kind", "position_count", "funder")
+            "worth_usd", "worth_kind", "position_count")
     vals = [fields.get(c) for c in cols]
     sets = ", ".join(f"{c}=COALESCE(excluded.{c}, wallets.{c})" for c in cols)
     engine.execute(
@@ -301,174 +301,6 @@ def attach_recipient(trade, recipient: str | None) -> int:
         "UPDATE trades SET recipient=? WHERE chain=? AND tx_hash=? AND "
         "wallet=? AND token=? AND side='buy' AND recipient IS NULL",
         (recipient, trade.chain, trade.tx_hash, trade.wallet, trade.token))
-
-
-@safe(0)
-def record_transfer(t) -> int:
-    _trade_chain(t, "record_transfer")
-    return engine.affected(
-        "INSERT INTO token_transfers(chain,tx_hash,log_index,token,"
-        "from_address,to_address,amount,amount_ui,ts) VALUES(?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT "
-        "DO NOTHING",
-        (t.chain, t.tx_hash, t.log_index, t.token, t.from_address,
-         t.to_address, t.amount, t.amount_ui, t.ts))
-
-
-@safe(0)
-def record_flow(chain: str, row: dict) -> int:
-    """One token movement that was NOT a trade, with what it was.
-
-    Written from the webhook for tracked wallets (`flows.read`). Kept in
-    `token_transfers` rather than in a new table because that is what the
-    table is -- what changed is that something finally writes it, and that a
-    row now carries the classification and the evidence for it.
-
-    Addresses go through `norm_address`, which folds EVM and leaves Solana
-    alone. `intel/funding.py` lower-cased unconditionally, which would have
-    corrupted every base58 address it stored; it had no caller, so the bug was
-    latent until this became the thing that calls it.
-    """
-    # Filed by the one chain decision, like every token-keyed writer here.
-    chain = filed(chain, row.get("token") or row.get("wallet"), "record_flow")
-    token = norm_address(chain, row.get("token") or "")
-    if not token or not row.get("sig"):
-        return 0
-    inbound = row.get("direction") == "in"
-    other = norm_address(chain, row.get("counterparty") or "") or None
-    wallet = norm_address(chain, row.get("wallet") or "")
-    return engine.affected(
-        "INSERT INTO token_transfers(chain,tx_hash,log_index,token,"
-        "from_address,to_address,amount,amount_ui,ts,kind,tx_type,source,"
-        "signer,usd,note,confidence,recipients) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT "
-        "DO NOTHING",
-        (chain, row["sig"], -1, token,
-         other if inbound else wallet, wallet if inbound else other,
-         None, row.get("qty"), row.get("ts"), row.get("kind"),
-         row.get("tx_type"), row.get("source"),
-         norm_address(chain, row.get("signer") or "") or None,
-         row.get("usd"), row.get("why") or None,
-         row.get("confidence"), row.get("recipients")))
-
-
-def service_flags(chain: str, src: str, dst: str) -> tuple:
-    """(is_exchange, dst_is_service) for one edge. ONE meaning each.
-
-    `is_exchange` is about the SOURCE and nothing else: "this wallet was
-    funded by a named service". The schema comment has always said so, every
-    reader in the repo assumes it, and this function was the one writer that
-    stamped it when EITHER end matched -- so a wallet cashing OUT to an
-    exchange was recorded as a wallet funded BY one, and relationship
-    derivation, clustering and the funding watcher all dropped a real edge as
-    service noise.
-
-    The recipient fact is not thrown away to fix that; it moves to its own
-    column. "Somebody sent money to an exchange" is a real and useful thing
-    to know -- it is a cash-out -- and conflating it with the opposite claim
-    was the bug, not keeping it.
-    """
-    try:
-        from audit.known_services import is_known_funding_service as known
-    except Exception:                                        # noqa: BLE001
-        return 0, None
-    return (1 if known(chain, src) else 0,
-            1 if known(chain, dst) else 0)
-
-
-@safe(0)
-def record_funding(chain: str, row: dict) -> int:
-    """One funding hop: value in or out that was not a trade.
-
-    The service flags are stamped from the allowlist at write time, so a
-    later reader cannot forget to ask -- a shared exchange funder relates
-    millions of wallets and is the one relationship this codebase refuses to
-    draw a conclusion from.
-    """
-    src = norm_address(chain, row.get("src") or "")
-    dst = norm_address(chain, row.get("dst") or "")
-    if not src or not dst or src == dst or not row.get("sig"):
-        return 0
-    cex, to_service = service_flags(chain, src, dst)
-    now = _now()
-    # WHEN THIS BOT SAW IT, which `ts` does not say: `ts` is chain time, and
-    # on a backfilled edge the two are months apart. .211 added these columns
-    # and forgot the writer, so they filled in never rather than going
-    # forward -- the exact "a guard nothing invoked" failure this repo has
-    # paid for before.
-    #
-    # `first_observed` is written once and never moved: DO UPDATE touches
-    # only `last_observed`, so a repeat sighting of the same hop records that
-    # it was seen again without rewriting when it was first known. A row from
-    # before .212 keeps NULL in both, because inventing a stamp is worse than
-    # admitting the gap -- an invented one reads as knowledge.
-    return engine.affected(
-        "INSERT INTO funding_edges(chain,src,dst,asset,amount,usd,tx_hash,ts,"
-        "confidence,is_exchange,dst_is_service,flags_at,kind,tx_type,source,"
-        "signer,first_observed,last_observed) "
-        "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
-        "ON CONFLICT (chain,src,dst,tx_hash) DO UPDATE SET "
-        "last_observed=GREATEST(COALESCE(funding_edges.last_observed, 0), "
-        "excluded.last_observed)",
-        (chain, src, dst, row.get("asset"), row.get("amount"), row.get("usd"),
-         row["sig"], row.get("ts"), "high", cex, to_service, now,
-         row.get("kind"), row.get("tx_type"), row.get("source"),
-         norm_address(chain, row.get("signer") or "") or None, now, now))
-
-
-@safe({"examined": 0, "state": "UNAVAILABLE"})
-def reconcile_funding_flags(after_id: int = 0, limit: int = 500) -> dict:
-    """Recompute the service flags on stored edges. Bounded and resumable.
-
-    NOT an invention of history. Both flags are DERIVED from the allowlist
-    and the two addresses already on the row, so recomputing them is
-    replaying a pure function over its own inputs -- the same statement the
-    writer would make today. Nothing else on the row is touched.
-
-    It is also the only honest way to repair rows written under the old
-    either-end meaning: those rows cannot be told apart from correct ones by
-    inspection, because `is_exchange=1` is a legitimate value for both. The
-    addresses can be re-asked, and they are.
-
-    Rows are counted rather than summarised: `changed` is the size of the
-    problem that existed, and reporting only "done" would hide it.
-    """
-    rows = engine.query(
-        "SELECT id, chain, src, dst, is_exchange, dst_is_service "
-        "FROM funding_edges WHERE id>? ORDER BY id ASC LIMIT ?",
-        (int(after_id), max(1, min(int(limit), 5000)))) or []
-    out = {"examined": len(rows), "changed": 0, "unchanged": 0,
-           "cleared": 0, "set": 0, "ambiguous": 0,
-           "after_id": int(after_id), "state": "COMPUTED"}
-    now = _now()
-    for row in rows:
-        out["after_id"] = int(row["id"])
-        if not row.get("src") or not row.get("dst"):
-            # An edge missing an end cannot be re-asked. Counted as ambiguous
-            # rather than silently defaulted to "not a service".
-            out["ambiguous"] += 1
-            continue
-        cex, to_service = service_flags(row["chain"], row["src"], row["dst"])
-        was = 1 if row.get("is_exchange") else 0
-        was_dst = row.get("dst_is_service")
-        if cex == was and was_dst == to_service:
-            out["unchanged"] += 1
-            continue
-        if engine.execute(
-                "UPDATE funding_edges SET is_exchange=?, dst_is_service=?, "
-                "flags_at=? WHERE id=?",
-                (cex, to_service, now, row["id"]), write=True):
-            out["changed"] += 1
-            if was and not cex:
-                # The population this whole repair exists for: an edge that
-                # was excluded from every relationship because its RECIPIENT
-                # was an exchange.
-                out["cleared"] += 1
-            elif cex and not was:
-                out["set"] += 1
-    out["done"] = len(rows) < max(1, min(int(limit), 5000))
-    return out
 
 
 @safe()
@@ -1700,31 +1532,6 @@ def signal_performance(horizon: str = "24h", min_alerts: int = 1) -> list[dict]:
         "WHERE p.horizon=? AND " + measured_sql("p") + " AND p.pct_change IS NOT NULL "
         "GROUP BY a.alert_type HAVING COUNT(*)>=? ORDER BY avg_pct DESC",
         (horizon, min_alerts))
-
-
-# ---------------------------------------------------------- funder kinds ---
-
-@safe(0)
-def save_funder_kinds(chain: str, verdicts: dict, rule_version: int,
-                      ts: int) -> int:
-    """One `funder_kinds` row per classified funder (`intel/funder_kind.
-    Memo`, the worker's passes). A whole verdict replaces the last one --
-    `classify_many` raises on a failed read, so a partial verdict never
-    reaches here. Kind None (not classified) is never stored."""
-    rows = [(chain, norm_address(chain, a), v["kind"], v.get("rule"),
-             v.get("fan_out"), (str(v.get("why"))[:300]
-                                if v.get("why") else None),
-             int(rule_version), int(ts))
-            for a, v in (verdicts or {}).items() if a and v and v.get("kind")]
-    for i in range(0, len(rows), 200):
-        engine.executemany(
-            "INSERT INTO funder_kinds(chain,address,kind,rule,fan_out,why,"
-            "rule_version,computed_at) VALUES(?,?,?,?,?,?,?,?) "
-            "ON CONFLICT (chain, address) DO UPDATE SET kind=excluded.kind, "
-            "rule=excluded.rule, fan_out=excluded.fan_out, why=excluded.why, "
-            "rule_version=excluded.rule_version, "
-            "computed_at=excluded.computed_at", rows[i:i + 200])
-    return len(rows)
 
 
 # ------------------------------------------------------ the good roster ---

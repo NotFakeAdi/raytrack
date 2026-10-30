@@ -23,16 +23,16 @@ from __future__ import annotations
 try:
     from data import engine
     from data import store as datastore
-    from intel import funding, profile, relations
+    from intel import profile, relations
 except Exception:                                   # pragma: no cover
     engine = datastore = None
-    funding = profile = relations = None
+    profile = relations = None
 
 # Row caps per tool. A model asking for "recent activity" wants a shape, not a
 # ledger, and an unbounded list is how a cheap question becomes an expensive
 # one without anybody choosing that.
 LIMITS = {"trades": 50, "activity": 50, "positions": 25, "relationships": 20,
-          "events": 30, "funding": 20}
+          "events": 30}
 
 
 def _ready() -> bool:
@@ -148,18 +148,6 @@ def get_positions(chain: str, wallet: str, limit: int = 25) -> dict:
             "pnl": doc.get("pnl")}
 
 
-def get_funding_graph(chain: str, wallet: str) -> dict:
-    """Who paid for this wallet, back to an exchange or to the end of the trail."""
-    if not _ready():
-        return _no("no durable store")
-    hops = funding.chain_to_root(chain, wallet)
-    return {"available": True, "hops": hops,
-            "funders": funding.funders_of(chain, wallet,
-                                          limit=LIMITS["funding"]),
-            "note": "a funder that is an exchange says nothing about this "
-                    "wallet's relationships -- exchanges fund millions"}
-
-
 def get_wallet_relationships(chain: str, wallet: str) -> dict:
     if not _ready():
         return _no("no durable store")
@@ -172,7 +160,6 @@ def get_wallet_relationships(chain: str, wallet: str) -> dict:
     for r in rows:
         r["evidence"] = engine.decode(r.get("evidence"))
     return {"available": True, "relationships": rows,
-            "clusters": relations.clusters_for(chain, wallet),
             # Repeated at the tool boundary because this is the last place it
             # can be stated before a model starts writing sentences.
             "note": "behavioural association only. Never describe these "
@@ -253,7 +240,6 @@ REGISTRY = {
     "get_positions": get_positions,
     "get_wallet_scores": get_wallet_scores,
     "get_wallet_classification": get_wallet_classification,
-    "get_funding_graph": get_funding_graph,
     "get_wallet_relationships": get_wallet_relationships,
     "get_token_summary": get_token_summary,
     "get_contract_summary": get_contract_summary,

@@ -1103,7 +1103,7 @@ def origin(chain: str, wallet: str) -> dict:
     confidence rather than borrowing the page's.
     """
     addr = norm_address(chain, wallet)
-    w = engine.one("SELECT first_tx_ts, tx_count, tx_count_exact, funder "
+    w = engine.one("SELECT first_tx_ts, tx_count, tx_count_exact "
                    "FROM wallets WHERE chain=? AND address=?",
                    (chain, addr)) or {}
     first_trade = engine.one(
@@ -1116,13 +1116,6 @@ def origin(chain: str, wallet: str) -> dict:
         "SELECT token, symbol, observed_at, alert_type, source "
         "FROM wallet_observations WHERE chain=? AND wallet=? "
         "ORDER BY observed_at ASC LIMIT 1", (chain, addr))
-    funder = engine.one(
-        "SELECT src, usd, ts, is_exchange FROM funding_edges "
-        "WHERE chain=? AND dst=? ORDER BY ts ASC LIMIT 1", (chain, addr))
-    non_cex = engine.one(
-        "SELECT src, usd, ts FROM funding_edges "
-        "WHERE chain=? AND dst=? AND COALESCE(is_exchange,0)=0 "
-        "ORDER BY ts ASC LIMIT 1", (chain, addr))
 
     if not w.get("first_tx_ts") and not first_trade and not first_obs:
         confidence = "UNKNOWN"
@@ -1144,9 +1137,6 @@ def origin(chain: str, wallet: str) -> dict:
         "tx_count_exact": bool(w.get("tx_count_exact")),
         "first_trade": first_trade,
         "first_observation": first_obs,
-        "first_funding": funder,
-        "first_non_exchange_funder": non_cex,
-        "funder": w.get("funder"),
         "note": ("A first-ever claim is only as good as the history behind it. "
                  "PARTIAL means we did not see the beginning."),
     }

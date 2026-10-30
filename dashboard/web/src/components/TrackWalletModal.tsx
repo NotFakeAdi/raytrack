@@ -318,8 +318,7 @@ export function TrackWalletModal({
                         {a.label}
                       </label>
                       {/* A BAR-FREE FOLLOW-UP HAS NO DOLLAR BOX. Price multiples
-                          and tokens moved out fire on what happened, not on a
-                          size; a box there would save a `null` bar the alert
+                          fire on what happened, not on a size; a box there would save a `null` bar the alert
                           path never reads -- a control that changes nothing. */}
                       {key ? (
                         <label className="tw-bar" title={`${a.label}: alert at or over this many dollars`}>
@@ -341,8 +340,6 @@ export function TrackWalletModal({
                   A ticked box alerts on every size unless you type a number:
                   then only at or over it. Unticked never alerts.
                   {v.rules.dust ? ` ${v.rules.dust}` : ""} {v.rules.unpriced}.
-                  {v.alerts.some((a) => a.key === "airdrop" || a.key === "mint") && v.rules.inbound_price
-                    ? ` ${v.rules.inbound_price[0].toUpperCase()}${v.rules.inbound_price.slice(1)}.` : ""}
                   {" "}{v.not_alerted_why}
                 </p>
                 {!ticked.length && (

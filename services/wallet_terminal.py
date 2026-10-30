@@ -44,7 +44,7 @@ ledger_measured = measured_sql()
 SECTIONS = (
     "profile", "discovery", "financials", "performance", "holdings",
     "positions", "outcomes", "tokens", "trades", "activity", "freshie",
-    "dormant", "inflows", "behaviour", "funding", "relationships",
+    "dormant", "behaviour", "relationships",
     "alerts", "coverage", "dna", "behaviour_change",
     "leader_follower", "quality",
 )
@@ -55,8 +55,6 @@ SECTIONS = (
 MAX_OBSERVATIONS = 200
 #: Recent plays the wallet page can show (ten at a time).
 PLAYS_SHOWN = 30
-MAX_TRANSFERS = 400
-MAX_FUNDING = 200
 MAX_ALERTS = 200
 MAX_RELATIONS = 40
 
@@ -224,7 +222,6 @@ def _portfolio_from(chain: str, enrich: dict | None,
         "last_tx_ts": p.get("lastTxTs"),
         "tx_count": p.get("txCount"),
         "tx_count_exact": bool(p.get("txCountExact")),
-        "funder": p.get("funder"),
         "price_error": p.get("priceError"),
         "source": source,
         "complete": complete,
@@ -288,8 +285,7 @@ def _backfill(chain: str, addr: str) -> dict | None:
             # `full_history` reads it: an unread gap is not whole history.
             "unread_gaps": d.get("unread_gaps") or [],
             "tx_seen": st.get("tx_seen"), "trades_new": st.get("trades_new"),
-            "transfers_new": st.get("transfers_new"),
-            "funding_new": st.get("funding_new"), "error": st.get("error"),
+            "error": st.get("error"),
             "tried": d.get("tried"), "why": st.get("why"),
             # Why no read can run NOW (None: one can, or unknown): the page
             # promises a queued read only when it can happen (the QA's M2).
@@ -479,18 +475,6 @@ def _opened_from(chain: str, addr: str, source: str | None) -> dict:
             (chain, addr, f"%{like}%"))
         out["resolved"] = {"context": _observation_row(obs)} if obs else None
     return out
-
-
-# A transfer or a funding counterparty worth less than this is dust: spam
-# airdrops and rent-sized SOL moves. Listed, they buried the transfers that
-# say something ("if it's $5, $10, don't add it"). Counted and dropped from
-# the LISTS; the totals still include them, so no dollar goes missing.
-DUST_USD = 10.0
-
-
-def _is_dust(*values) -> bool:
-    known = [float(v) for v in values if v is not None]
-    return bool(known) and max(known) < DUST_USD
 
 
 @safe({})
@@ -798,7 +782,6 @@ def profile(chain: str, addr: str, book: dict, port: dict) -> dict:
         "portfolio_usd": port.get("usd_total"),
         "portfolio_state": port.get("state"),
         "portfolio_read_at": port.get("read_at"),
-        "funder": row.get("funder") or port.get("funder"),
         "discovery_count": row.get("discovery_count"),
         "unique_tokens": row.get("unique_tokens"),
         "observed_capital": row.get("observed_capital"),
@@ -856,13 +839,6 @@ def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
     ctx = _wq.context_for(chain, addr, prof=prof, port=port)
     ctx["coverage_mode"] = prof.get("coverage_mode")
     ctx["history_complete"] = history_complete(prof)
-    if not book.get("trades") and prof.get("coverage_mode") in (
-            COVERAGE_TRACKED, COVERAGE_BACKFILLED):
-        # Section 26: a wallet that moves tokens and never trades is a DO
-        # NOT FOLLOW (not a trader). Asked only of a page with no trade
-        # under full coverage -- a trader's page pays nothing for it.
-        from services import wallet_cleanup as _wc
-        ctx["non_trader"] = (_wc.non_traders(chain, [addr]) or {}).get(addr)
     got = _wq.assess(book, hz, ctx)
     got["observed_from"] = _observed_from(prof, book)
     got["coverage_mode"] = prof.get("coverage_mode")
@@ -901,18 +877,6 @@ def quality(chain: str, addr: str, book: dict, prof: dict, port: dict,
         got["roster"] = _roster.membership(chain, addr)
     except Exception:                                        # noqa: BLE001
         got["roster"] = None
-    # Every SHARED funder of this wallet with its kind (wallet / airdrop
-    # distributor / exchange / program), fan-out and whether it is counted
-    # (owner, 2026-10-14: "see if it's actually a real wallet or a universal
-    # airdrop wallet, or a potential exchange wallet"). Beside the group,
-    # because a funder the rule refused leaves NO group -- and a link that
-    # was refused is said ("not counted"), never silently gone. {} (no
-    # `rows`) is a failed read; None, the module would not load.
-    try:
-        from services import operators as _ops
-        got["shared_funders"] = _ops.funders_of_wallet(chain, addr)
-    except Exception:                                        # noqa: BLE001
-        got["shared_funders"] = None
     return got
 
 
@@ -978,19 +942,16 @@ def trade_quality_section(chain: str, addr: str, book: dict) -> dict:
     out["measured"] = bool(rows)
     out["reconstruction"] = {
         "trades": totals.get("trades"),
-        "transfers_out": totals.get("transfers_out"),
-        "internal_transfers": totals.get("internal_transfers"),
         "transferred_positions": len(cp.get("transferred") or []),
-        "transfers_read": totals.get("transfers_read"),
         "orphan_exits": cp.get("orphan_exits"),
         "unbacked_proceeds_usd": totals.get("unbacked_proceeds_usd"),
         "positions_without_cost": totals.get("positions_without_cost"),
         "note": ("One trade per (transaction, wallet, token, side): the same "
                  "swap seen by the webhook and by a history read is stored "
-                 "once. A token sent out is not a sale — it takes its share "
-                 "of the cost out of the position, realises nothing and is "
-                 "never graded; one sent to a linked wallet (same operator "
-                 "group) is internal. A sell with no recorded buy before it "
+                 "once. A buy delivered to another wallet is not a sale — "
+                 "it takes its share of the cost out of the position, "
+                 "realises nothing and is never graded. A sell with no "
+                 "recorded buy before it "
                  "has no entry to measure and is not a position; its "
                  "proceeds are never profit."),
     }
@@ -1114,201 +1075,6 @@ def financials(book: dict, port: dict, reported: dict | None,
     return out
 
 
-# ----------------------------------------------------------------- inflows --
-
-@safe({})
-def inflows(chain: str, addr: str, book: dict, limit: int = MAX_TRANSFERS) -> dict:
-    """Airdrops, claims, mints and transfers in -- kept out of trading PnL.
-
-    §13, and the reason it is a section rather than a column: a wallet that was
-    handed a bag and sold it has not made a trading profit, and a page that
-    adds the proceeds to realised P&L ranks a farmer above a trader. The value
-    of a free asset is reported here, on its own, with the sale proceeds that
-    had no cost basis behind them (`unbacked`) beside it.
-
-    Classification is honest about its limits. One transaction handing the same
-    token to several wallets is a distribution and is called `airdrop` with
-    `likely` confidence; a single transfer from an address we know nothing
-    about is `transfer_in` and is NOT called an airdrop, because it might be
-    the wallet's own second address.
-    """
-    rows = engine.query(
-        "SELECT tx_hash, token, from_address, to_address, amount_ui, ts, kind, "
-        "tx_type, source, signer, usd, note, confidence, recipients "
-        "FROM token_transfers WHERE (chain=? AND to_address=?) "
-        "OR (chain=? AND from_address=?) "
-        "ORDER BY ts DESC LIMIT ?", (chain, addr, chain, addr, limit)) or []
-    if not rows:
-        return {"rows": [], "summary": {},
-                "state": "not_measured",
-                "why": ("no token movement is recorded for this wallet. "
-                        "Transfers are read from the Helius webhook, which "
-                        "streams the wallets RayTrack tracks — an untracked "
-                        "wallet has none.")}
-
-    market = ledger.market_map(chain, [r["token"] for r in rows])
-    syms = ledger.symbols(chain, [r["token"] for r in rows])
-    free_value = 0.0
-    free_now = 0.0
-    free_unpriced = 0
-    transferred_in = 0.0
-    out = []
-    dust = 0
-    for r in rows:
-        inbound = r.get("to_address") == addr
-        m = market.get(r["token"]) or {}
-        price = m.get("price_usd") if m.get("usable") else None
-        qty = r.get("amount_ui")
-        now_usd = (qty * price) if (qty and price) else None
-        row = {
-            "ts": r["ts"], "kind": r.get("kind") or "other",
-            "direction": "in" if inbound else "out",
-            "token": r["token"], "symbol": syms.get(r["token"]),
-            "amount": qty,
-            "value_at_event_usd": r.get("usd"),
-            "current_value_usd": now_usd,
-            "price_state": m.get("state") or "not_measured",
-            "counterparty": r.get("from_address") if inbound else r.get("to_address"),
-            "source": r.get("source"), "tx_type": r.get("tx_type"),
-            "tx_hash": r.get("tx_hash"), "signer": r.get("signer"),
-            "why": r.get("note"), "confidence": r.get("confidence"),
-            "recipients": r.get("recipients"),
-        }
-        if _is_dust(row["value_at_event_usd"], row["current_value_usd"]):
-            dust += 1
-        else:
-            out.append(row)
-        if inbound and row["kind"] in ("airdrop", "claim", "mint"):
-            free_value += r.get("usd") or 0.0
-            if now_usd is None:
-                free_unpriced += 1
-            else:
-                free_now += now_usd
-        if inbound and row["kind"] in ("transfer_in", "bridge"):
-            transferred_in += r.get("usd") or 0.0
-
-    unbacked = (book.get("totals") or {}).get("unbacked_proceeds_usd")
-    return {
-        "rows": out,
-        "dust_hidden": dust, "dust_under_usd": DUST_USD,
-        "state": "measured",
-        "summary": {
-            "free_value_received_usd": free_value or None,
-            "free_value_now_usd": free_now or None,
-            "free_unpriced_count": free_unpriced or None,
-            "transferred_in_usd": transferred_in or None,
-            "realised_from_unbacked_usd": unbacked,
-            "free_events": sum(1 for r in out
-                               if r["kind"] in ("airdrop", "claim", "mint")),
-            "transfers_in": sum(1 for r in out if r["direction"] == "in"),
-            "transfers_out": sum(1 for r in out if r["direction"] == "out"),
-        },
-        "note": ("Nothing here is counted as trading capital or as trading "
-                 "profit. Proceeds from selling an asset whose cost was never "
-                 "known are reported as unbacked, not as gain."),
-    }
-
-
-# ----------------------------------------------------------------- funding --
-
-@safe({})
-def funding(chain: str, addr: str) -> dict:
-    """Who paid this wallet and who it paid, aggregated by counterparty.
-
-    An exchange counterparty is marked and never treated as a relationship:
-    Binance funds millions of wallets, and a shared exchange is the one edge
-    this codebase refuses to draw any conclusion from.
-    """
-    rows = engine.query(
-        "SELECT src, dst, asset, amount, usd, tx_hash, ts, confidence, "
-        "is_exchange, kind FROM funding_edges "
-        "WHERE (chain=? AND dst=?) OR (chain=? AND src=?) "
-        "ORDER BY ts DESC LIMIT ?",
-        (chain, addr, chain, addr, MAX_FUNDING)) or []
-    if not rows:
-        return {"rows": [], "counterparties": [], "state": "not_measured",
-                "why": ("no funding edge is recorded. Funding is read from the "
-                        "webhook for tracked wallets; for every other wallet "
-                        "nothing has ever looked.")}
-
-    agg: dict = {}
-    for r in rows:
-        inbound = r["dst"] == addr
-        other = r["src"] if inbound else r["dst"]
-        k = (other, "in" if inbound else "out")
-        a = agg.setdefault(k, {
-            "wallet": other, "direction": "in" if inbound else "out",
-            "transfers": 0, "amount": 0.0, "usd": 0.0, "usd_known": 0,
-            "first_seen": r["ts"], "last_seen": r["ts"],
-            "is_exchange": bool(r.get("is_exchange")),
-            "assets": set(),
-        })
-        a["transfers"] += 1
-        a["amount"] += r.get("amount") or 0.0
-        if r.get("usd") is not None:
-            a["usd"] += r["usd"]
-            a["usd_known"] += 1
-        a["first_seen"] = min(a["first_seen"], r["ts"] or a["first_seen"])
-        a["last_seen"] = max(a["last_seen"], r["ts"] or a["last_seen"])
-        a["assets"].add(r.get("asset") or "?")
-
-    labels = _counterparty_labels(chain, [k[0] for k in agg])
-    # Each FUNDER's kind, from the same decision LINKED WALLETS reads
-    # (`funder_kind.verdicts`: stored first, live where none is): this list
-    # printed only `is_exchange`, so an airdrop distributor read "funded
-    # this wallet" here while LINKED WALLETS said "not counted" (the
-    # funder-rule review). A failed read leaves the kind None, said as such.
-    fkinds: dict = {}
-    try:
-        from intel import funder_kind as _fk
-        fkinds = _fk.verdicts(chain, sorted({o for (o, d) in agg
-                                             if d == "in"})) or {}
-    except Exception:                                        # noqa: BLE001
-        _fk = None
-    parties = []
-    dust_parties = 0
-    for (other, direction), a in agg.items():
-        a["assets"] = sorted(a["assets"])
-        a["usd"] = a["usd"] or None
-        a["usd_partial"] = a["usd_known"] < a["transfers"]
-        a["labels"] = labels.get(other) or []
-        fk = fkinds.get(other) if direction == "in" else None
-        a["funder_kind"] = ({"kind": fk.get("kind"),
-                             "word": _fk.WORDS.get(fk.get("kind")),
-                             "counted": bool(fk.get("counted")),
-                             "fan_out": fk.get("fan_out"),
-                             "why": fk.get("why")} if fk else None)
-        refused = bool(fk) and not a["is_exchange"] and \
-            fk.get("kind") not in (_fk.WALLET, None) and \
-            int(fk.get("fan_out") or 0) >= 2
-        a["relationship"] = ("exchange or bridge — funds at scale, and "
-                             "therefore evidence of nothing about this wallet"
-                             if a["is_exchange"] else
-                             f"funded this wallet — {_fk.WORDS.get(fk['kind'])}"
-                             f" ({fk.get('why')}), so not counted as a "
-                             f"relationship" if refused else
-                             "funded this wallet" if direction == "in"
-                             else "was funded by this wallet")
-        # Dust counterparties (every transfer priced, under $10 in all) are
-        # counted, not listed. One unpriced transfer keeps it listed.
-        if not a["usd_partial"] and _is_dust(a["usd"]):
-            dust_parties += 1
-            continue
-        parties.append(a)
-    parties.sort(key=lambda p: -(p["usd"] or 0))
-
-    first = min(rows, key=lambda r: r["ts"] or 0) if rows else None
-    return {
-        "rows": [r for r in rows if not _is_dust(r.get("usd"))][:50],
-        "counterparties": parties, "state": "measured",
-        "dust_hidden": dust_parties, "dust_under_usd": DUST_USD,
-        "first_funding": (dict(first) if first and first["dst"] == addr else None),
-        "note": ("A shared exchange funder relates millions of wallets. It is "
-                 "marked and excluded from every relationship built below."),
-    }
-
-
-@safe({})
 def _counterparty_labels(chain: str, addrs: list) -> dict:
     uniq = [a for a in dict.fromkeys(addrs) if a][:100]
     if not uniq:
@@ -1381,8 +1147,7 @@ def freshie(chain: str, addr: str, book: dict, prof: dict, disc: dict) -> dict:
     """The evidence behind a FRESH label, rather than the label.
 
     Everything here is a stored fact with its own state: when the wallet was
-    first seen, what funded it, how old it was at its first buy, and what it
-    did next. A wallet whose history could not be read is `unknown`, never
+    first seen, how old it was at its first buy, and what it did next. A wallet whose history could not be read is `unknown`, never
     "new" -- an unreadable wallet looks exactly like a brand new one, and that
     is the single worst way to be wrong about a freshie.
     """
@@ -1392,18 +1157,11 @@ def freshie(chain: str, addr: str, book: dict, prof: dict, disc: dict) -> dict:
                      ((disc.get("latest") or {}).get("labels") or [])}
     is_fresh = any("fresh" in x for x in labels | latest_labels)
 
-    first_funding = engine.one(
-        "SELECT src, asset, amount, usd, ts, is_exchange, tx_hash FROM "
-        "funding_edges WHERE chain=? AND dst=? ORDER BY ts ASC LIMIT 1",
-        (chain, addr))
     # The first BUY. The first event used to stand in for it, which was the
     # same thing while RayTrack only ever recorded buys; a backfilled history
     # starts mid-position, and its first event is as likely to be a sell.
     first_trade = next((e for e in book.get("events") or []
                         if e["side"] == "buy"), None)
-    first_in = engine.one(
-        "SELECT ts, token, kind, amount_ui, from_address FROM token_transfers "
-        "WHERE chain=? AND to_address=? ORDER BY ts ASC LIMIT 1", (chain, addr))
 
     first_tx = prof.get("first_tx_ts")
     first_tx_basis = prof.get("age_basis")
@@ -1416,33 +1174,21 @@ def freshie(chain: str, addr: str, book: dict, prof: dict, disc: dict) -> dict:
         first_tx_basis = ("exact — the history backfill read this wallet's "
                           "whole history")
     first_buy_ts = first_trade["ts"] if first_trade else None
-    gap = (first_buy_ts - first_funding["ts"]
-           if first_buy_ts and first_funding and first_funding.get("ts") else None)
 
     early = [e for e in (book.get("events") or [])[:12]]
     first_book = ((book.get("books") or {}).get(first_trade["token"])
                   if first_trade else None) or {}
     after = [e for e in (book.get("events") or [])
              if first_buy_ts and (e.get("ts") or 0) > first_buy_ts]
-    moved = engine.one(
-        "SELECT COUNT(*) AS n FROM token_transfers WHERE chain=? AND "
-        "(to_address=? OR from_address=?) AND ts>?",
-        (chain, addr, addr, first_buy_ts or 0)) or {}
     return {
         "applies": is_fresh,
-        "state": ("measured" if (first_tx or first_funding or first_trade)
+        "state": ("measured" if (first_tx or first_trade)
                   else "not_measured"),
         "first_observed": prof.get("first_observed"),
         "first_transaction": first_tx,
         "first_transaction_basis": first_tx_basis,
         "wallet_age_at_first_buy": (first_buy_ts - first_tx
                                     if first_buy_ts and first_tx else None),
-        "first_funding": first_funding,
-        "funding_source": (first_funding or {}).get("src") or prof.get("funder"),
-        "funding_is_exchange": bool((first_funding or {}).get("is_exchange")),
-        "first_token_interaction": (
-            {"ts": first_in["ts"], "token": first_in["token"],
-             "kind": first_in.get("kind")} if first_in else None),
         "first_buy": ({"ts": first_buy_ts, "token": first_trade["token"],
                        "symbol": first_trade.get("symbol"),
                        "usd": first_trade["usd"], "qty": first_trade["qty"],
@@ -1457,14 +1203,11 @@ def freshie(chain: str, addr: str, book: dict, prof: dict, disc: dict) -> dict:
         "after_first_buy": {
             "buys": sum(1 for e in after if e["side"] == "buy"),
             "sells": sum(1 for e in after if e["side"] == "sell"),
-            "transfers": moved.get("n") or 0,
         } if first_trade else None,
         "current_holdings": [
             {"token": r["token"], "symbol": r["symbol"],
              "value_usd": r["value_usd"]}
             for r in ledger.holdings(book, limit=5)["rows"]],
-        "funding_to_first_trade_seconds": gap,
-        "initial_capital_usd": (first_funding or {}).get("usd"),
         "current_value_usd": (book.get("totals") or {}).get("value_usd"),
         "subsequent": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
                         "symbol": e.get("symbol"), "usd": e["usd"],
@@ -1506,27 +1249,6 @@ def dormant(chain: str, addr: str, book: dict) -> dict:
 
     before = [e for e in (book.get("events") or [])
               if quiet_from and (e.get("ts") or 0) < quiet_from][-5:]
-    during = engine.query(
-        "SELECT ts, kind, token, amount_ui, usd, from_address, to_address "
-        "FROM token_transfers WHERE chain=? AND (to_address=? OR from_address=?) "
-        "AND ts >= ? AND ts <= ? ORDER BY ts LIMIT 20",
-        (chain, addr, addr, quiet_from or 0, woke or 0)) or []
-    during_funding = engine.query(
-        "SELECT ts, src, dst, asset, amount, usd FROM funding_edges "
-        "WHERE chain=? AND (dst=? OR src=?) AND ts >= ? AND ts <= ? "
-        "ORDER BY ts LIMIT 20", (chain, addr, addr, quiet_from or 0, woke or 0)) or []
-    # THE DIRECTION IS DECIDED HERE, because this is where the wallet is
-    # known. The card compared `row.dst` against a field on the dormancy
-    # object -- which carries no address -- so the comparison was false
-    # for every row and EVERY funding edge during the quiet period
-    # rendered "out to", including the inbound ones, whose counterparty
-    # it then printed as the wallet's own address. A wallet being funded
-    # mid-dormancy and a wallet sending money out mid-dormancy mean
-    # opposite things about whether the silence is real.
-    for f in during_funding:
-        inbound = f.get("dst") == addr
-        f["direction"] = "in" if inbound else "out"
-        f["counterparty"] = f.get("src") if inbound else f.get("dst")
     after = [e for e in (book.get("events") or [])
              if woke and (e.get("ts") or 0) >= woke - 3600][:10]
 
@@ -1550,8 +1272,6 @@ def dormant(chain: str, addr: str, book: dict) -> dict:
                          "mcap": row.get("trigger_mcap")},
         "before": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
                     "symbol": e.get("symbol"), "usd": e["usd"]} for e in before],
-        "during_transfers": during,
-        "during_funding": during_funding,
         "after": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
                    "symbol": e.get("symbol"), "usd": e["usd"],
                    "qty": e["qty"]} for e in after],
@@ -1605,18 +1325,6 @@ def _with_reentry(d: dict, book: dict) -> dict:
 def _timeline(chain: str, addr: str, book: dict, limit: int = 3000) -> list:
     """Every moment this wallet is known to have acted, from stored rows."""
     ts = [int(t["ts"]) for t in book.get("trades") or [] if t.get("ts")]
-    for r in engine.query(
-            "SELECT ts FROM token_transfers WHERE ((chain=? AND to_address=?) "
-            "OR (chain=? AND from_address=?)) "
-            "AND ts IS NOT NULL ORDER BY ts DESC LIMIT ?",
-            (chain, addr, chain, addr, limit)) or []:
-        ts.append(int(r["ts"]))
-    for r in engine.query(
-            "SELECT ts FROM funding_edges "
-            "WHERE ((chain=? AND dst=?) OR (chain=? AND src=?)) "
-            "AND ts IS NOT NULL ORDER BY ts DESC LIMIT ?",
-            (chain, addr, chain, addr, limit)) or []:
-        ts.append(int(r["ts"]))
     return sorted(set(ts))
 
 
@@ -1671,10 +1379,6 @@ def _reconstructed_dormancy(chain: str, addr: str, book: dict) -> dict | None:
     first_buy = next((e for e in after if e["side"] == "buy"), None)
     week = [e for e in after if e["side"] == "buy"
             and (e.get("ts") or 0) <= wake + 7 * 86400]
-    fund = engine.query(
-        "SELECT ts, src, dst, asset, amount, usd FROM funding_edges WHERE "
-        "chain=? AND dst=? AND ts BETWEEN ? AND ? ORDER BY ts LIMIT 5",
-        (chain, addr, wake - 86400, wake + 86400)) or []
     last_trade = before[-1] if before else None
     st = a.get("stats") or {}
     return {
@@ -1701,7 +1405,6 @@ def _reconstructed_dormancy(chain: str, addr: str, book: dict) -> dict | None:
         },
         "reactivation": {
             "ts": wake,
-            "funding": fund,
             "first_action": ({"ts": after[0]["ts"], "side": after[0]["side"],
                               "token": after[0]["token"],
                               "symbol": after[0].get("symbol")}
@@ -1716,8 +1419,6 @@ def _reconstructed_dormancy(chain: str, addr: str, book: dict) -> dict | None:
         },
         "before": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
                     "symbol": e.get("symbol"), "usd": e["usd"]} for e in before],
-        "during_transfers": [],
-        "during_funding": [],
         "after": [{"ts": e["ts"], "side": e["side"], "token": e["token"],
                    "symbol": e.get("symbol"), "usd": e["usd"],
                    "qty": e["qty"]} for e in after],
@@ -1730,15 +1431,7 @@ def _reconstructed_dormancy(chain: str, addr: str, book: dict) -> dict | None:
 
 # ---------------------------------------------------------------- activity --
 
-ACTIVITY_KINDS = ("BUY", "SELL", "TRANSFER", "AIRDROP", "CLAIM", "FUNDING",
-                  "BRIDGE", "STAKE", "LP", "MINT", "ALERT", "SIGHTING",
-                  "STATUS", "OTHER")
-
-_FLOW_TO_KIND = {
-    "airdrop": "AIRDROP", "claim": "CLAIM", "mint": "MINT",
-    "bridge": "BRIDGE", "stake": "STAKE", "lp": "LP", "burn": "OTHER",
-    "transfer_in": "TRANSFER", "transfer_out": "TRANSFER", "other": "OTHER",
-}
+ACTIVITY_KINDS = ("BUY", "SELL", "ALERT", "SIGHTING", "STATUS", "OTHER")
 
 
 @safe({})
@@ -1747,7 +1440,7 @@ def activity(chain: str, addr: str, book: dict, *, kinds=None,
              since: int | None = None) -> dict:
     """Everything that happened, on one clock.
 
-    Merged in Python from four bounded reads rather than a UNION, for the
+    Merged in Python from bounded reads rather than a UNION, for the
     reason `wallet_perf.timeline` gives: the sources have genuinely different
     columns, and padding them to the widest produces rows of nulls nobody can
     read.
@@ -1770,43 +1463,6 @@ def activity(chain: str, addr: str, book: dict, *, kinds=None,
             "tx_hash": (e["trade"] or {}).get("tx_hash"),
             "source": (e["trade"] or {}).get("source"),
             "position_after": e["qty_after"],
-        })
-
-    for r in engine.query(
-            "SELECT ts, token, kind, amount_ui, usd, from_address, to_address, "
-            "tx_hash, source, note FROM token_transfers WHERE chain=? "
-            "AND (to_address=? OR from_address=?) ORDER BY ts DESC LIMIT ?",
-            (chain, addr, addr, MAX_TRANSFERS)) or []:
-        inbound = r.get("to_address") == addr
-        other_tokens.append(r["token"])
-        out.append({
-            "ts": r["ts"], "kind": _FLOW_TO_KIND.get(r.get("kind") or "", "TRANSFER"),
-            "token": r["token"], "symbol": None,
-            "amount": r.get("amount_ui"), "usd": r.get("usd"),
-            "detail": (r.get("note") or
-                       ("received" if inbound else "sent")),
-            "counterparty": r.get("from_address") if inbound else r.get("to_address"),
-            "tx_hash": r.get("tx_hash"), "source": r.get("source"),
-            "direction": "in" if inbound else "out",
-        })
-
-    for r in engine.query(
-            "SELECT ts, src, dst, asset, amount, usd, tx_hash, is_exchange "
-            "FROM funding_edges WHERE (chain=? AND dst=?) "
-            "OR (chain=? AND src=?) "
-            "ORDER BY ts DESC LIMIT ?",
-            (chain, addr, chain, addr, MAX_FUNDING)) or []:
-        inbound = r["dst"] == addr
-        out.append({
-            "ts": r["ts"], "kind": "FUNDING",
-            "token": None, "symbol": r.get("asset"),
-            "amount": r.get("amount"), "usd": r.get("usd"),
-            "detail": ("funded by " if inbound else "sent to ") +
-                      (r["src"] if inbound else r["dst"])[:8],
-            "counterparty": r["src"] if inbound else r["dst"],
-            "tx_hash": r.get("tx_hash"),
-            "direction": "in" if inbound else "out",
-            "is_exchange": bool(r.get("is_exchange")),
         })
 
     for r in engine.query(
@@ -1902,12 +1558,6 @@ def coverage(chain: str, addr: str, book: dict, port: dict, mode: str) -> dict:
     txs = engine.one(
         "SELECT COUNT(*) AS n, MAX(ts) AS last FROM transactions "
         "WHERE chain=? AND signer=?", (chain, addr)) or {}
-    transfers = engine.one(
-        "SELECT COUNT(*) AS n FROM token_transfers WHERE chain=? "
-        "AND (to_address=? OR from_address=?)", (chain, addr, addr)) or {}
-    edges = engine.one(
-        "SELECT COUNT(*) AS n FROM funding_edges WHERE chain=? "
-        "AND (dst=? OR src=?)", (chain, addr, addr)) or {}
     obs = engine.one(
         "SELECT COUNT(*) AS n, MIN(observed_at) AS first, "
         "MAX(observed_at) AS last FROM wallet_observations "
@@ -1972,21 +1622,6 @@ def coverage(chain: str, addr: str, book: dict, port: dict, mode: str) -> dict:
                        f"the freshest reading is {min(ages)}s old; "
                        f"{sum(1 for m in market.values() if m.get('usable'))} "
                        f"of {len(market)} tokens can be valued"),
-        },
-        "transfers": {
-            "state": state(transfers.get("n")),
-            "value": transfers.get("n") or 0,
-            "detail": (f"{transfers.get('n')} token movements recorded"
-                       if transfers.get("n") else
-                       "no transfer recorded — airdrops and transfers are read "
-                       "from the webhook, for tracked wallets"),
-        },
-        "funding": {
-            "state": state(edges.get("n")),
-            "value": edges.get("n") or 0,
-            "detail": (f"{edges.get('n')} funding edges"
-                       if edges.get("n") else
-                       "no funding edge recorded for this wallet"),
         },
         "portfolio": {
             "state": ("not_measured" if port.get("state") == "not_measured"
@@ -2210,9 +1845,6 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     if "dormant" in want:
         out["dormant"] = _with_reentry(dormant(chain, addr, book), book)
     lap("freshie_dormant")
-    if "inflows" in want:
-        out["inflows"] = inflows(chain, addr, book)
-        lap("inflows")
     if "behaviour" in want:
         out["behaviour"] = ledger.behaviour(book)
     # Parts 24/25: how it trades, and whether it just stopped trading like
@@ -2231,9 +1863,6 @@ def intelligence(chain: str, wallet: str, *, source: str | None = None,
     if "quality" in want:
         out["quality"] = quality(chain, addr, book, prof, port, hz=hz)
         lap("quality")
-    if "funding" in want:
-        out["funding"] = funding(chain, addr)
-        lap("funding")
     if "relationships" in want:
         out["relationships"] = relationships(chain, addr, book)
         lap("relationships")

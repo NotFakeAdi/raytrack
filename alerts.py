@@ -154,7 +154,7 @@ ALERT_CAP = 3700
 
 #: Cards that continue a position a room was told about: they REPLY to that
 #: room's card for the wallet and token (`tracked_alerts.anchor`).
-REPLY_ALWAYS = ("sell", "trim", "take_profit", "exit", "transfer_out")
+REPLY_ALWAYS = ("sell", "trim", "take_profit", "exit")
 #: Buys that add to a position: a reply only when the room already has an
 #: ENTRY card for it -- a first buy starts the thread.
 REPLY_IF_ENTRY = ("add", "dca", "large_change")
@@ -300,7 +300,7 @@ async def deliver(client: httpx.AsyncClient, text: str, mint: str,
 
     `card_kind` is the tracked_alerts kind -- a string, or `f(fired)` for a
     buy whose kind depends on what fired for THIS room (add / dca / ...).
-    A sell, trim, take profit, exit or transfer REPLIES to the room's card
+    A sell, trim, take profit or exit REPLIES to the room's card
     for this wallet and token; an add / DCA / large-change buy replies when
     the room already has an entry card for it. `members` are the wallets a
     crowd card is about: one row each, the same message id, so each
@@ -960,21 +960,6 @@ def _holding_bigger(held_after, qty, ledger_before) -> bool:
         return False
 
 
-def _late_words(at, verb: str) -> str | None:
-    """"received 2h ago" for a v3 card built LATE_AFTER_S or more after the
-    event (`at`, chain time) -- a meta-line bit; None for a live card. Kept
-    for the airdrop / mint card (`received_card`, still v3) when the trade
-    cards moved to `_late_line`: the merge dropped it and that card raised
-    NameError, so no airdrop or mint card could be sent."""
-    if not at:
-        return None
-    try:
-        age = time.time() - int(at)
-    except (TypeError, ValueError):
-        return None
-    return f"{verb} {kit.dur(age)} ago" if age >= LATE_AFTER_S else None
-
-
 def _late_line(at) -> str | None:
     """`<i>⏱ 5h 53m late</i>` for a card built LATE_AFTER_S or more after
     its event (`at`, chain time); None for a live card."""
@@ -1117,7 +1102,7 @@ def _buy_market(tok: dict, price, ch: dict, *, context=(),
 #   detailed  $1k-4,999, or a DORMANT wallet at any size: + a "Wallet" box
 #             (at most 5 rows, each only when KNOWN) and ONE 🧭 verdict line
 #   full      $5k+: + the token's age and 24h volume on 📊 and a "Signals"
-#             box (its first funder, early-buyer record, stored worth)
+#             box (early-buyer record, stored worth)
 #
 # `cardkit.size_tier` is the one decider (via `buy_tier`); the extra facts
 # are `services/alert_brief`'s stored, indexed, LIMITed reads, taken ONCE a
@@ -1388,28 +1373,13 @@ def _calls_row(brief: dict | None) -> str | None:
     return _drow("Calls", kit.esc(lead), *[kit.esc(t) for t in tails])
 
 
-_FUNDER_WORDS = {"EXCHANGE": "an exchange", "PROGRAM": "a program",
-                 "DISTRIBUTOR": "a distributor", "CROWD": "a mass funder",
-                 "WALLET": "a wallet"}
-
-
 def _signal_rows(brief: dict | None) -> list:
     """A full-tier card's Signals box, each row only when STORED:
-    `Funded {first funder} · an exchange · 40d ago` (the first funding
-    edge on record and its funder's STORED kind -- never classified here;
-    no kind on record is no kind word), `Early buyer in 2 winners`
+    `Early buyer in 2 winners`
     (excavated `winner_buyers`), `Worth $84k · 3d ago` (the wallet's worth
     as its own watch alert stored it, "at least" when that was a floor)."""
     b = brief or {}
     rows = []
-    f = b.get("funder")
-    if f and f.get("address"):
-        when = _gap_words(int(b["at"]) - int(f["ts"])) \
-            if f.get("ts") and b.get("at") and b["at"] > f["ts"] else None
-        rows.append(_drow("Funded",
-                          kit.wallet_link("solana", f["address"]),
-                          _FUNDER_WORDS.get(f.get("kind") or ""),
-                          f"{when} ago" if when else None))
     n = int(b.get("early_winners") or 0)
     if n > 0:
         rows.append(_drow("Early", f"buyer in {n} winner{'' if n == 1 else 's'}"))
@@ -1869,89 +1839,6 @@ def sell_card(wallet: str, tok: dict, sol: float, usd, qty: float,
         late_html=_late_line(ch.get("at")), cap=ALERT_CAP, name="sell_card")
 
 
-def _destination_words(counterparty) -> str | None:
-    """Where the tokens went, as the sentence says it -- named only from
-    evidence: a known exchange (likely a cash-out), the address's ONE
-    nickname, else its short form linked to its page. None when the
-    transfer named no counterparty. Reported: "...or transferred or
-    anything like that"."""
-    if not counterparty:
-        return None
-    try:
-        from audit import known_services as _ks
-        service = _ks.is_service("solana", counterparty)
-    except Exception:                                        # noqa: BLE001
-        service = False
-    if service:
-        return "a known exchange, likely a cash-out"
-    cnick = nickname(counterparty)
-    return (kit.esc(kit.clip(cnick, 18)) if cnick
-            else kit.wallet_link("solana", counterparty))
-
-
-def transfer_card(wallet: str, tok: dict, qty: float, share: float,
-                  counterparty: str | None, *, price: dict | None = None,
-                  sig: str | None = None, opened_ts: int | None = None,
-                  cost_out: float | None = None, at: int | None = None,
-                  verdict: dict | None | bool = False,
-                  cost_unread: bool = False, cost_partial: bool = False) -> str:
-    """📤 MOVED OUT: a tracked wallet sent a token it holds to another
-    address -- a position update, a reply to the room's entry card when it
-    has one (`alerts.deliver`). The ONE renderer for the live transfer
-    feed and the position catch-up. As the owner's reference reads:
-
-        📤 MOVED OUT 40% · $BOCCA
-        👤 UncleWhale · inconsistent
-
-        UncleWhale sent 4M $BOCCA to 9xQeWv…VFin
-        ✊ Kept 60% · not a sale, no proceeds · held 6h
-        📊 Cost $440 · ≈$1.1k now, not proceeds
-
-    NOT a sale: no proceeds, nothing realised. `share` is the QUANTITY
-    share of the bag it moved (the caller skips the card when that cannot
-    be known); the whole bag is "Moved its whole bag" -- the ledger's, so
-    never "kept nothing" on an unread balance. `cost_out` is what the
-    moved part COST in the ledger's bag; a dollar value only from a STORED
-    price (`price` = the latest snapshot row), with its age, said to be
-    not proceeds. `cost_unread`: the bag before had a cost and the bag
-    after could not be read -- "not read just now", never "not on record".
-    `cost_partial`: the chain held more than the ledger's bag, so the
-    moved part's cost is "partly not on record", never the ledger bag's.
-    `at` is when the transfer happened: "held" runs to it, and a card 10+
-    minutes late says so."""
-    mint = tok.get("mint") or ""
-    sym = tok.get("symbol")
-    v = stored_verdict(wallet) if verdict is False else verdict
-    dest = _destination_words(counterparty)
-    sentence = (f"{_trade_name(wallet)} sent {kit.qty(qty, sym)} to {dest}"
-                if dest else f"{_trade_name(wallet)} sent {kit.qty(qty, sym)} "
-                             "out")
-    held_for = _held_words(opened_ts, at)
-    kept = ("✊ Moved its whole bag" if share >= 0.999
-            else f"✊ Kept {_kept_pct(share)}")
-    kept = kit.with_tails(kept, "not a sale, no proceeds",
-                          f"held {held_for}" if held_for else None)
-    cost = None
-    phrases = _value_words(price, qty)
-    if cost_out or phrases or cost_unread or cost_partial:
-        cost = ("📊 Cost " + (_r_money(cost_out) if cost_out else
-                             "<i>not read just now</i>" if cost_unread
-                             else "<i>partly not on record</i>" if cost_partial
-                             else "<i>not on record</i>"))
-        cost = next((f"{cost} · {p}" for p in phrases
-                     if kit.width(f"{cost} · {p}") <= kit.TRADE_LINE_MAX),
-                    cost)
-    return kit.trade_card(
-        kit.trade_head("moved", "MOVED OUT", _sold_pct(share),
-                       chain="solana", mint=mint, symbol=sym),
-        _trade_who(wallet, v), [sentence, kept, cost],
-        links_html=kit.trade_links("solana", mint, sym, sig,
-                                   dashboard=dashboard_url(wallet=wallet)),
-        # The mover's full address, tap to copy (owner, 2026-10-21).
-        mint=mint, wallet=wallet,
-        late_html=_late_line(at), cap=ALERT_CAP, name="transfer_card")
-
-
 def trade_record(tok: dict, sig: str | None, usd, qty, venue: str | None,
                  sol, held, change: dict | None, via: str | None = None) -> dict:
     """The measured fields a tracked trade card's `tracked_alerts` rows
@@ -2021,211 +1908,6 @@ def sell_cooldown(recips: list, wallet: str, mint: str, change: dict,
     return [r for r in recips if int(r["deliver_to"]) not in recent]
 
 
-#: Why a MOVED OUT update was not built, in the record (`transfer_skip`).
-TRANSFER_DUST = (f"moved under {trackprefs.TRANSFER_MIN_SHARE:.0%} of the "
-                 "bag")
-TRANSFER_UNKNOWN = ("the share of the bag it moved could not be known "
-                    "(balance unread, and not the whole bag)")
-
-
-async def deliver_transfer(client, *, wallet: str, mint: str, sig: str,
-                           qty: float, share: float, before: dict | None,
-                           after: dict | None, held, counterparty,
-                           recips: list, recheck=None,
-                           via: str | None = None,
-                           until: int | None = None,
-                           at: int | None = None) -> list:
-    """ONE delivery of a MOVED OUT position update: the live transfer feed
-    (`app._transfer_out`) and the position catch-up both end here, under
-    one event id -- `transfer_out:{sig}:{wallet}:{mint}` -- so the two can
-    never both send it.
-
-    Sized for a room without this position's entry card by
-    `trackprefs.position_size`: the larger of what the moved part COST in
-    the ledger's bag and its value at the last STORED price (none read
-    here). A room with the entry card gets it as a reply, unheld by a bar
-    (owner, 2026-10-10)."""
-    tok = await enrich.token(client, mint)
-    price = None
-    try:
-        from data import repo as _repo
-        price = (_repo.latest_snapshots([("solana", mint)]) or {}).get(
-            ("solana", mint))
-    except Exception:                                        # noqa: BLE001
-        price = None
-    b_cost = float((before or {}).get("cost_usd") or 0.0)
-    a_cost = float((after or {}).get("cost_usd") or 0.0) if after else None
-    cost_out = (round(b_cost - a_cost, 2)
-                if a_cost is not None and b_cost - a_cost > 0 else None)
-    # No bag after a bag WITH a cost: on the live path that is this
-    # transfer's row missing from `token_transfers` (the wrapped write
-    # failed) -- a failed read, never "Cost not on record".
-    cost_unread = after is None and b_cost > 0
-    # The chain held MORE before the move than the ledger's bag (tokens from
-    # before tracking): the ledger's cost out is its own bag's, not the
-    # moved part's -- "Kept 60% · Cost $440" was the WHOLE ledger bag's
-    # cost beside a share of a bigger holding (review of the 2026-10-20
-    # accuracy branch). Said as partly not on record; the bar still sizes
-    # by the ledger's figure (`position_size`), which is what left its bag.
-    cost_partial = bool(cost_out) and _holding_bigger(
-        held, qty, (before or {}).get("qty"))
-    p = (price or {}).get("price_usd")
-    value = float(p) * float(qty) if p else None
-    since = (before or {}).get("opened_ts")
-    text = transfer_card(wallet, tok, qty, share, counterparty, price=price,
-                         sig=sig, opened_ts=since,
-                         cost_out=None if cost_partial else cost_out, at=at,
-                         cost_unread=cost_unread, cost_partial=cost_partial)
-    detail = {"share": round(share, 4), "counterparty": counterparty,
-              "held_after": held,
-              "cost_out": None if cost_partial else cost_out,
-              "value_usd": round(value, 2) if value is not None else None}
-    if cost_unread:
-        detail["cost_unread"] = True
-    if cost_partial:
-        detail["cost_partial"] = True
-        detail["ledger_cost_out"] = cost_out
-    if via:
-        detail["via"] = via
-    return await deliver(
-        client, text, mint, recips,
-        event_id=f"transfer_out:{sig}:{wallet}:{mint}", kind="transfer_out",
-        wallet=wallet, recheck=recheck,
-        signals={"transfer_out": {"usd": trackprefs.position_size(
-            value, cost_out), "sol": 0.0, "note": None, "share": share}},
-        card_kind="transfer_out", since=since, until=until,
-        record={"symbol": tok.get("symbol") or None, "tx_hash": sig,
-                "qty": qty, "detail": detail})
-
-
-# --------------------------------------------- a token ARRIVING (inbound) --
-#
-# The owner's Track list asks for "token mints ... airdrops" wherever the
-# data exists, and the tracked wallets' own webhook (every transaction type)
-# classifies both (`flows.read`). An inbound token has no trade behind it,
-# so the only honest size is a value: the last STORED price, under 24h old,
-# never a provider call -- a scam airdrop to every active wallet must cost
-# nothing to ignore -- and always "not proceeds".
-
-def inbound_price(mint: str) -> dict | None:
-    """The newest STORED snapshot of `mint`, when it is no older than
-    `wallet_ledger.PRICE_USABLE` (24h, the one rule for "usable"); else
-    None -- unpriced, never $0. One indexed read; no provider is called."""
-    try:
-        from data import repo as _repo
-        from services import wallet_ledger as _wl
-        row = (_repo.latest_snapshots([("solana", mint)]) or {}).get(
-            ("solana", mint))
-    except Exception:                                        # noqa: BLE001
-        return None
-    if not row or not row.get("price_usd"):
-        return None
-    try:
-        age = time.time() - int(row.get("ts") or 0)
-    except (TypeError, ValueError):
-        return None
-    if not row.get("ts") or age > _wl.PRICE_USABLE:
-        return None
-    return row
-
-
-def _inbound_why(kind: str, recipients) -> str:
-    """The reason line of a received card. An airdrop is LIKELY (one
-    transaction handing the token to several wallets is the only evidence
-    the payload carries -- `flows.AIRDROP_RECIPIENTS`); a mint is what
-    Helius typed the transaction as."""
-    if kind == "mint":
-        return kit.why("reason", "Minted to this wallet · not a trade")
-    n = int(recipients or 0)
-    return kit.why("reason", f"Likely an airdrop · {n} wallets in one tx"
-                   if n > 1 else "Likely an airdrop · not a trade")
-
-
-def received_card(wallet: str, tok: dict, qty: float, kind: str,
-                  counterparty: str | None, *, price: dict | None,
-                  recipients: int | None = None, sig: str | None = None,
-                  at: int | None = None,
-                  verdict: dict | None | bool = False) -> str:
-    """🪂 AIRDROP / ✨ MINTED, CARD SYSTEM v3: a token arrived at a tracked
-    wallet with no trade behind it. A standalone first card (it carries the
-    room's Track button), never a reply.
-
-    Line 1 is its value at `price` -- the stored snapshot `inbound_price`
-    read -- "≈", and the Worth row says how old that price is and that it
-    is not proceeds: nothing was sold, nothing realised. The sender is named
-    only from evidence: its one nickname, else its short address linked.
-    `at` is when it arrived (a late card says so in its meta). `verdict` is
-    `stored_verdict(wallet)`, read here when left out."""
-    mint = tok.get("mint") or ""
-    sym = tok.get("symbol")
-    v = stored_verdict(wallet) if verdict is False else verdict
-    p = (price or {}).get("price_usd")
-    value = float(p) * float(qty or 0) if p else None
-    worth = None
-    if value is not None:
-        ts = (price or {}).get("ts")
-        age = max(0.0, time.time() - int(ts)) if ts else None
-        when = ("now" if age is not None and age < LATE_AFTER_S
-                else f"on a {(kit.dur(age) or '').split(' ')[0]}-old price"
-                if age is not None else "at the last stored price")
-        worth = kit.row("Worth", f"≈{_r_money(value)}", "not proceeds",
-                        qualifier=when)
-    sender = None
-    if counterparty:
-        cnick = nickname(counterparty)
-        sender = kit.row("From", kit.esc(kit.clip(cnick, 18)) if cnick
-                         else kit.wallet_link("solana", counterparty))
-    return kit.card(
-        kit.head(kind, f"≈{_r_money(value)}" if value is not None else None,
-                 chain="solana", mint=mint, symbol=sym),
-        top=[_tracked_who(wallet, v, entry=False),
-             _inbound_why(kind, recipients)],
-        panel_html=kit.panel(kit.row("Got", kit.qty(qty, sym)), worth, sender),
-        # The receiving wallet's full address, tap to copy, like every
-        # tracked trade card's foot (owner, 2026-10-21: "Cant even copy
-        # buyers address but only meme ca"; review: this card was missed).
-        foot=[kit.ca(mint), kit.wallet_line(wallet),
-              kit.meta(chain="solana", tx=sig,
-                       dashboard=dashboard_url(wallet=wallet),
-                       bits=[_late_words(at, "received")])],
-        budget=kit.ALERT, cap=ALERT_CAP, name="received_card")
-
-
-async def deliver_received(client, *, kind: str, wallet: str, mint: str,
-                           sig: str, qty: float, price: dict | None,
-                           counterparty, recipients: int | None,
-                           recips: list, recheck=None,
-                           at: int | None = None) -> list:
-    """ONE delivery of an airdrop / mint card (`app._received`), under
-    `{kind}:{sig}:{wallet}:{mint}`. Sized by its stored-price value against
-    each room's bar for the kind (`trackprefs.significant`): a room that
-    did not tick it, or whose bar it misses, is SUPPRESSED with why. The
-    caller has already established that some room fires, so `enrich.token`
-    -- for the symbol only; the value is the stored price's -- is never
-    called for an airdrop nobody will see.
-
-    `usd` on the record stays None: a value is not a trade amount, and the
-    Tracked Alerts page reads `detail.value_usd` for it ("≈$X value")."""
-    tok = await enrich.token(client, mint)
-    p = (price or {}).get("price_usd")
-    value = float(p) * float(qty) if p else None
-    text = received_card(wallet, {**(tok or {}), "mint": mint}, qty, kind,
-                         counterparty, price=price, recipients=recipients,
-                         sig=sig, at=at)
-    detail = {"value_usd": round(value, 2) if value is not None else None,
-              "price_ts": (price or {}).get("ts"),
-              "basis": "stored price, not proceeds",
-              "counterparty": counterparty, "recipients": recipients}
-    return await deliver(
-        client, text, mint, recips,
-        event_id=f"{kind}:{sig}:{wallet}:{mint}", kind=kind, wallet=wallet,
-        recheck=recheck,
-        signals={kind: {"usd": value, "sol": 0.0, "note": None}},
-        card_kind=kind,
-        record={"symbol": (tok or {}).get("symbol") or None, "tx_hash": sig,
-                "qty": qty, "usd": None, "detail": detail})
-
-
 #: The alert kinds that are about SEVERAL tracked wallets at once
 #: (`services/confluence`). `deliver` adds no room to their meta line: the
 #: members are named on their own rows.
@@ -2246,9 +1928,9 @@ def _crowd_who(a: str, names: dict | None) -> str:
 
 
 def _crowd_linked(conf: dict) -> str | None:
-    """The 🔗 line when members are linked by funding: how many, in the
-    stored evidence's words ("share a funder" is a stored fact, "one
-    person" would be an accusation the evidence cannot carry), and that a
+    """The 🔗 line when members are linked: how many, in the stored
+    evidence's words ("same deployer" is a stored fact, "one person"
+    would be an accusation the evidence cannot carry), and that a
     linked group counts once. The evidence's limit rides in the meta line
     (`LINKED_LIMIT`)."""
     groups = conf.get("linked_groups") or []
@@ -2261,7 +1943,7 @@ def _crowd_linked(conf: dict) -> str | None:
     return kit.why("linked", f"{kit.esc(text)} · counted once")
 
 
-#: The limit of a funding link's evidence (`operators.NOTE`: "Probably one
+#: The limit of a link's evidence (`operators.NOTE`: "Probably one
 #: operator ... Not proof of common ownership"), printed with the link every
 #: time -- in the meta line, which may wrap, so the 🔗 line stays one line.
 LINKED_LIMIT = "links are not proof of common ownership"
@@ -2343,7 +2025,7 @@ def confluence_card(conf: dict, tok: dict, names: dict | None = None,
     Line 1 the side, the combined USD and the token; then how many tracked
     wallets inside the window the trades actually span (never the
     configured window passed off as it), how many are independent when
-    funding links some, and the MC; the 🔗 line when they are linked (each
+    stored links join some, and the MC; the 🔗 line when they are linked (each
     linked group counts once). Then ONE quote listing the members --
     `cardkit.ENTRIES` of them, the rest counted -- each its name linked,
     its USD ("at least" when some of its trades were unpriced), a

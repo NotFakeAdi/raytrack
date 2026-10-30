@@ -186,18 +186,9 @@ def _build_base(chain: str, addr: str, key: tuple) -> dict:
     got = WL.load(chain, addr)
     trades = got.get("trades") or []
     books: dict = {}
-    transfers_read = True
     if trades:
-        sent_all = WL.transfers_out(chain, [addr])
-        transfers_read = sent_all is not None
-        # The ledger's own shaping: a transfer that IS a recorded trade is
-        # the trade, and a token never bought makes no position.
-        sent = WL._transfer_rows(chain, addr, (sent_all or {}).get(addr) or [],
-                                 trades)
         by_token: dict = {}
         for t in trades:
-            by_token.setdefault(t["token"], []).append(t)
-        for t in sent:
             by_token.setdefault(t["token"], []).append(t)
         for token, rows in by_token.items():
             events = P.replay(rows, chain=chain, wallet=addr, token=token,
@@ -221,8 +212,7 @@ def _build_base(chain: str, addr: str, key: tuple) -> dict:
             "books": books, "market": market, "symbols": syms,
             "trades": len(trades), "truncated": bool(got.get("truncated")),
             "truncated_after_ts": got.get("truncated_after_ts"),
-            "first_ts": trades[0]["ts"] if trades else None,
-            "transfers_read": transfers_read}
+            "first_ts": trades[0]["ts"] if trades else None}
     _STATE["base_builds"] += 1
     _put(_BASE, key, (time.time(), base), BASE_MAX, ttl=BASE_TTL)
     return base
@@ -666,8 +656,6 @@ def _lines(stake: float, gaps: dict, unvalued: list, floor_cost: float,
                    f"crumbs after the follower had already sold out")
     if never_entered:
         out.append(f"{_n(never_entered, 'token')} never entered (no priced buy)")
-    if not base.get("transfers_read", True):
-        out.append("transfers out could not be read, so none were weighed")
     hist = (f"Over the {base['trades']:,} trades RayTrack recorded"
             + (" (the newest past the read limit are not in it)"
                if base.get("truncated") else "") + ".")

@@ -248,10 +248,7 @@ def _strict() -> bool:
 ICON: dict[str, str] = {
     # trading (ALERT)
     "buy": "🟢", "add": "➕", "sell": "🔴", "trim": "✂️",
-    "take_profit": "💰", "exit": "🚪", "transfer_out": "📤",
-    # A token ARRIVING at a tracked wallet (`alerts.received_card`). Not 🪙:
-    # that is a retired emoji (card_fixtures F4).
-    "airdrop": "🪂", "mint": "✨",
+    "take_profit": "💰", "exit": "🚪",
     "multiple": "🚀", "followup": "⏱", "followup_tracked": "⏱",
     "volume": "📊", "coordinated": "🕸",
     # digests
@@ -276,7 +273,6 @@ ICON: dict[str, str] = {
 TAGS: dict[str, str] = {
     "buy": "BUY", "add": "ADD", "sell": "SELL", "trim": "TRIM",
     "take_profit": "TAKE PROFIT", "exit": "FULL EXIT",
-    "transfer_out": "MOVED OUT", "airdrop": "AIRDROP", "mint": "MINTED",
     "multiple": "SINCE BUY",
     "volume": "VOLUME", "coordinated": "COORDINATED",
     "confluence": "CONFLUENCE", "distribution": "DISTRIBUTION",
@@ -315,10 +311,9 @@ MARKER = {"buy": "🟢", "add": "➕", "sell": "🔴", "exit": "🚪",
 LABELS: frozenset[str] = frozenset({
     "MC", "Liq", "Worth", "Holds", "Kept", "Buys", "Record", "Got", "Sold",
     "Sent", "Cost", "Realised", "Held", "Token", "Peak", "Followed",
-    "Volume", "Buyers", "Funded", "Basis", "Not known", "Last block",
+    "Volume", "Buyers", "Basis", "Not known", "Last block",
     "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry",
     "FDV",
-    "From",     # who sent a received token (alerts.received_card)
     # The size-tiered cards' section rows (owner, 2026-10-21): the wallet's
     # record, form, roster place, activity, its calls; the signals.
     "Form", "Roster", "Activity", "Calls", "Age", "Silent", "Linked",

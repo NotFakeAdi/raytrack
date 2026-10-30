@@ -97,11 +97,8 @@ MAX_ACTIVE_PER_CHAT = 25
 # `needs` says which tier the event is in and is what the cost model is built
 # from -- "market" is the only value that can cause a provider call.
 #
-# The brief also asked for a `transfer` checkbox. It is deliberately NOT here:
-# `token_transfers` has no writer -- `data/repo.record_transfer` exists and
-# nothing calls it -- so the box would be a control that can never fire, which
-# is the "never print a claim the data does not support" rule wearing a
-# different hat. It goes back in the moment something feeds that table.
+# There is no `transfer` checkbox: RayTrack records no token transfers, so
+# the box would be a control that can never fire.
 WALLET_EVENTS: dict[str, dict] = {
     "whale_buy":    {"label": "Whale buy",        "needs": "rows"},
     "dormant":      {"label": "Dormant / re-entry", "needs": "rows",

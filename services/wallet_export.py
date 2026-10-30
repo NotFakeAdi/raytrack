@@ -927,8 +927,6 @@ def wallet_txt(bundle: dict) -> str:
                  f"{_money(ft.get('usd'))} on {_day(ft.get('ts'))}")
     else:
         L.append("First trade:      unknown - no trade recorded")
-    fn = origin.get("first_non_exchange_funder") or {}
-    L.append(f"First non-CEX funder: {fn.get('src') or 'unknown'}")
     L.append("")
 
     L += ["PERFORMANCE BY WINDOW", "-" * 40,

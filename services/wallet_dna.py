@@ -5,8 +5,8 @@ Descriptive only (Parts 24 and 25). There is no score here and nothing is
 combined into one: each fingerprint line is a measured fact with its sample,
 and a line the data cannot support says so instead of printing a guess.
 
-Everything is read from rows the bot already wrote -- `trades`, `positions`,
-`funding_edges` -- so opening a wallet costs no provider call. The ledger's
+Everything is read from rows the bot already wrote -- `trades` and
+`positions` -- so opening a wallet costs no provider call. The ledger's
 own P&L lives in wallet_ledger; nothing here computes money beyond sizes.
 
 Behaviour change compares the wallet's latest activity against ITS OWN
@@ -76,9 +76,6 @@ def dna(chain: str, wallet: str) -> dict:
     now = int(time.time())
     recent7 = sum(1 for t in trades if t["ts"] >= now - 7 * DAY)
     recent30 = sum(1 for t in trades if t["ts"] >= now - 30 * DAY)
-    fund = engine.query(
-        "SELECT src, usd, ts, is_exchange FROM funding_edges WHERE chain=? AND "
-        "dst=? ORDER BY ts", (chain, addr)) or []
 
     # Entry market cap, position size, hold time and exits are NOT here: the
     # ledger's own behaviour section (wallet_ledger.behaviour) already
@@ -97,9 +94,6 @@ def dna(chain: str, wallet: str) -> dict:
                                "nothing open with a known cost"),
         "chains": [{"chain": c["chain"], "trades": c["n"]} for c in chains],
         "recent": {"trades_7d": recent7, "trades_30d": recent30},
-        "funding": {"edges": len(fund),
-                    "from_exchange": sum(1 for f in fund if f.get("is_exchange")),
-                    "first": fund[0] if fund else None},
         # Kept as an explicit "insufficient" line rather than dropped: the
         # page has a slot for it, and a blank slot reads as "this wallet
         # used no launchpad" when the truth is RayTrack records none.

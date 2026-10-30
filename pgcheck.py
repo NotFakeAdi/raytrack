@@ -55,8 +55,6 @@ W2 = "PgWa11etB" + "b" * 35          # its privately funded sibling
 W3 = "PgWa11etC" + "c" * 35          # a losing trader
 TOK = "PgT0ken" + "t" * 37
 TOK2 = "PgT0kenB" + "u" * 36
-FUNDER = "Pg1Funder" + "f" * 35
-BINANCE = "5tzFkiKscXHK5ZXCGbXZxdw7gTjjD1mBwuoFbhUvuAi9"
 
 
 def _guard_sockets() -> None:
@@ -114,18 +112,6 @@ def build_fixture(now: int) -> dict:
                                 wallet=w, token=TOK, side="buy", qty=50.0,
                                 usd=900.0, price_usd=18.0, ts=now - 3600,
                                 source="pgcheck"))
-
-    # Funding: a private funder of two (an operator group), an exchange.
-    repo.record_funding("solana", {"src": FUNDER, "dst": W1, "sig": "pg1",
-                                   "ts": now - 90 * day, "usd": 100})
-    repo.record_funding("solana", {"src": FUNDER, "dst": W2, "sig": "pg2",
-                                   "ts": now - 90 * day, "usd": 100})
-    repo.record_funding("solana", {"src": BINANCE, "dst": W3, "sig": "pg3",
-                                   "ts": now - 90 * day, "usd": 100})
-    repo.record_flow("solana", {"token": TOK, "sig": "pgflow", "wallet": W1,
-                                "direction": "in", "counterparty": W2,
-                                "qty": 5.0, "ts": now - day,
-                                "kind": "transfer_in", "source": "pgcheck"})
 
     # An alert, its wallets, an outcome, and the sightings it writes.
     ev = repo.record_watch_event("solana", TOK, W1, "whale",
@@ -249,11 +235,10 @@ def chain_repair_fixture(now: int) -> None:
 def exercise(now: int) -> dict:
     """Drive every path whose SQL this script exists to check: the fixture
     writers, the derivation passes, and every GET on every admin router."""
-    from data import cursors, engine as dbe, repo, retention
+    from data import cursors, engine as dbe, retention
 
     out = {"routes": 0, "route_errors": [], "route_status": {}}
     ids = build_fixture(now)
-    repo.reconcile_funding_flags(0, 500)
 
     # The follow-up sweep over the fixture's alert after a top-up card
     # about the same wallet (the $Dacity "ADDED" fix, 2026-10-21): the
@@ -275,13 +260,9 @@ def exercise(now: int) -> dict:
     followup.outcome(ids["alert_id"])
 
     from services import wallet_intel
-    wallet_intel.reconcile_funding_pass()
-    wallet_intel.derive_funding_relationships(full=True)
-    wallet_intel.derive_funding_relationships()
     wallet_intel.derive_cotrading()
-    wallet_intel.derive_clusters()
-    wallet_intel.repair_funding_flags(batches=2, size=100)
     wallet_intel.foundation(90)
+    retention.purge_funding_relationships()
     # The cursor store the retirement moved into `data/`. Its upsert uses
     # GREATEST and a CASE on `excluded`, both of which have to parse.
     cursors.advance("pgcheck", ts=now, row_id=1, state={"ok": 1})

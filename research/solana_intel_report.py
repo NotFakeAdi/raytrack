@@ -97,7 +97,6 @@ def token_report(t, deep, overlap_by_wallet) -> str:
     L += ["", "## What RayTrack does not know about this token", "",
           "- ATH market cap and drawdown: no canonical supply-aware method",
           "- who is SELLING: needs the trade ledger, which is empty here",
-          "- funding sources of these holders: `funding_edges` is empty",
           "- whether any holder is Smart Money: Nansen is not configured "
           "in this environment",
           "- holder counts beyond the top 20: "
@@ -157,16 +156,13 @@ def main(path: str) -> None:
         L.append(f"| `{o['wallet']}` | {o['tokens']} | {', '.join(syms)} |")
 
     L += ["", "## What this sample cannot show", "",
-          "- **No funding intelligence.** `funding_edges` has no rows in "
-          "this store, so who funded these owners is unanswerable here.",
           "- **No Smart Money.** Nansen is unconfigured in this "
           "environment; nothing was called and nothing is claimed.",
           "- **No outcomes.** Nothing was measured forward; every horizon "
           "is NOT_COMPUTED rather than a failure.",
           "- **Overlap is not ownership.** Two addresses on two holder "
-          "lists is COMMON ACTIVITY. Calling it a cluster needs funding, "
-          "timing or co-trading evidence, and none of those tables has a "
-          "row here.", ""]
+          "lists is COMMON ACTIVITY. Calling it a cluster needs timing or "
+          "co-trading evidence, and neither table has a row here.", ""]
     with open(os.path.join(root, "cross_sample_report.md"), "w",
               encoding="utf-8") as fh:
         fh.write("\n".join(L))

@@ -551,135 +551,13 @@ def ledgers(chain: str, wallets: list, *, held: dict | None = None) -> dict:
 
     pre = {"trades": by_wallet, "truncated": truncated,
            "truncated_after_ts": cut_after,
-           "market": market, "symbols": syms,
-           # The batch's tokens SENT OUT, one read per 200 wallets -- the
-           # same rows `ledger` would read alone (see `transfers_out`).
-           "transfers": transfers_out(chain, addrs)}
+           "market": market, "symbols": syms}
     return {a: ledger(chain, a, held=held, prefetch=pre) for a in addrs}
 
 
 def _wallet_chunks(addrs: list, size: int = 100):
     for i in range(0, len(addrs), size):
         yield addrs[i:i + size]
-
-
-# How many wallets one transfer read covers.
-TRANSFER_CHUNK = 200
-
-
-def transfers_out(chain: str, wallets: list, *,
-                  token: str | None = None) -> dict | None:
-    """Every token each wallet SENT that was not a sale: {wallet: [rows]}.
-
-    `token` narrows the read to ONE token (`ix_transfers_from_token`), for
-    a caller that books only that token (the smart-money map): without it
-    the map read every transfer of 150 wallets across all their tokens to
-    keep one token's, a read that grew with the wallets' histories.
-
-    Section 31, reconstruction accuracy. `flows.read` classifies a movement
-    that was not a trade (`kind='transfer_out'`) and the webhook and the
-    backfill both store it in `token_transfers` -- but the ledger read
-    trades only, so a bag a wallet sent to its own second wallet stayed
-    OPEN here for ever, marked to today's price as unrealised profit on
-    tokens it no longer had, and its round trip never closed.
-
-    Only `transfer_out`. A burn, an LP deposit or a stake is a different
-    movement with a different meaning and is left alone rather than
-    guessed at. One indexed read (`ix_transfers_from`) per TRANSFER_CHUNK
-    wallets, never one per wallet. None when the read FAILED, which the
-    book reports (`transfers_read`) -- a failed read is not "no transfers".
-    """
-    addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets or []
-                               if w))
-    out: dict = {a: [] for a in addrs}
-    # ONE ROW PER TRANSFER. token_transfers' unique key holds two nullable
-    # columns, so a transfer with no recorded counterparty bypassed ON
-    # CONFLICT and was stored again on redelivery (/health duplicate_keys,
-    # .397: 49 groups, 61 extra rows). Read twice, one send would take the
-    # bag down twice; the natural key here keeps the first copy only.
-    seen: set = set()
-    one_token = "AND token=? " if token else ""
-    try:
-        for i in range(0, len(addrs), TRANSFER_CHUNK):
-            part = addrs[i:i + TRANSFER_CHUNK]
-            marks = ",".join("?" for _ in part)
-            for r in engine.query(
-                    f"SELECT from_address, to_address, tx_hash, log_index, "
-                    f"token, amount_ui, ts FROM token_transfers WHERE chain=? "
-                    f"AND kind='transfer_out' AND from_address IN ({marks}) "
-                    f"{one_token}"
-                    f"AND amount_ui IS NOT NULL AND amount_ui > 0 "
-                    f"ORDER BY ts ASC, id ASC",
-                    (chain, *part, *((token,) if token else ()))) or []:
-                key = (r["from_address"], r["tx_hash"], r.get("log_index"),
-                       r["token"], r.get("to_address"))
-                if key in seen:
-                    continue
-                seen.add(key)
-                rows = out.get(r["from_address"])
-                if rows is not None:
-                    rows.append(dict(r))
-    except Exception as e:                                   # noqa: BLE001
-        print("[ledger transfers]", type(e).__name__, str(e)[:120])
-        return None
-    _tag_internal(chain, out)
-    return out
-
-
-def _tag_internal(chain: str, by_wallet: dict) -> None:
-    """Mark each transfer `internal` when its counterparty sits in the
-    sender's own operator group (POSSIBLE / LIKELY, `services/operators`) --
-    the same operator moving its own bag, the case section 31 names.
-
-    ONE batched read for the whole set (`assignments` reads 200 addresses a
-    query), and none at all when nothing was sent. Never a claim of common
-    ownership: the tag says "a linked wallet", in the operators' own words.
-    A failed read tags nothing -- internal is a finding, external is not.
-    """
-    pairs = [(w, r) for w, rows in by_wallet.items() for r in rows]
-    for _, r in pairs:
-        r["internal"] = False
-    if not pairs:
-        return
-    addrs = {w for w, _ in pairs} | {r["to_address"] for _, r in pairs
-                                     if r.get("to_address")}
-    try:
-        from services import operators as _ops
-        got = _ops.assignments(chain, list(addrs)) or {}
-    except Exception:                                        # noqa: BLE001
-        return
-    for w, r in pairs:
-        mine = (got.get(w) or {}).get("operator_id")
-        theirs = (got.get(r.get("to_address")) or {}).get("operator_id")
-        r["internal"] = bool(mine and mine == theirs)
-
-
-def _transfer_rows(chain: str, wallet: str, sent: list, trades: list) -> list:
-    """Transfer-out rows shaped for `intel.positions.replay`, deduplicated.
-
-    Two observations of one movement are one movement: the webhook and the
-    backfill can both store a transaction, so rows are kept once per
-    (tx, token). And a transaction that is ALSO a recorded trade of this
-    wallet in this token is the trade -- a provider that read the same
-    swap as a plain transfer must not take the tokens out a second time.
-    Only tokens the wallet has a recorded trade in are kept: a transfer of
-    a token it never bought (an airdrop passed on) is not a position.
-    """
-    traded = {(t.get("tx_hash"), t.get("token")) for t in trades}
-    tokens = {t.get("token") for t in trades}
-    out, seen = [], set()
-    for r in sent:
-        key = (r.get("tx_hash"), r.get("token"))
-        if key in seen or key in traded or r.get("token") not in tokens:
-            continue
-        seen.add(key)
-        out.append({"id": None, "tx_hash": r.get("tx_hash"),
-                    "token": r.get("token"), "side": "transfer_out",
-                    "qty": r.get("amount_ui"), "usd": None, "price_usd": None,
-                    "ts": r.get("ts"), "counterparty": r.get("to_address"),
-                    "internal": bool(r.get("internal")),
-                    "source": "token_transfers"})
-    return out
 
 
 def fold_bag(rows: list, wallet: str, token: str,
@@ -733,19 +611,16 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
                chain: str = "solana", in_order: bool = False,
                max_rows: int | None = None) -> dict | None:
     """The ledger's bag of this token just BEFORE and just AFTER one
-    transaction (`sig`), transfers out included: {"before", "after",
-    "last", "next_ts", "traded"}, each bag a `fold_bag` dict or None; `last`
-    is True when no other row of the pair comes after this transaction
-    (`next_ts`, in order only: when the first one that does happened), and
-    `traded` when `sig` is a recorded TRADE of the pair (so a transfer row
-    in it is that trade, never a second movement). Raises on a store that
-    will not answer: the caller says less, never more.
+    transaction (`sig`): {"before", "after", "last", "next_ts", "traded"},
+    each bag a `fold_bag` dict or None; `last` is True when no other row of
+    the pair comes after this transaction (`next_ts`, in order only: when
+    the first one that does happened), and `traded` when `sig` is a
+    recorded TRADE of the pair. Raises on a store that will not answer: the
+    caller says less, never more.
 
-    ONE indexed read (the wallet's trades in the token and its transfers
-    out of it). Reported (release review): the stored `positions` row folds
-    TRADES ONLY, so a wallet that moved its bag out and bought again printed
-    "ADD · held 1,000 before" when it held nothing, and `opened_ts` there is
-    the first buy EVER.
+    ONE indexed read (the wallet's trades in the token). The stored
+    `positions` row's `opened_ts` is the first buy EVER, so the bag that is
+    open now is read from the trades.
 
     The live path (`in_order=False`) reads "before" as every other row, so
     a trade a history backfill stored seconds earlier is never read as its
@@ -753,8 +628,7 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
     (`in_order=True`) handles a sell hours after later rows may exist, so
     "before" is the rows the ledger orders BEFORE it (`replay` sorts on
     (ts, tx_hash)) -- every other row would fold a later sell or re-entry
-    into the bag this sell came out of. Transfers are de-duplicated by the
-    ledger's own rule (`_transfer_rows`).
+    into the bag this sell came out of.
 
     `max_rows` (the live path's LIVE_BAG_MAX_ROWS): a pair with more trades
     than that returns None -- one index probe that stops at the cap."""
@@ -764,18 +638,10 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
             "LIMIT 1 OFFSET ?", (chain, w, t, int(max_rows))):
         return None
     rows = engine.query(
-        "SELECT 'trade' AS src, tx_hash, token, side, qty, usd, price_usd,"
-        " ts, NULL AS amount_ui, NULL AS to_address, recipient FROM trades"
-        " WHERE chain=? AND wallet=? AND token=?"
-        " UNION ALL SELECT 'transfer' AS src, tx_hash, token, NULL, NULL,"
-        " NULL, NULL, ts, amount_ui, to_address, NULL FROM token_transfers"
-        " WHERE chain=? AND from_address=? AND token=?"
-        " AND kind='transfer_out' AND amount_ui > 0",
-        (chain, w, t, chain, w, t)) or []
-    trades = [dict(r) for r in rows if r["src"] == "trade"]
-    moves = _transfer_rows(chain, w, [dict(r) for r in rows
-                                      if r["src"] == "transfer"], trades)
-    every = trades + moves
+        "SELECT tx_hash, token, side, qty, usd, price_usd, ts, recipient "
+        "FROM trades WHERE chain=? AND wallet=? AND token=?",
+        (chain, w, t)) or []
+    every = [dict(r) for r in rows]
     mine = [r for r in every if r.get("tx_hash") == sig]
     others = [r for r in every if r.get("tx_hash") != sig]
     later = False
@@ -817,7 +683,7 @@ def bag_around(wallet: str, token: str, sig: str | None, *,
             "after": fold_bag(others + mine, w, t, chain) if mine else None,
             "last": bool(mine) and not later,
             "next_ts": next_ts,
-            "traded": any(r.get("tx_hash") == sig for r in trades)}
+            "traded": any(r.get("tx_hash") == sig for r in every)}
 
 
 @safe({})
@@ -863,20 +729,9 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
     else:
         market = market_map(chain, tokens)
         syms = symbols(chain, tokens)
-    # Tokens SENT OUT (not sold), beside the trades: see `transfers_out`.
-    # Read only when the wallet has trades -- with none there is no bag for
-    # a transfer to leave.
-    sent_all = ((pre["transfers"] if "transfers" in pre
-                 else transfers_out(chain, [addr])) if trades else {})
-    transfers_read = sent_all is not None
-    sent = _transfer_rows(chain, addr, (sent_all or {}).get(addr) or [],
-                          trades) if trades else []
-
     by_token: dict = {}
     for t in trades:
         by_token.setdefault(t["token"], []).append(t)
-    for t in sent:
-        by_token[t["token"]].append(t)
 
     books: dict = {}
     events: list = []
@@ -925,8 +780,6 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
                          and last_move["side"] == "transfer_out" else "sell")
         elif not p.is_open and p.sells:
             closed_by = "sell"
-        internal_moves = sum(1 for e in moved_out
-                             if (e.get("trade") or {}).get("internal"))
         # ROI over the cost that stayed to be TRADED: the part that left by
         # transfer took its cost with it and earned nothing here. With no
         # transfer this is the old formula exactly.
@@ -1024,16 +877,11 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
             "transferred_out_qty": p.transferred_out_qty or None,
             "transferred_cost_usd": (p.transferred_cost_usd
                                      if p.transfers_out else None),
-            "internal_transfers": internal_moves,
             "closed_by": closed_by,
             "transfer_note": (
                 None if not moved_out else
-                ("sent to a linked wallet (same operator group) — a transfer, "
-                 "not a sale: its cost left the bag, nothing was realised and "
-                 "it is never graded"
-                 if internal_moves == len(moved_out) else
-                 "sent to another wallet — a transfer, not a sale: its cost "
-                 "left the bag, nothing was realised and it is never graded")),
+                "delivered to another wallet — not a sale: its cost left the "
+                "bag, nothing was realised and it is never graded"),
         }
         for e in replay:
             # The wallet-wide event list stays TRADES: every period, the
@@ -1095,15 +943,10 @@ def ledger(chain: str, wallet: str, *, held: dict | None = None,
             "priced_trades": sum(1 for t in trades if t.get("usd") is not None),
             "first_trade_ts": trades[0]["ts"] if trades else None,
             "last_trade_ts": trades[-1]["ts"] if trades else None,
-            # Section 31. Transfers out are not trades and are not counted
-            # in `trades`, `buys` or `sells` above; they are counted here.
-            "transfers_out": len(sent),
-            "internal_transfers": sum(1 for t in sent if t.get("internal")),
+            # A buy delivered to another wallet (`trades.recipient`) leaves
+            # the payer's bag at once; a bag that left that way closes here.
             "transferred_positions": sum(1 for b in books.values()
                                          if b.get("closed_by") == "transfer"),
-            # False when the transfer read FAILED: "no transfer" would then
-            # be a claim made from our own failure.
-            "transfers_read": transfers_read,
         },
     }
 

@@ -608,9 +608,6 @@ def _ledger_summary(chain: str, addr: str) -> dict | None:
         rec = wt.reconcile(chain, addr, book, port,
                            wt._reported_record(chain, addr), prof, canon,
                            hz.get("30d"))
-        fund = engine.one(
-            "SELECT src, asset, amount, usd, ts, is_exchange FROM funding_edges "
-            "WHERE chain=? AND dst=? ORDER BY ts ASC LIMIT 1", (chain, addr))
         dorm = wt.dormant(chain, addr, book)
         fresh = wt.freshie(chain, addr, book, prof,
                            wt.discovery(chain, addr, None))
@@ -638,14 +635,11 @@ def _ledger_summary(chain: str, addr: str) -> dict | None:
             "holdings_source": canon.get("source"),
             "holdings_counts": canon.get("counts"),
             "statements": [x["text"] for x in rec["statements"]][:2],
-            "first_funding": fund,
             "dormant": ({"gap_seconds": dorm.get("gap_seconds"),
                          "woke": dorm.get("reactivated_at"),
                          "verdict": dorm.get("verdict")}
                         if dorm.get("applies") else None),
-            "fresh": ({"funding_to_first_trade_seconds":
-                       fresh.get("funding_to_first_trade_seconds"),
-                       "first_buy": fresh.get("first_buy")}
+            "fresh": ({"first_buy": fresh.get("first_buy")}
                       if fresh.get("applies") else None),
             "backfill": {"state": job.get("state"),
                          "provider": job.get("provider"),
@@ -1768,11 +1762,10 @@ def counts() -> dict:
 # Co-trading, derived from observations, and the three guards that stop it
 # relating everyone to everyone.
 #
-# This is the only relationship source available without new ingestion:
-# `funding_edges` and `token_transfers` have no writer, so funding-based
-# inference cannot run at all. Co-occurrence CAN run, and is dangerous exactly
-# because it always produces something -- "both bought TOAD" is true of four
-# hundred wallets and means nothing.
+# Funding-based relationships were removed with the funding tables (owner,
+# 2026-10-30). Co-occurrence is dangerous exactly because it always produces
+# something -- "both bought TOAD" is true of four hundred wallets and means
+# nothing.
 #
 # So a pair has to clear all three:
 #
@@ -1901,263 +1894,9 @@ def derive_cotrading(limit_pairs: int = 400, since_days: int = 90) -> int:
     return written
 
 
-@safe(0)
-def derive_clusters(limit_funders: int = 60) -> int:
-    """Write the funding clusters `intel/relations.py` has always known how to
-    build but nothing ever asked it for (.198).
-
-    `cluster_from_funder` and `save_cluster` were written, tested
-    (`test_a_shared_exchange_funder_is_not_a_relationship`) and never called,
-    so `wallet_clusters` and `cluster_members` were empty -- `services/
-    coverage.py` said so out loud in its own gap table. The reason was true
-    when it was written and is not any more: funding-based inference had
-    nothing to read because `funding_edges` had no writer, and it has had
-    three since `.150` (the webhook, the backfill, and `intel/funding.py`).
-
-    Every refusal is `relations.cluster_from_funder`'s, not a second set:
-    exchanges are excluded by the one service list, a funder above
-    FUNDER_FAN_OUT_MAX is refused outright rather than scored low, and a
-    cluster of fewer than two is not a cluster. Nothing here claims common
-    ownership -- `confidence` stops at `strong` and the evidence says "wallets
-    funded by one non-exchange address".
-
-    Bounded: the busiest candidate funders per pass. Idempotent in effect
-    rather than by constraint -- `save_cluster` inserts a new row per call, so
-    a funder whose cluster is unchanged is skipped by `_cluster_seen`.
-    """
-    from intel import funder_kind, funding, relations
-
-    candidates = engine.query(
-        "SELECT chain, src, COUNT(DISTINCT dst) AS n FROM funding_edges "
-        "WHERE src IS NOT NULL GROUP BY chain, src "
-        "HAVING COUNT(DISTINCT dst) BETWEEN 2 AND ? "
-        "ORDER BY COUNT(DISTINCT dst) DESC LIMIT ?",
-        (relations.FUNDER_FAN_OUT_MAX, limit_funders)) or []
-
-    # The funder's KIND, read once per pass in batches: a distributor's
-    # recipients are not a cluster (`intel/funder_kind.py`).
-    memo = funder_kind.Memo()
-    by_chain: dict = {}
-    for row in candidates:
-        by_chain.setdefault(row["chain"], []).append(row["src"])
-    for chain, srcs in by_chain.items():
-        memo.kinds(chain, srcs)
-
-    written = 0
-    for row in candidates:
-        chain, src = row["chain"], row["src"]
-        if funding.is_exchange(chain, src):
-            continue
-        cluster = relations.cluster_from_funder(
-            chain, src, kind=memo.kind(chain, src))
-        if not cluster:
-            continue
-        if _cluster_seen(chain, src, cluster):
-            continue
-        if relations.save_cluster(chain, cluster):
-            written += 1
-    return written
-
-
-# How many wallets one funder may relate in a single pass. The pair count
-# grows as n(n-1)/2, so a funder at the fan-out ceiling is already 300 pairs;
-# this is the second bound, on the pass rather than on the funder.
-RELATION_PAIRS_PER_PASS = 4000
-RELATION_FUNDERS_PER_PASS = 250
-# The cursor job name, in the intelligence layer's job cursor table.
-RELATION_JOB = "relations:funding"
-
-
-RECONCILE_JOB = "funding:flags"
-RECONCILE_PER_PASS = 400
-
-
-@safe({})
-def reconcile_funding_pass(limit: int = RECONCILE_PER_PASS) -> dict:
-    """Recompute stored service flags, a bounded slice per worker pass.
-
-    The repair has to RUN, not merely exist. An admin route that somebody has
-    to remember to call is a fix that stays unapplied -- and until these rows
-    are reconciled, every edge written under the old either-end meaning keeps
-    being excluded from the relationship graph this phase exists to populate.
-
-    Resumable through a stored cursor, idempotent by construction (it replays
-    a pure function over the addresses already on each row), and it stops
-    when it reaches the end rather than cycling: `done` parks the cursor at
-    the top so a later pass picks up only new rows.
-    """
-    from data import cursors as _cur
-    from data import repo as _repo
-
-    after = int((_cur.cursor(RECONCILE_JOB) or {}).get("cursor_id") or 0)
-    got = _repo.reconcile_funding_flags(after, limit) or {}
-    reached = int(got.get("after_id") or after)
-    if got.get("done"):
-        # Park at the current top. Rows added later have correct flags from
-        # their writer, so the repair only ever needs to catch up once.
-        reached = int(engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
-                                    default=reached) or reached)
-    _cur.advance(RECONCILE_JOB, ts=int(time.time()), row_id=reached)
-    return got
-
-
-@safe(0)
-def derive_funding_relationships(limit_funders: int = RELATION_FUNDERS_PER_PASS,
-                                 limit_pairs: int = RELATION_PAIRS_PER_PASS,
-                                 full: bool = False) -> int:
-    """Write the shared-funder edges the graph has never had. Returns pairs.
-
-    `wallet_relationships` was EMPTY on production -- zero rows against 50,460
-    funding edges and 119 clusters -- and the reason was not a threshold or a
-    filter. It was that nothing wrote them. `derive_cotrading` is the only
-    production writer, and it needs the same two wallets on three separate
-    quiet tokens within six hours; `relations.shared_funder` and
-    `relations.same_deployer` exist, are tested, and have no caller outside
-    tests. Clusters were 119 because `derive_clusters` writes
-    `wallet_clusters` DIRECTLY and never touches the relationship table, so
-    the cluster pipeline had been running happily on top of a graph with no
-    edges in it.
-
-    This is that missing writer, and it deliberately reuses every refusal
-    `relations` already makes rather than inventing a second set: a NAMED
-    service funder is refused outright, a funder above `FUNDER_FAN_OUT_MAX`
-    is refused rather than scored low, and `funder_strength` is the one place
-    the score curve lives so the pairwise check and this pass cannot disagree.
-
-    INCREMENTAL. Only funders touched by an edge newer than the cursor are
-    recomputed, so a pass costs one aggregate plus the affected funders
-    rather than the whole graph. `full=True` rebuilds from the beginning,
-    which is what the admin repair route asks for.
-
-    ONLY A WALLET FUNDER RELATES ANYBODY (the 2026-10-14 report: a 25-wallet
-    "operator" drawn through fan-out-16 funders). Each candidate's kind is
-    read in one batch (`intel/funder_kind.py`); a candidate that is now a
-    distributor, an exchange-like hub or a program has the rows it drew
-    earlier removed (`relations.forget_funder`), so the same rule holds for
-    links already stored, not only for new ones.
-    """
-    from intel import funder_kind, funding, relations
-    from data import cursors as _cur
-
-    after = 0 if full else int(
-        (_cur.cursor(RELATION_JOB) or {}).get("cursor_id") or 0)
-    top = int(engine.scalar("SELECT MAX(id) AS n FROM funding_edges",
-                            default=0) or 0)
-
-    # The funders with something NEW under them. `is_exchange=0` is the
-    # canonical source-is-a-service flag; rows written before the semantics
-    # were split are included rather than trusted, and `funder_strength`
-    # re-asks the allowlist per funder below.
-    candidates = engine.query(
-        "SELECT chain, src FROM funding_edges "
-        "WHERE src IS NOT NULL AND dst IS NOT NULL AND id>? "
-        "GROUP BY chain, src ORDER BY MAX(id) DESC LIMIT ?",
-        (after, max(1, int(limit_funders)))) or []
-
-    memo = funder_kind.Memo()
-    by_chain: dict = {}
-    for row in candidates:
-        if not funding.is_exchange(row["chain"], row["src"]):
-            by_chain.setdefault(row["chain"], []).append(row["src"])
-    for chain, srcs in by_chain.items():
-        memo.kinds(chain, srcs)
-
-    written = 0
-    for row in candidates:
-        chain, src = row["chain"], row["src"]
-        if written >= limit_pairs:
-            break
-        if funding.is_exchange(chain, src):
-            continue
-        kind = memo.kind(chain, src)
-        if kind != funder_kind.WALLET:
-            # Refused -- and whatever it related while it still looked like
-            # a wallet goes too. A pair has ONE shared-funder row, so a pair
-            # a real wallet also funded lost its row with it: redraw the
-            # WALLET funders of those wallets (the funder-rule review).
-            gone = relations.forget_funder(chain, src)
-            if gone:
-                written += redraw_funders_of(
-                    chain, [w for p in gone for w in p], memo,
-                    room=limit_pairs - written)
-            continue
-        written += _relate_funder(chain, src, kind, limit_pairs - written)
-
-    if not full and top:
-        _cur.advance(RELATION_JOB, ts=int(time.time()), row_id=top)
-    return written
-
-
-def _relate_funder(chain: str, src: str, kind: str | None, room: int) -> int:
-    """Record the shared-funder pairs ONE funder draws, at most `room` rows;
-    nothing unless `relations.funder_strength` (kind WALLET, fan-out
-    2..FUNDER_FAN_OUT_MAX, not a service) says it relates anybody."""
-    from intel import relations
-    if room <= 0:
-        return 0
-    children = [r["dst"] for r in engine.query(
-        "SELECT DISTINCT dst FROM funding_edges WHERE chain=? AND src=? "
-        "AND dst IS NOT NULL ORDER BY dst LIMIT ?",
-        (chain, src, relations.FUNDER_FAN_OUT_MAX + 1)) or []]
-    got = relations.funder_strength(chain, src, len(children), kind=kind)
-    if not got:
-        # Too few to be a coincidence worth naming, too many to mean
-        # anything, a named service, or not a WALLET. All "no relationship".
-        return 0
-    written = 0
-    for i, a in enumerate(children):
-        for b in children[i + 1:]:
-            if written >= room:
-                return written
-            relations.record(chain, a, b, got["kind"], got["score"],
-                             confidence=got["confidence"],
-                             evidence=dict(got["evidence"]))
-            written += 1
-    return written
-
-
-def redraw_funders_of(chain: str, wallets, memo, *,
-                      room: int = RELATION_PAIRS_PER_PASS) -> int:
-    """Relate again through every WALLET funder of `wallets` -- the wallets
-    whose shared-funder row was just removed for naming a refused funder.
-
-    THE REVIEW (funder rule, 2026-10-14): a pair has ONE `shared_funder`
-    row, and it may name the distributor even though a real wallet funded
-    both. Deleting it lost the real link, and nothing redrew it: the
-    incremental pass revisits only funders with NEW edges. Returns rows
-    written; kinds come from the pass's own `memo`."""
-    from intel import funder_kind, funding, relations
-    ws = sorted({w for w in wallets or () if w})
-    srcs: set = set()
-    for i in range(0, len(ws), 200):
-        part = ws[i:i + 200]
-        marks = ",".join("?" for _ in part)
-        # Only funders that COULD relate anybody (fan-out 2..MAX): a wallet's
-        # own one-child root needs no kind, and a crowd relates nobody.
-        for r in engine.query(
-                f"SELECT src FROM funding_edges WHERE chain=? AND src IN "
-                f"(SELECT DISTINCT src FROM funding_edges WHERE chain=? AND "
-                f"dst IN ({marks})) GROUP BY src "
-                f"HAVING COUNT(DISTINCT dst) BETWEEN 2 AND ?",
-                (chain, chain, *part, relations.FUNDER_FAN_OUT_MAX)) or []:
-            if r.get("src") and not funding.is_exchange(chain, r["src"]):
-                srcs.add(r["src"])
-    if not srcs:
-        return 0
-    kinds = memo.kinds(chain, sorted(srcs))
-    written = 0
-    for s in sorted(srcs):
-        if written >= room:
-            break
-        if (kinds.get(s) or {}).get("kind") == funder_kind.WALLET:
-            written += _relate_funder(chain, s, funder_kind.WALLET,
-                                      room - written)
-    return written
-
-
 # ------------------------------------------------------ the data foundation --
 #
-# What the Data Foundation page reads, and the two forced repairs. MOVED here
+# What the Data Foundation page reads. MOVED here
 # from `dashboard/patterns_api.py` when the pattern layer was retired: the
 # graph, the timing record and the outcome horizons are wallet-intelligence
 # facts that outlived the layer that first displayed them, and deleting the
@@ -2178,57 +1917,21 @@ def _f_total(sql: str, params: tuple = ()) -> int | None:
 
 @safe({})
 def graph_health() -> dict:
-    """Is the relationship graph alive, or merely present?
-
-    `wallet_relationships` read ZERO on production against fifty thousand
-    funding edges, and nothing on any page said so -- the cluster count was
-    rising the whole time, because clusters are built straight from funding
-    and never touched the relationship table. These numbers together are
-    what makes that visible at a glance.
-    """
+    """Is the relationship graph alive, or merely present? Relationships are
+    drawn from trading together (`derive_cotrading`); funding links were
+    removed entire (owner, 2026-10-30)."""
     day = 86400
     now = int(time.time())
-    edges = _f_total("SELECT COUNT(*) AS n FROM funding_edges")
-    service = _f_total("SELECT COUNT(*) AS n FROM funding_edges "
-                       "WHERE is_exchange=1")
-    unreconciled = _f_total("SELECT COUNT(*) AS n FROM funding_edges "
-                            "WHERE flags_at IS NULL")
     return {
-        "funding_edges": edges,
-        "from_a_named_service": service,
-        "usable_edges": (edges - service) if (edges is not None
-                                              and service is not None) else None,
-        "flags_unreconciled": unreconciled,
         "relationships": _f_total("SELECT COUNT(*) AS n FROM "
                                   "wallet_relationships"),
         "relationships_by_kind": {
             r["kind"]: r["n"] for r in (_f_rows(
                 "SELECT kind, COUNT(*) AS n FROM wallet_relationships "
                 "GROUP BY kind") or [])},
-        # SNAPSHOTS, not groups. `save_cluster` inserts a fresh row per
-        # call and `_cluster_seen` only suppresses a re-write when the member
-        # count is unchanged, so a funder that gains one child writes a brand
-        # new row -- the count rose from 119 to 129 during the audit that
-        # found this. Both numbers are shown because a rising snapshot count
-        # alone reads as a growing graph.
-        "cluster_snapshots": _f_total(
-            "SELECT COUNT(*) AS n FROM wallet_clusters"),
-        "distinct_clustered_wallets": _f_total(
-            "SELECT COUNT(*) AS n FROM (SELECT DISTINCT chain, wallet "
-            "FROM cluster_members) q"),
-        "cluster_members": _f_total("SELECT COUNT(*) AS n FROM cluster_members"),
-        "new_edges_24h": _f_total("SELECT COUNT(*) AS n FROM funding_edges "
-                                  "WHERE ts>=?", (now - day,)),
         "new_relationships_24h": _f_total(
             "SELECT COUNT(*) AS n FROM wallet_relationships WHERE updated_at>=?",
             (now - day,)),
-        "why": ("a graph with edges and no relationships is a cluster "
-                "pipeline running on nothing; these are counted together so "
-                "that cannot happen quietly again. `cluster_snapshots` is a "
-                "count of rows written, not of distinct groups -- a funder "
-                "gaining one child writes a new row -- so the distinct "
-                "wallet count beside it is the one that says whether the "
-                "graph actually grew"),
     }
 
 
@@ -2308,41 +2011,3 @@ def foundation(days: int = 90) -> dict:
             "timing": timing_health(), "outcomes": outcome_health(since)}
 
 
-@safe({})
-def repair_funding_flags(batches: int = 4, size: int = 500) -> dict:
-    """Recompute the service flags on stored funding edges. Bounded.
-
-    Idempotent and resumable: it replays a pure function over the addresses
-    already on each row, so running it twice changes nothing the second time.
-    `cleared` is the number that matters -- edges that were excluded from
-    every relationship because their RECIPIENT was a service. The worker's
-    `reconcile_funding_pass` does the same a slice at a time; this is the
-    forced re-run, from the start.
-    """
-    after, totals = 0, {"examined": 0, "changed": 0, "unchanged": 0,
-                        "cleared": 0, "set": 0, "ambiguous": 0}
-    for _ in range(max(1, int(batches))):
-        got = repo.reconcile_funding_flags(after, int(size)) or {}
-        for k in totals:
-            totals[k] += int(got.get(k) or 0)
-        after = int(got.get("after_id") or after)
-        if got.get("done"):
-            break
-    return {"after_id": after, **totals}
-
-
-def _cluster_seen(chain: str, funder: str, cluster: dict) -> bool:
-    """Has this exact cluster already been saved for this funder?
-
-    `save_cluster` INSERTs, so without this a pass every ten minutes would
-    write the same group forever and `wallet_clusters` would measure how long
-    the bot has been running rather than what it found. Compared on size,
-    because a funder gaining a child is a different cluster worth recording
-    and a funder gaining nothing is not.
-    """
-    prior = engine.one(
-        "SELECT size FROM wallet_clusters WHERE chain=? AND kind=? "
-        "AND evidence LIKE ? ORDER BY created_at DESC LIMIT 1",
-        (chain, cluster.get("kind"), f'%"{funder}"%'))
-    return bool(prior and int(prior.get("size") or 0) == int(
-        cluster.get("size") or 0))

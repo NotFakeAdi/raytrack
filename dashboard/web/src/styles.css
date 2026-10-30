@@ -4152,18 +4152,18 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
    the link tables keep the full width. */
 @container page (min-width: 640px) and (max-width: 1039px) {
   .wd-side { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--gap); }
-  .wd-side > #checkup, .wd-side > #linked, .wd-side > #funders { grid-column: 1 / -1; }
+  .wd-side > #checkup, .wd-side > #linked { grid-column: 1 / -1; }
   .wd-side > :is(#quality, #found) > .panel { height: calc(100% - var(--gap)); }
 }
-/* The link tables in the ~300px side column (Linked wallets, Shared
-   funders): the cells step in and their words wrap, header included, so
+/* The link table in the ~300px side column (Linked wallets): the cells
+   step in and their words wrap, header included, so
    every column fits the card -- the Strength column sat off its right
    edge behind a sideways scroll. Wider (stacked), they have the room. */
 @container page (min-width: 1040px) {
-  .wd-side > :is(#linked, #funders) { --cell-x: 8px; }
-  .wd-side > :is(#linked, #funders) :is(th, td) { white-space: normal; }
-  .wd-side > :is(#linked, #funders) :is(th, td):first-child { white-space: nowrap; }
-  .wd-side > :is(#linked, #funders) .th-label { white-space: normal; max-width: none; }
+  .wd-side > #linked { --cell-x: 8px; }
+  .wd-side > #linked :is(th, td) { white-space: normal; }
+  .wd-side > #linked :is(th, td):first-child { white-space: nowrap; }
+  .wd-side > #linked .th-label { white-space: normal; max-width: none; }
 }
 /* Row cards on the wallet page sit in `.wd-rows`: on a phone the cells
    step in, so a four-column row fits without a sideways scroll. */
@@ -4264,7 +4264,6 @@ button.wd-act { height: auto; min-height: calc(var(--control-h) * 1.5); justify-
 .wd-mc { white-space: nowrap; }
 .wd-rest { margin: 8px 2px 0; display: flex; flex-wrap: wrap; gap: 4px 16px;
   font-size: var(--fs-sm); color: var(--muted); }
-.wd-funder { display: inline-flex; align-items: center; gap: 5px; }
 .wd-full > summary { cursor: pointer; list-style: none; margin-bottom: var(--gap); padding: var(--sp-4) var(--panel-pad);
   display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-1) var(--sp-3);
   background: var(--panel); border: 1px solid var(--line-soft); border-radius: var(--r-lg);
@@ -6511,7 +6510,7 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
 /* The bubble's own link (a real <a>, so a middle click opens a tab); its
    focus ring is the thicker line below. */
 .smm-hit { cursor: pointer; outline: none; }
-.smm-node[data-dim], .smm-fnode[data-dim] { opacity: 0.2; }
+.smm-node[data-dim] { opacity: 0.2; }
 .smm-pop { transform-box: fill-box; transform-origin: center;
   animation: smm-pop 420ms var(--ease-out) backwards;
   animation-delay: calc(var(--i, 0) * 38ms); }
@@ -6535,7 +6534,7 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
 .smm-node[data-status="not_held"] .smm-pop { opacity: 0.72; }
 .smm-node:hover .smm-disc, .smm-node[data-focus] .smm-disc { stroke-width: 4; }
 .smm-hit:focus-visible .smm-disc { stroke-width: 4.5; }
-.smm-node text, .smm-fnode rect { pointer-events: none; }
+.smm-node text { pointer-events: none; }
 .smm-node text { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
 .smm .smm-x { fill: var(--text); font-size: var(--fs-sm); font-weight: var(--fw-bold); }
 .smm .smm-x.up { fill: var(--up); color: var(--up); }
@@ -6548,17 +6547,6 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
   0% { transform: scale(1); opacity: 0.7; }
   80%, 100% { transform: scale(1.6); opacity: 0; }
 }
-/* A shared funder: a small diamond, its lines drawn after the bubbles. */
-.smm-fnode { cursor: help; transition: opacity var(--dur-fast) var(--ease-out); }
-.smm-fnode rect { fill: var(--panel); stroke: var(--muted); stroke-width: 1.5; }
-.smm-fnode:hover rect { stroke: var(--accent); }
-.smm-link { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 1; stroke-dashoffset: 1;
-  animation: smm-draw 640ms var(--ease-out) forwards;
-  animation-delay: calc(320ms + var(--i, 0) * 30ms);
-  transition: opacity var(--dur-fast) var(--ease-out), stroke var(--dur-fast) var(--ease-out); }
-@keyframes smm-draw { to { stroke-dashoffset: 0; } }
-.smm-link[data-lit] { stroke: var(--accent); stroke-width: 2; }
-.smm-link[data-dim] { opacity: 0.12; }
 
 /* The card over a bubble: inside the figure (not a scroll box), placed
    above or below the bubble so it never covers it. */
@@ -6585,8 +6573,6 @@ button.wr-chip[aria-pressed="true"] { background: var(--accent-soft); border-col
   border: 2px solid var(--hue, var(--dim)); }
 .lg-ring.dotted { border-style: dotted; }
 .lg-ring.dashed { border-style: dashed; }
-.lg-funder { display: inline-block; width: 9px; height: 9px; border-radius: 2px;
-  border: 1.5px solid var(--muted); transform: rotate(45deg); }
 .lg-ping { display: inline-block; width: 12px; height: 12px; border-radius: 50%;
   border: 2px solid var(--up); }
 

@@ -16,10 +16,8 @@ Normalisation is deliberately conservative. A "trade" becomes a buy or sell
 leg only when one side is a quote asset (the native coin, its wrapped form or
 a dollar stablecoin), or when both sides carry a value -- a token-for-token
 swap Zerion priced is two priced legs, one it did not is two UNPRICED legs.
-Everything else is a transfer, a claim, a mint or funding, with the operation
-Zerion reported kept as the evidence. A "receive" is never called an airdrop:
-Zerion does not say who else received the token, and the rule here is that
-an unexplained arrival is `transfer_in`.
+Everything else (a transfer, a claim, a mint) is not a trade, and is not
+kept.
 """
 from __future__ import annotations
 
@@ -221,13 +219,13 @@ def _val(t: dict):
 
 
 def normalise(chain: str, wallet: str, items: list) -> dict:
-    """Zerion transactions -> the canonical {legs, transfers, funding}.
+    """Zerion transactions -> the canonical {legs}.
 
     The shape is `flows.read`'s, so the backfill writes Zerion's history and
     Helius's through the same writer, and the ledger cannot tell (or care)
     which door a trade came in by -- the `source` column says.
     """
-    legs, transfers, funding = [], [], []
+    legs = []
     oldest = newest = None
     for x in items or []:
         a = x.get("attributes") or {}
@@ -276,52 +274,7 @@ def normalise(chain: str, wallet: str, items: list) -> dict:
             # anything; it is the wallet changing what it holds its cash in.
             continue
 
-        for t in moves[:8]:
-            inbound = t["direction"] == "in"
-            side = _side_of(chain, t)
-            other = (t.get("sender") if inbound else t.get("recipient")) or None
-            if side != "token":
-                if (_val(t) or 0) < 1.0 and side == "stable":
-                    continue
-                funding.append({
-                    "sig": sig, "ts": ts,
-                    "src": other if inbound else wallet,
-                    "dst": wallet if inbound else other,
-                    "asset": (t.get("fungible_info") or {}).get("symbol"),
-                    "amount": _qty(t), "usd": _val(t),
-                    "kind": "funding_in" if inbound else "funding_out",
-                    "signer": a.get("sent_from"), "tx_type": op.upper(),
-                    "source": venue})
-                continue
-            kind, why = _kind(op, venue, inbound)
-            transfers.append({
-                "sig": sig, "ts": ts, "wallet": wallet,
-                "token": _impl(t.get("fungible_info") or {}, chain),
-                "direction": "in" if inbound else "out",
-                "counterparty": other, "qty": _qty(t), "kind": kind,
-                "why": why, "tx_type": op.upper(), "source": venue,
-                "signer": a.get("sent_from"), "recipients": None,
-                "usd": _val(t), "confidence": "high"})
-    return {"legs": legs, "transfers": [t for t in transfers if t["token"]],
-            "funding": funding, "oldest_ts": oldest, "newest_ts": newest}
-
-
-def _kind(op: str, venue: str | None, inbound: bool) -> tuple[str, str]:
-    if venue and "bridge" in venue.lower():
-        return "bridge", f"Zerion attributes this to {venue}"
-    if op == "claim" and inbound:
-        return "claim", "Zerion reports this transaction as a claim"
-    if op == "mint" and inbound:
-        return "mint", "Zerion reports this transaction as a mint"
-    if op == "burn":
-        return "burn", "Zerion reports this transaction as a burn"
-    if op in ("deposit", "withdraw"):
-        return "other", (f"Zerion reports a {op}"
-                         + (f" on {venue}" if venue else "")
-                         + " — staking or liquidity, not established which")
-    if inbound:
-        return "transfer_in", "origin unknown — not classified as an airdrop"
-    return "transfer_out", ""
+    return {"legs": legs, "oldest_ts": oldest, "newest_ts": newest}
 
 
 def _leg(base: dict, chain: str, t: dict, side: str, quote: list) -> dict:

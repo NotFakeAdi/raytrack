@@ -95,8 +95,6 @@ TOKEN_TABLES = (
     # with no price must not win over a priced Solana one (the review) --
     # the survivor's NULLs are filled from the stray first (COALESCE).
     ("trades", "token", ("tx_hash", "wallet", "token", "side"), MERGE),
-    ("token_transfers", "token",
-     ("tx_hash", "log_index", "token", "from_address", "to_address"), DEDUPE),
     ("watch_events", "token", ("token", "wallet", "tx_hash", "kind"), DEDUPE),
     ("buy_forward_returns", "token", ("tx_hash", "wallet", "token"), DEDUPE),
     ("tracked_alerts", "token", ("event_id", "chat_id"), DEDUPE),
@@ -157,8 +155,6 @@ WALLET_TABLES = (
     ("wallet_watchers", "wallet", ("wallet",), DEDUPE),
     ("wallet_operators", "wallet", ("wallet",), DEDUPE),
     ("wallet_classes", "wallet", ("wallet",), DEDUPE),
-    ("cluster_members", "wallet", ("cluster_id", "wallet"), DEDUPE),
-    ("funder_kinds", "address", ("address",), DEDUPE),
     ("nansen_labels", "address", ("address", "label"), DEDUPE),
     ("wallet_status_events", "wallet", None, MOVE),
     ("wallet_roster_events", "wallet", None, MOVE),
@@ -170,10 +166,8 @@ WALLET_TABLES = (
 # test can tell a decision from an omission.
 NOT_REPAIRED = {
     "transactions": "keyed by tx hash, written only by chain-specific readers",
-    "funding_edges": "a pair of wallets, written by the Solana webhook and "
-                     "the EVM backfill, each with its own chain",
-    "wallet_relationships": "derived from funding_edges and trades, rebuilt "
-                            "by the relationship pass",
+    "wallet_relationships": "derived from trades, rebuilt by the "
+                            "relationship pass",
     "cache_entries": "a TTL cache: a stray entry expires on its own",
     "commands": "a log of what was asked, in the chain it was asked about",
     "api_usage": "a provider-call ledger, not identity",
@@ -183,7 +177,6 @@ NOT_REPAIRED = {
     "nansen_calls": "a provider-call ledger",
     "nansen_reconciliations": "a provider ledger keyed by reconciliation",
     "ops_deliveries": "a delivery log keyed by dedup key",
-    "wallet_clusters": "cluster ids only; members are in cluster_members",
     "user_activity": "a log of what was asked",
     "chains": "the chain registry itself",
 }

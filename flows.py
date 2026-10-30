@@ -1,18 +1,11 @@
-"""What one webhook transaction did to a wallet: trades, transfers, funding.
+"""What one webhook transaction did to a wallet: its trades.
 
-The Helius webhook already delivers every transaction a TRACKED wallet signs or
-appears in. Until now exactly one thing was read out of it -- a swap leg -- and
-everything else was dropped on the floor. That is why `token_transfers` and
-`funding_edges` had no writer, why an airdrop was invisible, and why "where did
-this wallet's money come from" could not be answered about the wallets the bot
-follows most closely.
-
-Three outputs, deliberately separate, because collapsing any two of them is a
-wrong number rather than a missing one:
-
-    legs        a BUY or a SELL. Changes a position and a cost basis.
-    transfers   tokens that moved without being bought or sold. Never PnL.
-    funding     value (SOL or a stable) in or out that was not a trade.
+The Helius webhook delivers every transaction a TRACKED wallet signs or
+appears in. What is read out of it is the trade: a BUY or a SELL, which
+changes a position and a cost basis. Token transfers and funding (value that
+moved without a trade) were read here too until they were removed entire
+(owner, 2026-10-30: "remove funding links and token transfers completely
+from raytrack").
 
 **Sizing is the half that was wrong.** `parse()` read the wallet's native
 balance change and nothing else, so a purchase paid for in USDC -- or in wrapped
@@ -58,20 +51,6 @@ def _stable_symbol(mint: str) -> str:
 
 MIN_TRADE_USD = 0.50
 
-# A funding edge is a statement about where money came from. Address-poisoning
-# spam moves a millionth of a SOL; a dust transfer is not a funder.
-MIN_FUNDING_SOL = 0.005
-MIN_FUNDING_USD = 1.0
-
-# Most rows one wallet may produce from one transaction. A route can touch
-# dozens of accounts, and the interesting ones are the largest.
-MAX_ROWS_PER_TX = 8
-
-# One transaction handing the same token to this many different wallets is a
-# distribution. It is the only airdrop evidence available from the payload
-# itself, and it is reported as `likely` rather than as a fact.
-AIRDROP_RECIPIENTS = 3
-
 # Types Helius names that are NEVER a purchase, whatever value moved. Kept
 # short and unambiguous on purpose: anything not listed falls through to the
 # value test, because a pump.fun buy arrives as UNKNOWN about as often as it
@@ -80,37 +59,6 @@ NON_TRADE_TYPES = {
     "TRANSFER", "TOKEN_MINT", "NFT_MINT", "COMPRESSED_NFT_MINT",
     "CLAIM_REWARDS", "STAKE_SOL", "UNSTAKE_SOL", "BURN", "BURN_NFT",
 }
-
-# Bridges, so a token that arrived from another chain is not called a transfer
-# from an unknown wallet.
-BRIDGES = {"WORMHOLE", "DEBRIDGE", "ALLBRIDGE", "MAYAN", "PORTAL", "CCTP"}
-
-# The vocabulary. Served to the dashboard rather than restated there, the same
-# way tracking serves its intervals: a filter chip that does not match the word
-# the writer used is a filter that silently matches nothing.
-KINDS: dict[str, str] = {
-    "buy": "bought on a market",
-    "sell": "sold on a market",
-    "transfer_in": "tokens arrived — origin not established",
-    "transfer_out": "tokens sent out",
-    "airdrop": "one transaction distributed this token to several wallets",
-    "claim": "claimed from a program",
-    "mint": "minted to this wallet",
-    "bridge": "arrived through a bridge",
-    "stake": "staking or unstaking",
-    "lp": "liquidity added or withdrawn",
-    "burn": "burned",
-    "funding_in": "value received that was not a trade",
-    "funding_out": "value sent that was not a trade",
-    "other": "not classified",
-}
-
-# Kinds that put an asset into a wallet at no cost to it. Counted and valued
-# SEPARATELY from trading, never folded into PnL: a wallet airdropped a bag it
-# later sold has not made a trading profit, and counting it as one is how a
-# farmer outranks a trader.
-FREE_KINDS = ("airdrop", "claim", "mint")
-
 
 def _num(v) -> float:
     try:
@@ -519,42 +467,14 @@ def destination_buy(tx: dict) -> dict | None:
             "unpriced": not paid, "spent_unpriced": spent_unpriced}
 
 
-def _tx_kind(tx_type: str, source: str, inbound: bool) -> tuple[str, str]:
-    """(kind, why) for a movement that was not a trade."""
-    t = (tx_type or "").upper()
-    src = (source or "").upper()
-    if src in BRIDGES:
-        return "bridge", f"the transaction ran through {source}"
-    if "CLAIM" in t:
-        return "claim", f"Helius reports this transaction as {t}"
-    if "STAKE" in t:
-        return "stake", f"Helius reports this transaction as {t}"
-    if "LIQUIDITY" in t or "POOL" in t:
-        return "lp", f"Helius reports this transaction as {t}"
-    if "MINT" in t and inbound:
-        return "mint", f"Helius reports this transaction as {t}"
-    if "BURN" in t:
-        return "burn", f"Helius reports this transaction as {t}"
-    return ("transfer_in" if inbound else "transfer_out"), ""
-
-
-def _distribution(tx: dict, mint: str, sender: str | None) -> int:
-    """How many distinct wallets this transaction handed `mint` to."""
-    if not sender:
-        return 0
-    return len({t.get("toUserAccount") for t in (tx.get("tokenTransfers") or [])
-                if t.get("mint") == mint and t.get("fromUserAccount") == sender
-                and t.get("toUserAccount")})
-
-
 def read(tx: dict, wallets) -> dict:
-    """Everything one transaction did to the wallets we follow.
+    """The trades one transaction made for the wallets we follow.
 
-    Returns {"legs": [...], "transfers": [...], "funding": [...]}. A failed
-    transaction produces nothing at all: it moved no value, and recording its
-    intent as an event would put trades that never happened into the ledger.
+    Returns {"legs": [...]}. A failed transaction produces nothing at all: it
+    moved no value, and recording its intent as an event would put trades
+    that never happened into the ledger.
     """
-    empty: dict = {"legs": [], "transfers": [], "funding": []}
+    empty: dict = {"legs": []}
     if not tx or tx.get("transactionError"):
         return empty
     mine = involved(tx, wallets)
@@ -565,7 +485,6 @@ def read(tx: dict, wallets) -> dict:
     ts = int(tx.get("timestamp") or 0)
     venue = tx.get("source")
     tx_type = (tx.get("type") or "").upper()
-    signer = tx.get("feePayer")
     slot = tx.get("slot")
 
     flow = token_flow(tx)
@@ -587,7 +506,7 @@ def read(tx: dict, wallets) -> dict:
                 gross[(t[k], t["mint"])] = gross.get((t[k], t["mint"]),
                                                      0.0) + amount
 
-    legs, transfers, funding = [], [], []
+    legs = []
 
     for w in sorted(mine):
         if dest and w == dest["payer"]:
@@ -665,114 +584,7 @@ def read(tx: dict, wallets) -> dict:
             # every routed order.
             continue
 
-        # Not a trade for this wallet: whatever moved, moved for another
-        # reason, and that reason is what the rest of this loop records.
-        for mint, qty in sorted(moved.items(), key=lambda kv: -abs(kv[1]))[:MAX_ROWS_PER_TX]:
-            inbound = qty > 0
-            counterparty = None
-            for t in tx.get("tokenTransfers") or []:
-                if t.get("mint") != mint:
-                    continue
-                if inbound and t.get("toUserAccount") == w:
-                    counterparty = t.get("fromUserAccount")
-                elif not inbound and t.get("fromUserAccount") == w:
-                    counterparty = t.get("toUserAccount")
-                if counterparty:
-                    break
-            kind, why = _tx_kind(tx_type, venue, inbound)
-            recipients = 0
-            if inbound and kind == "transfer_in":
-                recipients = _distribution(tx, mint, counterparty)
-                if recipients >= AIRDROP_RECIPIENTS and counterparty != w:
-                    kind = "airdrop"
-                    why = (f"one transaction handed this token to "
-                           f"{recipients} wallets")
-                else:
-                    why = ("origin unknown — not classified as an airdrop"
-                           if counterparty != w else
-                           "the wallet signed this transfer itself")
-                if (dest and w == dest["recipient"]
-                        and mint == dest["mint"]):
-                    # Still a transfer, never this wallet's buy: the money
-                    # was the payer's. But its origin IS established now.
-                    why = (f"bought in a swap {dest['payer']} signed and "
-                           f"paid for, delivered to this wallet")
-            transfers.append({
-                "sig": sig, "ts": ts, "wallet": w, "token": mint,
-                "direction": "in" if inbound else "out",
-                "counterparty": counterparty, "qty": abs(qty), "kind": kind,
-                "why": why, "tx_type": tx_type, "source": venue,
-                "signer": signer, "recipients": recipients or None,
-                "confidence": "likely" if kind == "airdrop" else "high",
-            })
-
-        # And the value side of the same non-trade: SOL and stables in or out.
-        # Tokens are transfers (above); money is a funding edge, because
-        # "somebody sent this wallet $4,500" is the question a funding table
-        # answers and a token transfer table does not.
-        funding.extend(_native_edges(tx, w))
-        for (who, mint), net in flow.items():
-            if who != w or mint not in STABLE_MINTS or not net:
-                continue
-            value = abs(net) * STABLE_MINTS[mint]
-            if value < MIN_FUNDING_USD:
-                continue
-            other = _counterparty(tx, mint, w, net > 0)
-            funding.append({
-                "sig": sig, "ts": ts,
-                "src": other if net > 0 else w,
-                "dst": w if net > 0 else other,
-                "asset": _stable_symbol(mint),
-                "amount": abs(net), "usd": value,
-                "kind": "funding_in" if net > 0 else "funding_out",
-                "signer": signer, "tx_type": tx_type, "source": venue,
-            })
-
-    return {"legs": legs, "transfers": transfers, "funding": funding}
-
-
-def _counterparty(tx: dict, mint: str, wallet: str, inbound: bool) -> str | None:
-    for t in tx.get("tokenTransfers") or []:
-        if t.get("mint") != mint:
-            continue
-        if inbound and t.get("toUserAccount") == wallet:
-            return t.get("fromUserAccount")
-        if not inbound and t.get("fromUserAccount") == wallet:
-            return t.get("toUserAccount")
-    return None
-
-
-def _native_edges(tx: dict, wallet: str) -> list[dict]:
-    """SOL in or out of one wallet, from the transaction's own transfer list.
-
-    Read from `nativeTransfers` rather than from the balance change, because a
-    funding edge names a COUNTERPARTY and a balance delta has none. Dust is
-    dropped: address poisoning moves a millionth of a SOL and a funder is not
-    somebody who sent a wallet nothing.
-    """
-    out = []
-    for t in tx.get("nativeTransfers") or []:
-        amount = _num(t.get("amount")) / 1e9
-        if amount < MIN_FUNDING_SOL:
-            continue
-        frm, to = t.get("fromUserAccount"), t.get("toUserAccount")
-        if to == wallet and frm and frm != wallet:
-            out.append({"sig": tx.get("signature"),
-                        "ts": int(tx.get("timestamp") or 0),
-                        "src": frm, "dst": wallet, "asset": "SOL",
-                        "amount": amount, "usd": None, "kind": "funding_in",
-                        "signer": tx.get("feePayer"),
-                        "tx_type": (tx.get("type") or "").upper(),
-                        "source": tx.get("source")})
-        elif frm == wallet and to and to != wallet:
-            out.append({"sig": tx.get("signature"),
-                        "ts": int(tx.get("timestamp") or 0),
-                        "src": wallet, "dst": to, "asset": "SOL",
-                        "amount": amount, "usd": None, "kind": "funding_out",
-                        "signer": tx.get("feePayer"),
-                        "tx_type": (tx.get("type") or "").upper(),
-                        "source": tx.get("source")})
-    return out[:MAX_ROWS_PER_TX]
+    return {"legs": legs}
 
 
 def legs(tx: dict, wallets) -> list[dict]:

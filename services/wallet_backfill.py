@@ -17,8 +17,7 @@ Rules, each a way this could have gone wrong:
   is priority 1) or because a caller with a reason enqueued one. Nothing
   enqueues every wallet the bot has seen.
 * **Idempotent.** Every row it writes has a natural key (trades on
-  chain/tx/wallet/token/side, transfers on tx/token/from/to, funding on
-  src/dst/tx), so a page read twice -- a crash mid-page, a provider that
+  chain/tx/wallet/token/side), so a page read twice -- a crash mid-page, a provider that
   returns an overlapping page, two providers that both saw the swap -- adds
   nothing the second time.
 * **Checkpointed.** `newest_ref` stops a re-run at what it already read;
@@ -2174,7 +2173,7 @@ def write(chain: str, wallet: str, read: dict, *, source: str,
     from data import repo
     prices = prices or {}
     addr = norm_address(chain, wallet)
-    trades = transfers = funding = 0
+    trades = 0
     touched: set = set()
     for leg in read.get("legs") or []:
         mint = leg.get("mint")
@@ -2211,17 +2210,7 @@ def write(chain: str, wallet: str, read: dict, *, source: str,
         touched.add(token)
         if leg.get("symbol"):
             repo.upsert_token(chain, token, symbol=leg["symbol"])
-    for row in read.get("transfers") or []:
-        transfers += repo.record_flow(chain, row) or 0
-    for row in read.get("funding") or []:
-        if row.get("usd") is None and row.get("amount"):
-            px = prices.get(int(row.get("ts") or 0))
-            sym = (row.get("asset") or "").upper()
-            if px and sym in ("SOL", "ETH", "BNB", "WETH", "WBNB", "NATIVE"):
-                row = {**row, "usd": round(float(row["amount"]) * px, 2)}
-        funding += repo.record_funding(chain, row) or 0
-    return {"trades": trades, "transfers": transfers, "funding": funding,
-            "touched": touched}
+    return {"trades": trades, "touched": touched}
 
 
 def rebuild_positions(chain: str, wallet: str, tokens) -> int:
@@ -2417,8 +2406,6 @@ async def supply_catchup(limit: int = SUPPLY_CATCHUP) -> int:
 def _need_prices(read: dict) -> list:
     out = [int(l["ts"]) for l in read.get("legs") or []
            if l.get("usd") is None and not l.get("unpriced") and l.get("sol")]
-    out += [int(f["ts"]) for f in read.get("funding") or []
-            if f.get("usd") is None and f.get("ts")]
     return out
 
 
@@ -2735,7 +2722,7 @@ async def _solana_pages(row: dict, budget: int, prices_for,
             txs = (pr.data or {}).get("txs") or []
         else:
             txs = []
-        read = {"legs": [], "transfers": [], "funding": []}
+        read = {"legs": []}
         seen_ref = known_at is not None
         for tx in txs:
             if newest_ref and tx.get("signature") == newest_ref:
@@ -3210,7 +3197,7 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
                  "only"} if refresh else
                 await snapshot_holdings(chain, addr, priority=priority,
                                         skip=skip))
-    counts = {"trades": 0, "transfers": 0, "funding": 0}
+    counts = {"trades": 0}
     touched: set = set()
     tried = []
     provider_used = None
@@ -3292,8 +3279,8 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
             # dormant read has none (`_bound_for`): its past is the point.
             if (bound is not None and page.get("oldest")
                     and page["oldest"] < bound):
-                for k in ("legs", "transfers", "funding"):
-                    read[k] = [x for x in read[k] if (x.get("ts") or 0) >= bound]
+                read["legs"] = [x for x in read.get("legs") or []
+                                if (x.get("ts") or 0) >= bound]
                 stopped = "age_bound"
             px = await _prices.native_prices(chain, _need_prices(read))
             # OFF THE LOOP (owner, 2026-10-28: pages took "40-50 seconds").
@@ -3579,8 +3566,7 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         engine.execute,
         "UPDATE wallet_backfills SET state=?, finished_ts=?, next_run_ts=?, "
         "provider=?, cursor=?, newest_ref=?, pages=pages+?, tx_seen=tx_seen+?, "
-        "trades_new=trades_new+?, transfers_new=transfers_new+?, "
-        "funding_new=funding_new+?, oldest_ts=?, newest_ts=?, reached_start=?, "
+        "trades_new=trades_new+?, oldest_ts=?, newest_ts=?, reached_start=?, "
         "holdings_ts=COALESCE(?, holdings_ts), error=?, detail=?, "
         # A pass that made progress is not a failed attempt; without this a
         # wallet resumed five times would be refused as "out of retries".
@@ -3589,7 +3575,7 @@ async def run(chain: str, wallet: str, *, pages: int | None = None,
         (state, _now(), retry if state in (FAILED, RATE_LIMITED) else resume_at,
          provider_used or row.get("provider"), cursor, newest_ref,
          0 if refresh else pages, seen,
-         counts["trades"], counts["transfers"], counts["funding"], oldest,
+         counts["trades"], oldest,
          newest, 1 if reached_start else 0,
          holdings.get("at") if holdings.get("state") == "ok" else None,
          error, engine.encode(detail), state, chain, addr), write=True)

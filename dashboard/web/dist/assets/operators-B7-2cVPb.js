@@ -1,0 +1,1 @@
+const e={same_deployer:"same deployer",co_trading:"co-trading recorded",coordinated_buys:"bought together within seconds"},r=o=>e[o]??o.replace(/_/g," "),n={LIKELY:"warn",POSSIBLE:"info"},a="Probably one operator, from observable evidence. Not proof of common ownership, and never verified.";export{a as O,n as S,r as k};

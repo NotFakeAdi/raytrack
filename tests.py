@@ -26042,7 +26042,7 @@ def test_retention_is_actually_called():
     # retired engine's biggest table. With that engine gone the rescue is
     # the idempotent drop of every retired table.
     check("and the rescue is wired to boot",
-          "drop_retired_tables()" in app, True)
+          "dataretention.drop_retired_tables" in app, True)
 
     # The whole function, not a fixed slice: it grew past a 3000-character
     # window once already and the test failed for the wrong reason.
@@ -26055,8 +26055,12 @@ def test_retention_is_actually_called():
     # blocking the event loop and answering 502 for the whole reclaim.
     # The property here is the ORDER, not the calling syntax.
     check("the rescue runs BEFORE retention",
-          boot.index("drop_retired_tables()")
+          boot.index("dataretention.drop_retired_tables")
           < boot.index("dataretention.run_all"), True)
+    # .574 live: the drop of ~7.7 GB of tables ran ON the event loop and
+    # /health timed out for the whole of it.
+    check("and the rescue runs off the event loop",
+          "asyncio.to_thread(dataretention.drop_retired_tables)" in boot, True)
     check("and retention is still actually reached",
           "dataretention.run_all" in boot, True)
     check("and only when the store is actually wedged",

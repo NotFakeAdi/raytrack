@@ -1670,7 +1670,10 @@ async def _reclaim_store_space() -> None:
         from data import engine as dataengine, retention as dataretention
         if (dataengine.disk() or {}).get("state") == "FULL":
             from data import store as ds
-            rescue = dataretention.drop_retired_tables()
+            # IN A THREAD (.575): dropping a multi-GB table reads every page
+            # of it, and on the loop that froze the bot -- /health timed out
+            # for the whole drop of the transfer and funding tables (.574).
+            rescue = await asyncio.to_thread(dataretention.drop_retired_tables)
             print("[boot] store FULL -- retired tables dropped:", rescue)
             ck = await asyncio.to_thread(dataengine.checkpoint)
             print("[boot] wal checkpoint (retry)", ck)

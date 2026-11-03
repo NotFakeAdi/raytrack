@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.575",
+        "headline": "The bot keeps answering while a full disk is cleared",
+        "changed": [
+            "When the disk is full at startup, the bot deletes the tables it no longer uses to make room. That deletion now runs in the background. Before, the bot stopped answering until it finished: after the last release it gave no response for over an hour while it removed the funding and transfer tables.",
+        ],
+    },
+    {
         "version": "2026.09.25.574",
         "headline": "Funding links and token transfers are gone, and the space they took is freed",
         "changed": [

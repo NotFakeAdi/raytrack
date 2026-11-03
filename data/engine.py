@@ -205,7 +205,8 @@ def _open_reader():
     _portable_functions(c)
     for pragma in ("PRAGMA query_only=ON",
                    f"PRAGMA cache_size=-{READER_CACHE_KIB}",
-                   "PRAGMA temp_store=MEMORY",
+                   # FILE, not MEMORY: see the writer's pragmas.
+                   "PRAGMA temp_store=FILE",
                    "PRAGMA busy_timeout=15000"):
         c.execute(pragma)
     return c
@@ -498,9 +499,14 @@ def connect():
                 # it, and a Railway container that OOMs restarts the bot.
                 # Raise it in steps against measured memory, not in one go.
                 #
-                # `temp_store=MEMORY` because the ORDER BY in these reads
-                # builds a temp B-tree, and spilling it to the volume is
-                # the slowest thing a sorted read can do.
+                # `temp_store=FILE`, NOT MEMORY (owner, 2026-11-04: Memory
+                # was $26.20 of a $31.67 Railway bill, the RAM graph in
+                # spikes of 10-60 GB). In MEMORY a sort or GROUP BY with
+                # no index keeps its whole temp B-tree in RAM, with no
+                # bound: a pass sorting every trade held tens of GB, on
+                # nine connections at once. In FILE a sorter keeps about
+                # its cache in RAM and spills the rest to the container's
+                # temp dir (SQLITE_TMPDIR / /tmp -- not the billed volume).
                 #
                 # NO `mmap_size`. A mapped read of a volume-backed file
                 # surfaces an I/O error as SIGBUS, which kills the process
@@ -528,7 +534,7 @@ def connect():
                                "PRAGMA synchronous=NORMAL",
                                "PRAGMA foreign_keys=ON",
                                "PRAGMA cache_size=-65536",
-                               "PRAGMA temp_store=MEMORY",
+                               "PRAGMA temp_store=FILE",
                                "PRAGMA busy_timeout=15000",
                                *((f"PRAGMA wal_autocheckpoint={WAL_AUTOCHECKPOINT_PAGES}",)
                                  if CHECKPOINT_STATS["owned"] else ())):

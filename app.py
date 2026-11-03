@@ -58,6 +58,25 @@ from audit import render as audit_render
 from audit import watch
 from config import WEBHOOK_SECRET, TG_SECRET, CHAT_IDS
 
+
+def _cap_malloc_arenas(n: int = 2) -> bool:
+    """glibc gives each thread its own heap arena, up to 8 per CPU the HOST
+    shows, and keeps what each freed. Railway bills RAM by the minute
+    (owner, 2026-11-04: Memory $26.20 of $31.67), and this process runs the
+    threadpool, the readers and the off-loop passes. Two arenas is the usual
+    cap for a threaded Python server. Linux only; anywhere else, nothing."""
+    try:
+        import ctypes
+        import sys
+        if not sys.platform.startswith("linux"):
+            return False
+        return bool(ctypes.CDLL("libc.so.6").mallopt(-8, n))   # M_ARENA_MAX
+    except Exception:                                          # noqa: BLE001
+        return False
+
+
+MALLOC_ARENAS_CAPPED = _cap_malloc_arenas()
+
 client: httpx.AsyncClient | None = None
 _worker: asyncio.Task | None = None
 _dqueue_worker: asyncio.Task | None = None
@@ -4444,6 +4463,40 @@ def _timed(into: dict, name: str, fn):
         into[name] = round(ms, 1)
 
 
+def _memory():
+    """What the RAM bill is made of (owner, 2026-11-04: Memory was $26.20
+    of a $31.67 Railway bill, the graph in spikes of 10-60 GB, and nothing
+    here could say why). The process's RSS and its peak, and the
+    container's total split into anon (the process) and file (page cache).
+    None off Linux."""
+    out: dict = {"arenas_capped": MALLOC_ARENAS_CAPPED}
+    try:
+        with open("/proc/self/status") as f:
+            for line in f:
+                k, _, v = line.partition(":")
+                if k in ("VmRSS", "VmHWM"):
+                    out["rss_mb" if k == "VmRSS" else "peak_mb"] = \
+                        round(int(v.split()[0]) / 1024, 1)
+    except (OSError, ValueError):
+        return None
+    for name, key in (("memory.current", "container_mb"),
+                      ("memory.peak", "container_peak_mb")):
+        try:
+            with open("/sys/fs/cgroup/" + name) as f:
+                out[key] = round(int(f.read()) / 1048576, 1)
+        except (OSError, ValueError):
+            pass
+    try:
+        with open("/sys/fs/cgroup/memory.stat") as f:
+            for line in f:
+                k, _, v = line.partition(" ")
+                if k in ("anon", "file"):
+                    out[k + "_mb"] = round(int(v) / 1048576, 1)
+    except (OSError, ValueError):
+        pass
+    return out
+
+
 def _health_doc():
     """Liveness plus a config audit -- booleans only, never values."""
     _t: dict = {}
@@ -4510,6 +4563,9 @@ def _health_doc():
         # cheap to compute and both were invisible before: "which API is
         # consuming the most" could not be answered at all.
         "store":       _timed(_t, "store", datastore.health),
+        # What the RAM bill is made of: RSS and peak, the container's total,
+        # process vs page cache. Memory was most of the Railway bill.
+        "memory":      _timed(_t, "memory", _memory),
         # db.py's own file, apart from the durable store: its size, the pages
         # `prune` emptied and whether they are being handed back.
         "legacy_db":   _timed(_t, "legacy_db", db.disk),

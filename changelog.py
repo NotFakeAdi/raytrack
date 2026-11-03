@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.576",
+        "headline": "The bot uses far less memory",
+        "changed": [
+            "Large database sorts now spill to a temporary file instead of being held entirely in memory. Some background passes were holding tens of GB of RAM while they ran, and memory was most of the hosting bill.",
+            "The health page now shows how much memory the bot is using, and how much of it is the bot itself versus the disk cache.",
+        ],
+    },
+    {
         "version": "2026.09.25.575",
         "headline": "The bot keeps answering while a full disk is cleared",
         "changed": [

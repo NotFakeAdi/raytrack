@@ -96588,6 +96588,35 @@ def test_owner_funding_links_and_token_transfers_are_gone_without_a_trace():
           sorted(flows.read({}, set())), ["legs"])
 
 
+def test_owner_memory_bill_sorts_spill_to_disk_not_ram():
+    """Owner, 2026-11-04: Memory was $26.20 of a $31.67 Railway bill, the
+    RAM graph in spikes of 10-60 GB. Every store connection ran
+    `temp_store=MEMORY`, so a sort or GROUP BY with no index kept its whole
+    temp B-tree in RAM, unbounded, on nine connections. Both the writer and
+    every reader use FILE now, glibc's arenas are capped, and /health says
+    what the RAM is (process vs page cache)."""
+    import inspect
+    import app
+    from data import engine
+    src = inspect.getsource(engine)
+    check("no store connection keeps temp tables in RAM",
+          ("temp_store=MEMORY" in src.replace("NOT MEMORY", ""),
+           src.count('"PRAGMA temp_store=FILE"')), (False, 2))
+    _fresh_store().setup()
+    reader = engine._open_reader()
+    try:
+        check("the writer and a reader both run temp_store=FILE (1)",
+              (engine.connect().execute("PRAGMA temp_store").fetchone()[0],
+               reader.execute("PRAGMA temp_store").fetchone()[0]), (1, 1))
+    finally:
+        reader.close()
+    doc = inspect.getsource(app._health_doc)
+    check("/health reports memory, and the arena cap runs at import",
+          ('"memory":      _timed(_t, "memory", _memory)' in doc,
+           "MALLOC_ARENAS_CAPPED = _cap_malloc_arenas()" in inspect.getsource(app),
+           isinstance(app._memory(), (dict, type(None)))), (True, True, True))
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

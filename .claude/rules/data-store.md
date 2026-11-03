@@ -273,6 +273,12 @@ Current numbers live in `dex_pools`, and `dex_pools.market_at` (not
 Venue writes go through `repo.graduated_venue_sql()`: graduation is
 one-way in every writer.
 
+**`temp_store=FILE` on every connection, never MEMORY** (owner, 2026-11-04:
+Memory was $26.20 of a $31.67 Railway bill, RAM in spikes of 10-60 GB). In
+MEMORY an unindexed sort / GROUP BY holds its whole temp B-tree in RAM with
+no bound, once per connection. RAM is billed by the GB-minute; /health
+`state.memory` splits the process from page cache.
+
 **A NULLABLE column in a unique key needs a NULL-SAFE index** (2026-10-25,
 the since-dropped `token_transfers`: a row with an unknown counterparty was
 inserted on every re-delivery). A `COALESCE(..., '')` unique index and a

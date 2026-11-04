@@ -57,7 +57,11 @@ from data.repo import safe
 #: its best token >= $0 for CONSISTENT / PROVEN / EXCEPTIONAL) and the
 #: SCALPER_FAST concern (a roster veto). Re-judged silently the same way; a
 #: member that now fails is warned on the roster, never removed.
-VERSION = 4
+#: 5 (2026-11-04): the BOT_LIKE concern (owner: "eliminate all wallets
+#: which have a bot behaviour"). A veto, and the one exception to permanent
+#: membership: a member carrying it or SCALPER_FAST is removed by the bot
+#: rule (`wallet_roster.remove_bot`). The wave takes roster members first.
+VERSION = 5
 
 #: A verdict older than this is re-assessed even with no new trade.
 TTL_SEC = 86400

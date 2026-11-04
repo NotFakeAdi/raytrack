@@ -25,7 +25,10 @@ naming the wallet): the roster row goes, `wallet_roster_manual` records who,
 when and the note with the row it took away, and that wallet is never
 re-added automatically -- only by the owner's explicit "Add back"
 (`restore`). Its history, discovery records, verdict and trades are never
-touched.
+touched. ONE EXCEPTION, the owner's (2026-11-04): BOT BEHAVIOUR
+(`BOT_CONCERNS`) takes a member off, silently, as a removal by
+`BY_BOT_RULE` (`remove_bot`) -- the same record and Add back as the
+owner's own; a wallet the owner added back is never removed by it again.
 
 ONE DEFINITION OF GOOD (`judge` / `is_good`), read from STORED verdict
 columns only -- never a ledger replay, never a provider:
@@ -211,6 +214,26 @@ VETO_POOR = "poor"
 #: A record too fast to copy (`wallet_quality` SCALPER_FAST): never promoted
 #: automatically. A member that becomes one is warned, never removed.
 VETO_SCALPER = "scalper_fast"
+#: A bot's record (`wallet_quality` BOT_LIKE: small fixed gains grinding a
+#: high win rate). Never promoted, and a member is REMOVED (below).
+VETO_BOT = "bot_like"
+
+#: BOT BEHAVIOUR (owner, 2026-11-04: "eliminate all wallets which have a
+#: bot behaviour" -- 5-7% gain wallets at an 80% win rate on Good). The
+#: concerns that say a machine made the record, each a veto; unlike every
+#: other veto a member carrying one is TAKEN OFF the roster -- the owner's
+#: own exception to permanent membership -- recorded as a removal by
+#: `BY_BOT_RULE` (Add back still works, and an added-back wallet is never
+#: removed again by this).
+BOT_CONCERNS = ("SCALPER_FAST", "BOT_LIKE")
+BY_BOT_RULE = "bot rule"
+
+
+def bot_behaviour(v: dict | None) -> str | None:
+    """The bot concern a STORED verdict row carries, or None. Read whatever
+    other veto holds: a bot record with a DO NOT FOLLOW is still a bot."""
+    got = _list((v or {}).get("concerns"))
+    return next((c for c in BOT_CONCERNS if c in got), None)
 
 
 def veto(v: dict | None) -> str | None:
@@ -232,6 +255,8 @@ def veto(v: dict | None) -> str | None:
         return VETO_POOR
     if "SCALPER_FAST" in _list(v.get("concerns")):
         return VETO_SCALPER
+    if "BOT_LIKE" in _list(v.get("concerns")):
+        return VETO_BOT
     return None
 
 
@@ -359,6 +384,10 @@ def judge(v: dict | None, *, quiet: bool = True) -> dict:
         return {"state": NOT_GOOD, "label": "SCALPER", "route": None,
                 "why": "trades too fast to copy: median hold under "
                        f"{_wq.SCALPER_HOLD_S // 60} minutes"}
+    if vetoed == VETO_BOT:
+        return {"state": NOT_GOOD, "label": "BOT-LIKE", "route": None,
+                "why": "bot-like record: half its winning trades made under "
+                       f"+{_wq.BOT_MEDIAN_WIN_PCT:.0f}%"}
     if _rank(tq, "CONSISTENT"):
         return {"state": GOOD, "label": tq, "route": ROUTE_QUALITY,
                 "why": v.get("why") or follow_why or f"trader quality {tq}"}
@@ -489,6 +518,8 @@ _NOT_POOR_SQL = ("COALESCE(CAST(v.concerns AS TEXT), '') "
                  "NOT LIKE '%\"POOR\"%'")
 _NOT_SCALPER_SQL = ("COALESCE(CAST(v.concerns AS TEXT), '') "
                     "NOT LIKE '%\"SCALPER_FAST\"%'")
+_NOT_BOT_SQL = ("COALESCE(CAST(v.concerns AS TEXT), '') "
+                "NOT LIKE '%\"BOT_LIKE\"%'")
 
 
 def veto_sql(*, not_yet: bool = True) -> str:
@@ -498,7 +529,7 @@ def veto_sql(*, not_yet: bool = True) -> str:
            "NOT (COALESCE(v.follow_state, '') = 'DO_NOT_FOLLOW' AND "
            f"COALESCE(v.follow_basis, '') <> '{NOT_YET_BASIS}')")
     return (f"{dnf} AND {_NOT_A_TRADER_SQL} AND {_NOT_POOR_SQL} "
-            f"AND {_NOT_SCALPER_SQL}")
+            f"AND {_NOT_SCALPER_SQL} AND {_NOT_BOT_SQL}")
 
 
 VETO_SQL = veto_sql()
@@ -645,8 +676,43 @@ def observe(chain: str, wallet: str, row: dict | None, *,
     if not engine.one("SELECT 1 AS x FROM wallet_roster WHERE chain=? AND "
                       "wallet=?", (ch, addr)):
         return None
+    if remove_bot(ch, addr, row, now=t):
+        return REMOVED
     return LAPSED if repo.roster_lapse(ch, addr, t, j["label"],
                                        j["why"]) else None
+
+
+#: The removal note per bot concern: what the Good page's removed list and
+#: the change log say.
+_BOT_NOTES = {
+    "BOT_LIKE": ("bot behaviour: half its winning trades made under "
+                 f"+{_wq.BOT_MEDIAN_WIN_PCT:.0f}%"),
+    "SCALPER_FAST": ("bot behaviour: median hold under "
+                     f"{_wq.SCALPER_HOLD_S // 60} minutes"),
+}
+
+
+def remove_bot(chain: str, wallet: str, row: dict | None, *,
+               now: int | None = None) -> bool:
+    """BOT BEHAVIOUR (owner, 2026-11-04): take a MEMBER whose stored verdict
+    carries a bot concern off the roster, as a removal by `BY_BOT_RULE`
+    through the owner's own transaction (`repo.roster_remove_manually`:
+    the row it took is kept, the rule never re-adds it, Add back works).
+    SILENT: a cleanup the owner ordered, not news for the Home card. Never
+    a wallet the owner ADDED BACK -- that was the owner's answer to this
+    rule. True when it removed one."""
+    from data import repo
+    bot = bot_behaviour(row)
+    if not bot:
+        return False
+    if engine.one("SELECT 1 AS x FROM wallet_roster_manual WHERE chain=? "
+                  "AND wallet=? AND removed=0 AND restored_at IS NOT NULL",
+                  (chain, wallet)):
+        return False
+    got = repo.roster_remove_manually(chain, wallet, int(now or _now()),
+                                      BY_BOT_RULE, _BOT_NOTES[bot],
+                                      silent=True)
+    return bool(got and got.get("removed"))
 
 
 #: Every column `judge` reads. `activity_state` is the quiet route's
@@ -669,7 +735,8 @@ def build(now: int | None = None) -> dict:
     removals); writes only the differences.
 
     NEVER REMOVES (master prompt 6.2): `removed` is always 0 -- a member
-    under the rule is `lapsed`, kept with its warning. `held_out` counts
+    under the rule is `lapsed`, kept with its warning -- except BOT
+    BEHAVIOUR, the owner's exception (`remove_bot`, `removed_bot`). `held_out` counts
     wallets good by the rule that the owner removed (never re-added).
     Refused while a re-assessment wave is running: a build over verdicts
     from two rule versions is not complete."""
@@ -686,7 +753,7 @@ def build(now: int | None = None) -> dict:
         "SELECT chain, wallet FROM wallet_roster_manual WHERE removed=1")
         or []}
     out = {"ok": True, "added": 0, "removed": 0, "kept": 0, "lapsed": 0,
-           "held_out": 0, "unknown": 0}
+           "held_out": 0, "unknown": 0, "removed_bot": 0}
     for v in engine.query(f"SELECT {_VERDICT_COLS} FROM wallet_verdicts") or []:
         j = judge(v)
         key = (v["chain"], v["wallet"])
@@ -706,6 +773,9 @@ def build(now: int | None = None) -> dict:
             m = have[key]
             if m.get("label") != j["label"] or m.get("lapsed_at") is not None:
                 observe(v["chain"], v["wallet"], v, silent=True, now=t)
+        elif key in have and remove_bot(v["chain"], v["wallet"], v, now=t):
+            # The owner's one exception to permanent membership.
+            out["removed_bot"] += 1
         elif key in have:
             # Kept, with its warning -- written only when it changed.
             out["kept"] += 1
@@ -1516,6 +1586,10 @@ def health(now: int | None = None) -> dict:
         "removed_manually": int(engine.scalar(
             "SELECT COUNT(*) AS n FROM wallet_roster_manual WHERE removed=1",
             default=0) or 0),
+        # Of those, taken off by the bot-behaviour rule (owner, 2026-11-04).
+        "removed_as_bots": int(engine.scalar(
+            "SELECT COUNT(*) AS n FROM wallet_roster_manual WHERE removed=1 "
+            "AND removed_by=?", (BY_BOT_RULE,), default=0) or 0),
         "pending": int(engine.scalar(
             "SELECT COUNT(*) AS n FROM wallet_roster_events "
             f"WHERE announced_at IS NULL AND silent=0 AND {ANNOUNCED_SQL}",

@@ -339,12 +339,23 @@ function RosterFigures({ live, list, horizon }: {
   );
 }
 
+/** Who a removal by the bot-behaviour rule is recorded as: the server's
+ *  `wallet_roster.BY_BOT_RULE` (owner, 2026-11-04). Never "Removed by you". */
+const BOT_RULE = "bot rule";
+
 /** A change's state, as the badge the feed leads with. */
 function ChangeBadge({ r }: { r: RosterEvent }) {
   if (r.change === "ADDED") {
     return r.manual
       ? <Badge tone="ok" title={`Added back by hand${r.actor ? ` (${r.actor})` : ""}`}>Added back</Badge>
       : <Badge tone="ok">Added</Badge>;
+  }
+  if (r.manual && r.actor === BOT_RULE) {
+    return (
+      <Badge tone="bad" title="Removed by the bot-behaviour rule. It keeps its history; Add back brings it back for good.">
+        Removed: bot
+      </Badge>
+    );
   }
   if (r.manual) {
     return (
@@ -399,7 +410,7 @@ function RosterChanges({ live }: { live: Live<Roster> }) {
                         {r.manual ? (
                           <span>
                             {r.change === "ADDED" ? <>off → <b>{word(r.after) || "on the roster"}</b></>
-                              : <>{word(r.before) || "good"} → <b>off, by hand</b></>}
+                              : <>{word(r.before) || "good"} → <b>{r.actor === BOT_RULE ? "off, bot behaviour" : "off, by hand"}</b></>}
                           </span>
                         ) : (
                           <span>
@@ -454,7 +465,7 @@ function RemovedByYou({ d }: { d: Roster | null }) {
   const m = d.removed_manually;
   return (
     <Panel title="Removed by you"
-           note="Never added back by the rule; history and trades kept.">
+           note="Yours, and the bot rule's (marked). Never added back by the rule; history and trades kept.">
       {m === null ? (
         <p className="muted small">The wallets you removed could not be read.</p>
       ) : !m?.rows?.length ? (
@@ -468,6 +479,7 @@ function RemovedByYou({ d }: { d: Roster | null }) {
                 <WalletLink chain={r.chain} address={r.wallet} from="Good wallets" />
                 <span className="gw-removed-sub">
                   {ago(r.removed_at)} ago · was {word(r.label) || "good"}
+                  {r.removed_by === BOT_RULE ? " · by the bot rule" : ""}
                 </span>
                 {r.removed_note
                   ? <span className="gw-removed-note" title={r.removed_note}>{r.removed_note}</span>

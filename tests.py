@@ -72392,8 +72392,11 @@ def test_many_small_wins_climb_only_on_sample_and_tokens():
     check("spread over ten tokens it climbs on sample and tokens",
           (qw["evidence_state"], qw["trader_quality"]),
           ("CONSISTENT", "CONSISTENT"))
-    check("and no concern is raised against a clean record",
-          qw["concerns"], [])
+    # Thirty +2% wins and no loss is the shape the owner later called bot
+    # behaviour (2026-11-04: "5-7% gain buyers, and bot shows 80%
+    # winrate"): BOT_LIKE, a roster veto -- and nothing else against it.
+    check("and the only concern is BOT_LIKE (small fixed gains)",
+          qw["concerns"], ["BOT_LIKE"])
 
 
 def test_a_proven_lifetime_with_a_losing_quarter_reads_proven_with_weak_form():
@@ -93709,8 +93712,9 @@ def test_owner_a_sub_five_minute_scalper_is_flagged_and_never_promoted():
     """SCALPER_FAST (owner, 2026-10-25): a median hold under 5 minutes over
     at least 8 graded round trips is a record nobody can copy from a card.
     It is a concern, a roster veto (`wallet_roster.veto` AND its SQL twins)
-    and a NOT GOOD "SCALPER" -- but a member that turns scalper is warned on
-    the roster, never removed (membership is permanent)."""
+    and a NOT GOOD "SCALPER". A member that turns scalper was warned and
+    kept (permanent membership) until the owner's bot rule (2026-11-04):
+    a scalper is bot behaviour, and a member showing it is removed."""
     import time as _t
     from data import engine
     from services import wallet_quality as Q, wallet_roster as R
@@ -93741,8 +93745,8 @@ def test_owner_a_sub_five_minute_scalper_is_flagged_and_never_promoted():
           (R.VETO_SCALPER, R.NOT_GOOD, "SCALPER", None))
     row = _roster_put(good, _roster_q("PROVEN", concerns=["SCALPER_FAST"]),
                       mark="2:2")
-    check("a member that turns scalper is warned, never removed",
-          (R.observe("solana", good, row), R.good_count()), (R.LAPSED, 1))
+    check("a member that turns scalper is removed by the bot rule",
+          (R.observe("solana", good, row), R.good_count()), (R.REMOVED, 0))
     rows = engine.query("SELECT * FROM wallet_verdicts") or []
 
     def sql(where):
@@ -93753,6 +93757,96 @@ def test_owner_a_sub_five_minute_scalper_is_flagged_and_never_promoted():
           (sorted(r["wallet"] for r in rows if R.veto(r) is None),
            sorted(r["wallet"] for r in rows if R.hard_veto(r) is None)))
     check("and the scalpers are out of both", sql(R.VETO_SQL), [])
+
+
+def test_owner_bot_like_wallets_are_eliminated_from_good_wallets():
+    """Owner, 2026-11-04: "eliminate all wallets which have a bot behaviour,
+    in many wallets from good wallets, some are 5-7% gain buyers, and bot
+    shows 80% winrate." BOT_LIKE (half its winning round trips under +15%,
+    over 10+ graded with 5+ wins) is a concern, a roster veto with its SQL
+    twins, and -- the owner's one exception to permanent membership -- a
+    member carrying it (or SCALPER_FAST) is REMOVED: silently, recorded as a
+    removal by the bot rule, never re-added by the rule, Add back still
+    works, and a wallet the owner added back is never removed again. The
+    wave takes Good members first, the build removes them too, /health
+    counts them, and the Good page says "by the bot rule", never "by you"."""
+    import inspect
+    import pathlib
+    from data import engine, wallet_verdicts as V
+    from services import (wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+
+    def codes(g, wins, median_win, wr=80.0):
+        life = {"graded_positions": g, "winning_positions": wins,
+                "median_win_pct": median_win, "position_win_rate": wr,
+                "realised_positions_usd": 900.0, "expectancy_usd": 40.0}
+        return [c["code"] for c in Q.concerns(life, {}, "VERIFIED",
+                                              "POSITIVE")]
+    check("16 wins of 20 at a +6% median win is BOT_LIKE",
+          "BOT_LIKE" in codes(20, 16, 6.0), True)
+    check("a +40% median win, 9 graded, 4 wins, +15% exactly, or an unknown "
+          "median is not",
+          ["BOT_LIKE" in codes(*a) for a in
+           ((20, 16, 40.0), (9, 8, 6.0), (12, 4, 6.0), (20, 16, 15.0),
+            (20, 16, None))], [False] * 5)
+
+    bot = _roster_wallet("BotLike", 1)
+    brow = _roster_put(bot, _roster_q("PROVEN", concerns=["BOT_LIKE"]))
+    j = R.judge(brow)
+    check("a PROVEN bot is vetoed by name and never enters",
+          (R.veto(brow), j["state"], j["label"],
+           R.observe("solana", bot, brow)),
+          (R.VETO_BOT, R.NOT_GOOD, "BOT-LIKE", None))
+
+    member = _roster_wallet("BotLike", 2)
+    row = _roster_put(member, _roster_q("PROVEN"))
+    check("a good wallet joins", R.observe("solana", member, row), R.ADDED)
+    row = _roster_put(member, _roster_q("PROVEN", concerns=["BOT_LIKE"]),
+                      mark="2:2")
+    check("a member that turns bot-like is REMOVED",
+          (R.observe("solana", member, row), R.good_count()), (R.REMOVED, 0))
+    man = engine.query("SELECT removed, removed_by, removed_note FROM "
+                       "wallet_roster_manual WHERE wallet=?", (member,))[0]
+    ev = engine.query("SELECT change, kind, silent, actor FROM "
+                      "wallet_roster_events WHERE wallet=? AND "
+                      "change='REMOVED'", (member,))[0]
+    check("recorded as a removal BY THE BOT RULE, silent, with why",
+          (man["removed"], man["removed_by"], "+15%" in man["removed_note"],
+           ev["kind"], ev["silent"], ev["actor"]),
+          (1, R.BY_BOT_RULE, True, "manual", 1, R.BY_BOT_RULE))
+    check("the rule never puts it back, and /health counts it",
+          (R.observe("solana", member, _roster_put(
+              member, _roster_q("PROVEN"), mark="3:3")), R.good_count(),
+           R.health()["removed_as_bots"]), (None, 0, 1))
+    check("Add back works", R.restore("solana", member)["ok"], True)
+    check("and an added-back bot is never removed by the rule again",
+          (R.observe("solana", member, _roster_put(
+              member, _roster_q("PROVEN", concerns=["BOT_LIKE"]),
+              mark="4:4")), R.good_count()), (R.LAPSED, 1))
+
+    rows = engine.query("SELECT * FROM wallet_verdicts") or []
+
+    def sql(where):
+        return sorted(r["wallet"] for r in engine.query(
+            f"SELECT v.wallet FROM wallet_verdicts v WHERE {where}") or [])
+    check("VETO_SQL / HARD_VETO_SQL keep exactly what veto / hard_veto keep",
+          (sql(R.VETO_SQL), sql(R.HARD_VETO_SQL)),
+          (sorted(r["wallet"] for r in rows if R.veto(r) is None),
+           sorted(r["wallet"] for r in rows if R.hard_veto(r) is None)))
+    check("and the bots are out of both", sql(R.VETO_SQL), [])
+
+    sweep = inspect.getsource(WE.sweep_verdicts)
+    check("a rules wave (VERSION 5) takes Good members first; the build "
+          "removes bots too",
+          (V.VERSION >= 5, "FROM wallet_roster r WHERE" in sweep,
+           "remove_bot(" in inspect.getsource(R.build)), (True, True, True))
+    page = pathlib.Path("dashboard/web/src/pages/GoodWallets.tsx").read_text(
+        encoding="utf-8")
+    check("the Good page names the bot rule's removals, never 'by you'",
+          (f'const BOT_RULE = "{R.BY_BOT_RULE}";' in page,
+           "r.actor === BOT_RULE" in page,
+           "r.removed_by === BOT_RULE" in page), (True, True, True))
 
 
 def test_owner_an_airdrop_dumper_or_a_dust_buy_is_never_a_winning_play():

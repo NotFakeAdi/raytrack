@@ -529,13 +529,19 @@ def sweep_verdicts(limit: int = SWEEP_VERDICTS,
             # checkup (`defer_roster`): its roster `observe` is owed, so it
             # goes first with the never-assessed -- by its fresh
             # `assessed_at` it would sort last, a day away in a big registry.
+            # A Good member on an older rules version goes first too: a
+            # rules change may take it off (the bot rule, VERSION 5), and
+            # the owner should not wait a whole wave to see it go.
             "ORDER BY CASE WHEN v.assessed_at IS NULL "
             "OR v.evidence_mark IS NULL THEN 0 "
+            "WHEN COALESCE(v.quality_version, 0) < ? AND EXISTS ("
+            "SELECT 1 FROM wallet_roster r WHERE r.chain=w.chain "
+            "AND r.wallet=w.address) THEN 0 "
             "WHEN COALESCE(v.quality_version, 0) < ? THEN 1 ELSE 2 END, "
             "CASE WHEN v.assessed_at IS NULL AND w.chain <> 'solana' "
             "THEN 1 ELSE 0 END, "
             "COALESCE(v.assessed_at, 0) "
-            "LIMIT ?", (V.VERSION, candidates)) or []
+            "LIMIT ?", (V.VERSION, V.VERSION, candidates)) or []
         out = refresh_verdicts([(r["chain"], r["address"]) for r in rows],
                                now=now, limit=limit)
         out["candidates"] = len(rows)

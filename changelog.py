@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.577",
+        "headline": "Bot wallets are taken off Good Wallets",
+        "changed": [
+            "A wallet whose winning trades are mostly tiny (half of them under +15%) is now flagged as bot-like. Bots grind small fixed gains into a high win rate, like the 5-7% wallets showing an 80% win rate, and nobody copying from an alert keeps a 6% gain.",
+            "Bot-like wallets and sub-5-minute scalpers are never added to Good Wallets, and the ones already there are removed. Every wallet is re-checked under the new rule over the next few hours, Good wallets first.",
+            "Removed bots appear in the Removed list on the Good wallets page, marked \"by the bot rule\". Add back still works; a wallet you add back is never removed by the rule again.",
+        ],
+    },
+    {
         "version": "2026.09.25.576",
         "headline": "The bot uses far less memory",
         "changed": [

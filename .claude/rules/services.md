@@ -787,6 +787,19 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   the rule (`lapsed_at IS NULL`) and says `roster_lapsed` apart.
   `test_refresh_verdicts_promotes_a_wallet_and_never_takes_it_off_the_roster`,
   `test_owner_a_member_under_the_rule_is_kept_with_its_warning_...`.
+  **ONE EXCEPTION: BOT BEHAVIOUR (owner, 2026-11-04: "eliminate all wallets
+  which have a bot behaviour ... 5-7% gain buyers, and bot shows 80%
+  winrate").** `wallet_quality` BOT_LIKE (median winning trade under
+  `BOT_MEDIAN_WIN_PCT` +15%, >= 10 graded, >= 5 wins) is a veto (`VETO_BOT`,
+  "BOT-LIKE", in `veto_sql`), and a MEMBER carrying it or SCALPER_FAST
+  (`BOT_CONCERNS`) is removed by `remove_bot` -- from `observe` and `build`
+  -- through `repo.roster_remove_manually(silent=True)` as actor
+  `BY_BOT_RULE`: no card, the manual row keeps what it took, the rule never
+  re-adds it, Add back works, and an added-back wallet is never removed by
+  it again. /health `wallet_roster.removed_as_bots`; the Good page marks
+  them "by the bot rule" (`BOT_RULE`), never "by you". VERSION 5's wave
+  takes roster members first (`sweep_verdicts`' ORDER BY).
+  `test_owner_bot_like_wallets_are_eliminated_from_good_wallets`.
   The adversarial review's rules, each with a `test_review_roster_*`:
   - `lapsed_basis` says what `lapsed_at` IS: NULL = the pass that found it
     (a start date), `added_back` = added back already under the rule --

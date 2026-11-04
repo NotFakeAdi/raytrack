@@ -1687,7 +1687,8 @@ LAPSED_ADDED_BACK = "added_back"
 
 @safe(None)
 def roster_remove_manually(chain: str, wallet: str, ts: int, by: str | None,
-                           note: str | None) -> dict | None:
+                           note: str | None, *,
+                           silent: bool = False) -> dict | None:
     """The owner's MANUAL removal from Good Wallets (master prompt 6.2), in
     ONE transaction: the roster row goes, the `wallet_roster_manual` row
     records who, when and the note -- with the roster row's word, reason
@@ -1699,7 +1700,9 @@ def roster_remove_manually(chain: str, wallet: str, ts: int, by: str | None,
 
     {"removed": True, label, reason, entered_at} when it was on the roster;
     {"removed": False} when it was not (nothing written); None when the
-    store failed (nothing half-written: the transaction rolls back)."""
+    store failed (nothing half-written: the transaction rolls back).
+    `silent`: the event is never carded -- the bot rule's removals
+    (`wallet_roster.remove_bot`), which the owner ordered as a cleanup."""
     note = (str(note).strip()[:300] or None) if note else None
     with engine.cursor(write=True) as cur:
         if cur is None:
@@ -1739,7 +1742,7 @@ def roster_remove_manually(chain: str, wallet: str, ts: int, by: str | None,
              row["entered_at"], int(ts), row["lapsed_at"], row["lapsed_label"],
              row["lapsed_why"], row["lapsed_basis"]))
         cur.execute(engine._q(_ROSTER_EVENT_SQL), _roster_event_args(
-            chain, wallet, "REMOVED", ts, row["label"], None, note, False,
+            chain, wallet, "REMOVED", ts, row["label"], None, note, silent,
             "manual", by))
     return {"removed": True, **row}
 

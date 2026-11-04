@@ -61,13 +61,23 @@ TRADER_QUALITY = ("UNPROVEN", "PROMISING", "CONSISTENT", "PROVEN",
                   "EXCEPTIONAL")
 CONCERNS = ("POOR", "INCONSISTENT", "DETERIORATING", "ONE_HIT",
             "OUTLIER_DEPENDENT", "LOW_CONFIDENCE", "HIGH_DRAWDOWN",
-            "TOKEN_DEPENDENT", "SCALPER_FAST")
+            "TOKEN_DEPENDENT", "SCALPER_FAST", "BOT_LIKE")
 #: SCALPER_FAST (owner, 2026-10-25): a median hold under SCALPER_HOLD_S over
 #: at least SCALPER_MIN_CLOSED graded round trips -- a record nobody can
 #: copy from a Telegram card. Named, never a bad record: the roster's veto
 #: (`wallet_roster.veto`) keeps it off automatic promotion.
 SCALPER_HOLD_S = 300
 SCALPER_MIN_CLOSED = 8
+#: BOT_LIKE (owner, 2026-11-04: "eliminate all wallets which have a bot
+#: behaviour ... some are 5-7% gain buyers, and bot shows 80% winrate"):
+#: half its winning round trips made under BOT_MEDIAN_WIN_PCT, over at
+#: least BOT_MIN_GRADED graded positions with BOT_MIN_WINS wins. Small fixed
+#: gains are how a trading bot grinds a high win rate, and no follower
+#: copying from a card keeps +6%. A roster veto AND a removal of a member
+#: (`wallet_roster.bot_behaviour`), with SCALPER_FAST.
+BOT_MEDIAN_WIN_PCT = 15.0
+BOT_MIN_GRADED = 10
+BOT_MIN_WINS = 5
 
 #: COLD 14D FORM (owner, 2026-10-25): at least COLD_MIN_GRADED graded
 #: positions closed in the last 14 days, under COLD_WIN_PCT of them won, AND
@@ -652,6 +662,16 @@ def concerns(life: dict, hz: dict, conf: str, form: str) -> list:
         add("SCALPER_FAST", f"median hold {hold:.0f}s over {g} closed trades "
                             f"-- under {SCALPER_HOLD_S // 60} minutes, too fast "
                             f"to copy from an alert")
+    mw = life.get("median_win_pct")
+    wins = life.get("winning_positions") or 0
+    if g >= BOT_MIN_GRADED and wins >= BOT_MIN_WINS and mw is not None \
+            and mw < BOT_MEDIAN_WIN_PCT:
+        wr = life.get("position_win_rate")
+        add("BOT_LIKE", f"median winning trade +{mw:.1f}%"
+                        + (f" at a {wr:.0f}% win rate" if wr is not None
+                           else "")
+                        + f" over {g} closed trades -- small fixed gains, "
+                          f"how a trading bot works")
     d = life.get("max_drawdown_pct_of_capital")
     if g >= CONCERN_MIN_POSITIONS and d is not None and d >= HIGH_DRAWDOWN_PCT:
         add("HIGH_DRAWDOWN", f"realised drawdown reached {d:.0f}% of the "

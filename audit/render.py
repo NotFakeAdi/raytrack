@@ -576,8 +576,11 @@ def _when(ts) -> str:
 
 def _left_words(seconds) -> str:
     """Time REMAINING in `cardkit.dur`'s words ("8h 55m", "21h", "2d 4h"),
-    and "under 1m" for the last minute: "0s left" reads as already over."""
+    and "under 1m" for the last minute: "0s left" reads as already over.
+    A watch with no end is "no end" (`cardkit.endless`), never "36500d"."""
     s = int(seconds or 0)
+    if cardkit.endless(s):
+        return "no end"
     return cardkit.dur(s) if s >= 60 else "under 1m"
 
 
@@ -2584,8 +2587,8 @@ def watch_ask_custom(symbol: str | None = None) -> str:
     return cardkit.card(
         cardkit.head("watching", tag="HOW LONG?",
                      slot_html=cardkit.tick(symbol) if symbol else None),
-        top=["Reply with <code>90m</code>, <code>6h</code> or <code>3d</code>, "
-             "up to 14 days"],
+        top=["Reply with <code>90m</code>, <code>6h</code>, <code>300d</code> "
+             "or <code>forever</code>"],
         budget=cardkit.PANEL, name="watch_ask_custom")
 
 
@@ -2629,14 +2632,16 @@ def watch_started(mint: str, symbol: str, until: int, extended: bool = False,
     than "nothing was ever looking", which is the truth.
     """
     left = max(0, int(until) - int(time.time()))
-    top = [f"Until {_when(until)} · whales, dormant and fresh wallets"]
+    top = [("Until you stop it" if cardkit.endless(left)
+            else f"Until {_when(until)}")
+           + " · whales, dormant and fresh wallets"]
     if _sweeps_for_buys(chain) is False:
         top.append(cardkit.why("caution", f"No wallet history on "
                                f"{esc(_chain_name(chain))}: a buy alert "
                                "cannot fire here, price and the watchlist work"))
     return cardkit.card(
-        cardkit.head("watching", cardkit.dur(left), tag=("EXTENDED" if extended
-                                                          else "WATCHING"),
+        cardkit.head("watching", _left_words(left),
+                     tag=("EXTENDED" if extended else "WATCHING"),
                      slot_html=_token_slot(chain, mint, symbol)),
         top=top,
         panel_html=cardkit.panel(cardkit.row("MC", money(mcap),
@@ -2659,7 +2664,9 @@ def watch_already(mint: str, symbol: str | None, until: int,
     So it says what is already set and offers the choices.
     """
     left = max(0, until - int(time.time()))
-    rows = [cardkit.row("Left", _left_words(left), f"until {_when(until)}")]
+    rows = [cardkit.row("Left", _left_words(left),
+                        "until /unwatch" if cardkit.endless(left)
+                        else f"until {_when(until)}")]
     if mcap_now:
         rows.append(cardkit.row("MC", money(mcap_now),
                                 f"watch began at {money(mcap_at)}" if mcap_at
@@ -2720,7 +2727,9 @@ def watch_list(rows: list[dict], cap: int = 10,
         # and a row that does not say which one leaves the reader to guess
         # from the address shape -- which does not tell Ethereum from Base.
         e = [f"{n}. {_token_slot(chain, t.get('mint'), t.get('symbol') or '?')}"
-             f" · <b>{_left_words(left)}</b> left · {esc(_chain_name(chain))}"]
+             f" · <b>{_left_words(left)}</b>"
+             + ("" if cardkit.endless(left) else " left")
+             + f" · {esc(_chain_name(chain))}"]
         line = []
         if t.get("mcap"):
             bit = f"MC <b>{money(t['mcap'])}</b>"

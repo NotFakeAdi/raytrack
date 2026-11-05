@@ -42,6 +42,7 @@ from . import chains
 from . import gecko as _gecko
 from .classify import DEFAULTS, apply_trader_tags
 from .helius import Helius
+from . import cardkit
 from .cardkit import cap_fits
 from .market import gecko_market, jupiter_market, known_chain, market_for
 from .solana import SolanaAdapter, dormancy_gap, waking_span
@@ -198,11 +199,20 @@ HOURLY_LOOKUPS = 40
 # the conclusion the data actually supports.
 
 # What the prompt offers when an address is pasted. A watch is a standing cost
-# — it holds a pool on the webhook and spends quota on every qualifying buy —
-# so every one of them ends by itself. Nothing here runs forever by accident.
+# — it holds a pool on the webhook and spends quota on every qualifying buy.
 OFFERS = (("30m", 1800), ("2h", 7200), ("12h", 43200), ("24h", 86400), ("3d", 259200))
-DEFAULT_SECONDS = 21600  # 6h, for /watch with no duration given
-MAX_SECONDS = 14 * 86400
+# NO LIMIT, NO DEFAULT END (owner, 2026-11-06: "I want the number of days to
+# be custom, not only 7 days max, if I put 300 days, it watches for 300
+# days, remove limit, and simply if I do /watch ca, it puts infinite time").
+# A bare /watch runs until /unwatch; any typed length is taken as typed. It
+# was 6h by default and 14 days at most. "No end" is a clock set
+# `cardkit.NO_END_S` ahead, so every `until > now` reader needs no change.
+NO_END_SECONDS = cardkit.NO_END_S
+DEFAULT_SECONDS = NO_END_SECONDS
+MAX_SECONDS = NO_END_SECONDS
+#: Words that ask for no end, beside a bare /watch.
+NO_END_WORDS = ("forever", "inf", "infinite", "always", "noend", "no-end",
+                "nonstop", "∞")
 
 # Watches per chat. Any number of tokens can be watched at once -- the registry
 # is keyed by mint and they are independent -- but each one holds a pool on a
@@ -358,16 +368,21 @@ _db = _load()
 def parse_duration(text: str) -> int | None:
     """"90m", "2h", "3d" -> seconds. Minutes to days, because the span asked for
     ranges from watching a launch for ten minutes to sitting on a token for a
-    week, and one unit cannot cover both."""
+    week, and one unit cannot cover both. No upper limit (owner, 2026-11-06):
+    "300d" is 300 days, anything past `NO_END_SECONDS` is no end, and the
+    `NO_END_WORDS` ("forever") ask for no end outright."""
     import re
+    t = (text or "").strip().lower()
+    if t in NO_END_WORDS:
+        return NO_END_SECONDS
     m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(m|min|mins|h|hr|hrs|hour|hours|d|day|days|w)",
-                     (text or "").strip().lower())
+                     t)
     if not m:
         return None
     n, unit = float(m.group(1)), m.group(2)
     mult = 60 if unit.startswith("m") else 3600 if unit.startswith("h")         else 604800 if unit == "w" else 86400
-    secs = int(n * mult)
-    return secs if 60 <= secs <= MAX_SECONDS else None
+    secs = int(min(n * mult, MAX_SECONDS))
+    return secs if secs >= 60 else None
 
 
 def _alerts_since_seat(t: dict, seat: dict) -> int:

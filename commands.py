@@ -2151,10 +2151,10 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         await reply(client, chat_id, "That token is not being watched here.", mid)
         return
 
-    # Duration is optional and defaults to a few hours. Anything unparseable is
-    # rejected rather than silently defaulted -- "/watch mint 3x" meant
-    # something, and guessing which something is how you get a watch running
-    # for a length nobody chose.
+    # Duration is optional: none means NO END, until /unwatch (owner,
+    # 2026-11-06). Anything unparseable is rejected rather than silently
+    # defaulted -- "/watch mint 3x" meant something, and guessing which
+    # something is how you get a watch running for a length nobody chose.
     seconds = watch.DEFAULT_SECONDS
     if len(args) > 1:
         seconds = watch.parse_duration(args[1])
@@ -2162,7 +2162,8 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
             await reply(client, chat_id,
                         f"I could not read <code>{html.escape(args[1])}</code> as a "
                         "length of time. Try <code>30m</code>, <code>6h</code> "
-                        "or <code>3d</code> — up to 14 days.", mid)
+                        "or <code>300d</code> — or leave it out to watch until "
+                        "<code>/unwatch</code>.", mid)
             return
     await _start_watch(client, chat_id, uid, mint, seconds, mid)
 

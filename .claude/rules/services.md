@@ -131,6 +131,16 @@ rather than creating a second that double-sends every check — and it is the
 constraint that guarantees it, because there are two front ends and only one of
 them can be checked by reading a file.
 
+**A watch has no length limit, and a bare `/watch CA` has NO END** (owner,
+2026-11-06; it was 6h by default, 14 days at most). "No end" is a clock
+`cardkit.NO_END_S` (100 years) ahead, so every `until > now` reader keeps it
+live untouched; `cardkit.endless(left)` is the ONE reading, and every card
+(`render._left_words`, `watch_started`, `watch_already`, `watch_list`) and the
+dashboard's `Countdown` (`NO_END_S`, held to cardkit by a test) say "no end",
+never "36500d". `parse_duration` takes any length ("300d"), past no end is no
+end, and `NO_END_WORDS` ("forever") ask for it. The per-chat ceiling
+(`MAX_PER_CHAT` 10) still holds. `test_owner_watch_has_no_day_limit_*`.
+
 **Watching ≠ tracking.** Watching is "tell me when a wallet trips a signal
 here"; tracking is "keep checking and tell me what happens after". A token can
 be watched with tracking off, and that is the default. Neither implies the

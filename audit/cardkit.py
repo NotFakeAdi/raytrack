@@ -548,6 +548,19 @@ def share(pct) -> str | None:
     return f"{pct:.0f}%"
 
 
+#: A watch with NO END (owner, 2026-11-06: "if I do /watch ca, it puts
+#: infinite time, means the alert will continue until I stop it"): its clock
+#: is set this far ahead, so every `until > now` check keeps it live with no
+#: special case. `endless` is the ONE reading of it: a span left past half of
+#: it is "no end" on every card and the dashboard (`Countdown`), never
+#: "36500d".
+NO_END_S = 100 * 365 * 86400
+
+
+def endless(seconds_left) -> bool:
+    return seconds_left is not None and float(seconds_left) >= NO_END_S // 2
+
+
 def dur(seconds) -> str | None:
     """45s · 12m · 8h 55m · 21h · 1d 4h · 33d. Two units only while the
     first is under 10; always lowercase."""

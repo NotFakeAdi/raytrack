@@ -12581,8 +12581,11 @@ def test_watch_thresholds_are_what_the_documentation_says():
     check("top-ups are collapsed for five minutes", watch.DCA_COOLDOWN, 300)
     check("one token may enrich 40 wallets an hour", watch.HOURLY_LOOKUPS, 40)
     check("50,000 sent transactions is machinery", watch.MACHINE_TXS, 50000)
-    check("a watch defaults to six hours", watch.DEFAULT_SECONDS, 21600)
-    check("and can never outlive fourteen days", watch.MAX_SECONDS, 14 * 86400)
+    # Owner, 2026-11-06: no default end and no 14-day ceiling any more.
+    check("a bare /watch has NO END", watch.DEFAULT_SECONDS,
+          watch.NO_END_SECONDS)
+    check("and a typed length has no ceiling short of no end",
+          watch.MAX_SECONDS, watch.NO_END_SECONDS)
     check("ten watches per chat", watch.MAX_PER_CHAT, 10)
 
     check("dormant starts at seven days", DEFAULTS["dormantShortDays"], 7)
@@ -93757,6 +93760,73 @@ def test_owner_a_sub_five_minute_scalper_is_flagged_and_never_promoted():
           (sorted(r["wallet"] for r in rows if R.veto(r) is None),
            sorted(r["wallet"] for r in rows if R.hard_veto(r) is None)))
     check("and the scalpers are out of both", sql(R.VETO_SQL), [])
+
+
+def test_owner_watch_has_no_day_limit_and_a_bare_watch_never_ends():
+    """Owner, 2026-11-06: "I want the number of days to be custom, not only
+    7 days max, if I put 300 days, it watches for 300 days, remove limit,
+    and simply if I do /watch ca, it puts infinite time, means the alert
+    will continue until I stop it." Any typed length is taken as typed (no
+    14-day ceiling); a bare /watch -- or "forever" -- has NO END, a clock
+    `cardkit.NO_END_S` ahead that every `until > now` reader keeps live;
+    and every card and the dashboard say "no end", never "36500d"."""
+    import inspect
+    import pathlib
+    import re as _re
+    import time as _t
+    import commands
+    from audit import cardkit, render, watch
+    from services import watch_service
+    D = 86400
+    check("300d is 300 days, 7d is 7, 2w is 14, and a typo is refused",
+          [watch.parse_duration(x) for x in ("300d", "7d", "2w", "3x", "30s")],
+          [300 * D, 7 * D, 14 * D, None, None])
+    check("'forever' and a length past it are no end",
+          [watch.parse_duration(x) for x in ("forever", "∞", "99999999d")],
+          [watch.NO_END_SECONDS] * 3)
+    check("a bare /watch takes the no-end default, and the dashboard's "
+          "service keeps it",
+          ("seconds = watch.DEFAULT_SECONDS" in inspect.getsource(
+              commands._watch_command),
+           watch.DEFAULT_SECONDS == watch.NO_END_SECONDS,
+           "min(seconds, watch.MAX_SECONDS)" in inspect.getsource(
+               watch_service.start), watch.MAX_SECONDS == watch.NO_END_SECONDS),
+          (True, True, True, True))
+
+    now = int(_t.time())
+    mint = "NoEnd" + "1" * 39
+    old = watch._db["tokens"].get(mint)
+    watch._db["tokens"][mint] = {"chats": {"-42": {
+        "by": 1, "at": now, "until": now + watch.NO_END_SECONDS}}}
+    try:
+        check("an endless watch is live", watch.is_watching(mint, -42), True)
+    finally:
+        if old is None:
+            watch._db["tokens"].pop(mint, None)
+        else:
+            watch._db["tokens"][mint] = old
+
+    forever = render.watch_started(mint, "JOT", now + watch.NO_END_SECONDS,
+                                   mcap=1_800_000.0, chain="solana")
+    dated = render.watch_started(mint, "JOT", now + 300 * D,
+                                 mcap=1_800_000.0, chain="solana")
+    check("the started card says no end and 'until you stop it'; 300d says "
+          "its days and its date",
+          ("no end" in forever, "Until you stop it" in forever,
+           "36500d" in forever, "300d" in dated, "Until " in dated),
+          (True, True, False, True, True))
+    already = render.watch_already(mint, "JOT", now + watch.NO_END_SECONDS)
+    lst = render.watch_list([{"mint": mint, "symbol": "JOT", "chain": "solana",
+                              "until": now + watch.NO_END_SECONDS}])
+    check("ALREADY WATCHING and the watchlist say no end, never 'left'",
+          ("no end" in already, "until /unwatch" in already,
+           "<b>no end</b> ·" in lst, "no end</b> left" in lst),
+          (True, True, True, False))
+    ui = pathlib.Path("dashboard/web/src/lib/ui.tsx").read_text(encoding="utf-8")
+    m = _re.search(r"export const NO_END_S = ([\d\s*]+);", ui)
+    check("the dashboard's countdown reads the same no-end line",
+          (bool(m) and eval(m.group(1)) == cardkit.NO_END_S,
+           "left >= NO_END_S / 2" in ui), (True, True))
 
 
 def test_owner_bot_like_wallets_are_eliminated_from_good_wallets():

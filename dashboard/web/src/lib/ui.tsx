@@ -131,6 +131,10 @@ export function stamp(ts: number | null | undefined): string {
   return new Date(ts * 1000).toLocaleString();
 }
 
+/** The server's `cardkit.NO_END_S`: how far ahead a watch with no end is
+ *  set (owner, 2026-11-06: /watch with no length runs until /unwatch). */
+export const NO_END_S = 100 * 365 * 86400;
+
 /** A countdown that ticks. Whole seconds, because a watch ending matters.
  *  On the shared tick: forty watch cards were forty timers. */
 export function Countdown({ until }: { until: number | null | undefined }) {
@@ -138,6 +142,8 @@ export function Countdown({ until }: { until: number | null | undefined }) {
   if (!until) return <span className="muted">—</span>;
   const left = Math.max(0, until - Math.floor(Date.now() / 1000));
   if (left === 0) return <span className="bad">ended</span>;
+  // A watch with no end (`cardkit.endless`: half of NO_END_S, 100 years).
+  if (left >= NO_END_S / 2) return <span className="mono countdown" title="runs until stopped">no end</span>;
   const d = Math.floor(left / 86400);
   const h = Math.floor((left % 86400) / 3600);
   const m = Math.floor((left % 3600) / 60);

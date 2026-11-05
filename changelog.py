@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.578",
+        "headline": "Watch a token for as long as you like",
+        "changed": [
+            "/watch CA with no length now watches until you send /unwatch. It used to stop after 6 hours.",
+            "A typed length is no longer capped at 14 days: /watch CA 300d watches for 300 days. /watch CA forever also works.",
+            "Cards, the watchlist and the dashboard show \"no end\" for a watch that runs until you stop it.",
+        ],
+    },
+    {
         "version": "2026.09.25.577",
         "headline": "Bot wallets are taken off Good Wallets",
         "changed": [

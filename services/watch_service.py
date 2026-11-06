@@ -287,9 +287,17 @@ async def start(client, mint: str, chat_id, user_id=None,
     # The seat's own end: an extension never shortens a watch any more
     # (`watch.add`), so `now + seconds` is not always the answer.
     seat = ((entry.get("chats") or {}).get(str(chat_id)) or {})
+    until = int(seat.get("until") or (time.time() + seconds))
+    symbol = (token or {}).get("symbol") or entry.get("symbol")
+    # Tracking switches on WITH the watch (owner 2026-11-06), for as long as
+    # the watch runs. The one rule is `tracking_service.follow_watch`; the
+    # Telegram /watch reaches it through `audit.command.watch_tracking_on`.
+    from services import tracking_service
+    tracking = tracking_service.follow_watch(
+        chat_id, chain, mint, until=until, symbol=symbol,
+        extended=(why == "extended"), user_id=user_id)
     return _ok(mint=mint, extended=(why == "extended"), chain=chain,
-               symbol=(token or {}).get("symbol") or entry.get("symbol"),
-               until=int(seat.get("until") or (time.time() + seconds)),
+               symbol=symbol, until=until, tracking=tracking,
                webhook=webhook,
                # What the chain can and cannot look for, carried with the
                # answer so a caller can say so rather than leaving a reader to
@@ -298,6 +306,13 @@ async def start(client, mint: str, chat_id, user_id=None,
                # And the stronger version of the same point: on a chain
                # no poller reads, "no alerts" is not a quiet market.
                sweepable=sweepable, no_buys=no_buys)
+
+
+def _tracking_off(chat_id, chain, mint) -> None:
+    """Unwatching ends the room's tracking of the token (owner 2026-11-06:
+    tracking now starts with the watch, so it stops with it)."""
+    from services import tracking_service
+    tracking_service.end_with_watch(chat_id, chain, mint)
 
 
 async def stop(mint: str, chat_id) -> dict:
@@ -314,6 +329,7 @@ async def stop(mint: str, chat_id) -> dict:
         return _no("that chat was not watching it", mint=mint)
     if datarecord:
         datarecord.watch_closed(mint, chat_id, chain=chain)
+    _tracking_off(chat_id, chain, mint)
     # AND CLOSE THE ENGINE'S WATCH, or the sync is one-way. `start` has
     # opened a `token_watches` row since section 12; stopping never closed
     # one, so /unwatch left the token on the engine's watchlist for ever and
@@ -359,6 +375,7 @@ async def stop_everywhere(mint: str) -> dict:
         try:
             if await watch.remove(mint, chat_id):
                 stopped.append(chat_id)
+                _tracking_off(chat_id, chain, mint)
                 if datarecord:
                     datarecord.watch_closed(mint, chat_id, chain=chain)
             else:
@@ -377,10 +394,17 @@ async def stop_everywhere(mint: str) -> dict:
 
 
 async def stop_all(chat_id) -> dict:
+    # Read BEFORE the removal: `remove_all` answers with symbols, and the
+    # tracking rows are keyed by chain and address.
+    held = [(chains.chain_for(t.get("mint"), t.get("chain")), t.get("mint"))
+            for t in watch.watching(chat_id) if t.get("mint")]
     try:
         stopped = await watch.remove_all(chat_id)
     except Exception as e:
         return _no(f"{type(e).__name__}: {redact(e)[:160]}")
+    if stopped:
+        for chain, mint in held:
+            _tracking_off(chat_id, chain, mint)
     return _ok(stopped=stopped, count=len(stopped),
                webhook=(await _sync_webhook(None) if stopped else None))
 

@@ -46,9 +46,19 @@ from services import tracking_service as ts
 
 # Imported, never redefined. Two definitions of "6h" is one bug away.
 INTERVALS = ts.INTERVALS
-DURATIONS = ts.DURATIONS
+# The token form's "Until I stop" is not offered to a wallet DIGEST: the owner
+# asked for it on /watch tracking, and the wallet pages print no endless
+# expiry. Filtered, not redefined -- the names and seconds are still ts's.
+DURATIONS = {k: v for k, v in ts.DURATIONS.items() if k != ts.NO_END}
 MIN_INTERVAL_SEC = ts.MIN_INTERVAL_SEC
-MAX_DURATION_SEC = ts.MAX_DURATION_SEC
+MAX_DURATION_SEC = 604800 * 2
+
+
+def _duration_seconds(duration) -> int:
+    """ts's one parser, over this module's names and its 14-day cap."""
+    return ts.duration_seconds(duration, names=DURATIONS,
+                               ceiling=MAX_DURATION_SEC,
+                               default=DEFAULTS["duration"])
 NO_CHANGE, EVENT_TRIGGERED, ERROR = ts.NO_CHANGE, ts.EVENT_TRIGGERED, ts.ERROR
 
 # The events a WALLET subscription may select, from §22. Every one is `rows`:
@@ -207,7 +217,7 @@ def start(chain: str, wallet: str, *, chat_id: int | None = None,
         chat_id = None
     addr = norm_address(chain, wallet)
     now = _now()
-    secs = ts.duration_seconds(duration or DEFAULTS["duration"])
+    secs = _duration_seconds(duration or DEFAULTS["duration"])
     ivals = ts.normalise_intervals(
         DEFAULTS["intervals"] if intervals is None else intervals)
     # `None` means "nothing was chosen, use the defaults"; `[]` means "I
@@ -256,7 +266,7 @@ def update(chain: str, wallet: str, **changes) -> dict | None:
     if changes.get("thresholds") is not None:
         c["thresholds"] = normalise_thresholds(changes["thresholds"])
     if changes.get("duration") is not None:
-        c["expires_at"] = _now() + ts.duration_seconds(changes["duration"])
+        c["expires_at"] = _now() + _duration_seconds(changes["duration"])
         c["duration"] = changes["duration"]
     addr = norm_address(chain, wallet)
     engine.execute(

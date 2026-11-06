@@ -43,6 +43,7 @@ import math
 import re
 import time
 
+from audit import cardkit
 from data import store as datastore
 from data import tracking as dt
 
@@ -77,12 +78,27 @@ MIN_INTERVAL_SEC = 300
 MARKET_MIN_INTERVAL_SEC = 1800
 
 # Durations offered for a subscription, and the ceiling on a custom one.
+#
+# NO_END IS "UNTIL I STOP" (owner 2026-11-06: "change that 7d to until I say").
+# Stored the way a /watch with no end is (`cardkit.NO_END_S`, a clock a
+# century out), so every reader that checks `expires_at > now` keeps working
+# and `cardkit.endless` is the one test of "this never runs out". The ceiling
+# on a custom number is the same clock: `/watch CA 300d` turns tracking on for
+# 300 days, and the old 14-day cap would have quietly stopped it at day 14.
+NO_END = "forever"
 DURATIONS: dict[str, int] = {
     "1h": 3600, "6h": 21600, "12h": 43200,
     "24h": 86400, "3d": 259200, "7d": 604800,
+    NO_END: cardkit.NO_END_S,
 }
-MAX_DURATION_SEC = 604800 * 2
+# What a button and a sentence call a duration, where the key is not words.
+DURATION_LABELS = {NO_END: "Until I stop"}
+MAX_DURATION_SEC = cardkit.NO_END_S
 MAX_ACTIVE_PER_CHAT = 25
+
+
+def duration_label(name) -> str:
+    return DURATION_LABELS.get(name, str(name))
 
 # Events, grouped the way the forms group them. The value is what the card and
 # the dashboard print, so a name is written once here and nowhere else.
@@ -167,13 +183,15 @@ THRESHOLDS: dict[str, dict] = {
 }
 
 # What a form is pre-filled with when somebody enables tracking without
-# choosing anything. Deliberately quiet: two intervals, four wallet events, no
-# token events -- so the default subscription costs ZERO provider calls and
-# only speaks when a wallet actually does something.
+# choosing anything, and what /watch switches on by itself. The OWNER'S
+# preset (2026-11-06, a screenshot of the form with these ticked): every
+# wallet event, checked at 1h and 6h, until stopped. Still no token event,
+# so the default subscription costs ZERO provider calls and only speaks when
+# a wallet actually does something.
 DEFAULTS = {
-    "duration": "24h",
+    "duration": NO_END,
     "intervals": ["1h", "6h"],
-    "events": ["whale_buy", "dormant", "dca", "sell", "exit"],
+    "events": list(WALLET_EVENTS),
 }
 
 # The two results a check can have, named because SS23 asks for them by name.
@@ -225,15 +243,22 @@ def normalise_thresholds(values) -> dict:
     return out
 
 
-def duration_seconds(duration) -> int:
-    """A named duration, or a number of seconds, bounded either way."""
-    if isinstance(duration, str) and duration in DURATIONS:
-        return DURATIONS[duration]
+def duration_seconds(duration, *, names=None, ceiling=None,
+                     default=None) -> int:
+    """A named duration, or a number of seconds, bounded either way.
+
+    `names` / `ceiling` / `default` let wallet digests keep their own
+    vocabulary and 14-day cap through this ONE parser (they offer no
+    "Until I stop")."""
+    names = DURATIONS if names is None else names
+    ceiling = MAX_DURATION_SEC if ceiling is None else ceiling
+    if isinstance(duration, str) and duration in names:
+        return names[duration]
     try:
         secs = int(float(duration))
     except (TypeError, ValueError):
-        return DURATIONS[DEFAULTS["duration"]]
-    return max(MIN_INTERVAL_SEC, min(MAX_DURATION_SEC, secs))
+        return names[default or DEFAULTS["duration"]]
+    return max(MIN_INTERVAL_SEC, min(ceiling, secs))
 
 
 def next_due(starts_at: int, intervals, after: int | None = None) -> int | None:
@@ -435,6 +460,94 @@ def stop_for(chat_id: int, chain: str, token: str) -> dict:
     if not sub:
         return {"ok": False, "error": "not found"}
     return stop(sub["id"])
+
+
+# ------------------------------------------------- tracking follows /watch --
+
+def follow_watch(chat_id: int, chain: str, token: str, *, until: int,
+                 symbol=None, extended: bool = False, user_id=None) -> dict:
+    """Tracking ON for a watch the room just placed or extended.
+
+    Owner 2026-11-06: "after I do /watch the notifications are off, keep them
+    on" -- the watchlist showed a 🔕 beside every token. A /watch IS the
+    room asking, so this is not the unasked follow-up `wants` exists to stop.
+
+    It runs as long as the watch does: no end for a watch with none
+    (`cardkit.endless`), else to the watch's own end, so `/watch CA 3d`
+    stops checking when the watch stops. The room's own choices stand:
+    a live subscription keeps its events, intervals and thresholds and only
+    gains time; a PAUSED or STOPPED one on an EXTENDED watch is left as the
+    room set it (somebody who switched tracking off and then added a day to
+    the watch did not ask for it back). Never raises.
+    """
+    try:
+        left = max(MIN_INTERVAL_SEC, int(until) - _now())
+        dur = NO_END if cardkit.endless(left) else left
+        sub = dt.get(chat_id, chain, token)
+        live = describe(sub)
+        if live.get("tracking"):
+            have = live.get("expires_in") or 0
+            if cardkit.endless(have) or have >= left:
+                return {"ok": True, "kept": True, **live}
+            return enable(chat_id, chain, token, symbol=symbol or live.get("symbol"),
+                          duration=dur, intervals=live.get("intervals"),
+                          events=live.get("events"),
+                          thresholds=live.get("thresholds"),
+                          baseline=(sub or {}).get("baseline"),
+                          created_by=user_id)
+        if extended and (sub or {}).get("status") in (PAUSED, STOPPED):
+            return {"ok": True, "kept": True, **live}
+        return enable(chat_id, chain, token, symbol=symbol, duration=dur,
+                      intervals=list(DEFAULTS["intervals"]),
+                      events=list(DEFAULTS["events"]),
+                      thresholds=(sub or {}).get("thresholds"),
+                      created_by=user_id)
+    except Exception as e:                                   # noqa: BLE001
+        print("[tracking] not switched on with the watch",
+              type(e).__name__, str(e)[:120])
+        return {"ok": False, "error": "store unavailable",
+                "detail": "Tracking could not be switched on."}
+
+
+def adopt_watches(seats) -> int:
+    """Tracking ON for watches placed before /watch switched it on itself.
+
+    The owner's watchlist read 🔕 PEAK / RAYDOG / HOPE when this was asked
+    for, and those watches were placed before the rule existed. A seat is
+    adopted only when it has NO tracking row: a row of any status is the
+    room's own decision (stopped or paused by hand). That makes it safe to
+    run on every boot: after the first it finds nothing to do. `seats` is
+    `audit.watch.live_seats()`. Returns how many were switched on."""
+    n = 0
+    for chat_id, chain, token, until, symbol in seats or []:
+        try:
+            if dt.get(chat_id, chain, token):
+                continue
+        except Exception:                                    # noqa: BLE001
+            continue
+        if follow_watch(chat_id, chain, token, until=until,
+                        symbol=symbol).get("ok"):
+            n += 1
+    return n
+
+
+def end_with_watch(chat_id: int, chain: str, token: str) -> bool:
+    """/unwatch switches the room's tracking of that token off too.
+
+    Tracking reads the alerts the WATCH writes, so with the watch gone it
+    could only sit there -- and with "Until I stop" a forgotten one would be
+    on the room's tracking list (MAX_ACTIVE_PER_CHAT) for ever. Never raises.
+    """
+    try:
+        sub = dt.get(chat_id, chain, token)
+        if not sub or sub.get("status") not in (ACTIVE, PAUSED):
+            return False
+        dt.set_status(sub["id"], STOPPED)
+        return True
+    except Exception as e:                                   # noqa: BLE001
+        print("[tracking] not stopped with the watch",
+              type(e).__name__, str(e)[:120])
+        return False
 
 
 def expire_due() -> int:

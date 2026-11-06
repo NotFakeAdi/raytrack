@@ -2396,6 +2396,29 @@ def registry_chains() -> dict:
             if isinstance(t, dict) and t.get("chain")}
 
 
+def live_seats() -> list[tuple]:
+    """(chat_id, chain, mint, until, symbol) for every room's live watch.
+
+    For the boot pass that switches tracking on for watches placed before
+    /watch did it itself (owner 2026-11-06, `tracking_service.adopt_watches`).
+    A seat whose chat id is not a number is left out rather than guessed."""
+    now = time.time()
+    out = []
+    for m, t in list((_db.get("tokens") or {}).items()):
+        if not isinstance(t, dict):
+            continue
+        for c, seat in list((t.get("chats") or {}).items()):
+            until = int((seat or {}).get("until") or 0)
+            if until <= now:
+                continue
+            try:
+                chat = int(c)
+            except (TypeError, ValueError):
+                continue
+            out.append((chat, entry_chain(m, t), m, until, t.get("symbol")))
+    return out
+
+
 def evm_mints(chain_key: str) -> list[str]:
     """Watched tokens on one EVM chain. Empty on a bot nobody has pointed at
     that chain, and then its poller costs nothing at all."""

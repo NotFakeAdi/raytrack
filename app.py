@@ -211,6 +211,10 @@ async def lifespan(_: FastAPI):
     # token's cap measured "3,919x"), re-marked from stored rows. Once:
     # a schema_meta marker, paged and bounded, in a thread; counts on /health.
     asyncio.create_task(_repair_misreads_on_boot())
+    # Watches placed before /watch switched tracking on (owner 2026-11-06:
+    # the watchlist read 🔕 beside every token). Only seats with no tracking
+    # row at all, so every boot after the first finds nothing.
+    asyncio.create_task(_track_earlier_watches_on_boot())
     _alpha_worker = asyncio.create_task(wallet_alpha_worker())
     asyncio.create_task(_sync_webhook_on_boot())
     asyncio.create_task(_learn_own_name())
@@ -1607,6 +1611,21 @@ async def _repair_misreads_on_boot(delay: float = 20.0) -> None:
         await asyncio.to_thread(misread_repair.run)
     except Exception as e:                                   # noqa: BLE001
         print("[boot] misread repair failed", type(e).__name__)
+
+
+async def _track_earlier_watches_on_boot(delay: float = 30.0) -> None:
+    """`tracking_service.adopt_watches` over the live watch seats, once the
+    boot settles. A thread (one read and at most one write per seat);
+    nothing waits on it, and a failure costs the pass, never the boot."""
+    await asyncio.sleep(delay)
+    try:
+        from services import tracking_service
+        n = await asyncio.to_thread(tracking_service.adopt_watches,
+                                    watch.live_seats())
+        print(f"[boot] tracking switched on for {n} earlier watch(es)")
+    except Exception as e:                                   # noqa: BLE001
+        print("[boot] earlier watches not tracked", type(e).__name__,
+              redact(e)[:120])
 
 
 async def _checkpoint_loop() -> None:

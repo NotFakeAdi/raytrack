@@ -16,6 +16,16 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.579",
+        "headline": "/watch now switches its alerts on",
+        "changed": [
+            "Watching a token now turns tracking on as well, so the watchlist shows a 🔔 instead of a 🔕. The new card says \"Tracking on\".",
+            "Tracking starts with your preset: whale buy, dormant, fresh wallet, DCA / add, partial sell, full exit and smart money, checked every 1h and 6h. It costs no extra lookups.",
+            "Tracking runs as long as the watch does: until /unwatch for a bare /watch, or for the length you typed. /unwatch turns it off.",
+            "The Set alerts form has a new \"Until I stop\" option, picked by default. 1h to 7d are still there.",
+        ],
+    },
+    {
         "version": "2026.09.25.578",
         "headline": "Watch a token for as long as you like",
         "changed": [

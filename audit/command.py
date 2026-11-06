@@ -1135,7 +1135,10 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                              "<i>Left as it was.</i>", markup={"inline_keyboard": []})
             return True
         if what == "x":
+            chain = watch.entry_chain(mint)      # before the entry can go
             gone = await watch.remove(mint, chat_id)
+            if gone:
+                _tracking_off(chat_id, [(chain, mint)])
             await _safe_edit(client, tg, chat_id, mid,
                              "🛑 <b>Stopped watching.</b>" if gone else
                              "<i>It was not being watched here.</i>",
@@ -1195,6 +1198,9 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         if what == "all":
             stopped = await watch.remove_all(chat_id)
             if stopped:
+                _tracking_off(chat_id, [
+                    (chains.chain_for(t.get("mint"), t.get("chain")), t["mint"])
+                    for t in rows if t.get("mint")])
                 from commands import sync_webhook
                 await sync_webhook(client)
             await _safe_edit(
@@ -1561,6 +1567,39 @@ record_scan = None
 # asks for its token's top-30 walk, else None. Unset: no line on the card.
 scan_top_traders = None
 
+# ---- tracking follows /watch (owner 2026-11-06: "after I do /watch the
+# notifications are off, keep them on"). Set by commands.py to
+# the tracking service's `follow_watch` / `end_with_watch`. None in tests
+# and without a store: the watch is placed and stopped exactly as before.
+watch_tracking_on = None
+watch_tracking_off = None
+
+
+def _tracking_on(chat_id, mint, entry, until, extended, user_id):
+    """The hook, wrapped: a watch never fails because tracking could not
+    start. Returns the tracking state for the card, or None unset."""
+    if watch_tracking_on is None:
+        return None
+    try:
+        return watch_tracking_on(
+            chat_id, chains.chain_for(mint, (entry or {}).get("chain")), mint,
+            until=int(until), symbol=(entry or {}).get("symbol"),
+            extended=extended, user_id=user_id)
+    except Exception as e:                                   # noqa: BLE001
+        print("[watch tracking on]", type(e).__name__, str(e)[:120])
+        return None
+
+
+def _tracking_off(chat_id, pairs) -> None:
+    """Every (chain, mint) the room just unwatched leaves tracking too."""
+    if watch_tracking_off is None:
+        return
+    for chain, mint in pairs:
+        try:
+            watch_tracking_off(chat_id, chain, mint)
+        except Exception as e:                               # noqa: BLE001
+            print("[watch tracking off]", type(e).__name__, str(e)[:120])
+
 
 async def _attach(report: dict) -> dict:
     """Investigate (bounded), then attach the canonical record. Never raises."""
@@ -1752,11 +1791,14 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
 
         if entry and why in ("ok", "extended"):
             until = entry["chats"][str(chat_id)]["until"]
+            tracking = _tracking_on(chat_id, mint, entry, until,
+                                    why == "extended", user_id)
             await _safe_edit(client, tg, chat_id, mid,
                              watch_started(mint, entry.get("symbol") or mint[:4],
                                            until, extended=(why == "extended"),
                                            mcap=entry.get("mcapAtWatch"),
-                                           chain=entry.get("chain")),
+                                           chain=entry.get("chain"),
+                                           tracking=tracking),
                              markup={"inline_keyboard": []})
             if added:
                 # The pool has to reach Helius before anything streams. Imported

@@ -1591,7 +1591,8 @@ def tracking_vocabulary(authorization: str | None = Header(default=None)):
         "intervals": [{"name": n, "seconds": s}
                       for n, s in tracking_service.INTERVALS.items()
                       if s >= tracking_service.MIN_INTERVAL_SEC],
-        "durations": [{"name": n, "seconds": s}
+        "durations": [{"name": n, "seconds": s,
+                       "label": tracking_service.duration_label(n)}
                       for n, s in tracking_service.DURATIONS.items()],
         "events": {
             "wallet": _events_out(tracking_service.WALLET_EVENTS),

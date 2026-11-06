@@ -35182,8 +35182,13 @@ def test_tracking_a_wallet_speaks_the_same_vocabulary_as_tracking_a_token():
 
     check("intervals are the same object",
           wallet_tracking.INTERVALS is tracking_service.INTERVALS, True)
-    check("durations too",
-          wallet_tracking.DURATIONS is tracking_service.DURATIONS, True)
+    # Durations are the token form's, less "Until I stop" (owner
+    # 2026-11-06: asked for on /watch tracking, not on wallet digests) --
+    # derived from it, so a name or a length still cannot drift.
+    check("durations too, less 'Until I stop'",
+          wallet_tracking.DURATIONS,
+          {k: v for k, v in tracking_service.DURATIONS.items()
+           if k != tracking_service.NO_END})
     check("and the floor on how often anything may be checked",
           wallet_tracking.MIN_INTERVAL_SEC, tracking_service.MIN_INTERVAL_SEC)
     check("the scheduler is the same function",
@@ -93827,6 +93832,199 @@ def test_owner_watch_has_no_day_limit_and_a_bare_watch_never_ends():
     check("the dashboard's countdown reads the same no-end line",
           (bool(m) and eval(m.group(1)) == cardkit.NO_END_S,
            "left >= NO_END_S / 2" in ui), (True, True))
+
+
+def test_owner_watch_turns_tracking_on_with_the_owners_preset():
+    """Owner, 2026-11-06 (screenshots of the watchlist's 🔕 PEAK / RAYDOG /
+    HOPE and of the Set alerts form): "default after I do /watch the
+    notifications are off keep them on ... image 2 is the default preset
+    of how a watchlist will work, I have ticked smart money and fresh
+    wallet. Also, change that 7d to until I say, or add a new until I say
+    button." A /watch switches tracking ON (all seven wallet events, 1h +
+    6h, for as long as the watch: no end for a bare /watch); the card says
+    so; the watchlist's bell is 🔔; /unwatch switches it off; the form and
+    the dashboard offer "Until I stop" and default to it; wallet digests
+    keep their own 14-day cap."""
+    import asyncio
+    import inspect
+    import time as _t
+    import commands
+    from audit import cardkit, render, watch
+    from audit import command as audit_cmd
+    from services import tracking_service as ts, wallet_tracking as wt
+    from services import watch_service
+    _fresh_store()
+
+    check("the default preset is the owner's: every wallet event (smart "
+          "money and fresh included), 1h + 6h, until stopped",
+          (ts.DEFAULTS["duration"], ts.DEFAULTS["intervals"],
+           sorted(ts.DEFAULTS["events"])),
+          (ts.NO_END, ["1h", "6h"],
+           sorted(["whale_buy", "dormant", "fresh", "dca", "sell", "exit",
+                   "smart_money"])))
+    check("'Until I stop' is a duration, on the same clock as a /watch with "
+          "no end, and named in words",
+          (ts.DURATIONS[ts.NO_END] == cardkit.NO_END_S,
+           ts.duration_label(ts.NO_END), ts.duration_label("7d")),
+          (True, "Until I stop", "7d"))
+    check("the defaults cost no provider call",
+          ts.wants_token_data({"events": list(ts.DEFAULTS["events"])}), False)
+
+    # THE TELEGRAM /watch, end to end through start_watch: the hook
+    # commands.py installs, never only the helper.
+    CHAT, UID = -1004402299001, 7
+    MINT = "PeakAbc" + "2" * 37
+    now = int(_t.time())
+    cards = []
+
+    async def fake_add(client, mint, chat_id, user_id, seconds):
+        return True, "ok", {"symbol": "PEAK", "chain": "solana",
+                            "mcapAtWatch": 2_000_000.0,
+                            "chats": {str(chat_id): {
+                                "until": int(_t.time()) + seconds}}}
+
+    async def fake_edit(client, tg, chat_id, mid, text, markup=None, **kw):
+        cards.append(text)
+
+    async def fake_sync(client):
+        return "ok"
+
+    saved = (watch.add, audit_cmd._safe_edit, commands.sync_webhook)
+    watch.add, audit_cmd._safe_edit, commands.sync_webhook = (
+        fake_add, fake_edit, fake_sync)
+    try:
+        check("commands.py installs the tracking hooks",
+              (audit_cmd.watch_tracking_on is ts.follow_watch,
+               audit_cmd.watch_tracking_off is ts.end_with_watch),
+              (True, True))
+        asyncio.run(audit_cmd.start_watch(None, None, CHAT, UID, MINT,
+                                          watch.NO_END_SECONDS, mid=1))
+        st = ts.get(CHAT, "solana", MINT)
+        check("a bare /watch turns tracking ON with the preset, with no end",
+              (st["tracking"], st["intervals"], sorted(st["events"]),
+               cardkit.endless(st["expires_in"])),
+              (True, ["1h", "6h"], sorted(ts.DEFAULTS["events"]), True))
+        check("the started card says tracking is on",
+              "Tracking <b>on</b>" in (cards[-1] if cards else ""), True)
+
+        timed = "Hope" + "3" * 40
+        asyncio.run(audit_cmd.start_watch(None, None, CHAT, UID, timed,
+                                          3 * 86400, mid=2))
+        left = ts.get(CHAT, "solana", timed)["expires_in"] or 0
+        check("/watch CA 3d tracks for the watch's 3 days, not for ever",
+              (3 * 86400 - 120 <= left <= 3 * 86400,
+               cardkit.endless(left)), (True, False))
+
+        # The room's own choice stands on an EXTENDED watch.
+        ts.stop_for(CHAT, "solana", timed)
+        r = ts.follow_watch(CHAT, "solana", timed, until=now + 9 * 86400,
+                            extended=True)
+        check("tracking the room stopped stays stopped when the watch is "
+              "extended", (r.get("kept"), ts.get(CHAT, "solana",
+                                                 timed)["tracking"]),
+              (True, False))
+        # And a custom subscription only gains time.
+        ts.enable(CHAT, "solana", timed, duration="6h", intervals=["15m"],
+                  events=["exit"])
+        ts.follow_watch(CHAT, "solana", timed, until=now + 5 * 86400,
+                        extended=True)
+        st2 = ts.get(CHAT, "solana", timed)
+        check("a live custom subscription keeps its choices and gains time",
+              (st2["intervals"], st2["events"],
+               st2["expires_in"] > 4 * 86400), (["15m"], ["exit"], True))
+
+        # THE WATCHLIST BELL.
+        rows = [{"mint": MINT, "symbol": "PEAK", "chain": "solana",
+                 "tracking": ts.get(CHAT, "solana", MINT)}]
+        kb = render.watch_list_keyboard(rows)
+        check("the watchlist button is 🔔, not 🔕",
+              kb["inline_keyboard"][0][0]["text"], "🔔 PEAK")
+        check("and its row says no end, never 36500d",
+              ("no end" in render.watch_list(rows),
+               "36500d" in render.watch_list(rows)), (True, False))
+        panel = render.tracking_panel(ts.get(CHAT, "solana", MINT), MINT,
+                                      "PEAK", commands._track_vocab())
+        check("the tracking panel says until you stop it",
+              ("Until you stop it" in panel, "36500d" in panel),
+              (True, False))
+
+        # /unwatch, through the command.
+        async def fake_remove(mint, chat_id):
+            return True
+
+        async def fake_reply(*a, **k):
+            return None
+        saved2 = (watch.remove, commands.reply)
+        watch.remove, commands.reply = fake_remove, fake_reply
+        try:
+            asyncio.run(commands._watch_command(
+                None, "unwatch", [MINT], {"id": CHAT}, UID, 3))
+        finally:
+            watch.remove, commands.reply = saved2
+        check("/unwatch switches the room's tracking off",
+              (ts.get(CHAT, "solana", MINT)["tracking"],
+               ts.get(CHAT, "solana", MINT)["status"]), (False, "stopped"))
+    finally:
+        watch.add, audit_cmd._safe_edit, commands.sync_webhook = saved
+
+    check("the dashboard's watch and unwatch reach the same rule",
+          ("follow_watch(" in inspect.getsource(watch_service.start),
+           "_tracking_off(" in inspect.getsource(watch_service.stop),
+           "_tracking_off(" in inspect.getsource(watch_service.stop_all),
+           "_tracking_off(" in inspect.getsource(
+               watch_service.stop_everywhere)),
+          (True, True, True, True))
+
+    # WATCHES PLACED BEFORE THIS: the owner's own PEAK / RAYDOG / HOPE.
+    raydog = "Raydog" + "4" * 38
+    old = watch._db["tokens"].get(raydog)
+    watch._db["tokens"][raydog] = {"chain": "solana", "symbol": "RAYDOG",
+                                   "chats": {str(CHAT): {"until":
+                                                         now + 2 * 86400}}}
+    try:
+        seats = [s for s in watch.live_seats() if s[2] in (raydog, MINT)]
+        check("live_seats names the room, chain, mint and end",
+              [s[:3] for s in seats if s[2] == raydog],
+              [(CHAT, "solana", raydog)])
+        # MINT's row is STOPPED (unwatched above): the room's own decision.
+        adopted = ts.adopt_watches(
+            seats + [(CHAT, "solana", MINT, now + 86400, "PEAK")])
+        check("an earlier watch with no tracking row is switched on; a "
+              "stopped one is left alone; a second boot finds nothing",
+              (adopted, ts.get(CHAT, "solana", raydog)["tracking"],
+               ts.get(CHAT, "solana", MINT)["tracking"],
+               ts.adopt_watches(seats)), (1, True, False, 0))
+    finally:
+        if old is None:
+            watch._db["tokens"].pop(raydog, None)
+        else:
+            watch._db["tokens"][raydog] = old
+    import app as _app
+    check("the boot runs it",
+          ("_track_earlier_watches_on_boot()" in inspect.getsource(
+              _app.lifespan),
+           "adopt_watches" in inspect.getsource(
+               _app._track_earlier_watches_on_boot)), (True, True))
+
+    # THE FORM: an "Until I stop" button, ticked by default.
+    d = {"chain": "solana", "token": MINT, "symbol": "PEAK",
+         "duration": ts.DEFAULTS["duration"],
+         "intervals": list(ts.DEFAULTS["intervals"]),
+         "events": list(ts.DEFAULTS["events"]),
+         "thresholds": ts.normalise_thresholds({})}
+    texts = [b["text"] for row in commands._track_keyboard(d)["inline_keyboard"]
+             for b in row]
+    check("the form offers 'Until I stop', ticked, and keeps 7d",
+          ("✅ Until I stop" in texts, "▫️ 7d" in texts,
+           "✅ Smart money" in texts, "✅ Fresh wallet" in texts),
+          (True, True, True, True))
+    check("and its sentence says until you stop it",
+          "until you stop it" in commands._track_form_text(d, CHAT), True)
+
+    check("wallet digests keep their 14-day cap and offer no 'Until I stop'",
+          (ts.NO_END in wt.DURATIONS, wt._duration_seconds(10 ** 9),
+           wt._duration_seconds("7d")),
+          (False, 14 * 86400, 7 * 86400))
 
 
 def test_owner_bot_like_wallets_are_eliminated_from_good_wallets():

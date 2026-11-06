@@ -2897,8 +2897,15 @@ def _panel(which: str):
                                        "assessed_at": now - 3 * 3600}}}
         return render.wallet_check(wc, "o"), render.check_keyboard("s1", "o")
     if which == "watch_started":
+        # Production's shape since 2026-11-06: start_watch hands the card
+        # the tracking state `tracking_service.follow_watch` returned (the
+        # owner's preset, switched on with the watch).
+        tr = {"tracking": True, "status": "active", "expires_in": 86400,
+              "chain": "solana", "intervals": ["1h", "6h"],
+              "events": ["whale_buy", "dormant", "fresh", "dca", "sell",
+                         "exit", "smart_money"]}
         return render.watch_started(HIGGS, "HIGGS", now + 86400,
-                                    mcap=1_100_000), None
+                                    mcap=1_100_000, tracking=tr), None
     if which == "top_traders":
         # `services.top_traders.result()`'s shape: state OK (the module's
         # own vocabulary -- "COMPLETE" is not one), ranked by TOTAL, a

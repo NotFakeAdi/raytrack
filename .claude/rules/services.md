@@ -110,6 +110,22 @@ dashboard fetches it from `/tracking/vocabulary` rather than keeping a list;
 `audit/render.py` gets each event's display name **on the event**, the same
 way `MIN_GRADED` rides in the alert payload.
 
+**A /watch turns tracking ON (owner, 2026-11-06: "after I do /watch the
+notifications are off keep them on").** A /watch is the room asking, so
+this is not the unasked follow-up `wants` gates. `tracking_service.
+follow_watch` is the ONE rule. Both paths reach it: `watch_service.start`
+(the dashboard) and the Telegram `audit.command.start_watch`, through the
+hook `watch_tracking_on` that commands.py sets, because audit/ imports no
+service. It turns on `DEFAULTS`, the owner's preset: every wallet event,
+1h + 6h, cost zero. It runs for the watch's own end (`NO_END`, "Until I
+stop", for an endless watch, on `cardkit.NO_END_S`). A live subscription
+keeps its choices and only gains time. A PAUSED or STOPPED one on an
+EXTENDED watch is left alone. Every unwatch calls `end_with_watch`: /unwatch,
+the Stop and Unwatch-all buttons, and `watch_service.stop` / `stop_all` /
+`stop_everywhere`. Read the chain BEFORE the removal, or the last room's
+entry is gone. Wallet digests (`wallet_tracking`) keep their own 14-day cap
+and no "Until I stop", through `duration_seconds(names=, ceiling=)`.
+
 **A checkbox that cannot fire must not exist.** The brief asked for a
 `transfer` event. It is deliberately absent: RayTrack records no token
 transfers (removed entire, owner 2026-10-30), so the box would be a control

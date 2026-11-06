@@ -12,7 +12,7 @@
 import { useEffect, useState } from "react";
 import { ApiError, api } from "../lib/api";
 import { REFRESH, useLive } from "../lib/refresh";
-import { Badge, Field, Panel } from "../lib/ui";
+import { Badge, Field, NO_END_S, Panel } from "../lib/ui";
 
 interface EventSpec {
   key: string;
@@ -23,7 +23,7 @@ interface EventSpec {
 
 interface Vocabulary {
   intervals: { name: string; seconds: number }[];
-  durations: { name: string; seconds: number }[];
+  durations: { name: string; seconds: number; label?: string }[];
   events: { wallet: EventSpec[]; token: EventSpec[]; position: EventSpec[] };
   thresholds: Record<string, {
     label: string; default: number; min: number; max: number; unit: string;
@@ -47,6 +47,11 @@ export interface TrackingState {
   costs_provider_calls?: boolean;
   chat_id?: number;
 }
+
+// "Until I stop" (owner 2026-11-06) is a clock a century out, the same one a
+// /watch with no end uses (`NO_END_S`): it reads as words, never "36500d".
+const endless = (s: number | null | undefined) =>
+  s != null && Number(s) >= NO_END_S / 2;
 
 function left(seconds: number | null | undefined): string {
   const s = Number(seconds ?? 0);
@@ -154,6 +159,9 @@ export function TrackingPanel({
     ? [...vocab.events.wallet, ...vocab.events.token, ...vocab.events.position]
     : [];
   const costs = all.some((e) => events.includes(e.key) && e.costs_lookups);
+  const span = endless(vocab?.durations.find((d) => d.name === duration)?.seconds)
+    ? "until you stop it"
+    : `for ${duration}`;
 
   const toggle = (list: string[], v: string) =>
     list.includes(v) ? list.filter((x) => x !== v) : [...list, v];
@@ -238,7 +246,11 @@ export function TrackingPanel({
         {current?.tracking ? (
           <>
             <Badge tone="ok">tracking active</Badge>
-            <span className="muted">expires in {left(current.expires_in)}</span>
+            <span className="muted">
+              {endless(current.expires_in)
+                ? "until you stop it"
+                : `expires in ${left(current.expires_in)}`}
+            </span>
             <button
               disabled={busy}
               onClick={() => act(`/tracking/${current.id}/pause`)}
@@ -293,7 +305,7 @@ export function TrackingPanel({
                 className={duration === d.name ? "active" : ""}
                 onClick={() => setDuration(d.name)}
               >
-                {d.name}
+                {d.label ?? d.name}
               </button>
             ))}
           </div>
@@ -378,8 +390,8 @@ export function TrackingPanel({
             {intervals.length === 0 && events.length === 0
               ? "Pick at least one interval or one event."
               : costs
-                ? `Checks ${intervals.join(" · ") || "on events only"} for ${duration}. Token events need one market lookup per check.`
-                : `Checks ${intervals.join(" · ") || "on events only"} for ${duration}. Nothing selected needs a lookup — this costs no API calls at all.`}
+                ? `Checks ${intervals.join(" · ") || "on events only"} ${span}. Token events need one market lookup per check.`
+                : `Checks ${intervals.join(" · ") || "on events only"} ${span}. Nothing selected needs a lookup — this costs no API calls at all.`}
           </div>
 
           <div className="detail-actions">

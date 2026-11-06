@@ -83,6 +83,14 @@ try:
     audit_cmd.scan_top_traders = _wallet_discovery.scan_top_traders
 except Exception:                                            # noqa: BLE001
     pass
+# Tracking follows /watch (owner 2026-11-06): on with the watch, off with
+# /unwatch. The one rule is tracking_service's; this only hands it over.
+try:
+    from services import tracking_service as _tracking_for_watch
+    audit_cmd.watch_tracking_on = _tracking_for_watch.follow_watch
+    audit_cmd.watch_tracking_off = _tracking_for_watch.end_with_watch
+except Exception:                                            # noqa: BLE001
+    pass
 
 
 def install_nickname_hook() -> bool:
@@ -2051,9 +2059,13 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
         # dashboard work spent a release removing; this is the same mistake
         # with a Telegram front end.
         live = tracking_service.tracked_tokens()
+        from data.models import norm_address as _norm_t
         for t in rows:
             chain = chain_for(t.get("mint"), t.get("chain"))
-            if (chat_id, chain, t.get("mint")) in live:
+            # The STORED spelling: tracking lower-cases an EVM token at its
+            # constraint, so a checksummed watch mint read 🔕 beside live
+            # tracking.
+            if (chat_id, chain, _norm_t(chain, t.get("mint") or "")) in live:
                 t["tracking"] = tracking_service.get(chat_id, chain, t["mint"])
             else:
                 t["tracking"] = {"tracking": False}
@@ -2129,8 +2141,10 @@ async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
     mint = args[0]
 
     if cmd == "unwatch":
+        chain = watch.entry_chain(mint)          # before the entry can go
         ok = await watch.remove(mint, chat_id)
         if ok:
+            tracking_service.end_with_watch(chat_id, chain, mint)
             await sync_webhook(client)
             await reply(client, chat_id, "👀 Stopped watching that token.", mid)
             return
@@ -3916,7 +3930,10 @@ def _track_keyboard(d: dict) -> dict:
             {"text": "✕ Cancel", "callback_data": "a:tk:x"}]
     rows = [list(save), [{"text": "⏱ How long", "callback_data": "a:tk:noop"}]]
     # SIX ON ONE ROW WAS THE WORST OF IT: "1h ... ... ... ... ...".
-    rows += audit_render.fit_rows([{"text": tick(d["duration"] == name, name),
+    # "Until I stop" is a duration too (owner 2026-11-06), named in words
+    # by the service, never by a second list here.
+    rows += audit_render.fit_rows([{"text": tick(d["duration"] == name,
+                                     tracking_service.duration_label(name)),
                         "callback_data": f"a:tk:d:{name}"}
                        for name in tracking_service.DURATIONS])
 
@@ -3976,9 +3993,11 @@ def _track_form_text(d: dict, chat_id) -> str:
         L.append("<i>Pick at least one interval or one event, then save.</i>")
     else:
         every = " · ".join(d["intervals"]) or "no clock"
+        until = ("until you stop it" if d["duration"] == tracking_service.NO_END
+                 else f"for {d['duration']}")
         L.append(f"<i>Will check {audit_render.esc(every)} for "
-                 f"{len(d['events'])} kind(s) of event, for "
-                 f"{audit_render.esc(d['duration'])}.</i>")
+                 f"{len(d['events'])} kind(s) of event, "
+                 f"{audit_render.esc(until)}.</i>")
     L.append("<i>" + ("Token events need a price lookup each check."
                       if costs else
                       "Nothing selected needs a lookup — this costs no API "

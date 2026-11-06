@@ -2614,7 +2614,8 @@ def _sweeps_for_buys(chain: str | None) -> bool | None:
 
 
 def watch_started(mint: str, symbol: str, until: int, extended: bool = False,
-                  mcap: float | None = None, chain: str | None = None) -> str:
+                  mcap: float | None = None, chain: str | None = None,
+                  tracking: dict | None = None) -> str:
     """What was just set up, the valuation it starts from, and -- on a
     chain nothing sweeps -- what it will never be able to tell you (CARD
     SYSTEM v3: how long on line 1, the cap it measures from in the box).
@@ -2647,10 +2648,31 @@ def watch_started(mint: str, symbol: str, until: int, extended: bool = False,
         panel_html=cardkit.panel(cardkit.row("MC", money(mcap),
                                              "alerts measure from here",
                                              qualifier="now")
-                                 if mcap else None),
+                                 if mcap else None,
+                                 _watch_tracking_row(tracking)),
         foot=[cardkit.ca(mint),
               _kit_meta("stop early with <code>/unwatch</code>")],
         budget=cardkit.PANEL, name="watch_started")
+
+
+def _watch_tracking_row(tr: dict | None) -> str | None:
+    """Whether tracking came on with the watch (owner 2026-11-06: "after I
+    do /watch the notifications are off, keep them on"). None -- the hook
+    unset, a test or no store -- prints nothing rather than a guess."""
+    if tr is None:
+        return None
+    if tr.get("tracking"):
+        iv = list(tr.get("intervals") or [])
+        every = " · ".join(iv[:3]) + (" …" if len(iv) > 3 else "")
+        return cardkit.row("Tracking", "on",
+                           f"checks every {esc(every)}" if iv
+                           else "on events only")
+    status = (tr.get("status") or "").lower()
+    if status in ("paused", "stopped"):
+        return cardkit.row("Tracking", missing=f"{status}, as you set it")
+    if tr.get("error") == "too many":
+        return cardkit.row("Tracking", missing="off: too many tracked here")
+    return cardkit.row("Tracking", missing="could not be switched on")
 
 
 def watch_already(mint: str, symbol: str | None, until: int,
@@ -2759,11 +2781,12 @@ def watch_list(rows: list[dict], cap: int = 10,
             if tr.get("tracking"):
                 # `_expiry_words` returns "expired" at or below zero; a
                 # subscription with no recorded expiry must not read as ended.
-                raw = tr.get("expires_in")
+                left = _tracking_left(tr.get("expires_in"))
                 bits = ["Tracking <b>on</b>"]
-                if raw is not None:
-                    bits.append("expiring now" if int(raw) <= 0
-                                else f"{esc(_expiry_words(raw))} left")
+                if left == "until you stop it":
+                    left = "no end"
+                if left:
+                    bits.append(esc(left))
                 if tr.get("intervals"):
                     bits.append(esc(" · ".join(tr["intervals"])))
                 e.append(" · ".join(bits))
@@ -6286,6 +6309,22 @@ def _holdings(positions, usd_total, position_count=None):
 # exists to make inexpressible.
 
 
+def _tracking_left(raw) -> str | None:
+    """Time left on a tracking subscription, for every card that prints it.
+
+    Three readings used to be two: no expiry recorded (None, never "ended"),
+    at or past it ("expiring now"), else the words. And now a fourth: "Until
+    I stop" (owner 2026-11-06) is a clock a century out, which printed
+    "36500d left". `cardkit.endless` is the one test."""
+    if raw is None:
+        return None
+    if cardkit.endless(raw):
+        return "until you stop it"
+    if int(raw) <= 0:
+        return "expiring now"
+    return f"{_expiry_words(raw)} left"
+
+
 def _expiry_words(seconds) -> str:
     """How long is left, in the units somebody glancing at a phone reads."""
     s = int(seconds or 0)
@@ -6321,6 +6360,8 @@ def tracking_line(state: dict | None) -> str:
     raw = st.get("expires_in")
     if raw is None:
         return "🔔 <b>Tracking:</b> active"
+    if cardkit.endless(raw):
+        return "🔔 <b>Tracking:</b> active · <i>until you stop it</i>"
     if int(raw) <= 0:
         return "🔔 <b>Tracking:</b> active · <i>expiring now</i>"
     return (f"🔔 <b>Tracking:</b> active · "
@@ -6548,9 +6589,9 @@ def tracking_panel(state: dict, token: str, symbol=None,
     # subscription with NO expiry recorded took the same path -- so "we do
     # not know when this ends" and "this has already ended" rendered
     # identically.
-    raw = state.get("expires_in")
-    left = (None if raw is None else "expiring now" if int(raw) <= 0
-            else f"{_expiry_words(raw)} left")
+    left = _tracking_left(state.get("expires_in"))
+    if left == "until you stop it":
+        left = "Until you stop it"
     ivals = state.get("intervals") or []
     evs = state.get("events") or []
     rows = [cardkit.row("Checks", f"every {esc(' · '.join(ivals))}" if ivals

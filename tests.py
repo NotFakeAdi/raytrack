@@ -93994,6 +93994,34 @@ def test_owner_watch_turns_tracking_on_with_the_owners_preset():
               (adopted, ts.get(CHAT, "solana", raydog)["tracking"],
                ts.get(CHAT, "solana", MINT)["tracking"],
                ts.adopt_watches(seats)), (1, True, False, 0))
+        # .580: a row that merely RAN OUT (the old 24h default) is not the
+        # room's decision. Production had 33 such rows on .579's boot, and
+        # each kept its watch's 🔕. Expired both ways: past its end while
+        # still marked active, and marked expired by the worker.
+        from data import tracking as _dt
+        hope = "HopeOld" + "5" * 37
+        sub_id = _dt.upsert(CHAT, "solana", hope, starts_at=now - 2 * 86400,
+                            expires_at=now - 86400, intervals=["1h"],
+                            events=["whale_buy"], status=ts.ACTIVE)
+        peak2 = "PeakOld" + "6" * 37
+        sub2 = _dt.upsert(CHAT, "solana", peak2, starts_at=now - 2 * 86400,
+                          expires_at=now - 86400, intervals=["1h"],
+                          events=["whale_buy"], status=ts.ACTIVE)
+        _dt.set_status(sub2, ts.EXPIRED)
+        lapsed = [(CHAT, "solana", hope, now + ts.cardkit.NO_END_S, "HOPE"),
+                  (CHAT, "solana", peak2, now + 86400, "PEAK")]
+        check("a watch whose tracking only expired is switched back on, "
+              "with the preset; then a boot passes it",
+              (bool(sub_id), ts.adopt_watches(lapsed),
+               ts.get(CHAT, "solana", hope)["tracking"],
+               sorted(ts.get(CHAT, "solana", hope)["events"]),
+               ts.get(CHAT, "solana", peak2)["tracking"],
+               ts.adopt_watches(lapsed)),
+              (True, 2, True, sorted(ts.DEFAULTS["events"]), True, 0))
+        ts.pause(ts.get(CHAT, "solana", hope)["id"])
+        check("a PAUSED one is the room's decision and is left alone",
+              (ts.adopt_watches(lapsed[:1]),
+               ts.get(CHAT, "solana", hope)["status"]), (0, "paused"))
     finally:
         if old is None:
             watch._db["tokens"].pop(raydog, None)

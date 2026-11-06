@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.580",
+        "headline": "Watches from before .579 get their alerts too",
+        "changed": [
+            "Watches whose tracking ran out under the old 24-hour default now get tracking switched back on with your preset, so they show a 🔔 too. Watches you paused or stopped tracking on yourself are left as you set them.",
+        ],
+    },
+    {
         "version": "2026.09.25.579",
         "headline": "/watch now switches its alerts on",
         "changed": [

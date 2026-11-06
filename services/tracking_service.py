@@ -513,17 +513,22 @@ def adopt_watches(seats) -> int:
     """Tracking ON for watches placed before /watch switched it on itself.
 
     The owner's watchlist read 🔕 PEAK / RAYDOG / HOPE when this was asked
-    for, and those watches were placed before the rule existed. A seat is
-    adopted only when it has NO tracking row: a row of any status is the
-    room's own decision (stopped or paused by hand). That makes it safe to
-    run on every boot: after the first it finds nothing to do. `seats` is
+    for, and those watches were placed before the rule existed. Adopted:
+    a seat with NO tracking row, or one whose row merely RAN OUT (status
+    expired, or active past its end -- the old 24h default). Never a row
+    the room PAUSED or STOPPED by hand, and never a live one. .579 skipped
+    every row, and production had 33 expired ones: a watch whose tracking
+    lapsed under the old default kept its 🔕. Safe on every boot: an
+    adopted seat is live, so the next boot passes it. `seats` is
     `audit.watch.live_seats()`. Returns how many were switched on."""
     n = 0
     for chat_id, chain, token, until, symbol in seats or []:
         try:
-            if dt.get(chat_id, chain, token):
-                continue
+            row = dt.get(chat_id, chain, token)
         except Exception:                                    # noqa: BLE001
+            continue
+        if row and (row.get("status") in (PAUSED, STOPPED)
+                    or describe(row).get("tracking")):
             continue
         if follow_watch(chat_id, chain, token, until=until,
                         symbol=symbol).get("ok"):

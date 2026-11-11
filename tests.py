@@ -94136,13 +94136,279 @@ def test_owner_bot_like_wallets_are_eliminated_from_good_wallets():
     check("a rules wave (VERSION 5) takes Good members first; the build "
           "removes bots too",
           (V.VERSION >= 5, "FROM wallet_roster r WHERE" in sweep,
-           "remove_bot(" in inspect.getsource(R.build)), (True, True, True))
+           "remove_by_rule(" in inspect.getsource(R.build)),
+          (True, True, True))
     page = pathlib.Path("dashboard/web/src/pages/GoodWallets.tsx").read_text(
         encoding="utf-8")
     check("the Good page names the bot rule's removals, never 'by you'",
           (f'const BOT_RULE = "{R.BY_BOT_RULE}";' in page,
            "r.actor === BOT_RULE" in page,
            "r.removed_by === BOT_RULE" in page), (True, True, True))
+
+
+def test_owner_good_wallet_filters_pace_apes_open_losses_and_an_empty_wallet():
+    """Owner, 2026-11-12, after hand-checking Good wallets on GMGN ("manual
+    testing results are pathetic"): (1) "look their unrealised positions
+    also, if they are in big losses, such that it makes the realised
+    profits insignificant"; (2) "check the current balance of the wallet
+    ... if there is no balance in the wallet, there is no conviction";
+    (3) no "unnatural amount of transactions like 20-30 trades a day", and
+    an ape of "atleast 1-3k$ ... below 500k mcap ... 3-5k$" above. Four
+    concerns from the book and the STORED balance read, each a veto that
+    takes a member off (pace by the bot rule, the rest by the filter rule);
+    a balance-read pass keeps the reads fresh and a failed read decides
+    nothing."""
+    import asyncio
+    import inspect
+    import pathlib
+    import time
+    from data import engine, repo, wallet_verdicts as V
+    from data.models import Trade
+    from services import (wallet_backfill as WB, wallet_conviction as WC,
+                          wallet_evaluator as WE, wallet_quality as Q,
+                          wallet_roster as R)
+    _fresh_store()
+    now = int(time.time())
+    D = 86400
+
+    def codes(book, ctx=None):
+        return [c["code"] for c in Q.filter_concerns(book, ctx, now=now)]
+
+    # (3a) PACE: trades per day it traded, the 90 days to its last trade.
+    def paced(days, per_day):
+        return {"trades": [{"ts": now - d * D + k, "side": "buy",
+                            "token": f"T{d}"} for d in range(days)
+                           for k in range(per_day)]}
+    check("25 trades a day over 4 days is HIGH_FREQUENCY; 20 a day, or 2 "
+          "busy days, is not",
+          ("HIGH_FREQUENCY" in codes(paced(4, 25)),
+           "HIGH_FREQUENCY" in codes(paced(4, 20)),
+           "HIGH_FREQUENCY" in codes(paced(2, 60))), (True, False, False))
+    old = {"trades": [{"ts": now - 400 * D + d * D + k, "side": "sell",
+                       "token": "Z"} for d in range(5) for k in range(30)]}
+    check("a dormant bot is read on how it traded (its own last 90 days)",
+          "HIGH_FREQUENCY" in codes(old), True)
+
+    # (3b) APES: the first buy plus buys inside 10 minutes, against the
+    # floor for its cap; an unknown cap judged only where both floors agree.
+    def ape_book(apes):
+        trades, books = [], {}
+        for i, (usd, mcap) in enumerate(apes):
+            tok = f"A{i}"
+            trades.append({"ts": now - 50 * D + i, "side": "buy",
+                           "token": tok, "usd": usd})
+            books[tok] = {"first_buy_market": {"mcap_usd": mcap}}
+        return {"trades": trades, "books": books}
+    small = ape_book([(200.0, None)] * 6)
+    check("six $200 apes are SMALL_APES", "SMALL_APES" in codes(small), True)
+    check("$1.5K under a $300K cap meets the floor; $2K over $2M does not; "
+          "$2K at an unknown cap is not judged; $3K at an unknown cap meets",
+          [a["meets"] for a in sorted(Q.apes(ape_book(
+              [(1500.0, 300_000.0), (2000.0, 2_000_000.0), (2000.0, None),
+               (3000.0, None)])), key=lambda a: a["token"])],
+          [True, False, None, True])
+    split = {"trades": [
+        {"ts": now - 10 * D, "side": "buy", "token": "S", "usd": 600.0},
+        {"ts": now - 10 * D + 300, "side": "buy", "token": "S", "usd": 600.0},
+        {"ts": now - 10 * D + 900, "side": "buy", "token": "S", "usd": 5e4}],
+        "books": {"S": {"first_buy_market": {"mcap_usd": 100_000.0}}}}
+    check("buys inside 10 minutes are ONE ape ($1.2K), a later add is not",
+          [(a["usd"], a["meets"]) for a in Q.apes(split)], [(1200.0, True)])
+    unp = ape_book([(200.0, None)] * 6)
+    for t in unp["trades"]:
+        t["usd"] = None
+    check("an unpriced ape is no size at all, never a small one",
+          (Q.apes(unp), "SMALL_APES" in codes(unp)), ([], False))
+    mixed = ape_book([(5000.0, None)] * 3 + [(200.0, None)] * 3)
+    check("half its apes at the floor passes", "SMALL_APES" in codes(mixed),
+          False)
+
+    # (1) OPEN LOSSES: held bags only, and only over a reconciled book.
+    def ol_book(reconciled, bags):
+        return {"totals": {"realised_usd": 1000.0,
+                           "holdings_reconciled": reconciled},
+                "books": {f"B{i}": {"open": True, "held_state": hs,
+                                    "unrealised_usd": u}
+                          for i, (hs, u) in enumerate(bags)}}
+    bags = [("held", -700.0), ("not_held", -5000.0), ("held", None)]
+    check("held bags down 70% of the realised profit are OPEN_LOSSES; the "
+          "bag sent away is not counted",
+          (Q.open_losses(ol_book(True, bags))["share_pct"],
+           "OPEN_LOSSES" in codes(ol_book(True, bags))), (70.0, True))
+    check("no complete balance read: OPEN_LOSSES is never decided",
+          (Q.open_losses(ol_book(False, bags)),
+           "OPEN_LOSSES" in codes(ol_book(False, bags))), (None, False))
+    check("down 40% is not", "OPEN_LOSSES" in codes(
+        ol_book(True, [("held", -400.0)])), False)
+
+    # (2) EMPTY WALLET: a balance read at most two days old, under $1K.
+    def bal(age, total=None, floor=None):
+        return {"portfolio": {"age": age, "usd_total": total,
+                              "floor_usd": floor, "unpriced_count": 0}}
+    check("$400 read an hour ago is EMPTY_WALLET; $5K is not; a read three "
+          "days old, or none, decides nothing",
+          ["EMPTY_WALLET" in codes({}, c) for c in
+           (bal(3600, total=400.0), bal(3600, total=5000.0),
+            bal(3 * D, total=400.0), {})], [True, False, False, False])
+
+    # The real path: trades through the real writer, a balance read through
+    # the backfill's own `_persist_snapshot`, the verdict sweep.
+    def ingest(w, tag, *, held_usd):
+        for i in range(6):
+            tok = f"{tag}Win{i}" + "w" * (40 - len(tag))
+            repo.ingest_trade(Trade(chain="solana", tx_hash=f"{tag}b{i}",
+                                    wallet=w, token=tok, side="buy", qty=100,
+                                    usd=5000.0, ts=now - (40 - i) * D,
+                                    source="t"))
+            repo.ingest_trade(Trade(chain="solana", tx_hash=f"{tag}s{i}",
+                                    wallet=w, token=tok, side="sell", qty=100,
+                                    usd=9000.0, ts=now - (39 - i) * D,
+                                    source="t"))
+        bag = f"{tag}Bag" + "b" * (41 - len(tag))
+        repo.ingest_trade(Trade(chain="solana", tx_hash=f"{tag}bag",
+                                wallet=w, token=bag, side="buy", qty=1000,
+                                usd=20000.0, ts=now - 5 * D, source="t"))
+        WB._persist_snapshot("solana", w, [
+            {"token": None, "native": True, "symbol": "SOL", "qty": 1.0,
+             "price_usd": 150.0, "usd": 150.0},
+            {"token": bag, "native": False, "symbol": "BAG", "qty": 1000.0,
+             "price_usd": held_usd / 1000.0, "usd": held_usd}],
+            "helius", more=False)
+    under = "FiltUnder" + "u" * 35
+    ingest(under, "Und", held_usd=2000.0)
+    empty = "FiltEmpty" + "e" * 35
+    ingest(empty, "Emp", held_usd=100.0)
+    WE.refresh_verdicts([("solana", under), ("solana", empty)])
+    got = V.for_alert("solana", [under, empty])
+    check("the sweep reads the stored balance: a $20K bag now $2K against "
+          "$24K realised is OPEN_LOSSES (and $2,150 held is not empty)",
+          ("OPEN_LOSSES" in got[under]["concerns"],
+           "EMPTY_WALLET" in got[under]["concerns"]), (True, False))
+    check("and a wallet holding $250 now is EMPTY_WALLET",
+          "EMPTY_WALLET" in got[empty]["concerns"], True)
+
+    # The roster: each filter vetoes by name; pace is the bot rule.
+    words = {}
+    for k, code in enumerate(("HIGH_FREQUENCY", "SMALL_APES", "OPEN_LOSSES",
+                              "EMPTY_WALLET")):
+        w = _roster_wallet("Filt", k + 1)
+        row = _roster_put(w, _roster_q("PROVEN", concerns=[code]))
+        words[code] = (R.judge(row)["state"], R.judge(row)["label"],
+                       R.observe("solana", w, row))
+    check("each filter vetoes a PROVEN record by name; none enters",
+          words, {"HIGH_FREQUENCY": (R.NOT_GOOD, "BOT-LIKE", None),
+                  "SMALL_APES": (R.NOT_GOOD, "SMALL APES", None),
+                  "OPEN_LOSSES": (R.NOT_GOOD, "OPEN LOSSES", None),
+                  "EMPTY_WALLET": (R.NOT_GOOD, "EMPTY WALLET", None)})
+    rows = engine.query("SELECT * FROM wallet_verdicts") or []
+
+    def sql(where):
+        return sorted(r["wallet"] for r in engine.query(
+            f"SELECT v.wallet FROM wallet_verdicts v WHERE {where}") or [])
+    check("VETO_SQL / HARD_VETO_SQL keep exactly what veto / hard_veto keep",
+          (sql(R.VETO_SQL), sql(R.HARD_VETO_SQL)),
+          (sorted(r["wallet"] for r in rows if R.veto(r) is None),
+           sorted(r["wallet"] for r in rows if R.hard_veto(r) is None)))
+
+    def member_then(tag, k, code):
+        w = _roster_wallet(tag, k)
+        check(f"{tag} joins", R.observe("solana", w, _roster_put(
+            w, _roster_q("PROVEN"))), R.ADDED)
+        got = R.observe("solana", w, _roster_put(
+            w, _roster_q("PROVEN", concerns=[code]), mark="2:2"))
+        man = engine.one("SELECT removed_by, removed_note FROM "
+                         "wallet_roster_manual WHERE wallet=?", (w,))
+        return got, man["removed_by"], man["removed_note"]
+    check("a member whose apes are too small is REMOVED by the filter rule",
+          member_then("FiltApe", 1, "SMALL_APES")[:2],
+          (R.REMOVED, R.BY_FILTER_RULE))
+    check("a member trading 20+ times a day is REMOVED by the bot rule",
+          member_then("FiltPace", 1, "HIGH_FREQUENCY")[:2],
+          (R.REMOVED, R.BY_BOT_RULE))
+    check("/health counts the filters' removals apart",
+          (R.health()["removed_by_filters"] >= 1,
+           "conviction" in R.health()), (True, True))
+
+    # The balance-read pass: a member is read, re-judged, removed by rule;
+    # a failed read decides nothing.
+    poor = "FiltPassPoor" + "p" * 32
+    ingest(poor, "Poo", held_usd=50.0)
+    keep = "FiltPassKeep" + "k" * 32
+    ingest(keep, "Kee", held_usd=50.0)
+    engine.execute("DELETE FROM cache_entries WHERE source='backfill'",
+                   write=True)
+    from data import cache as _cache
+    _cache.clear_hot()
+    for w in (poor, keep):
+        check("joins", R.observe("solana", w, _roster_put(
+            w, _roster_q("PROVEN"))), R.ADDED)
+    picked = WC.due(limit=10)
+    check("both members are due (no stored balance read)",
+          sorted(w for _, w in picked["wallets"] if w in (poor, keep)),
+          sorted([poor, keep]))
+    real = WB.snapshot_holdings
+    calls = []
+
+    async def fake(chain, wallet, **kw):
+        calls.append((wallet, kw.get("fill_prices"), tuple(kw.get("skip"))))
+        if wallet == keep:
+            return {"state": "unavailable",
+                    "tried": [{"provider": "helius", "state": "rate_limited"}]}
+        WB._persist_snapshot(chain, wallet, [
+            {"token": None, "native": True, "symbol": "SOL", "qty": 1.0,
+             "price_usd": 150.0, "usd": 150.0}], "helius", more=False)
+        return {"state": "ok", "worth_usd": 150.0, "worth_kind": "exact"}
+    WB.snapshot_holdings = fake
+    try:
+        a = asyncio.run(WC.check("solana", poor))
+        b = asyncio.run(WC.check("solana", keep))
+    finally:
+        WB.snapshot_holdings = real
+    check("the read asks Jupiter for unpriced tokens and never Zerion",
+          calls[0][1:], (True, ("zerion",)))
+    check("an empty member is re-judged at once and REMOVED by the filters",
+          (a["state"], a["roster"].get("REMOVED"),
+           engine.one("SELECT removed_by FROM wallet_roster_manual WHERE "
+                      "wallet=?", (poor,))["removed_by"]),
+          ("ok", 1, R.BY_FILTER_RULE))
+    check("a failed read decides nothing: still a member, verdict untouched",
+          (b["state"], bool(engine.one(
+              "SELECT 1 AS x FROM wallet_roster WHERE wallet=?", (keep,))),
+           "EMPTY_WALLET" in (V.for_alert("solana", [keep])[keep]
+                              ["concerns"] or [])), ("unread", True, False))
+
+    # Jupiter fills the prices the provider left out; absent stays unpriced.
+    from audit import market as M
+    real_j = M.jupiter_markets
+
+    async def jup(client, mints):
+        return {"TokA": {"priceUsd": 0.5}}
+    M.jupiter_markets = jup
+    try:
+        rows = [{"token": "TokA", "qty": 10.0, "price_usd": None},
+                {"token": "TokB", "qty": 5.0, "price_usd": None},
+                {"token": None, "native": True, "qty": 1.0,
+                 "price_usd": 150.0, "usd": 150.0}]
+        n = asyncio.run(WB._fill_prices("solana", rows))
+    finally:
+        M.jupiter_markets = real_j
+    check("Jupiter prices TokA ($5), TokB stays unpriced (never $0)",
+          (n, rows[0]["usd"], rows[1].get("price_usd")), (1, 5.0, None))
+
+    loop = _alpha_loop_src()
+    check("the wallet-alpha loop runs the balance pass after the verdict "
+          "sweep and before the roster card",
+          (loop.index("sweep_verdicts") < loop.index("_wc.pass_()")
+           < loop.index("_wr.digest_pass()")), True)
+    page = pathlib.Path("dashboard/web/src/pages/GoodWallets.tsx").read_text(
+        encoding="utf-8")
+    check("the Good page names the filters' removals, never 'by you'",
+          (f'const FILTER_RULE = "{R.BY_FILTER_RULE}";' in page,
+           "r.actor === FILTER_RULE" in page,
+           "r.removed_by === FILTER_RULE" in page), (True, True, True))
+    check("a rules wave re-judges every verdict (VERSION 6)",
+          (V.VERSION >= 6, "remove_by_rule(" in inspect.getsource(
+              R.observe)), (True, True))
 
 
 def test_owner_an_airdrop_dumper_or_a_dust_buy_is_never_a_winning_play():

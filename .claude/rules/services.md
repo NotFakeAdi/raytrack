@@ -826,6 +826,30 @@ as soon as its read lands (`wallet_backfill._verdict_after`), not when the
   them "by the bot rule" (`BOT_RULE`), never "by you". VERSION 5's wave
   takes roster members first (`sweep_verdicts`' ORDER BY).
   `test_owner_bot_like_wallets_are_eliminated_from_good_wallets`.
+  **THE FILTERS (owner, 2026-11-12, after hand-checking Good wallets on
+  GMGN).** `wallet_quality.filter_concerns` adds four concerns, each a veto
+  (`veto` + `veto_sql`'s `_NOT_FILTERED_SQL`) that REMOVES a member
+  (`RULE_CONCERNS` -> `remove_by_rule`): HIGH_FREQUENCY (> 20 trades a day
+  it traded, the 90 days to its OWN last trade; bot rule), SMALL_APES
+  (fewer than half its newest apes -- first buy + buys inside 10 min --
+  at $1K under a $500K cap / $3K above; an unknown cap judged only where
+  both floors agree; an unpriced ape is no size), OPEN_LOSSES (held bags'
+  unrealised loss >= 50% of realised; ONLY over a book a COMPLETE balance
+  read under a day old reconciled -- `ledgers(held_by=)` -- so a bag sent
+  away is never a loss) and EMPTY_WALLET (worth < $1K from a read <= 2
+  days old); the last three by `BY_FILTER_RULE` ("filter rule", the Good
+  page's "by the filters"). Unread is never a concern. `iter_wallets` and
+  `context_for` hand assess the stored read (`wallet_terminal.portfolios`).
+  `services/wallet_conviction.py` keeps those reads fresh on the
+  wallet-alpha clock: Solana members, then wallets good but for a balance
+  filter, read older than 12h, 15 a pass, `snapshot_holdings(fill_prices=
+  True)` (Jupiter prices what DAS left unpriced, so a rug is valued, never
+  $0 by default; Zerion never asked), then `V.expire` + `refresh_verdicts`
+  (observe removes). A failed read touches nothing; /health
+  `wallet_roster.conviction`, `removed_by_filters`. VERSION 6.
+  `hard_veto` now applies every veto BEHIND a "not yet" DO_NOT_FOLLOW
+  (it returned None and disagreed with `HARD_VETO_SQL`).
+  `test_owner_good_wallet_filters_pace_apes_open_losses_and_an_empty_wallet`.
   The adversarial review's rules, each with a `test_review_roster_*`:
   - `lapsed_basis` says what `lapsed_at` IS: NULL = the pass that found it
     (a start date), `added_back` = added back already under the rule --

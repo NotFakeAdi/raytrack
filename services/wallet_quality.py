@@ -61,7 +61,8 @@ TRADER_QUALITY = ("UNPROVEN", "PROMISING", "CONSISTENT", "PROVEN",
                   "EXCEPTIONAL")
 CONCERNS = ("POOR", "INCONSISTENT", "DETERIORATING", "ONE_HIT",
             "OUTLIER_DEPENDENT", "LOW_CONFIDENCE", "HIGH_DRAWDOWN",
-            "TOKEN_DEPENDENT", "SCALPER_FAST", "BOT_LIKE")
+            "TOKEN_DEPENDENT", "SCALPER_FAST", "BOT_LIKE",
+            "HIGH_FREQUENCY", "SMALL_APES", "OPEN_LOSSES", "EMPTY_WALLET")
 #: SCALPER_FAST (owner, 2026-10-25): a median hold under SCALPER_HOLD_S over
 #: at least SCALPER_MIN_CLOSED graded round trips -- a record nobody can
 #: copy from a Telegram card. Named, never a bad record: the roster's veto
@@ -78,6 +79,53 @@ SCALPER_MIN_CLOSED = 8
 BOT_MEDIAN_WIN_PCT = 15.0
 BOT_MIN_GRADED = 10
 BOT_MIN_WINS = 5
+
+# THE GOOD-WALLET FILTERS (owner, 2026-11-12, after hand-checking a sample of
+# Good wallets on GMGN: "manual testing results are pathetic"). Four
+# concerns, each a roster veto that also takes a member OFF
+# (`wallet_roster.RULE_CONCERNS`). Every one is judged only on what was
+# read: a figure we could not read names no concern.
+#
+#: HIGH_FREQUENCY -- "wallets that are showing high number of transaction,
+#: are looking like bot ... they don't trade unnatural amount of
+#: transactions like 20-30 trades a day". Trades (buys + sells) per day it
+#: traded, over the PACE_WINDOW_S ending at its OWN last trade, so a
+#: dormant bot is still read on how it traded. Bot behaviour: it joins
+#: `wallet_roster.BOT_CONCERNS`.
+PACE_MAX_TRADES_PER_DAY = 20.0
+PACE_MIN_ACTIVE_DAYS = 3
+PACE_WINDOW_S = 90 * DAY
+#: SMALL_APES -- "when they ape something, their ape size is big that is
+#: atleast 1-3k$ worth buy if token is too early (below 500k mcap) if mcap
+#: is bigger then 3-5k$ minimum ape size, and no upper limits". The APE is a
+#: token's FIRST buy plus every buy inside APE_WINDOW_S of it (a router or
+#: a nervous hand splits one decision); its cap is the ledger's own
+#: `first_buy_market`. The floors are the LOW ends of the owner's ranges.
+#: An ape whose cap is unknown is judged only where both floors agree
+#: (under $1K fails, $3K or more passes). SMALL_APES when fewer than
+#: APE_PASS_SHARE of its newest judged apes met their floor.
+APE_EARLY_MCAP_USD = 500_000.0
+APE_MIN_EARLY_USD = 1_000.0
+APE_MIN_LATE_USD = 3_000.0
+APE_WINDOW_S = 600
+APE_MIN_ENTRIES = 5
+APE_ENTRIES_MAX = 50
+APE_PASS_SHARE = 50.0
+#: OPEN_LOSSES -- "right now we only see realised profits/losses ... if they
+#: are in big losses, such that it makes the realised profits
+#: insignificant, then better we compare it with unrealised". The bags the
+#: wallet STILL HOLDS (a complete balance read reconciles the ledger, so a
+#: bag sent away is never counted), valued at a price under a day old:
+#: their unrealised loss at OPEN_LOSS_SHARE_PCT or more of its realised
+#: profit. A rug it never sold was invisible to every gate before this.
+OPEN_LOSS_SHARE_PCT = 50.0
+#: EMPTY_WALLET -- "wallets have showed big PNLs, but later on the wallet is
+#: almost empty ... if there is no balance in the wallet, there is no
+#: conviction attached". What it holds now (SOL, stables and every priced
+#: token) under EMPTY_WALLET_USD -- the smallest ape the owner counts --
+#: from a balance read at most CONVICTION_READ_MAX_AGE_S old.
+EMPTY_WALLET_USD = 1_000.0
+CONVICTION_READ_MAX_AGE_S = 2 * 86400
 
 #: COLD 14D FORM (owner, 2026-10-25): at least COLD_MIN_GRADED graded
 #: positions closed in the last 14 days, under COLD_WIN_PCT of them won, AND
@@ -680,6 +728,166 @@ def concerns(life: dict, hz: dict, conf: str, form: str) -> list:
     return out
 
 
+# ------------------------------------------------ the good-wallet filters --
+
+def trade_pace(book: dict) -> dict | None:
+    """Trades per day it traded, over the PACE_WINDOW_S that ends at its own
+    last trade. None with no dated trade. Pure, from the book's trades."""
+    ts = [int(t["ts"]) for t in (book.get("trades") or [])
+          if t.get("ts") and t.get("side") in ("buy", "sell")]
+    if not ts:
+        return None
+    since = max(ts) - PACE_WINDOW_S
+    days: dict = {}
+    for x in ts:
+        if x >= since:
+            days[x // DAY] = days.get(x // DAY, 0) + 1
+    n = sum(days.values())
+    return {"trades": n, "active_days": len(days),
+            "per_day": n / len(days), "busiest_day": max(days.values())}
+
+
+def ape_floor(mcap) -> float | None:
+    """The owner's minimum ape at an entry cap; None when the cap is
+    unknown (`apes` then judges only where both floors agree)."""
+    if mcap is None:
+        return None
+    return (APE_MIN_EARLY_USD if float(mcap) < APE_EARLY_MCAP_USD
+            else APE_MIN_LATE_USD)
+
+
+def apes(book: dict) -> list:
+    """Each token's FIRST ape, newest first: its first buy plus every buy
+    inside APE_WINDOW_S of it, summed -- {token, ts, usd, mcap, floor,
+    meets}. An ape with an unpriced buy in it has no size (left out: an
+    unknown size is not a small one). `meets` is None where the cap is
+    unknown and the size sits between the two floors."""
+    firsts: dict = {}
+    for t in book.get("trades") or []:              # oldest first (`load`)
+        if t.get("side") != "buy" or not t.get("ts"):
+            continue
+        tok = t.get("token")
+        f = firsts.get(tok)
+        if f is None:
+            f = firsts[tok] = {"token": tok, "ts": int(t["ts"]), "usd": 0.0,
+                               "unpriced": False}
+        elif int(t["ts"]) - f["ts"] > APE_WINDOW_S:
+            continue
+        if t.get("usd") is None:
+            f["unpriced"] = True
+        else:
+            f["usd"] += float(t["usd"])
+    books = book.get("books") or {}
+    out = []
+    for f in firsts.values():
+        if f["unpriced"] or f["usd"] <= 0:
+            continue
+        mcap = ((books.get(f["token"]) or {}).get("first_buy_market")
+                or {}).get("mcap_usd")
+        floor = ape_floor(mcap)
+        if floor is not None:
+            meets = f["usd"] >= floor
+        elif f["usd"] >= APE_MIN_LATE_USD:
+            meets = True
+        elif f["usd"] < APE_MIN_EARLY_USD:
+            meets = False
+        else:
+            meets = None
+        out.append({"token": f["token"], "ts": f["ts"], "usd": f["usd"],
+                    "mcap": mcap, "floor": floor, "meets": meets})
+    out.sort(key=lambda a: -a["ts"])
+    return out
+
+
+def open_losses(book: dict) -> dict | None:
+    """The bags it STILL HOLDS against its realised profit, or None when that
+    cannot be said: no complete balance read reconciled the book (a bag the
+    wallet sent away would read as a loss it never took), or no realised
+    profit to compare with. Unrealised is the ledger's, over bags with a
+    price under a day old; a held bag without one is counted, not valued."""
+    tot = book.get("totals") or {}
+    realised = tot.get("realised_usd")
+    if not tot.get("holdings_reconciled") or realised is None \
+            or realised <= 0:
+        return None
+    held = [b for b in (book.get("books") or {}).values()
+            if b.get("open") and b.get("held_state") != "not_held"]
+    valued = [b for b in held if b.get("unrealised_usd") is not None]
+    unreal = sum(float(b["unrealised_usd"]) for b in valued)
+    return {"realised_usd": float(realised), "unrealised_usd": unreal,
+            "held_bags": len(held), "valued_bags": len(valued),
+            "share_pct": (100.0 * -unreal / float(realised)) if unreal < 0
+            else 0.0}
+
+
+def wallet_balance(ctx: dict, now: int) -> dict | None:
+    """What the wallet holds now, from the stored balance read in the
+    context (`portfolio`, `wallet_terminal._portfolio_from`'s shape): None
+    when there is none, it is older than CONVICTION_READ_MAX_AGE_S, or it
+    priced nothing. `kind` is exact, or floor when some holdings have no
+    price on any index the read asked."""
+    port = ctx.get("portfolio") or {}
+    age = port.get("age")
+    if age is None or age > CONVICTION_READ_MAX_AGE_S:
+        return None
+    if port.get("usd_total") is not None:
+        usd, kind = float(port["usd_total"]), "exact"
+    elif port.get("floor_usd") is not None:
+        usd, kind = float(port["floor_usd"]), "floor"
+    else:
+        return None
+    return {"usd": usd, "kind": kind, "age": int(age),
+            "unpriced": int(port.get("unpriced_count") or 0)}
+
+
+def filter_concerns(book: dict, ctx: dict | None = None, *,
+                    now: int | None = None) -> list:
+    """The owner's four Good-wallet filters (2026-11-12) as concerns, each
+    with its numbers: HIGH_FREQUENCY, SMALL_APES, OPEN_LOSSES,
+    EMPTY_WALLET. Pure over the book and the stored balance read."""
+    ctx = ctx or {}
+    t = int(now or _now())
+    out: list = []
+    pace = trade_pace(book)
+    if pace and pace["active_days"] >= PACE_MIN_ACTIVE_DAYS \
+            and pace["per_day"] > PACE_MAX_TRADES_PER_DAY:
+        out.append({"code": "HIGH_FREQUENCY", "why": (
+            f"{pace['per_day']:.0f} trades a day on the {pace['active_days']} "
+            f"days it traded (busiest {pace['busiest_day']}) -- more than "
+            f"{PACE_MAX_TRADES_PER_DAY:.0f} a day is how a bot trades")})
+    judged = [a for a in apes(book) if a["meets"] is not None][
+        :APE_ENTRIES_MAX]
+    if len(judged) >= APE_MIN_ENTRIES:
+        met = sum(1 for a in judged if a["meets"])
+        if 100.0 * met / len(judged) < APE_PASS_SHARE:
+            sizes = sorted(a["usd"] for a in judged)
+            out.append({"code": "SMALL_APES", "why": (
+                f"only {met} of its last {len(judged)} apes met the size "
+                f"floor ({_fmt_usd(APE_MIN_EARLY_USD)} under a "
+                f"{_fmt_usd(APE_EARLY_MCAP_USD)} cap, "
+                f"{_fmt_usd(APE_MIN_LATE_USD)} above); median ape "
+                f"{_fmt_usd(sizes[len(sizes) // 2])}")})
+    ol = open_losses(book)
+    if ol and ol["share_pct"] >= OPEN_LOSS_SHARE_PCT:
+        rest = ol["held_bags"] - ol["valued_bags"]
+        out.append({"code": "OPEN_LOSSES", "why": (
+            f"bags it still holds are down "
+            f"{_fmt_usd(ol['unrealised_usd'])} against "
+            f"{_fmt_usd(ol['realised_usd'])} realised -- "
+            f"{ol['share_pct']:.0f}% of its realised profit"
+            + (f"; {rest} more held bag{'s' if rest != 1 else ''} with no "
+               f"price" if rest else ""))})
+    bal = wallet_balance(ctx, t)
+    if bal and bal["usd"] < EMPTY_WALLET_USD:
+        hours = max(1, round(bal["age"] / 3600))
+        out.append({"code": "EMPTY_WALLET", "why": (
+            f"holds {_fmt_usd(bal['usd'])} now"
+            + (" that any index can price" if bal["kind"] == "floor" else "")
+            + f" (read {hours}h ago) -- under "
+              f"{_fmt_usd(EMPTY_WALLET_USD)}, no conviction left in it")})
+    return out
+
+
 def trader_quality(life: dict, evidence: str, conf: str, form: str,
                    flags: list, *, lifetime: bool = False,
                    gates: dict | None = None) -> dict:
@@ -1150,7 +1358,8 @@ def assess(book: dict, hz: dict, ctx: dict | None = None, *,
     refused = (life.get("why") if life.get("truncated") else None)
     ev = evidence_state(life, conf["state"], refused=refused)
     form = form_90d(hz)
-    flags = concerns(life, hz, conf["state"], form["state"])
+    flags = (concerns(life, hz, conf["state"], form["state"])
+             + filter_concerns(book, ctx, now=now))
     tq = trader_quality(life, ev["state"], conf["state"], form["state"], flags)
     sig = signal_quality(ctx.get("signal_outcomes") or [],
                          forward=ctx.get("forward"))
@@ -1470,7 +1679,14 @@ def iter_wallets(chain: str, wallets: list, *, now: int | None = None):
     addrs = list(dict.fromkeys(norm_address(chain, w) for w in wallets if w))
     for i in range(0, len(addrs), BATCH):
         part = addrs[i:i + BATCH]
-        books = wl.ledgers(chain, part) or {}
+        # The stored balance reads (the wallet page's own `portfolios`, two
+        # indexed reads a batch): the EMPTY_WALLET filter reads the worth,
+        # and a COMPLETE read under a day old reconciles each book
+        # (`held`) so OPEN_LOSSES never counts a bag the wallet sent away.
+        # A failed read is None: no wallet is judged on a balance.
+        ports = _portfolios(chain, part)
+        books = wl.ledgers(chain, part, held_by={
+            a: (p or {}).get("held") for a, p in ports.items()}) or {}
         rows = _wallet_rows(chain, part)
         cov = coverage_for(chain, part, books, wallet_rows=rows) or {}
         ctxs = contexts_for(chain, part, wallet_rows=rows) or {}
@@ -1481,10 +1697,24 @@ def iter_wallets(chain: str, wallets: list, *, now: int | None = None):
             c = cov.get(a) or {}
             hz = wl.horizons(book, observed_from=c.get("observed_from"),
                              history_complete=bool(c.get("history_complete")))
+            ctx = {**(ctxs.get(a) or {}), **c}
+            if ports.get(a):
+                ctx["portfolio"] = ports[a]
             yield a, {"book": book, "horizons": hz, "coverage": c,
                       "read": {"coverage": a in cov, "contexts": a in ctxs},
-                      "quality": assess(book, hz, {**(ctxs.get(a) or {}), **c},
-                                        now=now)}
+                      "quality": assess(book, hz, ctx, now=now)}
+
+
+def _portfolios(chain: str, addrs: list) -> dict:
+    """{wallet: stored balance read} through the wallet page's one reader,
+    or {} when the store would not answer (every wallet then unread)."""
+    try:
+        from services import wallet_terminal as _wt
+        return _wt.portfolios(chain, addrs) or {}
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet_quality] balance reads", type(e).__name__,
+              str(e)[:90])
+        return {}
 
 
 def context_for(chain: str, wallet: str, *, prof: dict | None = None,
@@ -1502,6 +1732,10 @@ def context_for(chain: str, wallet: str, *, prof: dict | None = None,
         ctx["worth_usd"], ctx["worth_kind"] = port["floor_usd"], "floor"
     if port.get("stable_usd") is not None:
         ctx["stable_usd"] = port["stable_usd"]
+    if port:
+        # The same balance read the batch path hands the filters
+        # (`iter_wallets`), so the page's verdict and the stored one agree.
+        ctx["portfolio"] = port
     for k_ctx, k_prof in (("first_tx_ts", "first_tx_ts"),
                           ("tx_count", "tx_count")):
         if ctx.get(k_ctx) is None and prof.get(k_prof) is not None:

@@ -2412,7 +2412,8 @@ def _need_prices(read: dict) -> list:
 # ---------------------------------------------------------------- holdings --
 
 async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1,
-                            skip: set | tuple = ()) -> dict:
+                            skip: set | tuple = (),
+                            fill_prices: bool = False) -> dict:
     """Read what the wallet holds NOW, once, and let every feature reuse it.
 
     Stored twice, both as side effects of one call: as a portfolio entry the
@@ -2422,6 +2423,12 @@ async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1,
     `skip` drops providers from the plan for this read. Used when the Helius
     hour is spent: Alchemy's portfolio answers Solana priced in one call, and
     a read from the second-choice provider beats no read at all.
+
+    `fill_prices` (the Good-wallet filters' balance read, 2026-11-12): on
+    Solana, every held token the provider left UNPRICED is asked of
+    Jupiter in batches (`_fill_prices`, free) before it is stored -- a
+    rugged token's price is what makes the bag it sits in a loss
+    (OPEN_LOSSES). A token Jupiter does not price stays unpriced.
     """
     from providers import alchemy, registry, solana_history, solscan, zerion
     tried = []
@@ -2460,14 +2467,50 @@ async def snapshot_holdings(chain: str, wallet: str, *, priority: int = 1,
         if not (r.ok or r.state == "partial"):
             continue
         rows = [x for x in (r.data or {}).get("rows") or [] if x.get("qty")]
+        filled = (await _fill_prices(chain, rows)
+                  if fill_prices and chain == "solana" else 0)
         # In a thread, like every store write `run` makes (owner,
         # 2026-10-28: "40-50 seconds" page loads): on the loop it waited
         # for the store lock behind a 16s rebuild and every request froze.
         got = await asyncio.to_thread(_persist_snapshot, chain, wallet, rows,
                                       r.provider,
                                       more=bool((r.data or {}).get("more")))
-        return {**got, "tried": tried}
+        return {**got, "tried": tried, "prices_filled": filled}
     return {"state": "unavailable", "tried": tried}
+
+
+#: Tokens priced per read: Jupiter's search answers `JUP_BATCH` (8) mints a
+#: call, so this is at most 8 calls a wallet -- a wallet holding hundreds of
+#: dead tokens keeps the rest unpriced (a floor, said as one).
+FILL_PRICES_MAX = 64
+
+
+async def _fill_prices(chain: str, rows: list) -> int:
+    """Price, in place, the held tokens a holdings read left unpriced, from
+    Jupiter's batch reader (`audit.market.jupiter_markets`: a mint it does
+    not price is absent and stays unpriced -- never $0). Returns how many it
+    priced; a refused call prices nothing and raises nothing."""
+    want = [x for x in rows if not x.get("native") and x.get("token")
+            and x.get("price_usd") is None and x.get("qty")][:FILL_PRICES_MAX]
+    if not want:
+        return 0
+    try:
+        import httpx
+        from audit import market as _market
+        async with httpx.AsyncClient() as client:
+            got = await _market.jupiter_markets(
+                client, list(dict.fromkeys(x["token"] for x in want)))
+    except Exception as e:                                   # noqa: BLE001
+        print("[wallet_backfill] price fill", type(e).__name__, str(e)[:90])
+        return 0
+    n = 0
+    for x in want:
+        price = (got.get(x["token"]) or {}).get("priceUsd")
+        if price:
+            x["price_usd"] = float(price)
+            x["usd"] = float(price) * float(x["qty"])
+            n += 1
+    return n
 
 
 # A /walletcheck read this recent is the same fact: reading it again would be

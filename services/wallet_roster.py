@@ -225,8 +225,26 @@ VETO_BOT = "bot_like"
 #: own exception to permanent membership -- recorded as a removal by
 #: `BY_BOT_RULE` (Add back still works, and an added-back wallet is never
 #: removed again by this).
-BOT_CONCERNS = ("SCALPER_FAST", "BOT_LIKE")
+BOT_CONCERNS = ("SCALPER_FAST", "BOT_LIKE", "HIGH_FREQUENCY")
 BY_BOT_RULE = "bot rule"
+
+#: THE GOOD-WALLET FILTERS (owner, 2026-11-12: "I don't need them either"):
+#: apes under the size floor, open bags whose losses swamp the realised
+#: profit, a wallet that is almost empty now (`wallet_quality`'s
+#: SMALL_APES / OPEN_LOSSES / EMPTY_WALLET). Each a veto, and -- like bot
+#: behaviour -- a member carrying one is TAKEN OFF, recorded as a removal by
+#: `BY_FILTER_RULE` (Add back works; an added-back wallet is never removed
+#: by a rule again). The trading-pace filter is bot behaviour (above).
+FILTER_CONCERNS = ("SMALL_APES", "OPEN_LOSSES", "EMPTY_WALLET")
+BY_FILTER_RULE = "filter rule"
+#: Every concern that removes a member, and who the removal is recorded as.
+RULE_CONCERNS = {**{c: BY_BOT_RULE for c in BOT_CONCERNS},
+                 **{c: BY_FILTER_RULE for c in FILTER_CONCERNS}}
+
+VETO_PACE = "high_frequency"
+VETO_SMALL_APES = "small_apes"
+VETO_OPEN_LOSSES = "open_losses"
+VETO_EMPTY = "empty_wallet"
 
 
 def bot_behaviour(v: dict | None) -> str | None:
@@ -234,6 +252,32 @@ def bot_behaviour(v: dict | None) -> str | None:
     other veto holds: a bot record with a DO NOT FOLLOW is still a bot."""
     got = _list((v or {}).get("concerns"))
     return next((c for c in BOT_CONCERNS if c in got), None)
+
+
+def rule_concern(v: dict | None) -> str | None:
+    """The first concern on a STORED verdict row that takes a member off
+    the roster (bot behaviour or a filter), or None."""
+    got = _list((v or {}).get("concerns"))
+    return next((c for c in RULE_CONCERNS if c in got), None)
+
+
+#: `judge`'s word and why for each filter veto -- the rule in words, since
+#: the stored row keeps the concern's code (its numbers are on the page).
+_FILTER_WORDS = {
+    VETO_PACE: ("BOT-LIKE", "trades like a bot: more than "
+                f"{_wq.PACE_MAX_TRADES_PER_DAY:.0f} trades a day on the days "
+                "it trades"),
+    VETO_SMALL_APES: ("SMALL APES", "apes too small: most of its buys under "
+                      f"{_wq._fmt_usd(_wq.APE_MIN_EARLY_USD)} (a cap under "
+                      f"{_wq._fmt_usd(_wq.APE_EARLY_MCAP_USD)}) or "
+                      f"{_wq._fmt_usd(_wq.APE_MIN_LATE_USD)} (above)"),
+    VETO_OPEN_LOSSES: ("OPEN LOSSES", "bags it still holds are down "
+                       f"{_wq.OPEN_LOSS_SHARE_PCT:.0f}% or more of its "
+                       "realised profit"),
+    VETO_EMPTY: ("EMPTY WALLET", "holds under "
+                 f"{_wq._fmt_usd(_wq.EMPTY_WALLET_USD)} now: no conviction "
+                 "left in it"),
+}
 
 
 def veto(v: dict | None) -> str | None:
@@ -257,6 +301,14 @@ def veto(v: dict | None) -> str | None:
         return VETO_SCALPER
     if "BOT_LIKE" in _list(v.get("concerns")):
         return VETO_BOT
+    if "HIGH_FREQUENCY" in _list(v.get("concerns")):
+        return VETO_PACE
+    if "SMALL_APES" in _list(v.get("concerns")):
+        return VETO_SMALL_APES
+    if "OPEN_LOSSES" in _list(v.get("concerns")):
+        return VETO_OPEN_LOSSES
+    if "EMPTY_WALLET" in _list(v.get("concerns")):
+        return VETO_EMPTY
     return None
 
 
@@ -276,7 +328,11 @@ def hard_veto(v: dict | None) -> str | None:
     got = veto(v)
     if (got == VETO_DO_NOT_FOLLOW
             and (v or {}).get("follow_basis") == NOT_YET_BASIS):
-        return None
+        # The "not yet" is not final -- but every veto BEHIND it still is
+        # (a thin record that is also a bot, or an empty wallet). Returning
+        # None here dropped them all, and `HARD_VETO_SQL` (which ANDs every
+        # part) disagreed (2026-11-12, the filters' test).
+        return veto({**(v or {}), "follow_state": None})
     return got
 
 
@@ -388,6 +444,9 @@ def judge(v: dict | None, *, quiet: bool = True) -> dict:
         return {"state": NOT_GOOD, "label": "BOT-LIKE", "route": None,
                 "why": "bot-like record: half its winning trades made under "
                        f"+{_wq.BOT_MEDIAN_WIN_PCT:.0f}%"}
+    if vetoed in _FILTER_WORDS:
+        label, why = _FILTER_WORDS[vetoed]
+        return {"state": NOT_GOOD, "label": label, "route": None, "why": why}
     if _rank(tq, "CONSISTENT"):
         return {"state": GOOD, "label": tq, "route": ROUTE_QUALITY,
                 "why": v.get("why") or follow_why or f"trader quality {tq}"}
@@ -520,6 +579,10 @@ _NOT_SCALPER_SQL = ("COALESCE(CAST(v.concerns AS TEXT), '') "
                     "NOT LIKE '%\"SCALPER_FAST\"%'")
 _NOT_BOT_SQL = ("COALESCE(CAST(v.concerns AS TEXT), '') "
                 "NOT LIKE '%\"BOT_LIKE\"%'")
+#: The owner's filters (2026-11-12), one NOT LIKE each -- `veto`'s order.
+_NOT_FILTERED_SQL = " AND ".join(
+    f"COALESCE(CAST(v.concerns AS TEXT), '') NOT LIKE '%\"{c}\"%'"
+    for c in ("HIGH_FREQUENCY",) + FILTER_CONCERNS)
 
 
 def veto_sql(*, not_yet: bool = True) -> str:
@@ -529,7 +592,8 @@ def veto_sql(*, not_yet: bool = True) -> str:
            "NOT (COALESCE(v.follow_state, '') = 'DO_NOT_FOLLOW' AND "
            f"COALESCE(v.follow_basis, '') <> '{NOT_YET_BASIS}')")
     return (f"{dnf} AND {_NOT_A_TRADER_SQL} AND {_NOT_POOR_SQL} "
-            f"AND {_NOT_SCALPER_SQL} AND {_NOT_BOT_SQL}")
+            f"AND {_NOT_SCALPER_SQL} AND {_NOT_BOT_SQL} "
+            f"AND {_NOT_FILTERED_SQL}")
 
 
 VETO_SQL = veto_sql()
@@ -676,43 +740,54 @@ def observe(chain: str, wallet: str, row: dict | None, *,
     if not engine.one("SELECT 1 AS x FROM wallet_roster WHERE chain=? AND "
                       "wallet=?", (ch, addr)):
         return None
-    if remove_bot(ch, addr, row, now=t):
+    if remove_by_rule(ch, addr, row, now=t):
         return REMOVED
     return LAPSED if repo.roster_lapse(ch, addr, t, j["label"],
                                        j["why"]) else None
 
 
-#: The removal note per bot concern: what the Good page's removed list and
+#: The removal note per rule concern: what the Good page's removed list and
 #: the change log say.
-_BOT_NOTES = {
+_RULE_NOTES = {
     "BOT_LIKE": ("bot behaviour: half its winning trades made under "
                  f"+{_wq.BOT_MEDIAN_WIN_PCT:.0f}%"),
     "SCALPER_FAST": ("bot behaviour: median hold under "
                      f"{_wq.SCALPER_HOLD_S // 60} minutes"),
+    "HIGH_FREQUENCY": ("bot behaviour: more than "
+                       f"{_wq.PACE_MAX_TRADES_PER_DAY:.0f} trades a day on "
+                       "the days it trades"),
+    "SMALL_APES": _FILTER_WORDS[VETO_SMALL_APES][1],
+    "OPEN_LOSSES": _FILTER_WORDS[VETO_OPEN_LOSSES][1],
+    "EMPTY_WALLET": _FILTER_WORDS[VETO_EMPTY][1],
 }
 
 
-def remove_bot(chain: str, wallet: str, row: dict | None, *,
-               now: int | None = None) -> bool:
-    """BOT BEHAVIOUR (owner, 2026-11-04): take a MEMBER whose stored verdict
-    carries a bot concern off the roster, as a removal by `BY_BOT_RULE`
+def remove_by_rule(chain: str, wallet: str, row: dict | None, *,
+                   now: int | None = None) -> bool:
+    """BOT BEHAVIOUR (owner, 2026-11-04) and THE FILTERS (2026-11-12): take a
+    MEMBER whose stored verdict carries a `RULE_CONCERNS` concern off the
+    roster, as a removal by its rule (`BY_BOT_RULE` / `BY_FILTER_RULE`)
     through the owner's own transaction (`repo.roster_remove_manually`:
     the row it took is kept, the rule never re-adds it, Add back works).
     SILENT: a cleanup the owner ordered, not news for the Home card. Never
-    a wallet the owner ADDED BACK -- that was the owner's answer to this
+    a wallet the owner ADDED BACK -- that was the owner's answer to the
     rule. True when it removed one."""
     from data import repo
-    bot = bot_behaviour(row)
-    if not bot:
+    code = rule_concern(row)
+    if not code:
         return False
     if engine.one("SELECT 1 AS x FROM wallet_roster_manual WHERE chain=? "
                   "AND wallet=? AND removed=0 AND restored_at IS NOT NULL",
                   (chain, wallet)):
         return False
     got = repo.roster_remove_manually(chain, wallet, int(now or _now()),
-                                      BY_BOT_RULE, _BOT_NOTES[bot],
+                                      RULE_CONCERNS[code], _RULE_NOTES[code],
                                       silent=True)
     return bool(got and got.get("removed"))
+
+
+#: The name it had while bot behaviour was the only rule.
+remove_bot = remove_by_rule
 
 
 #: Every column `judge` reads. `activity_state` is the quiet route's
@@ -736,7 +811,8 @@ def build(now: int | None = None) -> dict:
 
     NEVER REMOVES (master prompt 6.2): `removed` is always 0 -- a member
     under the rule is `lapsed`, kept with its warning -- except BOT
-    BEHAVIOUR, the owner's exception (`remove_bot`, `removed_bot`). `held_out` counts
+    BEHAVIOUR and THE FILTERS, the owner's exceptions (`remove_by_rule`,
+    `removed_bot` -- every rule removal, filters included). `held_out` counts
     wallets good by the rule that the owner removed (never re-added).
     Refused while a re-assessment wave is running: a build over verdicts
     from two rule versions is not complete."""
@@ -773,8 +849,10 @@ def build(now: int | None = None) -> dict:
             m = have[key]
             if m.get("label") != j["label"] or m.get("lapsed_at") is not None:
                 observe(v["chain"], v["wallet"], v, silent=True, now=t)
-        elif key in have and remove_bot(v["chain"], v["wallet"], v, now=t):
-            # The owner's one exception to permanent membership.
+        elif key in have and remove_by_rule(v["chain"], v["wallet"], v,
+                                            now=t):
+            # The owner's exceptions to permanent membership: bot behaviour
+            # and the filters (2026-11-12).
             out["removed_bot"] += 1
         elif key in have:
             # Kept, with its warning -- written only when it changed.
@@ -1569,6 +1647,15 @@ def _legacy_verdicts(rows: list) -> dict:
 
 
 @safe({"error": "the roster could not be read"})
+def _conviction_status() -> dict | None:
+    """The balance-read pass's last result, or None before it ran."""
+    try:
+        from services import wallet_conviction as _wc
+        return _wc.status()
+    except Exception as e:                                   # noqa: BLE001
+        return {"error": type(e).__name__}
+
+
 def health(now: int | None = None) -> dict:
     """/health: counts only."""
     t = int(now or _now())
@@ -1590,6 +1677,13 @@ def health(now: int | None = None) -> dict:
         "removed_as_bots": int(engine.scalar(
             "SELECT COUNT(*) AS n FROM wallet_roster_manual WHERE removed=1 "
             "AND removed_by=?", (BY_BOT_RULE,), default=0) or 0),
+        # And by the filters: small apes, open losses, an empty wallet
+        # (owner, 2026-11-12).
+        "removed_by_filters": int(engine.scalar(
+            "SELECT COUNT(*) AS n FROM wallet_roster_manual WHERE removed=1 "
+            "AND removed_by=?", (BY_FILTER_RULE,), default=0) or 0),
+        # The balance reads the filters judge from (`wallet_conviction`).
+        "conviction": _conviction_status(),
         "pending": int(engine.scalar(
             "SELECT COUNT(*) AS n FROM wallet_roster_events "
             f"WHERE announced_at IS NULL AND silent=0 AND {ANNOUNCED_SQL}",

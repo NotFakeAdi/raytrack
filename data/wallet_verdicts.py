@@ -61,7 +61,11 @@ from data.repo import safe
 #: which have a bot behaviour"). A veto, and the one exception to permanent
 #: membership: a member carrying it or SCALPER_FAST is removed by the bot
 #: rule (`wallet_roster.remove_bot`). The wave takes roster members first.
-VERSION = 5
+#: 6 (2026-11-12): the owner's Good-wallet filters -- HIGH_FREQUENCY (bot
+#: pace), SMALL_APES, OPEN_LOSSES and EMPTY_WALLET (`wallet_quality.
+#: filter_concerns`), each a veto that removes a member by its rule
+#: (`wallet_roster.remove_by_rule`). Re-judged silently, members first.
+VERSION = 6
 
 #: A verdict older than this is re-assessed even with no new trade.
 TTL_SEC = 86400
@@ -302,6 +306,26 @@ def stored_marks(chain: str, wallets) -> dict:
             out[r["wallet"]] = (r.get("evidence_mark"),
                                 r.get("quality_version"), r.get("assessed_at"))
     return out
+
+
+@safe(0)
+def expire(chain: str, wallets) -> int:
+    """Make these verdicts DUE now: their evidence mark is cleared, which
+    `stale` reads as new evidence, so the next `refresh_verdicts` re-judges
+    them (and the roster's `observe` runs). For evidence that is not a
+    trade -- a fresh balance read (`services/wallet_conviction`). The
+    verdict itself is untouched until that pass replaces it whole."""
+    ch = (chain or "").strip().lower()
+    addrs = _addrs(ch, wallets)
+    n = 0
+    for i in range(0, len(addrs), _CHUNK):
+        part = addrs[i:i + _CHUNK]
+        marks = ",".join("?" for _ in part)
+        engine.execute(f"UPDATE wallet_verdicts SET evidence_mark=NULL WHERE "
+                       f"chain=? AND wallet IN ({marks})", (ch, *part),
+                       write=True)
+        n += len(part)
+    return n
 
 
 @safe({})

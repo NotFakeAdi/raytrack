@@ -1467,6 +1467,19 @@ async def wallet_alpha_worker() -> None:
             except Exception as e:                           # noqa: BLE001
                 print("[wallet-alpha] verdict sweep failed",
                       type(e).__name__, str(e)[:90])
+            # THE BALANCE READS BEHIND THE GOOD-WALLET FILTERS (owner,
+            # 2026-11-12: open losses, an empty wallet): Good members and
+            # wallets good but for a filter get what they hold re-read, then
+            # re-judged -- a member a filter now holds is removed by its
+            # rule. Bounded per pass; a failed read decides nothing.
+            try:
+                from services import wallet_conviction as _wc
+                cv = await _wc.pass_()
+                if cv.get("read") or cv.get("failed"):
+                    print("[wallet-alpha] balance checks", cv)
+            except Exception as e:                           # noqa: BLE001
+                print("[wallet-alpha] balance checks failed",
+                      type(e).__name__, str(e)[:90])
             # STRONG TOP TRADERS BECOME CANDIDATES, after the sweep so their
             # verdicts are fresh: a strong play whose wallet's own record is
             # measured and not poor goes to the Candidates inbox -- never to

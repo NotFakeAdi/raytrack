@@ -480,7 +480,8 @@ MAX_BATCH_WALLETS = 500
 
 
 @safe({})
-def ledgers(chain: str, wallets: list, *, held: dict | None = None) -> dict:
+def ledgers(chain: str, wallets: list, *, held: dict | None = None,
+            held_by: dict | None = None) -> dict:
     """A ledger for each of many wallets, in a handful of reads rather than
     five per wallet.
 
@@ -552,7 +553,12 @@ def ledgers(chain: str, wallets: list, *, held: dict | None = None) -> dict:
     pre = {"trades": by_wallet, "truncated": truncated,
            "truncated_after_ts": cut_after,
            "market": market, "symbols": syms}
-    return {a: ledger(chain, a, held=held, prefetch=pre) for a in addrs}
+    # `held_by`: each wallet's OWN complete holdings ({wallet: held}), for a
+    # batch of wallets (the verdict sweep's OPEN_LOSSES filter); `held` is
+    # one map for every wallet, as before. A wallet with none is unreconciled.
+    return {a: ledger(chain, a, prefetch=pre,
+                      held=(held_by.get(a) if held_by is not None else held))
+            for a in addrs}
 
 
 def _wallet_chunks(addrs: list, size: int = 100):

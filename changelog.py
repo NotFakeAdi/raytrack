@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.09.25.581",
+        "headline": "Good Wallets now check open bags, balance, trade pace and ape size",
+        "changed": [
+            "Open losses: a wallet is no longer good when the bags it still holds are down by half or more of its realised profit. Rugs it never sold now count against it.",
+            "Empty wallet: a wallet holding under $1,000 right now is no longer good. Its balance is re-read twice a day.",
+            "Bot pace: a wallet making more than 20 trades a day on the days it trades is treated as a bot.",
+            "Ape size: most of a wallet's buys must be at least $1K into tokens under a $500K market cap, or $3K above that.",
+            "Wallets already on Good Wallets that fail a check are removed and marked \"by the filters\" (pace: \"bot rule\"). Add back still works. Every wallet is re-checked over the next few hours, Good wallets first.",
+        ],
+    },
+    {
         "version": "2026.09.25.580",
         "headline": "Watches from before .579 get their alerts too",
         "changed": [

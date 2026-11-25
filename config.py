@@ -342,5 +342,57 @@ QUOTE_MINTS = {
 }
 
 
+# ------------------------------------------------- the accumulators ----
+#
+# The subsystems that GROW the store without being asked, each its own
+# switch, all OFF unless the environment says otherwise.
+#
+# Measured 2026-11-25: the store was 10.8 GB with zero free pages, the
+# container held 3.8 GB (910 MB anonymous, the rest page cache for that file)
+# and one /health spent 32.7 s reading store stats. Nothing switched off here
+# is needed to alert, to watch, or to answer a scan -- each exists to BUILD a
+# permanent wallet record between scans, and that record is what cost the
+# money.
+#
+# What is NOT here, deliberately: the discovery queue (it is what drives a
+# bulk scan, `_bulk_reports`) and the wallet backfill (the top-traders walk
+# inside a scan asks it for history, `top_traders.request(winner=True)`).
+# Both serve a scan the owner asked for, so both stay on.
+#
+# Each name is a switch rather than a deletion, because "it is off" and "it
+# is gone" are different claims and only one of them can be undone from
+# Railway's variables page without a deploy.
+def _on(name: str, default: bool = False) -> bool:
+    raw = (os.getenv(name) or "").strip().lower()
+    if not raw:
+        return default
+    return raw in ("1", "true", "yes", "on")
+
+
+#: Candles behind the wallet pages' entry-timing and MFE cells: 1,159,913
+#: rows, and three GeckoTerminal calls every twenty seconds for ever. Off,
+#: those cells read empty rather than wrong.
+CANDLES_ENABLED = _on("CANDLES_ENABLED")
+
+#: Digging a winner's first buyers and recording its top traders. The
+#: heaviest Helius consumer in the alpha loop, and it recorded nothing at
+#: all across 2026-11-25 (0 looked, 0 dug, 0 recorded).
+EXCAVATION_ENABLED = _on("EXCAVATION_ENABLED")
+
+#: Roster upkeep: rescoring every discovered wallet and deriving who traded
+#: alongside whom. Both walk the whole wallet table and both appear in the
+#: slow-write log. The roster's MEMBERS are untouched -- only the machinery
+#: that kept re-deriving them stops.
+ROSTER_UPKEEP_ENABLED = _on("ROSTER_UPKEEP_ENABLED")
+
+
+def accumulators() -> dict:
+    """Which growers are on, for /health. Read from the same constants the
+    workers read, so the page cannot disagree with the behaviour."""
+    return {"candles": CANDLES_ENABLED,
+            "excavation": EXCAVATION_ENABLED,
+            "roster_upkeep": ROSTER_UPKEEP_ENABLED}
+
+
 def short(addr: str, n: int = 4) -> str:
     return f"{addr[:n]}…{addr[-n:]}"

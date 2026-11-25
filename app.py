@@ -1418,14 +1418,18 @@ async def wallet_alpha_worker() -> None:
             # second, once per token; `market_for` decides the walk's pool
             # (30, or 100 over a verified $50M cap). Its own try: a failed
             # dig must not cost the measurement and probation below.
-            try:
-                from services import wallet_import as _wi
-                ex = await _wi.excavation_pass(market_for=market_for)
-                if ex.get("looked"):
-                    print("[wallet-alpha] excavation", ex)
-            except Exception as e:                           # noqa: BLE001
-                print("[wallet-alpha] excavation failed",
-                      type(e).__name__, str(e)[:90])
+            # OFF unless `EXCAVATION_ENABLED`. The watch evaluation above
+            # is untouched; this is only the step that grows the roster by
+            # itself, and it recorded nothing across 2026-11-25.
+            if config.EXCAVATION_ENABLED:
+                try:
+                    from services import wallet_import as _wi
+                    ex = await _wi.excavation_pass(market_for=market_for)
+                    if ex.get("looked"):
+                        print("[wallet-alpha] excavation", ex)
+                except Exception as e:                       # noqa: BLE001
+                    print("[wallet-alpha] excavation failed",
+                          type(e).__name__, str(e)[:90])
             # ---- scantraders ---- A /scan's or a Discovery run's top-30
             # walk that met another walk (or was recorded in a thread) waits
             # in top_traders_requests: start the next ONE in the background,
@@ -2642,13 +2646,15 @@ async def followup_worker() -> None:
             # (`wallet_intel._quiet_tokens`, 56 ms there). The rescoring is
             # per-wallet statements, NOT measured at production size (the
             # review, 2026-10-21).
-            try:
-                if (n := await offloop.run(
-                        "discovery_rescore", wallet_intel.refresh_all_discovery,
-                        limit=150, busy=0)):
-                    print(f"[discovery] rescored {n} wallet(s)")
-            except Exception as e:
-                print("[discovery]", type(e).__name__, str(e)[:90])
+            if config.ROSTER_UPKEEP_ENABLED:
+                try:
+                    if (n := await offloop.run(
+                            "discovery_rescore",
+                            wallet_intel.refresh_all_discovery,
+                            limit=150, busy=0)):
+                        print(f"[discovery] rescored {n} wallet(s)")
+                except Exception as e:
+                    print("[discovery]", type(e).__name__, str(e)[:90])
 
             # All wallets built before anybody opens it, and kept built
             # while the dashboard is in use (2026-10-29: the page sat on its
@@ -2669,12 +2675,14 @@ async def followup_worker() -> None:
             # Co-trading edges the observations already prove. Guarded hard
             # against relating everyone to everyone -- see derive_cotrading
             # for the three thresholds.
-            try:
-                if (n := await offloop.run(
-                        "cotrading", wallet_intel.derive_cotrading, busy=0)):
-                    print(f"[relations] {n} co-trading pair(s)")
-            except Exception as e:
-                print("[relations]", type(e).__name__, str(e)[:90])
+            if config.ROSTER_UPKEEP_ENABLED:
+                try:
+                    if (n := await offloop.run(
+                            "cotrading", wallet_intel.derive_cotrading,
+                            busy=0)):
+                        print(f"[relations] {n} co-trading pair(s)")
+                except Exception as e:
+                    print("[relations]", type(e).__name__, str(e)[:90])
 
             # OPERATOR GROUPS from the links that remain -- trading together,
             # the same deployer, coordinated buys (funding links were removed
@@ -3729,7 +3737,15 @@ async def backfill_worker() -> None:
 async def candle_worker() -> None:
     """Candles for the positions wallet pages show (services/token_candles):
     at most CALLS_PER_PASS GeckoTerminal calls every PASS_EVERY seconds,
-    the page's asks first. The page queues; this fetches; neither waits."""
+    the page's asks first. The page queues; this fetches; neither waits.
+
+    OFF unless `CANDLES_ENABLED`. The task is still created, as the Nansen
+    worker's is, so "is it running" and "is it enabled" stay two separate
+    questions.
+    """
+    if not config.CANDLES_ENABLED:
+        print("[candles] off (CANDLES_ENABLED unset)")
+        return
     try:
         from services import token_candles
         await token_candles.worker(lambda: client)
@@ -4067,7 +4083,8 @@ def _register_workers() -> None:
     specs = [
         ("followup_worker", "_worker", followup_worker, None, True),
         ("backfill_worker", "_backfill_worker", backfill_worker, None, False),
-        ("candle_worker", "_candle_worker", candle_worker, None, False),
+        ("candle_worker", "_candle_worker", candle_worker,
+         _candle_health, False),
         ("nansen_worker", "_nansen_worker", nansen_worker,
          _nansen_health, False),
         # `own_health`, NOT `_ops_health`. The deep block includes the
@@ -4302,6 +4319,18 @@ async def nansen_worker() -> None:
         raise
     except Exception as e:                                   # noqa: BLE001
         print("[nansen worker]", type(e).__name__, redact(e)[:160])
+
+
+def _candle_health() -> dict:
+    """Whether the candle fetcher is switched on, for the worker registry.
+
+    Registered with a health function for the same reason Nansen is: without
+    one, `_enabled_of(None)` answers True for ever, and a supervisor would
+    read a worker that returned on purpose as one that died.
+    """
+    return {"enabled": config.CANDLES_ENABLED,
+            "why": None if config.CANDLES_ENABLED
+            else "CANDLES_ENABLED is not set, so no candle is fetched"}
 
 
 def _nansen_health() -> dict:
@@ -4604,6 +4633,10 @@ def _health_doc():
         # How far scoring every known wallet has got, and how fast history
         # is being read for the ones with nothing to judge yet.
         "wallet_scoring": _timed(_t, "wallet_scoring", _wallet_scoring),
+        # Which of the growers are switched on (config.accumulators). A
+        # constant read, no store: the one place to look when the store
+        # starts growing again and nobody remembers what was turned off.
+        "accumulators": config.accumulators(),
         # The last winner excavation: winners looked at, buyers recorded,
         # candidates proposed, Helius calls spent, and how each one ended.
         "winner_excavation": _timed(_t, "winner_excavation",

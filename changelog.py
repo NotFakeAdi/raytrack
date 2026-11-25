@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.11.25.582",
+        "headline": "The bot stops building a wallet record nobody asked for",
+        "changed": [
+            "Background candle fetching is off. The entry-timing and MFE cells on a wallet page stay empty until something asks for them, instead of three calls every twenty seconds for ever.",
+            "Winner excavation is off. It dug nothing at all over the last day and was the heaviest provider user in the loop.",
+            "Roster upkeep is off: no more rescoring every known wallet in the background, and no more working out who traded alongside whom. Good Wallets members are untouched -- only the machinery that kept re-deriving them stops.",
+            "Scanning, bulk scanning, watching and alerts are unchanged. Everything switched off here ran BETWEEN scans to build a permanent record; the store had reached 10.8 GB and that record is what it was holding.",
+            "Each one is a switch, not a deletion. Setting CANDLES_ENABLED, EXCAVATION_ENABLED or ROSTER_UPKEEP_ENABLED to 1 brings one back, and /health lists which are on.",
+        ],
+    },
+    {
         "version": "2026.09.25.581",
         "headline": "Good Wallets now check open bags, balance, trade pace and ape size",
         "changed": [

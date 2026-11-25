@@ -97273,6 +97273,94 @@ def test_owner_memory_bill_sorts_spill_to_disk_not_ram():
            isinstance(app._memory(), (dict, type(None)))), (True, True, True))
 
 
+def test_the_accumulators_are_off_until_the_environment_says_otherwise():
+    """2026-11-25. The store reached 10.8 GB with zero free pages and the
+    container held 3.8 GB, almost all of it page cache for that file. The
+    three subsystems that grow the store BETWEEN scans -- candles, winner
+    excavation, roster upkeep -- are off unless a variable turns them on.
+
+    A switch, not a deletion: off and gone are different claims, and only
+    one of them can be undone from Railway's variables page without a
+    deploy.
+    """
+    import importlib, os as _os
+    import config as _c
+
+    check("all three growers are reported", sorted(_c.accumulators()),
+          ["candles", "excavation", "roster_upkeep"])
+    check("and every one of them is off by default",
+          sorted(set(_c.accumulators().values())), [False])
+
+    # The parser, over the spellings a person actually types into Railway.
+    for raw, want in (("1", True), ("true", True), ("TRUE", True),
+                      ("yes", True), ("on", True), (" 1 ", True),
+                      ("0", False), ("false", False), ("", False),
+                      ("off", False), ("no", False)):
+        prev = _os.environ.get("RAYTRACK_FLAG_PROBE")
+        _os.environ["RAYTRACK_FLAG_PROBE"] = raw
+        try:
+            check(f"{raw!r} reads as {want}",
+                  _c._on("RAYTRACK_FLAG_PROBE"), want)
+        finally:
+            if prev is None:
+                _os.environ.pop("RAYTRACK_FLAG_PROBE", None)
+            else:
+                _os.environ["RAYTRACK_FLAG_PROBE"] = prev
+    check("an unset name takes the default",
+          _c._on("RAYTRACK_FLAG_ABSENT_ENTIRELY"), False)
+    check("and a default of True survives an unset name",
+          _c._on("RAYTRACK_FLAG_ABSENT_ENTIRELY", True), True)
+
+
+def test_the_scan_path_keeps_its_workers_while_the_growers_stop():
+    """The cut is "does a scan or a watch need it", not "is it expensive".
+
+    The discovery queue drives a BULK scan (`_bulk_reports`) and the wallet
+    backfill is what the top-traders walk inside a scan asks for history
+    (`top_traders` -> `wallet_backfill.request`). Switching either off to
+    save money would break the feature the money is being saved for, so
+    neither is gated. Caught here because the next person to look for
+    something else to turn off will come back to this file.
+    """
+    import io
+    app = io.open("app.py", encoding="utf-8").read()
+
+    # Gated: each reads its switch before doing any work.
+    for flag, where in (("CANDLES_ENABLED", "candle_worker"),
+                        ("EXCAVATION_ENABLED", "excavation_pass"),
+                        ("ROSTER_UPKEEP_ENABLED", "discovery_rescore"),
+                        ("ROSTER_UPKEEP_ENABLED", "cotrading")):
+        check(f"{where} is gated on config.{flag}",
+              f"config.{flag}" in app, True)
+
+    # Not gated: the two a scan depends on.
+    check("the discovery queue worker still runs unconditionally",
+          "async def discovery_queue_worker" in app
+          and "config.DISCOVERY_QUEUE_ENABLED" not in app, True)
+    check("and so does the backfill worker",
+          "async def backfill_worker" in app
+          and "config.BACKFILL_ENABLED" not in app, True)
+
+    # The switches are readable from outside, or nobody will know why the
+    # store stopped growing.
+    check("/health reports which growers are on",
+          '"accumulators": config.accumulators()' in app, True)
+
+    # A worker that returns ON PURPOSE must say so. Without a health
+    # function the registry's `_enabled_of(None)` answers True for ever, so
+    # a supervisor would read a worker that stopped deliberately as one that
+    # died and restart it in a loop. Nansen already carried this; the candle
+    # worker needed it the moment it gained a switch.
+    import app as _app
+    got = _app._candle_health()
+    check("the candle worker publishes whether it is enabled",
+          got["enabled"], False)
+    check("and says which variable turns it back on",
+          "CANDLES_ENABLED" in (got["why"] or ""), True)
+    check("it is registered WITH that health function, not None",
+          "_candle_health, False)" in app, True)
+
+
 if __name__ == "__main__":
     for fn in [v for k, v in sorted(globals().items()) if k.startswith("test_")]:
         print(f"\n{fn.__name__}")

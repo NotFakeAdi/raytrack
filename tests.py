@@ -6086,9 +6086,9 @@ def test_the_market_cap_is_where_the_eye_lands():
     started = render.watch_started("M" * 43, "HeeHaw", int(_t.time()) + 86400,
                                    mcap=712_000)
     check("the confirmation shows the cap it starts from", "$712k" in started, True)
-    check("and says what it is for", "alerts measure from" in started, True)
+    check("and labels it as the baseline", "Starting market cap" in started, True)
     check("no cap, no claim",
-          "mcap" in render.watch_started("M", "H", int(_t.time()) + 60), False)
+          "Starting market cap" in render.watch_started("M", "H", int(_t.time()) + 60), False)
 
     hit = {"kind": "major", "owner": "W", "mint": "M", "labels": ["whale"],
            "buyUsd": 535, "mcap": 1.3e6, "mcapAtWatch": 712_000, "symbol": "H",
@@ -6982,6 +6982,54 @@ def test_a_small_share_of_a_wallet_is_not_zero_percent():
     check("and in the full list", "(&lt;1%)" in render._condensed(row), True)
 
 
+def test_holder_overview_leads_with_activity_and_keeps_details_one_tap_away():
+    from contextlib import closing
+    from unittest.mock import AsyncMock, patch
+    from audit import command as ac, rating
+
+    row = {"owner": "W" * 44, "rank": 22, "labels": ["dormant_10d"],
+           "notable": True, "entryHow": "transfer", "pct": 1.04,
+           "positionUsd": 27_400, "buys": 26, "sells": 11,
+           "dormantGapSec": 9 * 86400, "usdKnown": True,
+           "usdTotal": 36_600, "positionCount": 5}
+    row["rating"] = rating.rate_holder(row, record={"closes": 0})
+    check("zero costed sells cannot earn the no-sells bonus",
+          any("no sells" in n["text"] for n in row["rating"]["notes"]), False)
+    result = {"holders": [row], "token": {"symbol": "PINO"}, "gmgnStatus": "no key"}
+
+    def open_view(callback):
+        # The only await is the mocked edit, so the callback completes
+        # without an event loop or network access.
+        with closing(ac.handle_callback(None, callback, 1, 1, None)) as view:
+            try:
+                view.send(None)
+            except StopIteration as done:
+                assert done.value is True
+                return
+            raise AssertionError("holder callback unexpectedly suspended")
+
+    with patch.object(ac, "get_scan", return_value=result), \
+         patch.object(ac, "_safe_edit", new_callable=AsyncMock) as edit:
+        open_view("a:t:scan:all:0")
+        text = edit.await_args.args[-1]
+        check("title, source, and on-token activity are visible first",
+              text.splitlines()[:3], [
+                  "<b>$PINO · Holder #22</b>",
+                  "<b>Initially received by transfer</b>",
+                  "<b>26 buys · 11 sells</b>"])
+        check("overview skips quotes and lookup noise",
+              ("<blockquote>" in text, "no key" in text), (False, False))
+        details = edit.await_args.kwargs["markup"]["inline_keyboard"][0][0]
+        check("details button points at the same holder", details["text"], "Details")
+        open_view(details["callback_data"])
+        detail = edit.await_args.args[-1]
+        check("details show trade and lookup context",
+              ("sold 11 times" in detail, "not read: no key" in detail), (True, True))
+        overview = edit.await_args.kwargs["markup"]["inline_keyboard"][0][0]
+        check("overview button returns to the same holder",
+              overview["callback_data"], "a:t:scan:all:0")
+
+
 def test_the_full_list_says_what_each_entry_was():
     """📋 "List them all at once" (`full_list` / `_condensed`, a:L) printed
     "entry unknown · — since" for every holder without an entry cap: an
@@ -7047,7 +7095,7 @@ def test_a_notable_wallet_shows_what_it_actually_paid():
     once = render.wallet({**row, "buys": 1, "sells": 0}, 0, 1)
     check("a single buy shows one entry", "Avg entry" in once, False)
     check("and does not call it the first", "<i>first</i>" in once, False)
-    check("and reads properly", "bought once, never sold" in once, True)
+    check("and reads properly", "bought once, no sells recorded" in once, True)
     check("a single sale reads properly too",
           "sold once" in render.wallet({**row, "sells": 1}, 0, 1), True)
 
@@ -91803,6 +91851,35 @@ def test_owner_the_watch_buyer_address_is_tap_to_copy():
                                                                fx)), True)
 
 
+def test_fresh_alert_shows_notable_holder_and_the_top_five_priced_holdings():
+    from audit import cardkit, render
+
+    hit = {
+        "labels": ["fresh"], "symbol": "LAURA", "buyUsd": 554,
+        "owner": "7PKCrwXrqTJB536jA4RtJD5a4LPAhBSqt8Gi5tpAMFcF",
+        "mint": "CEiGQGYpAtgP6X6RSusNg17UBEAYgWBnzsNegLyTETCH",
+        "mcap": 2_100_000, "usdKnown": True, "usdTotal": 65_000,
+        "stableUsd": 751, "positionCount": 7,
+        "positions": [{"symbol": f"Asset{i}", "usd": i * 1000}
+                      for i in range(1, 8)],
+    }
+    for render_alert in (render.watch_alert, render.watch_dca):
+        text = cardkit.visible(render_alert(hit))
+        check("fresh holder qualifies through the Phooka rule",
+              "Notable holder" in text, True)
+        check("whole portfolio and positive stablecoin balance appear once",
+              text.count("$65.0k") == 1 and "Stablecoins $751" in text, True)
+        check("five largest positions appear in order",
+              all(f"Asset{i}" in text for i in range(3, 8))
+              and text.find("Asset7") < text.find("Asset3")
+              and "Asset2" not in text, True)
+        unknown = cardkit.visible(render_alert({**hit, "usdKnown": False,
+                                               "stableUsd": None, "positions": []}))
+        check("unknown portfolio contains no made-up values",
+              "could not be read" in unknown and "Stablecoins" not in unknown,
+              True)
+
+
 def test_owner_watch_cards_grow_with_the_buy_size():
     """Owner, 2026-10-21: "the alerts which I get on telegram, the cards.
     They are so small. so meaning less. If a wallet aped 1k, it should pop a
@@ -93815,9 +93892,9 @@ def test_owner_watch_has_no_day_limit_and_a_bare_watch_never_ends():
                                    mcap=1_800_000.0, chain="solana")
     dated = render.watch_started(mint, "JOT", now + 300 * D,
                                  mcap=1_800_000.0, chain="solana")
-    check("the started card says no end and 'until you stop it'; 300d says "
+    check("the started card says 'until you stop it'; 300d says "
           "its days and its date",
-          ("no end" in forever, "Until you stop it" in forever,
+          ("WATCH ACTIVE" in forever, "Until you stop it" in forever,
            "36500d" in forever, "300d" in dated, "Until " in dated),
           (True, True, False, True, True))
     already = render.watch_already(mint, "JOT", now + watch.NO_END_SECONDS)
@@ -93904,8 +93981,8 @@ def test_owner_watch_turns_tracking_on_with_the_owners_preset():
               (st["tracking"], st["intervals"], sorted(st["events"]),
                cardkit.endless(st["expires_in"])),
               (True, ["1h", "6h"], sorted(ts.DEFAULTS["events"]), True))
-        check("the started card says tracking is on",
-              "Tracking <b>on</b>" in (cards[-1] if cards else ""), True)
+        check("the started card shows when follow-ups run",
+              "Follow-up checks <b>1h, 6h</b>" in (cards[-1] if cards else ""), True)
 
         timed = "Hope" + "3" * 40
         asyncio.run(audit_cmd.start_watch(None, None, CHAT, UID, timed,
@@ -97359,6 +97436,98 @@ def test_the_scan_path_keeps_its_workers_while_the_growers_stop():
           "CANDLES_ENABLED" in (got["why"] or ""), True)
     check("it is registered WITH that health function, not None",
           "_candle_health, False)" in app, True)
+
+
+def test_watch_entry_labels_use_wallet_history_and_room_start():
+    from audit import render, watch
+
+    mint = "8R5eqpK7rQofoLnmHNsnBBADDgcGhBNCnr1Ducf2pump"
+    alert = {"kind": "major", "mint": mint, "owner": "Wallet", "symbol": "TEST",
+             "labels": ["fresh"], "buyUsd": 500, "mcap": 2_100_000,
+             "ts": 120, "sig": "current", "priorTxs": 1,
+             "position": {"buyHistory": [
+                 {"ts": 80, "sig": "previous", "heldBefore": 0},
+                 {"ts": 120, "sig": "current", "heldBefore": 4},
+                 {"ts": 120, "sig": "later", "heldBefore": 6},
+             ]}}
+    later_watch = watch.buy_context(alert, 100)
+    check("the same fresh wallet can be averaging into a pre-watch position",
+          later_watch, {"kind": "add", "before_watch": True, "watched_buys": 1})
+    check("an earlier watch counts both buys but no later same-second fill",
+          watch.buy_context(alert, 70),
+          {"kind": "add", "before_watch": False, "watched_buys": 2})
+    card = render.watch_alert({**alert, "buyContext": later_watch})
+    check("alert visibly separates a young wallet from a position add",
+          all(s in card for s in ("Fresh wallet", "DCA", "pre-watch buy",
+                                  "first on watch")),
+          True)
+    first = {**alert, "ts": 80, "sig": "previous"}
+    check("a known first buy and its watch timing are separate",
+          watch.buy_context(first, 70),
+          {"kind": "first", "before_watch": False, "watched_buys": 1})
+    incomplete = {**alert, "position": None, "priorTxs": 3}
+    check("three prior account transactions do not prove three buys or a DCA",
+          watch.buy_context(incomplete, 100)["kind"], "unknown")
+    repeat = {**alert, "kind": "dca", "tradeTs": 120, "position": None,
+              "priorWatchBuyTs": 80}
+    text = render.watch_dca({**repeat, "buyContext": watch.buy_context(repeat, 100)})
+    check("a later alert with no position read reports a repeat buy, not an add",
+          ("Repeat buy" in text, "<b>ADD " in text), (True, False))
+
+
+def test_watch_position_reads_a_fresh_wallets_other_token_accounts():
+    import asyncio
+    from audit import watch
+
+    owner, mint = "buyer", "token"
+    stable = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+    buys = {
+        sig: {"signature": sig, "timestamp": ts, "type": "SWAP",
+              "feePayer": owner,
+              "accountData": [{"account": owner, "nativeBalanceChange": -5000}],
+              "tokenTransfers": [
+                  {"mint": mint, "toUserAccount": owner,
+                   "fromUserAccount": "pool", "tokenAmount": qty},
+                  {"mint": stable, "toUserAccount": "pool",
+                   "fromUserAccount": owner, "tokenAmount": usd}]}
+        for sig, ts, qty, usd in (("older", 80, 4, 400), ("current", 120, 2, 500))
+    }
+
+    class HeliusHistory:
+        def __init__(self, *_args):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            pass
+
+        async def token_account(self, *_args, **_kwargs):
+            return "account"
+
+        async def get_signatures(self, address, **_kwargs):
+            rows = [{"signature": "current", "slot": 120}]
+            if address == owner:
+                rows.append({"signature": "older", "slot": 80})
+            return rows
+
+        async def parse_transactions(self, signatures):
+            return [buys[sig] for sig in signatures]
+
+    saved = watch.Helius
+    try:
+        watch.Helius = HeliusHistory
+        position = asyncio.run(watch.token_position(
+            owner, mint, 100, 200, slot=120, read_wallet=True))
+    finally:
+        watch.Helius = saved
+    check("wallet signatures supply the older purchase at its stablecoin cost",
+          (position["buys"], position["boughtUsd"], position["heldTokens"],
+           position["openUsd"]), (2, 900, 6, 1200))
+    check("the current signature retains the pre-buy holding",
+          position["buyHistory"][-1]["heldBefore"], 4)
+
 
 
 if __name__ == "__main__":

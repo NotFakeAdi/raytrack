@@ -313,7 +313,7 @@ LABELS: frozenset[str] = frozenset({
     "Sent", "Cost", "Realised", "Held", "Token", "Peak", "Followed",
     "Volume", "Buyers", "Basis", "Not known", "Last block",
     "Refusals", "Issue", "Action", "Check", "In", "Out", "Now", "Entry",
-    "FDV",
+    "FDV", "Stablecoins",
     # The size-tiered cards' section rows (owner, 2026-10-21): the wallet's
     # record, form, roster place, activity, its calls; the signals.
     "Form", "Roster", "Activity", "Calls", "Age", "Silent", "Linked",

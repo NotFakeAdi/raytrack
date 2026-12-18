@@ -14,7 +14,7 @@ import math
 import re as _re
 import time
 
-from .classify import NOISE_TAGS
+from .classify import DEFAULTS, NOISE_TAGS, is_notable
 from . import cardkit
 from . import chains
 from . import worth as _worth
@@ -1689,11 +1689,8 @@ def miss(why: str) -> str:
     return f"<i>{esc(why)}</i>"
 
 
-def wallet(h: dict, index: int, total: int) -> str:
-    """One holder of a scanned token (CARD SYSTEM v3): line 1 its rank, line
-    2 who it is (named, linked), then what it holds HERE in the first box and
-    titled boxes for its last 30 days everywhere, the wallet's worth and the
-    verdict; the full address last, in <code> to copy."""
+def wallet(h: dict, index: int, total: int, *, details: bool = True) -> str:
+    """Overview or detailed breakdown of one holder of the scanned token."""
     chain = chains.chain_for(h.get("mint") or h.get("owner"), h.get("chain"))
     owner = h.get("owner")
     labels = h.get("labels") or []
@@ -1712,6 +1709,12 @@ def wallet(h: dict, index: int, total: int) -> str:
     if "scam" in labels:
         top.append(cardkit.why("caution", "Flagged as a scam wallet"))
 
+    sym = h.get("symbol")
+    explorer = _explorer_line({"chain": chain, "address": owner or ""},
+                              gmgn_on_solana=True)
+    footer = [cardkit.wallet_line(owner),
+              _kit_meta(explorer, f"wallet {index + 1} of {total}")]
+
     # ---- ON THIS TOKEN ------------------------------------------------------
     T: list[str] = []
     fl = (f"<b>{h['pct']:.2f}%</b> of float"
@@ -1725,6 +1728,41 @@ def wallet(h: dict, index: int, total: int) -> str:
     else:
         T.append(cardkit.row("Holds", money(h["positionUsd"]),
                              _pct_of_wallet(h) or None, fl))
+    buys, sells = h.get("buys"), h.get("sells")
+    if not details:
+        # Lead with the observed action. A transfer is an entry method, so
+        # it can sit alongside subsequent buys and sells on the same token.
+        signals: list[str] = []
+        nonbuy_entry = h.get("entryHow") in ("airdrop", "transfer")
+        if nonbuy_entry:
+            entry = ("Initially airdropped" if h["entryHow"] == "airdrop"
+                     else "Initially received by transfer")
+            signals.append(f"<b>{entry}</b>")
+        trades = [f"{count} {action}{'' if count == 1 else 's'}"
+                  for count, action in ((buys, "buy"), (sells, "sell"))
+                  if count is not None]
+        if trades:
+            trade_line = " · ".join(trades)
+            if h.get("historyPartial"):
+                trade_line += " · partial history"
+            signals.append(f"<b>{trade_line}</b>")
+        snapshot = T[:]
+        if h.get("entryMcap") and not nonbuy_entry:
+            snapshot.append(cardkit.row("Entry market cap", money(h["entryMcap"])))
+        pnl = h.get("pnl") or {}
+        if pnl.get("hasSold") and pnl.get("netUsd") is not None:
+            snapshot.append(cardkit.row("Net PnL", signed(pnl["netUsd"])))
+        elif pnl.get("floatingUsd") is not None:
+            snapshot.append(cardkit.row("Floating PnL", signed(pnl["floatingUsd"])))
+        if any(label in TIMING for label in labels) and h.get("dormantGapSec"):
+            snapshot.append(cardkit.row("Idle before buying", _idle_for(h["dormantGapSec"])))
+        holder = f"Holder #{rank}" if rank is not None else "Holder"
+        title = f"{cardkit.tick(sym)} · {holder}" if sym else holder
+        return cardkit.card(
+            f"<b>{title}</b>",
+            top=[*signals, *top],
+            foot=snapshot,
+            budget=cardkit.PANEL, name="wallet_overview")
     # First entry, and what everything after it averaged out to. A wallet
     # that bought 34 times has one first entry, which says little about what
     # the position cost; the average (every buy at its own price) says that.
@@ -1751,12 +1789,13 @@ def wallet(h: dict, index: int, total: int) -> str:
         T.append(cardkit.row("Avg entry", money(avg), f"over {h['buys']} buys",
                              f"<b>{moved(since)}</b> on what it still holds"
                              if since is not None else None, qualifier="MC"))
-    if h.get("buys") is not None:
-        bought = "bought once" if h["buys"] == 1 else f"bought {h['buys']} times"
-        sold = ("never sold" if h.get("sells") == 0
-                else "sold once" if h.get("sells") == 1
-                else f"sold {h.get('sells')} times")
-        T.append(cardkit.row("Trades", f"{bought}, {sold}"))
+    if buys is not None or sells is not None:
+        bought = ("buys unknown" if buys is None else "bought once" if buys == 1
+                  else f"bought {buys} times")
+        sold = ("sells unknown" if sells is None else "no sells recorded" if sells == 0
+                else "sold once" if sells == 1 else f"sold {sells} times")
+        T.append(cardkit.row("Trades", f"{bought}, {sold}",
+                             "partial history" if h.get("historyPartial") else None))
     if any(l in TIMING for l in labels):
         if h.get("dormantGapSec"):
             T.append(cardkit.row(
@@ -1852,11 +1891,9 @@ def wallet(h: dict, index: int, total: int) -> str:
     if h.get("rating"):
         V = verdict(h["rating"])
         for n in h["rating"]["notes"][:3]:
-            V.append(f"{'+' if n['points'] >= 0 else '−'} {esc(n['text'])}")
+            note = n["text"].replace("has never sold", "had no sells with a known cost basis")
+            V.append(f"{'+' if n['points'] >= 0 else '-'} {esc(note)}")
 
-    sym = h.get("symbol")
-    explorer = _explorer_line({"chain": chain, "address": owner or ""},
-                              gmgn_on_solana=True)
     return cardkit.card(
         cardkit.head("wallet", f"#{rank}" if rank is not None else None,
                      tag="HOLDER",
@@ -1868,8 +1905,7 @@ def wallet(h: dict, index: int, total: int) -> str:
                   _kit_section("Last 30 days", Q, scope="every token"),
                   _kit_section("Wallet", W),
                   _kit_section("Verdict", V)],
-        foot=[cardkit.wallet_line(owner),
-              _kit_meta(explorer, f"wallet {index + 1} of {total}")],
+        foot=footer,
         budget=cardkit.PANEL, name="wallet")
 
 
@@ -2617,8 +2653,7 @@ def watch_started(mint: str, symbol: str, until: int, extended: bool = False,
                   mcap: float | None = None, chain: str | None = None,
                   tracking: dict | None = None) -> str:
     """What was just set up, the valuation it starts from, and -- on a
-    chain nothing sweeps -- what it will never be able to tell you (CARD
-    SYSTEM v3: how long on line 1, the cap it measures from in the box).
+    chain nothing sweeps -- what it will never be able to tell you.
 
     The cap is here because every alert afterwards measures against it: "up 87%
     since you started watching" means nothing if nobody was ever shown the
@@ -2633,26 +2668,23 @@ def watch_started(mint: str, symbol: str, until: int, extended: bool = False,
     than "nothing was ever looking", which is the truth.
     """
     left = max(0, int(until) - int(time.time()))
-    top = [("Until you stop it" if cardkit.endless(left)
-            else f"Until {_when(until)}")
-           + " · whales, dormant and fresh wallets"]
     if _sweeps_for_buys(chain) is False:
-        top.append(cardkit.why("caution", f"No wallet history on "
-                               f"{esc(_chain_name(chain))}: a buy alert "
-                               "cannot fire here, price and the watchlist work"))
+        activity = f"Price watch only · no wallet buy alerts on {esc(_chain_name(chain))}"
+    else:
+        activity = "Alerts on whale, dormant and fresh-wallet buys"
+    duration = ("Until you stop it" if cardkit.endless(left)
+                else f"Until {_when(until)} · {_left_words(left)} left")
     return cardkit.card(
-        cardkit.head("watching", _left_words(left),
-                     tag=("EXTENDED" if extended else "WATCHING"),
+        cardkit.head("watching", tag="WATCH EXTENDED" if extended else "WATCH ACTIVE",
                      slot_html=_token_slot(chain, mint, symbol)),
-        top=top,
-        panel_html=cardkit.panel(cardkit.row("MC", money(mcap),
-                                             "alerts measure from here",
-                                             qualifier="now")
-                                 if mcap else None,
-                                 _watch_tracking_row(tracking)),
-        foot=[cardkit.ca(mint),
-              _kit_meta("stop early with <code>/unwatch</code>")],
+        top=[activity, cardkit.row("Starting market cap", money(mcap)) if mcap else None,
+             _watch_tracking_row(tracking)],
+        foot=[f"{duration} · <code>/unwatch</code>"],
         budget=cardkit.PANEL, name="watch_started")
+
+
+def watch_started_keyboard(mint: str) -> dict:
+    return cardkit.keyboard(cardkit.copy_buttons(ca=mint))
 
 
 def _watch_tracking_row(tr: dict | None) -> str | None:
@@ -2663,10 +2695,8 @@ def _watch_tracking_row(tr: dict | None) -> str | None:
         return None
     if tr.get("tracking"):
         iv = list(tr.get("intervals") or [])
-        every = " · ".join(iv[:3]) + (" …" if len(iv) > 3 else "")
-        return cardkit.row("Tracking", "on",
-                           f"checks every {esc(every)}" if iv
-                           else "on events only")
+        every = ", ".join(iv[:3]) + (" …" if len(iv) > 3 else "")
+        return cardkit.row("Follow-up checks", esc(every) if iv else "on events only")
     status = (tr.get("status") or "").lower()
     if status in ("paused", "stopped"):
         return cardkit.row("Tracking", missing=f"{status}, as you set it")
@@ -3594,7 +3624,37 @@ def _worth_row(hit: dict, read: dict) -> str:
     """Always a worth row -- an absent one is indistinguishable from a card
     that rendered wrong, and it is the field a reader checks first -- with
     the verified history as its tail."""
+    if "buyContext" in hit:
+        return worth_line(read)
     return _with_tails(worth_line(read), *_history_bits(hit))
+
+
+def _watch_buy_row(hit: dict) -> str | None:
+    context = hit.get("buyContext")
+    if context is None:
+        return None
+    wording = {
+        "first": "First token buy on record",
+        "no_prior_activity": "No earlier token activity found",
+        "add": "DCA · added to its position",
+        "reentry": "Re-entry on record",
+        "repeat": "Repeat token buy",
+        "sent": "Sent to another wallet",
+        "unknown": "Earlier token buys unverified",
+    }
+    kind = context["kind"]
+    watched = context.get("watched_buys") or 0
+    tails = []
+    if context.get("before_watch"):
+        tails.append(("pre-watch buy",) if watched else ("bought before watch",))
+    if watched:
+        tails.append(("first buy seen on watch", "first on watch")
+                     if watched == 1 else (f"{watched}+ buys on watch",
+                                          f"{watched}+ on watch"))
+    short = {"add": "DCA", "first": "First token buy on record",
+             "reentry": "Re-entry", "repeat": "Repeat buy"}
+    label = short.get(kind, wording[kind]) if tails else wording[kind]
+    return _with_tails(cardkit.row("Entry", label), *tails)
 
 
 def _record_row(verdict: dict | None) -> str | None:
@@ -4126,15 +4186,44 @@ def _watch_foot(hit: dict, addr: str | None) -> list:
             _watch_meta(hit)]
 
 
+def _fresh_wallet_snapshot(hit: dict) -> str | None:
+    if "fresh" not in (hit.get("labels") or []):
+        return None
+    if "stableUsd" not in hit and hit.get("buyContext") is None:
+        return None
+
+    read = _worth.reading(hit, hit.get("position"), hit.get("symbol"))
+    notable = "Notable holder" if is_notable(hit, DEFAULTS) else None
+    if notable and hit.get("freshAtFirstAlert"):
+        notable = "Notable at first alert"
+    if read["kind"] == "exact":
+        worth = cardkit.row("Worth", money(read["usd"]), qualifier="in priced assets")
+    else:
+        worth = worth_line(read)
+    rows = [_with_tails(worth, notable)]
+    stable = hit.get("stableUsd")
+    if stable is not None and stable > 0:
+        rows.append(cardkit.row("Stablecoins", money(stable)))
+    positions = sorted(
+        (p for p in hit.get("positions") or [] if (p.get("usd") or 0) > 0),
+        key=lambda p: p["usd"], reverse=True,
+    )[:5]
+    holdings = [f"{esc(_re.sub(r'[^\w.\-]', '', str(p.get('symbol') or ''))[:10] or 'Unknown')} "
+                f"{money(p['usd'])}" for p in positions]
+    rows.extend(cardkit.row("Holds", " · ".join(holdings[i:i + 2]))
+                for i in range(0, len(holdings), 2))
+    return cardkit.detail_section("Portfolio", *rows)
+
+
 def _detail_card(head_html: str, top: list, rows: list, hit: dict,
                  intel: dict, tier: str, addr: str | None,
-                 dormancy_shown: bool, name: str) -> str:
+                 dormancy_shown: bool, name: str, snapshot: str | None = None) -> str:
     """A DETAIL watch card (owner, 2026-10-21): the TOP and PANEL the
     compact card has, the "Wallet" box, at $5k+ the "Signals" box, the ONE
     🧭 potential line, the FOOT. Every box is bounded before it is built
     (`detail_section`, `_with_tails`) and `cardkit.card` sheds the last box
     whole before `fit` could reach the CA."""
-    sections = [_wallet_section(hit, intel, dormancy_shown)]
+    sections = [snapshot or _wallet_section(hit, intel, dormancy_shown)]
     if cardkit.tier_at_least(tier, "full"):
         sections.append(_signals_section(
             intel, chains.chain_for(hit.get("mint") or addr, hit.get("chain")),
@@ -4177,15 +4266,21 @@ def watch_alert(hit: dict) -> str:
     # record moves into its "Wallet" box beside its win rate.
     tier = watch_tier(hit)
     detail = tier in DETAIL_TIERS
+    snapshot = _fresh_wallet_snapshot(hit)
+    entry = _watch_buy_row(hit)
     rows = _trim_rows(
-        [*(("mc" if i == 0 else "liq", r)
+        [("entry", entry),
+         *(("mc" if i == 0 else "liq", r)
            for i, r in enumerate(_market_rows(hit, vol=detail))),
          ("got", _got_row(hit)),
          ("bought", _bought_row(hit) if detail else None),
          ("sent", _sent_row(hit)),
-         ("worth", _worth_row(hit, read)),
-         ("record", None if detail else _record_row(verdict))],
-        ("bought", "liq", "record"))
+         ("holds", _holds_row(hit, {})[0]
+          if hit.get("buyContext") and (hit.get("position") or {}).get("openUsd")
+          is not None and not (hit.get("position") or {}).get("partial") else None),
+         ("worth", None if snapshot and (entry or hit.get("mcap")) else _worth_row(hit, read)),
+         ("record", None if detail and not snapshot else _record_row(verdict))],
+        ("bought", "liq", "record", "got"))
     # $10k+: line 1 says BIG BUY (owner, 2026-10-28: "above 10k even
     # better"); the chart rides as the message's preview (`app._big_chart`).
     head = cardkit.head("buy", _buy_figure(hit), chain=chain,
@@ -4197,10 +4292,11 @@ def watch_alert(hit: dict) -> str:
     if detail:
         shown_dormancy = bool(why_line) and why_line == _dormancy_line(intel)
         return _detail_card(head, top, rows, hit, intel, tier, addr,
-                            shown_dormancy, "watch_alert")
+                            shown_dormancy, "watch_alert", snapshot)
     return cardkit.card(
-        head, top=top, panel_html=cardkit.panel(*rows),
-        foot=_watch_foot(hit, addr), budget=cardkit.ALERT, name="watch_alert")
+        head, top=top, panel_html=cardkit.panel(*rows), sections=[snapshot],
+        foot=_watch_foot(hit, addr), budget=cardkit.DETAIL if snapshot else cardkit.ALERT,
+        name="watch_alert")
 
 
 def _holds_row(hit: dict, intel: dict) -> tuple[str | None, bool]:
@@ -4281,6 +4377,8 @@ def watch_dca(hit: dict) -> str:
     # card, and the WHO follows the first buy's own dormancy check -- both
     # in `hit_tiers` (the ONE rule; the Pulse reads it too).
     tiers = hit_tiers(hit, topup=True)
+    if hit.get("freshAtFirstAlert") and hit.get("buyContext"):
+        tiers = [tier for tier in tiers if tier != "fresh"]
     verdict = intel.get("verdict") or None
     holds, shown = _holds_row(hit, intel)
     phrase = cardkit.subject(badges=tiers, verdict_word=_good_word(verdict),
@@ -4289,24 +4387,34 @@ def watch_dca(hit: dict) -> str:
     # dormancy of its own -- its first buy's card said it).
     tier = watch_tier(hit)
     detail = tier in DETAIL_TIERS
+    snapshot = _fresh_wallet_snapshot(hit)
+    entry = _watch_buy_row(hit)
+    if snapshot and (entry or hit.get("mcap")) and not cardkit.visible(holds or "").startswith("Holds "):
+        holds = None
     rows = _trim_rows(
-        [*(("mc" if i == 0 else "liq", r)
+        [("entry", entry),
+         *(("mc" if i == 0 else "liq", r)
            for i, r in enumerate(_market_rows(hit))),
          ("got", _got_row(hit)), ("sent", _sent_row(hit)), ("holds", holds),
          ("buys", _buys_row(hit, intel)),
-         ("record", None if detail else _record_row(verdict))],
-        ("liq", "record", "buys"))
-    head = cardkit.head("add", _buy_figure(hit), chain=chain,
+         ("record", None if detail and not snapshot else _record_row(verdict))],
+        ("liq", "record", "buys", "got"))
+    buy_kind = (hit.get("buyContext") or {}).get("kind")
+    head = cardkit.head("add" if buy_kind in (None, "add") else "buy",
+                        _buy_figure(hit), chain=chain,
                         mint=hit.get("mint"), symbol=hit.get("symbol"))
     top = [cardkit.who(chain=chain, wallet=addr, name=nickname(addr),
                        phrase=phrase, money_shown=shown),
-           _why_line(hit, intel, verdict, conviction=True)]
+           ("<i>Wallet was fresh at its first alert</i>"
+            if hit.get("freshAtFirstAlert") and hit.get("buyContext")
+            else _why_line(hit, intel, verdict, conviction=True))]
     if detail:
         return _detail_card(head, top, rows, hit, intel, tier, addr, False,
-                            "watch_dca")
+                            "watch_dca", snapshot)
     return cardkit.card(
-        head, top=top, panel_html=cardkit.panel(*rows),
-        foot=_watch_foot(hit, addr), budget=cardkit.ALERT, name="watch_dca")
+        head, top=top, panel_html=cardkit.panel(*rows), sections=[snapshot],
+        foot=_watch_foot(hit, addr), budget=cardkit.DETAIL if snapshot else cardkit.ALERT,
+        name="watch_dca")
 
 
 def alert_card(hit: dict) -> str:

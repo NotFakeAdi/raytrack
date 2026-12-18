@@ -23,6 +23,7 @@ from .render import esc, price_card, price_keyboard, watch_ask_custom, watch_sta
 from .render import _holder_row, holder_card, holder_keyboard
 from .render import watch_already, watch_already_keyboard
 from .render import watch_offer, watch_offer_keyboard
+from .render import watch_started_keyboard
 from .render import watch_list_confirm, watch_list_stopped
 from .render import scan_busy, scan_busy_keyboard, scan_cancelled
 from .render import dormant_picker, dormant_card
@@ -234,7 +235,8 @@ def tier_keyboard(result: dict, sid: str) -> dict:
     return {"inline_keyboard": rows}
 
 
-def wallet_keyboard(sid: str, tier: str, i: int, total: int) -> dict:
+def wallet_keyboard(sid: str, tier: str, i: int, total: int, *,
+                    details: bool = False) -> dict:
     rows = []
     if total > 1:
         rows.append([
@@ -242,7 +244,11 @@ def wallet_keyboard(sid: str, tier: str, i: int, total: int) -> dict:
             {"text": f"{i + 1}/{total}", "callback_data": "a:noop"},
             {"text": "Next ›", "callback_data": f"a:t:{sid}:{tier}:{(i + 1) % total}"},
         ])
-    rows.append([{"text": "↩ Summary", "callback_data": f"a:s:{sid}"}])
+    rows.append([
+        {"text": "Overview" if details else "Details",
+         "callback_data": f"a:{'t' if details else 'td'}:{sid}:{tier}:{i}"},
+        {"text": "Summary", "callback_data": f"a:s:{sid}"},
+    ])
     return {"inline_keyboard": rows}
 
 
@@ -1413,7 +1419,10 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                 await asyncio.sleep(0.4)
         return True
 
-    if parts[1] == "t":
+    if parts[1] in ("t", "td"):
+        if len(parts) != 5 or not parts[4].isdigit():
+            return True
+        details = parts[1] == "td"
         sid, tier, idx = parts[2], parts[3], int(parts[4])
         result = get_scan(sid)
         if not result:
@@ -1436,7 +1445,7 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
         # a Next button that does nothing, forever, with no way for the reader
         # to get past that wallet to the ones after it.
         try:
-            text = wallet(holder_view(result, rows[i]), i, len(rows))
+            text = wallet(holder_view(result, rows[i]), i, len(rows), details=details)
         except Exception as e:
             print(f"[pager] wallet {i + 1}/{len(rows)} would not render:",
                   type(e).__name__, str(e)[:120])
@@ -1445,7 +1454,7 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                     + "\n\n" + "<i>Something in this one's data broke the card. "
                       "It is logged, and the rest still open — use Next.</i>")
         await _safe_edit(client, tg, chat_id, mid, text,
-                         markup=wallet_keyboard(sid, tier, i, len(rows)))
+                         markup=wallet_keyboard(sid, tier, i, len(rows), details=details))
         return True
 
     return False
@@ -1790,16 +1799,17 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
             added, why, entry = False, "crash:" + type(e).__name__, None
 
         if entry and why in ("ok", "extended"):
-            until = entry["chats"][str(chat_id)]["until"]
+            room_watch = entry["chats"][str(chat_id)]
+            until = room_watch["until"]
             tracking = _tracking_on(chat_id, mint, entry, until,
                                     why == "extended", user_id)
             await _safe_edit(client, tg, chat_id, mid,
                              watch_started(mint, entry.get("symbol") or mint[:4],
                                            until, extended=(why == "extended"),
-                                           mcap=entry.get("mcapAtWatch"),
+                                           mcap=room_watch.get("mcapAt") or entry.get("mcapAtWatch"),
                                            chain=entry.get("chain"),
                                            tracking=tracking),
-                             markup={"inline_keyboard": []})
+                             markup=watch_started_keyboard(mint))
             if added:
                 # The pool has to reach Helius before anything streams. Imported
                 # here rather than at module scope: commands.py imports this

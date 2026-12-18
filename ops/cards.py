@@ -318,6 +318,11 @@ def wallet_alert(hit: dict) -> str | None:
     payload["intel"] = hit.get("intel") or {}
     payload["dashboardUrl"] = dashboard_url(hit)
     try:
+        if (hit.get("chain") == "solana"
+                and ("priorTxs" in hit or "tradeTs" in hit)):
+            from audit.watch import buy_context
+
+            payload["buyContext"] = buy_context(hit, None)
         return render.alert_card(payload)
     except Exception:                                        # noqa: BLE001
         return None

@@ -939,6 +939,60 @@ def mcap_at_watch(mint: str, chat_id) -> float | None:
     return row.get("mcapAt") or entry.get("mcapAtWatch")
 
 
+def started_at(mint: str, chat_id) -> int | None:
+    """The start of this room's watch, independent of other rooms."""
+    token = _db["tokens"].get(mint) or {}
+    return ((token.get("chats") or {}).get(str(chat_id)) or {}).get("at")
+
+
+def buy_context(hit: dict, watch_start: int | None) -> dict:
+    """Token entry and watch timing are independent of the wallet's age."""
+    if hit.get("recipient") or hit.get("recipientMixed"):
+        return {"kind": "sent"}
+    position = hit.get("position") or {}
+    history = position.get("buyHistory") or []
+    sig = hit.get("sig")
+    index = next((i for i, row in enumerate(history)
+                  if sig and row.get("sig") == sig), None)
+    trade_ts = hit.get("tradeTs") if hit.get("kind") == "dca" else hit.get("ts")
+    if index is None:
+        earlier = [row for row in history
+                   if trade_ts and 0 < row.get("ts", 0) < trade_ts]
+        through = earlier
+    else:
+        earlier = history[:index]
+        through = history[:index + 1]
+    if earlier:
+        before = history[index].get("heldBefore") if index is not None else None
+        if before and not position.get("partial"):
+            kind = "add"
+        elif before == 0 and not position.get("partial"):
+            kind = "reentry"
+        else:
+            kind = "repeat"
+    elif index == 0 and not position.get("partial"):
+        kind = "first"
+    elif hit.get("priorWatchBuyTs") and trade_ts and hit["priorWatchBuyTs"] < trade_ts:
+        kind = "repeat"
+    elif hit.get("priorTxs") == 0 and not position.get("partial"):
+        kind = "no_prior_activity"
+    else:
+        kind = "unknown"
+
+    result = {"kind": kind}
+    if watch_start:
+        known_first = hit.get("priorWatchBuyTs") or 0
+        result["before_watch"] = (0 < known_first < watch_start or any(
+            0 < row.get("ts", 0) < watch_start for row in earlier))
+        result["watched_buys"] = sum(
+            row.get("ts", 0) >= watch_start for row in through)
+        if result["watched_buys"] == 0 and trade_ts and trade_ts >= watch_start:
+            result["watched_buys"] = 1
+        if watch_start <= known_first < (trade_ts or 0):
+            result["watched_buys"] = max(2, result["watched_buys"])
+    return result
+
+
 def chats_for(mint: str) -> list[int]:
     now = time.time()
     return [int(c) for c, v in (_db["tokens"].get(mint, {}).get("chats") or {}).items()
@@ -1167,13 +1221,13 @@ async def _market_reading(client, mint: str, buy_usd=None) -> dict:
 
 async def token_position(owner: str, mint: str, sol_price: float | None,
                          spot_usd: float | None = None,
-                         slot: int | None = None) -> dict | None:
+                         slot: int | None = None, *,
+                         read_wallet: bool = False) -> dict | None:
     """This wallet's whole history with this token, and where it stands.
 
-    Read from the token account's own transactions rather than from anybody's
-    API: that account is created by the first buy and touched by every trade
-    after, so parsing it is the complete record. One batched call covers up to a
-    hundred of them.
+    Read the token account's own transactions. For the fresh-wallet route,
+    include the owner's signatures to cover buys through a separate token
+    account. That lookup is limited to 100 wallet transactions.
 
     Cost basis is a moving average, the same choice the scanner makes: a
     memecoin position is not a tax return, and the question is whether a sale
@@ -1209,7 +1263,9 @@ async def token_position(owner: str, mint: str, sol_price: float | None,
             while len(sigs) < MAX_POSITION_TXS:
                 page = await h.get_signatures(acct, limit=1000, before=before,
                                               commitment="confirmed")
-                if not isinstance(page, list) or not page:
+                if not isinstance(page, list):
+                    return None
+                if not page:
                     break
                 sigs += page
                 if len(page) < 1000:
@@ -1219,12 +1275,24 @@ async def token_position(owner: str, mint: str, sol_price: float | None,
                 return None
             capped = len(sigs) >= MAX_POSITION_TXS
             sigs = sigs[:MAX_POSITION_TXS]
+            account_txs = len(sigs)
+            if read_wallet:
+                page = await h.get_signatures(owner, limit=100,
+                                              commitment="confirmed",
+                                              min_slot=slot)
+                capped = capped or not isinstance(page, list) or len(page) == 100
+                if isinstance(page, list):
+                    seen = {row.get("signature") for row in sigs}
+                    sigs.extend(row for row in page if row.get("signature") not in seen)
+                    sigs.sort(key=lambda row: row.get("slot") or 0, reverse=True)
             txs = await h.parse_transactions([x["signature"] for x in sigs
                                               if x.get("signature")])
     except Exception:
         return None
     if not txs:
         return None
+
+    import flows
 
     held = cost = 0.0            # tokens held, and what they cost in USD
     bought_usd = sold_usd = realised = 0.0
@@ -1233,39 +1301,31 @@ async def token_position(owner: str, mint: str, sol_price: float | None,
     first_ts = last_buy_ts = last_sell_ts = None
     first_price = None
     legs: list[dict] = []
-    for tx in sorted(txs, key=lambda t: t.get("timestamp") or 0):
+    buy_history: list[dict] = []
+    parsed = {tx.get("signature") for tx in txs if tx.get("signature")}
+    capped = capped or any(row.get("signature") not in parsed for row in sigs)
+    order = {row.get("signature"): i for i, row in enumerate(sigs)}
+    for tx in sorted(txs, key=lambda t: (
+            t.get("timestamp") or 0, -order.get(t.get("signature"), 0))):
         if tx.get("transactionError"):
             continue
-        native = sum((a.get("nativeBalanceChange") or 0)
-                     for a in (tx.get("accountData") or [])
-                     if a.get("account") == owner) / 1e9
-        got = out = 0.0
-        for t in tx.get("tokenTransfers") or []:
-            if t.get("mint") != mint:
-                continue
-            amt = float(t.get("tokenAmount") or 0)
-            if t.get("toUserAccount") == owner:
-                got += amt
-            elif t.get("fromUserAccount") == owner:
-                out += amt
-        # NET per transaction: what the account ended this transaction
-        # holding more (a buy) or less (a sell) of. The real $FTR buy (the
-        # release review, 2026-10-21) opened the PAYER's own FTR account,
-        # passed 1,287,248 FTR through it to LWP6oA... and left it open: read
-        # gross, `got > 0` with lamports down (the fee and the rent) was a
-        # buy -- heldTokens 1.29M, cost $0.83, "Holds $3.9k" on the top-up
-        # card and a +$3.9k sleeper row on /dormantlist about tokens the
-        # wallet never held, inherited by every later top-up. A pass-through
-        # nets to zero, or to float residue against what passed through
-        # (`buys()` uses the same test), and is neither a buy nor a holding.
-        net = got - out
-        if abs(net) <= 1e-9 * max(got, out):
-            net = 0.0
-        got, out = max(net, 0.0), max(-net, 0.0)
-
+        leg = next((item for item in flows.read(tx, {owner})["legs"]
+                    if item["mint"] == mint and not item.get("recipient")), None)
+        if leg is None:
+            if any(t.get("mint") == mint and owner in
+                   (t.get("toUserAccount"), t.get("fromUserAccount"))
+                   for t in tx.get("tokenTransfers") or []):
+                capped = True  # Transfers make the trade-only bag incomplete.
+            continue
         when = tx.get("timestamp") or 0
-        if got > 0 and native < 0:                     # a buy
-            spent = -native * sol_price
+        value, _ = flows.value_leg(leg, sol_price)
+        if value is None:
+            capped = True
+        if leg["side"] == "buy":
+            spent = value or 0
+            got = leg["qty"]
+            buy_history.append({"sig": tx.get("signature"), "ts": when,
+                                "heldBefore": held})
             bought_usd += spent
             held += got
             cost += spent
@@ -1280,8 +1340,9 @@ async def token_position(owner: str, mint: str, sol_price: float | None,
                     first_price = spent / got
             last_buy_ts = when or last_buy_ts
             legs.append({"side": "buy", "usd": round(spent, 2), "ts": when})
-        elif out > 0 and native > 0:                   # a sell
-            proceeds = native * sol_price
+        elif leg["side"] == "sell":
+            proceeds = value or 0
+            out = leg["qty"]
             sold = min(out, held) or out
             basis = (cost / held * sold) if held > 0 else 0.0
             realised += proceeds - basis
@@ -1302,7 +1363,7 @@ async def token_position(owner: str, mint: str, sol_price: float | None,
             "soldUsd": sold_usd, "realisedUsd": realised, "heldTokens": held,
             "openUsd": open_value, "openCostUsd": cost,
             "unrealisedUsd": unrealised, "netUsd": net,
-            "txs": len(sigs), "partial": capped,
+            "txs": account_txs, "partial": capped,
             # Timing and the entry price, so a top-up can be told from an
             # accumulation. `partial` still governs all of it: a walk that hit
             # the ceiling has not seen the first buy, so firstTs is the oldest
@@ -1313,7 +1374,7 @@ async def token_position(owner: str, mint: str, sol_price: float | None,
             # Every leg, oldest first. The sum says a wallet is averaging in;
             # the legs say how -- five even clips a minute apart is a program,
             # one large entry and four small adds is somebody working an order.
-            "legs": legs[-12:]}
+            "legs": legs[-12:], "buyHistory": buy_history}
 
 
 async def _resolve_pool(client, mint: str) -> tuple[dict | None, str]:
@@ -2123,6 +2184,7 @@ def _hold(rec: dict, usd: float, leg: dict, sized: bool = True) -> None:
     rec["pendingBuys"] = (rec.get("pendingBuys") or 0) + 1
     rec["buys"] = (rec.get("buys") or 1) + 1
     rec["lastSig"] = leg["sig"]
+    rec["lastBuyTs"] = leg["ts"]
     if not sized:
         rec["pendingFloor"] = True
     # The quantity, summed only while EVERY held clip carried one. A fully
@@ -2254,7 +2316,8 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     # be about the wrong bag (the release review: the real $FTR route
     # printed "Holds $3.9k" here). None, which the card already words.
     position = (await token_position(wallet, mint, sol_price_hint(),
-                                     snap.get("price"))
+                                     snap.get("price"),
+                                     read_wallet="fresh" in rec["labels"])
                 if positions_readable(mint) and sent is None else None)
     # The wallet's worth, from the cache the first buy filled -- a dict read,
     # no call. Without it the card fell to "Worth could not be read just
@@ -2263,6 +2326,8 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
     w = store.get_wallet(wallet, chain) or {}
     worth = {"usdKnown": bool(w.get("usdKnown")),
              "usdTotal": w.get("usdTotal") or 0,
+             "stableUsd": w.get("stableUsd"),
+             "positions": w.get("positions") or [],
              "positionCount": w.get("positionCount") or 0,
              "solOnlyUsd": w.get("solOnlyUsd"),
              "priceError": w.get("priceError"),
@@ -2298,6 +2363,9 @@ async def _note(client, mint: str, wallet: str) -> dict | None:
             **worth,
             "symbol": entry.get("symbol"), "mint": mint,
             "sig": rec.get("lastSig"), "ts": int(time.time()),
+            "tradeTs": rec.get("lastBuyTs"),
+            "priorWatchBuyTs": rec.get("buyTs"),
+            "freshAtFirstAlert": "fresh" in (rec.get("labels") or []),
             "nth": rec.get("buys") or 2}
 
 
@@ -3160,15 +3228,15 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 reasons.append(f"woke up {_span_words(woke)} before the buy and "
                                "moved straight into it")
 
-        # Fresh, likewise relative to the buy: a wallet made three days ago is the
-        # same signal whenever the token started.
+        # Freshness describes the wallet's earliest activity, not its entry.
         age = leg["ts"] - (w.get("firstTxTs") or 0)
-        if w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400             and (w.get("txCount") or 0) < p["freshMaxTx"]:
+        if (w.get("txCountExact") is True and not w.get("historyUnknown")
+                and w.get("firstTxTs") and 0 <= age <= p["freshAgeDays"] * 86400
+                and (w.get("txCount") or 0) < p["freshMaxTx"]):
             labels.append("fresh")
-            days = max(1, round(age / 86400))
             txs = w.get("txCount", 0)
-            reasons.append(f"wallet is {days} day{'' if days == 1 else 's'} old, "
-                           f"{txs} transaction{'' if txs == 1 else 's'} all in")
+            reasons.append(f"first activity {_span_words(age)} ago, "
+                           f"{txs} transaction{'' if txs == 1 else 's'} on record")
 
         # Size last. On its own it is a reason to look; alongside either of the
         # above it is what makes them worth interrupting a room for.
@@ -3310,10 +3378,11 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
         # failed; the block just rendered empty, which is the kind of bug that
         # survives because it looks like a design decision.
         position = None
-        if prior and not recipient:
+        if (prior or "fresh" in labels) and not recipient:
             position = await token_position(leg["wallet"], leg["mint"], sol_price,
                                             snap.get("price"),
-                                            slot=leg.get("slot"))
+                                            slot=leg.get("slot"),
+                                            read_wallet="fresh" in labels)
 
         held_before = None
         if prior and not recipient:
@@ -3426,6 +3495,7 @@ async def judge(client, leg: dict, sol_price: float) -> dict | None:
                 "owner": leg["wallet"],
                 "usdKnown": bool(w.get("usdKnown")),
                 "usdTotal": w.get("usdTotal") or 0,
+                "stableUsd": w.get("stableUsd"),
                 "positionCount": w.get("positionCount") or 0,
                 "positions": w.get("positions") or [],
                 "solOnlyUsd": w.get("solOnlyUsd"),

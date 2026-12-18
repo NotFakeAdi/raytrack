@@ -616,7 +616,8 @@ def _serialise(*, token, market, holders, page, circulating, params, pricing,
             # it traded in the period, nothing to do with the scanned token.
             "gmgn": x.get("gmgn"),
             "rating": rate_holder({**x, "positionUsd": round(ui_amount * spot) if spot else None,
-                                   "buys": (x.get("activity") or {}).get("buyCount") or 0},
+                                   "buys": (x.get("activity") or {}).get("buyCount"),
+                                   "sells": (x.get("activity") or {}).get("sellCount")},
                                   record=rec, params=params, gmgn=x.get("gmgn")),
         }
 

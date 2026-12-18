@@ -2031,6 +2031,11 @@ def skeleton_problems(text: str, keyboard: dict | None, fx: Fixture) -> list:
         ca = f"CA <code>{fx.mint}</code>"
         if s["ca_lines"] != 1 or ca not in foot:
             out.append("S7 the CA line is not once, in the foot")
+    if "copy_token" in fx.traits and fx.mint:
+        buttons = [button for row in (keyboard or {}).get("inline_keyboard", [])
+                   for button in row]
+        if sum(button.get("copy_text", {}).get("text") == fx.mint for button in buttons) != 1:
+            out.append("S7 the full token address is not available in one copy button")
     # The buyer whole, in <code>, under the CA (owner, 2026-10-21, on a
     # watch card: "Cant even copy buyers address but only meme ca" -- the
     # 📋 Copy wallet button does nothing on some clients): every single-
@@ -2905,7 +2910,8 @@ def _panel(which: str):
               "events": ["whale_buy", "dormant", "fresh", "dca", "sell",
                          "exit", "smart_money"]}
         return render.watch_started(HIGGS, "HIGGS", now + 86400,
-                                    mcap=1_100_000, tracking=tr), None
+                                    mcap=1_100_000, tracking=tr), \
+            render.watch_started_keyboard(HIGGS)
     if which == "top_traders":
         # `services.top_traders.result()`'s shape: state OK (the module's
         # own vocabulary -- "COMPLETE" is not one), ranked by TOTAL, a
@@ -3619,8 +3625,9 @@ def _command(which: str):
         return render.watch_list([], 10, [{"token": BOCCA, "symbol": "BOCCA",
                                            "why": "a tracked wallet bought it"}]), None
     if which == "watch_started_bnb":
-        return render.watch_started("0x" + "b" * 40, "CAKE", now + 6 * 3600,
-                                    chain="bnb"), None
+        mint = "0x" + "b" * 40
+        return render.watch_started(mint, "CAKE", now + 6 * 3600,
+                                    chain="bnb"), render.watch_started_keyboard(mint)
     if which == "watch_ask_custom":
         return render.watch_ask_custom("HIGGS"), None
     if which == "dormant_empty":
@@ -3900,10 +3907,10 @@ COMMAND_FIXTURES: list[Fixture] = [
        "render.watch_ask_custom", "watching", group="5E Commands"),
     _c("watch started", lambda: _panel("watch_started"),
        "render.watch_started", "watching", group="5E Commands",
-       traits=TOKEN, mint=HIGGS),
+       traits=("copy_token",), mint=HIGGS),
     _c("watch started · BNB, nothing sweeps it",
        lambda: _command("watch_started_bnb"), "render.watch_started",
-       "watching", group="5E Commands", traits=TOKEN, mint="0x" + "b" * 40),
+       "watching", group="5E Commands", traits=("copy_token",), mint="0x" + "b" * 40),
     _c("already watching", lambda: _panel("watch_already"),
        "render.watch_already", "watching", group="5E Commands",
        traits=TOKEN, mint=HIGGS),

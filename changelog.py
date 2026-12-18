@@ -16,6 +16,15 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.12.18.583",
+        "headline": "Clearer watch confirmations, holder scans and fresh buys",
+        "changed": [
+            "Watch confirmations lead with the token, alert coverage, starting market cap, and duration.",
+            "Holder scans lead with wallet activity and exposure, with the full breakdown one tap away.",
+            "Fresh-buy alerts show wallet age separately from prior token buys and activity since the watch started.",
+        ],
+    },
+    {
         "version": "2026.11.25.582",
         "headline": "The bot stops building a wallet record nobody asked for",
         "changed": [

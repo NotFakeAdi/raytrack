@@ -213,13 +213,14 @@ def rate_holder(h: dict, *, record=None, params=None, gmgn=None) -> dict:
 
     # Only worth saying when there is no cross-token record to say it better.
     if record and not gmgn:
-        if record["closes"] == 0 and (h.get("buys") or 0) > 1:
-            add(10, f"added {h['buys']} times and has never sold")
+        # Zero costed sells can also mean that the sales had no known basis.
+        if record["closes"] == 0 and h.get("sells") == 0 and (h.get("buys") or 0) > 1:
+            add(10, f"added {h['buys']} times with no sells recorded")
         if record.get("winRate") is not None and record["closes"] >= 3:
             if record["winRate"] >= 60:
-                add(8, f"{round(record['winRate'])}% of its sells here were up")
+                add(8, f"{round(record['winRate'])}% of costed sells here were up")
             elif record["winRate"] <= 25:
-                add(-6, f"only {round(record['winRate'])}% of its sells here were up")
+                add(-6, f"only {round(record['winRate'])}% of costed sells here were up")
 
     if "exchange" in h["labels"]:
         add(-15, "may be a custodial wallet, so the position is not one person's")

@@ -3126,6 +3126,9 @@ def _watch_card(hit: dict, chat_id: int, intel: dict | None = None) -> str:
                # what left the short card lives); None without PUBLIC_URL.
                "dashboardUrl": audit_render.dashboard_wallet_url(
                    config.PUBLIC_URL, _hit_chain(hit), hit.get("owner"))}
+    if _hit_chain(hit) == "solana":
+        payload["buyContext"] = watch.buy_context(
+            hit, watch.started_at(hit["mint"], chat_id))
     # No tracking footer (CARD SYSTEM v3, owner 2026-10-10): this room's
     # tracking state is the label of the ONE button under the card
     # (`render.alert_keyboard` -> `cardkit.track_button`, from the same

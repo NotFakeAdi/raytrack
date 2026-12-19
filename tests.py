@@ -51,6 +51,17 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test")
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# The suite is OFFLINE and must read the same on every machine. config.py
+# calls load_dotenv() at import, so a developer's own .env walked into the
+# tests: a real WEBHOOK_AUTH made app.hook 401 the webhook tests' own
+# request, and 24 tests failed for no reason but the file being there.
+# Blanked HERE, before anything imports config. A test that wants one of
+# these sets it itself and puts it back (see .claude/rules/tests.md).
+for _leaked in ("WEBHOOK_AUTH", "TELEGRAM_WEBHOOK_SECRET", "HELIUS_API_KEY",
+                "TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_IDS", "TELEGRAM_ADMIN_IDS",
+                "ADMIN_API_TOKEN", "PUBLIC_URL", "DATA_DIR"):
+    os.environ[_leaked] = ""
+
 FAILED = []
 
 

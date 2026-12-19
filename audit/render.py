@@ -4280,7 +4280,7 @@ def watch_alert(hit: dict) -> str:
           is not None and not (hit.get("position") or {}).get("partial") else None),
          ("worth", None if snapshot and (entry or hit.get("mcap")) else _worth_row(hit, read)),
          ("record", None if detail and not snapshot else _record_row(verdict))],
-        ("bought", "liq", "record", "got"))
+        ("bought", "liq", "record"))
     # $10k+: line 1 says BIG BUY (owner, 2026-10-28: "above 10k even
     # better"); the chart rides as the message's preview (`app._big_chart`).
     head = cardkit.head("buy", _buy_figure(hit), chain=chain,
@@ -4401,7 +4401,12 @@ def watch_dca(hit: dict) -> str:
         ("liq", "record", "buys", "got"))
     buy_kind = (hit.get("buyContext") or {}).get("kind")
     head = cardkit.head(
-        "buy" if buy_kind in ("first", "no_prior_activity") else "add",
+        # An ADD is an add: a confirmed add, and an entry whose history
+        # could not be read at all (positions stored before buyHistory
+        # existed, and every capped read) -- a ninth buy headed BUY over
+        # its own "Buys 9" row is the bug this card was written for. A
+        # kind that positively says otherwise is not an add.
+        "add" if buy_kind in (None, "add", "unknown", "sent") else "buy",
                         _buy_figure(hit), chain=chain,
                         mint=hit.get("mint"), symbol=hit.get("symbol"))
     top = [cardkit.who(chain=chain, wallet=addr, name=nickname(addr),

@@ -16,6 +16,14 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.12.19.587",
+        "headline": "An add and a repeat buy are told apart again",
+        "changed": [
+            "A wallet adding to a position still reads as an add when its earlier buys could not be read.",
+            "A buy the room has already been shown reads as a repeat buy, not as an add.",
+        ],
+    },
+    {
         "version": "2026.12.19.586",
         "headline": "A wallet adding to a position is an ADD again",
         "changed": [

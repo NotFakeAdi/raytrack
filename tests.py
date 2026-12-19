@@ -26850,6 +26850,45 @@ def test_the_watchlist_says_which_chain_each_row_is_on():
           bool(render._chain_name(None)), True)
 
 
+def test_watchlist_shares_common_details_and_keeps_token_controls():
+    import time
+    from audit import render, watch
+
+    names = ["POKE", "HUSS", "LAURA", "BGB", "PRV", "europoor"]
+    rows = [
+        {"mint": "M" * 43 + str(i), "symbol": name, "chain": "solana",
+         "until": int(time.time()) + watch.NO_END_SECONDS,
+         "mcap": 1_600_000, "mcap_age": 120, "mcapAtWatch": 1_700_000,
+         "alerts": 4 if name == "LAURA" else 0,
+         "tracking": {"tracking": True, "expires_in": watch.NO_END_SECONDS,
+                      "intervals": ["1h", "6h"]}}
+        for i, name in enumerate(names)
+    ]
+    html = render.watch_list(rows)
+    check("overview carries the count and one shared watch lifetime",
+          ("WATCHLIST 6/10" in html, html.count("no end")), (True, 1))
+    check("tracking cadence is shown once, with individual room alert counts",
+          (html.count("Tracking on"), html.count("1h / 6h"),
+           html.count("0 alerts"), html.count("4 alerts")), (1, 1, 5, 1))
+    check("no quote wall or visible raw contract address",
+          ("<blockquote" in html, "<code>" in html), (False, False))
+    check("market freshness and movement are kept",
+          ("2m ago" in html, "since watched" in html), (True, True))
+    check("different cadence remains on its token",
+          "Tracking on · 1h / 24h" in render.watch_list([
+              *rows[:5], {**rows[5], "tracking": {"tracking": True,
+                         "expires_in": watch.NO_END_SECONDS,
+                         "intervals": ["1h", "24h"]}}]), True)
+    keyboard = render.watch_list_keyboard(rows)["inline_keyboard"]
+    check("short token buttons are paired and Unwatch all stays separate",
+          [len(r) for r in keyboard], [2, 2, 2, 1])
+    check("every token retains its own settings and copyable contract address",
+          [b["callback_data"] for r in keyboard[:-1] for b in r],
+          [f"a:tk:ed:solana:{row['mint']}" for row in rows])
+    check("Unwatch all still opens confirmation",
+          keyboard[-1][0]["callback_data"], "a:W:ask")
+
+
 def test_a_watchlist_button_stays_readable_on_a_phone():
     """"🔕 SUPERLONGTICKERNAME — set alerts" is 34 characters.
 
@@ -93902,7 +93941,7 @@ def test_owner_watch_has_no_day_limit_and_a_bare_watch_never_ends():
                               "until": now + watch.NO_END_SECONDS}])
     check("ALREADY WATCHING and the watchlist say no end, never 'left'",
           ("no end" in already, "until /unwatch" in already,
-           "<b>no end</b> ·" in lst, "no end</b> left" in lst),
+           "All watches have no end" in lst, "no end left" in lst),
           (True, True, True, False))
     ui = pathlib.Path("dashboard/web/src/lib/ui.tsx").read_text(encoding="utf-8")
     m = _re.search(r"export const NO_END_S = ([\d\s*]+);", ui)

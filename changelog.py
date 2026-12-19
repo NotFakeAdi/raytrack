@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.12.19.584",
+        "headline": "A shorter Telegram watchlist",
+        "changed": [
+            "The Telegram watchlist shows market cap, the move since watching and alert counts in a shorter list, with tracking details in each token's settings.",
+        ],
+    },
+    {
         "version": "2026.12.18.583",
         "headline": "Clearer watch confirmations, holder scans and fresh buys",
         "changed": [

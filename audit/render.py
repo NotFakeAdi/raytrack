@@ -2750,19 +2750,8 @@ def watch_already_keyboard(mint: str) -> dict:
 
 def watch_list(rows: list[dict], cap: int = 10,
                engine: list | None = None) -> str:
-    """What this chat is watching, whatever lapses soonest first (CARD
-    SYSTEM v3: one box, one numbered entry per watch -- the token linked and
-    how long is left, the market and its alerts, tracking, the CA to copy).
-
-    Carries the market cap now against the cap when the watch was set, because
-    the first question about a token you started watching yesterday is whether
-    anything happened to it while you were not looking.
-    """
+    """A compact overview of this room's watches and their alert activity."""
     if not rows:
-        # REACHABLE FROM THE EMPTY BRANCH TOO. This returned early, so a
-        # room that had never typed /watch would read "nothing is being
-        # watched here" while the engine was watching nine things -- which
-        # is the exact split §4 exists to close, printed as a fact.
         return cardkit.card(
             cardkit.head("watching", tag="WATCHLIST"),
             top=["Nothing is being watched here"],
@@ -2771,68 +2760,91 @@ def watch_list(rows: list[dict], cap: int = 10,
                             "<code>/watch &lt;mint&gt; 6h</code>")],
             budget=cardkit.PANEL, name="watch_list")
 
+    now = int(time.time())
+    chains_shown = {_chain_name(t.get("chain")) for t in rows}
+    all_endless = all(cardkit.endless((t.get("until") or 0) - now) for t in rows)
+    shared = [esc(next(iter(chains_shown)))] if len(chains_shown) == 1 else []
+    if all_endless:
+        shared.append("All watches have no end")
+
+    tracking_rows = [
+        _watchlist_tracking(t.get("tracking"), cardkit.endless((t.get("until") or 0) - now))
+        for t in rows
+    ]
+    # Compare the displayed states, so two evergreen watches started on
+    # different days still share one tracking summary.
+    common_tracking = (tracking_rows[0] if len(rows) > 1 and all_endless
+                       and all(bits == tracking_rows[0] for bits in tracking_rows)
+                       else [])
     entries = []
-    for n, t in enumerate(rows, 1):
-        chain = t.get("chain")
-        left = max(0, (t.get("until") or 0) - int(time.time()))
-        # The chain on the first line, because this list spans five of them
-        # and a row that does not say which one leaves the reader to guess
-        # from the address shape -- which does not tell Ethereum from Base.
-        e = [f"{n}. {_token_slot(chain, t.get('mint'), t.get('symbol') or '?')}"
-             f" · <b>{_left_words(left)}</b>"
-             + ("" if cardkit.endless(left) else " left")
-             + f" · {esc(_chain_name(chain))}"]
-        line = []
+    for t, tracking in zip(rows, tracking_rows):
+        mint = t.get("mint")
+        sym = str(t.get("symbol") or "").strip()[:24]
+        title = _token_slot(t.get("chain"), mint, sym)
+        if not title:
+            title = esc(_short_addr(mint)) if mint else "Unknown token"
+        details = [f"<b>{title}</b>"]
+        if len(chains_shown) > 1:
+            details.append(esc(_chain_name(t.get("chain"))))
+        left = max(0, (t.get("until") or 0) - now)
+        endless = cardkit.endless(left)
+        if not all_endless:
+            details.append("no end" if endless else f"{_left_words(left)} left")
+
+        hits = t.get("alerts") or 0
+        details.append(f"{hits:,} alert{'' if hits == 1 else 's'}")
+        market = []
         if t.get("mcap"):
-            bit = f"MC <b>{money(t['mcap'])}</b>"
-            # How old the reading is, once it is old enough to matter: the
-            # list reuses a stored snapshot or the sweep's cache up to ten
-            # minutes old (commands.py sends `mcap_age` with the row), and
-            # printed bare it read as this second's cap.
+            cap_now = f"MC <b>{money(t['mcap'])}</b>"
+            # Cached and live market readings must remain distinguishable.
             if (t.get("mcap_age") or 0) >= 120:
-                bit += f" <i>{cardkit.dur(t['mcap_age'])} ago</i>"
-            # Only when it has actually moved. "+0.0% since watched" on a watch
-            # set four minutes ago is a line that says nothing. Per chat:
-            # watching() puts this room's own starting cap on the row.
-            started = t.get("mcapAtWatch")
-            if started:
+                cap_now += f" <i>{cardkit.dur(t['mcap_age'])} ago</i>"
+            market.append(cap_now)
+            if started := t.get("mcapAtWatch"):
                 delta = (t["mcap"] / started - 1) * 100
                 if abs(delta) >= 1:
-                    bit += f" · {cardkit.move(delta)} since watched"
-            line.append(bit)
-        hits = t.get("alerts") or 0
-        line.append(f"<b>{hits}</b> alert{'' if hits == 1 else 's'}" if hits
-                    else "no alerts yet")
-        e.append(" · ".join(line))
-        # Watching and tracking are different things and the list has to say
-        # which is which (SS19). A row that showed only one of them would let
-        # somebody believe the bot is doing work it is not.
-        if (tr := t.get("tracking")) is not None:
-            if tr.get("tracking"):
-                # `_expiry_words` returns "expired" at or below zero; a
-                # subscription with no recorded expiry must not read as ended.
-                left = _tracking_left(tr.get("expires_in"))
-                bits = ["Tracking <b>on</b>"]
-                if left == "until you stop it":
-                    left = "no end"
-                if left:
-                    bits.append(esc(left))
-                if tr.get("intervals"):
-                    bits.append(esc(" · ".join(tr["intervals"])))
-                e.append(" · ".join(bits))
+                    market.append(f"{cardkit.move(delta)} since watched")
+        else:
+            market.append("MC unavailable")
+
+        # Short tracking states share the market line. A long cadence or an
+        # expiry earns its own line so it does not wrap on a phone.
+        lines = [" · ".join(details), " · ".join(market)]
+        if not common_tracking and tracking:
+            if len(tracking) == 1 and len(market) == 1:
+                lines[-1] += f" · {tracking[0]}"
             else:
-                e.append("Tracking <b>off</b>")
-        e.append(f"<code>{esc(t.get('mint') or '')}</code>")
-        entries.append(e)
+                lines.append(" · ".join(tracking))
+        entries.append("\n".join(lines))
+
+    # Keep a complete token entry or add the existing omission note.
+    summary = [" · ".join(bits) for bits in (shared, common_tracking) if bits]
+    overview = ["\n".join(summary)] if summary else []
+    overview.extend(_bounded([[entry] for entry in entries], ROOM - 900,
+                             "more, open one below"))
 
     return cardkit.card(
-        cardkit.head("watching", f"{len(rows)} OF {cap}", tag="WATCHING"),
-        panel_html=cardkit.panel(*_bounded(entries, ROOM - 900,
-                                           "more, open one below")),
+        cardkit.head("watching", f"{len(rows)}/{cap}", tag="WATCHLIST"),
+        top=["\n\n".join(overview)],
         sections=[_engine_watches(engine, {str(t.get("mint") or "") for t in rows})],
-        foot=[_kit_meta("tap a token below to set alerts, or stop one with "
-                        "<code>/unwatch &lt;mint&gt;</code>")],
+        foot=[_kit_meta("Pick a token below to edit tracking or copy its CA.")],
         budget=cardkit.PANEL, name="watch_list")
+
+
+def _watchlist_tracking(tr: dict | None, endless: bool) -> list[str]:
+    if tr is None:
+        return []
+    if not tr.get("tracking"):
+        return ["Tracking off"]
+    parts = ["Tracking on"]
+    expires = _tracking_left(tr.get("expires_in"))
+    if expires == "until you stop it":
+        expires = "" if endless else "no end"
+    if expires:
+        parts.append(esc(expires))
+    if tr.get("intervals"):
+        parts.append(esc(" / ".join(tr["intervals"])))
+    return parts
 
 
 #: `token_watches.reason` is an enum, and this section printed it at the
@@ -2953,7 +2965,7 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
     """
     rows = rows or []
     n = len(rows)
-    kb = []
+    buttons = []
     for t in rows[:BUTTON_ROWS]:
         mint = t.get("mint") or ""
         chain = chains.chain_for(mint, t.get("chain"))
@@ -2970,8 +2982,9 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
         # a word count nobody reads twice. Capped, because a symbol is
         # attacker-controlled text and a token can call itself anything.
         sym = str(t.get("symbol") or mint[:6])[:18]
-        kb.append([{"text": f"{'🔔' if on else '🔕'} {sym}",
-                    "callback_data": data}])
+        buttons.append({"text": f"{'🔔' if on else '🔕'} {sym}",
+                        "callback_data": data})
+    kb = fit_rows(buttons, cap=2)
     # If the sanity bound trimmed anything, say so on the keyboard itself.
     # A row in the card with no button and no explanation is exactly the
     # "quietly ends early" failure fit() exists to prevent.

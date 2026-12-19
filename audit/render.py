@@ -4400,7 +4400,8 @@ def watch_dca(hit: dict) -> str:
          ("record", None if detail and not snapshot else _record_row(verdict))],
         ("liq", "record", "buys", "got"))
     buy_kind = (hit.get("buyContext") or {}).get("kind")
-    head = cardkit.head("add" if buy_kind in (None, "add") else "buy",
+    head = cardkit.head(
+        "buy" if buy_kind in ("first", "no_prior_activity") else "add",
                         _buy_figure(hit), chain=chain,
                         mint=hit.get("mint"), symbol=hit.get("symbol"))
     top = [cardkit.who(chain=chain, wallet=addr, name=nickname(addr),

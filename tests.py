@@ -1949,7 +1949,7 @@ def test_owner_run_recent_checkup_is_a_post_and_a_get_on_the_wallet_page():
     # and the result opens as the FIRST card of the side column beside it --
     # in view under the hero that asked -- above Why it qualified.
     head = page[page.index('<section className="card wd-hero">'):
-                page.index('<div className="page-grid with-side wd-layout">')]
+                page.index('<div className="uniform-layout wd-layout">')]
     check("the hero carries Run recent checkup",
           "<CheckupButton" in head, True)
     check("ONE result card, leading the side column, after the hero's figures",
@@ -12238,7 +12238,7 @@ def test_one_bad_wallet_does_not_end_the_tour():
     from audit import command as ac
 
     src = inspect.getsource(ac.handle_callback)
-    where = src.index('parts[1] == "t"')
+    where = src.index('parts[1] in ("t", "td")')
     seg = src[where:where + 4000]
     check("the render is guarded", "would not render" in seg, True)
     check("and the buttons are still attached after a failure",
@@ -47462,7 +47462,7 @@ def test_the_wallet_page_is_one_concise_screen():
     # positions, wins/losses; side: the checkup, why, found because, links.
     order = [page.index(s) for s in (
         '<section className="card wd-hero">', '<section id="dormancy"',
-        '<section id="money"', '<div className="page-grid with-side wd-layout">',
+        '<section id="money"', '<div className="uniform-layout wd-layout">',
         '<section id="windows">', '<section id="holdings">', '<section id="results">',
         '<aside className="wd-side"', '<section id="checkup"', '<section id="quality">',
         '<section id="found"', '<section id="linked">')]
@@ -47479,7 +47479,7 @@ def test_the_wallet_page_is_one_concise_screen():
            "<FinancialSnapshot" in page, "<TopHoldings" in page), (False,) * 6)
     # 2026-10-14, the UX pass: the header is the summary card.
     head = page[page.index('<section className="card wd-hero">'):
-                page.index('<div className="page-grid with-side wd-layout">')]
+                page.index('<div className="uniform-layout wd-layout">')]
     menu = page[page.index("function MoreMenu"):page.index("export default function WalletDetail")]
     check("the card's actions are Track, Run recent checkup (section 9), Copy "
           "link, Explorer and ONE menu",
@@ -47610,7 +47610,7 @@ def test_ux_the_wallet_profile_is_one_summary_card_of_measured_figures_and_two_e
     # visible structural changes"): the summary card is the hero,
     # ending where the main + side grid starts.
     card = page[page.index('<section className="card wd-hero">'):
-                page.index('<div className="page-grid with-side wd-layout">')]
+                page.index('<div className="uniform-layout wd-layout">')]
     check("ONE card: the overline, the name, chain · style, ONE verdict chip",
           ('<span className="wd-over">Wallet profile</span>' in card,
            "<Chain chain={w.chain} />" in card, "STYLE_WORDS[q.behaviour]" in page,
@@ -47904,7 +47904,7 @@ def test_redesign_the_wallet_profile_is_a_hero_then_main_and_side():
     wq = _tsx_code("dashboard/web/src/components/WalletQuality.tsx")
     css = _css_code()
     hero = page[page.index('<section className="card wd-hero">'):
-                page.index('<div className="page-grid with-side wd-layout">')]
+                page.index('<div className="uniform-layout wd-layout">')]
     check("the hero: an identity mark, ONE verdict chip, the figures, why + two actions",
           ('<span className="wd-avatar" aria-hidden="true">' in hero,
            hero.count("<VerdictWord q={q} />"), '<section id="money"' in hero,
@@ -47918,7 +47918,7 @@ def test_redesign_the_wallet_profile_is_a_hero_then_main_and_side():
            '.wd-figs[data-n="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }' in css,
            "font-size: var(--fs-num-lg)" in css[css.index(".wd-fig-value {"):]
            .split("}", 1)[0]), (True, True, True, True))
-    grid = page[page.index('<div className="page-grid with-side wd-layout">'):
+    grid = page[page.index('<div className="uniform-layout wd-layout">'):
                 page.index('<details className="wd-full"')]
     main = grid[:grid.index('<aside className="wd-side"')]
     side = grid[grid.index('<aside className="wd-side"'):]
@@ -56606,7 +56606,17 @@ def test_no_class_is_defined_twice_and_none_is_used_undefined():
             body = open(os.path.join(root, f), encoding="utf-8").read()
             for m in re.findall(r'className="([a-z][\w \-]*)"', body):
                 used.update(w for w in m.split() if w)
-    defined = set(re.findall(r"\.([a-z][\w-]*)", css))
+    # A class may be defined in ANY stylesheet under src/, not only
+    # styles.css: uniformity.css and pages/pulse-layout.css arrived with
+    # the 2026-12-19 unification and every class they define read as
+    # undefined here while the pages styled correctly in the browser.
+    sheets = [css]
+    for root, _d, files in os.walk("dashboard/web/src"):
+        for f in files:
+            if f.endswith(".css") and f != "styles.css":
+                sheets.append(open(os.path.join(root, f),
+                                   encoding="utf-8").read())
+    defined = set(re.findall(r"\.([a-z][\w-]*)", "\n".join(sheets)))
     missing = sorted(w for w in used if w not in defined)
     check("every hand-written class matches a rule", missing, [])
 
@@ -76841,7 +76851,7 @@ def test_qa_the_wallet_page_says_each_word_once_and_backs_its_badge():
     # L4: the h1's text and accessible name were "ProfGo…✎Add nickname", and
     # on a phone the ✎ glyph drew as a stray "·" beside every list name.
     nick = src("components/NicknameEditor.tsx")
-    h1 = page.split('<h1 className={nick ? "wallet-title" : "mono"}>', 1)[1].split("</h1>", 1)[0]
+    h1 = page.split('<b className={nick ? "wallet-title" : "mono"}>', 1)[1].split("</b>", 1)[0]
     check("L4: the nickname button sits beside the h1, never in it, and is "
           "an icon, never a font glyph",
           ("NicknameEditor" in h1, '<div className="wd-name">' in page,
@@ -88665,7 +88675,8 @@ def test_owner_watchlist_review_judge_hands_the_buys_slot_to_the_history_reads()
             seen.append(("history", slot))
             return 2
 
-        async def position(owner, mint, sol_price, price, slot=None):
+        async def position(owner, mint, sol_price, price, slot=None,
+                           read_wallet=False):
             seen.append(("position", slot))
             return None
         watch._token_snapshot = snap

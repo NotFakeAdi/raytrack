@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.12.19.586",
+        "headline": "Watchlist addresses and countdowns are back in each row",
+        "changed": [
+            "Each watch shows its full tap-to-copy contract address, remaining time or no end, market cap, move, alert count and tracking cadence.",
+        ],
+    },
+    {
         "version": "2026.12.19.585",
         "headline": "A more consistent dashboard",
         "changed": [

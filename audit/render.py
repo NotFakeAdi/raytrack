@@ -2762,22 +2762,8 @@ def watch_list(rows: list[dict], cap: int = 10,
 
     now = int(time.time())
     chains_shown = {_chain_name(t.get("chain")) for t in rows}
-    all_endless = all(cardkit.endless((t.get("until") or 0) - now) for t in rows)
-    shared = [esc(next(iter(chains_shown)))] if len(chains_shown) == 1 else []
-    if all_endless:
-        shared.append("All watches have no end")
-
-    tracking_rows = [
-        _watchlist_tracking(t.get("tracking"), cardkit.endless((t.get("until") or 0) - now))
-        for t in rows
-    ]
-    # Compare the displayed states, so two evergreen watches started on
-    # different days still share one tracking summary.
-    common_tracking = (tracking_rows[0] if len(rows) > 1 and all_endless
-                       and all(bits == tracking_rows[0] for bits in tracking_rows)
-                       else [])
     entries = []
-    for t, tracking in zip(rows, tracking_rows):
+    for t in rows:
         mint = t.get("mint")
         sym = str(t.get("symbol") or "").strip()[:24]
         title = _token_slot(t.get("chain"), mint, sym)
@@ -2788,8 +2774,12 @@ def watch_list(rows: list[dict], cap: int = 10,
             details.append(esc(_chain_name(t.get("chain"))))
         left = max(0, (t.get("until") or 0) - now)
         endless = cardkit.endless(left)
-        if not all_endless:
-            details.append("no end" if endless else f"{_left_words(left)} left")
+        if endless:
+            details.append("no end")
+        elif left:
+            details.append(f"Ends in {_left_words(left)}")
+        else:
+            details.append("Ended")
 
         hits = t.get("alerts") or 0
         details.append(f"{hits:,} alert{'' if hits == 1 else 's'}")
@@ -2807,19 +2797,16 @@ def watch_list(rows: list[dict], cap: int = 10,
         else:
             market.append("MC unavailable")
 
-        # Short tracking states share the market line. A long cadence or an
-        # expiry earns its own line so it does not wrap on a phone.
         lines = [" · ".join(details), " · ".join(market)]
-        if not common_tracking and tracking:
-            if len(tracking) == 1 and len(market) == 1:
-                lines[-1] += f" · {tracking[0]}"
-            else:
-                lines.append(" · ".join(tracking))
+        tracking = _watchlist_tracking(t.get("tracking"), endless)
+        if tracking:
+            lines.append(" · ".join(tracking))
+        if mint:
+            lines.append(f"<code>{esc(mint)}</code>")
         entries.append("\n".join(lines))
 
     # Keep a complete token entry or add the existing omission note.
-    summary = [" · ".join(bits) for bits in (shared, common_tracking) if bits]
-    overview = ["\n".join(summary)] if summary else []
+    overview = [esc(next(iter(chains_shown)))] if len(chains_shown) == 1 else []
     overview.extend(_bounded([[entry] for entry in entries], ROOM - 900,
                              "more, open one below"))
 
@@ -2827,7 +2814,7 @@ def watch_list(rows: list[dict], cap: int = 10,
         cardkit.head("watching", f"{len(rows)}/{cap}", tag="WATCHLIST"),
         top=["\n\n".join(overview)],
         sections=[_engine_watches(engine, {str(t.get("mint") or "") for t in rows})],
-        foot=[_kit_meta("Pick a token below to edit tracking or copy its CA.")],
+        foot=[_kit_meta("Tap a CA to copy it. Use the buttons to edit tracking.")],
         budget=cardkit.PANEL, name="watch_list")
 
 

@@ -26850,7 +26850,7 @@ def test_the_watchlist_says_which_chain_each_row_is_on():
           bool(render._chain_name(None)), True)
 
 
-def test_watchlist_shares_common_details_and_keeps_token_controls():
+def test_watchlist_shows_copyable_contracts_and_keeps_token_controls():
     import time
     from audit import render, watch
 
@@ -26865,13 +26865,20 @@ def test_watchlist_shares_common_details_and_keeps_token_controls():
         for i, name in enumerate(names)
     ]
     html = render.watch_list(rows)
-    check("overview carries the count and one shared watch lifetime",
-          ("WATCHLIST 6/10" in html, html.count("no end")), (True, 1))
-    check("tracking cadence is shown once, with individual room alert counts",
+    check("overview shows the count and each watch lifetime",
+          ("WATCHLIST 6/10" in html, html.count("no end")), (True, 6))
+    check("tracking cadence and alert counts remain on every token",
           (html.count("Tracking on"), html.count("1h / 6h"),
-           html.count("0 alerts"), html.count("4 alerts")), (1, 1, 5, 1))
-    check("no quote wall or visible raw contract address",
-          ("<blockquote" in html, "<code>" in html), (False, False))
+           html.count("0 alerts"), html.count("4 alerts")), (6, 6, 5, 1))
+    check("full contract addresses are copyable without a quote wall",
+          ("<blockquote" in html,
+           all(f"<code>{row['mint']}</code>" in html for row in rows)),
+          (False, True))
+    timed = render.watch_list([{**rows[0], "until": int(time.time()) + 2705},
+                               rows[1]])
+    check("timed and indefinite watches each show their own duration",
+          ("Ends in 45m" in timed, "$HUSS</a></b> · no end" in timed),
+          (True, True))
     check("market freshness and movement are kept",
           ("2m ago" in html, "since watched" in html), (True, True))
     check("different cadence remains on its token",
@@ -93941,7 +93948,7 @@ def test_owner_watch_has_no_day_limit_and_a_bare_watch_never_ends():
                               "until": now + watch.NO_END_SECONDS}])
     check("ALREADY WATCHING and the watchlist say no end, never 'left'",
           ("no end" in already, "until /unwatch" in already,
-           "All watches have no end" in lst, "no end left" in lst),
+           "no end" in lst, "no end left" in lst),
           (True, True, True, False))
     ui = pathlib.Path("dashboard/web/src/lib/ui.tsx").read_text(encoding="utf-8")
     m = _re.search(r"export const NO_END_S = ([\d\s*]+);", ui)

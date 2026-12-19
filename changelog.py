@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.12.19.585",
+        "headline": "A more consistent dashboard",
+        "changed": [
+            "Dashboard pages use consistent typography, panel spacing and workspace controls. Pulse, Tokens, Wallet Detail and Health also have refreshed layouts.",
+        ],
+    },
+    {
         "version": "2026.12.19.584",
         "headline": "A shorter Telegram watchlist",
         "changed": [

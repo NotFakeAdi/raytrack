@@ -71,6 +71,7 @@ import "@fontsource-variable/inter";
 import "@fontsource-variable/geist";
 import "@fontsource-variable/jetbrains-mono";
 import "./styles.css";
+import "./uniformity.css";
 
 // Real paths, not hashes: the server returns index.html for anything under
 // /admin that is not a file, so a deep link and a refresh both work. The

@@ -41,6 +41,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { ScoreChip } from "../components/DataTable";
+import { SummaryRow, SummaryTile } from "../components/SummaryTile";
 import { previousPath, useCrumbName } from "../components/Breadcrumbs";
 import { ExportMenu, StatusControl, WatcherControl } from "../components/WalletActions";
 import { WalletTrackPanel } from "../components/WalletTrackPanel";
@@ -79,7 +80,7 @@ import { useVisit } from "../lib/workspace";
 import { inferFrom, intelPath, type Intel } from "../lib/walletintel";
 import {
   Action, Badge, Body, Chain, Copy, Panel, StaleNote, Stat, Table, ago, explorer,
-  num, short, stamp, useAnchorPopover,
+  num, short, stamp, usd, useAnchorPopover,
 } from "../lib/ui";
 import { EmptyBlock, ReadFailedBlock } from "../components/StateBlock";
 
@@ -607,7 +608,7 @@ export default function WalletDetail() {
         }
 
         return (
-          <>
+          <div className="uniform-page uniform-wallet" id="wallet-overview">
             {/* THE HERO (the redesign override, 2026-10-15: "make visible
                 structural changes"; the summary card of the owner's
                 reference 164.png, bigger and with more room). Identity and
@@ -621,17 +622,11 @@ export default function WalletDetail() {
               <div className="wd-sum-top">
                 <span className="wd-avatar" aria-hidden="true">{initialsOf(nick, w.address)}</span>
                 <div className="wd-id">
-                  <span className="wd-over">Wallet profile</span>
-                  {/* The title slot names the wallet when it has a name;
-                      the full address stays on the line below, so the
-                      identity is never hidden behind a label. */}
-                  {/* The editor sits BESIDE the h1, never in it: inside, the
-                      page's title and its accessible name read "...✎Add
-                      nickname" (the wallet-pages QA, L4). */}
+                  <h1>Wallet Detail</h1>
                   <div className="wd-name">
-                    <h1 className={nick ? "wallet-title" : "mono"}>
+                    <b className={nick ? "wallet-title" : "mono"}>
                       {nick ?? short(w.address, 10, 8)}
-                    </h1>
+                    </b>
                     <NicknameEditor address={w.address} showLabel />
                   </div>
                   <p className="wd-sub">
@@ -675,9 +670,132 @@ export default function WalletDetail() {
                               watcher={watcher.status} label={nick ?? short(w.address, 6, 4)}
                               roster={q?.roster} onDone={reload} />
                   </div>
+                <div className="detail-actions wd-acts">
+                  <button className="wd-act" aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>
+                    <Icon name="usercheck" size={18} />
+                    <span>{p.tracked ? "Tracking settings" : "Track wallet"}</span>
+                  </button>
+                  <CheckupButton className="wd-act" icon chain={w.chain} address={w.address}
+                                 status={ck.data}
+                                 onStarted={() => { setCkAsked(true); ck.reload(); }} />
+                </div>
                 </div>
               </div>
 
+                {trackOpen && (
+                  <TrackWalletModal chain={w.chain} address={w.address}
+                                    onClose={() => setTrackOpen(false)}
+                                    onTracked={() => d.reload()} />
+                )}
+            </section>
+
+            <SummaryRow label="Wallet at a glance" min={150}>
+              {w.financials?.portfolio?.usd_total != null && (
+                <SummaryTile label="Priced worth" value={usd(w.financials.portfolio.usd_total)}
+                             basis={w.financials.portfolio.read_at ? `Read ${ago(w.financials.portfolio.read_at)} ago` : "Priced assets"}
+                             tone={w.financials.portfolio.fresh === false ? "warn" : undefined} />
+              )}
+              {p.tx_count != null && (
+                <SummaryTile label="Transactions" value={`${num(p.tx_count)}${p.tx_count_exact ? "" : "+"}`}
+                             basis="Observed activity" />
+              )}
+              {p.age_seconds != null && (
+                <SummaryTile label="Wallet age" value={dur(p.age_seconds)}
+                             basis={p.age_basis ?? "Since first observed activity"} />
+              )}
+            </SummaryRow>
+
+            <nav className="uniform-jumps" aria-label="Wallet sections">
+              <a className="active" href="#wallet-overview">Overview</a>
+              <a href="#holdings">Positions</a>
+              <a href="#results">Activity</a>
+              {group && <a href="#linked">Connections</a>}
+            </nav>
+
+
+            {/* MAIN + SIDE (the redesign override, 2026-10-15): the evidence
+                is the main column -- performance over time and by window,
+                what is still open, the best and worst round trips -- and
+                the decision is the side: the checkup just run, why it
+                qualified, how it was found, who it is linked to. Stacked,
+                main first, when the content column is narrow. */}
+            <div className="uniform-layout wd-layout">
+              <div className="wd-main">
+                <section id="holdings">
+                  <OpenPositions chain={w.chain} rows={w.positions?.open ?? w.holdings?.rows}
+                                 verified={(w.positions?.holding_verified
+                                            ?? w.financials?.holding_verified) === true} />
+                </section>
+
+                {/* THE REPLAY (the next-level brief, 2026-10-21): the
+                    wallet's trades on each token's stored chart and the
+                    follow simulator, the main column's lead card. Its own
+                    read (built off the loop, cached); left out when the
+                    wallet has no recorded trade. */}
+                <section id="replay">
+                  <WalletReplay chain={w.chain} address={w.address} />
+                </section>
+
+                <section id="windows">
+                  <WalletWindows p={w.performance} />
+                </section>
+
+              </div>
+
+              <aside className="wd-side" aria-label="Why, provenance and links">
+                {/* The press's answer leads the side column, so it lands
+                    in view beside the hero that asked for it. */}
+                {ckShown && (
+                  <section id="checkup" className="wd-ck">
+                    <CheckupPanel chain={w.chain} s={ck.data} />
+                  </section>
+                )}
+
+                {matters && (
+                  <section className="card">
+                    <div className="card-head"><h2 className="card-title">Why it matters</h2></div>
+                    <p className="uniform-card-copy">{matters.text}</p>
+                  </section>
+                )}
+
+                <section id="quality">
+                  {/* Also left out there: the trader / lifetime chip whose
+                      word the roster chip says, and the "low confidence"
+                      concern -- the card's confidence line already says the
+                      data confidence (the wallet-pages QA, M4). */}
+                  <WalletWhy q={q} said={matters && {
+                    ...matters, verdict: verdictSaid,
+                    roster: kind === "roster" && !rosterUnmeasured(q) ? q?.roster?.label : null,
+                    concerns: [...matters.concerns, ...(q?.data_confidence ? ["LOW_CONFIDENCE"] : [])],
+                  }} />
+                </section>
+
+                {/* Provenance: what RayTrack saw, where and when ("last
+                    seen on" only when it differs), as its own short card. */}
+                <section id="found">
+                  <FoundBecause chain={w.chain} d={w.discovery_context} />
+                </section>
+
+                {/* Only when the wallet is in an operator group: evidence and
+                    strength (POSSIBLE / LIKELY), never more than that. */}
+                {group && (
+                  <section id="linked">
+                    <LinkedWallets chain={w.chain} address={w.address} group={group} />
+                  </section>
+                )}
+              </aside>
+            </div>
+
+                {/* Recent plays in the place Wins & losses held (owner,
+                    2026-10-28: "I want recent trades instead of wins and
+                    losses" ... "full play or partial holds, no transaction
+                    by transaction history"); every win and loss is still in
+                    Full analysis. */}
+                <section id="results">
+                  <RecentPlays chain={w.chain} p={w.plays}
+                               verified={(w.positions?.holding_verified
+                                          ?? w.financials?.holding_verified) === true} />
+                </section>
               {/* A dormant wallet's evidence LEADS its figures (hardening
                   brief, Part 22), in one line; the full panel is in Full
                   analysis. Every clause is left out when not recorded. */}
@@ -723,112 +841,6 @@ export default function WalletDetail() {
                             mode={w.profile?.coverage_mode ?? q?.coverage_mode} />
                 <ConfidenceLine f={w.financials} p={w.performance} q={q} r={w.reconciliation} />
               </section>
-
-              {/* The hero's last row: the conclusion in one sentence, and
-                  the two things to do about it right beside it. */}
-              <div className="wd-hero-foot">
-                {matters && (
-                  <div className="wd-matters">
-                    <h2>Why it matters</h2>
-                    <p>{matters.text}</p>
-                  </div>
-                )}
-                {/* Two EQUAL actions (the reference). Track opens the
-                    small in-page modal and tracks through the ONE service
-                    (owner section 39); Run recent checkup (section 9)
-                    opens its ONE card at the top of the side column. */}
-                <div className="detail-actions wd-acts">
-                  <button className="wd-act" aria-haspopup="dialog" onClick={() => setTrackOpen(true)}>
-                    <Icon name="usercheck" size={18} />
-                    <span>{p.tracked ? "Tracking settings" : "Track wallet"}</span>
-                  </button>
-                  <CheckupButton className="wd-act" icon chain={w.chain} address={w.address}
-                                 status={ck.data}
-                                 onStarted={() => { setCkAsked(true); ck.reload(); }} />
-                </div>
-                {trackOpen && (
-                  <TrackWalletModal chain={w.chain} address={w.address}
-                                    onClose={() => setTrackOpen(false)}
-                                    onTracked={() => d.reload()} />
-                )}
-              </div>
-            </section>
-
-            {/* MAIN + SIDE (the redesign override, 2026-10-15): the evidence
-                is the main column -- performance over time and by window,
-                what is still open, the best and worst round trips -- and
-                the decision is the side: the checkup just run, why it
-                qualified, how it was found, who it is linked to. Stacked,
-                main first, when the content column is narrow. */}
-            <div className="page-grid with-side wd-layout">
-              <div className="wd-main">
-                {/* THE REPLAY (the next-level brief, 2026-10-21): the
-                    wallet's trades on each token's stored chart and the
-                    follow simulator, the main column's lead card. Its own
-                    read (built off the loop, cached); left out when the
-                    wallet has no recorded trade. */}
-                <section id="replay">
-                  <WalletReplay chain={w.chain} address={w.address} />
-                </section>
-
-                <section id="windows">
-                  <WalletWindows p={w.performance} />
-                </section>
-
-                <section id="holdings">
-                  <OpenPositions chain={w.chain} rows={w.positions?.open ?? w.holdings?.rows}
-                                 verified={(w.positions?.holding_verified
-                                            ?? w.financials?.holding_verified) === true} />
-                </section>
-
-                {/* Recent plays in the place Wins & losses held (owner,
-                    2026-10-28: "I want recent trades instead of wins and
-                    losses" ... "full play or partial holds, no transaction
-                    by transaction history"); every win and loss is still in
-                    Full analysis. */}
-                <section id="results">
-                  <RecentPlays chain={w.chain} p={w.plays}
-                               verified={(w.positions?.holding_verified
-                                          ?? w.financials?.holding_verified) === true} />
-                </section>
-              </div>
-
-              <aside className="wd-side" aria-label="Why, provenance and links">
-                {/* The press's answer leads the side column, so it lands
-                    in view beside the hero that asked for it. */}
-                {ckShown && (
-                  <section id="checkup" className="wd-ck">
-                    <CheckupPanel chain={w.chain} s={ck.data} />
-                  </section>
-                )}
-
-                <section id="quality">
-                  {/* Also left out there: the trader / lifetime chip whose
-                      word the roster chip says, and the "low confidence"
-                      concern -- the card's confidence line already says the
-                      data confidence (the wallet-pages QA, M4). */}
-                  <WalletWhy q={q} said={matters && {
-                    ...matters, verdict: verdictSaid,
-                    roster: kind === "roster" && !rosterUnmeasured(q) ? q?.roster?.label : null,
-                    concerns: [...matters.concerns, ...(q?.data_confidence ? ["LOW_CONFIDENCE"] : [])],
-                  }} />
-                </section>
-
-                {/* Provenance: what RayTrack saw, where and when ("last
-                    seen on" only when it differs), as its own short card. */}
-                <section id="found">
-                  <FoundBecause chain={w.chain} d={w.discovery_context} />
-                </section>
-
-                {/* Only when the wallet is in an operator group: evidence and
-                    strength (POSSIBLE / LIKELY), never more than that. */}
-                {group && (
-                  <section id="linked">
-                    <LinkedWallets chain={w.chain} address={w.address} group={group} />
-                  </section>
-                )}
-              </aside>
-            </div>
 
             <details className="wd-full" open={full}
                      onToggle={(e) => setFull((e.currentTarget as HTMLDetailsElement).open)}>
@@ -1061,7 +1073,7 @@ export default function WalletDetail() {
             </section>
               </>)}
             </details>
-          </>
+          </div>
         );
       }}
     </Body>

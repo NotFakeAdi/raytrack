@@ -250,7 +250,7 @@ function Shell({ onSignOut }: { onSignOut: () => void }) {
           {/* Part 3: the tab strip for whichever workspace this page is in,
               rendered HERE so that no page component has to know it is in
               one. Nothing when the page stands alone. */}
-          <WorkspaceTabs />
+          {!/^\/admin\/(tokens|health)\/?$/.test(loc.pathname) && <WorkspaceTabs />}
           <ErrorBoundary resetKey={loc.pathname}>
             {/* §55: every page but the Command Centre is its own chunk
                 (React.lazy in main.tsx), so the first paint stops paying

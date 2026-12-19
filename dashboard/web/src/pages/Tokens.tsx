@@ -27,6 +27,7 @@ import ChainTabs, { chainWord } from "../components/ChainTabs";
 import Pager from "../components/Pager";
 import { usePeek } from "../components/QuickView";
 import { SavedViews } from "../components/Workspace";
+import WorkspaceTabs from "../components/WorkspaceTabs";
 import { DataTable, type Column } from "../components/DataTable";
 import UrlSegmented from "../components/Segmented";
 import {
@@ -35,7 +36,6 @@ import {
 } from "../lib/ui";
 import { HeadCount, PageHeader } from "../components/PageHeader";
 import { SummaryRow, SummaryTile } from "../components/SummaryTile";
-import { HBars } from "../lib/charts";
 import { useUrlNumber, useUrlState } from "../lib/urlstate";
 import ClearFilters from "../components/ClearFilters";
 import { ColumnChooser, useColumnChoice } from "../lib/columns";
@@ -362,25 +362,23 @@ function TokenCards({ rows, onOpen }: { rows: T[]; onOpen: (t: T) => void }) {
   );
 }
 
-/** THE LEAD CHART (owner, 2026-10-24, the references lead with a chart):
- *  the biggest 24h moves among the tokens listed -- only rows whose own
- *  reading carried a 24h change (null is unknown, never 0%), largest move
- *  first either way, green up / red down. From the list the page already
- *  read; drawn only with two or more. */
+/** Largest stored moves among the tokens currently listed. */
 function TopMovers({ rows }: { rows: T[] }) {
   const moved = rows.filter((t) => t.change24h != null)
-    .sort((a, b) => Math.abs(b.change24h!) - Math.abs(a.change24h!))
-    .slice(0, 8)
-    .map((t) => ({ label: t.symbol ? `$${t.symbol}` : `${t.token.slice(0, 4)}…${t.token.slice(-4)}`,
-                   value: t.change24h! }));
-  if (moved.length < 2) return null;
+    .sort((a, b) => Math.abs(b.change24h!) - Math.abs(a.change24h!)).slice(0, 8);
   return (
     <section className="card tok-chart">
-      <div className="card-head">
-        <h2 className="card-title">Biggest 24h moves</h2>
-        <span className="muted small">tokens on this page whose reading carried a 24h change</span>
-      </div>
-      <HBars rows={moved} format={(v) => `${v > 0 ? "+" : ""}${v.toFixed(1)}%`} />
+      <div className="card-head"><h2 className="card-title">Biggest 24h moves</h2></div>
+      {moved.length ? (
+        <ul className="uniform-facts">
+          {moved.map((t) => (
+            <li key={`${t.chain}:${t.token}`}>
+              <TokenId t={t} />
+              <Change t={t} />
+            </li>
+          ))}
+        </ul>
+      ) : <p className="muted small">No 24h change is stored for the tokens on this page.</p>}
     </section>
   );
 }
@@ -508,11 +506,13 @@ export default function Tokens() {
   const where = rows && total != null && rows.length >= total ? "listed" : "on this page";
 
   return (
-    <>
+    <div className="uniform-page">
       {/* The shared header (the 2026-10-14 UX brief): the purpose is the
           registry's (lib/nav.ts), the method one hover away. */}
       <PageHeader
         title="Tokens"
+        purpose="Alerted and watched tokens"
+        primary={<Link className="button-link uniform-primary" to={`/admin/live${chain ? `?chain=${chain}` : ""}`}>Open Watchboard</Link>}
         note="Market figures are the newest reading the bot already holds for each token, dimmed when stale and each with its age. Opening this page asks no provider for anything."
         // ONE live pill, here: the list's card draws none.
         meta={<>
@@ -558,8 +558,9 @@ export default function Tokens() {
                      term="Tokens whose newest market reading is older than the live window, so their figures are last-known values. Counted over the rows the list shows, not every alerted token." />
       </SummaryRow>
 
-      {rows && <TopMovers rows={rows} />}
+      <WorkspaceTabs />
 
+      <div className={rows ? "uniform-layout" : undefined}>
       <section className="card tok-work" ref={cardRef}>
         <div className="card-head">
           <h2 className="card-title">Alerted tokens</h2>
@@ -640,7 +641,6 @@ export default function Tokens() {
             ? <TokenCards rows={d.tokens} onOpen={(t) => peek("token", t.chain, t.token)} />
             : (
               <DataTable
-                variant="cards"
                 // The list IS the page's workspace: it scrolls with the
                 // page, not inside a box that showed seven of a hundred
                 // rows. Six columns fit the card at this width; added
@@ -666,6 +666,18 @@ export default function Tokens() {
             )}
         </Body>
       </section>
-    </>
+      {rows && <aside><TopMovers rows={rows} /></aside>}
+      </div>
+      {rows && (
+        <section className="card uniform-overview">
+          <div className="card-head"><h2 className="card-title">Market overview</h2></div>
+          <dl>
+            <div><dt>Listed tokens</dt><dd>{num(rows.length)} on this page</dd></div>
+            <div><dt>Alerted in 24h</dt><dd><Metric value={sm?.active_24h} /></dd></div>
+            <div><dt>Stored market readings</dt><dd>{num(rows.length - (unread ?? 0))} on this page</dd></div>
+          </dl>
+        </section>
+      )}
+    </div>
   );
 }

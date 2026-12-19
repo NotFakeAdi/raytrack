@@ -27,6 +27,7 @@
 
 import { useCallback, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import "./pulse-layout.css";
 import { PageHeader } from "../components/PageHeader";
 import { Segmented, type SegOption } from "../components/Segmented";
 import { EmptyBlock, PartialBlock } from "../components/StateBlock";
@@ -169,8 +170,8 @@ function PulseCard({ e, fresh }: { e: PulseEvent; fresh: boolean }) {
         <div className="pe-meta">
           <Who e={e} />
           {e.chain && <span className={`chip chain-${e.chain}`}>{e.chain}</span>}
-          {e.subtitle && <span className="pe-sub">{e.subtitle}</span>}
         </div>
+        {e.subtitle && <span className="pe-sub pe-context">{e.subtitle}</span>}
       </div>
       <div className="pe-fig">
         <span className={`pe-money${fig.up ? " up" : ""}`}>{fig.main}</span>
@@ -495,9 +496,10 @@ export default function Pulse() {
     .filter((x): x is string => !!x).join(" · ") || null;
 
   return (
-    <div className="page">
+    <div className="page pulse-home">
       <PageHeader
         band
+        purpose="Live activity across watched tokens"
         note={
           <>
             Each card is something the bot already did: a card it sent, a
@@ -551,6 +553,7 @@ export default function Pulse() {
       )}
 
       <div className="pulse-filter">
+        <h2 className="card-title">Live feed</h2>
         <Segmented label="Show" value={cat} onChange={setCat} options={options} />
       </div>
 

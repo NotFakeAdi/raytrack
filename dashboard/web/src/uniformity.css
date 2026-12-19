@@ -1,0 +1,227 @@
+/* Overview pages use the Pulse spacing and surface rhythm. */
+.uniform-page {
+  --overview-gap: 14px;
+  min-width: 0;
+}
+
+.uniform-page > .ph,
+.uniform-wallet > .wd-hero {
+  margin: 0 0 var(--overview-gap);
+  padding: clamp(16px, 2vw, 24px);
+  background: var(--panel);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-md, 10px);
+}
+
+.uniform-page > .ph .ph-over { display: none; }
+.uniform-page > .ph h1,
+.uniform-wallet .wd-id > h1 {
+  margin: 0;
+  font-size: clamp(1.55rem, 2.5vw, 2rem);
+  line-height: 1.12;
+}
+
+.uniform-page .uniform-primary,
+.uniform-wallet .wd-acts .wd-act:first-child {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.uniform-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 25%);
+  align-items: start;
+  gap: var(--overview-gap);
+}
+
+.uniform-layout > *,
+.uniform-wallet .wd-sum-top > * { min-width: 0; }
+.uniform-layout .card,
+.uniform-page .uniform-overview { margin-bottom: var(--overview-gap); }
+
+.uniform-facts {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.uniform-facts li {
+  display: grid;
+  gap: 5px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line-soft);
+}
+
+.uniform-overview dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(10rem, 100%), 1fr));
+  gap: 12px;
+  margin: 0;
+}
+.uniform-overview dt { color: var(--muted); font-size: var(--fs-sm); }
+.uniform-overview dd { margin: 3px 0 0; color: var(--text); }
+
+.uniform-wallet .wd-id > h1 { margin-bottom: 8px; }
+.uniform-wallet .wd-acts { justify-content: flex-end; margin-top: 8px; }
+.uniform-wallet .wd-acts .wd-act { min-width: 0; padding: 7px 10px; }
+.uniform-wallet .wd-acts .wd-act svg { width: 14px; height: 14px; }
+.uniform-wallet .wd-sum-figs { margin-block: var(--overview-gap); }
+.uniform-wallet section[id],
+.uniform-wallet[id] { scroll-margin-top: 5rem; }
+.uniform-card-copy { margin: 0; color: var(--dim); }
+
+.uniform-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: var(--overview-gap);
+}
+.uniform-jumps a {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 5px 9px;
+  color: var(--dim);
+  font-size: var(--fs-sm);
+}
+.uniform-jumps a.active,
+.uniform-jumps a:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-line);
+}
+
+.uniform-table-scroll { overflow-x: auto; }
+.uniform-service-table {
+  min-width: 28rem;
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: var(--fs-sm);
+}
+.uniform-service-table th,
+.uniform-service-table td {
+  padding: 10px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: top;
+}
+.uniform-service-table thead { color: var(--muted); background: var(--panel-2); }
+.uniform-service-table tbody th { font-weight: 600; color: var(--text); }
+.uniform-service-table tbody td { color: var(--dim); }
+.uniform-service-table tbody tr:last-child > * { border-bottom: 0; }
+
+@media (max-width: 980px) {
+  .uniform-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .uniform-wallet .wd-acts { justify-content: flex-start; }
+}
+
+/* Shared dashboard surfaces. Uses the existing theme variables in both modes. */
+.route-view {
+  --dashboard-card-radius: 10px;
+  --dashboard-section-gap: 14px;
+}
+
+.route-view > .page-head.ph:not(.ph-band) {
+  align-items: center;
+  margin: 0 0 var(--dashboard-section-gap, 14px);
+  padding: clamp(16px, 2vw, 24px);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--dashboard-card-radius, 10px);
+  background: var(--panel);
+}
+
+.route-view > .page-head.ph:not(.ph-band) .ph-over {
+  display: none;
+}
+
+.route-view > .page-head.ph:not(.ph-band) .ph-title > h1 {
+  margin: 0;
+  font-size: clamp(1.55rem, 2.5vw, 2rem);
+  line-height: 1.12;
+}
+
+.route-view > .page-head.ph:not(.ph-band) .ph-actions {
+  margin-top: 0;
+}
+
+.route-view :is(.card, .sum-tile) {
+  border-radius: var(--dashboard-card-radius, 10px);
+}
+
+.route-view > .sum-row {
+  row-gap: var(--dashboard-section-gap, 14px);
+  margin-bottom: var(--dashboard-section-gap, 14px);
+}
+
+.route-view > .sum-row > .sum-tile {
+  padding: clamp(12px, 1.25vw, 17px);
+  gap: 5px;
+}
+
+/* Keep each workspace strip scrollable and its overflow menu beside it. */
+main .ws-tabs {
+  gap: 6px;
+  align-items: center;
+  padding: 2px 1px;
+  margin-bottom: var(--dashboard-section-gap, 14px);
+  border-bottom: 0;
+}
+
+main .ws-tabs > a {
+  flex: 0 0 auto;
+  height: max(32px, var(--control-h));
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-sm);
+  color: var(--dim);
+  font-size: var(--fs-sm);
+}
+
+main .ws-tabs > a.active {
+  color: var(--accent);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+
+main .ws-tabs > .glide > i {
+  box-shadow: none;
+}
+
+main .ws-tabs > a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+main .ws-tabs + .ws-tabs,
+main .ws-tabs + .ws-bar {
+  margin-top: 0;
+}
+
+@media (max-width: 640px) {
+  .route-view > .page-head.ph:not(.ph-band) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .route-view > .page-head.ph:not(.ph-band) .ph-actions {
+    justify-content: flex-start;
+  }
+}
+
+
+.route-view :is(.card-title, .table-section-label) {
+  font-family: var(--font);
+  font-weight: var(--fw-semibold);
+}
+.route-view .card-title { font-size: 15px; }
+.route-view .table-tools { gap: 8px; }
+.route-view :is(.filters.compact, .table-tools) :is(button, select, input:not([type="checkbox"])) {
+  font-family: var(--font);
+  font-size: var(--fs-sm);
+}
+.route-view .table-wrap :is(th, td) {
+  font-variant-numeric: tabular-nums;
+}

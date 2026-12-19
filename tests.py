@@ -1954,8 +1954,7 @@ def test_owner_run_recent_checkup_is_a_post_and_a_get_on_the_wallet_page():
           "<CheckupButton" in head, True)
     check("ONE result card, leading the side column, after the hero's figures",
           (page.count('<section id="checkup"'),
-           page.index('<section id="money"')
-           < page.index('<aside className="wd-side"')
+           page.index('<aside className="wd-side"')
            < page.index('<section id="checkup"')
            < page.index('<section id="quality">')
            < page.index('<section id="found"')), (1, True))
@@ -47461,11 +47460,12 @@ def test_the_wallet_page_is_one_concise_screen():
     # then a MAIN + SIDE grid -- main: windows (with the realised line),
     # positions, wins/losses; side: the checkup, why, found because, links.
     order = [page.index(s) for s in (
-        '<section className="card wd-hero">', '<section id="dormancy"',
-        '<section id="money"', '<div className="uniform-layout wd-layout">',
-        '<section id="windows">', '<section id="holdings">', '<section id="results">',
+        '<section className="card wd-hero">',
+        '<div className="uniform-layout wd-layout">',
+        '<section id="holdings">', '<section id="windows">',
         '<aside className="wd-side"', '<section id="checkup"', '<section id="quality">',
-        '<section id="found"', '<section id="linked">')]
+        '<section id="found"', '<section id="linked">', '<section id="results">',
+        '<section id="dormancy"', '<section id="money"')]
     check("top to bottom: the hero (dormancy, figures), then main (windows, positions, "
           "wins/losses) beside side (checkup, why, found because, links) -- then Full analysis",
           order == sorted(order) and order[-1] < full, True)

@@ -27015,6 +27015,86 @@ def test_a_room_can_watch_any_number_of_tokens():
         check("the registry is put back", watch._db, db)
 
 
+def test_a_restart_on_a_new_tunnel_moves_the_old_webhook():
+    """2026-12-23: every restart of a quick tunnel created another Helius
+    webhook until the sixth was refused with 403. Five pointed at dead names
+    and none at the live one, so no Solana buy arrived. Through the CALL
+    (`sync_webhook`): the dead one is edited, nothing is created.
+    """
+    import asyncio
+    import commands
+    import config
+    import transfer_feed as TF
+    from audit import watch
+
+    dead = "https://old-dead-name.trycloudflare.com/helius"
+    real = "https://web-production-x.up.railway.app/helius"
+    calls = []
+
+    class R:
+        status_code = 200
+        text = "{}"
+
+        def json(self):
+            return {}
+
+    class Client:
+        async def put(self, u, json=None, timeout=None):
+            calls.append(("PUT", u.split("?")[0].rsplit("/", 1)[1],
+                          json["webhookURL"]))
+            return R()
+
+        async def post(self, u, json=None, timeout=None):
+            calls.append(("POST", None, json["webhookURL"]))
+            return R()
+
+    def run(public, hooks):
+        calls.clear()
+
+        async def listed(client, base):
+            return hooks, None
+        commands._helius_hooks = listed
+        config.PUBLIC_URL = public
+        TF.main_fingerprint = lambda: None
+        # The address list itself did not change across the restart.
+        TF.stored_main = lambda: commands._main_fp(
+            commands.main_webhook_addresses())
+        asyncio.run(commands.sync_webhook(Client()))
+        return list(calls)
+
+    async def no_feed(client, cur=None):
+        return "off"
+    keep = (commands._helius_hooks, commands.sync_transfers_webhook,
+            config.PUBLIC_URL, config.HELIUS_KEY, TF.main_fingerprint,
+            TF.stored_main, TF.store_main, watch.pools)
+    try:
+        config.HELIUS_KEY = "k"
+        commands.sync_transfers_webhook = no_feed
+        TF.store_main = lambda fp: None
+        watch.pools = lambda: ["P" * 44]
+        new = "https://new-live-name.trycloudflare.com"
+        hooks = [{"webhookID": "rail", "webhookURL": real},
+                 {"webhookID": "feed", "webhookURL": dead + "?feed=transfers"},
+                 {"webhookID": "old", "webhookURL": dead}]
+        check("the dead tunnel's webhook is moved, none is created",
+              run(new, hooks), [("PUT", "old", new + "/helius")])
+        check("a webhook on a real host is never taken over",
+              run(new, hooks[:2]), [("POST", None, new + "/helius")])
+        check("and a bot on a real host takes over nobody's",
+              run("https://bot.example.com", hooks),
+              [("POST", None, "https://bot.example.com/helius")])
+        check("the tracked wallets' webhook finds its own dead twin, not this",
+              (commands._dead_tunnel_hook(
+                  hooks, new + "/helius?feed=transfers") or {}).get("webhookID"),
+              "feed")
+        check("the live one, unchanged, is still not edited",
+              run("https://old-dead-name.trycloudflare.com", hooks), [])
+    finally:
+        (commands._helius_hooks, commands.sync_transfers_webhook,
+         config.PUBLIC_URL, config.HELIUS_KEY, TF.main_fingerprint,
+         TF.stored_main, TF.store_main, watch.pools) = keep
+
+
 def test_a_watchlist_button_stays_readable_on_a_phone():
     """"🔕 SUPERLONGTICKERNAME — set alerts" is 34 characters.
 

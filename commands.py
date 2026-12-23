@@ -383,6 +383,32 @@ def main_webhook_drift() -> bool:
         return False
 
 
+def _dead_tunnel_hook(hooks, url: str) -> dict | None:
+    """THIS bot's own webhook left on an old quick tunnel, or None. Read by
+    both syncs, the main one and the tracked wallets' (`?feed=`).
+
+    A `*.trycloudflare.com` name is random and dies with its tunnel, so each
+    restart arrived with a new PUBLIC_URL, matched no webhook and CREATED
+    one. Helius refused the sixth (403, 2026-12-23): five webhooks on dead
+    names, none on the live one, and no Solana buy reached the bot while
+    every command still answered. The old one is moved to the new address
+    instead. Only our own path on a quick-tunnel host, and only when we are
+    on a quick tunnel ourselves: a webhook on a real host is never taken."""
+    from urllib.parse import urlsplit
+    here = urlsplit(url)
+    if not (here.hostname or "").endswith(".trycloudflare.com"):
+        return None
+    for w in hooks or []:
+        at = urlsplit(str(w.get("webhookURL") or ""))
+        if ((at.hostname or "").endswith(".trycloudflare.com")
+                and at.hostname != here.hostname and at.path == here.path
+                # `?feed=`: the tracked wallets' own webhook is another one.
+                and at.query == here.query
+                and w.get("webhookID")):
+            return w
+    return None
+
+
 async def sync_webhook(client: httpx.AsyncClient) -> str:
     """Push the current address lists to Helius so new wallets actually
     stream: the tracked wallets' own webhook (every type) FIRST, then the
@@ -448,6 +474,8 @@ async def sync_webhook(client: httpx.AsyncClient) -> str:
                     "txnStatus": TF.TXN_STATUS}
             if config.WEBHOOK_SECRET:
                 body["authHeader"] = config.WEBHOOK_SECRET
+            # Never matched above, so `unchanged` cannot be claimed for it.
+            mine = mine or _dead_tunnel_hook(cur, url)
             if mine:
                 r = await client.put(
                     f"https://api.helius.xyz/v0/webhooks/{mine['webhookID']}"
@@ -690,6 +718,8 @@ async def sync_transfers_webhook(client: httpx.AsyncClient,
                     "txnStatus": TF.TXN_STATUS}
             if secret:
                 body["authHeader"] = secret
+            if not mine and (old := _dead_tunnel_hook(cur, url)):
+                mine = [old]
             if mine:
                 r = await client.put(
                     f"https://api.helius.xyz/v0/webhooks/{mine[0]['webhookID']}"

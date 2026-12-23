@@ -16,6 +16,13 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.12.23.589",
+        "headline": "Solana buy alerts survive a restart",
+        "fixed": [
+            "After several restarts Helius refused the bot's new address, so Solana buys stopped arriving while commands still answered. The bot now moves its old connection to the new address.",
+        ],
+    },
+    {
         "version": "2026.12.23.588",
         "headline": "Watch as many tokens as you like",
         "changed": [

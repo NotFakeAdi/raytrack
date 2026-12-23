@@ -214,11 +214,10 @@ MAX_SECONDS = NO_END_SECONDS
 NO_END_WORDS = ("forever", "inf", "infinite", "always", "noend", "no-end",
                 "nonstop", "∞")
 
-# Watches per chat. Any number of tokens can be watched at once -- the registry
-# is keyed by mint and they are independent -- but each one holds a pool on a
-# shared webhook and can spend quota at any moment, so there is a ceiling rather
-# than an invitation to watch a hundred.
-MAX_PER_CHAT = 10
+# NO LIMIT ON WATCHES PER CHAT (owner, 2026-12-23: "need unlimited watch
+# space"). It was 10. What still bounds the spend is per TOKEN:
+# HOURLY_LOOKUPS caps each one's enrichment, so the Helius cost grows with
+# the number of watched tokens rather than being fixed.
 
 _db: dict = {"tokens": {}}
 _lock = asyncio.Lock()
@@ -1430,9 +1429,6 @@ async def add(client, mint: str, chat_id, user_id,
                                 int(time.time()) + seconds)
             _save()
             return False, "extended", entry
-
-        if len(watching(chat_id)) >= MAX_PER_CHAT and not is_watching(mint, chat_id):
-            return False, "full", None
 
         # Defined before the branch, because the branch below is skipped
         # whenever the token is already being watched by somebody else -- and

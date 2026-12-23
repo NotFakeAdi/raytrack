@@ -2846,7 +2846,7 @@ def _panel(which: str):
                 {"mint": PEPE, "chain": "base", "symbol": "PEPE",
                  "until": now + 2 * 86400 + 4 * 3600, "alerts": 1,
                  "mcap": 3.1e9, "tracking": {"tracking": False}}]
-        return render.watch_list(rows, 10), render.watch_list_keyboard(rows)
+        return render.watch_list(rows), render.watch_list_keyboard(rows)
     if which == "tracking_panel":
         # Production's shape: every caller passes `commands._track_vocab()`
         # (so "Partial sell" / "Full exit", not the raw keys), the state
@@ -3619,10 +3619,10 @@ def _command(which: str):
                    "reason": "TRACKED_WALLET_BUY", "alerting_elsewhere": False},
                   {"token": PEPE, "symbol": "PEPE", "reason": "RADAR_DISCOVERY",
                    "alerting_elsewhere": True}]
-        return render.watch_list(rows, 10, engine), \
+        return render.watch_list(rows, engine), \
             render.watch_list_keyboard(rows)
     if which == "watchlist_empty":
-        return render.watch_list([], 10, [{"token": BOCCA, "symbol": "BOCCA",
+        return render.watch_list([], [{"token": BOCCA, "symbol": "BOCCA",
                                            "why": "a tracked wallet bought it"}]), None
     if which == "watch_started_bnb":
         mint = "0x" + "b" * 40

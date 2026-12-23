@@ -1044,6 +1044,17 @@ async def _dormant_fill(client, tg, chat_id: int, mid: int, mint: str,
         _dormant_filling.discard(key)
 
 
+async def _watchlist_page(client, tg, chat_id: int, mid: int, page) -> None:
+    """Turn /watchlist to another page, in the same message."""
+    try:
+        from commands import watchlist_card
+        text, kb = await watchlist_card(client, chat_id, page)
+        await _safe_edit(client, tg, chat_id, mid, text,
+                         markup=kb or {"inline_keyboard": []})
+    except Exception as e:                                   # noqa: BLE001
+        print("[watchlist page]", type(e).__name__, str(e)[:120])
+
+
 async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
                           mid: int, tg, user_id=None, has_photo: bool = False,
                           who: str | None = None) -> bool:
@@ -1184,8 +1195,17 @@ async def handle_callback(client: httpx.AsyncClient, data: str, chat_id: int,
     # every alert count goes with them, and re-watching starts the "since you
     # started watching" line again from today. So the first press asks, names
     # what would go, and says who is asking.
-    if parts[1] == "W":
-        what = parts[2] if len(parts) > 2 else ""
+    #
+    # Only these words: the "Watch this token?" offer is `a:W:<length>:<mint>`
+    # and is answered further down. This block used to take every `a:W:`, so
+    # those buttons (30m, 2h, 24h, Custom, No thanks) did nothing at all.
+    if parts[1] == "W" and len(parts) > 2 and parts[2] in ("no", "ask", "all", "pg"):
+        what = parts[2]
+        if what == "pg":
+            # Priced per page, so off the webhook request like every lookup.
+            asyncio.create_task(_watchlist_page(
+                client, tg, chat_id, mid, parts[3] if len(parts) > 3 else "1"))
+            return True
         rows = watch.watching(chat_id)
         if what == "no":
             await _safe_edit(client, tg, chat_id, mid,
@@ -1818,23 +1838,13 @@ async def start_watch(client: httpx.AsyncClient, tg, chat_id, user_id, mint: str
                 await sync_webhook(client)
             return
 
-        # A full chat is not a transient failure and no amount of waiting fixes
-        # it, so it is answered immediately rather than retried three times.
+        # A crash is not transient, so it is answered at once, not retried.
         if str(why).startswith("crash:"):
             await _safe_edit(client, tg, chat_id, mid,
                              "❌ <b>That failed inside the bot, not upstream.</b>\n\n"
                              "<code>" + str(why).split(":", 1)[1] + "</code>\n\n"
                              "<i>Retrying will not help. Send this on — it is "
                              "logged with a traceback.</i>",
-                             markup={"inline_keyboard": []})
-            return
-
-        if why == "full":
-            await _safe_edit(client, tg, chat_id, mid,
-                             f"This chat is already watching {watch.MAX_PER_CHAT} "
-                             "tokens, which is the limit. Free one up with "
-                             "<code>/unwatch &lt;mint&gt;</code> first — "
-                             "<code>/watchlist</code> shows what is running.",
                              markup={"inline_keyboard": []})
             return
 

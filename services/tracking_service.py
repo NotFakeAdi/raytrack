@@ -34,8 +34,10 @@ each moment rather than three. `next_due` computes it from `starts_at` so the
 marks stay aligned across restarts and a worker that ran late does not shift
 the whole schedule.
 
-`MIN_INTERVAL_SEC` and `MAX_ACTIVE_PER_CHAT` are the two ceilings on what one
-room can spend.
+`MIN_INTERVAL_SEC` is the ceiling on how often one token is checked, and the
+worker takes a bounded batch per pass (`due`). There is no limit on how many
+tokens a room tracks (owner, 2026-12-23): every /watch switches tracking on,
+so a limit of 25 here would have silently left the 26th watch without it.
 """
 from __future__ import annotations
 
@@ -94,7 +96,6 @@ DURATIONS: dict[str, int] = {
 # What a button and a sentence call a duration, where the key is not words.
 DURATION_LABELS = {NO_END: "Until I stop"}
 MAX_DURATION_SEC = cardkit.NO_END_S
-MAX_ACTIVE_PER_CHAT = 25
 
 
 def duration_label(name) -> str:
@@ -398,10 +399,6 @@ def enable(chat_id: int, chain: str, token: str, *, symbol=None,
                 "detail": "Choose at least one interval or one event."}
 
     existing = dt.get(chat_id, chain, token)
-    if not existing and dt.active_count(chat_id) >= MAX_ACTIVE_PER_CHAT:
-        return {"ok": False, "error": "too many",
-                "detail": f"This chat already tracks {MAX_ACTIVE_PER_CHAT} "
-                          f"tokens. Stop one first."}
 
     now = _now()
     secs = duration_seconds(duration if duration is not None
@@ -541,7 +538,7 @@ def end_with_watch(chat_id: int, chain: str, token: str) -> bool:
 
     Tracking reads the alerts the WATCH writes, so with the watch gone it
     could only sit there -- and with "Until I stop" a forgotten one would be
-    on the room's tracking list (MAX_ACTIVE_PER_CHAT) for ever. Never raises.
+    on the room's tracking list for ever. Never raises.
     """
     try:
         sub = dt.get(chat_id, chain, token)

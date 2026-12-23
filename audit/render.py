@@ -2748,9 +2748,27 @@ def watch_already_keyboard(mint: str) -> dict:
         [{"text": "🛑 Stop watching", "callback_data": f"a:E:x:{mint}"}]]}
 
 
-def watch_list(rows: list[dict], cap: int = 10,
-               engine: list | None = None) -> str:
-    """A compact overview of this room's watches and their alert activity."""
+#: Watches on one page of /watchlist. A room may watch any number of tokens;
+#: eight entries with their full addresses are what one message holds.
+WATCH_PAGE = 8
+
+
+def watch_page(rows: list[dict], page=1) -> tuple[int, int, list[dict]]:
+    """(page, pages, that page's rows). The ONE split of the watchlist, so
+    the card, its buttons and the rows that get priced cannot disagree. A
+    page that does not exist (the list shrank, or a typed word) is clamped."""
+    rows = rows or []
+    pages = max(1, -(-len(rows) // WATCH_PAGE))
+    try:
+        page = int(page)
+    except (TypeError, ValueError):
+        page = 1
+    page = min(max(page, 1), pages)
+    return page, pages, rows[(page - 1) * WATCH_PAGE:page * WATCH_PAGE]
+
+
+def watch_list(rows: list[dict], engine: list | None = None, page=1) -> str:
+    """One page of this room's watches and their alert activity."""
     if not rows:
         return cardkit.card(
             cardkit.head("watching", tag="WATCHLIST"),
@@ -2761,9 +2779,10 @@ def watch_list(rows: list[dict], cap: int = 10,
             budget=cardkit.PANEL, name="watch_list")
 
     now = int(time.time())
-    chains_shown = {_chain_name(t.get("chain")) for t in rows}
+    page, pages, shown = watch_page(rows, page)
+    chains_shown = {_chain_name(t.get("chain")) for t in shown}
     entries = []
-    for t in rows:
+    for t in shown:
         mint = t.get("mint")
         sym = str(t.get("symbol") or "").strip()[:24]
         title = _token_slot(t.get("chain"), mint, sym)
@@ -2811,7 +2830,7 @@ def watch_list(rows: list[dict], cap: int = 10,
                              "more, open one below"))
 
     return cardkit.card(
-        cardkit.head("watching", f"{len(rows)}/{cap}", tag="WATCHLIST"),
+        cardkit.head("watching", f"{len(rows)}", tag="WATCHLIST"),
         top=["\n\n".join(overview)],
         sections=[_engine_watches(engine, {str(t.get("mint") or "") for t in rows})],
         foot=[_kit_meta("Tap a CA to copy it. Use the buttons to edit tracking.")],
@@ -2919,14 +2938,7 @@ ENGINE_WATCH_NOTE = "engine · measures outcomes, no buyer alerts"
 ENGINE_ALERTING_ELSEWHERE = "alerting in another room"
 
 
-# One button per watched token. Tracks audit/watch.MAX_PER_CHAT (10) rather
-# than importing it -- render.py takes its caps as arguments everywhere else --
-# with headroom, so raising the watch cap does not silently start dropping
-# buttons again. Telegram allows 100 keyboard rows, so this is nowhere near it.
-BUTTON_ROWS = 12
-
-
-def watch_list_keyboard(rows: list[dict]) -> dict | None:
+def watch_list_keyboard(rows: list[dict], page=1) -> dict | None:
     """A button per token, and the unwatch-all only when there is more than one.
 
     The per-token buttons are the route into tracking (SS2): the watchlist is
@@ -2937,13 +2949,11 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
     a button that does what the line above it already says is how a card stops
     being read.
 
-    EVERY row gets one. It was `rows[:8]` and the watchlist holds ten, so a
-    room with nine watches saw nine rows in the card and eight buttons --
-    reported as "I can't access ASTEROID on button", which reads as a broken
-    bot and was an arbitrary number. The list is already capped at
-    `watch.MAX_PER_CHAT`, so the cap here is a sanity bound rather than a
-    layout choice, and anything it drops is SAID rather than silently missing,
-    which is the same rule fit() follows for lines.
+    EVERY row on the page gets one, and the arrows reach every page. It was
+    `rows[:8]` over a list of ten, so a room with nine watches saw nine rows
+    and eight buttons -- reported as "I can't access ASTEROID on button".
+    `watch_page` splits the card and the buttons together, so they cannot
+    disagree again. "Unwatch all" counts the whole list, not the page.
 
     callback_data has 64 bytes. "a:tk:ed:" plus a chain name plus a colon plus
     a 44-character Solana mint is 61 at worst, so a row is dropped rather than
@@ -2952,8 +2962,9 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
     """
     rows = rows or []
     n = len(rows)
+    page, pages, shown = watch_page(rows, page)
     buttons = []
-    for t in rows[:BUTTON_ROWS]:
+    for t in shown:
         mint = t.get("mint") or ""
         chain = chains.chain_for(mint, t.get("chain"))
         data = cb("a", "tk", "ed", chain, mint)
@@ -2972,13 +2983,8 @@ def watch_list_keyboard(rows: list[dict]) -> dict | None:
         buttons.append({"text": f"{'🔔' if on else '🔕'} {sym}",
                         "callback_data": data})
     kb = fit_rows(buttons, cap=2)
-    # If the sanity bound trimmed anything, say so on the keyboard itself.
-    # A row in the card with no button and no explanation is exactly the
-    # "quietly ends early" failure fit() exists to prevent.
-    if len(rows) > BUTTON_ROWS:
-        kb.append([{"text": f"…{len(rows) - BUTTON_ROWS} more — "
-                            f"open one with /watchlist",
-                    "callback_data": "a:noop"}])
+    if arrows := cardkit.pager_row(page, pages, lambda p: f"a:W:pg:{p}"):
+        kb.append(arrows)
     if n >= 2:
         kb.append([{"text": f"🛑 Unwatch all {n}", "callback_data": "a:W:ask"}])
     return {"inline_keyboard": kb} if kb else None
@@ -3019,6 +3025,9 @@ def watch_list_stopped(symbols: list[str], who: str) -> str:
         "<code>/watch &lt;mint&gt;</code>"])
 
 
+PICKER_MAX = 90
+
+
 def dormant_picker(rows: list[dict], counts: dict) -> tuple[str, dict | None]:
     """Which watched token to look at, with the count on the button itself
     (CARD SYSTEM v3: the count on line 2, the buttons packed so none
@@ -3049,7 +3058,10 @@ def dormant_picker(rows: list[dict], counts: dict) -> tuple[str, dict | None]:
     # Most re-entries first. A bare "—" for zero read as "unknown"; zero is a
     # measured answer here (the alerts this room received), so it says 0.
     buttons = []
-    for t in sorted(rows, key=lambda t: -counts.get(t["mint"], 0)):
+    # Telegram refuses a keyboard past 100 buttons, whole.
+    if len(rows) > PICKER_MAX:
+        top.append(f"Buttons for the {PICKER_MAX} with the most re-entries")
+    for t in sorted(rows, key=lambda t: -counts.get(t["mint"], 0))[:PICKER_MAX]:
         n = counts.get(t["mint"], 0)
         sym = _ticker(t.get("symbol")) if t.get("symbol") else t["mint"][:4]
         buttons.append({"text": f"{sym} · {n} wallet{'' if n == 1 else 's'}",

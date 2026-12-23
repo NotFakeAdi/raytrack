@@ -10181,24 +10181,20 @@ def test_a_whole_watchlist_can_be_cleared_in_two_presses():
     # it broke.
     many = [{"mint": f"MINT{i}", "symbol": f"T{i}", "chain": "solana",
              "until": soon, "tracking": {"tracking": False}} for i in range(10)]
-    kb_many = render.watch_list_keyboard(many)
-    buttons = [b["callback_data"] for row in kb_many["inline_keyboard"]
-               for b in row if b["callback_data"].startswith("a:tk:ed:")]
-    check("ten watches get ten buttons", len(buttons), 10)
+    buttons, arrows = [], []
+    for page in range(1, render.watch_page(many)[1] + 1):
+        for row in render.watch_list_keyboard(many, page)["inline_keyboard"]:
+            for b in row:
+                if b["callback_data"].startswith("a:tk:ed:"):
+                    buttons.append(b["callback_data"])
+                elif b["callback_data"].startswith("a:W:pg:"):
+                    arrows.append((page, b["callback_data"]))
+    check("ten watches get ten buttons, each once, over the pages",
+          (len(buttons), len(set(buttons))), (10, 10))
     check("including the ninth, which had none", "a:tk:ed:solana:MINT8" in buttons,
           True)
-    check("and the tenth", "a:tk:ed:solana:MINT9" in buttons, True)
-    check("the bound is above the watchlist cap",
-          render.BUTTON_ROWS >= watch.MAX_PER_CHAT, True)
-
-    # And past the bound, what is missing is SAID rather than absent -- a row
-    # in the card with no button and no explanation reads as a broken bot.
-    over = [{"mint": f"M{i}", "symbol": f"S{i}", "chain": "solana",
-             "until": soon} for i in range(render.BUTTON_ROWS + 3)]
-    kb_over = render.watch_list_keyboard(over)
-    labels = [b["text"] for row in kb_over["inline_keyboard"] for b in row]
-    check("a trimmed keyboard says how many it dropped",
-          any("3 more" in t for t in labels), True)
+    check("and the arrows reach both pages", arrows,
+          [(1, "a:W:pg:2"), (2, "a:W:pg:1")])
     check("carrying the chain", track[0].split(":")[3], "solana")
     check("and the token", track[0].split(":")[4], "MINT0")
     # Telegram's hard limit. A truncated address in a callback is a button
@@ -11769,7 +11765,7 @@ def test_the_watchlist_falls_back_in_one_call_not_one_each():
     # The CALL, in order. A cheaper fallback that nothing routes through is a
     # faster way to produce the same blank rows.
     import commands
-    src = inspect.getsource(commands._watch_command)
+    src = inspect.getsource(commands.watchlist_card)
     check("DexScreener is still asked first, per row",
           "market.get_market(client, t[\"mint\"])" in src, True)
     check("the rows it refused are batched into one Gecko call",
@@ -11818,7 +11814,7 @@ def test_the_watchlist_prices_through_every_index():
     # because the batched fallback replaced that one call with a cheaper
     # sequence that must still end up asking all three. Naming the function
     # would have passed a list that reached DexScreener and stopped.
-    src = inspect.getsource(commands._watch_command)
+    src = inspect.getsource(commands.watchlist_card)
     for index in ("get_market", "gecko_caps", "jupiter_markets"):
         check(f"the list can still reach {index}", f"market.{index}(" in src, True)
     check("and does not stop at the first one that answers nothing",
@@ -12633,7 +12629,9 @@ def test_watch_thresholds_are_what_the_documentation_says():
           watch.NO_END_SECONDS)
     check("and a typed length has no ceiling short of no end",
           watch.MAX_SECONDS, watch.NO_END_SECONDS)
-    check("ten watches per chat", watch.MAX_PER_CHAT, 10)
+    # Owner, 2026-12-23: "need unlimited watch space". It was ten.
+    check("there is no limit on watches per chat",
+          hasattr(watch, "MAX_PER_CHAT"), False)
 
     check("dormant starts at seven days", DEFAULTS["dormantShortDays"], 7)
     check("and escalates at ten", DEFAULTS["dormantLongDays"], 10)
@@ -26746,10 +26744,10 @@ def test_the_watchlist_says_how_old_a_reused_cap_is():
     now = int(_t.time())
     row = {"mint": "M" * 44, "chain": "solana", "symbol": "OLD",
            "until": now + 3600, "alerts": 0, "mcap": 122_000}
-    aged = render.watch_list([{**row, "mcap_age": 480}], 10)
+    aged = render.watch_list([{**row, "mcap_age": 480}])
     check("a reading minutes old says how old",
           "MC <b>$122k</b> <i>8m ago</i>" in aged, True)
-    fresh = render.watch_list([{**row, "mcap_age": 30}], 10)
+    fresh = render.watch_list([{**row, "mcap_age": 30}])
     check("a reading seconds old needs no age", " ago</i>" in fresh, False)
     check("and the list sends the age it promised",
           inspect.getsource(commands).count('t["mcap_age"] = age'), 2)
@@ -26805,18 +26803,18 @@ def test_a_tracking_line_never_says_expires_in_expired():
                  "until": now + 600, "alerts": 0, "mcap": 1e6,
                  "tracking": tr}]
 
-    text = plain(render.watch_list(row({"tracking": True, "expires_in": 0}), 10))
+    text = plain(render.watch_list(row({"tracking": True, "expires_in": 0})))
     check("the list does not say 'expired left'", "expired left" in text, False)
     check("it says expiring now", "expiring now" in text, True)
 
-    text = plain(render.watch_list(row({"tracking": True}), 10))
+    text = plain(render.watch_list(row({"tracking": True})))
     # CARD SYSTEM v3 (owner 2026-10-10, "design it like a pro"): the row is
     # the label-value "Tracking on".
     check("an unrecorded expiry claims nothing in the list",
           "left" in text.split("Tracking")[1].split("\n")[0], False)
 
     text = plain(render.watch_list(row({"tracking": True,
-                                        "expires_in": 5400}), 10))
+                                        "expires_in": 5400})))
     check("and a real one is still shown", "1h 30m left" in text, True)
 
 
@@ -26837,7 +26835,7 @@ def test_the_watchlist_says_which_chain_each_row_is_on():
              "chain": c.key, "symbol": f"T{i}", "until": now + 900,
              "alerts": 0, "mcap": 1_000_000.0}
             for i, c in enumerate(chains.ALL)]
-    text = re.sub(r"<[^>]+>", "", render.watch_list(rows, 12))
+    text = re.sub(r"<[^>]+>", "", render.watch_list(rows))
     for c in chains.ALL:
         check(f"{c.key} is named on its row", c.name in text, True)
 
@@ -26865,7 +26863,7 @@ def test_watchlist_shows_copyable_contracts_and_keeps_token_controls():
     ]
     html = render.watch_list(rows)
     check("overview shows the count and each watch lifetime",
-          ("WATCHLIST 6/10" in html, html.count("no end")), (True, 6))
+          ("WATCHLIST 6" in html and "6/10" not in html, html.count("no end")), (True, 6))
     check("tracking cadence and alert counts remain on every token",
           (html.count("Tracking on"), html.count("1h / 6h"),
            html.count("0 alerts"), html.count("4 alerts")), (6, 6, 5, 1))
@@ -26893,6 +26891,128 @@ def test_watchlist_shows_copyable_contracts_and_keeps_token_controls():
           [f"a:tk:ed:solana:{row['mint']}" for row in rows])
     check("Unwatch all still opens confirmation",
           keyboard[-1][0]["callback_data"], "a:W:ask")
+
+
+@_restores_watch_registry
+def test_a_room_can_watch_any_number_of_tokens():
+    """Owner, 2026-12-23: "This chat is already watching 10 tokens, which is
+    the limit" -- "need unlimited watch space". Raising the number alone
+    would have hidden every token past the tenth from the list and its
+    buttons, and left the 26th watch without tracking.
+    """
+    import asyncio
+    import copy
+    import time as _t
+    import commands
+    from audit import command as ac, market, render, watch
+    from services import tracking_service as ts
+
+    _tracking_store("tk_unlimited.db")
+    ROOM = -9_988_123
+    N = 60
+    mints = [f"Unl{i:02d}" + "m" * 39 for i in range(N)]
+    db = copy.deepcopy(watch._db)
+    saved = (watch._resolve_pool, watch._save, market.get_market,
+             market.gecko_caps, market.jupiter_markets, commands.reply,
+             ac.start_watch, watch._db)
+    priced, sent, started = [], [], []
+
+    async def pool(client, mint):
+        return {"pairAddress": "P" + mint[1:], "symbol": mint[:5],
+                "chainId": "solana", "marketCap": 1e6}, "ok"
+
+    async def dex(client, mint, attempt=0):
+        priced.append(mint)
+        return {"marketCap": 2_000_000.0}
+
+    async def none(*a, **k):
+        return {}
+
+    async def reply(client, chat_id, text, mid=None, markup=None, **kw):
+        sent.append((text, markup))
+
+    async def tg(client, method, **kw):
+        sent.append((kw.get("text"), kw.get("reply_markup")))
+        return {"ok": True, "result": {"message_id": 1}}
+
+    async def start(client, tg_, chat_id, user_id, mint, seconds, mid=None, **k):
+        started.append((mint, seconds))
+
+    async def press(data):
+        await ac.handle_callback(None, data, ROOM, 5, tg, 42, who="@x")
+        for t in asyncio.all_tasks() - {asyncio.current_task()}:
+            await t
+
+    try:
+        watch._db = {"tokens": {}}
+        watch._resolve_pool, watch._save = pool, lambda *a, **k: None
+        market.get_market, market.gecko_caps = dex, none
+        market.jupiter_markets, commands.reply = none, reply
+        ac.start_watch = start
+
+        async def fill():
+            return [(await watch.add(None, m, ROOM, 1))[:2] for m in mints]
+        got = asyncio.run(fill())
+        check("all sixty are accepted", set(got), {(True, "ok")})
+        check("and all sixty are watched", len(watch.watching(ROOM)), N)
+        check("each one is on the webhook list",
+              set(mints) <= set(watch.pools()), True)
+
+        # Every token has its row AND its button, on some page.
+        pages = render.watch_page(watch.watching(ROOM))[1]
+        rows_seen, buttons = [], []
+        for p in range(1, pages + 1):
+            sent.clear()
+            if p == 1:
+                asyncio.run(commands._watch_command(
+                    None, "watchlist", [], {"id": ROOM}, 1, 1))
+                check("opening the list prices one page, not sixty tokens",
+                      len(priced), render.WATCH_PAGE)
+            else:
+                asyncio.run(press(f"a:W:pg:{p}"))
+            text, kb = sent[-1]
+            rows_seen += [m for m in mints if f"<code>{m}</code>" in text]
+            buttons += [b["callback_data"].rsplit(":", 1)[1]
+                        for r in kb["inline_keyboard"] for b in r
+                        if b.get("callback_data", "").startswith("a:tk:ed:")]
+            check(f"page {p} fits one message", len(text) <= 4096, True)
+            check(f"page {p} counts the whole list",
+                  f"WATCHLIST {N}" in text, True)
+        check("every token has a row, once", sorted(rows_seen), mints)
+        check("every token has a button, once", sorted(buttons), mints)
+
+        check("a page past the end, or a word, is a real page",
+              [render.watch_page(mints, p)[0] for p in (999, 0, "x", None)],
+              [pages, 1, 1, 1])
+
+        # Tracking follows every watch, past the old twenty-five.
+        until = int(_t.time()) + watch.NO_END_SECONDS
+        on = [ts.follow_watch(ROOM, "solana", m, until=until).get("ok")
+              for m in mints[:30]]
+        check("tracking is switched on for the 26th and later", all(on), True)
+
+        # The offer under a pasted token: swallowed by the "Unwatch all"
+        # block, which took every `a:W:`.
+        asyncio.run(press(f"a:W:2h:{mints[0]}"))
+        check("the 2h button under a pasted token starts the watch",
+              started, [(mints[0], 7200)])
+        sent.clear()
+        asyncio.run(press("a:W:x:-"))
+        check("and No thanks answers", "Not watching" in (sent or [("",)])[-1][0],
+              True)
+
+        text, kb = render.dormant_picker(
+            [{"mint": f"D{i}" + "d" * 40, "symbol": f"D{i}"} for i in range(150)], {})
+        check("the dormant picker stays under Telegram's 100 buttons",
+              (sum(len(r) for r in kb["inline_keyboard"]) <= 100,
+               "with the most re-entries" in text), (True, True))
+    finally:
+        for m in mints[:30]:
+            ts.end_with_watch(ROOM, "solana", m)
+        (watch._resolve_pool, watch._save, market.get_market,
+         market.gecko_caps, market.jupiter_markets, commands.reply,
+         ac.start_watch, watch._db) = saved
+        check("the registry is put back", watch._db, db)
 
 
 def test_a_watchlist_button_stays_readable_on_a_phone():
@@ -89017,7 +89137,7 @@ def test_owner_watchlist_engine_watches_say_they_send_no_buyer_alerts():
     # Telegram /watchlist: the engine box says it, in the service's words.
     check("render and the service say one sentence",
           render.ENGINE_WATCH_NOTE, ws.ENGINE_NOTE)
-    card = render.watch_list([], 10, engine=[{"symbol": "ENG", "token": _WL_ENG,
+    card = render.watch_list([], engine=[{"symbol": "ENG", "token": _WL_ENG,
                                               "reason": "TRACKED_WALLET_BUY", "why": ""}])
     check("/watchlist's engine section says no buyer alerts",
           ws.ENGINE_NOTE in card, True)
@@ -89495,7 +89615,7 @@ def test_review_watchlist_an_engine_row_alerting_in_another_room_says_so():
           (True, False, True, False))
     check("an EVM row is matched folded", ws.seated(mixed, alerting), True)
 
-    card = render.watch_list([], 10, engine=[
+    card = render.watch_list([], engine=[
         {"symbol": "SOL1", "token": _WL_SOL, "reason": "MANUAL_WATCH", "why": "",
          "alerting_elsewhere": True},
         {"symbol": "ENG", "token": _WL_ENG, "reason": "TRACKED_WALLET_BUY", "why": "",
@@ -89504,7 +89624,7 @@ def test_review_watchlist_an_engine_row_alerting_in_another_room_says_so():
           "SOL1 · <i>added by hand</i> · <i>alerting in another room</i>" in card, True)
     check("and the note is about the rest",
           f"<i>{ws.ENGINE_NOTE}, except where alerting in another room</i>" in card, True)
-    plain = render.watch_list([], 10, engine=[
+    plain = render.watch_list([], engine=[
         {"symbol": "ENG", "token": _WL_ENG, "reason": "TRACKED_WALLET_BUY", "why": "",
          "alerting_elsewhere": False}])
     check("with none elsewhere, the plain sentence",

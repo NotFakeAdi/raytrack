@@ -832,8 +832,8 @@ async def jupiter_market(client: httpx.AsyncClient, mint: str) -> dict | None:
 # only way to tell the two apart is to compare a batch read against single
 # reads on live data, which is what was done here.
 #
-# Eight because eight is what was verified. `watch.MAX_PER_CHAT` is 10, so a
-# full watchlist is two calls rather than ten -- and relying on a ceiling
+# Eight because eight is what was verified. One page of
+# the watchlist (`render.WATCH_PAGE`) is one call -- and relying on a ceiling
 # nobody measured to save one more call would be the DexScreener mistake
 # again.
 JUP_BATCH = 8

@@ -1929,198 +1929,205 @@ async def _offer_watch(client: httpx.AsyncClient, chat: dict, text: str, mid) ->
     # worse than silence.
 
 
+async def watchlist_card(client: httpx.AsyncClient, chat_id: int,
+                         page=1) -> tuple[str, dict | None]:
+    """/watchlist as (text, keyboard), one page of it. The command and the
+    page arrows (`a:W:pg:n`) both draw it here."""
+    rows = watch.watching(chat_id)
+    # Only the page on screen is priced: the list has no limit, and opening
+    # it must not cost a market read for every token in it.
+    page, _pages, shown = audit_render.watch_page(rows, page)
+    # Priced on demand, and only when someone actually asks -- the
+    # alternative is storing a cap that goes stale the moment it is written.
+    #
+    # Every index gets asked, as it must: this used to be DexScreener alone,
+    # which refuses most calls from this one IP, and a refused row loses
+    # both its cap and its "since watched" move -- the reason the list is
+    # opened at all -- while reading exactly like a token with no market.
+    #
+    # But asking each row through the whole chain made a ten-row list up to
+    # thirty calls. So: DexScreener per row first, because a row it answers
+    # carries the same numbers that token's own card will show. Then ONE
+    # GeckoTerminal call for every row it refused, instead of a call each.
+    # Then Jupiter for whatever is still blank, per row, because Jupiter is
+    # the only index that has a launchpad token before its curve migrates
+    # and those are exactly the tokens a watchlist is full of -- there are
+    # usually none left by this point, and dropping it would regress the
+    # newest tokens to keep the oldest ones cheap.
+    if rows:
+        # §11. The STORE first, and only then a provider.
+        #
+        # Opening a list is not a reason to spend a provider call per row.
+        # The performance sweep already writes a market snapshot for every
+        # token it measures, so for anything this bot has alerted on the
+        # number is already here -- one query for the whole list, no
+        # provider call, no rate limit, and it works during a DexScreener
+        # cooldown when the live chain below would return nothing at all.
+        #
+        # Ten minutes, because a watchlist answers "roughly where is this
+        # now" rather than "what is the price this second"; anything older
+        # falls through to the live chain exactly as before. The age
+        # travels with the row so the card can say how fresh it is instead
+        # of implying it is current.
+        SNAPSHOT_FRESH = 600
+        try:
+            from data import repo as _repo
+            snaps = _repo.latest_snapshots(
+                [(chain_for(t["mint"], t.get("chain")), t["mint"])
+                 for t in shown if t.get("mint")])
+        except Exception:                            # noqa: BLE001
+            snaps = {}
+        if snaps:
+            from data.models import norm_address as _norm
+            nowts = int(time.time())
+            for t in shown:
+                ch = chain_for(t.get("mint"), t.get("chain"))
+                s = snaps.get((ch, _norm(ch, t.get("mint") or "")))
+                age = nowts - int((s or {}).get("ts") or 0) if s else None
+                if s and s.get("mcap_usd") and age is not None \
+                        and age <= SNAPSHOT_FRESH:
+                    t["mcap"] = s["mcap_usd"]
+                    t["mcap_age"] = age
+
+        # Part 35: then the bot's OWN recent reading, before any provider.
+        # The watch sweep keeps the last market read per token in
+        # `market._cache`; a row the store had nothing fresh for is very
+        # often one the sweep read a few minutes ago. Same ten-minute bar,
+        # and the age travels with the row just as a snapshot's does.
+        nowts = int(time.time())
+        for t in shown:
+            if t.get("mcap"):
+                continue
+            hit = market._cache.get(t.get("mint") or "")
+            if hit and isinstance(hit[1], dict) and hit[1].get("marketCap"):
+                age = nowts - int(hit[0])
+                if 0 <= age <= SNAPSHOT_FRESH:
+                    t["mcap"] = hit[1]["marketCap"]
+                    t["mcap_age"] = age
+
+        async def dex(t):
+            try:
+                t["mcap"] = (await market.get_market(client, t["mint"]) or {}).get("marketCap")
+            except Exception:
+                t["mcap"] = None
+        # Only the rows the store and the cache could not answer.
+        await asyncio.gather(*(dex(t) for t in shown if not t.get("mcap")))
+
+        if blanks := [t for t in shown if not t.get("mcap")]:
+            try:
+                # The chains are known here -- each watch recorded one --
+                # so pass them. Without the map gecko_caps has to probe
+                # every EVM network per token, which is the call it exists
+                # to avoid.
+                caps = await market.gecko_caps(
+                    client, [t["mint"] for t in blanks],
+                    on={t["mint"]: t.get("chain") for t in blanks})
+            except Exception:
+                caps = {}
+            for t in blanks:
+                t["mcap"] = caps.get(t["mint"])
+
+        # Solana only, for the same reason market_for skips it: Jupiter
+        # knows nothing about an EVM contract, and asking is a wasted call
+        # that reports its silence as if the token were the problem.
+        #
+        # Tested for Solana rather than against Base. It read `!= "base"`,
+        # which was the whole truth while Base was the only other chain and
+        # became wrong the day Ethereum arrived -- every Ethereum row went
+        # to Jupiter, which is exactly the call the line exists to prevent.
+        # A row written before the field existed has no chain and is Solana.
+        #
+        # ONE call for the lot, not one per row. Measured against the live
+        # endpoint before relying on it -- 2/2, 4/4 and 8/8 mints returned,
+        # caps agreeing with the single reads to 0.013% -- because
+        # CLAUDE.md records DexScreener's multi-address endpoint looking
+        # exactly like a batch and silently capping at 30 pairs. A full
+        # ten-row watchlist that reaches this far went from ten Jupiter
+        # calls to two.
+        still = [t for t in shown if not t.get("mcap")
+                 and chain_for(t.get("mint"), t.get("chain")) == "solana"]
+        if still:
+            try:
+                jrows = await market.jupiter_markets(
+                    client, [t["mint"] for t in still])
+            except Exception:                        # noqa: BLE001
+                jrows = {}
+            for t in still:
+                t["mcap"] = (jrows.get(t["mint"]) or {}).get("marketCap")
+    # Tracking state per row, read in ONE query rather than one per token.
+    # The list is opened often and a per-row lookup here is the N+1 the
+    # dashboard work spent a release removing; this is the same mistake
+    # with a Telegram front end.
+    live = tracking_service.tracked_tokens()
+    from data.models import norm_address as _norm_t
+    for t in shown:
+        chain = chain_for(t.get("mint"), t.get("chain"))
+        # The STORED spelling: tracking lower-cases an EVM token at its
+        # constraint, so a checksummed watch mint read 🔕 beside live
+        # tracking.
+        if (chat_id, chain, _norm_t(chain, t.get("mint") or "")) in live:
+            t["tracking"] = tracking_service.get(chat_id, chain, t["mint"])
+        else:
+            t["tracking"] = {"tracking": False}
+    # §4: one watch system, two views. `watch_service.start` already
+    # syncs what this room typed into the engine's token watches; this
+    # closes the other direction, so what a TRACKED WALLET'S BUY opened
+    # shows up where the operator actually looks. Read here rather than
+    # in `render`, which imports nothing from `data/`.
+    #
+    # Home rooms only: the engine's watchlist is the product's, not a
+    # per-chat list, and a room that redeemed a code never asked for it.
+    engine_rows = []
+    if not config.CHAT_IDS or chat_id in config.CHAT_IDS:
+        try:
+            from data import universe as _U
+            from services import watch_service as _ws_list
+            # A hand-added watch whose room watch is over is ENDED here
+            # as on the dashboard (`watch_service.manual_ended`): it
+            # stayed on this list ~12h as "added by hand".
+            _seats = _ws_list.seat_keys()
+            # Seats that can ALERT, in any room: an engine row holding
+            # one is sending buyer alerts to that room, and the box's
+            # "no buyer alerts" would be false about it (the watchlist
+            # review, 2026-10-21). This room's own are already left out
+            # of the box (`render._engine_watches`' `already`).
+            _alerting = _ws_list.seat_keys(alerting_only=True)
+            engine_rows = [
+                {"symbol": w.get("symbol"), "token": w.get("token"),
+                 # THE ENUM STAYS AN ENUM HERE. `audit/render.py`
+                 # owns the words; folding `reason` into `why` meant
+                 # a watch with no note yet printed RADAR_DISCOVERY.
+                 "reason": w.get("reason"),
+                 "why": w.get("last_note") or "",
+                 "alerting_elsewhere": _ws_list.seated(w.get("token"),
+                                                       _alerting)}
+                for w in (_U.watches(status="open", limit=40) or [])
+                # MANUAL_WATCH BELONGS HERE TOO: a contract added by
+                # hand is recorded as one. Without it this list would
+                # quietly lose everything the owner added. RADAR_DISCOVERY
+                # stays in the set after the radar's retirement because
+                # watches opened by it are still open -- a retired source
+                # is not a blank one, and a stored row must still render.
+                if w.get("reason") in (_U.RADAR_DISCOVERY,
+                                       _U.TRACKED_WALLET_BUY,
+                                       _U.MANUAL_WATCH)
+                and not _ws_list.manual_ended(w, _seats)]
+        except Exception as e:                           # noqa: BLE001
+            # A card that cannot read the engine says nothing about it.
+            # "Nothing found" would be a claim made from our own failure.
+            print("[watchlist] engine rows unavailable:",
+                  type(e).__name__, str(e)[:120])
+    return (audit_render.watch_list(rows, engine=engine_rows, page=page),
+            audit_render.watch_list_keyboard(rows, page=page))
+
+
 async def _watch_command(client: httpx.AsyncClient, cmd: str, args: list,
                          chat: dict, uid, mid) -> None:
     chat_id = chat["id"]
 
     if cmd in ("watchlist", "watcherlist", "watching", "watches"):
-        rows = watch.watching(chat_id)
-        # Priced on demand, and only when someone actually asks -- the
-        # alternative is storing a cap that goes stale the moment it is written.
-        #
-        # Every index gets asked, as it must: this used to be DexScreener alone,
-        # which refuses most calls from this one IP, and a refused row loses
-        # both its cap and its "since watched" move -- the reason the list is
-        # opened at all -- while reading exactly like a token with no market.
-        #
-        # But asking each row through the whole chain made a ten-row list up to
-        # thirty calls. So: DexScreener per row first, because a row it answers
-        # carries the same numbers that token's own card will show. Then ONE
-        # GeckoTerminal call for every row it refused, instead of a call each.
-        # Then Jupiter for whatever is still blank, per row, because Jupiter is
-        # the only index that has a launchpad token before its curve migrates
-        # and those are exactly the tokens a watchlist is full of -- there are
-        # usually none left by this point, and dropping it would regress the
-        # newest tokens to keep the oldest ones cheap.
-        if rows:
-            shown = rows[:watch.MAX_PER_CHAT]
-
-            # §11. The STORE first, and only then a provider.
-            #
-            # Opening a list is not a reason to spend a provider call per row.
-            # The performance sweep already writes a market snapshot for every
-            # token it measures, so for anything this bot has alerted on the
-            # number is already here -- one query for the whole list, no
-            # provider call, no rate limit, and it works during a DexScreener
-            # cooldown when the live chain below would return nothing at all.
-            #
-            # Ten minutes, because a watchlist answers "roughly where is this
-            # now" rather than "what is the price this second"; anything older
-            # falls through to the live chain exactly as before. The age
-            # travels with the row so the card can say how fresh it is instead
-            # of implying it is current.
-            SNAPSHOT_FRESH = 600
-            try:
-                from data import repo as _repo
-                snaps = _repo.latest_snapshots(
-                    [(chain_for(t["mint"], t.get("chain")), t["mint"])
-                     for t in shown if t.get("mint")])
-            except Exception:                            # noqa: BLE001
-                snaps = {}
-            if snaps:
-                from data.models import norm_address as _norm
-                nowts = int(time.time())
-                for t in shown:
-                    ch = chain_for(t.get("mint"), t.get("chain"))
-                    s = snaps.get((ch, _norm(ch, t.get("mint") or "")))
-                    age = nowts - int((s or {}).get("ts") or 0) if s else None
-                    if s and s.get("mcap_usd") and age is not None \
-                            and age <= SNAPSHOT_FRESH:
-                        t["mcap"] = s["mcap_usd"]
-                        t["mcap_age"] = age
-
-            # Part 35: then the bot's OWN recent reading, before any provider.
-            # The watch sweep keeps the last market read per token in
-            # `market._cache`; a row the store had nothing fresh for is very
-            # often one the sweep read a few minutes ago. Same ten-minute bar,
-            # and the age travels with the row just as a snapshot's does.
-            nowts = int(time.time())
-            for t in shown:
-                if t.get("mcap"):
-                    continue
-                hit = market._cache.get(t.get("mint") or "")
-                if hit and isinstance(hit[1], dict) and hit[1].get("marketCap"):
-                    age = nowts - int(hit[0])
-                    if 0 <= age <= SNAPSHOT_FRESH:
-                        t["mcap"] = hit[1]["marketCap"]
-                        t["mcap_age"] = age
-
-            async def dex(t):
-                try:
-                    t["mcap"] = (await market.get_market(client, t["mint"]) or {}).get("marketCap")
-                except Exception:
-                    t["mcap"] = None
-            # Only the rows the store and the cache could not answer.
-            await asyncio.gather(*(dex(t) for t in shown if not t.get("mcap")))
-
-            if blanks := [t for t in shown if not t.get("mcap")]:
-                try:
-                    # The chains are known here -- each watch recorded one --
-                    # so pass them. Without the map gecko_caps has to probe
-                    # every EVM network per token, which is the call it exists
-                    # to avoid.
-                    caps = await market.gecko_caps(
-                        client, [t["mint"] for t in blanks],
-                        on={t["mint"]: t.get("chain") for t in blanks})
-                except Exception:
-                    caps = {}
-                for t in blanks:
-                    t["mcap"] = caps.get(t["mint"])
-
-            # Solana only, for the same reason market_for skips it: Jupiter
-            # knows nothing about an EVM contract, and asking is a wasted call
-            # that reports its silence as if the token were the problem.
-            #
-            # Tested for Solana rather than against Base. It read `!= "base"`,
-            # which was the whole truth while Base was the only other chain and
-            # became wrong the day Ethereum arrived -- every Ethereum row went
-            # to Jupiter, which is exactly the call the line exists to prevent.
-            # A row written before the field existed has no chain and is Solana.
-            #
-            # ONE call for the lot, not one per row. Measured against the live
-            # endpoint before relying on it -- 2/2, 4/4 and 8/8 mints returned,
-            # caps agreeing with the single reads to 0.013% -- because
-            # CLAUDE.md records DexScreener's multi-address endpoint looking
-            # exactly like a batch and silently capping at 30 pairs. A full
-            # ten-row watchlist that reaches this far went from ten Jupiter
-            # calls to two.
-            still = [t for t in shown if not t.get("mcap")
-                     and chain_for(t.get("mint"), t.get("chain")) == "solana"]
-            if still:
-                try:
-                    jrows = await market.jupiter_markets(
-                        client, [t["mint"] for t in still])
-                except Exception:                        # noqa: BLE001
-                    jrows = {}
-                for t in still:
-                    t["mcap"] = (jrows.get(t["mint"]) or {}).get("marketCap")
-        # Tracking state per row, read in ONE query rather than one per token.
-        # The list is opened often and a per-row lookup here is the N+1 the
-        # dashboard work spent a release removing; this is the same mistake
-        # with a Telegram front end.
-        live = tracking_service.tracked_tokens()
-        from data.models import norm_address as _norm_t
-        for t in rows:
-            chain = chain_for(t.get("mint"), t.get("chain"))
-            # The STORED spelling: tracking lower-cases an EVM token at its
-            # constraint, so a checksummed watch mint read 🔕 beside live
-            # tracking.
-            if (chat_id, chain, _norm_t(chain, t.get("mint") or "")) in live:
-                t["tracking"] = tracking_service.get(chat_id, chain, t["mint"])
-            else:
-                t["tracking"] = {"tracking": False}
-        # §4: one watch system, two views. `watch_service.start` already
-        # syncs what this room typed into the engine's token watches; this
-        # closes the other direction, so what a TRACKED WALLET'S BUY opened
-        # shows up where the operator actually looks. Read here rather than
-        # in `render`, which imports nothing from `data/`.
-        #
-        # Home rooms only: the engine's watchlist is the product's, not a
-        # per-chat list, and a room that redeemed a code never asked for it.
-        engine_rows = []
-        if not config.CHAT_IDS or chat_id in config.CHAT_IDS:
-            try:
-                from data import universe as _U
-                from services import watch_service as _ws_list
-                # A hand-added watch whose room watch is over is ENDED here
-                # as on the dashboard (`watch_service.manual_ended`): it
-                # stayed on this list ~12h as "added by hand".
-                _seats = _ws_list.seat_keys()
-                # Seats that can ALERT, in any room: an engine row holding
-                # one is sending buyer alerts to that room, and the box's
-                # "no buyer alerts" would be false about it (the watchlist
-                # review, 2026-10-21). This room's own are already left out
-                # of the box (`render._engine_watches`' `already`).
-                _alerting = _ws_list.seat_keys(alerting_only=True)
-                engine_rows = [
-                    {"symbol": w.get("symbol"), "token": w.get("token"),
-                     # THE ENUM STAYS AN ENUM HERE. `audit/render.py`
-                     # owns the words; folding `reason` into `why` meant
-                     # a watch with no note yet printed RADAR_DISCOVERY.
-                     "reason": w.get("reason"),
-                     "why": w.get("last_note") or "",
-                     "alerting_elsewhere": _ws_list.seated(w.get("token"),
-                                                           _alerting)}
-                    for w in (_U.watches(status="open", limit=40) or [])
-                    # MANUAL_WATCH BELONGS HERE TOO: a contract added by
-                    # hand is recorded as one. Without it this list would
-                    # quietly lose everything the owner added. RADAR_DISCOVERY
-                    # stays in the set after the radar's retirement because
-                    # watches opened by it are still open -- a retired source
-                    # is not a blank one, and a stored row must still render.
-                    if w.get("reason") in (_U.RADAR_DISCOVERY,
-                                           _U.TRACKED_WALLET_BUY,
-                                           _U.MANUAL_WATCH)
-                    and not _ws_list.manual_ended(w, _seats)]
-            except Exception as e:                           # noqa: BLE001
-                # A card that cannot read the engine says nothing about it.
-                # "Nothing found" would be a claim made from our own failure.
-                print("[watchlist] engine rows unavailable:",
-                      type(e).__name__, str(e)[:120])
-        await reply(client, chat_id,
-                    audit_render.watch_list(rows, watch.MAX_PER_CHAT,
-                                            engine=engine_rows), mid,
-                    markup=audit_render.watch_list_keyboard(rows))
+        text, kb = await watchlist_card(client, chat_id, args[0] if args else 1)
+        await reply(client, chat_id, text, mid, markup=kb)
         return
 
     # Who woke up for what. Costs nothing to open: it reads alerts this chat

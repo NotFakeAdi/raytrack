@@ -16,6 +16,17 @@ tool somebody was handed, and release notes for it are noise.
 
 RELEASES = [
     {
+        "version": "2026.12.23.588",
+        "headline": "Watch as many tokens as you like",
+        "changed": [
+            "The limit of 10 watched tokens per chat is gone, and so is the limit of 25 tracked tokens.",
+            "The watchlist opens in pages of 8 with arrows, so every token keeps its row and its button.",
+        ],
+        "fixed": [
+            "The 30m, 2h, 24h, Custom and No thanks buttons under a pasted token did nothing. They work again.",
+        ],
+    },
+    {
         "version": "2026.12.19.587",
         "headline": "An add and a repeat buy are told apart again",
         "changed": [

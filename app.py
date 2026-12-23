@@ -2822,7 +2822,12 @@ async def followup_worker() -> None:
             # series is what lets /holders answer a window nobody thought to
             # ask for at the time -- and a watched token is exactly the one
             # somebody will ask about.
-            for mint in list(watch.mints())[:12]:
+            #
+            # The twelve LONGEST UNREAD, not the first twelve: that slice was
+            # the same twelve every pass, so with more tokens watched the
+            # rest never got a point at all.
+            for mint in sorted(watch.mints(),
+                               key=lambda m: _holder_seen.get(m, 0))[:12]:
                 try:
                     if time.time() - _holder_seen.get(mint, 0) < 1800:
                         continue

@@ -1601,7 +1601,7 @@ def tracking_vocabulary(authorization: str | None = Header(default=None)):
         },
         "thresholds": tracking_service.THRESHOLDS,
         "defaults": tracking_service.DEFAULTS,
-        "limits": {"max_active_per_chat": tracking_service.MAX_ACTIVE_PER_CHAT,
+        "limits": {"max_active_per_chat": None,
                    "min_interval_seconds": tracking_service.MIN_INTERVAL_SEC},
     }
 
